@@ -1246,10 +1246,13 @@ def _session_record_exists(session_id) -> bool:
     unreadable record must be asked about; an absent one has nothing to ask
     about, and a dialog for a chat that is already gone (a double-clicked trash
     icon, a second tab) would be a question with no subject.
+
+    A name too long for the filesystem counts as absent, since no file can carry
+    it; every other stat failure is "cannot tell" and asks.
     """
-    from vaf.core.session import InvalidSessionId, session_file_paths
+    from vaf.core.session import InvalidSessionId, existing_session_files
     try:
-        return any(p.exists() for p in session_file_paths(session_mgr.storage_dir, session_id))
+        return bool(existing_session_files(session_mgr.storage_dir, session_id, first=True))
     except InvalidSessionId:
         return False         # no file can live under it; the gate refuses it anyway
     except Exception:

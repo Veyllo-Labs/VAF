@@ -254,8 +254,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   marks of the file that was open stay missing until the page is reloaded.
 - A chat with a very long id (248 to 250 bytes), typically the mail chat of a correspondent
   with a very long email address, is now created on its first message instead of failing
-  with "File name too long", and archiving or deleting such a chat no longer reports an error
-  after it has already been done.
+  with "File name too long", archiving or deleting such a chat no longer reports an error
+  after it has already been done, and deleting such a chat that is already gone no longer
+  asks for a confirmation.
 - Settings, the setup windows, the tool, skill, workflow and MCP editors, the automation form
   and the confirmation and picker dialogs now keep keyboard focus inside while they are open,
   move it in when they open and give it back when they close; screen readers treat them as

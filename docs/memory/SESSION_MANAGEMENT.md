@@ -334,9 +334,9 @@ in the legacy `<session_id>.json.gz`, whose name is 3 bytes longer; for an id of
 248-250 bytes no such file can exist, so the session store's readers count that name
 as absent (`existing_session_files`), and a missing chat of that length is created on
 its first message like any other. A reader that opens one file stops at the plain one
-and never looks at the gz name. One check still probes both names by hand: the web
-server's delete confirmation (`_session_record_exists`), which for a missing chat of
-that length asks to confirm the delete instead of skipping the question. **The file itself is encrypted at rest** (`VAFENC1:` ‖ 12-byte nonce ‖
+and never looks at the gz name. The web server's delete and hide confirmation
+(`_session_record_exists`) asks the same helper, so deleting a chat of that length that
+is already gone asks nothing. **The file itself is encrypted at rest** (`VAFENC1:` ‖ 12-byte nonce ‖
 AES-256-GCM, mode 0600), so `cat` shows ciphertext, not this structure - the
 shape is what `SessionManager.load()` hands back after decrypting. Reading
 tolerates both forms while the store is still mixed, so a plaintext file

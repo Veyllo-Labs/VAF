@@ -814,6 +814,57 @@ def test_a_plain_chat_opens_when_its_legacy_name_cannot_be_checked(channel_store
         locked.chmod(0o700)
 
 
+# The web server's delete and hide confirmation asks whether a chat has a file at all: an
+# absent chat has nothing to confirm, one that may exist and cannot be checked is asked about.
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("sid", _LONG_IDS[1:4], ids=lambda s: f"{len(s.encode())}b")
+def test_the_delete_confirmation_sees_a_missing_long_chat_as_missing(channel_store,
+                                                                     monkeypatch, sid):
+    """The legacy gz name of a 248-250-byte id is past the name limit; probing it by hand
+    raised ENAMETOOLONG, which read as "cannot tell", so deleting a chat that was already
+    gone asked for a confirmation."""
+    import vaf.harness.web_server as ws
+    monkeypatch.setattr(ws, "session_mgr", channel_store)
+    assert ws._session_record_exists(sid) is False
+
+
+def test_the_delete_confirmation_answers_present_or_absent_as_before(channel_store,
+                                                                     monkeypatch):
+    import vaf.harness.web_server as ws
+    sm = channel_store
+    monkeypatch.setattr(ws, "session_mgr", sm)
+    assert ws._session_record_exists("green123456") is False
+    assert ws._session_record_exists("../x") is False
+    _chat(sm, "red654321", OWNER)
+    assert ws._session_record_exists("red654321") is True
+    sm.save(Session(id="yellow012345", name="legacy"), compress=True)
+    assert existing_session_files(sm.storage_dir, "yellow012345") == [
+        sm.storage_dir / "yellow012345.json.gz"]
+    assert ws._session_record_exists("yellow012345") is True
+    if sys.platform != "win32":
+        long_sid = _long_id(250)
+        _chat(sm, long_sid, OWNER)
+        assert ws._session_record_exists(long_sid) is True
+
+
+@_POSIX_ONLY
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root enters a directory without permission")
+def test_the_delete_confirmation_asks_when_the_store_cannot_be_read(channel_store,
+                                                                    monkeypatch):
+    import vaf.harness.web_server as ws
+    sm = channel_store
+    monkeypatch.setattr(ws, "session_mgr", sm)
+    _chat(sm, "red654321", OWNER)
+    sm.storage_dir.chmod(0o600)
+    try:
+        assert ws._session_record_exists("green123456") is True
+        assert ws._session_record_exists("red654321") is True
+    finally:
+        sm.storage_dir.chmod(0o700)
+
+
 # Every probe of the two files of one id goes through `existing_session_files`. Two checks:
 # the pair is spelled in one place, and no function that builds the pair with
 # `session_file_paths` (under its own name or an import alias) stats what it got, inline,
@@ -836,11 +887,11 @@ _PROBE_ALLOWED = {
     # The helper itself.
     ("vaf/core/session.py", "existing_session_files"),
     # Reads modification time and size of each candidate for a cache key; any OSError
-    # skips that candidate.
+    # skips that candidate. Not converted: it needs each file's stat, not its existence, so
+    # `existing_session_files` plus a stat per result would stat every candidate twice on
+    # each room projection, keep the per-path `except OSError` for the race between the two,
+    # and delete no code.
     ("vaf/core/app_link/room.py", "_file_signature"),
-    # Catches every exception and answers "present" (a delete then asks for confirmation),
-    # so a name too long ends in that branch rather than in an error.
-    ("vaf/harness/web_server.py", "_session_record_exists"),
 }
 
 
@@ -938,11 +989,14 @@ def _fuzz_id(rng):
     return "".join(chars)
 
 
-def test_any_accepted_id_is_missing_or_stored_never_an_oserror(channel_store, documents):
+def test_any_accepted_id_is_missing_or_stored_never_an_oserror(channel_store, documents,
+                                                               monkeypatch):
     """Seeded: VAF_FUZZ_SEED (704) and VAF_FUZZ_DRAWS (150; raise it outside the suite)."""
+    import vaf.harness.web_server as ws
     rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "704")))
     draws = int(os.environ.get("VAF_FUZZ_DRAWS", "150"))
     sm = channel_store
+    monkeypatch.setattr(ws, "session_mgr", sm)
     mismatches, checked = [], 0
     for _ in range(draws):
         sid = _fuzz_id(rng)
@@ -955,10 +1009,12 @@ def test_any_accepted_id_is_missing_or_stored_never_an_oserror(channel_store, do
         try:
             with pytest.raises(FileNotFoundError):
                 sm.load(sid, repoint=False)
+            assert ws._session_record_exists(sid) is False
             assert sm.load_or_new(sid, user_scope_id=OWNER, repoint=False).id == sid
             if sys.platform != "win32":
                 sm.save(Session(id=sid, name="fuzz"))
                 assert sm.load(sid, repoint=False).id == sid
+                assert ws._session_record_exists(sid) is True
                 assert sm.delete(sid) is True
                 assert list(sm.storage_dir.iterdir()) == []
         except (Exception, pytest.fail.Exception) as exc:  # collected, reported below

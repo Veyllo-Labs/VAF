@@ -702,8 +702,8 @@ def recorders(world, monkeypatch, tmp_path):
         def get_active_tasks(self, session_id=None):
             return {OLDER: [_Task("learn-bob")], ALICE_CHAT: [_Task("learn-alice")]}.get(session_id, [])
 
-    monkeypatch.setattr(vaf, "stop_session", _stop, raising=False)
-    monkeypatch.setattr(vaf, "answer_confirmation", _answer, raising=False)
+    monkeypatch.setitem(vars(vaf), "stop_session", _stop)
+    monkeypatch.setitem(vars(vaf), "answer_confirmation", _answer)
     monkeypatch.setattr(browser_interactive, "get_manager_for_scope", _manager)
     monkeypatch.setattr(browser_interactive, "get_manager_for_stop", _manager)
     monkeypatch.setattr(learn_job, "cancel_flag_path", _flag)

@@ -260,8 +260,8 @@ def starters(monkeypatch):
         def on_change(self, _callback):
             return None
 
-    monkeypatch.setattr(vaf, "get_environment_manager",
-                        lambda: types.SimpleNamespace(start_reaper=rec("reaper")), raising=False)
+    monkeypatch.setitem(vars(vaf), "get_environment_manager",
+                        lambda: types.SimpleNamespace(start_reaper=rec("reaper")))
     monkeypatch.setattr(link_bridge, "start", rec("bridge.start"))
     monkeypatch.setattr(link_relay, "start", rec("relay.start"))
     monkeypatch.setattr(link_relay, "stop", rec("relay.stop"))

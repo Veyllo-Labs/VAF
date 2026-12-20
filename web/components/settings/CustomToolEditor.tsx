@@ -25,7 +25,7 @@
  *     the parent fetches it via the get_custom_tool_users WS message.
  */
 
-import dynamic from 'next/dynamic';
+import MonacoEditor from '@/components/MonacoEditor';
 import React, { useEffect, useRef, useState } from 'react';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useTranslations } from 'next-intl';
@@ -34,9 +34,6 @@ import { AlertCircle, ChevronDown, ChevronUp, Loader2, Redo2, Save, Trash2, Undo
 import type { editor as monacoEditor } from 'monaco-editor';
 
 import UserVisibilityPicker from './UserVisibilityPicker';
-
-// Monaco is heavy — load it client-side only (same pattern as CodeViewer.tsx)
-const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 

@@ -30,6 +30,7 @@ export const thirdPartyLicenses = [
   { name: 'Faster-Whisper', license: 'MIT', url: 'https://github.com/SYSTRAN/faster-whisper' },
   { name: 'Framer Motion', license: 'MIT', url: 'https://github.com/framer/motion' },
   { name: 'Monaco Editor (React)', license: 'MIT', url: 'https://github.com/suren-atoyan/monaco-react' },
+  { name: 'Monaco Editor', license: 'MIT', url: 'https://github.com/microsoft/monaco-editor' },
   // Mail client engine (vaf/mail/)
   { name: 'IMAPClient', license: 'BSD-3-Clause', url: 'https://github.com/mjs/imapclient' },
   { name: 'nh3 (ammonia)', license: 'MIT', url: 'https://github.com/messense/nh3' },

@@ -4,16 +4,13 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import dynamic from 'next/dynamic';
+import MonacoEditor from '@/components/MonacoEditor';
 import { Markdown } from '@/components/Markdown';
 import { useTranslations } from 'next-intl';
 import { useEditShortcuts } from '@/hooks/useEditShortcuts';
 import type { editor as monacoEditor } from 'monaco-editor';
 import EditorFileBanner from '@/components/EditorFileBanner';
 import { saveEditorFile, type SaveConflict } from '@/lib/editorFile';
-
-// Monaco is heavy — load it only on client side
-const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
 // Dark-theme markdown preview (inline styles so no tailwind-typography dependency). Images load
 // only from this server's file lane (web/lib/markdownImages.ts), so the img style sees only those.

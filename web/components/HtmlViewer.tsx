@@ -4,11 +4,8 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useEffect, useCallback } from 'react';
-import dynamic from 'next/dynamic';
+import MonacoEditor from '@/components/MonacoEditor';
 import { useThemeStore } from '@/lib/themeStore';
-
-// Monaco is heavy — load it only on client side
-const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 
 export function isHtmlFile(filePath: string): boolean {
   const ext = filePath.split('.').pop()?.toLowerCase() ?? '';

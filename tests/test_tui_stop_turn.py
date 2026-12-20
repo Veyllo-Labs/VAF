@@ -10,10 +10,14 @@ stopped turn's own frames end it. In-process (`vaf run`) a reply cannot be stopp
 the bridge says so and changes nothing. `attach_harness.FakeService` plays the service; one
 test runs the real server. Each test names the mutation it catches.
 """
+from pathlib import Path
 from types import SimpleNamespace
 
 from test_tui_service_bridge import (  # noqa: F401  (fixtures used by name)
     CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
+
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _stops(service):
@@ -99,7 +103,8 @@ def test_a_second_press_while_the_stopped_round_winds_down_sends_nothing(boot):
     assert len(_stops(boot.service)) == 1
     boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "Hello there"})
     assert _until(lambda: events.of("turn_finished"))
-    assert events.of("presence")[-1] == ("idle", "")
+    # Emitted after `turn_finished`: waited for, not read at once.
+    assert _until(lambda: events.of("presence")[-1:] == [("idle", "")])
     assert not bridge.turn_running
     boot.service.push({"type": "status_update", "sessionId": CHAT, "status": "thinking"})
     assert _until(lambda: bridge.turn_running)
@@ -146,8 +151,102 @@ def test_the_stopped_rounds_end_takes_nothing_off_a_later_message(boot):
                        "content": "Hello\n\n*[Generation stopped]*"})
     assert _until(lambda: (STOPPED_NOTE,) in events.of("system_note"))
     assert bridge.busy
+    # The later message waits for its own turn: the bar says so, not "ready".
+    assert _until(lambda: events.of("presence")[-1:] == [("thinking", "")])
     boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "Done."})
     assert _until(lambda: not bridge.busy)
+
+
+# ── a stop pressed before any frame of its turn was seen ────────────────────────────
+
+def test_the_stop_notices_are_the_runners():
+    """The bridge knows a stopped turn's late frames by the runner's notice: the literals it
+    matches are the ones the runner sends. MUTATION: change `RUNNER_STOP_NOTICE` - red."""
+    from vaf.cli.tui_app.service_bridge import RUNNER_STOP_NOTICE
+    from vaf.markers import GENERATION_STOPPED
+    runner = (ROOT / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
+    assert runner.count(f'"{RUNNER_STOP_NOTICE}"') >= 2
+    assert f'"content": "{GENERATION_STOPPED}"' in runner
+
+
+def test_a_late_notice_keeps_a_stop_pressed_before_any_frame(boot):
+    """Stop pressed while the turn showed nothing yet: acknowledged and "Stopped." at once.
+    The turn had left the queue, so its notice frame follows: the chat is stopping again
+    until that turn's end, a second press sends nothing (the runner already cleared its
+    flag; a second stop would stop the next message), and its end takes nothing off a later
+    message's count. MUTATION: ignore the late notice; absorb no end of an unseen stop -
+    red."""
+    from vaf.cli.tui_app.service_bridge import STOPPED_NOTE
+    bridge, events = boot.run(CHAT)
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    assert _until(lambda: (STOPPED_NOTE,) in events.of("system_note"))
+    assert not bridge.busy and not bridge.turn_running
+    bridge.submit_turn("do this instead")
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "*[Generation stopped]*"})
+    assert _until(lambda: events.of("agent_chunk"))
+    assert _until(lambda: events.of("presence")[-1:] == [("stopping", "")])
+    bridge.stop_turn(from_key=True)
+    assert len(_stops(boot.service)) == 1
+    boot.service.push({"type": "message_complete", "sessionId": CHAT,
+                       "content": "*[Generation stopped]*"})
+    assert _until(lambda: events.of("turn_finished"))
+    assert bridge.busy, "the stopped turn's end took the later message's count"
+    assert events.of("system_note").count((STOPPED_NOTE,)) == 1
+    bridge.stop_turn(from_key=True)
+    assert len(_stops(boot.service)) == 2, "the later message can be stopped again"
+
+
+def test_a_turn_stopped_before_it_began_is_known_by_its_marker(boot):
+    """The runner's start check answers a dequeued, stopped turn with the marker and its end.
+    Only the end arrives here (an update whose text the service withheld is not sent; its
+    end always is): that end is the stopped turn's, known by the marker it carries, and the
+    later message stays counted. MUTATION: match only the runner's notice, not the marker;
+    leave the end of a stop pressed before any frame unrecognised - red."""
+    bridge, events = boot.run(CHAT)
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    assert _until(lambda: not bridge.busy)
+    bridge.submit_turn("do this instead")
+    boot.service.push({"type": "message_complete", "sessionId": CHAT,
+                       "content": "[Generation stopped by user]"})
+    assert _until(lambda: events.of("turn_finished"))
+    assert bridge.busy
+
+
+def test_a_dropped_turn_sends_nothing_and_the_next_one_is_its_own(boot):
+    """The stopped turn was still queued and the service dropped it: nothing of it follows.
+    The later message's frames are its own (no notice): the chat is not stopping (so esc
+    stops that message), and its end ends its count. MUTATION: take any frame after such a
+    stop for the stopped turn's; absorb any end after such a stop - red."""
+    bridge, events = boot.run(CHAT)
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    assert _until(lambda: not bridge.busy)
+    bridge.submit_turn("do this instead")
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "Sure, here"})
+    assert _until(lambda: events.of("agent_chunk"))
+    assert _until(lambda: events.of("presence")[-1:] == [("talking", "")])
+    boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "Sure, here."})
+    assert _until(lambda: events.of("turn_finished"))
+    assert _until(lambda: not bridge.busy)
+
+
+def test_leaving_a_stopping_chat_resets_the_bar(boot):
+    """Stopping in A, then B (idle) is opened: the bar shows B, not A's stop. MUTATION: send
+    no presence on a switch - red."""
+    other = "web_chat-other-0002"
+    boot.service.chats[other] = []
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("stop_generation")
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    assert events.of("presence")[-1] == ("stopping", "")
+    bridge.load_session(other)
+    assert _until(lambda: bridge.session.id == other and bridge.send_refusal() == "")
+    assert _until(lambda: events.of("presence")[-1:] == [("idle", "")])
 
 
 def test_a_stop_goes_only_to_the_chat_on_screen(boot):
@@ -229,7 +328,7 @@ def test_acknowledgement_is_not_the_end(boot):
     assert events.of("system_note") == [(STOPPED_NOTE + STOPPED_DROPPED_NOTE,)]
     names = events.names()
     assert names.index("system_note") > names.index("turn_finished")
-    assert events.of("presence")[-1] == ("idle", "")
+    assert _until(lambda: events.of("presence")[-1:] == [("idle", "")])
 
 
 def test_subagents_kept_clause(boot):
@@ -327,6 +426,55 @@ def test_a_stopped_reply_stays_one_bubble_on_screen(attached_app):
         assert [type(w).__name__ for w in kids] == ["AgentMessage", "SystemNote"], kids
         assert "Stopped." in str(kids[1].render())
     _run(app, drive)
+
+
+def test_a_bubble_mounted_while_stopping_breathes(attached_app):
+    """esc before any text: the bubble that opens during the stop gets the same "waiting"
+    animation as a live one, never the raw state the avatar cannot draw. MUTATION: hand the
+    raw presence to a newly mounted bubble - red."""
+    from vaf.cli.tui_app.widgets import AgentMessage
+    app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
+    service.silent.add("stop_generation")
+
+    async def drive(pilot):
+        await pilot.pause()
+        before = len(app.query(AgentMessage))
+        bridge.submit_turn("go on")
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: _stops(service))
+        service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                      "role": "assistant", "content": "Once"})
+        assert await _settle(pilot, lambda: len(app.query(AgentMessage)) == before + 1)
+        assert app.query(AgentMessage).last().avatar._state == "waiting"
+    _run(app, drive)
+
+
+def test_the_state_word_stays_on_a_narrow_bar(attached_app):
+    """At 40 columns the bar keeps "stopping" visible: the model chip gives way, and a long
+    session name is cut. MUTATION: keep the chip whatever the width; never cut the name -
+    red."""
+    import re
+
+    from rich.cells import cell_len
+    from vaf.cli.tui_app.widgets import TopBar
+    app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
+    service.silent.add("stop_generation")
+
+    def plain(markup):
+        return re.sub(r"\[[^\]]*\]", "", markup)
+
+    async def drive(pilot):
+        await pilot.pause()
+        top = app.query_one("#topbar", TopBar)
+        top.session_name = "A rather long chat name about the sea and the shore"
+        bridge.submit_turn("go on")
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: "stopping" in top._shown_left)
+        left = plain(top._shown_left)
+        assert left.rstrip().endswith("stopping") and "…" in left
+        assert top._shown_right == ""
+        assert cell_len(left) <= top._left.size.width, (left, top._left.size.width)
+    _run(app, drive, size=(40, 24))
 
 
 def test_escape_keeps_its_other_meanings(attached_app):

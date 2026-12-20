@@ -236,6 +236,13 @@ class TuiEvents:
         getattr(self._app, name)(*args)
 
 
+def _avatar_state(presence: str) -> str:
+    """The avatar's animation for a presence state, for every avatar that paints one (the
+    live bubble's and a bubble mounted later): `stopping`, which the avatar does not draw,
+    breathes as `waiting`."""
+    return "waiting" if presence == "stopping" else presence
+
+
 def _room_clock(ts) -> str:
     """A frame's wall clock as HH:MM for the head row.
 
@@ -668,7 +675,7 @@ class VafApp(App):
             if self._avatar_host is not None:
                 self._avatar_host.set_avatar_visible(False)
             widget.set_avatar_visible(True)
-            widget.avatar.set_state(self._presence_state)
+            widget.avatar.set_state(_avatar_state(self._presence_state))
             self._avatar_host = widget
 
     def _banner_facts(self):
@@ -721,7 +728,7 @@ class VafApp(App):
         # says so instead of a transcript note, which would seal the live reply's bubble.
         top.stopping = state == "stopping"
         if self._avatar_host is not None:
-            self._avatar_host.avatar.set_state("waiting" if state == "stopping" else state)
+            self._avatar_host.avatar.set_state(_avatar_state(state))
 
     def set_context(self, used: int, total: int) -> None:
         self.query_one("#contextbar", ContextBar).set_usage(used, total)

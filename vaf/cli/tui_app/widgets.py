@@ -13,6 +13,7 @@ import itertools
 import random
 import time
 
+from rich.cells import cell_len
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -641,21 +642,27 @@ class TopBar(Horizontal):
                                               pause=not self.working)
         self.refresh_line()
 
+    # The plain cells around the session name and of the mic mark, for the fit below.
+    _LEFT_FIXED = cell_len(" ● VAF  │  ") + 2
+    _MIC_CELLS = cell_len("◉ mic  │  ")
+
     def refresh_line(self) -> None:
         dot_color = next(self._pulse) if self.working else WHITE
         if self.disconnected:
-            state = "[$error]disconnected[/]"
+            word, colour = "disconnected", "$error"
         elif self.stopping:
-            state = "[$warning]stopping[/]"
+            word, colour = "stopping", "$warning"
         elif self.working:
-            state = "[$vaf-muted]working[/]"
+            word, colour = "working", "$vaf-muted"
         else:
-            state = "[$text-disabled]ready[/]"
+            word, colour = "ready", "$text-disabled"
+        state = f"[{colour}]{word}[/]"
+        name, show_right = self._fit(word)
         mic = (f"[$success]◉[/] [$vaf-muted]mic[/]  [$text-disabled]│[/]  "
                if self.mic_on else "")
         left = (f" [{dot_color}]●[/] [bold $text]VAF[/]  [$text-disabled]│[/]  "
-                f"[$text]{_escape(self.session_name)}[/]  {state}")
-        right = f"{mic}[$vaf-muted]{_escape(self.model_chip)}[/]"
+                f"[$text]{_escape(name)}[/]  {state}")
+        right = f"{mic}[$vaf-muted]{_escape(self.model_chip)}[/]" if show_right else ""
         if left != self._shown_left:
             self._shown_left = left
             # layout=False: `#topbar-left` is `width: 1fr` in the one-row
@@ -666,6 +673,26 @@ class TopBar(Horizontal):
             # `#topbar-right` is `width: auto`: a new model chip changes its
             # width, so this one keeps the layout update.
             self._right.update(right)
+
+    def _fit(self, word: str):
+        """(session name, show the right half) so the state word stays on a narrow row: the
+        model chip (and the mic mark) give way when both halves do not fit, and a session
+        name that still does not fit is cut with an ellipsis. Before the first layout the
+        width is unknown and nothing is cut."""
+        name = str(self.session_name or "")
+        inner = self.size.width - 2          # `#topbar` has one cell of padding each side
+        if inner <= 0:
+            return name, True
+        left = self._LEFT_FIXED + cell_len(name) + cell_len(word)
+        right = (self._MIC_CELLS if self.mic_on else 0) + cell_len(str(self.model_chip or ""))
+        show_right = left + right <= inner
+        room = inner - self._LEFT_FIXED - cell_len(word)
+        if cell_len(name) > room:
+            name = _cut_cells(name, room)
+        return name, show_right
+
+    def on_resize(self, _event) -> None:
+        self.refresh_line()
 
     def watch_working(self, working: bool) -> None:
         if not self.is_mounted:
@@ -695,6 +722,20 @@ class TopBar(Horizontal):
     def watch_stopping(self, _: bool) -> None:
         if self.is_mounted:
             self.refresh_line()
+
+
+def _cut_cells(text: str, cells: int) -> str:
+    """`text` cut to at most `cells` terminal cells, the last one an ellipsis."""
+    if cells <= 1:
+        return ""
+    out, used = "", 0
+    for ch in text:
+        width = cell_len(ch)
+        if used + width > cells - 1:
+            break
+        out += ch
+        used += width
+    return out + "…"
 
 
 class TasksLine(Static):

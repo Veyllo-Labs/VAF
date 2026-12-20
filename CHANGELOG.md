@@ -122,6 +122,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   running and messages still waiting behind the reply are dropped too. Plain `vaf run` says that a
   reply there cannot be stopped yet. When the service refuses a request from the attached
   app, the app now names the request it refused instead of guessing which one it was.
+  On a narrow terminal the app's top bar keeps its state word (ready, working, stopping)
+  and gives up the model name first.
 - While the web interface waits to reload for a newer VAF because you are still typing,
   editing or waiting for a reply, a quiet line above the message box says that a newer
   version is ready.

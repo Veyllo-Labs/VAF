@@ -164,7 +164,11 @@ exchanges about 4,000. The idle animations therefore repaint with two rules
 
 The top bar's pulse runs only while the agent works, the same pause and resume
 the dot uses; session name, model chip and mic each have a watcher, so a change
-is on screen at once without a running timer. Measured headless with a fake
+is on screen at once without a running timer. The state word (ready, working,
+stopping, disconnected) stays visible on a narrow terminal: when the row cannot
+hold both halves, the model chip and the mic mark give way, and a session name
+that still does not fit is cut with an ellipsis (`TopBar._fit`, re-read on every
+resize). Measured headless with a fake
 agent, main-thread CPU in a 10 s idle window: 50 exchanges 53 % before, 1 %
 after (15 reflows a second before, none after); 200 exchanges 84 % before,
 0.5 % after; while the agent thinks without streaming, 50 exchanges 48 % before,
@@ -409,11 +413,22 @@ went with it and "Its sub-agents keep running." when a sub-agent runs (no scope 
 with the web Stop); when no round of the stopped turn was streaming, it is said at once.
 Until the stopped round has ended, the chat counts as stopping: a second press sends nothing
 (`/interrupt` says "Already stopping the reply." when no reply is open), since a second stop
-after the service cleared the flag would set it again for the next message. esc keeps every
-meaning it already has: it closes the completion menu, a modal screen and the focused
-sessions panel, and clears a text selection, and none of those presses stops the reply.
-Named boundary: a stop that lands just after the turn ended still sets the flag and stops
-the next message, the same race the web Stop button has.
+after the service cleared the flag would set it again for the next message. A stop pressed
+before any text of its turn showed cannot know at the answer whether that turn had already
+left the service's queue (it still sends its stop notice and its end) or was dropped from it
+(it sends nothing): "Stopped." is said at once, and the turn's late frames are known by the
+stop notice they carry, which makes the chat stopping again until that turn's end; that end
+takes nothing off a later message's count. Opening another chat ends what the bar showed
+for the one left: it shows the chat now on screen. esc keeps every meaning it already has:
+it closes the completion menu, a modal screen and the focused sessions panel, and clears a
+text selection, and none of those presses stops the reply. Named boundaries: a stop that
+lands just after the turn ended still sets the flag and stops the next message, the same
+race the web Stop button has. For a stop pressed before any text showed, a second press in
+the moment between the service clearing its flag and the stop notice reaching the terminal
+can still send a second stop; a tool card of that turn before its notice (a tool the model
+called without writing text first) lets a second press through while the service's flag is
+still set, which only sets it again; and an end whose text the service withheld (a
+credential in it) carries no notice and is counted as the later message's.
 
 **Named boundaries** (later parts of this lane): `model` and the engine and local-model
 switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,

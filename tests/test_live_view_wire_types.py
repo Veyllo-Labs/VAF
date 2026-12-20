@@ -336,6 +336,78 @@ def _every_publish_sends(tree: ast.AST, receiver: str, payload: str, anchor: str
                        "a payload the guard does not read can carry any key")
 
 
+_PARENTS: dict = {}
+
+
+def _parent_of(tree: ast.AST, node: ast.AST) -> ast.AST:
+    if id(tree) not in _PARENTS:
+        _PARENTS[id(tree)] = {child: parent for parent in ast.walk(tree)
+                              for child in ast.iter_child_nodes(parent)}
+    return _PARENTS[id(tree)].get(node)
+
+
+def _loads(scope: ast.AST, var: str) -> list:
+    """Every read of `var` (a name or `self.<attr>`) in `scope`."""
+    return [node for node in ast.walk(scope)
+            if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+            and ast.unparse(node) == var]
+
+
+def _is_test_of(node: ast.AST, parent: ast.AST) -> bool:
+    """`not var`, `var is None`, `var is not None`: a check that hands nothing on."""
+    if isinstance(parent, ast.UnaryOp) and isinstance(parent.op, ast.Not):
+        return True
+    return (isinstance(parent, ast.Compare) and parent.left is node
+            and all(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
+            and all(isinstance(c, ast.Constant) and c.value is None for c in parent.comparators))
+
+
+def _no_escape(tree: ast.AST, scope: ast.AST, var: str, receiver: str, anchor: str) -> None:
+    """The payload `var` is used only in ways the guard reads: a subscript, `.get(...)`, an
+    in-place change `_writes` judges, `len()` or `dict()` of it, a check, or the first
+    argument of `<receiver>.publish(...)`. An alias, a helper, a lambda or `dict.update(var,
+    ...)` hands it to code the guard does not follow, and fails. Named boundary: a write
+    reached without naming the variable (`self.__dict__["_doc_state"]`, `vars(self)`,
+    `setattr` or `getattr` with a computed name, `exec`) is not followed; no producer uses one,
+    and each would be a deliberate evasion rather than a slip."""
+    bad = []
+    for node in _loads(scope, var):
+        parent = _parent_of(tree, node)
+        grand = _parent_of(tree, parent)
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            continue
+        if isinstance(parent, ast.Attribute) and parent.value is node and (
+                parent.attr in _MUTATORS
+                or (parent.attr == "get" and isinstance(grand, ast.Call) and grand.func is parent)):
+            continue
+        if isinstance(parent, ast.Call) and node in parent.args and (
+                ast.unparse(parent.func) in ("len", "dict")
+                or (isinstance(parent.func, ast.Attribute) and parent.func.attr == "publish"
+                    and ast.unparse(parent.func.value) == receiver and parent.args[0] is node)):
+            continue
+        if _is_test_of(node, parent):
+            continue
+        bad.append(f"line {node.lineno}: {ast.unparse(parent)}")
+    assert not bad, f"{anchor}: {var} escapes the guard: {bad}"
+
+
+def _publisher_stays(tree: ast.AST, scope: ast.AST, receiver: str, anchor: str) -> None:
+    """The publisher is used only as `<receiver>.publish(...)` (or checked for None): an
+    alias, `getattr(<receiver>, "publish")` or a helper that is handed it could publish a
+    payload no anchor reads."""
+    bad = []
+    for node in _loads(scope, receiver):
+        parent = _parent_of(tree, node)
+        if (isinstance(parent, ast.Attribute) and parent.attr == "publish"
+                and isinstance(_parent_of(tree, parent), ast.Call)
+                and _parent_of(tree, parent).func is parent):
+            continue
+        if _is_test_of(node, parent):
+            continue
+        bad.append(f"line {node.lineno}: {ast.unparse(parent)}")
+    assert not bad, f"{anchor}: the publisher {receiver} escapes the guard: {bad}"
+
+
 def _payload_keys(rel: str, kind: str, func_name: str) -> set:
     """The `payload = {...}` anchors (coder, research): the literal is built once, never
     written again, and is what every publish of the view's publisher sends."""
@@ -344,7 +416,10 @@ def _payload_keys(rel: str, kind: str, func_name: str) -> set:
     func = _function(tree, func_name, anchor)
     keys = _keys(_assigned_dict(func, "payload", anchor), anchor)
     _built_once(func, "payload", anchor)
-    _every_publish_sends(tree, _publisher_of(tree, kind, anchor), "payload", anchor)
+    receiver = _publisher_of(tree, kind, anchor)
+    _no_escape(tree, func, "payload", receiver, anchor)
+    _publisher_stays(tree, tree, receiver, anchor)
+    _every_publish_sends(tree, receiver, "payload", anchor)
     return keys
 
 
@@ -367,21 +442,55 @@ def _document_keys() -> set:
     assert binds == 1, f"{anchor}: self._doc_state is bound {binds} times, expected once"
     extra = later - keys
     assert not extra, f"{anchor}: keys written later that the literal does not hold: {extra}"
-    # The publish copies the state through two local aliases; both stay unwritten.
+    _no_escape(tree, tree, "self._doc_state", "", anchor)
+    # The publish copies the state through two local aliases in _emit_doc_state, and
+    # _on_section_stream bumps a word count through a third. Every `getattr(self,
+    # "_doc_state")` is such an alias, held to the same rules, or a direct `.get(...)` read.
     emit_anchor = "vaf/tools/document_agent.py _emit_doc_state"
     emit = _function(tree, "_emit_doc_state", emit_anchor)
     assert _publisher_of(tree, "document_state", anchor) == "self._doc_pub"
-    for alias, source in (("state", 'getattr(self, "_doc_state", None)'),
-                          ("pub", 'getattr(self, "_doc_pub", None)')):
-        bound = [node for node in ast.walk(emit) if isinstance(node, ast.Assign)
-                 and [ast.unparse(t) for t in node.targets] == [alias]]
-        assert len(bound) == 1 and ast.unparse(bound[0].value) == source.replace('"', "'"), (
-            f"anchor lost: {emit_anchor} ({alias} = {source})")
-        _built_once(emit, alias, emit_anchor)
+    aliases = {"_doc_state": [], "_doc_pub": []}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "getattr"
+                and len(node.args) >= 2 and ast.unparse(node.args[0]) == "self"
+                and isinstance(node.args[1], ast.Constant) and node.args[1].value in aliases):
+            continue
+        parent = _parent_of(tree, node)
+        grand = _parent_of(tree, parent)
+        if (node.args[1].value == "_doc_state" and isinstance(parent, ast.Attribute)
+                and parent.attr == "get" and isinstance(grand, ast.Call) and grand.func is parent):
+            continue
+        assert (isinstance(parent, ast.Assign) and len(parent.targets) == 1
+                and isinstance(parent.targets[0], ast.Name)), (
+            f"{anchor}: {ast.unparse(parent)} at line {node.lineno} hands the state on")
+        func = next(up for up in _ancestors(tree, parent)
+                    if isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        aliases[node.args[1].value].append((parent.targets[0].id, func))
+    assert [(name, func.name) for name, func in aliases["_doc_pub"]] == [("pub", "_emit_doc_state")], (
+        f"anchor lost: {emit_anchor} (pub = getattr(self, '_doc_pub', None))")
+    assert ("state", emit) in aliases["_doc_state"], (
+        f"anchor lost: {emit_anchor} (state = getattr(self, '_doc_state', None))")
+    for name, func in aliases["_doc_state"]:
+        where = f"vaf/tools/document_agent.py {func.name}"
+        binds, later = _writes(func, name, where)
+        assert binds == 1, f"{where}: {name} is bound {binds} times, expected once"
+        assert not later - keys, f"{where}: keys written through {name}: {later - keys}"
+        _no_escape(tree, func, name, "pub" if func is emit else "", where)
+    _built_once(emit, "state", emit_anchor)
+    _built_once(emit, "pub", emit_anchor)
+    _publisher_stays(tree, emit, "pub", emit_anchor)
+    _publisher_stays(tree, tree, "self._doc_pub", anchor)
     _every_publish_sends(tree, "pub", "dict(state)", emit_anchor)
     assert not _publish_firsts(tree, "self._doc_pub"), (
         f"{anchor}: a publish on self._doc_pub that bypasses _emit_doc_state")
     return keys
+
+
+def _ancestors(tree: ast.AST, node: ast.AST):
+    while node is not None:
+        node = _parent_of(tree, node)
+        if node is not None:
+            yield node
 
 
 def _own_returns(func: ast.AST) -> list:
@@ -409,8 +518,10 @@ def _librarian_keys() -> set:
     emit = _function(tree, "_emit_librarian_state", emit_anchor)
     binds, stamped = _writes(emit, "state", emit_anchor)
     assert binds == 1 and stamped, f"anchor lost: {emit_anchor}"
-    _every_publish_sends(tree, _publisher_of(tree, "librarian_state", anchor), "state",
-                         emit_anchor)
+    receiver = _publisher_of(tree, "librarian_state", anchor)
+    _no_escape(tree, emit, "state", receiver, emit_anchor)
+    _publisher_stays(tree, tree, receiver, anchor)
+    _every_publish_sends(tree, receiver, "state", emit_anchor)
     return _keys(returned[0], anchor) | stamped
 
 
@@ -422,6 +533,15 @@ def _browser_keys() -> set:
     assert len(returned) == 1, f"anchor lost: {anchor} ({len(returned)} returned dicts)"
     others = [node.lineno for node in _own_returns(func) if not isinstance(node.value, ast.Dict)]
     assert not others, f"{anchor}: a return that is not the literal at lines {others}"
+    # The port's publish is only ever called here: an alias of it could send browser_state
+    # under a name the scan below does not know.
+    handed = [f"line {node.lineno}: {ast.unparse(_parent_of(tree, node))}"
+              for node in ast.walk(tree)
+              if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+              and (node.id if isinstance(node, ast.Name) else node.attr) == "publish"
+              and not (isinstance(_parent_of(tree, node), ast.Call)
+                       and _parent_of(tree, node).func is node)]
+    assert not handed, f"{anchor}: publish escapes the guard: {handed}"
     # Every browser_state the module publishes is that function's result, passed straight on.
     sent = [node.args[2] if len(node.args) > 2 else None for node in ast.walk(tree)
             if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "publish"
@@ -440,6 +560,7 @@ def _learn_keys() -> set:
     tree = _tree_of("vaf/tools/learn_job.py")
     _function(tree, "run_learn_job", anchor)
     receiver = _publisher_of(tree, "learn_state", anchor)
+    _publisher_stays(tree, tree, receiver, anchor)
     firsts = _publish_firsts(tree, receiver)
     assert firsts, f"anchor lost: {anchor}"
     # Each frame is a literal at the call: a variable there could carry any key.
@@ -510,37 +631,80 @@ def _page_branch(src: str, kind: str) -> str:
     return src[start:end if end != -1 else len(src)]
 
 
-def _strip_comments(src: str) -> str:
-    """TypeScript text without its `//` and `/* */` comments: a field named in a comment is
-    no read. Strings and template literals are kept as they are, so a `//` inside one (a
-    URL) is not taken for a comment. Named boundary: a regular expression literal that holds
-    `//` or `/*` is not recognised; the branches scanned here hold none."""
-    out, i, n, quote = [], 0, len(src), None
+# An index into the frame that a string literal follows: `data[` or `data?.[`.
+_INDEX_OPEN = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[\s*$")
+_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+def _code_text(src: str) -> str:
+    """The code of TypeScript text, without what only looks like a read: `//` and `/* */`
+    comments are dropped, and so is the text of every string and template literal, so a field
+    named in a comment, a log line or a label is no read. Kept: the expressions inside a
+    template's `${...}`, which are code, and a string that is the identifier index of
+    `data['x']`, which is a read. Named boundary: a regular expression literal that holds a
+    quote, `//` or `/*` is not recognised; the branches scanned here hold none.
+
+    The stack holds one frame per open literal or template expression: ("code", depth) for
+    code (depth counts the braces opened inside a `${`), ("str", quote) and ("tmpl", None)."""
+    out, i, n = [], 0, len(src)
+    stack = [("code", 0)]
     while i < n:
+        mode, extra = stack[-1]
         ch = src[i]
-        if quote:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(src[i + 1])
+        if mode == "code":
+            if src.startswith("//", i):
+                end = src.find("\n", i)
+                i = n if end == -1 else end
+            elif src.startswith("/*", i):
+                end = src.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                out.append(" ")
+            elif ch in "'\"":
+                end, j = None, i + 1
+                while j < n:
+                    if src[j] == "\\":
+                        j += 2
+                        continue
+                    if src[j] == ch or src[j] == "\n":
+                        end = j
+                        break
+                    j += 1
+                end = n if end is None else end
+                body = src[i + 1:end]
+                keep = bool(_INDEX_OPEN.search("".join(out[-40:]))) and _IDENTIFIER.fullmatch(body)
+                out.append(ch + (body if keep else "") + ch)
+                i = end + 1
+            elif ch == "`":
+                stack.append(("tmpl", None))
+                out.append("`")
+                i += 1
+            elif ch == "{" and len(stack) > 1:
+                stack[-1] = ("code", extra + 1)
+                out.append(ch)
+                i += 1
+            elif ch == "}" and len(stack) > 1:
+                if extra == 0:
+                    stack.pop()          # back into the template's text
+                else:
+                    stack[-1] = ("code", extra - 1)
+                out.append(ch)
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+        else:  # template text: dropped, except the expressions inside it
+            if ch == "\\":
                 i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-        elif ch in "'\"`":
-            quote = ch
-            out.append(ch)
-            i += 1
-        elif src.startswith("//", i):
-            end = src.find("\n", i)
-            i = n if end == -1 else end
-        elif src.startswith("/*", i):
-            end = src.find("*/", i + 2)
-            i = n if end == -1 else end + 2
-            out.append(" ")
-        else:
-            out.append(ch)
-            i += 1
+            elif ch == "`":
+                stack.pop()
+                out.append("`")
+                i += 1
+            elif src.startswith("${", i):
+                stack.append(("code", 0))
+                out.append("${")
+                i += 2
+            else:
+                i += 1
     return "".join(out)
 
 
@@ -552,22 +716,64 @@ _UNREADABLE = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\
                          r"|\.\.\.\s*data\b|\}\s*=\s*data\b")
 
 
+def _reads_of(text: str) -> set:
+    return {match.group(1) or match.group(3) for match in _READ.finditer(_code_text(text))}
+
+
+def _unreadable_of(text: str) -> list:
+    return [match.group(0) for match in _UNREADABLE.finditer(_code_text(text))]
+
+
 def _page_reads(kind: str) -> set:
-    branch = _strip_comments(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
-    return {match.group(1) or match.group(3) for match in _READ.finditer(branch)}
+    """The fields page.tsx's `<kind>` branch reads. Named boundary: `(data as any).x`,
+    `data!.x`, `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d =>
+    d.x)(data)`) are not seen. They can only ADD a read the reads-only check misses; a
+    declared field the rebuild leaves out still fails the TypeScript build, because the state
+    types are DeclaredView."""
+    return _reads_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
 
 
 def _page_unreadable(kind: str) -> list:
-    branch = _strip_comments(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
-    return [match.group(0) for match in _UNREADABLE.finditer(branch)]
+    return _unreadable_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
+
+
+# The page scan's rows: a snippet, the fields it reads, whether it holds an unnamed read.
+_SCAN_ROWS = [
+    ("phases: Array.isArray(data.phases) ? data.phases : []", {"phases"}, False),
+    # The fallback plus a string that only names the field: the field is dropped.
+    ("phases: prev.coder?.phases ?? [], _s: 'data.phases',", set(), False),
+    ('console.debug("data[\'phases\']"); x: prev.x', set(), False),
+    ("phases: prev.coder?.phases ?? [], // data.phases", set(), False),
+    ("phases: prev.coder?.phases ?? [], /* data.phases */", set(), False),
+    ("label: `data.phases ${n}`", set(), False),
+    ("label: `step ${data.step} of ${data.maxSteps}`", {"step", "maxSteps"}, False),
+    ("label: `${ok ? 'data.x' : data.y} ${`${data.z}`}`", {"y", "z"}, False),
+    ("label: `${ {a: data.a}.a }` + data.b", {"a", "b"}, False),
+    ("x: data['phases'], y: data?.['loop'], z: data?.stage", {"phases", "loop", "stage"}, False),
+    ("url: 'http://host' + data.url, q: \"it's\" + data.task", {"url", "task"}, False),
+    ("x: data[key]", set(), True),
+    ("x: data['a-b']", set(), True),
+    ("x: {...data}", set(), True),
+    ("const { stage } = data;", set(), True),
+    ("x: meta.data.x, y: metadata.y", set(), False),
+]
+
+
+@pytest.mark.parametrize("text,reads,unreadable", _SCAN_ROWS)
+def test_the_page_scan_reads_code_only(text: str, reads: set, unreadable: bool) -> None:
+    """A field named in a comment, a string or a template's text is no read; a real read in
+    any spelling is. MUTATIONS: keep string text in _code_text - the string rows go red;
+    drop the `${...}` expressions with the template text - the template rows go red."""
+    assert _reads_of(text) == reads
+    assert bool(_unreadable_of(text)) is unreadable
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_forwards_every_declared_field(kind: str) -> None:
-    """A field named only in a comment is no read. MUTATIONS: delete the `phases:` line of the
-    coder_state branch - red; keep it as `phases: prev.coder?.phases ?? [], // data.phases`
-    - red; add "elapsed" to the declaration and to coder.py's payload but not to the page -
-    red."""
+    """A field named only in a comment or a string is no read. MUTATIONS: delete the `phases:`
+    line of the coder_state branch - red; keep it as `phases: prev.coder?.phases ?? [], //
+    data.phases` or with `_s: 'data.phases'` beside it - red; add "elapsed" to the
+    declaration and to coder.py's payload but not to the page - red."""
     missing = set(VAF_LIVE_VIEW_FIELDS[kind]) - _page_reads(kind)
     assert not missing, (
         f"web/app/page.tsx's {kind} branch does not read {sorted(missing)}: the field-by-field "

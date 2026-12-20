@@ -271,18 +271,22 @@ def test_a_dialog_that_mounts_with_its_child_open_keeps_the_opener(browser_page)
     """The outer dialog mounts with a child already open, so the child registers first and
     records the opener outside: the opener moves to the outermost dialog. Closing the child
     keeps focus inside the outer one, closing the outer one gives it back; also three deep.
-    MUTATION: leave the opener with the child - red."""
+    MUTATION: leave the opener with the child - red; copy it to the outer one without clearing
+    it on the child (focus flashes outside before it is pulled back) - red."""
     page = browser_page("<button id='opener'>o</button><div id='outer' role='dialog' tabindex='-1'>"
                         "<button id='ob'>b</button><div id='child' role='dialog' tabindex='-1'>"
                         "<button id='cb'>c</button><div id='grand' role='dialog' tabindex='-1'>"
                         "<button id='gb'>g</button></div></div></div>")
     _do(page, "$('opener').focus(); window.offGrand = df.registerDialog($('grand'));"
-              "window.offChild = df.registerDialog($('child')); window.offOuter = df.registerDialog($('outer'));")
+              "window.offChild = df.registerDialog($('child')); window.offOuter = df.registerDialog($('outer'));"
+              "window.__outside = 0; $('opener').addEventListener('focus', () => { window.__outside += 1; });")
     assert page.evaluate("at()") == "grand"
     _do(page, "$('grand').remove(); offGrand();")
     assert page.evaluate("at()") == "child"
     _do(page, "$('child').remove(); offChild();")
     assert page.evaluate("at()") == "outer"
+    # The inner ones gave their opener away: closing them never sent focus outside first.
+    assert page.evaluate("window.__outside") == 0
     _do(page, "$('outer').remove(); offOuter();")
     assert page.evaluate("at()") == "opener"
 
@@ -535,7 +539,7 @@ def test_every_dialog_holds_its_focus():
     none of the thirteen binds an Escape layer (Escape stayed as it was).
     MUTATIONS: remove `aria-modal` from one root - red; remove the hook call from one wizard -
     red; a new component claiming aria-modal without the hook - red; the chat deletion without
-    its registration - red."""
+    its registration - red; its title id renamed away from its `aria-labelledby` - red."""
     for rel in _THIRTEEN + _ALREADY_MODAL:
         src = (WEB / rel).read_text(encoding="utf-8")
         assert "import { useDialogFocus } from '@/hooks/useDialogFocus';" in src, rel
@@ -549,6 +553,9 @@ def test_every_dialog_holds_its_focus():
             ref = re.search(r"\bref=\{(\w+)\}", tag)
             assert ref, (rel, tag)
             assert re.search(r"useDialogFocus\(%s, " % ref.group(1), src), (rel, ref.group(1))
+            # A dialog named by its title points at an id that exists, once.
+            for label in re.findall(r'aria-labelledby="([^"]+)"', tag):
+                assert src.count(f'id="{label}"') == 1, (rel, label)
     page = (WEB / "app" / "page.tsx").read_text(encoding="utf-8")
     assert "useDialogFocus(chatDeleteRef, !!chatToDelete, { initialFocus: chatDeleteCancelRef });" in page
     for rel in _THIRTEEN:

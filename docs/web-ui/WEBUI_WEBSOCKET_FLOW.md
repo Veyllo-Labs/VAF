@@ -419,7 +419,8 @@ name the snapshot's digest.
   every literal type the web UI sends to be).
 - **Error frames.** `{"type": "error", "code": "<code>", "message": "<text>", "command":
   "<type>"}`, built by `error_frame` (which refuses an unregistered code, and a `command` that
-  is not a registered client type); `room_rate` adds `client_id`. `command` names the client
+  is not a registered client type); `room_rate` adds `client_id`, and the two answers of
+  `artifact_edit` add `sessionId` (the chat the save was for). `command` names the client
   type the frame answers, so a client with several requests in flight knows which one was
   refused; the gate's two answers (`unknown_type`, `bad_frame`) carry none, because they never
   echo what they refused. A client
@@ -1322,12 +1323,15 @@ name the snapshot's digest.
 - `state_full` (`{ data }`, `data` = `{ status, last_message, tasks, system_metrics }`): sent by
   `WebInterfaceManager.connect` right after `auth_state`. It carries no log lines and no chat
   content; the web UI does not handle it.
-- `error` (`{ code, message, command }`, plus `client_id` for `room_rate`; no `command` on the
-  gate's two answers): a refused command or a frame the gate refused, to the asking socket only;
-  the codes are in [Version, registry and errors](#version-registry-and-errors). The page reads
-  `room_rate` and runs its reconnect fallback for a chat it asked for again; it shows no other
-  error text. Of the answer frames' codes, the page reads `busy` on `stt_error`, compared
-  through `WsErrorCode`.
+- `error` (`{ code, message, command }`, plus `client_id` for `room_rate` and `sessionId` for
+  the two `artifact_edit` answers; no `command` on the gate's two answers): a refused command
+  or a frame the gate refused, to the asking socket only; the codes are in
+  [Version, registry and errors](#version-registry-and-errors). The page reads `room_rate`,
+  turns the artifact editor's "Saving…" of the chat named by an `artifact_edit` answer into "Not saved" (that
+  frame passes its filter of other chats' frames, and for a chat that is not open nothing else
+  runs), and runs its reconnect fallback for a chat it asked for again; it shows no other error
+  text. Of the answer frames' codes, the page reads `busy` on `stt_error`, compared through
+  `WsErrorCode`.
 - `generation_stopped` (`{ sessionId, subagentsKept }`): answers `stop_generation` on the
   asking socket. The page ends the chat's loading state and its queue line.
 - `sidebar_documents_restored` (`{ contents, sessionId }`, each entry without its `data`):

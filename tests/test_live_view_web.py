@@ -948,8 +948,9 @@ def test_the_artifact_word_follows_the_save():
     chat it names (its window when open, else its kept view) from "saving" to "not_saved" and
     touches no other word. MUTATION: leave the kept view untouched for a left chat - red; mark
     "not_saved" on any error frame - red; mark the open chat whatever the frame names - red;
-    drop the frame at the session filter - red; an English status literal back in page.tsx -
-    red; the window shown the token - red."""
+    drop the frame at the session filter - red; let a chat that is not open run on into the
+    rest of the branch - red; an English status literal back in page.tsx - red; the window shown
+    the token - red."""
     src = _page()
     mark = _between(src, "const markArtifactSave = (target: ArtifactSaveOutcome) => {", "\n    };")
     assert "if (target.inOpenChat) {\n            setSubAgentState(prev => ({ ...prev, artifactStatus: target.state }));" in mark
@@ -962,6 +963,9 @@ def test_the_artifact_word_follows_the_save():
             "                                ? { ...prev, artifactStatus: 'not_saved' } : prev);") in branch
     assert "if (failed.sessionId && kept?.artifactStatus === 'saving') {" in branch
     assert "sessionSubAgentStates.current[failed.sessionId] = { ...kept, artifactStatus: 'not_saved' };" in branch
+    # For a chat that is not open nothing else of the branch runs (not the reconnect fallback).
+    assert ("artifactStatus: 'not_saved' };\n                            }\n"
+            "                            return;\n                        }\n                    }") in branch
     # The frame of a chat that is not open passes the page's session filter to get here.
     gate = _between(src, "const crossSessionAllowed = (", ");")
     assert "(data.type === 'error' && data.command === 'artifact_edit')" in gate
@@ -1334,13 +1338,19 @@ def test_a_finished_workflow_closes_only_its_own_chats_panel():
 def test_the_docs_name_the_artifact_answer():
     """The protocol doc says a failed artifact save is answered (not "only logged") and what the
     editor's word does; the UI doc has the dialog focus section and the refusal wording.
-    MUTATION: restore the old "only logged" sentence - red."""
+    MUTATION: restore the old "only logged" sentence - red; the error frame's field list without
+    `sessionId` - red."""
     flow = " ".join((ROOT / "docs" / "web-ui" / "WEBUI_WEBSOCKET_FLOW.md").read_text(encoding="utf-8").split())
     line = _between(flow, "- `artifact_edit` (`{ sessionId?, file, code, source? }`)", "- `get_autosuggest`")
     assert ('"code":"failed","message":"The artifact could not be saved","command":"artifact_edit",'
             '"sessionId":"<the chat>"}') in line
     assert "only logged: no reply" not in line and "save is only logged" not in line
     assert "`refusalText` in `web/lib/wsRefusal.ts`" in flow
+    frames = _between(flow, "- **Error frames.**", "A client decides")
+    assert "the two answers of `artifact_edit` add `sessionId`" in frames
+    error = _between(flow, "- `error` (`{ code, message, command }`", "- `generation_stopped`")
+    assert "`sessionId` for the two `artifact_edit` answers" in error
+    assert "named by an `artifact_edit` answer into \"Not saved\"" in error
     assert "\"Not saved\" for a save that could not leave" in flow
     ui = (ROOT / "docs" / "web-ui" / "WEB_UI.md").read_text(encoding="utf-8")
     section = _between(ui, "### Dialog focus", "### Confirm Dialog")

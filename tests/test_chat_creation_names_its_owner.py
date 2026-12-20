@@ -433,33 +433,64 @@ def test_the_report_viewer_still_stores_into_an_existing_chat(store, report):
 # ── T5: the document panel, through the real /ws handler ─────────────────────────────────
 
 SENTINEL = "yellow012345"    # an id with no file; clearing it ends every read below
+EARLIER = "chat_earlier"     # a readable chat the socket attaches to first
 
 
 @pytest.fixture
-def panel(web, monkeypatch):
-    """The web fixture with converted documents and a record of what gets indexed."""
-    _sidebar(monkeypatch)
-    indexed = []
+def panel(web, monkeypatch, tmp_path):
+    """The web fixture with indexing on, each chat's uploads in a scratch folder, and a
+    converter that saves every upload there as the real one does and records its calls.
+    `panel.during[sid]` runs while that chat's documents are converted."""
+    import vaf.core.config as config_mod
+    import vaf.core.session as session_mod
+    import vaf.memory.attachment_rag as attachment_rag
+    real_get = config_mod.Config.get.__func__
+
+    def _get(cls, key, default=None):
+        if key == "attachment_rag_enabled":
+            return True
+        return real_get(cls, key, default)
+    monkeypatch.setattr(config_mod.Config, "get", classmethod(_get))
+
+    def _folder(session_id, user_scope_id=None, create=True):
+        folder = tmp_path / "uploads" / str(user_scope_id) / session_id
+        if create:
+            folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    monkeypatch.setattr(session_mod, "get_session_attachments_dir", _folder)
+
+    converted, during, indexed = [], {}, []
+
+    async def _contents(docs, *, session_id=None, user_scope_id, notify=None):
+        converted.append(session_id)
+        out = []
+        for doc in docs:
+            path = _folder(session_id, user_scope_id) / f"1_ab12cd34_{doc['name']}"
+            path.write_bytes(b"hi")
+            out.append({"name": doc["name"], "content": "notes as text", "data": "aGk=",
+                        "path": str(path)})
+        if session_id in during:
+            during[session_id]()
+        return out
+    monkeypatch.setattr(web.server, "process_files_to_sidebar_list", _contents)
 
     async def _quiet(*args, **kwargs):
         return None
     monkeypatch.setattr(web.server, "_notify_attachment_index", _quiet)
-    import vaf.memory.attachment_rag as attachment_rag
     monkeypatch.setattr(attachment_rag, "clear_session_attachments_async", _quiet)
     monkeypatch.setattr(web.server, "_spawn_attachment_index",
                         lambda manager, sid, scope, contents: indexed.append(sid))
-    web.indexed = indexed
+    web.converted, web.during, web.indexed, web.folder = converted, during, indexed, _folder
     return web
 
 
-def _attach(ws, sid, timeout=10.0):
+def _attach(ws, sid, name="notes.txt", timeout=10.0):
     """Send one document for `sid`, then a clear for SENTINEL, and return the document
     panel's answers for `sid` up to the sentinel's answer. Commands on one socket are handled
     in order, so whatever the first command answers (also a second frame after a refusal)
     arrives before it."""
-    _drain(ws)
     ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": sid,
-                             "documents": [{"name": "notes.txt", "data": "aGk=",
+                             "documents": [{"name": name, "data": "aGk=",
                                             "mimeType": "text/plain"}]}))
     ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": SENTINEL,
                              "documents": []}))
@@ -482,17 +513,32 @@ def _attach(ws, sid, timeout=10.0):
             and str(m.get("type", "")).startswith("sidebar_documents")]
 
 
+def _stored_chat(mgr, sid, owner, message="keep me", name="Stored"):
+    s = mgr.new(name=name, user_scope_id=owner)
+    s.id = sid
+    s.add_message("user", message)
+    mgr.save(s, sync_state=False)
+    return _file(mgr, sid).read_bytes()
+
+
 def _empty_file(mgr, sid, owner) -> bytes:
     """A stored chat whose file was then truncated to 0 bytes (a crash before atomic writes)."""
-    s = mgr.new(name="Truncated", user_scope_id=owner)
-    s.id = sid
-    s.add_message("user", "a line the truncation lost")
-    mgr.save(s, sync_state=False)
+    _stored_chat(mgr, sid, owner, message="a line the truncation lost")
     _file(mgr, sid).write_bytes(b"")
     with pytest.raises(Exception) as err:
         mgr.load(sid, restore_state=False, repoint=False)
     assert not isinstance(err.value, FileNotFoundError)
     return b""
+
+
+def _sidebar_names(mgr, sid):
+    stored = mgr.load(sid, restore_state=False, repoint=False)
+    return [d["name"] for d in (stored.runtime_state or {}).get("sidebar_documents", [])]
+
+
+def _uploads(panel, sid, scope):
+    folder = panel.folder(sid, scope, create=False)
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
 
 def _assert_refused(frames, sid):
@@ -504,18 +550,25 @@ def _assert_refused(frames, sid):
 @pytest.mark.parametrize("damage", ["damaged", "empty"])
 def test_the_document_panel_leaves_an_unreadable_chat_alone(panel, damage):
     """The machine owner passes the ownership gate for a file that cannot be read (the gate
-    refuses only accounts), so the handler itself must refuse before it writes. Bob's file
-    is the case the decryption error calls intact and recoverable.
-    MUTATIONS: build `Session(id=session_id, ...)` with the caller's scope in the except - red
-    (the bytes change); drop the `continue` - red (a second answer, or a write into the chat
-    loaded earlier on the socket)."""
+    refuses only accounts), so the handler itself must refuse, before it converts or saves
+    anything. Bob's file is the case the decryption error calls intact and recoverable. The
+    socket stored a list into another chat first, and that chat keeps it.
+    MUTATIONS: build `Session(id=session_id, ...)` with the caller's scope instead of
+    refusing - red (the bytes change); drop the look before the conversion - red (the
+    upload is converted and saved for a list that is never stored)."""
     sid = "red654321"
+    _stored_chat(panel.store, EARLIER, BOB)
     raw = (_unreadable(panel.store, sid, owner=BOB) if damage == "damaged"
            else _empty_file(panel.store, sid, owner=BOB))
     with _connect(ADMIN, "owner") as ws:
-        frames = _attach(ws, sid)
+        _drain(ws)
+        assert [m["type"] for m in _attach(ws, EARLIER, "first.txt")] == ["sidebar_documents_set"]
+        frames = _attach(ws, sid, "second.txt")
     assert _file(panel.store, sid).read_bytes() == raw, "the unreadable chat was overwritten"
     _assert_refused(frames, sid)
+    assert _sidebar_names(panel.store, EARLIER) == ["first.txt"], "the refused list went elsewhere"
+    assert panel.converted == [EARLIER], "a refused document was converted"
+    assert _uploads(panel, sid, ADMIN) == [], "a refused upload was saved"
     assert sid not in panel.indexed, "a refused document was indexed"
 
 
@@ -525,10 +578,38 @@ def test_an_account_is_refused_its_own_unreadable_chat(panel):
     sid = "red654321"
     raw = _unreadable(panel.store, sid, owner=ALICE)
     with _connect(ALICE, "alice") as ws:
+        _drain(ws)
         frames = _attach(ws, sid)
     assert _file(panel.store, sid).read_bytes() == raw
     _assert_refused(frames, sid)
-    assert sid not in panel.indexed
+    assert panel.converted == [] and sid not in panel.indexed
+
+
+def test_a_free_id_taken_during_the_conversion_is_refused(panel):
+    """The gate saw a free minted id, which an account may name. Another account's chat
+    appears under it while the documents are converted (the conversion can wait in the
+    preview queue); the chat as loaded for the save is Bob's, so nothing is stored, nothing
+    is indexed, the upload saved for it is removed, and the chat opened earlier on the same
+    socket keeps its own list.
+    MUTATIONS: drop the ownership check of the loaded chat - red (Bob's chat gets Alice's
+    documents); drop the removal of the uploads - red; open the chat for the save with
+    `_sidebar_documents_chat(...) or loaded` - red (the list lands in the earlier chat)."""
+    _stored_chat(panel.store, EARLIER, ALICE)
+    bob = {}
+
+    def _bob_takes_the_id():
+        bob["raw"] = _stored_chat(panel.store, FRESH, BOB, message="Bob's first line")
+    panel.during[FRESH] = _bob_takes_the_id
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        assert [m["type"] for m in _attach(ws, EARLIER, "first.txt")] == ["sidebar_documents_set"]
+        frames = _attach(ws, FRESH, "second.txt")
+    _assert_refused(frames, FRESH)
+    assert _file(panel.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
+    assert _owner(panel.store, FRESH) == BOB
+    assert _sidebar_names(panel.store, EARLIER) == ["first.txt"], "the refused list went elsewhere"
+    assert _uploads(panel, FRESH, ALICE) == [], "the refused upload was left in the folder"
+    assert FRESH not in panel.indexed
 
 
 def test_the_document_panel_creates_a_missing_chat_for_its_account(panel):
@@ -537,13 +618,16 @@ def test_the_document_panel_creates_a_missing_chat_for_its_account(panel):
     MUTATIONS: `user_scope_id=None` in the handler's `load_or_new` - red; `load` instead of
     `load_or_new` - red (a missing chat is refused)."""
     with _connect(ALICE, "alice") as ws:
+        _drain(ws)
         frames = _attach(ws, FRESH)
     assert [m.get("type") for m in frames] == ["sidebar_documents_set"], frames
     assert [d["name"] for d in frames[0]["contents"]] == ["notes.txt"]
     stored = panel.store.load(FRESH, restore_state=False, repoint=False)
     assert stored.name == f"Session {FRESH}"
-    assert stored.runtime_state["sidebar_documents"] == [{"name": "notes.txt",
-                                                          "content": "notes as text"}]
+    saved = stored.runtime_state["sidebar_documents"]
+    assert [{k: v for k, v in d.items() if k != "path"} for d in saved] == [
+        {"name": "notes.txt", "content": "notes as text"}]
+    assert _uploads(panel, FRESH, ALICE) == [Path(saved[0]["path"]).name]
     _assert_owned_by(panel.store, FRESH, ALICE)
     assert FRESH in panel.indexed
 
@@ -552,18 +636,17 @@ def test_the_document_panel_stores_into_an_existing_chat(panel):
     """MUTATION: open the chat with `session_mgr.new(user_scope_id=...)` under the id - red
     (the message is lost)."""
     sid = "red654321"
-    s = panel.store.new(name="Alices", user_scope_id=ALICE)
-    s.id = sid
-    s.add_message("user", "keep me")
-    panel.store.save(s, sync_state=False)
+    _stored_chat(panel.store, sid, ALICE, name="Alices")
     with _connect(ALICE, "alice") as ws:
+        _drain(ws)
         frames = _attach(ws, sid)
     assert [m.get("type") for m in frames] == ["sidebar_documents_set"], frames
     stored = panel.store.load(sid, restore_state=False, repoint=False)
     assert [m.content for m in stored.messages] == ["keep me"]
     assert stored.name == "Alices"
-    assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["notes.txt"]
+    assert _sidebar_names(panel.store, sid) == ["notes.txt"]
     assert _owner(panel.store, sid) == ALICE
+    assert sid in panel.indexed
 
 
 # ── T6: the guard ─────────────────────────────────────────────────────────────────────────

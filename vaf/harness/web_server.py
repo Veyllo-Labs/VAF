@@ -1209,6 +1209,34 @@ def _ws_session_owner_ok(websocket, session_id, *, loaded=None, allow_missing=Fa
         allow_missing=allow_missing,
     )
 
+
+def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, first_look=False):
+    """The chat `set_sidebar_documents` stores its documents in, or None to refuse.
+
+    A chat with no file is created (unsaved) for the connection's account through
+    `load_or_new`. None for a chat whose file exists but cannot be read, because storing
+    the documents would replace it with an empty chat, and for a chat the connection may
+    not write, asked of the chat as loaded: the gate before the conversion saw only the id,
+    and a free id can be taken by another account while the documents are converted.
+    `first_look` is the look before the conversion: it moves no current chat and restores
+    no state, because the chat is opened again for the save.
+    """
+    from vaf.core.log_helper import log_attachment
+    try:
+        chat = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                       name=f"Session {session_id}",
+                                       restore_state=not first_look, repoint=not first_look)
+    except Exception as err:
+        log_attachment("SESSION_LOAD_FAILED", session=session_id, error=str(err))
+        log("WebServer", f"set_sidebar_documents: chat {session_id} cannot be read "
+                         f"({err!r}); the documents are not stored")
+        return None
+    if not _ws_session_owner_ok(websocket, session_id, loaded=chat)[0]:
+        log("API", f"Access denied: set_sidebar_documents {session_id} belongs to another account")
+        return None
+    return chat
+
+
 def _session_record_exists(session_id) -> bool:
     """Is there a file for this chat at all?
 
@@ -7965,6 +7993,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # caller-scope plus foreign-session matches zero rows. That filter is a real
                     # backstop and is named here so nobody removes it as redundant - but it is
                     # not what was broken. The session FILE was.
+                    _refusal = {
+                        "type": "sidebar_documents_denied",
+                        "sessionId": session_id,
+                        "reason": "not_owned_or_unreadable",
+                    }
                     allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                     if not allowed:
                         log("API", f"Access denied: set_sidebar_documents {session_id} not owned by {user_scope_id}")
@@ -7972,11 +8005,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # broken", and one legitimate caller lands here: the owner of a session
                         # whose file went corrupt or 0-byte, who is refused because ownership of
                         # an unreadable file cannot be established. They deserve to know why.
-                        await websocket.send_json({
-                            "type": "sidebar_documents_denied",
-                            "sessionId": session_id,
-                            "reason": "not_owned_or_unreadable",
-                        })
+                        await websocket.send_json(_refusal)
                         continue
                     documents = cmd.get("documents") or []
                     from vaf.core.log_helper import log_attachment
@@ -8003,6 +8032,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "sessionId": session_id
                             })
                         else:
+                            # Look at the chat before any work. The gate above lets an admin
+                            # through for a file that cannot be read; converting would save the
+                            # uploads in the chat's folder for a list that is never stored.
+                            if _sidebar_documents_chat(websocket, session_id, user_scope_id,
+                                                       first_look=True) is None:
+                                await websocket.send_json(_refusal)
+                                continue
                             log_attachment("PROCESS_START", session=session_id, doc_count=len(documents))
                             contents = await process_files_to_sidebar_list(
                                 documents, session_id=session_id, user_scope_id=user_scope_id,
@@ -8021,25 +8057,15 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 _dc_name = _dc.get("name", "?")
                                 _dc_content = _dc.get("content", "")
                                 log("WebServer", f"set_sidebar_documents: doc={_dc_name!r} content_len={len(_dc_content)} preview={repr(_dc_content[:120])}")
-                            try:
-                                loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
-                                                                 name=f"Session {session_id}")
-                            except Exception as _load_err:
-                                # The chat's file exists but cannot be read (damaged, 0 bytes, a
-                                # key that no longer opens it). Writing the documents would replace
-                                # it with an empty chat, so nothing is written or indexed. The gate
-                                # above refuses this to an account before any work; an admin, whom
-                                # it lets through, is refused here. The `continue` is load-bearing:
-                                # `loaded` can still hold a chat from an earlier command on this
-                                # socket, and falling through would write into that one.
-                                log_attachment("SESSION_LOAD_FAILED", session=session_id, error=str(_load_err))
-                                log("WebServer", f"set_sidebar_documents: chat {session_id} cannot be read "
-                                                 f"({_load_err!r}); the documents are not stored")
-                                await websocket.send_json({
-                                    "type": "sidebar_documents_denied",
-                                    "sessionId": session_id,
-                                    "reason": "not_owned_or_unreadable",
-                                })
+                            # Opened again for the save: the conversion can wait in the preview
+                            # queue, and a chat written meanwhile is saved from its current
+                            # state, not from the first look. Refused if the file stopped being
+                            # readable or another account took the free id in between; nothing
+                            # is stored or indexed then, and this attempt's uploads are removed.
+                            loaded = _sidebar_documents_chat(websocket, session_id, user_scope_id)
+                            if loaded is None:
+                                _discard_sidebar_uploads(contents, session_id, user_scope_id)
+                                await websocket.send_json(_refusal)
                                 continue
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}
@@ -11459,6 +11485,38 @@ def _spawn_attachment_index(manager, session_id: str, user_scope_id, contents: l
 # WebSocket frame (WS_MAX_SIZE_BYTES) headroom after base64's ~1.37x inflation.
 # The client gates before encoding with the same number.
 _MAX_ATTACH_BYTES = 100 * 1024 * 1024
+
+
+def _discard_sidebar_uploads(contents, session_id, user_scope_id) -> int:
+    """Remove the files `process_files_to_sidebar_list` saved for a list that is then not
+    stored, and return how many went.
+
+    Only a file directly in the chat's attachments folder is removed. Each saved name is
+    unique to its upload (time stamp and random part), so the attempt's own files are the
+    only ones listed; an entry whose `path` is a sentence (not saved, blocked) names none.
+    """
+    from vaf.core.session import get_session_attachments_dir
+    folder = get_session_attachments_dir(session_id, user_scope_id, create=False)
+    if folder is None:
+        return 0
+    try:
+        root = folder.resolve()
+    except OSError:
+        return 0
+    removed = 0
+    for entry in contents or []:
+        raw = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(raw, str) or not raw:
+            continue
+        candidate = Path(raw)
+        try:
+            if (candidate.is_absolute() and candidate.parent.resolve() == root
+                    and candidate.is_file() and not candidate.is_symlink()):
+                candidate.unlink()
+                removed += 1
+        except OSError as err:
+            log("WebServer", f"set_sidebar_documents: could not remove {candidate.name}: {err}")
+    return removed
 
 
 async def process_files_to_sidebar_list(files: list, session_id: str = None,

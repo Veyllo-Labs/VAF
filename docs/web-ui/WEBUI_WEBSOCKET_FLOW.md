@@ -383,23 +383,23 @@ name the snapshot's digest.
     whenever an ask finds none.
 
   The per-chat reply flags and the unconfirmed artifact edit belong to their socket: a closed
-  socket drops them (a chat opened later asks the server whether it runs; an artifact save still
-  in its debounce is dropped too, the edit stays in the editor and its chat says "Not saved"),
-  and a chat that left
-  `session_list` drops its flag. An artifact edit has two parts. Its save belongs to the chat it
-  was made in: after a chat switch it keeps holding the reload until its debounce fires, and is
-  then sent to that chat (the server accepts it for any chat the connection owns), never to the
-  chat open by then; an edit in another chat sends it at once instead of replacing it. Its
-  shield, which keeps the server's `artifact_update` and `agent_message_update` from replacing
-  the person's newer text in the editor, belongs to the open chat alone: a chat switch ends it,
-  so the next chat's updates reach its window, and that shield ends with the socket too, so
-  after a reconnect the editor shows the server's code again. The editor's word follows the save
-  (`artifactSaveTarget` in `web/components/chat/liveView.ts`): "Saving…" while a sent save
-  waits, "Saved" on its echo or on the stored artifact a load sends, "Not saved" for a save that
-  could not leave (no open socket, no chat, the socket closing during its debounce) and for an
-  `error` frame with `command: "artifact_edit"` while the open chat says "Saving…" (that frame
-  names no chat, so it changes no other word); a save sent for a chat left meanwhile writes
-  "Saving…" into that chat's kept view, so a return never shows a stale "Editing". Markup a model wrote cannot pose
+  socket drops them (a chat opened later asks the server whether it runs; an artifact save
+  still in its debounce is dropped too, the edit stays in the editor and its chat says "Not
+  saved"), and a chat that left `session_list` drops its flag. An artifact edit has two parts.
+  Its save belongs to the chat it was made in: after a chat switch it keeps holding the reload
+  until its debounce fires, and is then sent to that chat (the server accepts it for any chat
+  the connection owns), never to the chat open by then; an edit in another chat sends it at
+  once instead of replacing it. Its shield, which keeps the server's `artifact_update` and
+  `agent_message_update` from replacing the person's newer text in the editor, belongs to the
+  open chat alone: a chat switch ends it, so the next chat's updates reach its window, and that
+  shield ends with the socket too, so after a reconnect the editor shows the server's code
+  again. The editor's word follows the save (`artifactSaveTarget` in
+  `web/components/chat/liveView.ts`): "Saving…" while a sent save waits, "Saved" on its echo or
+  on the stored artifact a load sends, "Not saved" for a save that could not leave (no open
+  socket, no chat, the socket closing during its debounce) and for an `error` frame with
+  `command: "artifact_edit"` while the open chat says "Saving…" (that frame names no chat, so
+  it changes no other word); a save sent for a chat left meanwhile writes "Saving…" into that
+  chat's kept view, so a return never shows a stale "Editing". Markup a model wrote cannot pose
   as any of this: the sanitizer of model HTML in the page's own document (`UNTRUSTED_FRAGMENT`
   in `web/lib/sanitize.ts`) removes `role`, `aria-modal`, `<dialog>` and every `data-*`
   attribute. Typed text in a field that is neither focused nor inside a dialog, and work no

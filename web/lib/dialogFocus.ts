@@ -22,6 +22,12 @@
  * there is never wrapped: that keeps two holders from fighting over one press and leaves a
  * dialog that registers nothing usable.
  *
+ * Focus moved in before the registration (a component's own focus effect ran first): the opener
+ * is what held focus before that move, as the dialog holding the keyboard saw it. Named
+ * boundary: with no dialog registered around it nothing saw the move, so there is no opener and
+ * closing leaves focus where it is. So the dialogs here call the hook above any effect of
+ * their own that focuses (pinned in tests/test_dialog_focus_web.py).
+ *
  * Tab whose default another handler already prevented is not touched: the spreadsheet grid
  * and the code editor move their own selection or insert a tab with it.
  *
@@ -45,6 +51,8 @@ type Entry = {
     seq: number;
     /** The last element focused inside, where focus comes back to from outside. */
     last: HTMLElement | null;
+    /** The elements focused inside lately, newest last (TRAIL_LENGTH at most). */
+    trail: HTMLElement[];
     /** The element focused before the dialog opened. */
     opener: HTMLElement | null;
     options: DialogFocusOptions;
@@ -63,6 +71,8 @@ export const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 const DIALOG_ROLE_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+// Enough to see past the few focus moves a dialog makes into itself before it registers.
+const TRAIL_LENGTH = 8;
 
 const entries: Entry[] = [];
 let seq = 0;
@@ -168,6 +178,8 @@ function onFocusIn(e: FocusEvent) {
     if (!target) return;
     if (own.el.contains(target)) {
         own.last = target as HTMLElement;
+        own.trail.push(own.last);
+        if (own.trail.length > TRAIL_LENGTH) own.trail.shift();
         return;
     }
     if (inAnotherDialog(target, own.el)) return;
@@ -191,12 +203,27 @@ function unbindIfIdle() {
 
 /** Hold focus in `container` until the returned function is called. */
 export function registerDialog(container: HTMLElement, options: DialogFocusOptions = {}): () => void {
+    const held = owner();
     const before = asElement(document.activeElement) as HTMLElement | null;
+    let opener = before && before !== document.body ? before : null;
+    if (opener && container.contains(opener)) {
+        // Focus moved in before the dialog registered: its own focus effect or an `autoFocus`
+        // field ran first (a component's effects run in order, a child's before its parent's).
+        // What opened it is what held focus before that move, as far as the dialog holding
+        // the keyboard saw it; that dialog's place to come back to is rewound with it, since
+        // the element inside this one goes when this one closes.
+        opener = null;
+        if (held) {
+            opener = [...held.trail].reverse().find(el => el.isConnected && !container.contains(el)) ?? null;
+            held.last = opener;
+        }
+    }
     const entry: Entry = {
         el: container,
         seq: ++seq,
         last: null,
-        opener: before && before !== document.body ? before : null,
+        trail: [],
+        opener,
         options,
     };
     entries.push(entry);

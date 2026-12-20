@@ -88,6 +88,11 @@ export default function PickerDialog({
     const latestValue = useRef(value);
     latestValue.current = value;
 
+    // Registered before the effect below focuses anything, so the opener is what focus goes
+    // back to on close.
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, open, { initialFocus: inputRef });
+
     // Opening clears the search and highlights the active entry; the focus jump
     // waits a frame so the input exists before it is focused.
     useEffect(() => {
@@ -106,8 +111,6 @@ export default function PickerDialog({
     const latestClose = useRef(onClose);
     latestClose.current = onClose;
     useEscapeLayer({ active: open, level: escapeLevel, onEscape: () => latestClose.current() });
-    const dialogRef = useRef<HTMLDivElement>(null);
-    useDialogFocus(dialogRef, open, { initialFocus: inputRef });
 
     if (!open) return null;
 

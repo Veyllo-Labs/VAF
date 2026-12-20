@@ -106,7 +106,7 @@ _WORDED = {
     "model_download_done": "const downloadRefusal = data.success ? '' : refusalText(tRefusal, data.code, data.error);",
     "model_preview": "const previewError = data.error ? refusalText(tRefusal, data.code, data.error) : undefined;",
     "create_automation_result": "error: data.ok === true ? undefined : refusalText(tRefusal, data.code, data.error) });",
-    "stt_error": "alert(refusalText(tRefusal, sttCode, data.error));",
+    "stt_error": "alert(tMain('sttRefused', { reason: refusalText(tRefusal, sttCode, data.error) }));",
 }
 
 
@@ -117,8 +117,9 @@ def _branch(src, kind):
 
 def test_the_page_words_every_refusal_it_shows():
     """The ten branches of page.tsx that show a server's error text pass it through
-    `refusalText`, and none of the English fallbacks is left. MUTATION: restore
-    `data.error || 'Unknown error'` in one branch - red."""
+    `refusalText`, and none of the English fallbacks is left; speech input says what refused
+    in front of the reason. MUTATION: restore `data.error || 'Unknown error'` in one branch -
+    red; alert the reason without the speech lead - red."""
     src = PAGE.read_text(encoding="utf-8")
     assert "import { refusalText } from '@/lib/wsRefusal';" in src
     assert "const tRefusal = useTranslations('wsRefusal');" in src
@@ -127,6 +128,11 @@ def test_the_page_words_every_refusal_it_shows():
     update = _branch(src, "update_automation_result")
     assert "error: data.ok === true ? undefined : refusalText(tRefusal, data.code, data.error) });" in update
     assert "message: data.success ? tMain('modelDownloaded') : downloadRefusal" in _branch(src, "model_download_done")
+    # Speech input keeps its context in front of the worded reason, in every language.
+    for loc in LOCALES:
+        main = json.loads((ROOT / "web" / "messages" / f"{loc}.json").read_text(encoding="utf-8"))["main"]
+        lead = main.get("sttRefused", "")
+        assert "{reason}" in lead and lead.replace("{reason}", "").strip(), (loc, lead)
     for literal in ("'Unknown error'", "'Download failed'", "'Model downloaded.'", "Voice Error:",
                     "setTrustedSourcesError(data.error"):
         assert literal not in src, literal

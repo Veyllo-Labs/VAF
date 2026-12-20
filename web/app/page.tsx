@@ -8165,7 +8165,7 @@ function VAFDashboardContent() {
                         setDownloadToast({ show: true, message: tMain('sttBusy'), success: false });
                         setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
                     } else {
-                        alert(refusalText(tRefusal, sttCode, data.error));
+                        alert(tMain('sttRefused', { reason: refusalText(tRefusal, sttCode, data.error) }));
                     }
                     setIsProcessingAudio(false);
                 }

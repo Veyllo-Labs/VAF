@@ -185,12 +185,14 @@ export default function CustomToolEditor({
     editor.focus();
   };
 
+  // The dialog registers before the name field takes focus, so what opened it is the place
+  // focus goes back to (the primitive also copes with the other order).
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, true);
   // Focus the name field on mount in create mode
   useEffect(() => {
     if (!isEditMode) nameInputRef.current?.focus();
   }, [isEditMode]);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, true);
 
   // ── Sharing helpers ──────────────────────────────────────────────────────
   // ── Derived validation ───────────────────────────────────────────────────

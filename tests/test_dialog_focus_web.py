@@ -193,6 +193,42 @@ def test_dialog_focus_in_a_real_browser(browser_page):
     _do(page, "off()")
 
 
+def test_focus_moved_in_before_registering_still_finds_the_opener(browser_page):
+    """A dialog whose own effect focuses a field before the hook registers it (the custom tool
+    editor's name field, opened from Settings): the opener is what held focus before that move,
+    as the dialog around it saw it, and closing gives focus back there, not to the container
+    around it. Without a dialog around it nothing saw the move; then focus stays where the
+    close leaves it. MUTATION: take the focused field as the opener - red; keep the outer
+    dialog's place on the removed field - red."""
+    page = browser_page("<div id='outer' role='dialog' tabindex='-1'><button id='other'>x</button>"
+                        "<button id='open'>new tool</button><div id='slot'></div></div>")
+    _do(page, "window.offOuter = df.registerDialog($('outer')); $('other').focus(); $('open').focus();"
+              "const ed = document.createElement('div'); ed.id = 'editor'; ed.setAttribute('role', 'dialog');"
+              "ed.tabIndex = -1; ed.innerHTML = \"<input id='name'><button id='save'>s</button>\";"
+              "$('slot').appendChild(ed); $('name').focus();"
+              "window.offEditor = df.registerDialog(ed);")
+    assert page.evaluate("at()") == "name"
+    assert _keys(page, "Tab", "Tab") == ["save", "name"]
+    _do(page, "$('editor').remove(); offEditor();")
+    assert page.evaluate("at()") == "open"
+    _do(page, "offOuter()")
+
+    # Closed while focus is in another dialog: nothing is given back, and the outer dialog's
+    # place to come back to is the opener, not the field that left with the editor.
+    page = browser_page("<div id='outer' role='dialog' tabindex='-1'><button id='open'>new tool</button>"
+                        "<div id='slot'></div></div><div role='dialog'><button id='o1'>1</button></div>"
+                        "<button id='out'>z</button>")
+    _do(page, "window.offOuter = df.registerDialog($('outer')); $('open').focus();"
+              "const ed = document.createElement('div'); ed.id = 'editor'; ed.setAttribute('role', 'dialog');"
+              "ed.tabIndex = -1; ed.innerHTML = \"<input id='name'>\"; $('slot').appendChild(ed);"
+              "$('name').focus(); window.offEditor = df.registerDialog(ed);")
+    _do(page, "$('o1').focus(); $('editor').remove(); offEditor();")
+    assert page.evaluate("at()") == "o1"
+    _do(page, "$('out').focus()")
+    assert page.evaluate("at()") == "open"
+    _do(page, "offOuter()")
+
+
 def test_listeners_exist_only_while_a_dialog_is_registered(browser_page):
     """With no dialog registered the document carries neither listener; two dialogs share
     one of each. MUTATION: never unbind - red."""
@@ -353,6 +389,21 @@ def test_every_dialog_holds_its_focus():
         if 'aria-modal="true"' in src and "useDialogFocus(" not in src:
             claims.append(path.relative_to(WEB).as_posix())
     assert claims == [], claims
+
+
+def test_every_dialog_registers_before_it_focuses():
+    """A component's effects run in order, so the hook stands above any effect of the same
+    component that focuses something: registered first, the dialog sees what opened it. (A
+    dialog nested in a registered one copes with the other order too, see the browser case.)
+    MUTATION: put the custom tool editor's name-field effect above the hook again - red."""
+    effect = re.compile(r"useEffect\(\(\) => \{(?:(?!\n    \}|\n  \}).)*?\.focus\(", re.S)
+    # page.tsx is left out: its hook serves the sub-agent palette, which focuses nothing of its
+    # own, while the page's other effects belong to other features.
+    for rel in _THIRTEEN + tuple(r for r in _ALREADY_MODAL if r != "app/page.tsx"):
+        src = (WEB / rel).read_text(encoding="utf-8")
+        hook = src.index("useDialogFocus(")
+        early = [m.start() for m in effect.finditer(src) if m.start() < hook]
+        assert early == [], (rel, [src[i:i + 80] for i in early])
 
 
 def test_the_hook_follows_the_element_and_releases_it():

@@ -499,8 +499,9 @@ def test_dompurify_is_at_or_past_the_december_advisory_floor():
     built app carries: monaco-editor vendors a DOMPurify 3.4.8 inside its bundle, and its
     one caller (domSanitize.js) never sets SAFE_FOR_TEMPLATES; html2pdf.js ships a webpack
     bundle with its own DOMPurify 3.3.1, which sanitizes only an HTML string handed to
-    ``.from()`` (its worker parses that string itself). The PDF export hands ``.from()`` an
-    element whose content sanitizeDocumentCopy already cleaned, never a string, and
+    ``.from()`` or to the bundled jsPDF's ``.html()`` (both parse that string through the
+    same worker). The PDF export hands ``.from()`` an element whose content
+    sanitizeDocumentCopy already cleaned, never a string, and calls no ``.html()``;
     tests/test_web_untrusted_html_frames.py pins that call.
     MUTATION: the package.json range back to ^3.4.17; the lock's dompurify back to 3.4.17;
     the override deleted - red. The endswith branch of _copies_of dropped - red in

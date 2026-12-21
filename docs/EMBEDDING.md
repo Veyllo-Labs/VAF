@@ -205,7 +205,9 @@ print(agent.session_id)                 # the chat the agent is on now
   a blank, whitespace or malformed scope raises `ValueError` rather than listing the
   machine owner's chats. `limit` counts after the filter, and `limit <= 0` gives
   `[]`. Each row is a dict with `id`, `name`, `created_at`, `updated_at`, `model`,
-  `message_count`, `summary` and `metadata`.
+  `message_count`, `summary` and `metadata`. A stored entry that cannot be read is
+  skipped and logged once as a warning of the `vaf.core.session` logger, never
+  raised; an entry deleted while the list is read is skipped silently.
 - `Agent.load_session_context(session_id)` (the same name as on the engine) moves
   the agent onto another stored chat: its history, its context state and its working
   memory. It accepts exactly the chats `Agent(session=...)` accepts, under the same

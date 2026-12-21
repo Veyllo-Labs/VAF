@@ -902,6 +902,60 @@ def _generate_session_id() -> str:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# AN ENTRY OF THE STORE THAT CANNOT BE READ
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Every listing of the store walks all of its entries, so one entry that cannot be
+# stat'ed or read (a dangling `<id>.json` link, a damaged file, a file the key no
+# longer opens) must cost that entry and nothing else: the web connect lists the
+# store, and a raise there closed the socket for every account. Such an entry is
+# skipped and named once per process; a name deleted between the glob and the stat
+# (another connection's delete, the thinking GC) is the normal case and stays quiet.
+# The set holds one key per distinct bad entry still in the store (a vanished name is
+# never recorded), so it is bounded by the store itself.
+_REPORTED_STORE_SKIPS: set = set()
+_REPORTED_STORE_SKIPS_LOCK = threading.Lock()
+
+
+def _report_skipped_entry(path: Path, exc: BaseException) -> None:
+    """Log a store entry a listing skipped: once per entry and error class as a WARNING of
+    this module's logger, by file name only (the store sits under the person's home), and
+    only at DEBUG when the name itself is gone."""
+    import logging
+    import os
+    log = logging.getLogger(__name__)
+    if not os.path.lexists(path):
+        log.debug("Session store: entry vanished during a listing: %s", path.name)
+        return
+    key = (str(path), type(exc).__name__)
+    with _REPORTED_STORE_SKIPS_LOCK:
+        first = key not in _REPORTED_STORE_SKIPS
+        _REPORTED_STORE_SKIPS.add(key)
+    # ASCII only: a log handler with a narrow encoding (cp1252 consoles) must not fail on
+    # a file name, and backslash escapes keep the name recognisable. The detail is the
+    # error's own short text (strerror for an OSError, which never carries the path), capped.
+    detail = str(getattr(exc, "strerror", None) or exc)[:200]
+    args = tuple(str(a).encode("ascii", "backslashreplace").decode("ascii") for a in
+                 (path.name, type(exc).__name__, detail))
+    (log.warning if first else log.debug)(
+        "Session store: skipped unreadable entry %s (%s: %s)", *args)
+
+
+def _newest_first(paths) -> List[Tuple[float, Path]]:
+    """`(st_mtime, path)` for every path that can be stat'ed, newest first. One `stat()` per
+    entry, inside the try: an entry that fails it is reported (`_report_skipped_entry`) and
+    left out, so one bad entry never fails the whole listing."""
+    out: List[Tuple[float, Path]] = []
+    for path in paths:
+        try:
+            out.append((path.stat().st_mtime, path))
+        except OSError as exc:
+            _report_skipped_entry(path, exc)
+    out.sort(key=lambda item: item[0], reverse=True)
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # A TRANSCRIPT THAT CHANGED UNDERNEATH A LIVE AGENT
 # ═══════════════════════════════════════════════════════════════════════════════
 #
@@ -1310,9 +1364,7 @@ class SessionManager:
         # Normalize user_scope_id for comparison
         target_scope = str(user_scope_id).strip() if user_scope_id else None
         
-        for filepath in sorted(self.storage_dir.glob("*.json*"), 
-                               key=lambda p: p.stat().st_mtime, 
-                               reverse=True):
+        for _mtime, filepath in _newest_first(self.storage_dir.glob("*.json*")):
             if len(sessions) >= limit:
                 break
                 
@@ -1342,7 +1394,8 @@ class SessionManager:
                     "summary": Session.from_dict(data).summary(),
                     "metadata": meta,
                 })
-            except Exception:
+            except Exception as exc:
+                _report_skipped_entry(filepath, exc)
                 continue
         
         return sessions
@@ -1920,9 +1973,6 @@ class SessionManager:
         if not target_scope:
             return
 
-        # stat() inside the try as well: a file can vanish between glob and sort,
-        # and that is precisely the "chat deleted mid-scan" case this serves.
-        candidates: List[Tuple[float, Path]] = []
         # Archived chats are searched too. That is the whole point of keeping
         # them: the user chose "delete but keep so the agent can still remember
         # this", and a memory that ignored them would have made that promise
@@ -1935,12 +1985,9 @@ class SessionManager:
                 _sources.extend(_archive.glob("*.json*"))
         except Exception:
             pass
-        for filepath in _sources:
-            try:
-                candidates.append((filepath.stat().st_mtime, filepath))
-            except OSError:
-                continue
-        candidates.sort(key=lambda item: item[0], reverse=True)
+        # A file can vanish between glob and sort, which is precisely the "chat
+        # deleted mid-scan" case this serves; `_newest_first` skips it quietly.
+        candidates = _newest_first(_sources)
 
         cutoff = None
         if max_age_days:
@@ -1965,7 +2012,8 @@ class SessionManager:
                 if filepath.stat().st_size > max_bytes:
                     continue
                 data = self._read_session_file(filepath)
-            except Exception:
+            except Exception as exc:
+                _report_skipped_entry(filepath, exc)
                 continue
             if not isinstance(data, dict):
                 continue

@@ -25,8 +25,8 @@ This module is the one scanner, a small lexer that knows strings, template liter
   or a keyword that an expression follows starts a regex; a name, a number, ``)``, ``]``,
   ``}``, a keyword used as a member name (``obj.of / 2``), TypeScript's non-null ``n!`` (also
   repeated, ``x!!``, and after a literal, ``'a'!``) and a postfix ``i++`` end an operand, so a
-  division follows. Whitespace is what the TypeScript scanner skips, Unicode spaces included. ``</`` (a closing tag) never starts a
-  regex.
+  division follows. Whitespace is what the TypeScript scanner skips, Unicode spaces included.
+  ``</`` (a closing tag) never starts a regex.
 - Each character is visited a constant number of times. The look-backs that tell a regex
   literal from a division walk only the whitespace and the single word or operator right before
   that ``/``, so the cost is linear in the input on every shape.

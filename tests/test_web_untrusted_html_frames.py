@@ -223,9 +223,9 @@ _FROM_SITE = re.compile(r"(?<![\w$])(" + _RECEIVER + r")\s*\??\.\s*from\b|\??\.\
 # (`globalThis.Array = w`, `window.Buffer = w`) could bind it to a worker.
 _RECEIVER_NAMED = re.compile(r"(?<![\w$])(?:" + _RECEIVER + r")\b(?!\s*(?:\??\.|<))")
 # A declaration of a plain receiver's name, also a generic one (`class Array<T>`), whose `<` the
-# rule above reads as a type argument.
-_RECEIVER_DECLARED = re.compile(
-    r"\b(?:class|function|interface|type|enum|namespace)\s+(?:" + _RECEIVER + r")\b")
+# rule above reads as a type argument, and a generator (`function* Buffer<T>()`).
+_RECEIVER_DECLARED = re.compile(r"\b(?:class|function\s*\*?|interface|type|enum|namespace)\s*"
+                                r"(?<![\w$])(?:" + _RECEIVER + r")\b")
 # `from` taken without a member dot: destructured (`{ from: f }`, `{ from = null }`) or named by
 # a string (`Reflect.get(w, "from")`).
 _FROM_UNDOTTED = re.compile(r"""[{,]\s*from\s*[:,}=]|["'`]from["'`]""")
@@ -320,10 +320,9 @@ def test_the_pdf_export_hands_html2pdf_an_element_never_a_string():
     is no global and its ``.from`` counts, and a declaration of the name, also a generic one
     (``class Array<T>``), is refused. ``from`` taken without a member dot, destructured
     (``{ from: f }``, ``{ from = null }``) or named by a string (``Reflect.get(w, "from")``),
-    is refused. A
-    legitimate ``new Uint8Array(n)``, ``x instanceof Buffer``, a new ``html2pdf`` mention or a
-    second ``.from(`` on an unknown receiver is a false red on purpose: it is reviewed and the
-    pins are updated, never worked around.
+    is refused. A legitimate ``new Uint8Array(n)``, ``x instanceof Buffer``, a new ``html2pdf``
+    mention or a second ``.from(`` on an unknown receiver is a false red on purpose: it is
+    reviewed and the pins are updated, never worked around.
     Out of the guard's reach: a computed member (``w['fr' + 'om']``, a key from a variable) or
     the worker handed to code in another file. A source pin cannot follow values; the runtime
     defence stays ``sanitizeDocumentCopy``, which cleans the wrapper's content before the
@@ -384,9 +383,12 @@ def _worker_then(tail: str) -> list[tuple[str, str]]:
      True),
     ([(_EXPORT_END, _EXPORT_END + "\nclass Array<T> {}\nArray.from(evil);")], True),
     ([(_EXPORT_END, _EXPORT_END + "\nfunction Buffer<T>(x: T) { return x; }\nBuffer.from(evil);")], True),
+    ([(_EXPORT_END, _EXPORT_END + "\nfunction* Buffer<T>() {}\nBuffer.from(evil);")], True),
+    ([(_EXPORT_END, _EXPORT_END + "\nasync function *Array<T>() {}\nArray.from(evil);")], True),
 ], ids=["uint8array-from", "buffer-from", "array-shadow", "buffer-shadow", "saved-worker", "string-hides-call",
         "globalthis-array", "window-buffer", "self-uint8array", "escaped-array", "member-receiver",
-        "destructured-from", "reflect-from", "destructured-from-default", "generic-class", "generic-function"])
+        "destructured-from", "reflect-from", "destructured-from-default", "generic-class", "generic-function",
+        "generator-function", "generator-function-star-name"])
 def test_the_pdf_export_rule_on_mutations(edits, red):
     """In-memory edits of the real DocumentEditor.tsx. MUTATION, each red: drop the
     receiver-named rule - the Array and Buffer shadows are green; a `.` back in its lookbehind -
@@ -394,8 +396,9 @@ def test_the_pdf_export_rule_on_mutations(edits, red):
     Uint8Array.from is red; drop the member check in `_counted_froms` - the member receiver is
     green; drop the `\\u` rule - the escaped name is green; drop the undotted-from rule - the
     destructured and the Reflect cases are green; `=` out of its tail - the destructuring
-    default is green; drop the declaration rule - the generic class and function are green; strip with a regex that starts a comment
-    after any whitespace - the " // " case is green."""
+    default is green; drop the declaration rule - the generic class and function are green;
+    `\\s*\\*?` out of it - the two generator declarations are green; strip with a regex that
+    starts a comment after any whitespace - the " // " case is green."""
     editor = _document_editor()
     for old, new in edits:
         assert editor.count(old) == 1, old

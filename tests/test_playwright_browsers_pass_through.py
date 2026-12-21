@@ -266,7 +266,8 @@ def _install_runs(files):
     scripts/. The whole text is matched, so a list split over lines is found too; a hit is
     reported, and allowed, by the line it starts on.
     Named limit: a call assembled at run time (a concatenated name, `shutil.which` of the
-    binary) is not found; the guard catches the shapes code is written in."""
+    binary), a comment between the items of a list and `runpy.run_module` of the package are
+    not found; the guard catches the shapes code is usually written in."""
     hits = []
     for rel, path in files:
         if not rel.startswith(("vaf/", "tests/", "scripts/")):
@@ -300,7 +301,9 @@ def test_the_installer_detector_detects(tmp_path):
     """The detector itself: each shape of a run is found, at the line it starts on, a hint
     outside the allowlist too; a file outside the scanned directories is not read.
     MUTATION: drop the list form from the pattern - red; scan line by line - red (the
-    split list); drop `registry.install` - red; drop the driver lookup - red."""
+    split list); drop `registry.install` - red; drop the driver lookup - red; misspell the
+    word the pattern, the allowlist and the samples are built from - red (the pin below)."""
+    assert _PLAY == "playwright"
     sample = tmp_path / "sample.py"
     shapes = [f'subprocess.run([sys.executable, "-m", "{_PLAY}", "install", "chromium"])',
               f"os.system('{_PLAY} uninstall --all')",

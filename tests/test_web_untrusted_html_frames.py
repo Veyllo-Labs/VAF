@@ -222,9 +222,13 @@ _FROM_SITE = re.compile(r"(?<![\w$])(" + _RECEIVER + r")\s*\??\.\s*from\b|\??\.\
 # type (`Array<...>`): a declaration, a parameter, a value or a write through the global object
 # (`globalThis.Array = w`, `window.Buffer = w`) could bind it to a worker.
 _RECEIVER_NAMED = re.compile(r"(?<![\w$])(?:" + _RECEIVER + r")\b(?!\s*(?:\??\.|<))")
-# `from` taken without a member dot: destructured (`{ from: f }`) or named by a string
-# (`Reflect.get(w, "from")`).
-_FROM_UNDOTTED = re.compile(r"""[{,]\s*from\s*[:,}]|["'`]from["'`]""")
+# A declaration of a plain receiver's name, also a generic one (`class Array<T>`), whose `<` the
+# rule above reads as a type argument.
+_RECEIVER_DECLARED = re.compile(
+    r"\b(?:class|function|interface|type|enum|namespace)\s+(?:" + _RECEIVER + r")\b")
+# `from` taken without a member dot: destructured (`{ from: f }`, `{ from = null }`) or named by
+# a string (`Reflect.get(w, "from")`).
+_FROM_UNDOTTED = re.compile(r"""[{,]\s*from\s*[:,}=]|["'`]from["'`]""")
 
 
 def _counted_froms(editor: str) -> list[int]:
@@ -261,7 +265,7 @@ def _pdf_export_problem(editor: str) -> str | None:
         return "the call takes an argument"
     if "\\u" in blank_js_literals(editor):
         return "an identifier escape outside a literal could spell a receiver or html2pdf"
-    named = _RECEIVER_NAMED.findall(editor)
+    named = _RECEIVER_NAMED.findall(editor) + _RECEIVER_DECLARED.findall(editor)
     if named:
         return f"a plain .from receiver is named where it could be bound: {named}"
     undotted = _FROM_UNDOTTED.search(editor)
@@ -313,8 +317,10 @@ def test_the_pdf_export_hands_html2pdf_an_element_never_a_string():
     a write through the global object (``(globalThis as any).Array = w``, ``window.Buffer =
     w``) or the name spelled with an identifier escape (``\\u0041rray``), so the file holds no
     ``\\u`` outside a literal. A plain receiver that is itself a member (``holder.Uint8Array``)
-    is no global and its ``.from`` counts. ``from`` taken without a member dot, destructured
-    (``{ from: f }``) or named by a string (``Reflect.get(w, "from")``), is refused. A
+    is no global and its ``.from`` counts, and a declaration of the name, also a generic one
+    (``class Array<T>``), is refused. ``from`` taken without a member dot, destructured
+    (``{ from: f }``, ``{ from = null }``) or named by a string (``Reflect.get(w, "from")``),
+    is refused. A
     legitimate ``new Uint8Array(n)``, ``x instanceof Buffer``, a new ``html2pdf`` mention or a
     second ``.from(`` on an unknown receiver is a false red on purpose: it is reviewed and the
     pins are updated, never worked around.
@@ -330,7 +336,8 @@ def test_the_pdf_export_hands_html2pdf_an_element_never_a_string():
     .jsx file outside the four roots; the worker bound as ``const Array = html2pdf()...`` and
     then ``Array.from(evil)``; the same with ``Buffer``; the worker written to
     ``globalThis.Array``, ``window.Buffer`` or ``self.Uint8Array``; ``const \\u0041rray = ...``;
-    ``holder . Uint8Array.from(evil)``; ``const { from: f } = w``; ``Reflect.get(w, "from")``;
+    ``holder . Uint8Array.from(evil)``; ``const { from: f } = w``; ``const { from = null } = w``;
+    ``Reflect.get(w, "from")``; ``class Array<T> {}`` or ``function Buffer<T>()``;
     ``const note = " // "; w0.from(str);``; in another script
     ``const note = " // "; import("html2pdf.js");``. An innocent
     ``Uint8Array.from([1, 2])`` or ``Buffer.from('x')`` stays green
@@ -373,16 +380,21 @@ def _worker_then(tail: str) -> list[tuple[str, str]]:
     ([(_EXPORT_END, _EXPORT_END + "\nholder . Uint8Array.from(evil);")], True),
     (_worker_then("const { from: f } = w as any; await w.from(wrapper).save(); f.call(w, evil);"), True),
     (_worker_then('await w.from(wrapper).save(); Reflect.get(w, "from").call(w, evil);'), True),
+    (_worker_then("const { from = null } = w as any; await w.from(wrapper).save(); (from as any).call(w, evil);"),
+     True),
+    ([(_EXPORT_END, _EXPORT_END + "\nclass Array<T> {}\nArray.from(evil);")], True),
+    ([(_EXPORT_END, _EXPORT_END + "\nfunction Buffer<T>(x: T) { return x; }\nBuffer.from(evil);")], True),
 ], ids=["uint8array-from", "buffer-from", "array-shadow", "buffer-shadow", "saved-worker", "string-hides-call",
         "globalthis-array", "window-buffer", "self-uint8array", "escaped-array", "member-receiver",
-        "destructured-from", "reflect-from"])
+        "destructured-from", "reflect-from", "destructured-from-default", "generic-class", "generic-function"])
 def test_the_pdf_export_rule_on_mutations(edits, red):
     """In-memory edits of the real DocumentEditor.tsx. MUTATION, each red: drop the
     receiver-named rule - the Array and Buffer shadows are green; a `.` back in its lookbehind -
     the three global-object writes are green; exempt only by a prefix `\\bArray\\s*$` again -
     Uint8Array.from is red; drop the member check in `_counted_froms` - the member receiver is
     green; drop the `\\u` rule - the escaped name is green; drop the undotted-from rule - the
-    destructured and the Reflect cases are green; strip with a regex that starts a comment
+    destructured and the Reflect cases are green; `=` out of its tail - the destructuring
+    default is green; drop the declaration rule - the generic class and function are green; strip with a regex that starts a comment
     after any whitespace - the " // " case is green."""
     editor = _document_editor()
     for old, new in edits:

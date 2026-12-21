@@ -23,8 +23,9 @@ This module is the one scanner, a small lexer that knows strings, template liter
   offsets and line numbers. ``strip_js_comments`` is idempotent.
 - A ``/`` is a regex literal or a division by what precedes it: an operator, an opening bracket
   or a keyword that an expression follows starts a regex; a name, a number, ``)``, ``]``,
-  ``}``, a keyword used as a member name (``obj.of / 2``), TypeScript's non-null ``n!`` and a
-  postfix ``i++`` end an operand, so a division follows. ``</`` (a closing tag) never starts a
+  ``}``, a keyword used as a member name (``obj.of / 2``), TypeScript's non-null ``n!`` (also
+  repeated, ``x!!``, and after a literal, ``'a'!``) and a postfix ``i++`` end an operand, so a
+  division follows. Whitespace is what the TypeScript scanner skips, Unicode spaces included. ``</`` (a closing tag) never starts a
   regex.
 - Each character is visited a constant number of times. The look-backs that tell a regex
   literal from a division walk only the whitespace and the single word or operator right before
@@ -44,7 +45,8 @@ noticed:
 (a) JSX text is lexed as code, so a ``//``, a ``/*``, an unpaired quote or a ``/`` right after
     the opening tag in JSX text is misread (``<p>see http://x</p>`` hides what follows on the
     line, ``<p>accepts image/*</p>`` up to the next ``*/``).
-(b) A regex literal right after ``)`` or ``}`` (``if (x) /re/.test(s)``) is read as a division.
+(b) A regex literal right after ``)`` or ``}`` (``if (x) /re/.test(s)``), or after a prefix
+    ``!`` there (``if (x) !/re/.test(s)``), is read as a division.
 (c) A variable named like a keyword an expression follows (``of``, ``await``, ``yield``, all
     legal names in some contexts) right before a division is read as the keyword, so the
     division is read as a regex literal.
@@ -76,7 +78,11 @@ _REGEX_KEYWORDS = frozenset((
 # blanked span keeps every one of them, so line numbers stay true.
 _LINE_TERMINATORS = "\n\r\u2028\u2029"
 _LINE_END = re.compile("[\n\r\u2028\u2029]")
-_WHITESPACE = " \t\v\f\xa0\ufeff" + _LINE_TERMINATORS
+# The whitespace the TypeScript scanner skips between tokens: the ASCII ones, NBSP, NEL, the
+# byte-order mark and the Unicode space separators (U+1680, U+2000 to U+200B, U+202F, U+205F,
+# U+3000).
+_WHITESPACE = frozenset(" \t\v\f\xa0\x85\ufeff\u1680\u202f\u205f\u3000" + _LINE_TERMINATORS
+                        + "".join(chr(c) for c in range(0x2000, 0x200C)))
 
 
 def web_scripts(root: Path = WEB) -> Iterator[tuple[Path, str]]:
@@ -145,10 +151,15 @@ def _scan(src: str, *, blank_literals: bool) -> str:
 
     def ends_an_operand(k: int, op: int) -> bool:
         """Whether position `k` ends an operand that the postfix operator starting at `op` (no
-        line terminator between them) applies to: a name, a `)` or a `]`."""
-        if k < 0 or any(out[x] in _LINE_TERMINATORS for x in range(k + 1, op)):
-            return False
-        if out[k] in ")]":
+        line terminator between them) applies to: a name, a `)`, a `]`, a literal's closing
+        quote or backtick, or another postfix `!` on one of these (`x!! / 2`)."""
+        while True:
+            if k < 0 or any(out[x] in _LINE_TERMINATORS for x in range(k + 1, op)):
+                return False
+            if out[k] != "!":
+                break
+            k, op = before(k - 1), k
+        if out[k] in ")]'\"`":
             return True
         return is_word(out[k]) and not keyword_ends_at(k)
 
@@ -162,6 +173,7 @@ def _scan(src: str, *, blank_literals: bool) -> str:
             return keyword_ends_at(k)
         if out[k] == "!":
             # `n! / 2` is TypeScript's non-null assertion; `!/re/.test(s)` is a negation.
+            # In code a quote or backtick right before the `!` can only close a literal.
             return not ends_an_operand(before(k - 1), k)
         if out[k] in "+-" and k > 0 and out[k - 1] == out[k]:
             # `i++ / 2` is a postfix increment; after a prefix `++` no `/` can follow.

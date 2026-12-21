@@ -93,6 +93,11 @@ _STRIP_CASES = [
     # ... while a prefix `!`, a `!` on the next line and `default` start a regex
     ("const t = !/[//]/.test(x) + '/'; // c", "const t = !/[//]/.test(x) + '/'; " + _blank("// c")),
     ("x = a\n!/[//]/.test(s); // c", "x = a\n!/[//]/.test(s); " + _blank("// c")),
+    # repeated or after a literal, `!` is still the non-null assertion; a Unicode space is a space
+    ("const r = obj.x!! / 2 + '/'; doThing(); // c", "const r = obj.x!! / 2 + '/'; doThing(); " + _blank("// c")),
+    ("const r = 'a'! / 2 + '/'; doThing(); // c", "const r = 'a'! / 2 + '/'; doThing(); " + _blank("// c")),
+    ("function f(s) { return\u3000/[//]/.test(s); } // c",
+     "function f(s) { return\u3000/[//]/.test(s); } " + _blank("// c")),
     ("export default /[/*]/; run(); // c", "export default /[/*]/; run(); " + _blank("// c")),
     # every line terminator ends a line comment
     ("// c\u2028doThing();", _blank("// c") + "\u2028doThing();"),
@@ -106,8 +111,9 @@ _STRIP_CASES = [
 def test_strip_cases(src, expected):
     """MUTATION, each red: the string branch skipped (`elif c in "'\\""` to `elif False`); `}`
     back in the regex preceders (the `{a}/{b}` row); the `</` rule dropped (the `</a>` row);
-    the `!`, `++` or member-name rule dropped, or `default` taken out of the keywords (their
-    rows); a line comment ended at LF only (the U+2028, U+2029 and CR rows)."""
+    the `!`, `++` or member-name rule dropped, a run of `!` or a literal's closing quote no
+    longer an operand end, Unicode spaces out of the whitespace, or `default` taken out of the
+    keywords (their rows); a line comment ended at LF only (the U+2028, U+2029 and CR rows)."""
     assert strip_js_comments(src) == expected
 
 
@@ -184,7 +190,8 @@ def _expr(rng, depth: int = 0) -> list[tuple[str, bool]]:
     if k == 1:
         return _code(rng.choice(["a / b / 2", "(a) / (b)", "arr[0] / 3", "2 / 3", "x.y / z", "n! / 2",
                                  "a[0]! / 3", "i++ / 2", "i-- / 2", "obj.of / 2", "obj.do / 2",
-                                 "obj?.default / 2", "!x / 2"]))
+                                 "obj?.default / 2", "!x / 2", "x!! / 2", "'a'! / 2", "arr[0]!++ / 2",
+                                 "a\u3000/ 2", "typeof\u2003/a/"]))
     if k == 2:
         return _code("a") + _comment(rng, line_ok=False) + _code("/ b")
     if k == 3:
@@ -417,6 +424,15 @@ _HARD_SHAPES = [
     ("ts", "const t = `a${ `b${config.tts_auto_speak}` }c\nd`; // c"),
     ("ts", "const r = /a/g / 2; // c"),
     ("ts", "x = y\u2028/ 2 / 3; // c"),
+    ("ts", "function f(s) { return\u3000/[//]/.test(s); } doThing(); // c"),
+    ("ts", "function f(s) { return\u2003/[//]/.test(s); } doThing(); // c"),
+    ("ts", "function f(s) { return\x85/[//]/.test(s); } doThing(); // c"),
+    ("ts", "const r = a\u2003/ 2 + '/'; doThing(); // c"),
+    ("ts", "const r = obj.x!! / 2 + '/'; doThing(); // c"),
+    ("ts", "const r = 'a'! / 2 + '/'; doThing(); // c"),
+    ("ts", "const r = `a`! / 2 + '/'; doThing(); // c"),
+    ("ts", "const r = arr[i]!++ / 2 + '/'; doThing(); // c"),
+    ("ts", "const r = !!/[//]/.test(x); doThing(); // c"),
 ]
 # The named boundaries of tests/_web_source.py, one shape each: the scanner still differs from
 # the parser on these. A row that starts to match means the boundary is gone: drop it from the
@@ -425,6 +441,7 @@ _BOUNDARY_SHAPES = [
     ("a", "tsx", "const el = <p>see http://x</p>; doThing(); // c"),
     ("a", "tsx", "const el = <p>accepts image/*</p>; doThing(); /* c */"),
     ("b", "ts", "if (x) /[//]/.test(s); doThing(); // c"),
+    ("b", "ts", "if (a) !/[//]/.test(s); doThing(); // c"),
     ("c", "ts", "const of = 4; const h = of / 2 + '/'; doThing(); // c"),
 ]
 
@@ -503,7 +520,7 @@ def test_web_scripts_walks_and_prunes(tmp_path):
 
 
 _ADVERSARIAL = (" /*", "'", "`${", "/", "a/", "( /", "=/[", "{", "}", "abcdefghij /", "\\",
-                "x! /", "i++ /", "o.of /", "!", "+", "\u2028// ")
+                "x! /", "i++ /", "o.of /", "!", "+", "\u2028// ", "a!!!!!!!! /", "'a'! /", "\u3000 /")
 
 
 @pytest.mark.parametrize("shape", _ADVERSARIAL)

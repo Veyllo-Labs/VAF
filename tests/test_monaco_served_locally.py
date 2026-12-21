@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The code editor (Monaco) comes from VAF's own web build, never from a CDN.
+"""The code editor (Monaco) comes from VAF's own web build, never from a CDN, and no other web
+source loads from a public CDN either.
 
 @monaco-editor/react's loader fetches Monaco's AMD build from a public CDN at run time unless it
 is handed an instance with ``loader.config({ monaco })``. Measured before this guard: the Code
@@ -10,8 +11,16 @@ blocked, the browser ran an older Monaco than the lock pins, and the CDN stylesh
 page policy's only foreign-host report. One runtime module now imports monaco-editor, gives it
 to the loader and names its five workers; a dynamic import keeps it out of the first load.
 
+The same holds for every library asset of the web UI: a public CDN host in a web script or in a
+stylesheet under ``web/app`` breaks that screen on an installation without public internet and
+tells the CDN's operator the browser's address each time it opens. The attached-document
+viewer's Markdown stylesheet (github-markdown-css) was the last one and is now part of the
+build (``web/lib/markdownStylesheets.ts``).
+
 Mutations that turn these tests red, one each:
 - a ``loader.config({ paths: { vs: '<cdn>/min/vs' } })`` in any web script;
+- the old cdnjs ``<link>`` back in ``DocumentViewer.tsx``, ``https://cdnjs.cloudflare.com`` back
+  in the Markdown frame policy, or a Google Fonts ``@import`` in ``web/app/globals.css``;
 - deleting ``loader.config({ monaco })``, putting the old
   ``dynamic(() => import('@monaco-editor/react'))`` back into a viewer, or a
   ``require('monaco-editor')`` anywhere else;
@@ -67,16 +76,30 @@ def _web_scripts():
                 yield path.relative_to(REPO).as_posix(), _code(src)
 
 
-def test_no_web_script_loads_monaco_from_a_cdn():
+# Public CDN hosts, spelled without their scheme so a protocol-relative or assembled address is
+# found too.
+_CDN_HOSTS = re.compile(
+    r"cdnjs\.cloudflare\.com|jsdelivr|unpkg\.com|esm\.sh|cdn\.skypack\.dev|fonts\.googleapis\.com"
+    r"|fonts\.gstatic\.com|ajax\.googleapis\.com|bootstrapcdn\.com", re.I)
+
+
+def _web_app_stylesheets():
+    """The stylesheets under web/app (globals.css and its siblings), as (posix path, code)."""
+    for path in sorted((WEB / "app").rglob("*.css")):
+        src = path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
+        yield path.relative_to(REPO).as_posix(), re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+
+
+def test_no_web_source_loads_from_a_public_cdn():
     offenders = []
-    for rel, code in _web_scripts():
-        if re.search(r"jsdelivr", code, re.I):
-            offenders.append((rel, "jsdelivr"))
+    for rel, code in (*_web_scripts(), *_web_app_stylesheets()):
+        for host in _CDN_HOSTS.findall(code):
+            offenders.append((rel, host))
         if "monaco-editor@" in code:
             offenders.append((rel, "monaco-editor@"))
         if re.search(r"loader\s*\.\s*config\s*\(\s*\{[^}]*\bpaths\b", code):
             offenders.append((rel, "loader.config with paths"))
-    assert offenders == [], f"Monaco must come from the web build, not a CDN: {offenders}"
+    assert offenders == [], f"web assets must come from the web build, not a CDN: {offenders}"
 
 
 # A module specifier that loads Monaco: monaco-editor or anything under @monaco-editor/, with an

@@ -35,6 +35,15 @@ MUTATIONS, each turns the named test red:
   editor's frame write -> test_both_markdown_frames_carry_the_policy_first;
 - `img-src 'self'` or a trailing slash on the lane in `markdownFramePolicy`
   -> test_the_frame_policy_allows_only_the_file_lane;
+- a CDN host back in the frame's `style-src`, or one of the two sheet paths dropped from it
+  -> test_the_frame_policy_allows_only_the_file_lane, test_the_frame_sheet_link_and_policy_name_the_same_two_paths;
+- drop the `SHEET_SHAPE` or the origin check of a sheet, or the sheet's `href` without its origin
+  -> test_the_frame_sheet_link_and_policy_name_the_same_two_paths;
+- swap `'light'` and `'auto'` between the dock and the overlay, a sheet after the inline `<style>`,
+  or a literal `<link` in a frame head -> test_both_markdown_frames_carry_the_policy_first;
+- another github-markdown-css file in `markdownStylesheets.ts`, a second module naming the package,
+  a range instead of the exact `5.2.0`, another lock integrity or a missing licence entry
+  -> test_the_markdown_sheets_come_from_the_lock;
 - `import ReactMarkdown from 'react-markdown'` back in CodeViewer.tsx, or `import('marked')` back
   in DocumentEditor.tsx -> test_one_importer_per_markdown_library;
 - the editor calling `renderMarkdownDocument` -> test_the_editor_keeps_the_files_markup;
@@ -139,9 +148,11 @@ const stubs = {
   // sanitize.ts only needs DOMPurify for its DOM half; the decision it exports is pure.
   'dompurify': {__esModule: true, default: {isSupported: false}},
 };
+// The build paths of the two sheets (new URL(..., import.meta.url) has no CommonJS form).
+stubs['@/lib/markdownStylesheets'] = files.sheets;
 stubs['@/lib/markdownImages'] = load(files.lib, stubs);
 stubs['@/components/Markdown'] = load(files.wrapper, stubs);
-const lib = stubs['@/lib/markdownImages'];
+let lib = stubs['@/lib/markdownImages'];
 const sanitize = load(files.sanitize, stubs);
 const viewer = load(files.viewer, stubs);
 const { Markdown } = stubs['@/components/Markdown'];
@@ -161,6 +172,8 @@ const preview = load(files.preview, stubs);
     else if (op === 'editor') out.push(await lib.renderMarkdownForEditor(arg));
     else if (op === 'global') out.push(req('marked').marked.parse(arg, {gfm: true, breaks: false}));
     else if (op === 'policy') out.push(lib.markdownFramePolicy(arg));
+    else if (op === 'sheet') out.push(lib.markdownSheetLink(arg, extra));
+    else if (op === 'sheets') { stubs['@/lib/markdownStylesheets'] = arg; lib = load(files.lib, stubs); out.push(null); }
     else if (op === 'strip') out.push(lib.stripRawEmbeds(arg));
     else if (op === 'keep') out.push(sanitize.ownSourceValue(arg[0], arg[1], arg[2]));
     else if (op === 'isHtml') out.push(viewer.isHtmlDocument(arg));
@@ -192,7 +205,7 @@ def _run(ops):
     viewer = ("type DocumentViewerDocument = { name?: string; content?: string };\n" + viewer
               + "export { isHtmlDocument };\n")
     files = {"lib": _source(LIB), "wrapper": _source(WRAPPER), "chat": chat, "preview": preview,
-             "sanitize": _source(SANITIZE), "viewer": viewer}
+             "sanitize": _source(SANITIZE), "viewer": viewer, "sheets": SHEETS}
     out = subprocess.run(["node", "-e", _SCRIPT, str(WEB)], input=json.dumps([files, ops]),
                          capture_output=True, text=True, encoding="utf-8")
     assert out.returncode == 0, out.stderr
@@ -211,6 +224,11 @@ def _visible(html):
     html = re.sub(r'<span class="sr-only">.*?</span>', "", html)
     return re.sub(r"<[^>]+>", "", html).strip()
 
+
+# Synthetic build paths for the two github-markdown-css sheets, the shape the bundler emits.
+LIGHT = "/_next/static/media/github-markdown-light.0abc.css"
+AUTO = "/_next/static/media/github-markdown.0def.css"
+SHEETS = {"MARKDOWN_SHEET_LIGHT": LIGHT, "MARKDOWN_SHEET_AUTO": AUTO}
 
 SECRET = "https://attacker.example/x.png?d=secret"
 REMOTE_FORMS = [
@@ -360,9 +378,99 @@ def test_the_frame_policy_allows_only_the_file_lane():
     assert directives["img-src"] == "http://localhost:3000/api/file data: blob:"
     assert directives["media-src"] == "http://localhost:3000/api/file data: blob:"
     assert "'self'" not in content and "*" not in content
+    # Styles: inline, and the two sheets of the web build by exact path, no host at all.
+    assert directives["style-src"] == (
+        f"'unsafe-inline' http://localhost:3000{LIGHT} http://localhost:3000{AUTO}")
+    assert "cdnjs" not in good
     for policy in (empty, hostile):
         inner = policy.split('content="', 1)[1].rsplit('"', 1)[0]
         assert "img-src data: blob:" in inner and "onload" not in policy, policy
+        inner_directives = dict(d.strip().split(" ", 1) for d in inner.split(";"))
+        assert inner_directives["style-src"] == "'unsafe-inline'", policy
+
+
+def _style_src(policy):
+    content = policy.split('content="', 1)[1].rsplit('"', 1)[0]
+    return dict(d.strip().split(" ", 1) for d in content.split(";"))["style-src"]
+
+
+# Build paths the shape check must refuse: the prerender's file path, a URL, an attribute or
+# policy break-out, a climb out of /_next/static, another file type.
+HOSTILE_SHEETS = (
+    "file:///home/user/web/node_modules/github-markdown-css/github-markdown-light.css",
+    "/home/user/web/node_modules/github-markdown-css/github-markdown-light.css",
+    "https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown-light.min.css",
+    '/_next/static/media/a".css',
+    "/_next/static/media/a.css onerror=x",
+    "/_next/static/../../api/file.css",
+    "/_next/static/media/a.css;script-src *",
+    "/_next/static/media/a.js",
+)
+
+
+def test_the_frame_sheet_link_and_policy_name_the_same_two_paths():
+    origin = "http://localhost:3000"
+    light, auto, bad_light, bad_auto = _run([
+        ["sheet", origin, "light"], ["sheet", origin, "auto"],
+        ["sheet", "", "light"], ["sheet", 'http://x" onload="y', "auto"]])
+    assert light == f'<link rel="stylesheet" href="{origin}{LIGHT}"/>'
+    assert auto == f'<link rel="stylesheet" href="{origin}{AUTO}"/>'
+    assert bad_light == bad_auto == ""
+
+    ops = []
+    for path in HOSTILE_SHEETS:
+        for stub in ({"MARKDOWN_SHEET_LIGHT": path, "MARKDOWN_SHEET_AUTO": AUTO},
+                     {"MARKDOWN_SHEET_LIGHT": LIGHT, "MARKDOWN_SHEET_AUTO": path}):
+            ops += [["sheets", stub], ["policy", origin], ["sheet", origin, "light"],
+                    ["sheet", origin, "auto"]]
+    out = _run(ops)
+    for i, path in enumerate(p for p in HOSTILE_SHEETS for _ in range(2)):
+        _, policy, link_light, link_auto = out[4 * i:4 * i + 4]
+        hostile_is_light = i % 2 == 0
+        good = f"{origin}{AUTO if hostile_is_light else LIGHT}"
+        assert _style_src(policy) == f"'unsafe-inline' {good}", (path, policy)
+        assert path not in policy, (path, policy)
+        assert (link_light if hostile_is_light else link_auto) == "", path
+        assert (link_auto if hostile_is_light else link_light) == f'<link rel="stylesheet" href="{good}"/>'
+
+
+SHEET_MODULE = WEB / "lib" / "markdownStylesheets.ts"
+
+
+def test_the_markdown_sheets_come_from_the_lock():
+    module = _source(SHEET_MODULE)
+    loads = re.findall(r"^export const (\w+) = new URL\('([^']+)', import\.meta\.url\)\.pathname;$",
+                       module, re.M)
+    assert loads == [("MARKDOWN_SHEET_LIGHT", "github-markdown-css/github-markdown-light.css"),
+                     ("MARKDOWN_SHEET_AUTO", "github-markdown-css/github-markdown.css")], loads
+    assert module.count("new URL(") == 2
+
+    namers = []
+    for folder in ("app", "components", "lib", "hooks"):
+        for path in sorted((WEB / folder).rglob("*")):
+            if path.suffix in (".ts", ".tsx", ".js", ".mjs", ".css") and path not in (
+                    SHEET_MODULE, WEB / "lib" / "licenses_data.ts"):
+                # The package as a module specifier (an import, a require, a URL, a CSS @import).
+                if re.search(r"""['"`]github-markdown-css(?:/|['"`])""", _source(path)):
+                    namers.append(path.relative_to(ROOT).as_posix())
+    assert namers == [], f"only web/lib/markdownStylesheets.ts may name the package: {namers}"
+    assert ("{ name: 'github-markdown-css', license: 'MIT', "
+            "url: 'https://github.com/sindresorhus/github-markdown-css' }") in _source(WEB / "lib" / "licenses_data.ts")
+
+    # Exact: the package is pure style, any other version is a visible change.
+    manifest = json.loads(_source(WEB / "package.json"))
+    assert manifest["dependencies"]["github-markdown-css"] == "5.2.0"
+    entry = json.loads(_source(WEB / "package-lock.json"))["packages"]["node_modules/github-markdown-css"]
+    assert entry["version"] == "5.2.0"
+    assert entry["integrity"] == ("sha512-hq5RaCInSUZ48bImOZpkppW2/MT44StRgsbsZ8YA4vJFwLKB/"
+                                  "Vo3k7R2t+pUGqO+ThG0QDMi96TewV/B3vyItg==")
+
+    installed = WEB / "node_modules" / "github-markdown-css"
+    if not (installed / "package.json").is_file():
+        pytest.skip("web/node_modules is not installed; the lock and the specifiers are checked statically")
+    assert json.loads(_source(installed / "package.json"))["version"] == "5.2.0"
+    for _, spec in loads:
+        assert installed.joinpath(*spec.split("/")[1:]).is_file(), spec
 
 
 def test_both_markdown_frames_carry_the_policy_first():
@@ -373,6 +481,15 @@ def test_both_markdown_frames_carry_the_policy_first():
         assert head.startswith("${markdownFrameHead()}"), head
     helper = _slice(DOC_VIEWER, "function markdownFrameHead()", "\n}\n")
     assert "markdownFramePolicy(" in helper and "window.location.origin" in helper
+    # The dock forces the light sheet, the overlay follows the system; each after the policy and
+    # before the inline overrides, which must win the cascade. No literal sheet address.
+    for head, sheet in zip(heads, ("light", "auto")):
+        call = "${markdownFrameSheet('" + sheet + "')}"
+        assert head.count("markdownFrameSheet(") == 1 and head.count(call) == 1, head
+        assert head.index("${markdownFrameHead()}") < head.index(call) < head.index("<style>"), head
+        assert "<link" not in head, head
+    sheet_helper = _slice(DOC_VIEWER, "function markdownFrameSheet(", "\n}\n")
+    assert "markdownSheetLink(" in sheet_helper and "window.location.origin" in sheet_helper
     assert viewer.count("renderMarkdownDocument(doc.content)") == 2
 
     editor = _source(DOC_EDITOR)

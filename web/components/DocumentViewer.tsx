@@ -9,7 +9,7 @@ import dynamic from 'next/dynamic';
 import mammoth from 'mammoth';
 import { X, FileText, Plus, Trash2, ChevronRight, ChevronLeft, List, Loader2, GraduationCap, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { markdownFramePolicy, renderMarkdownDocument } from '@/lib/markdownImages';
+import { markdownFramePolicy, markdownSheetLink, renderMarkdownDocument } from '@/lib/markdownImages';
 import { isSpreadsheetFile, sheetCardHeightPx, spreadsheetPath } from '@/lib/workbookGrid';
 import SpreadsheetViewer from '@/components/SpreadsheetViewer';
 
@@ -178,6 +178,14 @@ function isOfficeWithHtml(doc: DocumentViewerDocument): boolean {
  */
 function markdownFrameHead(): string {
     return markdownFramePolicy(typeof window === 'undefined' ? '' : window.location.origin);
+}
+
+/**
+ * The github-markdown-css sheet of a Markdown frame, served by this server from the web build;
+ * the frame's policy allows exactly these two files.
+ */
+function markdownFrameSheet(sheet: 'light' | 'auto'): string {
+    return markdownSheetLink(typeof window === 'undefined' ? '' : window.location.origin, sheet);
 }
 
 /** Check if document is Markdown. */
@@ -819,7 +827,7 @@ export default function DocumentViewer({
                                             // prefers-color-scheme, so a dark OS/desktop rendered
                                             // the report on a dark page. The -light variant + an
                                             // explicit color-scheme keeps it white everywhere.
-                                            const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html data-color-mode="light" data-light-theme="light"><head>${markdownFrameHead()}<meta charset="utf-8"/><meta name="color-scheme" content="light"/><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown-light.min.css"/><style>:root{color-scheme:light}html,body{background:#fff}.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;background:#fff;color:#1f2328;}</style></head><body>${mdHtml}</body></html>` : null);
+                                            const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html data-color-mode="light" data-light-theme="light"><head>${markdownFrameHead()}<meta charset="utf-8"/><meta name="color-scheme" content="light"/>${markdownFrameSheet('light')}<style>:root{color-scheme:light}html,body{background:#fff}.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;background:#fff;color:#1f2328;}</style></head><body>${mdHtml}</body></html>` : null);
                                             const sheetPath = sheetPathOf(doc);
                                             const showPdf = isPdfWithData(doc);
                                             const showDocx = isDocxWithData(doc);
@@ -1094,7 +1102,7 @@ export default function DocumentViewer({
                                         const mdHtml = isMarkdownDocument(doc) && doc.content
                                             ? `<div class="markdown-body">${renderMarkdownDocument(doc.content)}</div>`
                                             : null;
-                                        const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html><head>${markdownFrameHead()}<meta charset="utf-8"/><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown.min.css"/><style>.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;}</style></head><body>${mdHtml}</body></html>` : null);
+                                        const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html><head>${markdownFrameHead()}<meta charset="utf-8"/>${markdownFrameSheet('auto')}<style>.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;}</style></head><body>${mdHtml}</body></html>` : null);
                                         const sheetPathOverlay = sheetPathOf(doc);
                                         const showPdfOverlay = isPdfWithData(doc);
                                         const showDocxOverlay = isDocxWithData(doc);

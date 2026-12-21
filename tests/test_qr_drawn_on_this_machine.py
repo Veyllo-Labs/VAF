@@ -11,8 +11,9 @@ install without public internet. The one renderer is `vaf.api.auth_routes.qr_png
 callers answer the PNG `no-store` and never log the value.
 
 What is scanned: (a) every file under `web/` and `vaf/` (not `node_modules`, `.next`, bytecode)
-for the hosts of known QR and chart renderers; (b) the image sinks of the web sources (`src=`,
-`srcSet=`, `poster=`, CSS `url(`) for an absolute `http(s)://` value, with one named exception;
+for the hosts of known QR and chart renderers; (b) the load sinks of the web sources (`src=`,
+`srcSet=`, `poster=`, CSS `url(` and `@import`, a `<link>` element's `href`) for an absolute
+`http(s)://` or protocol-relative `//host` value, with one named exception;
 (d) the `qrcode` imports in `vaf/`. Not scanned, and named here so the next reader knows: a URL
 assembled into a variable before it reaches `src` is invisible to (b), which is why (a) names
 the renderer hosts themselves.
@@ -55,11 +56,15 @@ _RENDERER_HOSTS = (
     "qrickit",
 )
 
-# An image sink with an absolute URL as its value. `src`, `srcSet`, `poster` as a JSX
-# attribute or a property assignment, and CSS `url(`.
+# A load sink with an absolute (`http(s)://`) or protocol-relative (`//host`) URL as its value:
+# `src`, `srcSet`, `poster` as a JSX attribute or a property assignment, a `<link>` element's
+# `href` (a stylesheet or a preload fetches at once), CSS `url(` and CSS `@import`.
+_ABSOLUTE = r"(?:https?:)?//"
 _ABSOLUTE_SINK = re.compile(
-    r"""(?:\b(?:src|srcset|poster)\s*=\s*\{?\s*[`'"](?P<attr>https?://[^`'"]*)"""
-    r"""|\burl\(\s*['"]?(?P<css>https?://[^'")\s]*))""",
+    r"""(?:\b(?:src|srcset|poster)\s*=\s*\{?\s*[`'"](?P<attr>""" + _ABSOLUTE + r"""[^`'"]*)"""
+    r"""|<link\b[^>]*?\bhref\s*=\s*\{?\s*[`'"](?P<link>""" + _ABSOLUTE + r"""[^`'"]*)"""
+    r"""|\burl\(\s*['"]?(?P<css>""" + _ABSOLUTE + r"""[^'")\s]*)"""
+    r"""|@import\s+['"](?P<imp>""" + _ABSOLUTE + r"""[^'"]*))""",
     re.IGNORECASE,
 )
 
@@ -100,7 +105,8 @@ def _web_sources():
 
 
 def _absolute_sinks(text: str) -> list:
-    return [m.group("attr") or m.group("css") for m in _ABSOLUTE_SINK.finditer(text)]
+    return [m.group("attr") or m.group("link") or m.group("css") or m.group("imp")
+            for m in _ABSOLUTE_SINK.finditer(text)]
 
 
 def _all_absolute_sinks() -> set:
@@ -156,7 +162,14 @@ def test_the_scanners_see_a_synthetic_offender():
             "<img srcSet='https://cdn.example.org/a.png 2x' />\n"
             ".x { background: url(https://example.org/bg.png); }\n"
             ".y { background: url('/local.png'); }\n"
-            "<img src={'data:image/png;base64,' + qrPng} />\n")
+            "<img src={'data:image/png;base64,' + qrPng} />\n"
+            '<link rel="stylesheet" href="//unpkg.com/x.css"/>\n'
+            '`<link rel="stylesheet" href="https://cdnjs.cloudflare.com/a.css"/>`\n'
+            '@import url("//fonts.example.org/a.css");\n'
+            "@import 'https://fonts.example.org/b.css';\n"
+            '<img src="//proto.example.org/p.png" />\n'
+            '<a href="https://example.org/page">a link a person clicks</a>\n'
+            "<link rel=\"icon\" href=\"/favicon.ico\"/>\n")
     assert _renderer_hits(line) == ["qrserver", "quickchart.io"]
     assert _absolute_sinks(line) == [
         "https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(v)}",
@@ -164,6 +177,11 @@ def test_the_scanners_see_a_synthetic_offender():
         "http://example.org/p.png",
         "https://cdn.example.org/a.png 2x",
         "https://example.org/bg.png",
+        "//unpkg.com/x.css",
+        "https://cdnjs.cloudflare.com/a.css",
+        "//fonts.example.org/a.css",
+        "https://fonts.example.org/b.css",
+        "//proto.example.org/p.png",
     ]
 
 

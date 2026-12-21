@@ -250,6 +250,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   is and named once in the log (the desktop app's `tray_debug` log, or the terminal for a
   command), and the other chats are listed as before. The same applies to the chat
   history lists of the terminal and to `vaf.list_sessions`.
+- An attached Markdown document no longer loads its stylesheet from a public CDN (cdnjs) when it
+  opens. The stylesheet now comes with VAF's web interface, so the document is formatted on
+  VPN-only and offline installations too, and opening it no longer sends your address to a third
+  party. It looks exactly as before.
 - The code editor (Code Viewer, the HTML Viewer's source view and the custom tool editor) now
   comes with VAF's web interface instead of being fetched from a public CDN each time it opens,
   so it works on VPN-only and offline installations. The first open in a browser downloads a few

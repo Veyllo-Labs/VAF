@@ -15,6 +15,7 @@
     "clsx": "^2.1.0",
     "dompurify": "^3.5.1",
     "framer-motion": "^10.18.0",
+    "github-markdown-css": "5.2.0",
     "graphology": "^0.26.0",
     "graphology-layout-forceatlas2": "^0.10.1",
     "html2pdf.js": "^0.14.0",

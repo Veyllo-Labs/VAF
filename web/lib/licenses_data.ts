@@ -50,6 +50,7 @@ export const thirdPartyLicenses = [
   { name: 'react-markdown', license: 'MIT', url: 'https://github.com/remarkjs/react-markdown' },
   { name: 'react-pdf', license: 'Apache-2.0', url: 'https://github.com/wojtekmaj/react-pdf' },
   { name: 'next-intl', license: 'MIT', url: 'https://github.com/amannn/next-intl' },
+  { name: 'github-markdown-css', license: 'MIT', url: 'https://github.com/sindresorhus/github-markdown-css' },
   // ML / embeddings
   { name: 'Hugging Face Hub', license: 'Apache-2.0', url: 'https://github.com/huggingface/huggingface_hub' },
   { name: 'ONNX Runtime', license: 'MIT', url: 'https://github.com/microsoft/onnxruntime' },

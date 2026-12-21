@@ -200,6 +200,7 @@ VAF Web UI is itself licensed AGPL-3.0-or-later (per `web/package.json`).
 | clsx | ^2.1.0 | MIT |
 | dompurify | ^3.5.1 | MPL-2.0 OR Apache-2.0 |
 | framer-motion | ^10.18.0 | MIT |
+| github-markdown-css | 5.2.0 | MIT |
 | graphology | ^0.26.0 | MIT |
 | graphology-layout-forceatlas2 | ^0.10.1 | MIT |
 | html2pdf.js | ^0.14.0 | MIT |

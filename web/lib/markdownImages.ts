@@ -29,6 +29,7 @@ import { Marked, type Tokens, type Token } from 'marked';
 // Type-only: @types/hast comes with react-markdown, which depends on it; not a direct dependency.
 import type { Element, ElementContent, Root, RootContent } from 'hast';
 import { getApiBase } from '@/lib/utils';
+import { MARKDOWN_SHEET_AUTO, MARKDOWN_SHEET_LIGHT } from '@/lib/markdownStylesheets';
 
 const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:[\\/]/;
 
@@ -338,23 +339,44 @@ export async function renderMarkdownForEditor(md: string): Promise<string> {
 }
 
 const ORIGIN_SHAPE = /^https?:\/\/[A-Za-z0-9.\-[\]:]+$/;
+// A file of the web build: a plain path under /_next/static, no `..`, nothing a policy source
+// or an attribute could be broken out of.
+const SHEET_SHAPE = /^\/_next\/static\/(?!.*\.\.)[A-Za-z0-9._\/-]+\.css$/;
+const SHEETS = { light: MARKDOWN_SHEET_LIGHT, auto: MARKDOWN_SHEET_AUTO } as const;
+
+/** The sheet's address on this origin, or '' when the origin or the build path is not plain. */
+function sheetSource(origin: string, sheet: keyof typeof SHEETS): string {
+    const path = SHEETS[sheet];
+    return ORIGIN_SHAPE.test(origin) && SHEET_SHAPE.test(path) ? `${origin}${path}` : '';
+}
+
+/**
+ * The `<link>` that draws an attached Markdown document with github-markdown-css from this
+ * server (`light` is forced white, `auto` follows the system's colour scheme), or '' when the
+ * origin or the build path is not plain; the document then shows unstyled.
+ */
+export function markdownSheetLink(origin: string, sheet: keyof typeof SHEETS): string {
+    const source = sheetSource(origin, sheet);
+    return source ? `<link rel="stylesheet" href="${source}"/>` : '';
+}
 
 /**
  * The `<meta>` policy for a frame that shows Markdown: images and media only from this server's
  * file lane (a source path without a trailing slash matches that one path, so no other GET of
  * this server can be triggered from the frame) and inline data; no scripts, frames, objects or
- * connections; styles inline and from the stylesheet host the document viewer uses. It is the
- * backstop for raw HTML in a Markdown file (`<img>`, `srcset`, `<picture>`, `<video poster>`,
- * inline frames, CSS `url()`), which no Markdown rewrite sees. An origin that is not a plain web
- * origin is left out, so the frame then loads no file either.
+ * connections; styles inline and the two github-markdown-css sheets of the web build, by exact
+ * path. It is the backstop for raw HTML in a Markdown file (`<img>`, `srcset`, `<picture>`,
+ * `<video poster>`, inline frames, CSS `url()`), which no Markdown rewrite sees. An origin that
+ * is not a plain web origin is left out, so the frame then loads no file and no sheet either.
  */
 export function markdownFramePolicy(origin: string): string {
     const own = ORIGIN_SHAPE.test(origin) ? `${origin}${OWN_FILE_LANE} ` : '';
+    const sheets = (['light', 'auto'] as const).map((s) => sheetSource(origin, s)).filter(Boolean);
     const policy = [
         "default-src 'none'",
         `img-src ${own}data: blob:`,
         `media-src ${own}data: blob:`,
-        "style-src 'unsafe-inline' https://cdnjs.cloudflare.com",
+        ["style-src 'unsafe-inline'", ...sheets].join(' '),
         'font-src data:',
         "base-uri 'none'",
         "form-action 'none'",

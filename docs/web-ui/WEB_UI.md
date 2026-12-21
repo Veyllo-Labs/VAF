@@ -1187,7 +1187,7 @@ document text with the chat, so the HTML text tools stay hidden for a workbook.
 
 ### 8. Document Editor
 
-The Document Editor is a rich-text editor in the right panel (dock or overlay). It supports opening files (HTML, DOCX, etc.), editing, and exporting.
+The Document Editor is a rich-text editor in the right-hand dock. It supports opening files (HTML, DOCX, etc.), editing, and exporting.
 
 **Editor split:** The Web UI now has two editor paths:
 

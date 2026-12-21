@@ -101,9 +101,7 @@ the frame rate on the socket.
 
 Located at `web/components/SubAgentWindow.tsx`
 
-A docked panel for displaying sub-agent activity. Supports two modes:
-- `dock` - Embedded in the right panel area
-- `overlay` - Full-screen modal overlay
+A panel in the right-hand dock that shows sub-agent activity; below `lg` the page opens the dock as a full-screen sheet (see [MOBILE_UI.md](MOBILE_UI.md)).
 
 **Workflow Integration:**
 - Automatically hidden when a workflow is running (`isWorkflowRunningRef.current`)
@@ -163,7 +161,7 @@ Used for `.docx` files.
 
 Used for HTML and the older non-DOCX editor flows.
 
-- Displays in the same panel area as SubAgentWindow (dock mode)
+- Displays in the same panel area as SubAgentWindow (the dock)
 - Loads HTML content via `/api/file?path=...`
 - Editable iframe with contentEditable, sandboxed `allow-same-origin allow-modals` (no scripts of the document's own run; the editor drives it from the parent - see WEB_UI.md, Document Editor)
 - Save, Export PDF, and Download HTML buttons

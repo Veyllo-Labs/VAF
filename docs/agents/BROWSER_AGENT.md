@@ -401,7 +401,7 @@ When `browser_agent` is running, the **SubAgent Window** in the WebUI opens auto
 - **Dock** - task, actions, history and activity below the viewport
 - **Handover veil** - a change of hands (person to agent, agent back to person) plays a short full-viewport veil, which also covers the stream's ticket swap and reconnect
 
-The viewport is visible in both **dock mode** (right side panel) and **overlay mode** (full-screen modal, triggered by clicking the SubAgent bubble in the chat).
+The viewport is shown in the agent window in the dock (the right side panel); below `lg` the dock opens as a full-screen sheet (see [MOBILE_UI.md](../web-ui/MOBILE_UI.md)).
 
 ### Interactive browser: driving the sandbox by hand
 

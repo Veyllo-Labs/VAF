@@ -22,7 +22,7 @@ The directory holds the top-level components plus several feature subfolders. Th
 
 Grouped by area (representative examples, not a full list):
 
-- **Chat and tool execution**: `ToolMessage.tsx` (inline tool cards), `ActiveToolsPanel.tsx` (legacy tools panel, kept for compatibility), `TurnActionsTimeline.tsx`, `SubAgentWindow.tsx` (sub-agent progress modal).
+- **Chat and tool execution**: `ToolMessage.tsx` (inline tool cards), `ActiveToolsPanel.tsx` (legacy tools panel, kept for compatibility), `TurnActionsTimeline.tsx`, `SubAgentWindow.tsx` (the sub-agent window in the dock).
 - **Document editing and viewing**: `DocumentEditor.tsx`, `DocumentViewer.tsx`, `NativeDocxEditor.tsx`, `CodeViewer.tsx`, `HtmlViewer.tsx`, `ImageViewer.tsx`, `PdfWithHighlights.tsx`.
 - **Agent presence**: `AgentAvatar.tsx`, `BrowserLiveTile.tsx`.
 - **Notifications and announcements**: `NotificationsModal.tsx`, `AnnouncementModal.tsx`.

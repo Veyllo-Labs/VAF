@@ -940,12 +940,14 @@ def test_page_wiring():
         < chain.index(") : documentViewerState.isOpen ? (")
 
 
-# Each docked panel, the page element that renders it, and two props of that element: one near
-# its start and one near its end, so a slice that stopped early fails instead of passing.
+# Each docked panel, the page element that renders it, two props of that element (one near its
+# start and one near its end, so a slice that stopped early fails instead of passing), and how
+# many viewport-filling layers the file may hold: the editor's one is the transparent z-10
+# click-catcher that closes its attachments dropdown.
 _DOCKED_PANELS = (
-    (DOCVIEW, "<DocumentViewer\n", ("isOpen={documentViewerState.isOpen}", "learnStates={learnDocStates}")),
-    (DOCEDIT, "<DocumentEditor\n", ("isOpen={documentEditorState.isOpen}", "sessionId={currentSessionId ?? undefined}")),
-    (AGENT_WINDOW, "<SubAgentWindow\n", ("isOpen={subAgentState.isOpen}", "browser={subAgentState.browser}")),
+    (DOCVIEW, "<DocumentViewer\n", ("isOpen={documentViewerState.isOpen}", "learnStates={learnDocStates}"), 0),
+    (DOCEDIT, "<DocumentEditor\n", ("isOpen={documentEditorState.isOpen}", "sessionId={currentSessionId ?? undefined}"), 1),
+    (AGENT_WINDOW, "<SubAgentWindow\n", ("isOpen={subAgentState.isOpen}", "browser={subAgentState.browser}"), 0),
 )
 
 
@@ -954,11 +956,13 @@ def test_the_docked_panels_have_one_layout():
     layout chosen by a prop, no full-screen card, and the page renders each without one.
     SubAgentWindowProps has an index signature, so tsc would accept a `mode=` left on its
     element; only this test refuses it. MUTATION: `mode?: 'overlay' | 'dock'` back in one of
-    the props types, an overlay `return` back in one of the components, or `mode="dock"` back
-    on one of the page's elements - red."""
+    the props types, an overlay `return` back in one of the components (also one re-spelled
+    with other classes, as long as it fills the viewport with `fixed inset-0`), or `mode="dock"`
+    back on one of the page's elements - red."""
     page = _src(PAGE)
-    for path, tag, anchors in _DOCKED_PANELS:
+    for path, tag, anchors, full_screen in _DOCKED_PANELS:
         src = _src(path)
+        assert src.count("fixed inset-0") == full_screen, path.name
         # The browser's handover veil is the one legitimate overlay in these files.
         assert src.lower().count("overlay") == src.count("handoverOverlay"), path.name
         for banned in ("mode?:", "mode ===", "z-[60]", "h-[90vh]", "backdrop-blur"):

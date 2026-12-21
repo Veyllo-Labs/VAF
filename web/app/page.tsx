@@ -12681,7 +12681,7 @@ function VAFDashboardContent() {
                             <div className="absolute inset-y-0 -left-2 -right-2 cursor-ew-resize" />
                         </div>
                     )}
-                    {/* Right Panel: CodeViewer, DocumentViewer, DocumentEditor, or SubAgentWindow (dock mode) */}
+                    {/* Right Panel: CodeViewer, DocumentViewer, DocumentEditor, or SubAgentWindow (in the dock) */}
                     {showSubAgentPanel && (
                         <div
                             style={dockWidthPx != null ? { ['--vaf-dock-w' as string]: `${dockWidthPx}px` } : undefined}

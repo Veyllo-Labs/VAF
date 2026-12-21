@@ -24,8 +24,17 @@ the user's project, and a commented-out link is one edit away from loading):
   the plain substring ``://``. The scanners see quoted attributes and CSS only; a script's
   ``fetch('https://...')``, an unquoted ``<script SRC=https://...>``, a second ``srcset``
   candidate, a ``<base href>`` or a CSS ``image-set(...)`` pass them, and the substring check
-  catches every one of those that carries a scheme. The other templates keep only the scanners,
+  catches every one of those written with ``://``. The other templates keep only the scanners,
   because their servers print ``http://localhost`` in a console message.
+- the three website scaffold files, and their copies written for the user, also for the openers
+  of a protocol-relative address (``'//``, ``"//``, a backtick before ``//``, ``=//``, ``(//``), so a
+  ``fetch('//host/...')`` or an unquoted ``src=//host/...`` is caught too. The CLI files are left
+  out of this one: ``scaffold.py`` writes Rust and Go comments that open with ``'''//``.
+
+Out of reach of all three checks, on purpose: backslash forms (``https:\\host``), a scheme
+without slashes (``https:host``), HTML entities, CSS and JS escapes, and an address assembled by
+concatenation. The guard catches an accidental regression in reviewed text, not a deliberate
+evasion.
 
 Named boundary: in API mode, and in a run without a template, the model writes the site itself,
 and VAF does not enforce this for model-written pages. The coder's prompts never ask for a web
@@ -40,11 +49,13 @@ Mutations that turn these tests red, one each:
 - the Google Fonts link in an HTML string in ``scaffold.py``;
 - a ``fetch('https://formspree.io/...')`` in ``script.js`` (also red in the generated copy), or
   a ``https://`` address in a string of ``generate.py``;
+- a ``fetch('//formspree.io/...')`` in ``script.js`` or an unquoted
+  ``<script src=//plausible.io/...>`` in ``index.html`` (also red in the generated copy);
 - ``'Inter'`` back at the head of the font stack in ``styles.css``;
 - the header sentence removed from ``index.html``;
 - the walk root narrowed to ``coder_templates/python``, or a registered template path that
   does not exist;
-- the scan function, or the substring check, returning nothing.
+- the scan function, the substring check or the protocol-relative check returning nothing.
 """
 from pathlib import Path
 
@@ -60,6 +71,9 @@ WEBSITE = TEMPLATES / "websites" / "basic_website"
 WEBSITE_FILES = ("index.html", "styles.css", "script.js")
 # Files that name no URL at all, so any scheme in them is a load added later.
 NO_URL_FILES = tuple(WEBSITE / name for name in WEBSITE_FILES) + CLI_SCAFFOLDS
+# What opens a protocol-relative address in an attribute, a string or a CSS url(): none of the
+# website files contains one. scaffold.py does (comments it writes open with '''//).
+PROTOCOL_RELATIVE_OPENERS = ("'//", '"//', "`//", "=//", "(//")
 SYSTEM_STACK = ("font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, "
                 "'Helvetica Neue', Arial, sans-serif;")
 HEADER_SENTENCE = ("Load nothing from another host: use the system fonts, and link only files "
@@ -92,6 +106,10 @@ def _names_a_url(text: str) -> bool:
     return "://" in text
 
 
+def _protocol_relative_openers(text: str) -> list:
+    return [opener for opener in PROTOCOL_RELATIVE_OPENERS if opener in text]
+
+
 def test_no_scaffold_loads_from_another_host():
     offences = []
     for path in _scanned_files():
@@ -108,6 +126,15 @@ def test_the_website_and_cli_scaffolds_name_no_url():
         "these scaffolds named no URL, and now one carries '://': a script fetch, an unquoted "
         "attribute or a srcset the sink scanner cannot see would load from another host. Remove "
         "it, or ship the asset in the template: " + ", ".join(offenders))
+
+
+def test_the_website_scaffold_opens_no_protocol_relative_address():
+    offenders = [f"{_rel(WEBSITE / name)}: {opener}" for name in WEBSITE_FILES
+                 for opener in _protocol_relative_openers(_text(WEBSITE / name))]
+    assert not offenders, (
+        "the website scaffold opens a protocol-relative address ('//host/...'), which the browser "
+        "loads from another host. Remove it, or ship the asset in the template:\n"
+        + "\n".join(offenders))
 
 
 def test_the_website_stylesheet_declares_the_system_font_stack():
@@ -169,13 +196,21 @@ def test_the_url_check_sees_what_the_scanners_miss():
         assert _names_a_url(offender), offender
 
 
+def test_the_protocol_relative_check_sees_what_the_others_miss():
+    for offender in (
+        "fetch('//forms.example.org/f/abcd', { method: 'POST', body: data });",
+        "<script defer src=//stats.example.org/js/script.js></script>",
+    ):
+        assert _protocol_relative_openers(offender), offender
+
+
 def test_the_generated_website_loads_nothing_remote(tmp_path):
     written = TemplateManager.generate_files("website", str(tmp_path), {})
     names = sorted(Path(path).name for path in written)
     assert names == sorted(WEBSITE_FILES)
     for name in names:
         text = _text(tmp_path / name)
-        loads = _remote_loads(text)
+        loads = _remote_loads(text) + _protocol_relative_openers(text)
         assert not loads and not _names_a_url(text), (
             f"the {name} written into the user's project loads from another host ({loads or '://'}); "
             f"fix the template it was copied from, websites/basic_website/{name}")

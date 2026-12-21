@@ -175,12 +175,10 @@ def test_each_accent_is_the_one_that_agents_own_window_uses():
 
     expected_hue = {"research": "violet", "document": "teal",
                     "librarian": "orange", "browser": "sky"}
-    # Every view anchors on its dock branch: the bare kind strings now also
+    # Every view anchors on its view branch: the bare kind strings now also
     # appear in the idle-kind derivation far above the views themselves.
-    view_start = {"research": "mode === 'dock' && agentKind === 'research'",
-                  "document": "mode === 'dock' && agentKind === 'document'",
-                  "librarian": "mode === 'dock' && agentKind === 'librarian'",
-                  "browser": "mode === 'dock' && agentKind === 'browser'"}
+    view_start = {kind: f"if (agentKind === '{kind}'"
+                  for kind in ("research", "document", "librarian", "browser")}
     for kind, hue in expected_hue.items():
         row = re.search(rf"{kind}:\s*\{{ chip: \"([^\"]+)\"", table)
         assert row, f"{kind} has no accent"
@@ -287,7 +285,7 @@ def test_idle_lives_inside_each_windows_own_structure():
     assert "inferredPresence === 'online' ? null" in win, \
         "a running agent no longer suppresses the idle browse"
     # no generic takeover branch may exist
-    assert "mode === 'dock' && idleKind && agentKind === idleKind" not in win, \
+    assert "idleKind && agentKind === idleKind" not in win, \
         "the generic idle view that replaced the real windows came back"
     # librarian: idle rides the EXISTING folder view
     assert "(librarian?.currentFolder || idleFolder)" in win

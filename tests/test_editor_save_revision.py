@@ -355,14 +355,14 @@ def test_a_failed_save_keeps_the_draft_on_screen():
     assert "setSaveError(" in save and "setError(" not in save
     assert "saveError={saveError}" in src and "onRetrySave={() => void saveDocument()}" in src
     assert "onClick={loadDocument}" not in src
-    assert src.count("onClick={retryAfterError}") == 2
+    assert src.count("onClick={retryAfterError}") == 1
     retry = _function(src, "const retryAfterError = () =>")
     # The exact guard: with unsaved changes, back to the draft and nothing reloaded.
     assert ("if (dirtyRef.current) {\n            setError(null);\n            return;\n        }\n"
             "        void loadDocument();") in retry
     # And the button says so instead of "Try again".
-    assert src.count("{dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}") == 2
-    assert src.count("{tf('notReloaded')}") == 2
+    assert src.count("{dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}") == 1
+    assert src.count("{tf('notReloaded')}") == 1
     banner = _src("web/components/EditorFileBanner.tsx")
     head = "} else if (saveError) {"
     branch = banner[banner.index(head) + len(head):]
@@ -419,7 +419,7 @@ def test_a_new_iframe_is_written_from_the_draft():
     by the counter again (a double write on every mount) - red; skip the rewrite for a new
     frame - red; forget what typing put in the frame - red."""
     src = _src("web/components/DocumentEditor.tsx")
-    assert src.count("ref={attachFrame}") == 2 and "ref={iframeRef}" not in src
+    assert src.count("ref={attachFrame}") == 1 and "ref={iframeRef}" not in src
     attach = src[src.index("const attachFrame = useCallback("):]
     attach = attach[:attach.index("}, []);")]
     assert "iframeRef.current = el;" in attach and "setFrameGen(g => g + 1)" in attach
@@ -439,7 +439,7 @@ def test_the_error_view_speaks_the_persons_language():
     """Both of the error view's buttons are translated: "Try again" was English in every
     language while "Back to my changes" was not. MUTATION: the English literal again - red."""
     src = _src("web/components/DocumentEditor.tsx")
-    assert src.count("{dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}") == 2
+    assert src.count("{dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}") == 1
     assert "'Try again'" not in src and ">Try again<" not in src
 
 

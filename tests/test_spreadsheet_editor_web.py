@@ -946,7 +946,7 @@ def test_round_one_page_and_editor_wiring():
     doc = _src(DOCEDIT)
     branch = doc[doc.index("if (isSpreadsheetFile(props.filePath || '')) {"):doc.index("<SpreadsheetEditor")]
     assert "if (!props.isOpen) return null;" in branch
-    assert "PDF files cannot be edited here." not in doc and doc.count("{tf('pdfNotEditable')}") == 2
+    assert "PDF files cannot be edited here." not in doc and doc.count("{tf('pdfNotEditable')}") == 1
 
 
 # ---- round 2: advice a person can follow, no stale refusal, input methods, merges ----------

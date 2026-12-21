@@ -28,8 +28,8 @@ MUTATIONS, each turns the named test red:
 - drop path from sidebar_documents_restored, leave an inline viewer list, put the chip after
   the download fallback -> test_page_wiring;
 - drop `onUnavailable` from the viewer's workbook card -> test_document_viewer_embeds_a_workbook;
-- a `mode` prop or an overlay layout back in the viewer, or `mode=` on the page's element
-  -> test_the_document_viewer_has_one_layout;
+- a `mode` prop or an overlay layout back in the viewer, the editor or the agent window, or
+  `mode=` on one of their page elements -> test_the_docked_panels_have_one_layout;
 - accept the server's no-path sentence -> test_spreadsheet_path_requires_an_absolute_path;
 - add a field to a dataclass in Python only -> test_the_ts_mirror_matches_the_dataclasses;
 - drop one key from th.json -> test_every_spreadsheet_key_in_every_catalogue;
@@ -53,6 +53,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "web" / "lib" / "workbookGrid.ts"
 VIEWER = ROOT / "web" / "components" / "SpreadsheetViewer.tsx"
 DOCVIEW = ROOT / "web" / "components" / "DocumentViewer.tsx"
+DOCEDIT = ROOT / "web" / "components" / "DocumentEditor.tsx"
+AGENT_WINDOW = ROOT / "web" / "components" / "SubAgentWindow.tsx"
 PAGE = ROOT / "web" / "app" / "page.tsx"
 MESSAGES = ROOT / "web" / "messages"
 _TS = ROOT / "web" / "node_modules" / "typescript"
@@ -938,21 +940,37 @@ def test_page_wiring():
         < chain.index(") : documentViewerState.isOpen ? (")
 
 
-def test_the_document_viewer_has_one_layout():
-    """The viewer is the docked panel and nothing else: no layout chosen by a prop, and the
-    page renders it without one. MUTATION: `mode?: 'overlay' | 'dock'` back in the props, or
-    `mode="dock"` back on the page's element - red."""
-    src = _src(DOCVIEW)
-    assert "overlay" not in src.lower()
-    assert "mode?:" not in src and "mode ===" not in src
-    body = src[src.index("export default function DocumentViewer("):]
-    assert len(re.findall(r"^    return \(", body, re.M)) == 1
+# Each docked panel, the page element that renders it, and two props of that element: one near
+# its start and one near its end, so a slice that stopped early fails instead of passing.
+_DOCKED_PANELS = (
+    (DOCVIEW, "<DocumentViewer\n", ("isOpen={documentViewerState.isOpen}", "learnStates={learnDocStates}")),
+    (DOCEDIT, "<DocumentEditor\n", ("isOpen={documentEditorState.isOpen}", "sessionId={currentSessionId ?? undefined}")),
+    (AGENT_WINDOW, "<SubAgentWindow\n", ("isOpen={subAgentState.isOpen}", "browser={subAgentState.browser}")),
+)
+
+
+def test_the_docked_panels_have_one_layout():
+    """The viewer, the editor and the agent window are docked panels and nothing else: no
+    layout chosen by a prop, no full-screen card, and the page renders each without one.
+    SubAgentWindowProps has an index signature, so tsc would accept a `mode=` left on its
+    element; only this test refuses it. MUTATION: `mode?: 'overlay' | 'dock'` back in one of
+    the props types, an overlay `return` back in one of the components, or `mode="dock"` back
+    on one of the page's elements - red."""
     page = _src(PAGE)
-    assert page.count("<DocumentViewer\n") == 1
-    element = page[page.index("<DocumentViewer\n"):]
-    element = element[:re.search(r"\n\s*/>\n", element).end()]
-    assert "isOpen={documentViewerState.isOpen}" in element and "learnStates={learnDocStates}" in element
-    assert "mode=" not in element, element
+    for path, tag, anchors in _DOCKED_PANELS:
+        src = _src(path)
+        # The browser's handover veil is the one legitimate overlay in these files.
+        assert src.lower().count("overlay") == src.count("handoverOverlay"), path.name
+        for banned in ("mode?:", "mode ===", "z-[60]", "h-[90vh]", "backdrop-blur"):
+            assert banned not in src, (path.name, banned)
+        assert page.count(tag) == 1, tag
+        element = page[page.index(tag):]
+        element = element[:re.search(r"\n\s*/>\n", element).end()]
+        assert all(anchor in element for anchor in anchors), (tag, anchors)
+        assert "mode=" not in element, element
+    assert _src(AGENT_WINDOW).count("handoverOverlay") == 3
+    body = _src(DOCVIEW)[_src(DOCVIEW).index("export default function DocumentViewer("):]
+    assert len(re.findall(r"^    return \(", body, re.M)) == 1
 
 
 def test_document_viewer_embeds_a_workbook():

@@ -4,7 +4,7 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { Fragment, useMemo, useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
-import { X, Terminal, FileCode, CheckCircle2, Circle, Loader2, Globe, Folder, FolderOpen, FolderPlus, GitBranch, Moon, Printer, Search, Pencil, HardDrive, Cloud, Lock, FileText, Image as ImageIcon, Film, Archive, ChevronLeft } from 'lucide-react';
+import { X, FileCode, CheckCircle2, Circle, Loader2, Globe, Folder, FolderOpen, FolderPlus, GitBranch, Moon, Printer, Search, Pencil, HardDrive, Cloud, Lock, FileText, Image as ImageIcon, Film, Archive, ChevronLeft } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { WindowAgentSeat, seatModeFor } from '@/components/AgentAvatar';
 import { cn } from '@/lib/utils';
@@ -116,7 +116,6 @@ export type SubAgentWindowProps = {
     isOpen: boolean;
     onClose: () => void;
     canClose?: boolean;
-    mode?: 'overlay' | 'dock';
     agentName: string;
     status: string;
     presence?: 'online' | 'idle' | 'error';  // Direct presence from backend
@@ -575,7 +574,6 @@ export default function SubAgentWindow({
     onIdleContext,
     onOpenWorkspaceFile,
     canClose = true,
-    mode = 'overlay',
     agentName,
     status,
     presence,
@@ -1192,13 +1190,12 @@ export default function SubAgentWindow({
 
     // When the window is closed the outer dock panel is already w-0/opacity-0/invisible, so render
     // nothing rather than building the full (un-virtualized) research/document report DOM and arming its
-    // typewriter + ResizeObserver. The old `&& mode === 'overlay'` made this guard dead code: the only
-    // caller uses mode="dock", so the heavy view was still built while invisible and then thrashed for
-    // minutes when revealed (e.g. closing the editor after a research run re-mounts this view).
+    // typewriter + ResizeObserver: built while invisible, the heavy view thrashed for minutes when
+    // revealed (e.g. closing the editor after a research run re-mounts this view).
     // exitHold keeps the DOM for one transition length after a close so the slide-out can play.
     if (!isOpen && !exitHold) return null;
 
-    if (mode === 'dock' && agentKind === 'document') {
+    if (agentKind === 'document') {
         // ── Document view for the document agent: A4 paper growing section by
         // section, placeholders pre-filled from memory/chat, status bar. ──
         const document = documentV;  // guaranteed-valid shell while data streams (loading shown via banner)
@@ -1422,7 +1419,7 @@ export default function SubAgentWindow({
         );
     }
 
-    if (mode === 'dock' && agentKind === 'research') {
+    if (agentKind === 'research') {
         const research = researchV;  // guaranteed-valid shell while data streams (loading shown via banner)
         const doneCount = research.sections.filter(s => s.status === 'done').length;
         const wordsTotal = research.sections.reduce((sum, s) => sum + (s.words || 0), 0);
@@ -1630,7 +1627,7 @@ export default function SubAgentWindow({
         );
     }
 
-    if (mode === 'dock' && agentKind === 'librarian' && (librarian?.currentFolder || idleFolder)) {
+    if (agentKind === 'librarian' && (librarian?.currentFolder || idleFolder)) {
         // ── Folder-browse view: the librarian opened a concrete folder; list its files
         // like a file manager and highlight search matches (read-only). Renders only with
         // real folder data - OR, idle, with the chat's workspace synthesized into the
@@ -1861,7 +1858,7 @@ export default function SubAgentWindow({
         );
     }
 
-    if (mode === 'dock' && agentKind === 'librarian') {
+    if (agentKind === 'librarian') {
         // ── Read-only explorer view for the librarian agent: filesystem map as a
         // disk-usage listing, storage/Google-Drive gauges, biggest folders, activity. ──
         const lib = librarianV;  // guaranteed-valid shell while data streams (loading shown via banner)
@@ -2055,7 +2052,7 @@ export default function SubAgentWindow({
         );
     }
 
-    if (mode === 'dock' && agentKind === 'coder') {
+    if (agentKind === 'coder') {
         // ── VS-Code style view for the coding agent ───────────────────────
         // Left: header / file tabs / live editor / console. Right sidebar:
         // Explorer, Tasks, Source Control. Bottom: status bar.
@@ -2783,7 +2780,7 @@ export default function SubAgentWindow({
     // Browser agent window: full-width live browser (chrome + widescreen screenshot) with a
     // bottom dock (task / action plan / visited URLs / activity). The numbered element boxes
     // come from the screenshot itself (browser-use highlights them).
-    if (mode === 'dock' && agentKind === 'browser') {
+    if (agentKind === 'browser') {
         const b = browserV;  // guaranteed-valid shell while data streams (screenshot/banner cover loading)
         const isLive = inferredPresence === 'online';
         const verbLabel: Record<string, string> = { nav: 'Navigate', click: 'Click', type: 'Type', read: 'Read', scroll: 'Scroll' };
@@ -3038,228 +3035,56 @@ export default function SubAgentWindow({
         );
     }
 
-    if (mode === 'dock') {
-        return (
-            <div
-                className={cn(
-                    `relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 ${WIN_SHELL} transition-all duration-300 ease-out`,
-                    isOpen ? "" : "pointer-events-none"
-                )}
-                aria-hidden={!isOpen}
-            >
-                <div className="flex h-full w-full">
-                {hasWorkflow && (
-                    <div className="flex w-[36%] min-w-[280px] flex-col border-r border-gray-200 bg-white">
-                        <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4">
-                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Workflow</span>
-                        </div>
-
-                        <div className="relative flex-1 overflow-y-auto px-4 py-5">
-                            <div className="absolute bottom-5 left-5 top-5 w-px bg-gray-200" />
-                            <div className="space-y-4">
-                                {steps.map((step) => (
-                                    <div key={step.id} className="relative pl-7">
-                                        <div
-                                            className={cn(
-                                                'absolute left-[2px] top-2 flex h-5 w-5 items-center justify-center rounded-full border border-white shadow-sm',
-                                                step.status === 'running' && 'bg-blue-100 text-blue-600',
-                                                step.status === 'completed' && 'bg-emerald-100 text-emerald-600',
-                                                step.status === 'pending' && 'bg-gray-100 text-gray-400'
-                                            )}
-                                        >
-                                            {step.status === 'running' && <Loader2 size={12} className="animate-spin" />}
-                                            {step.status === 'completed' && <CheckCircle2 size={12} />}
-                                            {step.status === 'pending' && <Circle size={10} />}
-                                        </div>
-
-                                        <div
-                                            className={cn(
-                                                'rounded-xl border px-3 py-2.5 transition',
-                                                step.status === 'running' && 'border-blue-200 bg-white ring-1 ring-blue-50',
-                                                step.status === 'completed' && 'border-gray-100 bg-gray-50',
-                                                step.status === 'pending' && 'border-gray-100 bg-white'
-                                            )}
-                                        >
-                                            <div className="flex flex-col gap-1">
-                                                <div className="text-[13px] font-semibold text-gray-900">{step.title}</div>
-                                                {step.description && (
-                                                    <div className="text-[11px] text-gray-500">{step.description}</div>
-                                                )}
-                                            </div>
-
-                                            {step.actions.length > 0 && (
-                                                <div className="mt-2 flex flex-wrap items-center gap-2">
-                                                    {step.actions.map((action, index) => (
-                                                        <div key={index} className="flex items-center gap-2 text-xs">
-                                                            <span
-                                                                className={cn(
-                                                                    'rounded-[4px] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
-                                                                    actionTone(action.type)
-                                                                )}
-                                                            >
-                                                                {action.type}
-                                                            </span>
-                                                            <span className="max-w-[190px] truncate font-mono text-gray-600">
-                                                                {action.details}
-                                                            </span>
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                <div className={cn(`flex flex-1 flex-col ${WIN_CANVAS_ALT}`, !hasWorkflow && "rounded-l-2xl")}>
-                    <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4">
-                        <div className="flex items-center gap-3">
-                            <WindowAgentSeat mode={seatMode} kind="coder" />
-                            <div>
-                                <div className="text-xs font-semibold text-gray-900">{agentName}</div>
-                                <div className="flex items-center gap-2 text-[10px] text-gray-500">
-                                    <span className={cn("h-1.5 w-1.5 rounded-full", presenceTone)} />
-                                    {displayStatus ? (
-                                        <span className="text-gray-500">{displayStatus}</span>
-                                    ) : (
-                                        <span className="uppercase">{presenceLabel}</span>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            {artifactStateLabel && (
-                                <span className="text-[10px] uppercase tracking-wide text-gray-400">
-                                    {artifactStateLabel}
-                                </span>
-                            )}
-                            <button
-                                onClick={onClose}
-                                className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-                                aria-label="Close"
-                            >
-                                <X size={14} />
-                            </button>
-                        </div>
-                    </div>
-
-                    <div className="flex h-9 items-center gap-2 border-b border-gray-100 bg-white/80 px-4 text-xs text-gray-500">
-                        <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-gray-500">
-                            {onArtifactChange ? 'Edit' : 'Read'}
-                        </span>
-                        <span className="truncate font-mono text-[11px]">{displayFile || 'No active file'}</span>
-                    </div>
-
-                    <div className="flex flex-1 flex-col overflow-hidden">
-                        {/* Browser live viewport — edge-to-edge, no wrapper border */}
-                        {browserFrame && (
-                            <div className="flex-none border-b border-gray-100">
-                                {/* URL bar */}
-                                <div className="flex h-7 items-center gap-2 bg-gray-50 px-3">
-                                    <Globe size={10} className="shrink-0 text-gray-400" />
-                                    <span className="flex-1 truncate font-mono text-[10px] text-gray-500">
-                                        {browserUrl || 'Loading…'}
-                                    </span>
-                                    <div className="flex items-center gap-1 rounded bg-red-50 px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wide text-red-500">
-                                        <span className="h-1 w-1 animate-pulse rounded-full bg-red-500" />
-                                        Live
-                                    </div>
-                                </div>
-                                {/* Screenshot — full width, proportional height, no crop */}
-                                <img
-                                    src={`data:image/jpeg;base64,${browserFrame}`}
-                                    alt="Browser live view"
-                                    className="block w-full"
-                                    draggable={false}
-                                    onLoad={() => { if (stickToBottomRef.current) scrollConsoleToBottom(); }}
-                                />
-                            </div>
-                        )}
-
-                        {/* Console — fills all remaining space, flat (no extra border box) */}
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                            <div className="flex h-7 items-center border-b border-gray-100 bg-gray-50/50 px-3 text-[10px] text-gray-400">
-                                <div className="flex-1 truncate text-center font-mono">
-                                    Console
-                                </div>
-                            </div>
-                            <div
-                                ref={attachConsole}
-                                onScroll={handleConsoleScroll}
-                                className="flex-1 overflow-y-auto overflow-x-hidden bg-white px-4 py-4 font-mono text-xs text-gray-900"
-                            >
-                                {consoleLines.length > 0 ? (
-                                    <div className="space-y-0.5">
-                                        {consoleLines.map((line, index) => (
-                                            <div
-                                                key={`${index}-${line.slice(0, 20)}`}
-                                                className="break-all whitespace-pre-wrap leading-5"
-                                            >
-                                                {line}
-                                            </div>
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Loader2 size={14} className="animate-spin opacity-50" />
-                                        <span className="text-xs">Waiting for output…</span>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            </div>
-        );
-    }
-
     return (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 sm:p-8">
-            <div className="relative flex h-[90vh] w-full max-w-[1400px] overflow-hidden rounded-2xl bg-[#F3F4F6] shadow-2xl">
-                <div className="flex w-[35%] min-w-[320px] flex-col border-r border-gray-200 bg-white">
-                    <div className="flex h-14 items-center justify-between border-b border-gray-100 px-5">
-                        <span className="text-sm font-semibold text-gray-700">Workflow</span>
+        <div
+            className={cn(
+                `relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 ${WIN_SHELL} transition-all duration-300 ease-out`,
+                isOpen ? "" : "pointer-events-none"
+            )}
+            aria-hidden={!isOpen}
+        >
+            <div className="flex h-full w-full">
+            {hasWorkflow && (
+                <div className="flex w-[36%] min-w-[280px] flex-col border-r border-gray-200 bg-white">
+                    <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4">
+                        <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Workflow</span>
                     </div>
 
-                    <div className="relative flex-1 overflow-y-auto px-5 py-6">
-                        <div className="absolute bottom-6 left-7 top-6 w-px bg-gray-200" />
-                        <div className="space-y-5">
+                    <div className="relative flex-1 overflow-y-auto px-4 py-5">
+                        <div className="absolute bottom-5 left-5 top-5 w-px bg-gray-200" />
+                        <div className="space-y-4">
                             {steps.map((step) => (
-                                <div key={step.id} className="relative pl-8">
+                                <div key={step.id} className="relative pl-7">
                                     <div
                                         className={cn(
-                                            'absolute left-[6px] top-2 flex h-6 w-6 items-center justify-center rounded-full border border-white shadow-sm',
+                                            'absolute left-[2px] top-2 flex h-5 w-5 items-center justify-center rounded-full border border-white shadow-sm',
                                             step.status === 'running' && 'bg-blue-100 text-blue-600',
                                             step.status === 'completed' && 'bg-emerald-100 text-emerald-600',
                                             step.status === 'pending' && 'bg-gray-100 text-gray-400'
                                         )}
                                     >
-                                        {step.status === 'running' && <Loader2 size={14} className="animate-spin" />}
-                                        {step.status === 'completed' && <CheckCircle2 size={14} />}
-                                        {step.status === 'pending' && <Circle size={12} />}
+                                        {step.status === 'running' && <Loader2 size={12} className="animate-spin" />}
+                                        {step.status === 'completed' && <CheckCircle2 size={12} />}
+                                        {step.status === 'pending' && <Circle size={10} />}
                                     </div>
 
                                     <div
                                         className={cn(
-                                            'rounded-xl border px-4 py-3 shadow-sm transition',
-                                            step.status === 'running' && 'border-blue-200 bg-white ring-1 ring-blue-100',
+                                            'rounded-xl border px-3 py-2.5 transition',
+                                            step.status === 'running' && 'border-blue-200 bg-white ring-1 ring-blue-50',
                                             step.status === 'completed' && 'border-gray-100 bg-gray-50',
                                             step.status === 'pending' && 'border-gray-100 bg-white'
                                         )}
                                     >
                                         <div className="flex flex-col gap-1">
-                                            <div className="text-sm font-semibold text-gray-900">{step.title}</div>
+                                            <div className="text-[13px] font-semibold text-gray-900">{step.title}</div>
                                             {step.description && (
-                                                <div className="text-xs text-gray-500">{step.description}</div>
+                                                <div className="text-[11px] text-gray-500">{step.description}</div>
                                             )}
                                         </div>
 
                                         {step.actions.length > 0 && (
-                                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                                            <div className="mt-2 flex flex-wrap items-center gap-2">
                                                 {step.actions.map((action, index) => (
                                                     <div key={index} className="flex items-center gap-2 text-xs">
                                                         <span
@@ -3283,108 +3108,107 @@ export default function SubAgentWindow({
                         </div>
                     </div>
                 </div>
+            )}
 
-                <div className={`flex flex-1 flex-col ${WIN_CANVAS_ALT}`}>
-                    <div className="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-6">
-                        <div className="flex items-center gap-3">
-                            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-black text-white shadow-sm">
-                                <Terminal size={18} />
-                            </div>
-                            <div>
-                                <div className="text-sm font-semibold text-gray-900">{agentName}</div>
-                                <div className="flex items-center gap-2 text-xs text-gray-500">
-                                    <span className={cn("h-1.5 w-1.5 rounded-full", presenceTone)} />
-                                    {status ? (
-                                        <span className="text-gray-500">{status}</span>
-                                    ) : (
-                                        <span className="uppercase">{presenceLabel}</span>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                        <button
-                            onClick={onClose}
-                            className="rounded-full p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-                            aria-label="Close"
-                        >
-                            <X size={16} />
-                        </button>
-                    </div>
-
-                    <div className="flex h-9 items-center gap-2 border-b border-gray-100 bg-white/80 px-6 text-xs text-gray-500">
-                        <FileCode size={12} />
-                        <span className="truncate font-mono">{currentFile || 'No active file'}</span>
-                    </div>
-
-                    <div className="flex flex-1 flex-col overflow-hidden p-6 gap-4">
-                        {/* Browser live viewport — natural aspect ratio, no bars */}
-                        {browserFrame && (
-                            <div className="flex-none overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-                                {/* URL bar */}
-                                <div className="flex h-8 items-center gap-2 border-b border-gray-100 bg-gray-50 px-4">
-                                    <Globe size={12} className="shrink-0 text-gray-400" />
-                                    <span className="flex-1 truncate font-mono text-xs text-gray-500">
-                                        {browserUrl || 'Loading…'}
-                                    </span>
-                                    <div className="flex items-center gap-1.5 rounded-full bg-red-50 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-red-500">
-                                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
-                                        Live
-                                    </div>
-                                </div>
-                                {/* Screenshot — full width, proportional height, no crop */}
-                                <img
-                                    src={`data:image/jpeg;base64,${browserFrame}`}
-                                    alt="Browser live view"
-                                    className="block w-full"
-                                    draggable={false}
-                                    onLoad={() => { if (stickToBottomRef.current) scrollConsoleToBottom(); }}
-                                />
-                            </div>
-                        )}
-
-                        {/* Code / Console — fills remaining space */}
-                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-                            <div className="flex h-9 items-center border-b border-gray-100 bg-gray-50 px-4 text-xs font-medium text-gray-600">
-                                {currentFile ? currentFile.split('/').pop() : 'Console'}
-                            </div>
-                            <div
-                                ref={attachConsole}
-                                onScroll={handleConsoleScroll}
-                                className="flex-1 overflow-y-auto overflow-x-hidden"
-                            >
-                                {codeContent ? (
-                                    <div className="flex text-sm leading-6 text-gray-800">
-                                        <div className="select-none border-r bg-gray-50/70 px-4 py-4 text-right font-mono text-xs text-gray-400">
-                                            {codeLines.map((_, index) => (
-                                                <div key={`line-${index}`}>{index + 1}</div>
-                                            ))}
-                                        </div>
-                                        <pre className="flex-1 whitespace-pre px-4 py-4 font-mono">
-                                            {codeContent}
-                                        </pre>
-                                    </div>
-                                ) : consoleLines && consoleLines.length > 0 ? (
-                                    <div className="space-y-0.5 px-4 py-4 font-mono text-xs text-gray-900">
-                                        {consoleLines.map((line, index) => (
-                                            <div
-                                                key={`${index}-${line.slice(0, 20)}`}
-                                                className="break-all whitespace-pre-wrap leading-5"
-                                            >
-                                                {line}
-                                            </div>
-                                        ))}
-                                    </div>
+            <div className={cn(`flex flex-1 flex-col ${WIN_CANVAS_ALT}`, !hasWorkflow && "rounded-l-2xl")}>
+                <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4">
+                    <div className="flex items-center gap-3">
+                        <WindowAgentSeat mode={seatMode} kind="coder" />
+                        <div>
+                            <div className="text-xs font-semibold text-gray-900">{agentName}</div>
+                            <div className="flex items-center gap-2 text-[10px] text-gray-500">
+                                <span className={cn("h-1.5 w-1.5 rounded-full", presenceTone)} />
+                                {displayStatus ? (
+                                    <span className="text-gray-500">{displayStatus}</span>
                                 ) : (
-                                    <div className="flex h-full flex-col items-center justify-center gap-2 text-gray-300">
-                                        <Loader2 size={28} className="animate-spin opacity-50" />
-                                        <span className="text-xs">Waiting for output…</span>
-                                    </div>
+                                    <span className="uppercase">{presenceLabel}</span>
                                 )}
                             </div>
                         </div>
                     </div>
+                    <div className="flex items-center gap-2">
+                        {artifactStateLabel && (
+                            <span className="text-[10px] uppercase tracking-wide text-gray-400">
+                                {artifactStateLabel}
+                            </span>
+                        )}
+                        <button
+                            onClick={onClose}
+                            className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
+                            aria-label="Close"
+                        >
+                            <X size={14} />
+                        </button>
+                    </div>
+                </div>
+
+                <div className="flex h-9 items-center gap-2 border-b border-gray-100 bg-white/80 px-4 text-xs text-gray-500">
+                    <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-gray-500">
+                        {onArtifactChange ? 'Edit' : 'Read'}
+                    </span>
+                    <span className="truncate font-mono text-[11px]">{displayFile || 'No active file'}</span>
+                </div>
+
+                <div className="flex flex-1 flex-col overflow-hidden">
+                    {/* Browser live viewport - edge-to-edge, no wrapper border */}
+                    {browserFrame && (
+                        <div className="flex-none border-b border-gray-100">
+                            {/* URL bar */}
+                            <div className="flex h-7 items-center gap-2 bg-gray-50 px-3">
+                                <Globe size={10} className="shrink-0 text-gray-400" />
+                                <span className="flex-1 truncate font-mono text-[10px] text-gray-500">
+                                    {browserUrl || 'Loading…'}
+                                </span>
+                                <div className="flex items-center gap-1 rounded bg-red-50 px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-wide text-red-500">
+                                    <span className="h-1 w-1 animate-pulse rounded-full bg-red-500" />
+                                    Live
+                                </div>
+                            </div>
+                            {/* Screenshot - full width, proportional height, no crop */}
+                            <img
+                                src={`data:image/jpeg;base64,${browserFrame}`}
+                                alt="Browser live view"
+                                className="block w-full"
+                                draggable={false}
+                                onLoad={() => { if (stickToBottomRef.current) scrollConsoleToBottom(); }}
+                            />
+                        </div>
+                    )}
+
+                    {/* Console - fills all remaining space, flat (no extra border box) */}
+                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        <div className="flex h-7 items-center border-b border-gray-100 bg-gray-50/50 px-3 text-[10px] text-gray-400">
+                            <div className="flex-1 truncate text-center font-mono">
+                                Console
+                            </div>
+                        </div>
+                        <div
+                            ref={attachConsole}
+                            onScroll={handleConsoleScroll}
+                            className="flex-1 overflow-y-auto overflow-x-hidden bg-white px-4 py-4 font-mono text-xs text-gray-900"
+                        >
+                            {consoleLines.length > 0 ? (
+                                <div className="space-y-0.5">
+                                    {consoleLines.map((line, index) => (
+                                        <div
+                                            key={`${index}-${line.slice(0, 20)}`}
+                                            className="break-all whitespace-pre-wrap leading-5"
+                                        >
+                                            {line}
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="flex items-center gap-2 text-gray-300">
+                                    <Loader2 size={14} className="animate-spin opacity-50" />
+                                    <span className="text-xs">Waiting for output…</span>
+                                </div>
+                            )}
+                        </div>
+                    </div>
                 </div>
             </div>
+        </div>
         </div>
     );
 }

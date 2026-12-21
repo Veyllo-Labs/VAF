@@ -70,7 +70,6 @@ export type DocumentEditorProps = {
     onContentChange?: (content: string) => void;
     initialDocxModel?: NativeDocxDocument | null;
     onDocxModelChange?: (document: NativeDocxDocument) => void;
-    mode?: 'overlay' | 'dock';
     status?: string;
     presence?: 'online' | 'idle' | 'error';
     steps?: Array<{
@@ -426,7 +425,6 @@ function LegacyDocumentEditor({
     onContentChange,
     initialDocxModel,
     onDocxModelChange,
-    mode = 'overlay',
     status = '',
     presence,
     steps = [],
@@ -1178,308 +1176,142 @@ function LegacyDocumentEditor({
         </div>
     );
 
-    if (!isOpen && mode === 'overlay') return null;
-
-    // Dock mode – attachments (no right-side list) or kernel editor
-    if (mode === 'dock') {
-        if (isAttachmentsMode) {
-            const hasDocuments = documents.length > 0;
-            return (
-                <div
-                    className={cn(
-                        'relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 bg-[#F7F8FA] transition-all duration-300 ease-out',
-                        isOpen ? 'translate-x-0 opacity-100' : 'translate-x-8 opacity-0 pointer-events-none'
-                    )}
-                    aria-hidden={!isOpen}
-                >
-                    <div className="flex h-full w-full flex-col min-w-0 bg-[#F9FAFB] rounded-2xl overflow-hidden">
-                        <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4 shrink-0">
-                            <div className="flex items-center gap-3 min-w-0">
-                                <div className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-blue-600 shrink-0">
-                                    <FileText size={14} />
-                                </div>
-                                <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-gray-900 truncate">{title}</div>
-                                    <div className="flex items-center gap-2 text-[10px] text-gray-500">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-gray-400 shrink-0" />
-                                        <span className="uppercase">Ready</span>
-                                    </div>
-                                </div>
-                                <div className="relative flex items-center gap-1">
-                                    <span className="text-[10px] text-gray-500 uppercase tracking-wide shrink-0">Attachments</span>
-                                    <button
-                                        type="button"
-                                        onClick={() => setAttachmentsDropdownOpen((o) => !o)}
-                                        className="flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 min-w-0 max-w-[180px]"
-                                    >
-                                        <span className="truncate">{selectedAttachment?.name ?? 'No document'}</span>
-                                        <ChevronDown size={12} className="shrink-0" />
-                                    </button>
-                                    {attachmentsDropdownOpen && (
-                                        <>
-                                            <div className="fixed inset-0 z-10" aria-hidden onClick={() => setAttachmentsDropdownOpen(false)} />
-                                            <div className="absolute left-0 top-full mt-1 z-20 w-56 max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg py-1">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => { fileInputRef.current?.click(); setAttachmentsDropdownOpen(false); }}
-                                                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-gray-700 hover:bg-blue-50"
-                                                >
-                                                    <Plus size={14} />
-                                                    Add document
-                                                </button>
-                                                <input
-                                                    ref={fileInputRef}
-                                                    type="file"
-                                                    multiple
-                                                    accept={FILE_ACCEPT}
-                                                    className="hidden"
-                                                    onChange={handleAttachmentFileChange}
-                                                />
-                                                {documents.map((doc) => (
-                                                    <div
-                                                        key={doc.id}
-                                                        className={cn(
-                                                            'flex items-center gap-2 px-3 py-2 group',
-                                                            selectedAttachment?.id === doc.id ? 'bg-blue-50' : 'hover:bg-gray-50'
-                                                        )}
-                                                    >
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => { setSelectedAttachmentId(doc.id); setAttachmentsDropdownOpen(false); }}
-                                                            className="flex-1 min-w-0 text-left text-xs truncate text-gray-900"
-                                                        >
-                                                            {doc.name}
-                                                        </button>
-                                                        {onRemoveDocument && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={(e) => { e.stopPropagation(); onRemoveDocument(doc.id); if (selectedAttachment?.id === doc.id) setSelectedAttachmentId(documents.filter((d) => d.id !== doc.id)[0]?.id ?? null); }}
-                                                                className="rounded p-1 text-gray-400 opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-600"
-                                                                aria-label={`Remove ${doc.name}`}
-                                                            >
-                                                                <Trash2 size={12} />
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </>
-                                    )}
-                                </div>
-                            </div>
-                            <button
-                                onClick={handleRequestClose}
-                                className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 shrink-0"
-                                aria-label="Close"
-                            >
-                                <X size={14} />
-                            </button>
-                        </div>
-                        <div className="flex h-9 items-center gap-2 border-b border-gray-100 bg-white/80 px-4 text-xs text-gray-500 shrink-0">
-                            <span className="truncate font-mono text-[11px]">{selectedAttachment?.name ?? 'No document selected'}</span>
-                        </div>
-                        <div className="flex-1 min-h-0 min-w-0 overflow-hidden p-4 flex flex-col">
-                            <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
-                                <div
-                                    ref={attachmentsContentRef}
-                                    onMouseUp={handleAttachmentsContentMouseUp}
-                                    className="flex-1 min-h-0 min-w-0 overflow-auto bg-white p-4 w-full"
-                                >
-                                    {!hasDocuments ? (
-                                        <div className="flex flex-col items-center justify-center h-full gap-2 text-gray-400 text-sm">
-                                            <FileText size={32} className="opacity-50" />
-                                            <p>No documents. Click &quot;Add document&quot; to open attachments.</p>
-                                            <p className="text-xs">The assistant can then respond to their content.</p>
-                                        </div>
-                                    ) : !selectedAttachment ? (
-                                        <div className="text-gray-400 text-sm">Select a document.</div>
-                                    ) : isAttachmentImage && selectedAttachment.content?.startsWith('data:') ? (
-                                        <img src={selectedAttachment.content} alt={selectedAttachment.name} className="max-w-full h-auto" />
-                                    ) : isPdfWithData(selectedAttachment) ? (
-                                        <PdfWithHighlights
-                                            src={pdfDataUrl(selectedAttachment)}
-                                            title={selectedAttachment.name}
-                                            className="w-full min-h-[500px] flex-1"
-                                            insertedSelections={insertedSelections}
-                                            nextSelectionColorIndex={insertedSelections?.length ?? 0}
-                                            documentId={selectedAttachment.id}
-                                            content={selectedAttachment.content}
-                                            onInsertSelection={onInsertSelection}
-                                        />
-                                    ) : (
-                                        <pre
-                                            className={cn(
-                                                'w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800',
-                                                INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
-                                            )}
-                                        >
-                                            {attachmentContentWithHighlights ?? (attachmentDisplayContent || '(No text content)')}
-                                        </pre>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            );
-        }
-
+    // Attachments (no right-side list) or the kernel editor
+    if (isAttachmentsMode) {
+        const hasDocuments = documents.length > 0;
         return (
             <div
                 className={cn(
-                    "relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 bg-[#F7F8FA] transition-all duration-300 ease-out",
-                    isOpen ? "translate-x-0 opacity-100" : "translate-x-8 opacity-0 pointer-events-none"
+                    'relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 bg-[#F7F8FA] transition-all duration-300 ease-out',
+                    isOpen ? 'translate-x-0 opacity-100' : 'translate-x-8 opacity-0 pointer-events-none'
                 )}
                 aria-hidden={!isOpen}
             >
-                <div className="flex h-full w-full min-w-0">
-                    {/* Workflow panel (left side) - only shown if steps exist */}
-                    {hasWorkflow && (
-                        <div className="flex w-[36%] min-w-[280px] flex-col border-r border-gray-200 bg-white">
-                            <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4">
-                                <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Document Steps</span>
+                <div className="flex h-full w-full flex-col min-w-0 bg-[#F9FAFB] rounded-2xl overflow-hidden">
+                    <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4 shrink-0">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-blue-600 shrink-0">
+                                <FileText size={14} />
                             </div>
-
-                            <div className="relative flex-1 overflow-y-auto px-4 py-5">
-                                <div className="absolute bottom-5 left-5 top-5 w-px bg-gray-200" />
-                                <div className="space-y-4">
-                                    {steps.map((step) => (
-                                        <div key={step.id} className="relative pl-7">
-                                            <div
-                                                className={cn(
-                                                    'absolute left-[2px] top-2 flex h-5 w-5 items-center justify-center rounded-full border border-white shadow-sm',
-                                                    step.status === 'running' && 'bg-blue-100 text-blue-600',
-                                                    step.status === 'completed' && 'bg-emerald-100 text-emerald-600',
-                                                    step.status === 'pending' && 'bg-gray-100 text-gray-400'
-                                                )}
+                            <div className="min-w-0">
+                                <div className="text-xs font-semibold text-gray-900 truncate">{title}</div>
+                                <div className="flex items-center gap-2 text-[10px] text-gray-500">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-gray-400 shrink-0" />
+                                    <span className="uppercase">Ready</span>
+                                </div>
+                            </div>
+                            <div className="relative flex items-center gap-1">
+                                <span className="text-[10px] text-gray-500 uppercase tracking-wide shrink-0">Attachments</span>
+                                <button
+                                    type="button"
+                                    onClick={() => setAttachmentsDropdownOpen((o) => !o)}
+                                    className="flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 min-w-0 max-w-[180px]"
+                                >
+                                    <span className="truncate">{selectedAttachment?.name ?? 'No document'}</span>
+                                    <ChevronDown size={12} className="shrink-0" />
+                                </button>
+                                {attachmentsDropdownOpen && (
+                                    <>
+                                        <div className="fixed inset-0 z-10" aria-hidden onClick={() => setAttachmentsDropdownOpen(false)} />
+                                        <div className="absolute left-0 top-full mt-1 z-20 w-56 max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg py-1">
+                                            <button
+                                                type="button"
+                                                onClick={() => { fileInputRef.current?.click(); setAttachmentsDropdownOpen(false); }}
+                                                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-gray-700 hover:bg-blue-50"
                                             >
-                                                {step.status === 'running' && <Loader2 size={12} className="animate-spin" />}
-                                                {step.status === 'completed' && <CheckCircle2 size={12} />}
-                                                {step.status === 'pending' && <Circle size={10} />}
-                                            </div>
-
-                                            <div
-                                                className={cn(
-                                                    'rounded-xl border px-3 py-2.5 transition',
-                                                    step.status === 'running' && 'border-blue-200 bg-white ring-1 ring-blue-50',
-                                                    step.status === 'completed' && 'border-gray-100 bg-gray-50',
-                                                    step.status === 'pending' && 'border-gray-100 bg-white'
-                                                )}
-                                            >
-                                                <div className="flex flex-col gap-1">
-                                                    <div className="text-[13px] font-semibold text-gray-900">{step.title}</div>
-                                                    {step.description && (
-                                                        <div className="text-[11px] text-gray-500">{step.description}</div>
+                                                <Plus size={14} />
+                                                Add document
+                                            </button>
+                                            <input
+                                                ref={fileInputRef}
+                                                type="file"
+                                                multiple
+                                                accept={FILE_ACCEPT}
+                                                className="hidden"
+                                                onChange={handleAttachmentFileChange}
+                                            />
+                                            {documents.map((doc) => (
+                                                <div
+                                                    key={doc.id}
+                                                    className={cn(
+                                                        'flex items-center gap-2 px-3 py-2 group',
+                                                        selectedAttachment?.id === doc.id ? 'bg-blue-50' : 'hover:bg-gray-50'
+                                                    )}
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => { setSelectedAttachmentId(doc.id); setAttachmentsDropdownOpen(false); }}
+                                                        className="flex-1 min-w-0 text-left text-xs truncate text-gray-900"
+                                                    >
+                                                        {doc.name}
+                                                    </button>
+                                                    {onRemoveDocument && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => { e.stopPropagation(); onRemoveDocument(doc.id); if (selectedAttachment?.id === doc.id) setSelectedAttachmentId(documents.filter((d) => d.id !== doc.id)[0]?.id ?? null); }}
+                                                            className="rounded p-1 text-gray-400 opacity-0 group-hover:opacity-100 hover:bg-red-50 hover:text-red-600"
+                                                            aria-label={`Remove ${doc.name}`}
+                                                        >
+                                                            <Trash2 size={12} />
+                                                        </button>
                                                     )}
                                                 </div>
-                                            </div>
+                                            ))}
                                         </div>
-                                    ))}
-                                </div>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Main content panel (right side) - same dimensions as DocumentViewer */}
-                    <div className={cn("flex flex-1 flex-col min-w-0 w-0 bg-[#F9FAFB] overflow-hidden", !hasWorkflow ? "rounded-2xl" : "rounded-r-2xl")}>
-                        {/* Header: icon, filename (black) + path (gray), status, buttons */}
-                        <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4 gap-2 min-w-0">
-                            <div className="flex items-center gap-3 min-w-0 flex-1">
-                                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-blue-600">
-                                    <FileText size={14} />
-                                </div>
-                                <div className="min-w-0 flex-1 flex flex-col">
-                                    <div className="flex items-center gap-2 text-xs min-w-0">
-                                        <span className="font-semibold text-gray-900 shrink-0">{displayFile || title}</span>
-                                        <span className="text-gray-400 truncate font-mono text-[11px]" title={filePath || undefined}>{filePath || 'No file selected'}</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-[10px] text-gray-500">
-                                        <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", presenceTone)} />
-                                        {status ? (
-                                            <span className="text-gray-500">{status}</span>
-                                        ) : (
-                                            <span className="uppercase">{presenceLabel}</span>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                                {isBinaryDocument && (
-                                    <a
-                                        href={`${getApiBase()}/api/file?path=${encodeURIComponent(filePath)}`}
-                                        download={displayFile}
-                                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-md transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
-                                    >
-                                        <Download size={14} />
-                                        Download
-                                    </a>
+                                    </>
                                 )}
-                                <button
-                                    onClick={handleRequestClose}
-                                    className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
-                                    aria-label="Close"
-                                >
-                                    <X size={14} />
-                                </button>
                             </div>
                         </div>
-
-                        {/* Content area – same structure as DocumentViewer */}
-                        <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-                            {isBinaryDocument ? (
-                                <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center bg-white">
-                                    <FileText size={48} className="text-gray-300" />
-                                    <p className="text-sm text-gray-600 max-w-md">
-                                        {tf('pdfNotEditable')}
-                                    </p>
-                                    <p className="text-xs text-gray-500">
-                                        {tf('pdfEditableFormats')}
-                                    </p>
-                                    <p className="font-mono text-[11px] text-gray-400 break-all px-2">{filePath}</p>
-                                    <a
-                                        href={`${getApiBase()}/api/file?path=${encodeURIComponent(filePath)}`}
-                                        download={displayFile}
-                                        className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-lg transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
-                                    >
-                                        <Download size={16} />
-                                        Download file
-                                    </a>
-                                </div>
-                            ) : isLoading ? (
-                                <div className="flex flex-1 items-center justify-center gap-2 text-gray-300 bg-white">
-                                    <Loader2 size={14} className="animate-spin opacity-50" />
-                                    <span className="text-xs">Loading document...</span>
-                                </div>
-                            ) : error ? (
-                                <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
-                                    <p className="text-red-500 text-xs max-md:px-4 max-md:text-center">{error}</p>
-                                    {dirtyRef.current && (
-                                        <p className="text-gray-500 text-xs max-md:px-4 max-md:text-center">{tf('notReloaded')}</p>
-                                    )}
-                                    <button
-                                        onClick={retryAfterError}
-                                        className="text-xs text-blue-500 hover:underline"
-                                    >
-                                        {dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}
-                                    </button>
-                                </div>
-                            ) : (
-                                <>
-                                    {toolbar}
-                                    {fileBanner}
-                                    <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-                                        <div className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#e5e7eb] w-full scrollbar-hide">
-                                            <iframe
-                                                ref={attachFrame}
-                                                className="w-full min-h-[297mm] border-0 block bg-[#e5e7eb]"
-                                                title="Document Editor"
-                                                sandbox={EDITOR_FRAME_SANDBOX}
-                                                allow="microphone 'none'; camera 'none'"
-                                            />
-                                        </div>
+                        <button
+                            onClick={handleRequestClose}
+                            className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600 shrink-0"
+                            aria-label="Close"
+                        >
+                            <X size={14} />
+                        </button>
+                    </div>
+                    <div className="flex h-9 items-center gap-2 border-b border-gray-100 bg-white/80 px-4 text-xs text-gray-500 shrink-0">
+                        <span className="truncate font-mono text-[11px]">{selectedAttachment?.name ?? 'No document selected'}</span>
+                    </div>
+                    <div className="flex-1 min-h-0 min-w-0 overflow-hidden p-4 flex flex-col">
+                        <div className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
+                            <div
+                                ref={attachmentsContentRef}
+                                onMouseUp={handleAttachmentsContentMouseUp}
+                                className="flex-1 min-h-0 min-w-0 overflow-auto bg-white p-4 w-full"
+                            >
+                                {!hasDocuments ? (
+                                    <div className="flex flex-col items-center justify-center h-full gap-2 text-gray-400 text-sm">
+                                        <FileText size={32} className="opacity-50" />
+                                        <p>No documents. Click &quot;Add document&quot; to open attachments.</p>
+                                        <p className="text-xs">The assistant can then respond to their content.</p>
                                     </div>
-                                </>
-                            )}
+                                ) : !selectedAttachment ? (
+                                    <div className="text-gray-400 text-sm">Select a document.</div>
+                                ) : isAttachmentImage && selectedAttachment.content?.startsWith('data:') ? (
+                                    <img src={selectedAttachment.content} alt={selectedAttachment.name} className="max-w-full h-auto" />
+                                ) : isPdfWithData(selectedAttachment) ? (
+                                    <PdfWithHighlights
+                                        src={pdfDataUrl(selectedAttachment)}
+                                        title={selectedAttachment.name}
+                                        className="w-full min-h-[500px] flex-1"
+                                        insertedSelections={insertedSelections}
+                                        nextSelectionColorIndex={insertedSelections?.length ?? 0}
+                                        documentId={selectedAttachment.id}
+                                        content={selectedAttachment.content}
+                                        onInsertSelection={onInsertSelection}
+                                    />
+                                ) : (
+                                    <pre
+                                        className={cn(
+                                            'w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800',
+                                            INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
+                                        )}
+                                    >
+                                        {attachmentContentWithHighlights ?? (attachmentDisplayContent || '(No text content)')}
+                                    </pre>
+                                )}
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1487,47 +1319,52 @@ function LegacyDocumentEditor({
         );
     }
 
-    // Overlay mode - same layout as SubAgentWindow overlay mode
     return (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 sm:p-8 max-md:p-0">
-            <div className="relative flex h-[90vh] w-full max-w-[1400px] overflow-hidden rounded-2xl bg-[#F3F4F6] shadow-2xl min-w-0 max-md:max-w-none max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0">
+        <div
+            className={cn(
+                "relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 bg-[#F7F8FA] transition-all duration-300 ease-out",
+                isOpen ? "translate-x-0 opacity-100" : "translate-x-8 opacity-0 pointer-events-none"
+            )}
+            aria-hidden={!isOpen}
+        >
+            <div className="flex h-full w-full min-w-0">
                 {/* Workflow panel (left side) - only shown if steps exist */}
                 {hasWorkflow && (
-                    <div className="flex w-[35%] min-w-[320px] flex-col border-r border-gray-200 bg-white">
-                        <div className="flex h-14 items-center justify-between border-b border-gray-100 px-5">
-                            <span className="text-sm font-semibold text-gray-700">Document Steps</span>
+                    <div className="flex w-[36%] min-w-[280px] flex-col border-r border-gray-200 bg-white">
+                        <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4">
+                            <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">Document Steps</span>
                         </div>
 
-                        <div className="relative flex-1 overflow-y-auto px-5 py-6">
-                            <div className="absolute bottom-6 left-7 top-6 w-px bg-gray-200" />
-                            <div className="space-y-5">
+                        <div className="relative flex-1 overflow-y-auto px-4 py-5">
+                            <div className="absolute bottom-5 left-5 top-5 w-px bg-gray-200" />
+                            <div className="space-y-4">
                                 {steps.map((step) => (
-                                    <div key={step.id} className="relative pl-8">
+                                    <div key={step.id} className="relative pl-7">
                                         <div
                                             className={cn(
-                                                'absolute left-[6px] top-2 flex h-6 w-6 items-center justify-center rounded-full border border-white shadow-sm',
+                                                'absolute left-[2px] top-2 flex h-5 w-5 items-center justify-center rounded-full border border-white shadow-sm',
                                                 step.status === 'running' && 'bg-blue-100 text-blue-600',
                                                 step.status === 'completed' && 'bg-emerald-100 text-emerald-600',
                                                 step.status === 'pending' && 'bg-gray-100 text-gray-400'
                                             )}
                                         >
-                                            {step.status === 'running' && <Loader2 size={14} className="animate-spin" />}
-                                            {step.status === 'completed' && <CheckCircle2 size={14} />}
-                                            {step.status === 'pending' && <Circle size={12} />}
+                                            {step.status === 'running' && <Loader2 size={12} className="animate-spin" />}
+                                            {step.status === 'completed' && <CheckCircle2 size={12} />}
+                                            {step.status === 'pending' && <Circle size={10} />}
                                         </div>
 
                                         <div
                                             className={cn(
-                                                'rounded-xl border px-4 py-3 shadow-sm transition',
-                                                step.status === 'running' && 'border-blue-200 bg-white ring-1 ring-blue-100',
+                                                'rounded-xl border px-3 py-2.5 transition',
+                                                step.status === 'running' && 'border-blue-200 bg-white ring-1 ring-blue-50',
                                                 step.status === 'completed' && 'border-gray-100 bg-gray-50',
                                                 step.status === 'pending' && 'border-gray-100 bg-white'
                                             )}
                                         >
                                             <div className="flex flex-col gap-1">
-                                                <div className="text-sm font-semibold text-gray-900">{step.title}</div>
+                                                <div className="text-[13px] font-semibold text-gray-900">{step.title}</div>
                                                 {step.description && (
-                                                    <div className="text-xs text-gray-500">{step.description}</div>
+                                                    <div className="text-[11px] text-gray-500">{step.description}</div>
                                                 )}
                                             </div>
                                         </div>
@@ -1538,20 +1375,20 @@ function LegacyDocumentEditor({
                     </div>
                 )}
 
-                {/* Main content panel (right side) - same as DocumentViewer overlay */}
-                <div className="flex flex-1 flex-col min-w-0 w-0 bg-[#F9FAFB] overflow-hidden">
-                    {/* Header */}
-                    <div className="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-6 gap-2 min-w-0">
+                {/* Main content panel (right side) - same dimensions as DocumentViewer */}
+                <div className={cn("flex flex-1 flex-col min-w-0 w-0 bg-[#F9FAFB] overflow-hidden", !hasWorkflow ? "rounded-2xl" : "rounded-r-2xl")}>
+                    {/* Header: icon, filename (black) + path (gray), status, buttons */}
+                    <div className="flex h-12 items-center justify-between border-b border-gray-200 bg-white px-4 gap-2 min-w-0">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-500 text-white shadow-sm dark:bg-[#3a3a3a] dark:text-gray-100 dark:shadow-none">
-                                <FileText size={18} />
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-blue-600">
+                                <FileText size={14} />
                             </div>
                             <div className="min-w-0 flex-1 flex flex-col">
-                                <div className="flex items-center gap-2 text-sm min-w-0">
+                                <div className="flex items-center gap-2 text-xs min-w-0">
                                     <span className="font-semibold text-gray-900 shrink-0">{displayFile || title}</span>
-                                    <span className="text-gray-400 truncate font-mono text-xs" title={filePath || undefined}>{filePath || 'No file selected'}</span>
+                                    <span className="text-gray-400 truncate font-mono text-[11px]" title={filePath || undefined}>{filePath || 'No file selected'}</span>
                                 </div>
-                                <div className="flex items-center gap-2 text-xs text-gray-500">
+                                <div className="flex items-center gap-2 text-[10px] text-gray-500">
                                     <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", presenceTone)} />
                                     {status ? (
                                         <span className="text-gray-500">{status}</span>
@@ -1566,7 +1403,7 @@ function LegacyDocumentEditor({
                                 <a
                                     href={`${getApiBase()}/api/file?path=${encodeURIComponent(filePath)}`}
                                     download={displayFile}
-                                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-lg transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
+                                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-md transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                 >
                                     <Download size={14} />
                                     Download
@@ -1574,49 +1411,49 @@ function LegacyDocumentEditor({
                             )}
                             <button
                                 onClick={handleRequestClose}
-                                className="rounded-full p-2 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
+                                className="rounded-full p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
                                 aria-label="Close"
                             >
-                                <X size={16} />
+                                <X size={14} />
                             </button>
                         </div>
                     </div>
 
-                    {/* Content area – no padding, editor fills all space */}
-                    <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                    {/* Content area – same structure as DocumentViewer */}
+                    <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
                         {isBinaryDocument ? (
-                            <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center bg-white">
-                                <FileText size={56} className="text-gray-300" />
+                            <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center bg-white">
+                                <FileText size={48} className="text-gray-300" />
                                 <p className="text-sm text-gray-600 max-w-md">
                                     {tf('pdfNotEditable')}
                                 </p>
                                 <p className="text-xs text-gray-500">
                                     {tf('pdfEditableFormats')}
                                 </p>
-                                <p className="font-mono text-xs text-gray-400 break-all px-2">{filePath}</p>
+                                <p className="font-mono text-[11px] text-gray-400 break-all px-2">{filePath}</p>
                                 <a
                                     href={`${getApiBase()}/api/file?path=${encodeURIComponent(filePath)}`}
                                     download={displayFile}
-                                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-lg transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
+                                    className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-500 hover:bg-blue-600 rounded-lg transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                 >
-                                    <Download size={18} />
+                                    <Download size={16} />
                                     Download file
                                 </a>
                             </div>
                         ) : isLoading ? (
                             <div className="flex flex-1 items-center justify-center gap-2 text-gray-300 bg-white">
-                                <Loader2 size={28} className="animate-spin opacity-50" />
+                                <Loader2 size={14} className="animate-spin opacity-50" />
                                 <span className="text-xs">Loading document...</span>
                             </div>
                         ) : error ? (
                             <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
-                                <p className="text-red-500 text-sm max-md:px-4 max-md:text-center">{error}</p>
+                                <p className="text-red-500 text-xs max-md:px-4 max-md:text-center">{error}</p>
                                 {dirtyRef.current && (
-                                    <p className="text-gray-500 text-sm max-md:px-4 max-md:text-center">{tf('notReloaded')}</p>
+                                    <p className="text-gray-500 text-xs max-md:px-4 max-md:text-center">{tf('notReloaded')}</p>
                                 )}
                                 <button
                                     onClick={retryAfterError}
-                                    className="text-sm text-blue-500 hover:underline"
+                                    className="text-xs text-blue-500 hover:underline"
                                 >
                                     {dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}
                                 </button>

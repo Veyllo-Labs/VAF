@@ -12848,7 +12848,6 @@ function VAFDashboardContent() {
                                     onInsertSelection={(text, range) => setInsertedSelections(prev => [...prev, { text, ...range }])}
                                     insertedSelectionsCount={insertedSelections.length}
                                     insertedSelections={insertedSelections}
-                                    mode="dock"
                                     initialSheetDraft={documentEditorState.sheetDraft ?? null}
                                     onSheetDraftChange={(sheetDraft) => setDocumentEditorState(prev => ({ ...prev, sheetDraft }))}
                                     onDownload={safeDownloadFile}
@@ -12857,7 +12856,6 @@ function VAFDashboardContent() {
                             ) : (
                                 <SubAgentWindow
                                     isOpen={subAgentState.isOpen}
-                                    mode="dock"
                                     onClose={() => {
                                         // closeSubAgentWindow(true) inside, not a bare isOpen=false:
                                         // the manual close must set the user-closed flag, or the very

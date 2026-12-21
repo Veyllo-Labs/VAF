@@ -10,7 +10,10 @@ local_tools so relative file targets resolve against the project being built.
 
 What the caller gets back is deliberately a DEVELOPER's report, not prose:
 final URL and title, page errors, console output, failed network requests,
-and the rendered text - the things that answer "did my page actually work".
+requests to other hosts, and the rendered text - the things that answer "did
+my page actually work". Requests to other hosts are a report, never a failure:
+a task may ask for a CDN library or an embed, and the main agent renders
+public sites that always load from other servers.
 The screenshot lands in the chat session's workspace (when there is one), so
 a vision-capable setup can inspect it with analyze_image; without a session
 or without vision the text report already carries the loop. That degradation
@@ -45,7 +48,8 @@ class RenderCheckTool(BaseTool):
     description = (
         "Open a URL or an HTML file from the project workspace in the sandbox browser, "
         "wait for it to load, and report what a developer checks first: page errors, "
-        "console output, failed network requests (HTTP >= 400), the final URL/title, and "
+        "console output, failed network requests (HTTP >= 400), requests to other hosts, "
+        "the final URL/title, and "
         "the rendered text. A screenshot is saved into the chat workspace (inspect it "
         "with analyze_image when layout matters). Use it after writing or changing a web "
         "page to verify it actually renders - it is a single-look probe, NOT a browser "
@@ -181,6 +185,21 @@ class RenderCheckTool(BaseTool):
             lines.extend(f"  - {f}" for f in failed)
         else:
             lines.append("Failed requests: none")
+
+        # Absent key: a dict from elsewhere claims nothing, so nothing is printed.
+        if "remote_requests" in r:
+            remote = r.get("remote_requests")
+            if remote is None:
+                lines.append("Requests to other hosts: not measured in this mode")
+            elif remote:
+                lines.append(f"Requests to other hosts ({len(remote)}) - loaded from another "
+                             "server; a page you build should load these only if the task "
+                             "asks for them:")
+                lines.extend(f"  - {u}" for u in remote[:10])
+                if len(remote) > 10:
+                    lines.append(f"  - ... and {len(remote) - 10} more")
+            else:
+                lines.append("Requests to other hosts: none")
 
         console = r.get("console") or []
         if console:

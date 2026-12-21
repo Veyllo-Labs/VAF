@@ -1542,8 +1542,9 @@ When a CAPTCHA is encountered, the agent uses on-demand vision (`describe_page_v
 `render_check` is the browser container's second face: not an agent, a probe.
 One navigation, no clicking, and a developer's report back - final URL and
 title, page errors (uncaught exceptions), console output, failed network
-requests (HTTP 400+), the rendered text, and a screenshot saved into the chat
-workspace (inspect it with `analyze_image` when layout matters). It exists for
+requests (HTTP 400+), requests to other hosts, the rendered text, and a
+screenshot saved into the chat workspace (inspect it with `analyze_image` when
+layout matters). It exists for
 the build-run-inspect-fix loop: write a page, render it, read what actually
 happened, fix, render again. The screenshot is announced with
 `purpose="check"` and the id of the tool call that took it, so the chat shows
@@ -1575,6 +1576,26 @@ Targets:
   invisible to any container. The mapping adds a NAME, not reachability - the
   host's docker bridge address was always routable from the container.
 - **Public URLs** pass through unchanged.
+
+Requests to other hosts: the report lists, as `remote_requests` in
+`render_page`'s answer, every distinct request URL whose host is neither the
+page's own nor a loopback name (`localhost`, `127.0.0.1`, `0.0.0.0`, `::1`,
+`host.docker.internal`, any `*.localhost`); at most 30, each cut to 200
+characters, the tool report printing the first 10. The page's host follows
+the main frame through redirects, and the URL in `Rendered:` is where the page
+ended up. Port and scheme do not count (a dev page on `localhost:5173` calling
+its API on `:8000` is local), and `data:`, `blob:` and extension URLs never
+count. A page's own files on a `file://` page have no host; a
+protocol-relative `//cdn...` there arrives as a file URL with a host and is
+listed, because served over https it loads from that CDN. It is a report, not
+a failure: the coder's check stays green with it, since a task may ask for a
+CDN library or an embed and a public site always loads from other servers.
+Named boundaries: WebSocket connections are not counted (they arrive as
+`Network.webSocketCreated`, which the probe does not subscribe to); requests
+from a service worker or another target are not seen; a script-driven
+main-frame navigation moves the page's host like a redirect; and a coder
+bound to a sandbox environment renders with a headless shell that has no
+request stream, so its report says "not measured in this mode".
 
 The probe never evicts anyone: while an interactive session or an agent run
 holds the browser, it answers busy instead of hijacking the visible tab. After

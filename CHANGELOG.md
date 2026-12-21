@@ -118,6 +118,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The page check (`render_check`) now lists every request a page sends to another host
+  (a web font, a CDN script, an embed), so the coder notices when a site it wrote would
+  contact a third party, and its planner is told to load nothing remote unless the task
+  asks for it.
 - When the server refuses a change in the tool, skill, workflow or MCP editors, the trusted
   sources, a model download, an automation or speech input, the reason is said in the
   interface language, with the server's detail where it adds something. The skill editor

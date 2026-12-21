@@ -56,6 +56,7 @@ def test_a_page_is_rendered_inside_the_environment(mgr):
     assert r["page_errors"] == ['"Uncaught Error: uncaught here", source: http://localhost:8000/ (1)']
     assert len(r["console"]) == 2 and "boom from page" in r["console"][0]
     assert r["failed_requests"] is None                         # not measured this way, said so
+    assert r["remote_requests"] is None                         # no request stream either
     shot = next(a for a in mgr.calls if a[0] == "chromium-headless-shell" and "--dump-dom" not in a)
     assert "--virtual-time-budget=10000" in shot and shot[-1] == "http://localhost:8000/"
     assert mgr.calls[-1][:2] == ["rm", "-rf"]                   # the shot is cleaned up
@@ -184,6 +185,7 @@ def test_sandbox_preview_reports_like_render_check(mgr, monkeypatch, tmp_path):
                                    user_scope_id="s")
     assert "Rendered: http://localhost:8000/" in out and "Title: My App" in out
     assert "Uncaught Error" in out and "Failed requests: not measured in this mode" in out
+    assert "Requests to other hosts: not measured in this mode" in out
     [png] = list(tmp_path.glob("render_check_*.png"))
     assert png.read_bytes() == PNG and chips == [str(png)]
     # A check picture, drawn in its step and not as an attachment (render_check's own method).

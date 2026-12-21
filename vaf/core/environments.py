@@ -1473,7 +1473,8 @@ class EnvironmentManager:
         joins the environment's network, nothing is published, no CDP port exists.
 
         Returns the dict render_check formats: ok, url, title, page_errors, console,
-        failed_requests (None: not measured this way), text, screenshot_b64,
+        failed_requests and remote_requests (None: not measured this way, the headless
+        shell's screenshot and DOM dump have no request stream), text, screenshot_b64,
         screenshot_ext ("png")."""
         import base64
         env = self.get(owner_scope, env_id)
@@ -1518,7 +1519,8 @@ class EnvironmentManager:
         ok = png.returncode == 0 and bool(png.stdout)
         result: Dict[str, Any] = {
             "ok": ok, "url": url, "title": title, "page_errors": errors[:20],
-            "console": console[:30], "failed_requests": None, "text": text[:6000],
+            "console": console[:30], "failed_requests": None, "remote_requests": None,
+            "text": text[:6000],
             "screenshot_b64": base64.b64encode(png.stdout).decode("ascii") if ok else "",
             "screenshot_ext": "png",
         }

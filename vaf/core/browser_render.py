@@ -6,7 +6,8 @@
 `render_page(target)` opens a URL or a workspace file in the sandbox browser,
 waits for it to load, and answers with what a developer would look at first:
 the final URL and title, the rendered text, every console message and page
-error, every failed network request, and a screenshot. It is a PROBE, not an
+error, every failed network request and every request to another host, and a
+screenshot. It is a PROBE, not an
 agent: no clicking, no typing, one navigation - the coder calls it after
 writing a page ("build, render, read, fix, repeat", the same shape as its
 run_tests loop), and the main agent exposes it as the render_check tool. For
@@ -43,6 +44,47 @@ from vaf.core.log_helper import append_domain_log
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 _LOAD_TIMEOUT_S = 25.0
+
+# Requests to another host. The question is WHICH HOST, not which origin: a page's own
+# files (file:///... beside file:///.../index.html) carry no host at all, and a dev page
+# on localhost:5173 calling its API on localhost:8000 is still this machine, so port and
+# scheme are ignored. egress.same_origin answers the stricter credential-audience
+# question and would report both.
+_LOOPBACK_NAMES = frozenset(_LOCAL_HOSTS | {"::1", "host.docker.internal"})
+_NETWORK_SCHEMES = frozenset({"http", "https", "ws", "wss", "file"})
+# Only this much of a request URL is parsed: a page controls its URLs, and a host never
+# sits past the first 2 KB of a real one.
+_PARSE_MAX = 2048
+_REMOTE_MAX = 30
+
+
+def _url_host(url) -> Optional[str]:
+    """The host a request goes to, lower-cased without a trailing dot. "" for a URL
+    that goes to no host (a file without one, data:, blob:, about:, an extension);
+    None for one that cannot be parsed."""
+    try:
+        parts = urlsplit(str(url)[:_PARSE_MAX])
+        if parts.scheme.lower() not in _NETWORK_SCHEMES:
+            return ""
+        return (parts.hostname or "").rstrip(".")      # hostname is lower-cased already
+    except ValueError:
+        return None
+
+
+def _is_loopback_name(host: str) -> bool:
+    # Chromium resolves every *.localhost name to loopback itself.
+    return host in _LOOPBACK_NAMES or host.endswith(".localhost")
+
+
+def _goes_to_other_host(request_url, page_host: str) -> bool:
+    """True when the request leaves for a host that is neither the page's own nor a
+    loopback name. An unparseable URL the browser still sent counts: shown, not hidden."""
+    host = _url_host(request_url)
+    if host is None:
+        return True
+    if not host or _is_loopback_name(host):
+        return False
+    return host != page_host
 
 
 def _endpoint_for(scope: str):
@@ -107,14 +149,17 @@ def render_page(target: str, user_scope_id: Optional[str] = None,
 
     Never raises. BLOCKING (CDP, load wait): call from a worker thread.
     Answer keys: ok, busy, error, requested, url, rewritten, title, text,
-    console, page_errors, failed_requests, screenshot_b64."""
+    console, page_errors, failed_requests, remote_requests, screenshot_b64.
+    remote_requests: distinct request URLs (first 30, each cut to 200
+    characters) whose host is neither the page's own nor a loopback name; the
+    main frame's own navigation and redirects are never in it."""
     from vaf.core.browser_interactive import (
         BrowserHandoverError, BrowserTransferRunning, resolve_browser_scope)
 
     out = {"ok": False, "busy": False, "error": "", "requested": target,
            "url": "", "rewritten": False, "title": "", "text": "",
            "console": [], "page_errors": [], "failed_requests": [],
-           "screenshot_b64": ""}
+           "remote_requests": [], "screenshot_b64": ""}
     try:
         scope = resolve_browser_scope(user_scope_id)
         cdp_base, manager = _endpoint_for(scope)
@@ -183,7 +228,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
         from cdp_use.client import CDPClient
         res = {"ok": False, "error": "", "url": url, "title": "", "text": "",
                "console": [], "page_errors": [], "failed_requests": [],
-               "screenshot_b64": ""}
+               "remote_requests": [], "screenshot_b64": ""}
         client = CDPClient(ws_url)
         await client.start()
         try:
@@ -192,15 +237,21 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             if not pages:
                 res["error"] = "the browser has no page to render into"
                 return res
+            # The main frame's id is its target's id (measured on Chromium), so a
+            # Document request on this frame is the navigation itself or a redirect hop.
+            target_id = pages[0]["targetId"]
             att = await asyncio.wait_for(
                 client.send.Target.attachToTarget(
-                    params={"targetId": pages[0]["targetId"], "flatten": True}), 10)
+                    params={"targetId": target_id, "flatten": True}), 10)
             sid = att["sessionId"]
 
             console: list = []
             page_errors: list = []
             failed: list = []
             req_urls: dict = {}
+            remote: list = []
+            remote_seen: set = set()
+            nav = {"host": _url_host(url) or "", "url": url}
             loaded = asyncio.Event()
 
             def _on_console(ev, session_id=None):
@@ -220,8 +271,18 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
 
             def _on_request(ev, session_id=None):
                 try:
-                    req_urls[ev.get("requestId")] = str(
-                        (ev.get("request") or {}).get("url", ""))[:200]
+                    full = str((ev.get("request") or {}).get("url", ""))
+                    short = full[:200]
+                    req_urls[ev.get("requestId")] = short
+                    if ev.get("type") == "Document" and ev.get("frameId") == target_id:
+                        # A redirect moves the page: its target host is the page's own,
+                        # and the URL the report names is where the page ended up.
+                        nav["host"] = _url_host(full) or ""
+                        nav["url"] = short
+                    elif (_goes_to_other_host(full, nav["host"]) and short not in remote_seen
+                          and len(remote) < _REMOTE_MAX):
+                        remote_seen.add(short)
+                        remote.append(short)
                 except Exception:
                     pass
 
@@ -296,6 +357,10 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                 res["screenshot_b64"] = cap.get("data") or ""
             except Exception:
                 pass
+            # Snapshot before the park: the about:blank navigation below is the
+            # probe's own, not the page's.
+            res["remote_requests"] = list(remote)
+            res["url"] = nav["url"]
             # Park: the probe leaves the browser the way it found it - a page
             # that keeps animating with nobody watching is the 1027% incident.
             try:

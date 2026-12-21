@@ -4624,7 +4624,7 @@ Complete this task: "{task}"
 </rules>
 
 <planning_rules>
-- **Website / HTML tasks → ALWAYS use separate files**: For any website or HTML project, write CSS in a separate `styles.css` file and reference it from `index.html` via `<link>`. NEVER put large blocks of CSS inline in HTML — this causes output truncation. Each file = one task.
+- **Website / HTML tasks → ALWAYS use separate files**: For any website or HTML project, write CSS in a separate `styles.css` file and reference it from `index.html` via `<link>`. NEVER put large blocks of CSS inline in HTML: this causes output truncation. Each file = one task. Load nothing from another host unless the task asks for it (no web fonts, CDN scripts or CDN stylesheets): use the system font stack and files inside the project.
 - **Single-file output → 1 task only**: Only for non-website single-file deliverables (e.g. a Python script, a config file). Do NOT split into sub-tasks like "Add CSS", "Add JavaScript", "Verify".
 - **Multi-file output → one task per output file**: Create exactly one task per file you need to write (e.g. styles.css, index.html, app.js). Execute them in whatever order makes sense. Write ONLY the file named in the current task — do not rewrite files from previous tasks.
 - **NO planning tasks**: NEVER create tasks like "Plan the structure", "Design the layout", or "Review". Every task MUST result in at least one `write_file` call. Planning is mental — do it before calling `set_todos`.
@@ -5356,7 +5356,8 @@ Task {task_idx + 1}: {current_task}
                             "description": (
                                 (f"Render a page INSIDE sandbox environment {_env_binding.id} and get a "
                                  "developer's report: page errors, console output and the rendered text "
-                                 "(failed requests are not measured there). USE THIS after writing or "
+                                 "(failed requests and requests to other hosts are not measured "
+                                 "there). USE THIS after writing or "
                                  "changing a web page - a page can be syntactically fine and still blank. "
                                  "Pass a project-relative path like 'index.html', or "
                                  "http://localhost:<port>/ for a server you started with "
@@ -5366,8 +5367,8 @@ Task {task_idx + 1}: {current_task}
                                  "then render_check again.")
                                 if _env_binding is not None else
                                 ("Open an HTML file you wrote (or a URL) in the sandbox browser and get a "
-                                 "developer's report: page errors, console output, failed requests, and the "
-                                 "rendered text. USE THIS after writing/changing a web page to verify it "
+                                 "developer's report: page errors, console output, failed requests, requests "
+                                 "to other hosts, and the rendered text. USE THIS after writing/changing a web page to verify it "
                                  "actually renders - a page can be syntactically fine and still blank. "
                                  "Pass a project-relative path like 'index.html'. For a dev server use "
                                  "http://localhost:<port>/ - it is reachable only if the server listens on "

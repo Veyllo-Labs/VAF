@@ -12,17 +12,25 @@ differently, or not at all, without internet. Local mode is the lane chosen to s
 internet, so the scaffold must not reach out on its own. The website scaffold used to link the
 Inter font from Google Fonts; it now uses the system font stack.
 
-What is scanned: every file under ``vaf/tools/coder_templates`` (bytecode excepted) plus
-``vaf/cli/cmd/scaffold.py`` and ``vaf/cli/cmd/generate.py``, as raw text. Comments are NOT
-stripped: a template's comments are copied into the user's project, and a commented-out link is
-one edit away from loading. The scanners are the two the web UI's guards already use, a load
-sink with an absolute or protocol-relative URL (``_absolute_sinks``) and the public CDN hosts
-(``_CDN_HOSTS``); this guard defines no pattern of its own.
+What is scanned, as raw text with comments NOT stripped (a template's comments are copied into
+the user's project, and a commented-out link is one edit away from loading):
 
-Named boundary: in API mode, and in a run without a template, the model writes the site itself.
-VAF cannot keep a model from writing a CDN link into a page, and the coder's prompts never ask
-for one. This guard covers what VAF writes from fixed text, not what a model writes; the
-website scaffold's header comment tells the model that edits it to keep it that way.
+- every file under ``vaf/tools/coder_templates`` (bytecode excepted) plus
+  ``vaf/cli/cmd/scaffold.py`` and ``vaf/cli/cmd/generate.py``, with the two scanners the web UI's
+  guards already use: a load sink with an absolute or protocol-relative URL
+  (``_absolute_sinks``) and the public CDN hosts (``_CDN_HOSTS``). This guard defines no pattern
+  of its own.
+- the three website scaffold files and the two CLI files, which name no URL at all, also for
+  the plain substring ``://``. The scanners see quoted attributes and CSS only; a script's
+  ``fetch('https://...')``, an unquoted ``<script SRC=https://...>``, a second ``srcset``
+  candidate, a ``<base href>`` or a CSS ``image-set(...)`` pass them, and the substring check
+  catches every one of those that carries a scheme. The other templates keep only the scanners,
+  because their servers print ``http://localhost`` in a console message.
+
+Named boundary: in API mode, and in a run without a template, the model writes the site itself,
+and VAF does not enforce this for model-written pages. The coder's prompts never ask for a web
+font or a CDN. This guard covers what VAF writes from fixed text; the website scaffold's header
+comment tells the model that edits it to keep it that way.
 
 Mutations that turn these tests red, one each:
 - the Google Fonts ``<link>`` back in ``index.html`` (also red in the generated copy);
@@ -30,10 +38,13 @@ Mutations that turn these tests red, one each:
 - a ``<script src="https://cdn.jsdelivr.net/...">`` in ``index.html``;
 - a protocol-relative ``<link href="//unpkg.com/x.css">`` inside the HTML header comment;
 - the Google Fonts link in an HTML string in ``scaffold.py``;
+- a ``fetch('https://formspree.io/...')`` in ``script.js`` (also red in the generated copy), or
+  a ``https://`` address in a string of ``generate.py``;
 - ``'Inter'`` back at the head of the font stack in ``styles.css``;
+- the header sentence removed from ``index.html``;
 - the walk root narrowed to ``coder_templates/python``, or a registered template path that
   does not exist;
-- the scan function returning nothing.
+- the scan function, or the substring check, returning nothing.
 """
 from pathlib import Path
 
@@ -46,9 +57,13 @@ ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "vaf" / "tools" / "coder_templates"
 CLI_SCAFFOLDS = (ROOT / "vaf" / "cli" / "cmd" / "scaffold.py", ROOT / "vaf" / "cli" / "cmd" / "generate.py")
 WEBSITE = TEMPLATES / "websites" / "basic_website"
+WEBSITE_FILES = ("index.html", "styles.css", "script.js")
+# Files that name no URL at all, so any scheme in them is a load added later.
+NO_URL_FILES = tuple(WEBSITE / name for name in WEBSITE_FILES) + CLI_SCAFFOLDS
 SYSTEM_STACK = ("font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, "
                 "'Helvetica Neue', Arial, sans-serif;")
-HEADER_SENTENCE = "Load nothing from another host: fonts, styles, scripts and images stay in this folder."
+HEADER_SENTENCE = ("Load nothing from another host: use the system fonts, and link only files "
+                   "that are in this folder.")
 # Today's tree holds 24 template files plus the two CLI scaffolds; the floor keeps a moved or
 # emptied tree from passing over nothing.
 SCAN_FLOOR = 20
@@ -61,6 +76,10 @@ def _scanned_files() -> list:
     return files + list(CLI_SCAFFOLDS)
 
 
+def _rel(path: Path) -> str:
+    return path.relative_to(ROOT).as_posix()
+
+
 def _text(path: Path) -> str:
     return path.read_bytes().decode("utf-8")
 
@@ -69,25 +88,50 @@ def _remote_loads(text: str) -> list:
     return _absolute_sinks(text) + _CDN_HOSTS.findall(text)
 
 
+def _names_a_url(text: str) -> bool:
+    return "://" in text
+
+
 def test_no_scaffold_loads_from_another_host():
     offences = []
     for path in _scanned_files():
         for value in _remote_loads(_text(path)):
-            offences.append(f"{path.relative_to(ROOT).as_posix()}: {value}")
+            offences.append(f"{_rel(path)}: {value}")
     assert not offences, (
         "a scaffold VAF writes into a user's project loads from another host; ship the asset "
         "in the template or use what the visitor's device has:\n" + "\n".join(offences))
 
 
-def test_the_website_scaffold_uses_the_system_font_and_says_why():
-    styles = _text(WEBSITE / "styles.css")
-    assert SYSTEM_STACK in styles
-    for path in _scanned_files():
-        text = _text(path)
-        assert "'Inter'" not in text and '"Inter"' not in text, path.relative_to(ROOT).as_posix()
+def test_the_website_and_cli_scaffolds_name_no_url():
+    offenders = [_rel(path) for path in NO_URL_FILES if _names_a_url(_text(path))]
+    assert not offenders, (
+        "these scaffolds named no URL, and now one carries '://': a script fetch, an unquoted "
+        "attribute or a srcset the sink scanner cannot see would load from another host. Remove "
+        "it, or ship the asset in the template: " + ", ".join(offenders))
+
+
+def test_the_website_stylesheet_declares_the_system_font_stack():
+    assert SYSTEM_STACK in _text(WEBSITE / "styles.css"), (
+        "websites/basic_website/styles.css must declare the system font stack (SYSTEM_STACK in "
+        "this test): a web font is fetched from another host or must be shipped with its licence")
+
+
+def test_no_template_names_the_inter_font():
+    offenders = [_rel(path) for path in _scanned_files()
+                 if "'Inter'" in _text(path) or '"Inter"' in _text(path)]
+    assert not offenders, (
+        "the Inter web font is named again; a font the visitor's device does not have is "
+        "fetched from another host or falls back unseen. Use the system font stack: "
+        + ", ".join(offenders))
+
+
+def test_the_website_header_tells_the_model_to_load_nothing_remote():
     header = _text(WEBSITE / "index.html").split("-->", 1)[0]
-    assert HEADER_SENTENCE in header
-    assert not _remote_loads(HEADER_SENTENCE) and "://" not in HEADER_SENTENCE
+    assert HEADER_SENTENCE in header, (
+        "the header comment of websites/basic_website/index.html must carry HEADER_SENTENCE: "
+        "it is the only instruction the local model that edits the scaffold reads")
+    assert not _remote_loads(HEADER_SENTENCE) and not _names_a_url(HEADER_SENTENCE), (
+        "HEADER_SENTENCE must name no URL or host, or the guard flags its own comment")
 
 
 def test_the_guard_reads_every_registered_template():
@@ -110,13 +154,28 @@ def test_the_scanners_see_the_old_link():
         '<script src="https://cdn.jsdelivr.net/npm/x.js"></script>',
         '@import url("https://fonts.googleapis.com/css2?family=Inter");',
         '<!-- <link rel="stylesheet" href="//unpkg.com/x.css"> -->',
+        # A host on no CDN list: only the sink scanner can see these two.
+        '<script src="https://assets.example.org/app.js"></script>',
+        'background-image: url("https://assets.example.org/hero.png");',
     ):
         assert _remote_loads(offender), offender
+
+
+def test_the_url_check_sees_what_the_scanners_miss():
+    for offender in (
+        "fetch('https://forms.example.org/f/abcd', { method: 'POST', body: data });",
+        "<script defer SRC=https://stats.example.org/js/script.js></script>",
+    ):
+        assert _names_a_url(offender), offender
 
 
 def test_the_generated_website_loads_nothing_remote(tmp_path):
     written = TemplateManager.generate_files("website", str(tmp_path), {})
     names = sorted(Path(path).name for path in written)
-    assert names == ["index.html", "script.js", "styles.css"]
+    assert names == sorted(WEBSITE_FILES)
     for name in names:
-        assert not _remote_loads(_text(tmp_path / name)), name
+        text = _text(tmp_path / name)
+        loads = _remote_loads(text)
+        assert not loads and not _names_a_url(text), (
+            f"the {name} written into the user's project loads from another host ({loads or '://'}); "
+            f"fix the template it was copied from, websites/basic_website/{name}")

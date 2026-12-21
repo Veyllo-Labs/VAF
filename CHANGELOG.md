@@ -245,10 +245,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- Websites the coder builds from its local-mode scaffold no longer load the Inter font
+- Websites the coder builds from its starter site template no longer load the Inter font
   from Google Fonts: every visitor's browser used to contact Google's font servers, and the
-  page looked different without internet. The scaffold now uses the system font of the
-  visitor's device and loads nothing from another host.
+  page looked different without internet. The template now uses the system font of the
+  visitor's device and loads nothing from another host. Sites built earlier keep their
+  font link until you remove it.
 - One unreadable entry in the chat store (a broken link, a damaged file) no longer closes the
   web app's connection on connect or leaves the chat list empty. The entry is skipped, left as it
   is and named once in the log (the desktop app's `tray_debug` log, or the terminal for a

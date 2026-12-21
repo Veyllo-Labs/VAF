@@ -51,6 +51,7 @@ does, so the rules above hold for the whole installed set.
 """
 import ast
 import json
+import os
 import random
 import re
 import sys
@@ -550,16 +551,26 @@ def test_the_floor_sees_a_nested_dompurify_copy():
 #
 # Rows: (host, host version, file inside the host or None for the host's package.json
 # "main", library, version). Advisories counted against the GitHub advisory database
-# (reviewed, withdrawn ones dropped), and why none of them is reachable from VAF:
+# (reviewed, withdrawn ones dropped), and why none of them is reachable from VAF, each
+# verdict read from the code, not measured in a browser:
 #
 # - monaco-editor DOMPurify, 10 advisories. Each needs an option or call monaco's one
 #   importer (vs/base/browser/domSanitize.js) does not make: SAFE_FOR_TEMPLATES, IN_PLACE,
 #   PARSER_MEDIA_TYPE, CUSTOM_ELEMENT_HANDLING, setConfig() with a hook that writes
 #   data.allowedAttributes, or TRUSTED_TYPES_POLICY with clearConfig(). The importer passes
 #   only the five options in _PURIFY_OPTIONS and calls only the three members in
-#   _PURIFY_MEMBERS; its hooks edit the node. The instance is private to that module and
-#   VAF imports only monaco-editor itself, so nothing in VAF can configure it.
-#   test_monacos_dompurify_gets_only_the_checked_options pins all three facts.
+#   _PURIFY_MEMBERS. The setConfig advisory is excluded because setConfig is not among
+#   them; besides, the importer's attribute hook writes only e.keepAttr and e.attrValue, its
+#   element hook only reads data.allowedTags, and no allowedAttributes entry is assigned.
+#   The instance is private to that module, and no VAF web module names monaco's copy,
+#   its importer or its markdown renderer in an import, so nothing in VAF configures it.
+#   test_monacos_dompurify_gets_only_the_checked_options and
+#   test_no_vaf_module_imports_monacos_bundled_copies pin these facts as far as the scan
+#   reads (see _monaco_purify_surface). The scan reads the esm/ build, the one Next bundles
+#   through monaco's exports map ("import"). min/ and dev/ carry further copies of the
+#   same DOMPurify, reached only through the map's "require" (min/) or an AMD loader path:
+#   test_no_vaf_module_imports_monacos_bundled_copies refuses a require of monaco-editor,
+#   and tests/test_monaco_served_locally.py a loader.config with paths.
 # - monaco-editor marked, 0 advisories (the published ranges are <4.0.10 and
 #   18.0.0-18.0.1), and its HTML goes through the DOMPurify copy above in any case.
 # - html2pdf.js DOMPurify, 23 advisories, mutation XSS among them. The copy is called only
@@ -570,8 +581,7 @@ def test_the_floor_sees_a_nested_dompurify_copy():
 #   test_the_pdf_export_saves_and_opens_no_window), createAnnotation with a colour (the
 #   link plugin passes only a url), AcroForm, addJS and addMetadata (never called), and
 #   GIF and BMP decoding in addImage or .html() (html2pdf hands jsPDF only the page
-#   canvases as JPEG data URLs the browser encoded; .html() is pinned absent). Read from
-#   the code, not measured in a browser.
+#   canvases as JPEG data URLs the browser encoded; .html() is pinned absent).
 #
 # Named boundary: the advisory database is checked by hand, not here. A red below means a
 # host moved: read the copy in the new host again, check its advisories and what the caller
@@ -616,6 +626,7 @@ _BUNDLED_COPY_STATEMENTS = {
     ),
     ("html2pdf.js", "jspdf"): (
         ("docs/legal/THIRD_PARTY.md", "jsPDF {version}"),
+        ("docs/web-ui/WEB_UI.md", "jsPDF {version}"),
     ),
 }
 
@@ -669,27 +680,34 @@ def test_the_version_reader_refuses_no_copy_and_two_copies():
             _bundled_version(data, library)
 
 
-def test_a_host_update_rechecks_its_bundled_copies():
-    """A Dependabot pull request moves the host in the lock, and the GitHub test jobs run
-    without web/node_modules, so the lock is where a moved host must show.
-    MUTATION: the monaco-editor rows' host_version 0.55.1 - red."""
-    moved = _moved_hosts(_web_lock_packages())
-    assert not moved, "\n".join(
+def _moved_host_message(moved: dict) -> str:
+    """What to do about each moved host, for the red of the host pin."""
+    return "\n".join(
         f"web/package-lock.json holds {host} {locked}, the bundled copies were read from "
         f"{host} {pinned}. Read these files in the new {host} again: "
         + ", ".join(
             f"{file or 'package.json main'} ({library})"
             for h, _hv, file, library, _v in _BUNDLED_COPIES if h == host)
-        + ". Check their advisories and what VAF passes them (the comment above "
-        "_BUNDLED_COPIES), then update the rows and _BUNDLED_COPY_STATEMENTS."
+        + ". Run `npm ci` in web/ so the installed tree matches the lock, run this file "
+        "again to see the copies' real versions, check their advisories and what VAF passes "
+        "them (the comment above _BUNDLED_COPIES), then set the rows' host version (and the "
+        "copy versions, if they moved) and update _BUNDLED_COPY_STATEMENTS."
         for host, (pinned, locked) in moved.items()
     )
 
 
+def test_a_host_update_rechecks_its_bundled_copies():
+    """A Dependabot pull request moves the host in the lock, and the GitHub test jobs run
+    without web/node_modules, so the lock is where a moved host must show.
+    MUTATION: the monaco-editor rows' host_version 0.55.1 - red."""
+    moved = _moved_hosts(_web_lock_packages())
+    assert not moved, _moved_host_message(moved)
+
+
 def test_the_host_pin_sees_a_moved_host():
     """A host at another version, and a host gone from the lock, both count as moved; one
-    at its pinned version does not. MUTATION: _moved_hosts checks only that the host is in
-    the lock - red."""
+    at its pinned version does not; the message says how to get the new host onto disk.
+    MUTATION: _moved_hosts checks only that the host is in the lock - red."""
     packages = {
         "node_modules/monaco-editor": {"version": "0.58.0"},
         "node_modules/html2pdf.js": {"version": "0.14.0"},
@@ -697,6 +715,8 @@ def test_the_host_pin_sees_a_moved_host():
     assert _moved_hosts(packages) == {"monaco-editor": ("0.56.0", "0.58.0")}
     del packages["node_modules/html2pdf.js"]
     assert _moved_hosts(packages)["html2pdf.js"] == ("0.14.0", None)
+    message = _moved_host_message({"monaco-editor": ("0.56.0", "0.58.0")})
+    assert "monaco-editor 0.58.0" in message and "Run `npm ci` in web/" in message
 
 
 def _installed_host(host: str) -> Path:
@@ -706,11 +726,13 @@ def _installed_host(host: str) -> Path:
     package = ROOT / "web" / "node_modules" / host
     manifest = package / "package.json"
     if not manifest.is_file():
-        pytest.skip(f"web/node_modules/{host} is not installed; the lock pin checks the host")
+        pytest.skip(f"web/node_modules/{host} is not installed (run npm ci in web/); "
+                    "the lock pin checks the host")
     installed = json.loads(manifest.read_bytes().decode("utf-8")).get("version")
     locked = _web_lock_packages().get(f"node_modules/{host}", {}).get("version")
     if installed != locked:
-        pytest.skip(f"web/node_modules holds {host} {installed}, the lock {locked}: stale install")
+        pytest.skip(f"web/node_modules holds {host} {installed}, the lock {locked}: "
+                    "stale install, run npm ci in web/")
     return package
 
 
@@ -730,8 +752,12 @@ def test_the_bundled_copies_are_the_pinned_versions(host, host_version, file, li
 
 
 # Monaco's one importer of its DOMPurify copy, and the options and members it may use: the
-# ones the advisory check above was made against. Allowlists, so an option or method a later
-# monaco adds fails here before any advisory names it.
+# ones the advisory check above was made against. Allowlists over what the scan reads (see
+# _monaco_purify_surface), so a later monaco that adds an option or a method in one of
+# those spellings fails here before any advisory names it. Code that reaches the copy in a
+# way the scan does not read (an option key built at run time, the instance handed to
+# another module) passes it: the gate for that is the host pin, which makes every monaco
+# update a re-read of this module by hand.
 _PURIFY_IMPORTERS = frozenset({"vs/base/browser/domSanitize.js"})
 _PURIFY_OPTIONS = frozenset({
     "ALLOWED_TAGS", "ALLOWED_ATTR", "ALLOW_UNKNOWN_PROTOCOLS", "RETURN_DOM_FRAGMENT",
@@ -744,16 +770,28 @@ _PURIFY_SPECIFIER_RE = re.compile(
     rb"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"][^'"\n]*dompurify/dompurify\.js['"]""")
 _PURIFY_DEFAULT_IMPORT_RE = re.compile(
     rb"""\bimport\s+([A-Za-z_$][\w$]*)\s+from\s*['"][^'"\n]*dompurify/dompurify\.js['"]""")
-_UPPER_KEY_RE = re.compile(rb"\b([A-Z][A-Z_]{2,})\s*:")
+# An UPPER_CASE option key in any of three spellings: an object key, quoted or not
+# (``KEY:``, ``'KEY':``), a property assignment (``.KEY =``, not a comparison) and a
+# bracket access (``['KEY']``). Measured on monaco 0.56.0's importer: exactly the five.
+_UPPER_KEY_RE = re.compile(
+    rb"""['"]?\b([A-Z][A-Z_]{2,})\b['"]?\s*:"""
+    rb"""|\.\s*([A-Z][A-Z_]{2,})\s*=(?!=)"""
+    rb"""|\[\s*['"]([A-Z][A-Z_]{2,})['"]\s*\]""")
+# A member access on the binding, ``x.m``, ``x?.m`` and ``x . m`` alike.
+_PURIFY_MEMBER_RE = re.compile(rb"\s*\??\.\s*([A-Za-z_$][\w$]*)")
+# An assignment into an allowedAttributes entry, what GHSA-cmwh-pvxp-8882's hook does.
+_ALLOWED_ATTRIBUTES_WRITE_RE = re.compile(rb"\ballowedAttributes\s*\[[^\]\n]*\]\s*=(?!=)")
 
 
 def _monaco_purify_surface(esm_root: Path) -> tuple:
-    """(importers, option keys, members): the posix paths under ``esm_root`` that import the
-    vendored dompurify/dompurify.js, the UPPER_CASE keys written as ``KEY:`` in them, and the
-    members they use on the name the copy is imported as. Only files carrying the path's
-    bytes are parsed. An importer that does not bind the copy with a default import cannot
-    be read for members and fails."""
-    importers, keys, members = set(), set(), set()
+    """(importers, option keys, members, unread uses): the posix paths under ``esm_root``
+    that import the vendored dompurify/dompurify.js; the UPPER_CASE keys in them, in the
+    spellings _UPPER_KEY_RE reads; the members used on the name the copy is imported as;
+    and every other use of that name (bracket access, destructuring, an alias, the name
+    handed on) or an assignment into an allowedAttributes entry, none of which the member
+    allowlist can judge. Only files carrying the path's bytes are parsed. An importer that
+    does not bind the copy with a default import cannot be read for members and fails."""
+    importers, keys, members, unread = set(), set(), set(), []
     for path in esm_root.rglob("*"):
         if not path.is_file():
             continue
@@ -762,18 +800,29 @@ def _monaco_purify_surface(esm_root: Path) -> tuple:
             continue
         rel = path.relative_to(esm_root).as_posix()
         importers.add(rel)
-        keys.update(k.decode("ascii") for k in _UPPER_KEY_RE.findall(data))
+        keys.update(
+            next(g for g in m.groups() if g).decode("ascii") for m in _UPPER_KEY_RE.finditer(data))
         bound = _PURIFY_DEFAULT_IMPORT_RE.search(data)
         assert bound, f"{rel} imports the DOMPurify copy without a default import binding"
-        member_re = re.compile(
-            rb"(?<![\w$.])" + re.escape(bound.group(1)) + rb"\.([A-Za-z_$][\w$]*)")
-        members.update(m.decode("ascii") for m in member_re.findall(data))
-    return importers, keys, members
+        name = re.compile(rb"(?<![\w$.])" + re.escape(bound.group(1)) + rb"(?![\w$])")
+        for use in name.finditer(data):
+            if bound.start() <= use.start() < bound.end():
+                continue
+            member = _PURIFY_MEMBER_RE.match(data, use.end())
+            if member:
+                members.add(member.group(1).decode("ascii"))
+            else:
+                snippet = data[use.start():use.end() + 24].split(b"\n")[0]
+                unread.append(f"{rel}: {snippet.decode('utf-8', 'replace')!r}")
+        unread.extend(
+            f"{rel}: {m.group(0).decode('utf-8', 'replace')!r}"
+            for m in _ALLOWED_ATTRIBUTES_WRITE_RE.finditer(data))
+    return importers, keys, members, unread
 
 
 def _purify_surface_drift(esm_root: Path) -> list:
     """What monaco's use of its DOMPurify copy does beyond the checked surface."""
-    importers, keys, members = _monaco_purify_surface(esm_root)
+    importers, keys, members, unread = _monaco_purify_surface(esm_root)
     drift = []
     if importers != _PURIFY_IMPORTERS:
         drift.append(f"importers {sorted(importers)}, checked {sorted(_PURIFY_IMPORTERS)}")
@@ -781,6 +830,8 @@ def _purify_surface_drift(esm_root: Path) -> list:
         drift.append(f"options not checked: {sorted(keys - _PURIFY_OPTIONS)}")
     if members - _PURIFY_MEMBERS:
         drift.append(f"members not checked: {sorted(members - _PURIFY_MEMBERS)}")
+    if unread:
+        drift.append(f"uses the scan cannot judge: {unread}")
     if "sanitize" not in members:
         drift.append("no sanitize call found, so the scan no longer reads the importer")
     return drift
@@ -788,8 +839,8 @@ def _purify_surface_drift(esm_root: Path) -> list:
 
 def test_monacos_dompurify_gets_only_the_checked_options():
     """The installed monaco calls its DOMPurify copy from one module, with the five checked
-    options and three members. MUTATION: RETURN_TRUSTED_TYPE dropped from _PURIFY_OPTIONS -
-    red."""
+    options and three members and no use of the copy the scan cannot judge.
+    MUTATION: RETURN_TRUSTED_TYPE dropped from _PURIFY_OPTIONS - red."""
     drift = _purify_surface_drift(_installed_host("monaco-editor") / "esm")
     assert not drift, (
         "monaco-editor uses its DOMPurify copy beyond what its advisories were checked "
@@ -799,8 +850,11 @@ def test_monacos_dompurify_gets_only_the_checked_options():
 
 def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
     """A second importer, an option outside the five and a member outside the three each
-    show; a file that only names the path in a comment is no importer. MUTATION: the scan
-    reads only domSanitize.js - red on the second importer."""
+    show, in every spelling the scan reads, and a use of the binding it cannot judge shows
+    as such; a file that only names the path in a comment is no importer. MUTATION: the
+    scan reads only domSanitize.js - red on the second importer; _UPPER_KEY_RE back to bare
+    ``KEY:`` keys - red on the quoted key; the unread-use branch dropped - red on the
+    alias."""
     browser = tmp_path / "vs" / "base" / "browser"
     browser.mkdir(parents=True)
     sanitize = browser / "domSanitize.js"
@@ -808,7 +862,8 @@ def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
         b"import purify from './dompurify/dompurify.js';\n"
         b"purify.addHook('afterSanitizeAttributes', (node) => {});\n"
         b"export function s(x) { return purify.sanitize(x, { ALLOWED_TAGS: [],"
-        b" RETURN_DOM_FRAGMENT: true }); }\n")
+        b" RETURN_DOM_FRAGMENT: true }); }\n"
+        b"if (c.SAFE_FOR_TEMPLATES === undefined && config.allowedAttributes) {}\n")
     sanitize.write_bytes(base)
     (tmp_path / "vs" / "notes.js").write_bytes(b"// see dompurify/dompurify.js\n")
     assert _purify_surface_drift(tmp_path) == []
@@ -820,11 +875,80 @@ def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
     assert any("vs/editor/hover.js" in d for d in _purify_surface_drift(tmp_path))
     (editor / "hover.js").unlink()
 
-    sanitize.write_bytes(base.replace(b"ALLOWED_TAGS: []", b"SAFE_FOR_TEMPLATES: true"))
-    assert _purify_surface_drift(tmp_path) == ["options not checked: ['SAFE_FOR_TEMPLATES']"]
+    for option in (
+        b"SAFE_FOR_TEMPLATES: true", b"'SAFE_FOR_TEMPLATES': true", b'"SAFE_FOR_TEMPLATES" : 1',
+    ):
+        sanitize.write_bytes(base.replace(b"ALLOWED_TAGS: []", option))
+        assert _purify_surface_drift(tmp_path) == [
+            "options not checked: ['SAFE_FOR_TEMPLATES']"], option
+    for line in (b"c.IN_PLACE = true;", b"c['IN_PLACE'] = true;", b'c[ "IN_PLACE" ];'):
+        sanitize.write_bytes(base + line + b"\n")
+        assert _purify_surface_drift(tmp_path) == ["options not checked: ['IN_PLACE']"], line
 
-    sanitize.write_bytes(base + b"purify.setConfig({});\n")
-    assert _purify_surface_drift(tmp_path) == ["members not checked: ['setConfig']"]
+    for line in (b"purify.setConfig({});", b"purify?.setConfig({});", b"purify .setConfig({});"):
+        sanitize.write_bytes(base + line + b"\n")
+        assert _purify_surface_drift(tmp_path) == ["members not checked: ['setConfig']"], line
+    for line in (
+        b"purify['setConfig']({});", b"const { setConfig } = purify;",
+        b"const p = purify; p.setConfig({});", b"handOn(purify);",
+        b"data.allowedAttributes[name] = true;",
+    ):
+        sanitize.write_bytes(base + line + b"\n")
+        drift = _purify_surface_drift(tmp_path)
+        assert len(drift) == 1 and drift[0].startswith("uses the scan cannot judge"), line
+
+
+_MONACO_COPY_SPECIFIER_RE = re.compile(
+    rb"""['"`][^'"`\n]*monaco-editor/[^'"`\n]*"""
+    rb"""(?:dompurify|marked|domSanitize|markdownRenderer)[^'"`\n]*['"`]""")
+_MONACO_REQUIRE_RE = re.compile(rb"""\brequire\s*\(\s*['"`]monaco-editor['"`/]""")
+
+
+def _web_modules_reaching_monacos_copies(web: Path) -> list:
+    """Web scripts that name a module path inside monaco-editor leading to its DOMPurify or
+    marked copy (the copies, the sanitizer module, the markdown renderer), or that require
+    monaco-editor, which resolves to min/, a build with copies of its own."""
+    offenders = []
+    for root, dirs, files in os.walk(web):
+        dirs[:] = sorted(d for d in dirs if d not in {"node_modules", ".next", "out"})
+        for name in sorted(files):
+            path = Path(root) / name
+            if path.suffix not in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+                continue
+            data = path.read_bytes()
+            if b"monaco-editor" not in data:
+                continue
+            rel = path.relative_to(web).as_posix()
+            offenders.extend(
+                f"{rel}: {m.group(0).decode('utf-8', 'replace')}"
+                for pattern in (_MONACO_COPY_SPECIFIER_RE, _MONACO_REQUIRE_RE)
+                for m in pattern.finditer(data))
+    return offenders
+
+
+def test_no_vaf_module_imports_monacos_bundled_copies(tmp_path):
+    """No VAF web script reaches monaco's DOMPurify or marked copy by a subpath, which would
+    let VAF configure the instance the advisory check assumed private, nor requires
+    monaco-editor into the min/ build. The worker URLs the editor loads are other
+    subpaths and stay allowed. MUTATION: an import of
+    'monaco-editor/esm/vs/base/browser/domSanitize.js' in MonacoEditorRuntime.tsx - red
+    (the synthetic tree pins the same)."""
+    offenders = _web_modules_reaching_monacos_copies(ROOT / "web")
+    assert not offenders, f"web scripts that reach monaco's bundled copies: {offenders}"
+    (tmp_path / "components").mkdir()
+    runtime = tmp_path / "components" / "Runtime.tsx"
+    runtime.write_bytes(
+        b"import * as monaco from 'monaco-editor';\n"
+        b"new URL('monaco-editor/editor/editor.worker.js', import.meta.url);\n")
+    assert _web_modules_reaching_monacos_copies(tmp_path) == []
+    for line in (
+        b"import purify from 'monaco-editor/esm/vs/base/browser/dompurify/dompurify.js';",
+        b"import { sanitizeHtml } from 'monaco-editor/base/browser/domSanitize.js';",
+        b"const m = require('monaco-editor');",
+    ):
+        runtime.write_bytes(runtime.read_bytes() + line + b"\n")
+        assert len(_web_modules_reaching_monacos_copies(tmp_path)) >= 1, line
+        runtime.write_bytes(runtime.read_bytes().replace(line + b"\n", b""))
 
 
 def _pdf_export_problems(source: str) -> list:

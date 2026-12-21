@@ -58,11 +58,12 @@ _RENDERER_HOSTS = (
 
 # A load sink with an absolute (`http(s)://`) or protocol-relative (`//host`) URL as its value:
 # `src`, `srcSet`, `poster` as a JSX attribute or a property assignment, a `<link>` element's
-# `href` (a stylesheet or a preload fetches at once), CSS `url(` and CSS `@import`.
+# `href` (a stylesheet or a preload fetches at once; whitespace before the name, so a
+# `data-href` loads nothing and is not one), CSS `url(` and CSS `@import`.
 _ABSOLUTE = r"(?:https?:)?//"
 _ABSOLUTE_SINK = re.compile(
     r"""(?:\b(?:src|srcset|poster)\s*=\s*\{?\s*[`'"](?P<attr>""" + _ABSOLUTE + r"""[^`'"]*)"""
-    r"""|<link\b[^>]*?\bhref\s*=\s*\{?\s*[`'"](?P<link>""" + _ABSOLUTE + r"""[^`'"]*)"""
+    r"""|<link\b[^>]*?\shref\s*=\s*\{?\s*[`'"](?P<link>""" + _ABSOLUTE + r"""[^`'"]*)"""
     r"""|\burl\(\s*['"]?(?P<css>""" + _ABSOLUTE + r"""[^'")\s]*)"""
     r"""|@import\s+['"](?P<imp>""" + _ABSOLUTE + r"""[^'"]*))""",
     re.IGNORECASE,
@@ -164,6 +165,8 @@ def test_the_scanners_see_a_synthetic_offender():
             ".y { background: url('/local.png'); }\n"
             "<img src={'data:image/png;base64,' + qrPng} />\n"
             '<link rel="stylesheet" href="//unpkg.com/x.css"/>\n'
+            '<link data-href="https://example.org/a.css">\n'
+            '<link rel="preload"\n  href="https://preload.example.org/p.css"/>\n'
             '`<link rel="stylesheet" href="https://cdnjs.cloudflare.com/a.css"/>`\n'
             '@import url("//fonts.example.org/a.css");\n'
             "@import 'https://fonts.example.org/b.css';\n"
@@ -178,6 +181,7 @@ def test_the_scanners_see_a_synthetic_offender():
         "https://cdn.example.org/a.png 2x",
         "https://example.org/bg.png",
         "//unpkg.com/x.css",
+        "https://preload.example.org/p.css",
         "https://cdnjs.cloudflare.com/a.css",
         "//fonts.example.org/a.css",
         "https://fonts.example.org/b.css",

@@ -241,7 +241,14 @@ declare; it is not part of any install and is listed here only so the script's u
 Note: `monaco-editor` carries its own copies of DOMPurify (3.4.8 in monaco-editor 0.56.0) and
 marked (14.0.0) inside its build, and the code editor runs those, not the npm packages of the
 same name. The `dompurify` override in `web/package.json` therefore does not reach the editor;
-its copies change only with a monaco-editor update.
+its copies change only with a monaco-editor update. `tests/test_dependency_manifests_in_sync.py`
+pins both copies together with the monaco-editor version, so an update of monaco-editor fails
+that test until the copies and their advisories are checked again.
+
+Note: `html2pdf.js` 0.14.0 likewise carries DOMPurify 3.3.1 and jsPDF 4.0.0 inside the bundle
+it ships (`dist/html2pdf.js`), and the PDF export runs those. The lock's `jspdf` 4.2.1, the
+`dompurify` package and its override do not reach them. `tests/test_dependency_manifests_in_sync.py`
+pins both copies with the html2pdf.js version in the same way.
 
 ---
 

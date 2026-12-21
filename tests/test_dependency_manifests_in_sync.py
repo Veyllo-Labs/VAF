@@ -37,6 +37,13 @@ door's tests ran on), and ``websockets.connect`` is the asyncio client the proxy
 calls from websockets 14.0; its ``proxy`` argument, which the Veyllo relay connection
 passes, exists from 15.0. Only these floors are compared.
 
+A fifth is a mirror no manifest carries: library copies vendored as files inside another
+web package (monaco-editor's DOMPurify and marked, html2pdf.js's DOMPurify and jsPDF). The
+lock, the overrides and the advisory tooling see only the npm packages of the same name,
+so the table _BUNDLED_COPIES pins each copy's version together with its host's, and a
+host update fails until the copies, their advisories and the docs that state them are
+checked again.
+
 requirements.txt is two files since a server install leaves out what only a desktop
 session uses: it includes requirements-headless.txt (`-r`), the set a server installs,
 and adds the desktop-only packages. Every reader here follows the include the way pip
@@ -492,17 +499,19 @@ def test_dompurify_is_at_or_past_the_december_advisory_floor():
     web lock and the range a fresh resolve starts from must stay at or above 3.5.0, so a
     lock conflict resolved towards the older side, or a revert, cannot bring a vulnerable
     copy back unseen. The ``$dompurify`` override is what forces monaco-editor's exact
-    ``3.4.8`` requirement (and the ranges of html2pdf.js and jspdf) onto that one root copy;
-    without it npm nests a 3.4.8 beside it. Every copy in the lock is checked.
+    requirement (the version of the copy it bundles) and the ranges of html2pdf.js and
+    jspdf onto that one root copy; without it npm nests monaco's exact version beside it.
+    Every copy in the lock is checked.
     Named boundaries, two copies no lock entry or override reaches, so this floor holds for
     the copy VAF's own sanitizer (web/lib/sanitize.ts) calls, not for every DOMPurify the
-    built app carries: monaco-editor vendors a DOMPurify 3.4.8 inside its bundle, and its
-    one caller (domSanitize.js) never sets SAFE_FOR_TEMPLATES; html2pdf.js ships a webpack
-    bundle with its own DOMPurify 3.3.1, which sanitizes only an HTML string handed to
+    built app carries: monaco-editor vendors a DOMPurify inside its bundle, and its one
+    caller (domSanitize.js) never sets SAFE_FOR_TEMPLATES; html2pdf.js ships a webpack
+    bundle with its own DOMPurify, which sanitizes only an HTML string handed to
     ``.from()`` or to the bundled jsPDF's ``.html()`` (both parse that string through the
     same worker). The PDF export hands ``.from()`` an element whose content
     sanitizeDocumentCopy already cleaned, never a string, and calls no ``.html()``;
-    tests/test_web_untrusted_html_frames.py pins that call.
+    tests/test_web_untrusted_html_frames.py pins that call. The versions of both copies,
+    and why none of their advisories is reachable, are in _BUNDLED_COPIES below.
     MUTATION: the package.json range back to ^3.4.17; the lock's dompurify back to 3.4.17;
     the override deleted - red. The endswith branch of _copies_of dropped - red in
     test_the_floor_sees_a_nested_dompurify_copy."""
@@ -530,6 +539,372 @@ def test_the_floor_sees_a_nested_dompurify_copy():
     }
     assert _copies_below_floor(packages, "dompurify", _DOMPURIFY_FLOOR) == {
         "node_modules/monaco-editor/node_modules/dompurify": "3.4.8"}
+
+
+# Library copies that live as FILES inside another package, so no manifest carries them:
+# the lock, the overrides in web/package.json, npm audit and Dependabot see only the npm
+# entries of the same name (the root dompurify the floor above checks, a nested marked
+# under monaco-editor that no monaco file imports, and the jspdf html2pdf.js declares but
+# does not load), while the built app runs these copies. Each copy changes only with its
+# host, so the host's locked version is pinned next to it.
+#
+# Rows: (host, host version, file inside the host or None for the host's package.json
+# "main", library, version). Advisories counted against the GitHub advisory database
+# (reviewed, withdrawn ones dropped), and why none of them is reachable from VAF:
+#
+# - monaco-editor DOMPurify, 10 advisories. Each needs an option or call monaco's one
+#   importer (vs/base/browser/domSanitize.js) does not make: SAFE_FOR_TEMPLATES, IN_PLACE,
+#   PARSER_MEDIA_TYPE, CUSTOM_ELEMENT_HANDLING, setConfig() with a hook that writes
+#   data.allowedAttributes, or TRUSTED_TYPES_POLICY with clearConfig(). The importer passes
+#   only the five options in _PURIFY_OPTIONS and calls only the three members in
+#   _PURIFY_MEMBERS; its hooks edit the node. The instance is private to that module and
+#   VAF imports only monaco-editor itself, so nothing in VAF can configure it.
+#   test_monacos_dompurify_gets_only_the_checked_options pins all three facts.
+# - monaco-editor marked, 0 advisories (the published ranges are <4.0.10 and
+#   18.0.0-18.0.1), and its HTML goes through the DOMPurify copy above in any case.
+# - html2pdf.js DOMPurify, 23 advisories, mutation XSS among them. The copy is called only
+#   by html2pdf's createElement for an HTML string, reached through .from(string) or the
+#   bundled jsPDF's .html(); the PDF export hands .from() an element and calls no .html()
+#   (tests/test_web_untrusted_html_frames.py).
+# - html2pdf.js jsPDF, 9 advisories: output('...newwindow') (the export calls .save(), see
+#   test_the_pdf_export_saves_and_opens_no_window), createAnnotation with a colour (the
+#   link plugin passes only a url), AcroForm, addJS and addMetadata (never called), and
+#   GIF and BMP decoding in addImage or .html() (html2pdf hands jsPDF only the page
+#   canvases as JPEG data URLs the browser encoded; .html() is pinned absent). Read from
+#   the code, not measured in a browser.
+#
+# Named boundary: the advisory database is checked by hand, not here. A red below means a
+# host moved: read the copy in the new host again, check its advisories and what the caller
+# passes, then update the row and every statement in _BUNDLED_COPY_STATEMENTS. A copy in a
+# package not listed here is found in the built app only, by hand, over
+# web/out/_next/static/chunks: DOMPurify as `.version="X",<id>.removed=[]`, jsPDF as
+# `.API={events:[]},<id>.version="X"` (that scan found the html2pdf.js rows). The suite
+# cannot read web/out, which is not built when pytest runs and may belong to another
+# branch.
+_BUNDLED_COPIES = (
+    ("monaco-editor", "0.56.0", "esm/vs/base/browser/dompurify/dompurify.js", "dompurify", "3.4.8"),
+    ("monaco-editor", "0.56.0", "esm/vs/base/common/marked/marked.js", "marked", "14.0.0"),
+    ("html2pdf.js", "0.14.0", None, "dompurify", "3.3.1"),
+    ("html2pdf.js", "0.14.0", None, "jspdf", "4.0.0"),
+)
+
+# One signature per library, read from bytes so no console code page is involved. A
+# limit reads only the file's head, where the licence banner sits.
+_BUNDLED_SIGNATURES = {
+    "dompurify": (re.compile(rb"""DOMPurify\.version\s*=\s*['"](\d+\.\d+\.\d+)['"]"""), None),
+    "marked": (re.compile(rb"\bmarked v(\d+\.\d+\.\d+)\b"), 400),
+    "jspdf": (re.compile(
+        rb'\.API=\{events:\[\]\},[A-Za-z_$][\w$]*\.version="(\d+\.\d+\.\d+)"'), None),
+}
+
+# Where each row is stated in prose: (file, phrase), the phrase formatted with the row's
+# version and host_version. A statement holds when one paragraph of the file names the host
+# and carries the phrase, whitespace folded, so a version elsewhere in the file cannot
+# stand in for it.
+_BUNDLED_COPY_STATEMENTS = {
+    ("monaco-editor", "dompurify"): (
+        ("docs/legal/THIRD_PARTY.md", "DOMPurify ({version} in monaco-editor {host_version})"),
+    ),
+    ("monaco-editor", "marked"): (
+        ("docs/legal/THIRD_PARTY.md", "marked ({version})"),
+    ),
+    ("html2pdf.js", "dompurify"): (
+        ("docs/legal/THIRD_PARTY.md", "`html2pdf.js` {host_version}"),
+        ("docs/legal/THIRD_PARTY.md", "DOMPurify {version}"),
+        ("docs/web-ui/WEB_UI.md", "DOMPurify {version}"),
+        ("tests/test_web_untrusted_html_frames.py", "DOMPurify ({version})"),
+    ),
+    ("html2pdf.js", "jspdf"): (
+        ("docs/legal/THIRD_PARTY.md", "jsPDF {version}"),
+    ),
+}
+
+DOCUMENT_EDITOR = ROOT / "web" / "components" / "DocumentEditor.tsx"
+
+
+def _bundled_hosts() -> dict:
+    """Host -> the host version its rows were read from."""
+    hosts: dict = {}
+    for host, host_version, _file, _library, _version in _BUNDLED_COPIES:
+        assert hosts.setdefault(host, host_version) == host_version, (
+            f"_BUNDLED_COPIES names two versions of {host}")
+    return hosts
+
+
+def _moved_hosts(packages: dict) -> dict:
+    """Host -> (pinned, locked) for every host whose locked version is not the one its rows
+    were read from; a host missing from the lock reads as locked None."""
+    moved = {}
+    for host, pinned in _bundled_hosts().items():
+        locked = packages.get(f"node_modules/{host}", {}).get("version")
+        if locked != pinned:
+            moved[host] = (pinned, locked)
+    return moved
+
+
+def _bundled_version(data: bytes, library: str) -> str:
+    """The version of ``library`` bundled in ``data``, read by its signature. Exactly one
+    match or AssertionError: none means the copy moved or was renamed, two mean the file
+    carries more than the row describes."""
+    pattern, head = _BUNDLED_SIGNATURES[library]
+    found = pattern.findall(data if head is None else data[:head])
+    assert len(found) == 1, (
+        f"{len(found)} matches of the {library} signature {pattern.pattern!r}, expected one")
+    return found[0].decode("ascii")
+
+
+def test_the_version_reader_refuses_no_copy_and_two_copies():
+    """One match reads its version; none, two, or a marked banner past the file's head
+    raise. MUTATION: the exactly-one check replaced by re.search - red on two copies."""
+    one = b"x;DOMPurify.version = '3.4.8';y"
+    assert _bundled_version(one, "dompurify") == "3.4.8"
+    assert _bundled_version(b'E.API={events:[]},E.version="4.0.0";', "jspdf") == "4.0.0"
+    assert _bundled_version(b"/**\n * marked v14.0.0 - a markdown parser\n", "marked") == "14.0.0"
+    for data, library in (
+        (b"n.version=\"3.3.1\",n.removed=[]", "dompurify"),
+        (one + b"\n" + one.replace(b"3.4.8", b"3.3.1"), "dompurify"),
+        (b" " * 400 + b"marked v14.0.0", "marked"),
+    ):
+        with pytest.raises(AssertionError):
+            _bundled_version(data, library)
+
+
+def test_a_host_update_rechecks_its_bundled_copies():
+    """A Dependabot pull request moves the host in the lock, and the GitHub test jobs run
+    without web/node_modules, so the lock is where a moved host must show.
+    MUTATION: the monaco-editor rows' host_version 0.55.1 - red."""
+    moved = _moved_hosts(_web_lock_packages())
+    assert not moved, "\n".join(
+        f"web/package-lock.json holds {host} {locked}, the bundled copies were read from "
+        f"{host} {pinned}. Read these files in the new {host} again: "
+        + ", ".join(
+            f"{file or 'package.json main'} ({library})"
+            for h, _hv, file, library, _v in _BUNDLED_COPIES if h == host)
+        + ". Check their advisories and what VAF passes them (the comment above "
+        "_BUNDLED_COPIES), then update the rows and _BUNDLED_COPY_STATEMENTS."
+        for host, (pinned, locked) in moved.items()
+    )
+
+
+def test_the_host_pin_sees_a_moved_host():
+    """A host at another version, and a host gone from the lock, both count as moved; one
+    at its pinned version does not. MUTATION: _moved_hosts checks only that the host is in
+    the lock - red."""
+    packages = {
+        "node_modules/monaco-editor": {"version": "0.58.0"},
+        "node_modules/html2pdf.js": {"version": "0.14.0"},
+    }
+    assert _moved_hosts(packages) == {"monaco-editor": ("0.56.0", "0.58.0")}
+    del packages["node_modules/html2pdf.js"]
+    assert _moved_hosts(packages)["html2pdf.js"] == ("0.14.0", None)
+
+
+def _installed_host(host: str) -> Path:
+    """web/node_modules/<host> when it is installed at the locked version, else a skip: a
+    tree that is absent or stale is not what the rows describe, and the lock pin above
+    already judges the lock."""
+    package = ROOT / "web" / "node_modules" / host
+    manifest = package / "package.json"
+    if not manifest.is_file():
+        pytest.skip(f"web/node_modules/{host} is not installed; the lock pin checks the host")
+    installed = json.loads(manifest.read_bytes().decode("utf-8")).get("version")
+    locked = _web_lock_packages().get(f"node_modules/{host}", {}).get("version")
+    if installed != locked:
+        pytest.skip(f"web/node_modules holds {host} {installed}, the lock {locked}: stale install")
+    return package
+
+
+@pytest.mark.parametrize(
+    "host,host_version,file,library,version", _BUNDLED_COPIES,
+    ids=[f"{row[0]}-{row[3]}" for row in _BUNDLED_COPIES])
+def test_the_bundled_copies_are_the_pinned_versions(host, host_version, file, library, version):
+    """The installed host carries the copy at the row's version. MUTATION: a row's version
+    3.4.8 -> 3.4.17 - red; None resolved to dist/html2pdf.min.js instead of main - red on
+    the html2pdf dompurify row (the minified file spells the copy without DOMPurify.)."""
+    package = _installed_host(host)
+    if file is None:
+        file = json.loads((package / "package.json").read_bytes().decode("utf-8"))["main"]
+    found = _bundled_version((package / file).read_bytes(), library)
+    assert found == version, (
+        f"{host} {host_version} carries {library} {found} in {file}, the row says {version}")
+
+
+# Monaco's one importer of its DOMPurify copy, and the options and members it may use: the
+# ones the advisory check above was made against. Allowlists, so an option or method a later
+# monaco adds fails here before any advisory names it.
+_PURIFY_IMPORTERS = frozenset({"vs/base/browser/domSanitize.js"})
+_PURIFY_OPTIONS = frozenset({
+    "ALLOWED_TAGS", "ALLOWED_ATTR", "ALLOW_UNKNOWN_PROTOCOLS", "RETURN_DOM_FRAGMENT",
+    "RETURN_TRUSTED_TYPE",
+})
+_PURIFY_MEMBERS = frozenset({"addHook", "sanitize", "removeAllHooks"})
+
+_PURIFY_PATH = b"dompurify/dompurify.js"
+_PURIFY_SPECIFIER_RE = re.compile(
+    rb"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"][^'"\n]*dompurify/dompurify\.js['"]""")
+_PURIFY_DEFAULT_IMPORT_RE = re.compile(
+    rb"""\bimport\s+([A-Za-z_$][\w$]*)\s+from\s*['"][^'"\n]*dompurify/dompurify\.js['"]""")
+_UPPER_KEY_RE = re.compile(rb"\b([A-Z][A-Z_]{2,})\s*:")
+
+
+def _monaco_purify_surface(esm_root: Path) -> tuple:
+    """(importers, option keys, members): the posix paths under ``esm_root`` that import the
+    vendored dompurify/dompurify.js, the UPPER_CASE keys written as ``KEY:`` in them, and the
+    members they use on the name the copy is imported as. Only files carrying the path's
+    bytes are parsed. An importer that does not bind the copy with a default import cannot
+    be read for members and fails."""
+    importers, keys, members = set(), set(), set()
+    for path in esm_root.rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if _PURIFY_PATH not in data or not _PURIFY_SPECIFIER_RE.search(data):
+            continue
+        rel = path.relative_to(esm_root).as_posix()
+        importers.add(rel)
+        keys.update(k.decode("ascii") for k in _UPPER_KEY_RE.findall(data))
+        bound = _PURIFY_DEFAULT_IMPORT_RE.search(data)
+        assert bound, f"{rel} imports the DOMPurify copy without a default import binding"
+        member_re = re.compile(
+            rb"(?<![\w$.])" + re.escape(bound.group(1)) + rb"\.([A-Za-z_$][\w$]*)")
+        members.update(m.decode("ascii") for m in member_re.findall(data))
+    return importers, keys, members
+
+
+def _purify_surface_drift(esm_root: Path) -> list:
+    """What monaco's use of its DOMPurify copy does beyond the checked surface."""
+    importers, keys, members = _monaco_purify_surface(esm_root)
+    drift = []
+    if importers != _PURIFY_IMPORTERS:
+        drift.append(f"importers {sorted(importers)}, checked {sorted(_PURIFY_IMPORTERS)}")
+    if keys - _PURIFY_OPTIONS:
+        drift.append(f"options not checked: {sorted(keys - _PURIFY_OPTIONS)}")
+    if members - _PURIFY_MEMBERS:
+        drift.append(f"members not checked: {sorted(members - _PURIFY_MEMBERS)}")
+    if "sanitize" not in members:
+        drift.append("no sanitize call found, so the scan no longer reads the importer")
+    return drift
+
+
+def test_monacos_dompurify_gets_only_the_checked_options():
+    """The installed monaco calls its DOMPurify copy from one module, with the five checked
+    options and three members. MUTATION: RETURN_TRUSTED_TYPE dropped from _PURIFY_OPTIONS -
+    red."""
+    drift = _purify_surface_drift(_installed_host("monaco-editor") / "esm")
+    assert not drift, (
+        "monaco-editor uses its DOMPurify copy beyond what its advisories were checked "
+        f"against: {drift}. Check the advisories against the new use (the comment above "
+        "_BUNDLED_COPIES), then widen _PURIFY_IMPORTERS, _PURIFY_OPTIONS or _PURIFY_MEMBERS.")
+
+
+def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
+    """A second importer, an option outside the five and a member outside the three each
+    show; a file that only names the path in a comment is no importer. MUTATION: the scan
+    reads only domSanitize.js - red on the second importer."""
+    browser = tmp_path / "vs" / "base" / "browser"
+    browser.mkdir(parents=True)
+    sanitize = browser / "domSanitize.js"
+    base = (
+        b"import purify from './dompurify/dompurify.js';\n"
+        b"purify.addHook('afterSanitizeAttributes', (node) => {});\n"
+        b"export function s(x) { return purify.sanitize(x, { ALLOWED_TAGS: [],"
+        b" RETURN_DOM_FRAGMENT: true }); }\n")
+    sanitize.write_bytes(base)
+    (tmp_path / "vs" / "notes.js").write_bytes(b"// see dompurify/dompurify.js\n")
+    assert _purify_surface_drift(tmp_path) == []
+
+    editor = tmp_path / "vs" / "editor"
+    editor.mkdir()
+    (editor / "hover.js").write_bytes(
+        b"import dp from '../base/browser/dompurify/dompurify.js';\ndp.sanitize(x);\n")
+    assert any("vs/editor/hover.js" in d for d in _purify_surface_drift(tmp_path))
+    (editor / "hover.js").unlink()
+
+    sanitize.write_bytes(base.replace(b"ALLOWED_TAGS: []", b"SAFE_FOR_TEMPLATES: true"))
+    assert _purify_surface_drift(tmp_path) == ["options not checked: ['SAFE_FOR_TEMPLATES']"]
+
+    sanitize.write_bytes(base + b"purify.setConfig({});\n")
+    assert _purify_surface_drift(tmp_path) == ["members not checked: ['setConfig']"]
+
+
+def _pdf_export_problems(source: str) -> list:
+    """What in DocumentEditor.tsx would open the jsPDF output path (GHSA-wfv2-pwc8-crg5
+    needs output('...newwindow')). Raw source, comments included, deliberately strict."""
+    problems = []
+    if re.search(r"newwindow", source, re.IGNORECASE):
+        problems.append("a newwindow literal")
+    if re.search(r"\.\s*output\s*\(", source):
+        problems.append("an .output( call")
+    if not re.search(r"\.from\(\s*wrapper\s*\)\s*\.save\(\s*\)", source):
+        problems.append("no .from(wrapper).save() chain")
+    return problems
+
+
+def test_the_pdf_export_saves_and_opens_no_window():
+    """The PDF export ends in .save(), the one output the jsPDF row's reachability rests on.
+    MUTATION: .output('dataurlnewwindow') appended to the html2pdf chain - red."""
+    problems = _pdf_export_problems(DOCUMENT_EDITOR.read_bytes().decode("utf-8"))
+    assert not problems, (
+        f"web/components/DocumentEditor.tsx: {problems}. The bundled jsPDF's output paths "
+        "carry advisories (the comment above _BUNDLED_COPIES); check them before changing "
+        "the export.")
+
+
+def _stated_in(text: str, host: str, phrase: str) -> bool:
+    """One blank-line paragraph of ``text`` names ``host`` and carries ``phrase``, with
+    whitespace folded so a line break inside the phrase does not hide it."""
+    paragraphs = re.split(r"\n\s*\n", text.replace("\r\n", "\n"))
+    return any(host in p and phrase in p for p in (" ".join(p.split()) for p in paragraphs))
+
+
+def _stated(rel: str, host: str, phrase: str) -> bool:
+    return _stated_in((ROOT / rel).read_bytes().decode("utf-8"), host, phrase)
+
+
+def test_a_statement_must_sit_beside_its_host():
+    """A version in another paragraph does not state the copy; a line break inside the
+    phrase, or a CRLF file, does not hide it. MUTATION: the host check dropped - red."""
+    text = "monaco-editor carries DOMPurify\r\n3.4.8.\r\n\r\nhtml2pdf.js carries DOMPurify 3.3.1."
+    assert _stated_in(text, "monaco-editor", "DOMPurify 3.4.8")
+    assert _stated_in(text, "html2pdf.js", "DOMPurify 3.3.1")
+    assert not _stated_in(text, "monaco-editor", "DOMPurify 3.3.1")
+
+
+def test_the_docs_state_the_pinned_bundled_versions():
+    """Every place that states a bundled copy's version states the row's, in the paragraph
+    that names its host. THIRD_PARTY.md also names this guard, and the lock's jspdf as the
+    copy that does not run, at the version the lock holds.
+    MUTATION: 3.3.1 deleted from WEB_UI.md's html2pdf.js sentence - red; the jsPDF sentence
+    deleted from THIRD_PARTY.md - red."""
+    assert set(_BUNDLED_COPY_STATEMENTS) == {(row[0], row[3]) for row in _BUNDLED_COPIES}
+    missing = []
+    for host, host_version, _file, library, version in _BUNDLED_COPIES:
+        for rel, template in _BUNDLED_COPY_STATEMENTS[(host, library)]:
+            phrase = template.format(version=version, host_version=host_version)
+            if not _stated(rel, host, phrase):
+                missing.append(f"{rel}: {phrase!r} beside {host}")
+    for host in _bundled_hosts():
+        if not _stated(
+                "docs/legal/THIRD_PARTY.md", host, "tests/test_dependency_manifests_in_sync.py"):
+            missing.append(f"docs/legal/THIRD_PARTY.md: the guard's name beside {host}")
+    locked_jspdf = _web_lock_packages()["node_modules/jspdf"]["version"]
+    if not _stated("docs/legal/THIRD_PARTY.md", "html2pdf.js", f"`jspdf` {locked_jspdf}"):
+        missing.append(f"docs/legal/THIRD_PARTY.md: the lock's `jspdf` {locked_jspdf}")
+    assert not missing, f"statements that no longer match _BUNDLED_COPIES: {missing}"
+
+
+def test_the_floor_docstring_names_the_table_not_the_versions():
+    """The DOMPurify floor's docstring points at _BUNDLED_COPIES instead of repeating its
+    versions, which would be one more copy nobody pins. Read from the source, so it holds
+    under python -OO too. MUTATION: 3.4.8 put back into the docstring - red."""
+    tree = ast.parse(Path(__file__).read_bytes().decode("utf-8"))
+    doc = next(
+        ast.get_docstring(node) for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "test_dompurify_is_at_or_past_the_december_advisory_floor")
+    assert "_BUNDLED_COPIES" in doc
+    stale = [row[4] for row in _BUNDLED_COPIES if row[4] in doc]
+    assert not stale, f"the floor's docstring repeats bundled versions: {stale}"
 
 
 _BRIDGE_LOCK = "vaf/whatsapp_node/package-lock.json"

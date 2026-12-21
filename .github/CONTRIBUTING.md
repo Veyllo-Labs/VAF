@@ -48,6 +48,11 @@ For anything beyond a small fix, please open an issue first to discuss the chang
       # Verify CLI startup (Smoke Test)
       vaf --version
       ```
+    - **Browser tests:** the tests that drive a real Chromium run when Playwright's browser
+      is installed (`playwright install chromium`). They find it in your account's cache even
+      though the suite runs in a home folder of its own. The GitHub CI installs no browsers
+      (and no `web/node_modules`), so these tests run only on your machine. `pytest -rs` lists
+      every skipped test with its reason.
 
 4.  **Lint & Check**
     Run the same checks CI gates on before committing:

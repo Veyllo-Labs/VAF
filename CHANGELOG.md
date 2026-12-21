@@ -254,6 +254,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   opens. The stylesheet now comes with VAF's web interface, so the document is formatted on
   VPN-only and offline installations too, and opening it no longer sends your IP address to a
   third party. It looks exactly as before.
+- **The local checks run the browser tests again.** `scripts/ci_check.sh` and a plain `pytest`
+  now find the Playwright browsers you installed, even in the scratch home the suite runs in, and
+  the check lists every skipped test with its reason.
 - The code editor (Code Viewer, the HTML Viewer's source view and the custom tool editor) now
   comes with VAF's web interface instead of being fetched from a public CDN each time it opens,
   so it works on VPN-only and offline installations. The first open in a browser downloads a few

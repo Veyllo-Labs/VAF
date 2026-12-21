@@ -25,6 +25,8 @@ locally, in the time the suite already takes:
   NO EXTRAS       the optional, heavy, sometimes-network-fetching packages are
                   hidden from the import system, so a test that quietly depends
                   on one fails here rather than on the runner that lacks it.
+                  Playwright is one of them, so its browsers do not matter in
+                  this run and the browser tests skip by design.
   SCRATCH HOME    HOME points at a throwaway directory. Not a CI concern - a
                   safety one. The suite has twice written into the real user
                   store, once destroying a recovery key. tests/conftest.py
@@ -1331,7 +1333,7 @@ def _crlf_checkout_files() -> list:
 
 
 def main() -> int:
-    args = sys.argv[1:] or ["tests/", "--ignore=tests/test_gpu_inference.py", "-q"]
+    args = sys.argv[1:] or ["tests/", "--ignore=tests/test_gpu_inference.py", "-q", "-rs"]
     try:
         args = _expanded_args(args)
     except ArgfileCycle as cycle:

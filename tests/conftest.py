@@ -46,6 +46,13 @@ Named boundaries of the HOME redirect:
   (the room workspace, the workflow engine, the session workspace). Failing them would
   mean editing about 80 tests or keeping an allowlist; a fresh home per session already
   removes both the risk to real data and the second-run failure.
+- The tests that drive a real Chromium run only on a developer machine. Playwright's
+  browsers pass through the redirect as read-only input (see the block before
+  `_SESSION_ROOT`), but the GitHub CI installs neither those browsers nor
+  `web/node_modules`, so the same tests skip on every runner at the node check first.
+  Running them there would mean `npm ci` plus `playwright install chromium-headless-shell`
+  (about 260 MB) on every test job of the push matrix; the local gate, which lists each
+  skip with its reason (`pytest -rs`), is where they run.
 
 THE SUITE ALSO NEVER CONNECTS TO VAF'S OWN SERVICE PORTS. In every test that drives a turn
 the push fallback and the terminal heartbeat post to 127.0.0.1:8001; with the app open on
@@ -124,6 +131,64 @@ import shutil as _shutil
 import socket as _socket
 import tempfile as _tempfile
 from pathlib import Path as _Path
+
+# ── Playwright's browsers pass through the redirect, read-only ──────────────────
+# Playwright finds its browsers in PLAYWRIGHT_BROWSERS_PATH, else in `<cache>/ms-playwright`,
+# where `<cache>` is the redirected XDG_CACHE_HOME / LOCALAPPDATA once the block below ran.
+# Every run would then look into an empty directory, and the tests that drive a real
+# Chromium (`_launch_chromium` in tests/test_live_view_web.py) skipped on every developer
+# machine, the CI gate included. So, before the redirect, the directory Playwright would have
+# used is named in the variable: first for the home as found, then for the account's own
+# home from the passwd entry (the same source as `_home_needs_redirect`), so a scratch HOME
+# still reaches the browsers the developer installed. A value the caller set, "0" included,
+# is kept; when no candidate exists nothing is set and those tests skip as before.
+#
+# This leaves the isolation as strong as it was: a launch only reads that directory
+# (measured: after a run of every browser test file, nothing under it was newer than a
+# marker), the two directories Playwright writes into (`ms-playwright/b` and
+# `ms-playwright/daemon`) ignore the variable and stay in the redirected cache, and nothing
+# in the tree runs `playwright install`.
+def _playwright_browsers_dirs(environ, platform, homes) -> list:
+    """Playwright's browser directories for each home in `homes`, in order, without
+    duplicates; `[]` on a platform Playwright does not support. The rule is
+    `defaultCacheDirectory` in Playwright's driver bundle (read in 1.60 and 1.61): Linux
+    reads XDG_CACHE_HOME, else `~/.cache`; macOS always `~/Library/Caches`; Windows
+    LOCALAPPDATA, else `~/AppData/Local`. An empty variable counts as unset, as in
+    JavaScript."""
+    dirs = []
+    for home in homes:
+        home = _Path(home)
+        if platform == "linux":
+            cache = environ.get("XDG_CACHE_HOME") or home / ".cache"
+        elif platform == "darwin":
+            cache = home / "Library" / "Caches"
+        elif platform == "win32":
+            cache = environ.get("LOCALAPPDATA") or home / "AppData" / "Local"
+        else:
+            return []
+        candidate = _Path(cache) / "ms-playwright"
+        if candidate not in dirs:
+            dirs.append(candidate)
+    return dirs
+
+
+def _pass_playwright_browsers_through() -> None:
+    if _os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return
+    homes = [_Path.home()]
+    if _os.name != "nt":
+        import pwd
+        try:
+            homes.append(_Path(pwd.getpwuid(_os.getuid()).pw_dir))
+        except KeyError:
+            pass
+    for candidate in _playwright_browsers_dirs(_os.environ, _sys.platform, homes):
+        if candidate.is_dir():
+            _os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(candidate)
+            return
+
+
+_pass_playwright_browsers_through()
 
 _SESSION_ROOT = _Path(_tempfile.mkdtemp(prefix="vaf-test-"))
 # Registered here, so it runs after every exit handler a test registers later (atexit is

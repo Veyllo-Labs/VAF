@@ -255,11 +255,14 @@ echo "=== 6/9  Pytest ==="
 # store - once destroying the machine's recovery key. tests/conftest.py now
 # moves a run in the account's own home into a home of its own, but only on a
 # POSIX developer machine; this scratch home is the outer layer that holds
-# wherever that check does not.
+# wherever that check does not. Playwright's installed browsers still reach the
+# browser tests through tests/conftest.py, which names them before it moves the
+# caches; -rs lists every skipped test with its reason, so a gate that silently
+# stops running a group of tests shows it here instead of only in a count.
 VAF_CI_HOME="$(mktemp -d)"
 mkdir -p "$VAF_CI_HOME/.vaf"
 HOME="$VAF_CI_HOME" USERPROFILE="$VAF_CI_HOME" \
-    pytest tests/ --ignore=tests/test_gpu_inference.py -q
+    pytest tests/ --ignore=tests/test_gpu_inference.py -q -rs
 rm -rf "$VAF_CI_HOME"
 echo "    OK"
 

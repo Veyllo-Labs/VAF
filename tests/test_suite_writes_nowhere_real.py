@@ -375,9 +375,12 @@ if os.environ.get("VAF_FAKE_IMPORT_VAF_FIRST"):
 needs_pwd = pytest.mark.skipif(os.name == "nt", reason="the account's home is read from pwd, POSIX only")
 
 
-def _witness_run(tmp_path, home, *, github=False, import_vaf_first=False):
+def _witness_run(tmp_path, home, *, github=False, import_vaf_first=False, env_override=None,
+                 make_dirs=()):
     """Run tests/_home_witness.py in a child pytest whose account home is faked to
-    tmp_path/acct; return (completed process, report dict or None, the XDG dirs given)."""
+    tmp_path/acct; return (completed process, report dict or None, the XDG dirs given).
+    `env_override` is applied last to the child's environment, a value of None removing
+    the variable; every path in `make_dirs` is created before the run."""
     import json
 
     plugin_dir = tmp_path / "plugin"
@@ -402,6 +405,13 @@ def _witness_run(tmp_path, home, *, github=False, import_vaf_first=False):
         env["GITHUB_ACTIONS"] = "true"
     if import_vaf_first:
         env["VAF_FAKE_IMPORT_VAF_FIRST"] = "1"
+    for var, value in (env_override or {}).items():
+        if value is None:
+            env.pop(var, None)
+        else:
+            env[var] = value
+    for path in make_dirs:
+        Path(path).mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "tests/_home_witness.py", "-p", "no:cacheprovider",
          "-p", "vaf_fake_account"],

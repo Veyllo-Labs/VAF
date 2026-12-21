@@ -1211,13 +1211,17 @@ def _ws_session_owner_ok(websocket, session_id, *, loaded=None, allow_missing=Fa
 
 
 def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, first_look=False):
-    """The chat `set_sidebar_documents` stores its documents in, or None to refuse.
+    """The chat `set_sidebar_documents` stores its documents in, as `(chat, None)`, or
+    `(None, reason)` to refuse.
 
     A chat with no file is created (unsaved) for the connection's account through
-    `load_or_new`. None for a chat whose file exists but cannot be read, because storing
-    the documents would replace it with an empty chat, and for a chat the connection may
-    not write, asked of the chat as loaded: the gate before the conversion saw only the id,
-    and a free id can be taken by another account while the documents are converted.
+    `load_or_new`. `"unreadable"` for a chat whose file exists but cannot be read, because
+    storing the documents would replace it with an empty chat. `"not_owned"` for a chat the
+    connection may not write, asked of the chat as loaded: the gate before the conversion saw
+    only the id, and a free id can be taken by another account while the documents are
+    converted. Both are measured only after the ownership gate let the caller through, for an
+    id it may claim or a chat it may open, so naming them tells it nothing about chats it may
+    not open; the gate's own refusal names no cause (see the `set_sidebar_documents` branch).
     `first_look` is the look before the conversion: it moves no current chat and restores
     no state, because the chat is opened again for the save.
     """
@@ -1230,11 +1234,11 @@ def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, first_look=
         log_attachment("SESSION_LOAD_FAILED", session=session_id, error=str(err))
         log("WebServer", f"set_sidebar_documents: chat {session_id} cannot be read "
                          f"({err!r}); the documents are not stored")
-        return None
+        return None, "unreadable"
     if not _ws_session_owner_ok(websocket, session_id, loaded=chat)[0]:
         log("API", f"Access denied: set_sidebar_documents {session_id} belongs to another account")
-        return None
-    return chat
+        return None, "not_owned"
+    return chat, None
 
 
 def _session_record_exists(session_id) -> bool:
@@ -7996,19 +8000,25 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # caller-scope plus foreign-session matches zero rows. That filter is a real
                     # backstop and is named here so nobody removes it as redundant - but it is
                     # not what was broken. The session FILE was.
-                    _refusal = {
-                        "type": "sidebar_documents_denied",
-                        "sessionId": session_id,
-                        "reason": "not_owned_or_unreadable",
-                    }
+                    def _refusal(reason):
+                        return {"type": "sidebar_documents_denied", "sessionId": session_id,
+                                "reason": reason}
                     allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                     if not allowed:
                         log("API", f"Access denied: set_sidebar_documents {session_id} not owned by {user_scope_id}")
                         # Say so. A silent `continue` is indistinguishable from "attachments are
                         # broken", and one legitimate caller lands here: the owner of a session
                         # whose file went corrupt or 0-byte, who is refused because ownership of
-                        # an unreadable file cannot be established. They deserve to know why.
-                        await websocket.send_json(_refusal)
+                        # an unreadable file cannot be established.
+                        # The answer names no cause, deliberately, and never uses the chat the
+                        # gate loaded: another account's chat, a chat whose file cannot be read
+                        # and an id the caller may not claim answer alike. If they did not, an
+                        # account could test which `telegram_<id>` or `whatsapp_<user>_<jid>`
+                        # chats exist (who talks to the bot) and whether another account has a
+                        # default chat. The owner of an unreadable chat is told their account
+                        # cannot open it, which is true. A cause is named only after the gate
+                        # let the caller through (`_sidebar_documents_chat`).
+                        await websocket.send_json(_refusal("access_denied"))
                         continue
                     documents = cmd.get("documents") or []
                     from vaf.core.log_helper import log_attachment
@@ -8038,9 +8048,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # Look at the chat before any work. The gate above lets an admin
                             # through for a file that cannot be read; converting would save the
                             # uploads in the chat's folder for a list that is never stored.
-                            if _sidebar_documents_chat(websocket, session_id, user_scope_id,
-                                                       first_look=True) is None:
-                                await websocket.send_json(_refusal)
+                            _first, _reason = _sidebar_documents_chat(
+                                websocket, session_id, user_scope_id, first_look=True)
+                            if _first is None:
+                                await websocket.send_json(_refusal(_reason))
                                 continue
                             log_attachment("PROCESS_START", session=session_id, doc_count=len(documents))
                             contents = await process_files_to_sidebar_list(
@@ -8065,10 +8076,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # state, not from the first look. Refused if the file stopped being
                             # readable or another account took the free id in between; nothing
                             # is stored or indexed then, and this attempt's uploads are removed.
-                            loaded = _sidebar_documents_chat(websocket, session_id, user_scope_id)
+                            loaded, _reason = _sidebar_documents_chat(websocket, session_id, user_scope_id)
                             if loaded is None:
                                 _discard_sidebar_uploads(contents, session_id, user_scope_id)
-                                await websocket.send_json(_refusal)
+                                await websocket.send_json(_refusal(_reason))
                                 continue
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}

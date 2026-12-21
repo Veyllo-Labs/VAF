@@ -250,6 +250,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   page looked different without internet. The template now uses the system font of the
   visitor's device and loads nothing from another host. Sites built earlier keep their
   font link until you remove it.
+- When documents cannot be kept with a chat, the web interface now gives the true reason:
+  the chat's file cannot be read, the chat belongs to another account, or your account cannot
+  open it. It used to say the file cannot be read in every case.
 - One unreadable entry in the chat store (a broken link, a damaged file) no longer closes the
   web app's connection on connect or leaves the chat list empty. The entry is skipped, left as it
   is and named once in the log (the desktop app's `tray_debug` log, or the terminal for a

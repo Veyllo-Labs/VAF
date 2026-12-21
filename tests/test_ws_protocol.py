@@ -862,13 +862,18 @@ def test_flow_doc_states_version_and_codes():
 def test_no_doc_claims_what_the_page_no_longer_does():
     """The page handles `sidebar_documents_denied` and shows no contact-reply banner; the
     registry no longer lists types sent by nothing. MUTATION: restore "The web UI does not
-    handle it." on the `sidebar_documents_denied` line - red; restore the banner clause in
-    FRONT_OFFICE.md - red; restore the registry's "sent by nothing" sentence - red."""
+    handle it." on the `sidebar_documents_denied` line - red; restore the single combined
+    reason on that line - red; restore the banner clause in FRONT_OFFICE.md - red; restore
+    the registry's "sent by nothing" sentence - red."""
     server = [item for item in _bullets(_flow_section("### Server → Client"))
               if item.startswith("`sidebar_documents_denied`")]
     assert len(server) == 1
     assert "does not handle it" not in server[0]
-    assert "`main.sidebarDocumentsDenied`" in server[0]
+    for name in ("`access_denied`", "`unreadable`", "`not_owned`",
+                 "`main.sidebarDocumentsDenied`", "`main.sidebarDocumentsUnreadable`",
+                 "`main.sidebarDocumentsNotOwned`"):
+        assert name in server[0], name
+    assert "not_owned" + "_or_unreadable" not in server[0]
     front = " ".join((ROOT / "docs" / "agents" / "FRONT_OFFICE.md").read_text(encoding="utf-8").split())
     assert "the Web UI's banner are still in place" not in front
     assert "the Web UI's approval banner is gone" in front

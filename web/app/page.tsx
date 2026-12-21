@@ -8125,15 +8125,22 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'sidebar_documents_denied') {
-                    // The documents beside this chat were not kept: the chat belongs to another
-                    // account or its file cannot be read. Attaching set the chat's banner to
-                    // indexing before the send, and a refused list is never indexed, so the
-                    // banner ends here, for that chat even after a switch away (the frame passes
-                    // the session filter for this); the neutral passing toast only on screen.
+                    // The documents beside this chat were not kept. `reason` says why:
+                    // `unreadable` (the chat's file cannot be read) and `not_owned` (another
+                    // account holds the chat) are measured after the ownership gate; the gate's
+                    // own `access_denied`, and anything unknown, get the sentence that names no
+                    // cause. Attaching set the chat's banner to indexing before the send, and a
+                    // refused list is never indexed, so the banner ends here, for that chat even
+                    // after a switch away (the frame passes the session filter for this); the
+                    // neutral passing toast only on screen.
                     const deniedSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
                     if (deniedSessionId) dropAttachmentIndexing(deniedSessionId);
                     if (!deniedSessionId || deniedSessionId === activeSessionId) {
-                        setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, notice: true });
+                        const deniedReason = typeof data.reason === 'string' ? data.reason : '';
+                        const deniedMessage = deniedReason === 'unreadable' ? tMain('sidebarDocumentsUnreadable')
+                            : deniedReason === 'not_owned' ? tMain('sidebarDocumentsNotOwned')
+                            : tMain('sidebarDocumentsDenied');
+                        setDownloadToast({ show: true, message: deniedMessage, success: false, notice: true });
                         setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
                     }
                 }

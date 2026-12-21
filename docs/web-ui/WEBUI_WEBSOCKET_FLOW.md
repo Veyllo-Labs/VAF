@@ -1276,20 +1276,28 @@ name the snapshot's digest.
   `attachment_index_error` or `attachment_index_cancelled` (Stop cancelled the task), both
   `{ sessionId }`. Sent to the chat's subscribers (`broadcast_to_session`); the page drives
   the Document Viewer's indexing banner and the learn button's ready state.
-- `sidebar_documents_denied` (`{ sessionId, reason: "not_owned_or_unreadable" }`): answers
-  `set_sidebar_documents` on the asking socket when the ownership check fails (another
-  account's chat, or a session file that cannot be read). An admin, whom that check lets
-  through for a file that cannot be read, gets the same frame before any document is
-  converted: the chat is opened with `load_or_new`, which creates a missing chat for the
-  connection's account and raises for one it cannot read. The chat is opened again for the
-  save, after the conversion, and its owner is checked on the chat as loaded, so a file
-  that became unreadable meanwhile, or, for an account, a free id another account took
-  meanwhile, gets the same frame, and the uploads this attempt saved in the chat's
-  attachments folder are removed. Either way nothing is stored or indexed, and the chat's
-  file stays as it was. The page ends that chat's indexing banner (attaching set it before
-  the send, and a refused list is never indexed, so no indexing event follows), also for a
-  chat switched away from, and shows a passing notice in the neutral toast
-  (`main.sidebarDocumentsDenied`) for the chat on screen.
+- `sidebar_documents_denied` (`{ sessionId, reason: "access_denied" | "unreadable" |
+  "not_owned" }`): answers `set_sidebar_documents` on the asking socket when the documents
+  are not kept. `access_denied` is the ownership gate's refusal (another account's chat, a
+  session file that cannot be read, an id the account may not claim, an id that cannot name a
+  session file), and it names no cause on purpose: if those cases answered differently, an
+  account could test which `telegram_<id>` or `whatsapp_<user>_<jid>` chats exist and
+  whether another account has a default chat. The owner of a chat whose file cannot be read
+  is refused here too, because ownership of an unreadable file cannot be established. The
+  two other reasons are measured only after the gate let the caller through. An admin, whom
+  the gate lets through for a file that cannot be read, gets `unreadable` before any
+  document is converted: the chat is opened with `load_or_new`, which creates a missing
+  chat for the connection's account and raises for one it cannot read. The chat is opened
+  again for the save, after the conversion, and its owner is checked on the chat as loaded,
+  so a file that became unreadable meanwhile gets `unreadable`, and, for an account, a free
+  id another account took meanwhile gets `not_owned`; the uploads this attempt saved in the
+  chat's attachments folder are removed. Either way nothing is stored or indexed, and the
+  chat's file stays as it was. The page ends that chat's indexing banner (attaching set it
+  before the send, and a refused list is never indexed, so no indexing event follows), also
+  for a chat switched away from, and shows a passing notice in the neutral toast for the
+  chat on screen: `main.sidebarDocumentsUnreadable` for `unreadable`,
+  `main.sidebarDocumentsNotOwned` for `not_owned`, and `main.sidebarDocumentsDenied`, which
+  names no cause, for `access_denied` and any other reason.
 - `learn_started` (`{ sessionId, name, taskId }`) and `learn_denied` (`{ sessionId, name,
   reason, message? }`) answer `learn_document_start` on the asking socket; see that command
   above for the reasons. The page sets the document's learn button state and adds a system

@@ -489,9 +489,17 @@ def _attach(ws, sid, name="notes.txt", timeout=10.0):
     panel's answers for `sid` up to the sentinel's answer. Commands on one socket are handled
     in order, so whatever the first command answers (also a second frame after a refusal)
     arrives before it."""
+    return _ask(ws, sid, [{"name": name, "data": "aGk=", "mimeType": "text/plain"}], timeout)
+
+
+def _clear(ws, sid, timeout=10.0):
+    """`_attach` with an empty list: the clear path."""
+    return _ask(ws, sid, [], timeout)
+
+
+def _ask(ws, sid, documents, timeout=10.0):
     ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": sid,
-                             "documents": [{"name": name, "data": "aGk=",
-                                            "mimeType": "text/plain"}]}))
+                             "documents": documents}))
     ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": SENTINEL,
                              "documents": []}))
     seen = []
@@ -541,10 +549,83 @@ def _uploads(panel, sid, scope):
     return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
 
-def _assert_refused(frames, sid):
+def _assert_refused(frames, sid, reason):
     kinds = [m.get("type") for m in frames]
     assert kinds == ["sidebar_documents_denied"], kinds
-    assert frames[0]["reason"] == "not_owned_or_unreadable"
+    assert frames[0]["reason"] == reason, frames[0]
+    assert frames[0]["sessionId"] == sid
+
+
+def _answers(frames):
+    return [(m.get("type"), m.get("reason")) for m in frames]
+
+
+CAROL = "ef56ab12-0000-4000-8000-000000000003"    # an account whose default chat is not Alice's
+
+# (label, id, what is stored under it before Alice asks: a readable chat, an unreadable one,
+# or nothing). One class each of the ids the gate tells apart for an account: a channel chat,
+# another account's default chat, a minted id, and an id that names no session file.
+_GATE_CASES = [
+    ("channel-foreign", "telegram_4242", "readable"),
+    ("channel-foreign-unreadable", "telegram_7777", "unreadable"),
+    ("channel-missing", "telegram_9999", None),
+    ("whatsapp-missing", "whatsapp_bob_491555000111", None),
+    ("default-foreign", "carol-default", "readable"),
+    ("default-foreign-unreadable", "carol-default", "unreadable"),
+    ("default-missing", "carol-default", None),
+    ("minted-foreign", "red654321", "readable"),
+    ("minted-foreign-unreadable", "red654321", "unreadable"),
+    ("invalid", "../x", None),
+]
+
+
+@pytest.mark.parametrize("label,sid,stored", _GATE_CASES, ids=[c[0] for c in _GATE_CASES])
+def test_the_gate_names_no_cause_for_a_chat_the_account_may_not_open(panel, label, sid, stored):
+    """Every refusal of the ownership gate answers alike, with documents and with an empty
+    list: another account's readable chat, its unreadable chat, an id the account may not
+    claim and an invalid id. A different answer would let an account test which channel
+    chats and which other accounts' default chats exist.
+    MUTATIONS: answer `not_owned` when the gate loaded a chat - red; answer `unreadable`
+    when the gate loaded nothing and the file exists - red."""
+    from vaf.core.session import default_session_id
+    if sid == "carol-default":
+        sid = default_session_id(CAROL)
+        assert sid != default_session_id(ALICE)
+    owner = CAROL if sid == default_session_id(CAROL) else BOB
+    raw = None
+    if stored == "readable":
+        raw = _stored_chat(panel.store, sid, owner)
+    elif stored == "unreadable":
+        raw = _unreadable(panel.store, sid, owner=owner)
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        attached = _attach(ws, sid)
+        cleared = _clear(ws, sid)
+    assert _answers(attached) == [("sidebar_documents_denied", "access_denied")], attached
+    assert _answers(cleared) == [("sidebar_documents_denied", "access_denied")], cleared
+    assert attached[0]["sessionId"] == sid and cleared[0]["sessionId"] == sid
+    assert panel.converted == [] and sid not in panel.indexed
+    assert _uploads(panel, sid, ALICE) == []
+    if raw is not None:
+        assert _file(panel.store, sid).read_bytes() == raw, "the refused chat was written"
+    elif sid != "../x":
+        assert not _has_file(panel.store, sid), "a refused id was claimed"
+
+
+def test_the_old_combined_reason_is_gone():
+    """The page and the docs read three reasons; the one that covered two causes is gone.
+    MUTATION: send the old literal from the gate - red."""
+    old = "not_owned" + "_or_unreadable"
+    roots = [REPO / "vaf", REPO / "web" / "app", REPO / "web" / "lib", REPO / "tests",
+             REPO / "docs"]
+    hits = []
+    for root in roots:
+        for path in root.rglob("*"):
+            if (path.suffix in {".py", ".ts", ".tsx", ".md", ".json"} and path.is_file()
+                    and "node_modules" not in path.parts and old in path.read_text(
+                        encoding="utf-8", errors="replace")):
+                hits.append(path.relative_to(REPO).as_posix())
+    assert hits == []
 
 
 @pytest.mark.parametrize("damage", ["damaged", "empty"])
@@ -555,7 +636,8 @@ def test_the_document_panel_leaves_an_unreadable_chat_alone(panel, damage):
     socket stored a list into another chat first, and that chat keeps it.
     MUTATIONS: build `Session(id=session_id, ...)` with the caller's scope instead of
     refusing - red (the bytes change); drop the look before the conversion - red (the
-    upload is converted and saved for a list that is never stored)."""
+    upload is converted and saved for a list that is never stored); answer `not_owned` for
+    a load that raised - red; send the gate's `access_denied` from the first look - red."""
     sid = "red654321"
     _stored_chat(panel.store, EARLIER, BOB)
     raw = (_unreadable(panel.store, sid, owner=BOB) if damage == "damaged"
@@ -565,7 +647,7 @@ def test_the_document_panel_leaves_an_unreadable_chat_alone(panel, damage):
         assert [m["type"] for m in _attach(ws, EARLIER, "first.txt")] == ["sidebar_documents_set"]
         frames = _attach(ws, sid, "second.txt")
     assert _file(panel.store, sid).read_bytes() == raw, "the unreadable chat was overwritten"
-    _assert_refused(frames, sid)
+    _assert_refused(frames, sid, "unreadable")
     assert _sidebar_names(panel.store, EARLIER) == ["first.txt"], "the refused list went elsewhere"
     assert panel.converted == [EARLIER], "a refused document was converted"
     assert _uploads(panel, sid, ADMIN) == [], "a refused upload was saved"
@@ -573,15 +655,18 @@ def test_the_document_panel_leaves_an_unreadable_chat_alone(panel, damage):
 
 
 def test_an_account_is_refused_its_own_unreadable_chat(panel):
-    """The gate answers an account before any work.
-    MUTATION: drop the `send_json` of the gate's refusal - red (no frame)."""
+    """The gate answers an account before any work, with the reason that names no cause:
+    the owner of an unreadable file cannot be established, so the gate cannot tell this
+    chat from another account's.
+    MUTATIONS: drop the `send_json` of the gate's refusal - red (no frame); answer
+    `unreadable` for a gate refusal of an existing file - red."""
     sid = "red654321"
     raw = _unreadable(panel.store, sid, owner=ALICE)
     with _connect(ALICE, "alice") as ws:
         _drain(ws)
         frames = _attach(ws, sid)
     assert _file(panel.store, sid).read_bytes() == raw
-    _assert_refused(frames, sid)
+    _assert_refused(frames, sid, "access_denied")
     assert panel.converted == [] and sid not in panel.indexed
 
 
@@ -592,8 +677,9 @@ def test_a_free_id_taken_during_the_conversion_is_refused(panel):
     is indexed, the upload saved for it is removed, and the chat opened earlier on the same
     socket keeps its own list.
     MUTATIONS: drop the ownership check of the loaded chat - red (Bob's chat gets Alice's
-    documents); drop the removal of the uploads - red; open the chat for the save with
-    `_sidebar_documents_chat(...) or loaded` - red (the list lands in the earlier chat)."""
+    documents); drop the removal of the uploads - red; save into the chat of the look
+    before the conversion when the second open refuses - red (Bob's chat is written);
+    swap the two reasons of `_sidebar_documents_chat` - red."""
     _stored_chat(panel.store, EARLIER, ALICE)
     bob = {}
 
@@ -604,12 +690,39 @@ def test_a_free_id_taken_during_the_conversion_is_refused(panel):
         _drain(ws)
         assert [m["type"] for m in _attach(ws, EARLIER, "first.txt")] == ["sidebar_documents_set"]
         frames = _attach(ws, FRESH, "second.txt")
-    _assert_refused(frames, FRESH)
+    _assert_refused(frames, FRESH, "not_owned")
     assert _file(panel.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
     assert _owner(panel.store, FRESH) == BOB
     assert _sidebar_names(panel.store, EARLIER) == ["first.txt"], "the refused list went elsewhere"
     assert _uploads(panel, FRESH, ALICE) == [], "the refused upload was left in the folder"
     assert FRESH not in panel.indexed
+
+
+def test_a_chat_damaged_during_the_conversion_is_refused_as_unreadable(panel):
+    """The account's own chat passes the gate and the first look; its file is damaged while
+    the documents are converted, so the open for the save raises. Nothing is stored or
+    indexed, the damaged bytes stay as they are, and this attempt's upload is removed.
+    MUTATIONS: answer the second open's refusal with `not_owned` - red; drop the removal of
+    the uploads - red."""
+    sid = "red654321"
+    _stored_chat(panel.store, sid, ALICE)
+    damaged = {}
+
+    def _damage():
+        path = _file(panel.store, sid)
+        raw = bytearray(path.read_bytes())
+        raw[len(raw) // 2] ^= 0xFF
+        path.write_bytes(bytes(raw))
+        damaged["raw"] = bytes(raw)
+    panel.during[sid] = _damage
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        frames = _attach(ws, sid)
+    _assert_refused(frames, sid, "unreadable")
+    assert panel.converted == [sid]
+    assert _file(panel.store, sid).read_bytes() == damaged["raw"], "the damaged chat was written"
+    assert _uploads(panel, sid, ALICE) == [], "the refused upload was left in the folder"
+    assert sid not in panel.indexed
 
 
 def test_the_document_panel_creates_a_missing_chat_for_its_account(panel):
@@ -726,7 +839,7 @@ def test_a_refused_upload_is_removed_and_older_files_stay(real_upload):
     with _connect(ALICE, "alice") as ws:
         _drain(ws)
         frames = _attach(ws, FRESH, "second.txt")
-    _assert_refused(frames, FRESH)
+    _assert_refused(frames, FRESH, "not_owned")
     assert _file(real_upload.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
     assert sorted(p.name for p in folder.iterdir()) == [older.name], "the upload was left"
     assert older.read_bytes() == b"from before"

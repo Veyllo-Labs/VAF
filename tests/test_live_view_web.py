@@ -1240,16 +1240,37 @@ def test_the_page_handles_no_type_nothing_sends():
     for path in _CATALOGUES:
         main = json.loads(path.read_text(encoding="utf-8"))["main"]
         assert not [k for k in main if k.startswith("contactReply")], path.name
-        for key in ("protocolUpdateWaiting", "sidebarDocumentsDenied"):
+        for key in ("protocolUpdateWaiting", "sidebarDocumentsDenied",
+                    "sidebarDocumentsUnreadable", "sidebarDocumentsNotOwned"):
             assert isinstance(main.get(key), str) and main[key].strip(), (path.name, key)
             assert "\u2014" not in main[key], (path.name, key)
+
+
+def test_a_refused_document_list_has_a_sentence_per_reason():
+    """Three sentences: the gate's names no cause (a file that cannot be read and another
+    account's chat answer alike there, or chat ids would become testable), the two others
+    name theirs. MUTATIONS: put "file" back into the English gate sentence - red; give the
+    not-owned key the gate's text - red."""
+    texts = {}
+    for path in _CATALOGUES:
+        main = json.loads(path.read_text(encoding="utf-8"))["main"]
+        texts[path.stem] = [main["sidebarDocumentsDenied"], main["sidebarDocumentsUnreadable"],
+                            main["sidebarDocumentsNotOwned"]]
+        assert len(set(texts[path.stem])) == 3, path.name
+    denied_en, unreadable_en, not_owned_en = texts["en"]
+    assert "file" not in denied_en.lower() and "another account" not in denied_en.lower()
+    assert "datei" not in texts["de"][0].lower() and "anderen konto" not in texts["de"][0].lower()
+    assert "cannot be read" in unreadable_en and "another account" in not_owned_en
+    assert "nicht gelesen" in texts["de"][1] and "anderen Konto" in texts["de"][2]
 
 
 def test_the_page_reads_answer_codes_through_the_registry_and_says_a_refused_document_list():
     """`stt_error`'s code is compared through the generated `WsErrorCode`, so the build fails
     when `busy` leaves the registry; `sidebar_documents_denied` shows the catalogue's sentence
     in the neutral passing toast. MUTATION: compare `data.code === 'busy'` raw - red; drop the
-    `sidebar_documents_denied` branch - red; show it as an error toast - red."""
+    `sidebar_documents_denied` branch - red; show it as an error toast - red; show the
+    unreadable sentence for `access_denied` - red; map `unreadable` to the gate's sentence -
+    red."""
     src = _page()
     stt = _between(src, "else if (data.type === 'stt_error') {", "} else {")
     assert "const sttCode = data.code as WsErrorCode | undefined;" in stt
@@ -1257,7 +1278,12 @@ def test_the_page_reads_answer_codes_through_the_registry_and_says_a_refused_doc
     assert "data.code === 'busy'" not in src
     denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {",
                       "\n                else if (")
-    assert ("setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, "
+    assert "const deniedReason = typeof data.reason === 'string' ? data.reason : '';" in denied
+    assert ("const deniedMessage = deniedReason === 'unreadable' ? tMain('sidebarDocumentsUnreadable')\n"
+            "                            : deniedReason === 'not_owned' ? tMain('sidebarDocumentsNotOwned')\n"
+            "                            : tMain('sidebarDocumentsDenied');") in denied
+    assert denied.count("tMain(") == 3
+    assert ("setDownloadToast({ show: true, message: deniedMessage, success: false, "
             "notice: true });") in denied
     assert "setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);" in denied
 

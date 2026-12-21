@@ -51,8 +51,8 @@ without check pictures renders exactly as before on every width.
 
 ## The document viewer's preview place
 
-While an Office document waits for its preview, the viewer's header (`DocumentViewer.tsx`,
-dock mode) shows "Waiting for the preview: place 2, about 1 s" in place of the index label.
+While an Office document waits for its preview, the viewer's header (`DocumentViewer.tsx`)
+shows "Waiting for the preview: place 2, about 1 s" in place of the index label.
 The header is `h-12`, and an ancestor clips with `overflow-hidden`, so a status row that wraps
 loses the title above it: measured at 390 px, the wrapped row cut off "Document Viewer", and
 with a long file name also the name itself. With a notice the row is therefore `flex-nowrap`,
@@ -134,8 +134,8 @@ The grid fills its box with empty rows and columns below and right of a short sh
 desktop, so on a phone more empty grid shows under a small table than before. Inside the
 Document Viewer a workbook card has no page width cap any more and is as tall as the panel
 measures; a 390 px screen was always narrower than that cap (896 px), so nothing else changes
-there. The room kept free beside a workbook card for the open document list starts at `lg`
-(dock) and `md` (overlay): on a phone the list lies over the card as before. The line about calculated values under the grid wraps like the other notes.
+there. The room kept free beside a workbook card for the open document list starts at `lg`:
+on a phone the list lies over the card as before. The line about calculated values under the grid wraps like the other notes.
 
 The Spreadsheet Editor (section 7c of [WEB_UI.md](WEB_UI.md)) is the same grid. A tap on the
 selected cell edits it, because a double tap is unreliable on a touch screen; the formula bar

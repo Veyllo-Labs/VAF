@@ -8,7 +8,7 @@ and Playwright looks for its browsers under exactly that cache. Without the pass
 every local run, the CI gate included, skipped the tests that drive a real Chromium
 (`_launch_chromium` in tests/test_live_view_web.py), and the gate printed only a count.
 These tests pin the path rule, its place before the redirect, the home it falls back to,
-and that the gate and the hostile run name every skip with its reason.
+and that the gate and the hostile run list their skips with the reason.
 
 Each child-run test states its expected path literally; none calls the helper under test
 (the rule of tests/test_suite_writes_nowhere_real.py: a proof that derives its own
@@ -59,9 +59,18 @@ def test_the_browsers_dir_follows_playwrights_rule(platform, environ, homes, exp
 
 
 # ── the pass-through in a child pytest (tests/_home_witness.py) ─────────────────
-# The caller's own PLAYWRIGHT_BROWSERS_PATH (this very run may carry one, set by the
-# conftest) is removed from the child, or every case below would be the caller case.
-_NO_CALLER_VALUE = {"PLAYWRIGHT_BROWSERS_PATH": None}
+# The caller's own Playwright variables (this very run may carry them, set by the
+# conftest) are removed from the child, or every case below would be the caller case.
+_NO_CALLER_VALUE = {"PLAYWRIGHT_BROWSERS_PATH": None,
+                    "PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": None,
+                    "PLAYWRIGHT_SKIP_BROWSER_GC": None}
+
+
+def _assert_passed(report, browsers):
+    """The run was handed `browsers`, with host validation (which writes a file into the
+    browser's directory) and the installer's clean-up switched off."""
+    assert report["browsers"] == str(browsers)
+    assert report["skip_validate"] == "1" and report["skip_gc"] == "1", report
 
 
 def _assert_isolated(report, proc, tmp_path, browsers_dir):
@@ -81,14 +90,16 @@ def _assert_isolated(report, proc, tmp_path, browsers_dir):
 def test_the_callers_xdg_cache_is_read_before_the_redirect(tmp_path):
     """With XDG_CACHE_HOME holding `ms-playwright`, the run sees that directory, not the
     empty one the redirect put under the session's stores.
-    MUTATION: move the pass-through below the ISOLATED_ENV_AXES loop - red (None)."""
+    MUTATION: move the pass-through below the ISOLATED_ENV_AXES loop - red (None); drop
+    the PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS line - red; drop the
+    PLAYWRIGHT_SKIP_BROWSER_GC line - red."""
     scratch = tmp_path / "scratch-home"
     scratch.mkdir()
     browsers = tmp_path / "given-xdg_cache_home" / "ms-playwright"
     proc, report, _xdg = _witness_run(tmp_path, scratch, env_override=_NO_CALLER_VALUE,
                                       make_dirs=[browsers])
     _assert_isolated(report, proc, tmp_path, browsers)
-    assert report["browsers"] == str(browsers)
+    _assert_passed(report, browsers)
     assert Path(report["home"]) == scratch
 
 
@@ -112,17 +123,33 @@ def test_a_scratch_home_reaches_the_account_homes_browsers(tmp_path):
     proc, report, _xdg = _witness_run(tmp_path, scratch, env_override=override,
                                       make_dirs=[browsers])
     _assert_isolated(report, proc, tmp_path, browsers)
-    assert report["browsers"] == str(browsers)
+    _assert_passed(report, browsers)
     assert Path(report["home"]) == scratch
 
     proc, report, _xdg = _witness_run(tmp_path, account, env_override=override)
     _assert_isolated(report, proc, tmp_path, browsers)
-    assert report["browsers"] == str(browsers)
+    _assert_passed(report, browsers)
     home = Path(report["home"])
     assert home != account and any(part.startswith("vaf-test-") for part in home.parts), home
     # The account home holds nothing but the browsers directory the test made.
     parts = _ACCOUNT_CACHE[sys.platform]
     assert _files_under(account) == ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+
+
+@needs_pwd
+@pytest.mark.skipif(sys.platform not in _ACCOUNT_CACHE, reason="Linux and macOS rows only")
+def test_the_home_as_found_wins_over_the_account_home(tmp_path):
+    """With browsers in both the scratch HOME and the account's home, the scratch HOME's
+    are used: a home the caller chose comes first, the passwd entry is only the fallback.
+    MUTATION: put the passwd home first (`homes.insert(0, ...)`) - red."""
+    scratch = tmp_path / "scratch-home"
+    mine = scratch.joinpath(*_ACCOUNT_CACHE[sys.platform])
+    theirs = (tmp_path / "acct").joinpath(*_ACCOUNT_CACHE[sys.platform])
+    override = dict(_NO_CALLER_VALUE, XDG_CACHE_HOME=None)
+    proc, report, _xdg = _witness_run(tmp_path, scratch, env_override=override,
+                                      make_dirs=[mine, theirs])
+    _assert_isolated(report, proc, tmp_path, theirs)
+    _assert_passed(report, mine)
 
 
 @needs_pwd
@@ -135,6 +162,7 @@ def test_nothing_is_set_without_an_installed_browser(tmp_path):
     proc, report, _xdg = _witness_run(tmp_path, scratch, env_override=_NO_CALLER_VALUE)
     _assert_isolated(report, proc, tmp_path, None)
     assert report["browsers"] is None
+    assert report["skip_validate"] is None and report["skip_gc"] is None, report
 
 
 @needs_pwd
@@ -149,14 +177,121 @@ def test_a_value_the_caller_set_is_kept(tmp_path):
                   tmp_path / "acct" / "Library" / "Caches" / "ms-playwright"]
     chosen = str(tmp_path / "chosen-browsers")
     for value in ("0", chosen):
-        proc, report, _xdg = _witness_run(tmp_path, scratch,
-                                          env_override={"PLAYWRIGHT_BROWSERS_PATH": value},
-                                          make_dirs=candidates)
+        proc, report, _xdg = _witness_run(
+            tmp_path, scratch, env_override=dict(_NO_CALLER_VALUE, PLAYWRIGHT_BROWSERS_PATH=value),
+            make_dirs=candidates)
         _assert_isolated(report, proc, tmp_path, None)
         assert report["browsers"] == value
+        # The caller chose the directory, so the skips are the caller's business too.
+        assert report["skip_validate"] is None and report["skip_gc"] is None, report
 
 
-# ── the gates name every skip ────────────────────────────────────────────────────
+# ── a real launch leaves the browsers directory as it was ───────────────────────
+
+def _wanted_headless_shell():
+    """The `chromium_headless_shell-<revision>` directory this Playwright launches by default,
+    read from the browsers.json it ships."""
+    import json
+
+    import playwright
+
+    listing = Path(playwright.__file__).parent / "driver" / "package" / "browsers.json"
+    for browser in json.loads(listing.read_text(encoding="utf-8"))["browsers"]:
+        if browser["name"] == "chromium-headless-shell":
+            return f"chromium_headless_shell-{browser['revision']}"
+    pytest.skip("this Playwright names no chromium-headless-shell")
+
+
+def test_a_default_launch_writes_nothing_into_the_browsers_dir(tmp_path, monkeypatch):
+    """A launch through Playwright's own executable, with the variables the pass-through set,
+    writes no `DEPENDENCIES_VALIDATED` into the browser's directory (host validation writes
+    it when it is missing or older than 30 days). The launch runs against a stand-in for the
+    installed directory: every entry linked, the validation file left out, so nothing of
+    the real one can change. Runs only where the pass-through found this Playwright's own
+    headless shell.
+    MUTATION: drop the PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS line in the conftest - red
+    (the file appears)."""
+    import os
+
+    from conftest import PLAYWRIGHT_BROWSERS_PASSED
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    if not PLAYWRIGHT_BROWSERS_PASSED:
+        pytest.skip("the conftest passed no Playwright browsers through in this run")
+    name = _wanted_headless_shell()
+    installed = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]) / name
+    if not (installed / "INSTALLATION_COMPLETE").is_file():
+        pytest.skip(f"{name} is not installed for this Playwright")
+    stand_in = tmp_path / "ms-playwright" / name
+    stand_in.mkdir(parents=True)
+    try:
+        for entry in installed.iterdir():
+            if entry.name != "DEPENDENCIES_VALIDATED":
+                (stand_in / entry.name).symlink_to(entry, target_is_directory=entry.is_dir())
+    except OSError as exc:      # Windows without the symlink privilege
+        pytest.skip(f"cannot link the installed browser: {exc}")
+    before = sorted(p.name for p in stand_in.iterdir())
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "ms-playwright"))
+    with sync_api.sync_playwright() as pw:
+        pw.chromium.launch(headless=True).close()
+    assert sorted(p.name for p in stand_in.iterdir()) == before
+    assert not (stand_in / "DEPENDENCIES_VALIDATED").exists()
+
+
+# ── nothing in the tree runs Playwright's installer ─────────────────────────────
+# With the pass-through, an install or uninstall from a test would download into, or delete
+# from, the developer's real browsers directory. Hint strings that TELL a person to install
+# are allowed, each by its exact text.
+_INSTALL_RUN = re.compile(r"playwright[\s\"',]+(?:un)?install\b|\bregistry\.(?:un)?install\(",
+                          re.IGNORECASE)
+_INSTALL_HINTS = {
+    ("vaf/tools/browser_agent.py", "playwright install --with-deps chromium"),
+    ("vaf/tools/browser_agent.py", '"  playwright install --with-deps chromium\\n"'),
+    ("tests/test_live_view_web.py", '_INSTALL_HINT = ("run `python -m playwright install chromium` in the venv "'),
+}
+_THIS_FILE = "tests/test_playwright_browsers_pass_through.py"
+
+
+def _install_runs(files):
+    hits = []
+    for rel, path in files:
+        if not rel.startswith(("vaf/", "tests/", "scripts/")) or rel == _THIS_FILE:
+            continue
+        text = path.read_bytes().decode("utf-8", errors="ignore")
+        for line in text.splitlines():
+            if _INSTALL_RUN.search(line) and (rel, line.strip()) not in _INSTALL_HINTS:
+                hits.append(f"{rel}: {line.strip()}")
+    return hits
+
+
+def test_no_tracked_file_runs_playwrights_installer():
+    """No tracked file under vaf/, tests/ or scripts/ runs `playwright install`/`uninstall`
+    or `registry.install`; the person-facing hints are allowed by their exact text.
+    MUTATION: add `subprocess.run([sys.executable, "-m", "playwright", "install"])` to a
+    tracked test - red; drop a hint from the allowlist - red."""
+    from test_public_repo_hygiene import _tracked_text_files
+
+    files = list(_tracked_text_files())
+    assert any(rel == "vaf/tools/browser_agent.py" for rel, _ in files)
+    hits = _install_runs(files)
+    assert hits == [], ("a tracked file runs Playwright's installer, which now reaches the "
+                        f"developer's real browsers directory: {hits}")
+
+
+def test_the_installer_detector_detects(tmp_path):
+    """The detector itself: each shape of a run is found, a hint outside the allowlist too.
+    MUTATION: drop the list form from the pattern - red; drop `registry.install` - red."""
+    sample = tmp_path / "sample.py"
+    shapes = ['subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"])',
+              "os.system('playwright uninstall --all')",
+              "await registry.install(executables)",
+              "Playwright Install chromium"]
+    sample.write_text("\n".join(shapes) + "\nprint('playwright is fine')\n", encoding="utf-8")
+    assert _install_runs([("tests/sample.py", sample)]) == [f"tests/sample.py: {s}" for s in shapes]
+    assert _install_runs([("docs/sample.py", sample)]) == []
+
+
+# ── the gates list their skips ───────────────────────────────────────────────────
 
 def _code_lines(path):
     return [line for line in path.read_text(encoding="utf-8").splitlines()
@@ -164,10 +299,10 @@ def _code_lines(path):
 
 
 def test_the_gate_pytest_lists_skips_and_keeps_its_scratch_home():
-    """Stage 6 of scripts/ci_check.sh runs pytest with `-rs` (each skip with its reason, so a
-    gate that silently stops running a group of tests shows it), still under the scratch
-    HOME and USERPROFILE, and the script never sets PLAYWRIGHT_BROWSERS_PATH itself (the
-    conftest is the one copy of Playwright's rule).
+    """Stage 6 of scripts/ci_check.sh runs pytest with `-rs` (the skips grouped by location
+    and reason with a count, so a gate that silently stops running a group of tests shows
+    it), still under the scratch HOME and USERPROFILE, and the script never sets
+    PLAYWRIGHT_BROWSERS_PATH itself (the conftest is the one copy of Playwright's rule).
     MUTATION: drop `-rs` - red; drop the scratch HOME - red; add an export of the
     variable - red."""
     gate = REPO / "scripts" / "ci_check.sh"

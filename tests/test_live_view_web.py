@@ -682,10 +682,16 @@ def _transpiled(path: Path) -> str:
     return res.stdout
 
 
+# One line per skip in `pytest -rs`: Playwright's launch error carries an eight-line banner
+# after its first line, printed once for every skipped test.
+_INSTALL_HINT = ("run `python -m playwright install chromium` in the venv "
+                 "the checks use (see .github/CONTRIBUTING.md)")
+
+
 def _launch_chromium(pw):
     """Playwright's own Chromium, else the newest headless shell already downloaded under
     PLAYWRIGHT_BROWSERS_PATH (a Playwright upgrade asks for a newer build than the one cached);
-    skip when neither starts."""
+    skip when neither starts, with the first line of the error and how to install one."""
     try:
         return pw.chromium.launch(headless=True)
     except Exception as exc:  # no browser downloaded for this Playwright
@@ -699,7 +705,32 @@ def _launch_chromium(pw):
                 return pw.chromium.launch(headless=True, executable_path=str(shell))
             except Exception as exc:
                 reason = exc
-    pytest.skip(f"Playwright Chromium is not available: {reason}")
+    first = next((line.strip() for line in str(reason).splitlines() if line.strip()),
+                 type(reason).__name__)
+    pytest.skip(f"Playwright Chromium is not available: {first}; {_INSTALL_HINT}")
+
+
+def test_a_missing_chromium_skips_in_one_line_with_the_install_hint(tmp_path, monkeypatch):
+    """Without a browser, each skip names the first line of Playwright's error and the one
+    install command, never the banner that follows it. No browser is started: the launcher
+    is a stand-in that fails the way Playwright does.
+    MUTATION: put the whole error into the reason - red; drop the hint - red."""
+    banner = ("BrowserType.launch: Executable doesn't exist at /x/chrome-headless-shell\n"
+              "╔════════════╗\n║ Looks like Playwright was just installed or updated. ║\n"
+              "║ Please run the following command to download new browsers: ║\n╚════════════╝")
+
+    class _Chromium:
+        def launch(self, **_kwargs):
+            raise RuntimeError(banner)
+
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))   # no headless shell here
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        _launch_chromium(type("PW", (), {"chromium": _Chromium()})())
+    reason = str(skipped.value)
+    assert "\n" not in reason and "Looks like" not in reason, reason
+    assert reason == ("Playwright Chromium is not available: BrowserType.launch: Executable "
+                      "doesn't exist at /x/chrome-headless-shell; run `python -m playwright "
+                      "install chromium` in the venv the checks use (see .github/CONTRIBUTING.md)")
 
 
 def test_model_markup_cannot_pose_as_a_dialog_or_an_unsaved_edit():

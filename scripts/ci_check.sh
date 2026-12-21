@@ -257,8 +257,9 @@ echo "=== 6/9  Pytest ==="
 # POSIX developer machine; this scratch home is the outer layer that holds
 # wherever that check does not. Playwright's installed browsers still reach the
 # browser tests through tests/conftest.py, which names them before it moves the
-# caches; -rs lists every skipped test with its reason, so a gate that silently
-# stops running a group of tests shows it here instead of only in a count.
+# caches. -rs lists the skipped tests grouped by location and reason, each group
+# with its count, so a gate that silently stops running a group of tests shows it
+# here instead of only in the total.
 VAF_CI_HOME="$(mktemp -d)"
 mkdir -p "$VAF_CI_HOME/.vaf"
 HOME="$VAF_CI_HOME" USERPROFILE="$VAF_CI_HOME" \

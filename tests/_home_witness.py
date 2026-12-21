@@ -10,8 +10,8 @@ The leading underscore keeps it out of every collection that does not name it.
 - VAF_HOME_WITNESS_OUT: at import (that is, during collection) write `collect.txt` into
   `Path.home()` and into `Platform.data_dir()`, in the test write `Documents/run.txt` under
   the home, and at exit report the home, whether the service-port guard is still
-  installed, and the PLAYWRIGHT_BROWSERS_PATH and XDG_CACHE_HOME the run saw, as JSON,
-  into that file.
+  installed, and the Playwright variables and XDG_CACHE_HOME the run saw, as JSON, into
+  that file.
 - VAF_HOME_WITNESS_DIAL: in the test, dial 127.0.0.1 on that port and expect a refusal,
   whose message contains VAF_HOME_WITNESS_REFUSER when that is set.
 """
@@ -41,6 +41,8 @@ if _OUT:
             "guard_at_exit": bool(getattr(socket.socket.connect,
                                           "_vaf_service_port_guard", False)),
             "browsers": os.environ.get("PLAYWRIGHT_BROWSERS_PATH"),
+            "skip_validate": os.environ.get("PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS"),
+            "skip_gc": os.environ.get("PLAYWRIGHT_SKIP_BROWSER_GC"),
             "cache_home": os.environ.get("XDG_CACHE_HOME"),
         }
         with open(_OUT, "w", encoding="utf-8") as out:

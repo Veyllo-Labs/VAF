@@ -48,11 +48,16 @@ For anything beyond a small fix, please open an issue first to discuss the chang
       # Verify CLI startup (Smoke Test)
       vaf --version
       ```
-    - **Browser tests:** the tests that drive a real Chromium run when Playwright's browser
-      is installed (`playwright install chromium`). They find it in your account's cache even
-      though the suite runs in a home folder of its own. The GitHub CI installs no browsers
-      (and no `web/node_modules`), so these tests run only on your machine. `pytest -rs` lists
-      every skipped test with its reason.
+    - **Browser tests:** the tests that drive a real Chromium need two things: the web
+      dependencies (`cd web && npm ci`) and Playwright's Chromium, installed with the same
+      Python that runs the checks (`python -m playwright install chromium`), because each
+      Playwright version asks for its own browser build. `scripts/ci_check.sh` runs in a venv
+      of its own built from `requirements.lock`, so install it there with that venv's Python.
+      The tests find the browser in your account's cache even though the suite runs in a home
+      folder of its own; a run that sets its own `XDG_CACHE_HOME` has to set
+      `PLAYWRIGHT_BROWSERS_PATH` as well. The GitHub CI installs neither, so these tests run
+      only on your machine. `pytest -rs` lists the skipped tests grouped by location and
+      reason, with a count.
 
 4.  **Lint & Check**
     Run the same checks CI gates on before committing:

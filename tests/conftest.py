@@ -50,9 +50,13 @@ Named boundaries of the HOME redirect:
   browsers pass through the redirect as read-only input (see the block before
   `_SESSION_ROOT`), but the GitHub CI installs neither those browsers nor
   `web/node_modules`, so the same tests skip on every runner at the node check first.
-  Running them there would mean `npm ci` plus `playwright install chromium-headless-shell`
-  (about 260 MB) on every test job of the push matrix; the local gate, which lists each
-  skip with its reason (`pytest -rs`), is where they run.
+  Running them there would mean `npm ci` plus downloading Playwright's
+  `chromium-headless-shell` (about 260 MB) on every test job of the push matrix; the local
+  gate, whose `pytest -rs` lists the skips grouped by location and reason with a count, is
+  where they run.
+- A run that brings its own XDG_CACHE_HOME (Linux) gets Playwright's rule unchanged: the
+  browsers are looked for under that cache only, so such a run sets PLAYWRIGHT_BROWSERS_PATH
+  itself or the browser tests skip.
 
 THE SUITE ALSO NEVER CONNECTS TO VAF'S OWN SERVICE PORTS. In every test that drives a turn
 the push fallback and the terminal heartbeat post to 127.0.0.1:8001; with the app open on
@@ -143,11 +147,21 @@ from pathlib import Path as _Path
 # still reaches the browsers the developer installed. A value the caller set, "0" included,
 # is kept; when no candidate exists nothing is set and those tests skip as before.
 #
-# This leaves the isolation as strong as it was: a launch only reads that directory
-# (measured: after a run of every browser test file, nothing under it was newer than a
-# marker), the two directories Playwright writes into (`ms-playwright/b` and
-# `ms-playwright/daemon`) ignore the variable and stay in the redirected cache, and nothing
-# in the tree runs `playwright install`.
+# The directory stays read-only input, so the isolation is as strong as it was:
+# - A launch through Playwright's own executable validates the host first and then writes
+#   `DEPENDENCIES_VALIDATED` into the browser's directory when that file is missing or older
+#   than 30 days (`_validateHostRequirementsForExecutableIfNeeded`). Measured with Playwright
+#   1.60 on a disposable copy of an installed headless shell: a missing file was created, one
+#   dated 40 days back was rewritten, one dated 10 days back was left alone. So the
+#   pass-through also sets PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS, and with it the same
+#   runs wrote nothing. A launch by `executable_path` (the fallback in `_launch_chromium`)
+#   never validates.
+# - PLAYWRIGHT_SKIP_BROWSER_GC turns off the clean-up an install would run, which deletes
+#   the browsers no installed Playwright points at. Nothing in the tree runs Playwright's
+#   installer; tests/test_playwright_browsers_pass_through.py refuses a tracked file that does.
+# - The two directories Playwright writes into on its own (`ms-playwright/b` and
+#   `ms-playwright/daemon`) ignore the variable and stay in the redirected cache.
+# A caller who sets PLAYWRIGHT_BROWSERS_PATH chose the directory, and gets none of this.
 def _playwright_browsers_dirs(environ, platform, homes) -> list:
     """Playwright's browser directories for each home in `homes`, in order, without
     duplicates; `[]` on a platform Playwright does not support. The rule is
@@ -172,9 +186,10 @@ def _playwright_browsers_dirs(environ, platform, homes) -> list:
     return dirs
 
 
-def _pass_playwright_browsers_through() -> None:
+def _pass_playwright_browsers_through() -> bool:
+    """True when this set PLAYWRIGHT_BROWSERS_PATH (and the two skips with it)."""
     if _os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
-        return
+        return False
     homes = [_Path.home()]
     if _os.name != "nt":
         import pwd
@@ -185,10 +200,13 @@ def _pass_playwright_browsers_through() -> None:
     for candidate in _playwright_browsers_dirs(_os.environ, _sys.platform, homes):
         if candidate.is_dir():
             _os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(candidate)
-            return
+            _os.environ["PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS"] = "1"
+            _os.environ["PLAYWRIGHT_SKIP_BROWSER_GC"] = "1"
+            return True
+    return False
 
 
-_pass_playwright_browsers_through()
+PLAYWRIGHT_BROWSERS_PASSED = _pass_playwright_browsers_through()
 
 _SESSION_ROOT = _Path(_tempfile.mkdtemp(prefix="vaf-test-"))
 # Registered here, so it runs after every exit handler a test registers later (atexit is

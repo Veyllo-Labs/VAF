@@ -24,9 +24,11 @@ linear pass. Checks:
   string; ``.has`` is never checked, it is the run-time existence test;
 - a literal key with a backslash fails (no key needs one), and so does every
   ``useTranslations`` or ``getTranslations`` in code that is not a recognized binding
-  (``const name = useTranslations('ns');``), a ``typeof`` operand or a name in an import: an
-  alias, a cast, a destructured or reassigned translator, a non-literal namespace. A shape the
-  scanner cannot follow is noticed instead of skipped (155 bindings in 71 files today).
+  (``const name = useTranslations('ns');``), a ``typeof`` operand or a name in an import: a
+  renamed import, an alias, a cast, a destructured or reassigned translator, a non-literal
+  namespace. A bound translator assigned to another name (``const translate = tCommon;``)
+  fails too. A shape the scanner cannot follow is noticed instead of skipped (155 bindings in
+  71 files today, no renamed import, no alias).
 
 With node and web/node_modules/typescript installed, the TypeScript checker resolves every
 call's identifier to its declaration over every web script and over the seeded random programs,
@@ -36,8 +38,8 @@ and ``VAF_FUZZ_SEED`` (default 723) size a larger run outside the suite.
 Named boundaries, measured on the tree by the oracle (it turns red the day one of them changes
 what the scanner reads); ``_BOUNDARY_SHAPES`` holds one shape each of (c) and (d):
 
-(a) A translator received as a parameter or a destructured prop is not checked: no binding in
-    its scope names a namespace. 55 calls in 4 files today (web/app/page.tsx 48 through
+(a) A translator handed on as an argument, a prop or an object property and received as a
+    parameter or a destructured prop is not checked: no binding in its scope names a namespace. 55 calls in 4 files today (web/app/page.tsx 48 through
     ``t={tMain}``, outbox/HeldSendCard.tsx 4, lib/toolBundles.ts 1, lib/wsRefusal.ts 2).
 (b) Dynamic keys are not checked: 46 calls today (conditionals with literal branches, variables,
     helper returns, templates that start with ``${``); 42 templates get only the head check;
@@ -74,13 +76,20 @@ _FLOOR = 3000
 _HOOK = re.compile(r"(?<![\w$])(?:useTranslations|getTranslations)(?![\w$])")
 _TYPEOF = re.compile(r"(?<![\w$.])typeof\s+$")
 _IMPORT_CLAUSE = re.compile(r"(?<![\w$.])(?:import|export)\b[^;'\"`()=]*?\bfrom\s*['\"]")
+# A hook imported or re-exported under another name: its local name is not followed.
+_RENAMED = re.compile(r"\s+as\b")
+# A bound translator handed to another name, `const translate = tCommon;` or `x = t as T;`:
+# the new name is not followed, so it is refused like a reassigned hook.
+_ALIAS = re.compile(
+    r"(?<![=!<>+\-*/%&|^?])=(?![=>])\s*([A-Za-z_$][\w$]*)(?![\w$])[ \t]*(?:as\b[^;\n\r]*)?(?=;|[\n\r]|$)")
 _BINDING = re.compile(
     r"(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?"
     r"((?:use|get)Translations)\s*\(\s*(?:(['\"])([^'\"\n\r]*)\3\s*)?\)(?=[ \t]*(?:;|[\n\r]|$))")
-# A call of a name: `t(`, `t?.(`, `t.rich(`, `t?.rich(`, `t.rich?.(`. Not after `.`, `$` or a
-# word character, so `obj.t(` and `xt(` are other names.
+# A call of a name: `t(`, `t?.(`, `t.rich(`, `t?.rich(`, `t.rich?.(`. Not after `$` or a word
+# character (`xt(`, `$t(` are other names); a member name (`obj.t(`, `obj. t(`, `obj?.t(`) is
+# told apart by `_is_member`.
 _CALL = re.compile(
-    r"(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$])\s*"
+    r"(?<![\w$])([A-Za-z_$][\w$]*)(?![\w$])\s*"
     r"(?:\??\.\s*(rich|markup|raw|has)(?![\w$])\s*)?(?:\?\.)?\s*\(")
 _STRUCTURE = re.compile(r"\$\{|[{}`]")
 _SPACE = re.compile(r"\s*")
@@ -99,6 +108,17 @@ class _Use(NamedTuple):
 class _Scan(NamedTuple):
     uses: list[_Use]
     unrecognized: list[int]  # lines of hook names that are not a recognized binding
+    aliases: list[int]  # lines where a bound translator is assigned to another name
+
+
+def _is_member(blanked: str, pos: int) -> bool:
+    """Whether the name at `pos` follows a member dot (`obj.t`, `obj. t`, `obj?.t`, with
+    whitespace or a blanked comment between); a spread (`...t`) is not one. The walk back
+    covers only the whitespace right before this name, so all calls together stay linear."""
+    k = pos - 1
+    while k >= 0 and blanked[k].isspace():
+        k -= 1
+    return k >= 0 and blanked[k] == "." and blanked[max(0, k - 2):k] != ".."
 
 
 def _structure(blanked: str, bindings: list[int]) -> tuple[list[int], dict[int, int]]:
@@ -169,7 +189,7 @@ def _key_uses(text: str) -> _Scan:
     """Every call of a bound translator in `text` (LF line ends), in position order, and the
     lines of the hook names that are not a recognized binding."""
     if "useTranslations" not in text and "getTranslations" not in text:
-        return _Scan([], [])
+        return _Scan([], [], [])
     blanked = blank_js_literals(text)
     line_starts = [m.end() for m in _LINE_END.finditer(text)]
 
@@ -179,7 +199,8 @@ def _key_uses(text: str) -> _Scan:
     found = list(_BINDING.finditer(blanked))
     accepted = {m.start(2) for m in found}
     for m in _IMPORT_CLAUSE.finditer(blanked):
-        accepted.update(h.start() for h in _HOOK.finditer(blanked, m.start(), m.end()))
+        accepted.update(h.start() for h in _HOOK.finditer(blanked, m.start(), m.end())
+                        if not _RENAMED.match(blanked, h.end()))
     unrecognized = [line(m.start()) for m in _HOOK.finditer(blanked) if m.start() not in accepted
                     and not _TYPEOF.search(blanked, max(0, m.start() - 40), m.start())]
     names = [m.group(1) for m in found]
@@ -187,23 +208,28 @@ def _key_uses(text: str) -> _Scan:
     starts = [m.start() for m in found]
     ends, template_end = _structure(blanked, starts)
     bound = set(names)
-    calls = [m for m in _CALL.finditer(blanked) if m.group(1) in bound]
+    calls = [m for m in _CALL.finditer(blanked) if m.group(1) in bound and not _is_member(blanked, m.start())]
+    aliased = [m for m in _ALIAS.finditer(blanked) if m.group(1) in bound]
     # One sweep in position order; per name a stack of the live bindings, innermost on top.
-    events = sorted([(s, 0, i) for i, s in enumerate(starts)] + [(m.start(), 1, i) for i, m in enumerate(calls)])
+    events = sorted([(s, 0, i) for i, s in enumerate(starts)]
+                    + [(m.start(), 1, i) for i, m in enumerate(calls)]
+                    + [(m.start(1), 2, i) for i, m in enumerate(aliased)])
     live: dict[str, list[int]] = {}
-    uses = []
+    uses, aliases = [], []
     for pos, kind, i in events:
-        name = names[i] if kind == 0 else calls[i].group(1)
+        name = names[i] if kind == 0 else (calls if kind == 1 else aliased)[i].group(1)
         stack = live.setdefault(name, [])
         while stack and ends[stack[-1]] <= pos:
             stack.pop()
         if kind == 0:
             stack.append(i)
+        elif stack and kind == 2:
+            aliases.append(line(pos))
         elif stack:
             m = calls[i]
             cls, value = _argument(text, blanked, m.end(), template_end)
             uses.append(_Use(line(pos), spaces[stack[-1]], m.group(2) or "", cls, value))
-    return _Scan(uses, unrecognized)
+    return _Scan(uses, unrecognized, aliases)
 
 
 def _flatten(tree: dict, prefix: str = "") -> dict[str, object]:
@@ -222,10 +248,16 @@ def _en() -> dict[str, object]:
     return _flatten(json.loads(_EN.read_bytes().decode("utf-8")))
 
 
+_FIX = "; add it to all seven web/messages/*.json, or use the translator whose namespace has it"
+
+
 def _problems(scan: _Scan, catalogue: dict[str, object]) -> list[tuple[int, str]]:
     """(line, message) for every defect the scan shows against `catalogue` (a `_flatten`)."""
-    out = [(n, "a useTranslations or getTranslations the scanner cannot follow: bind it as "
-               "`const name = useTranslations('namespace');`") for n in scan.unrecognized]
+    out = [(n, "a useTranslations or getTranslations the scanner cannot follow: import it under "
+               "its own name and bind it as `const name = useTranslations('namespace');`")
+           for n in scan.unrecognized]
+    out += [(n, "a translator assigned to another name, which the scanner cannot follow: call "
+                "the translator itself") for n in scan.aliases]
     for use in scan.uses:
         if use.cls == "dynamic" or use.method == "has":
             continue
@@ -235,15 +267,17 @@ def _problems(scan: _Scan, catalogue: dict[str, object]) -> list[tuple[int, str]
                 out.append((use.line, f"{full}: a key with a backslash"))
             elif use.method == "raw":
                 if full not in catalogue:
-                    out.append((use.line, f"{full}: no such key in web/messages/en.json"))
-            elif not isinstance(catalogue.get(full), str):
-                what = "not a string" if full in catalogue else "no such string"
-                out.append((use.line, f"{full}: {what} in web/messages/en.json"))
+                    out.append((use.line, f"{full}: no such key in web/messages/en.json{_FIX}"))
+            elif full in catalogue and not isinstance(catalogue[full], str):
+                out.append((use.line, f"{full}: not a string in web/messages/en.json: name one "
+                                      "key inside it, or read it with .raw"))
+            elif full not in catalogue:
+                out.append((use.line, f"{full}: no such string in web/messages/en.json{_FIX}"))
         else:
             wanted = (lambda v: True) if use.method == "raw" else (lambda v: isinstance(v, str))
             if not any(path.startswith(full) and wanted(v) for path, v in catalogue.items()):
                 out.append((use.line, f"{full}${{...}}: no key starts with this template head in "
-                                      "web/messages/en.json"))
+                                      f"web/messages/en.json{_FIX}"))
     return out
 
 
@@ -302,6 +336,19 @@ _DEFECTS = [
     ("optional", _component("  return t?.('titel');"), 3, "main.titel: no such"),
     ("optional rich", _component("  return t.rich?.('titel', {});"), 3, "main.titel: no such"),
     ("optional member", _component("  return t?.rich('titel', {});"), 3, "main.titel: no such"),
+    ("spread call", _component("  return [...t.raw('phase'), ...t('titel')];"), 3, "main.titel: no such"),
+    ("member beside a call", _component("  obj. t('titel');\n  obj?.\n    t('titel');\n"
+                                        "  obj /* c */ . /* d */ t('titel');\n  return t('tittle');"),
+     7, "main.tittle: no such"),
+    ("renamed import", "import { useTranslations as useT } from 'next-intl';\nconst t = useT('main');\n"
+                       "t('titel');\n", 1, "import it under its own name"),
+    ("renamed re-export", "export { getTranslations as getT } from 'next-intl/server';\n", 1, "cannot follow"),
+    ("namespace import", "import * as intl from 'next-intl';\nconst t = intl.useTranslations('main');\n",
+     2, "cannot follow"),
+    ("translator alias", _component("  const translate = t;\n  return translate('titel');"), 3,
+     "assigned to another name"),
+    ("translator alias cast", "const tc = useTranslations('common');\nlet x;\nx = tc as T;\n", 3,
+     "assigned to another name"),
     ("any file shape", "const t = useTranslations('main');\nexport const x = [\n  t(\n    'titel',\n  ),\n];\n",
      3, "main.titel: no such"),
 ]
@@ -310,12 +357,16 @@ _DEFECTS = [
 @pytest.mark.parametrize("src, line, expected", [(s, n, e) for _, s, n, e in _DEFECTS],
                          ids=[i for i, *_ in _DEFECTS])
 def test_the_guard_names_each_defect(src, line, expected):
-    """The failure names the line and the full key path. MUTATION, each red: the string check
-    `isinstance(..., str)` replaced by `in catalogue` (object key); the template head check
-    dropped; the backslash refusal dropped; the unrecognized-hook list dropped; `?.` dropped
-    from the call pattern."""
+    """The one failure names the line and the full key path. MUTATION, each red: the object
+    check dropped (object key); the template head check dropped; the backslash refusal
+    dropped; the unrecognized-hook list dropped; `?.` dropped from the call pattern; the
+    member test reverted to a `.` right before the name (member beside a call); a spread
+    read as a member (spread call); renamed imports accepted; the alias list dropped; the
+    fix hint dropped from a missing-key failure."""
     problems = _problems(_key_uses(src), _CATALOGUE)
-    assert [n for n, msg in problems if expected in msg][:1] == [line], problems
+    assert len(problems) == 1 and problems[0][0] == line and expected in problems[0][1], problems
+    if "no such" in expected or "no key starts" in expected:
+        assert "add it to all seven web/messages/*.json, or use the translator" in problems[0][1]
 
 
 # (id, source, how many calls the scanner attributes)
@@ -337,6 +388,11 @@ _CLEAN = [
                        "{ const t = useTranslations('common'); t('cancel'); }\n", 2),
     ("root binding", "function A() {\n  const t = useTranslations();\n  return t('main.phase.idle');\n}\n", 1),
     ("member and other names", _component("  return obj.t('titel') + xt('titel') + $t('titel');"), 0),
+    ("member after whitespace", _component("  return obj. t('titel') + obj?.\n t('titel')"
+                                           " + obj /* c */ . t('titel');"), 0),
+    ("spread", _component("  return [...t.raw('phase'), ... t('title')];"), 2),
+    ("handed on, not aliased", _component("  const v = t('title');\n  f(t);\n  return <A t={t} o={{ t }} />;"), 1),
+    ("comparison, not an alias", _component("  if (x === t) return t == y;\n  const g = (a = t) => a;"), 0),
     ("optional forms", _component("  return t?.('title') + t.rich?.('title', {}) + t?.markup('title');"), 3),
     ("second argument", _component("  return t('title', { n: 1 }) + t.rich(`title`, { b: (c) => c });"), 2),
     ("hook word in a comment", "// call useTranslations('x') inside\nimport { useTranslations } from 'next-intl';\n", 0),
@@ -454,6 +510,7 @@ def test_the_scanner_matches_typescript_on_every_web_script():
     assert sum(want.values()) > _FLOOR
     missing, extra = want - got, got - want
     assert not missing and not extra, (
+        "records are (file, line, namespace, method, class, key or template head)\n"
         f"only the checker: {sorted(missing.elements())[:10]}\n"
         f"only the scanner: {sorted(extra.elements())[:10]}")
 
@@ -545,6 +602,9 @@ class _Gen:
             f"const s{i} = `text {name}('k')`;\n",
             f"const r{i} = /{name}\\('k'\\)/g;\n",
             f"obj.{name}('k');\n",
+            f"obj. {name}('k');\n",
+            f"obj?.\n  {name}.rich('k');\n",
+            f"obj /* c */ . {name}('k');\n",
             f"x{name}('k');\n",
         )))
 
@@ -598,7 +658,7 @@ class _Gen:
             self.emit(f"const o{i} = {{ a: {{ b: [1, 2] }}, c: `x${{ {{ d: 1 }}.d }}y`, e: ")
             self.call("", " };\n")
         elif k == 6:
-            self.decoy()
+            self.decoy() if rng.random() < 0.7 else self.call(f"const a{i} = [1, ...", "];\n")
         elif k in (7, 8) and depth < 3:
             self.block(depth, in_function)
         elif k == 9 and self.tsx:
@@ -635,7 +695,7 @@ def test_key_scanner_fuzz():
     for _, src, labels in _draws():
         real += len(labels)
         scan = _key_uses(src)
-        if scan.uses != labels or scan.unrecognized:
+        if scan.uses != labels or scan.unrecognized or scan.aliases:
             bad.append((src, labels, scan))
     assert real > 3 * _DRAWS, f"only {real} real calls in {_DRAWS} draws: the generator degraded"
     assert not bad, f"{len(bad)} of {_DRAWS} draws differ, the first:\n{bad[0][0]}\nwant {bad[0][1]}\ngot {bad[0][2]}"

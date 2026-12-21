@@ -427,6 +427,56 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
                     ("reply", CONTACT_SESSION)]
 
 
+def test_a_load_that_fails_narrates_nothing_before_the_browser_lanes_reason(make_agent,
+                                                                            monkeypatch):
+    """`vaf run --web` loads a queued browser task's chat into the agent first and only then
+    finds it cannot be opened (`vaf.cli.cmd.run._queued_chat`). The web interface keeps one
+    step line per chat in a short window, so a line the real load narrated for that chat would
+    take the window and the browser would never read why its message was not run. Driven on
+    the real `load_session_context` of a real agent (scripted model) over a chat with one
+    damaged byte, into VAF's real web listener.
+    MUTATION: narrate a line for the chat in `_enter_session`'s failure branch - red."""
+    pytest.importorskip("fastapi")
+    from vaf.cli.cmd import run as run_mod
+    from vaf.core import agent_events
+    from vaf.core.session import SessionManager, session_file_paths
+    from vaf.harness import web_interface
+
+    sid = "web-damaged-chat"
+    _seed(sid, scope=OWNER_SCOPE, messages=[("user", "a line that must survive")])
+    mgr = SessionManager()
+    [path] = [p for p in session_file_paths(mgr.storage_dir, sid) if p.exists()]
+    raw = bytearray(path.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF
+    path.write_bytes(bytes(raw))
+    agent = make_agent()
+
+    web = web_interface.get_web_interface()
+    frames = []
+    monkeypatch.setattr(web, "_get_dispatch_loop", lambda: object())
+    monkeypatch.setattr(web, "_push_session_update",
+                        lambda session_id, data: frames.append((session_id, dict(data))))
+    monkeypatch.setattr(web, "emit_message_complete", lambda content, session_id=None:
+                        frames.append((session_id, {"type": "message_complete",
+                                                    "content": content})))
+    monkeypatch.setattr(web_interface, "_log_windows", {})
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    monkeypatch.setattr(run_mod.UI, "echo", staticmethod(lambda *a, **k: None))
+
+    agent.load_session_context(sid)
+    assert agent.current_session_id == sid, "the load did not declare the chat"
+    task = SimpleNamespace(session_id=sid, metadata={"user_scope_id": OWNER_SCOPE})
+    assert run_mod._queued_chat(SessionManager(), task) is None
+
+    got = [(session_id, data["type"],
+            data["entry"]["source"] if data["type"] == "new_log" else data.get("content"))
+           for session_id, data in frames if data["type"] in ("new_log", "message_complete")]
+    assert got == [(sid, "new_log", "System"), (sid, "message_complete", "")], frames
+    [line] = [data["entry"]["message"] for _s, data in frames if data["type"] == "new_log"]
+    assert line.startswith("This message was not run: the chat cannot be read"), line
+    assert path.read_bytes() == bytes(raw), "the damaged chat was written"
+
+
 def test_the_runner_runs_no_turn_on_a_chat_that_did_not_load():
     """MUTATION: drop the `continue`, or the answer, from the load's except branch - red."""
     import inspect

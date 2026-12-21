@@ -870,13 +870,24 @@ def _heard_for(sid):
     return heard, lambda: vaf.remove_event_listener(_listener)
 
 
-def _assert_the_browser_is_told(heard, sid):
+_LOCKED_OR_DAMAGED = ("This message was not run: the chat cannot be read (its file is damaged, "
+                      "or this machine's key does not open it). The chat is left as it is. "
+                      "Open another chat, or restore this one from a backup.")
+
+
+def _echoes(monkeypatch):
+    """The terminal-only lines (`UI.echo`), recorded instead of printed."""
+    seen = []
+    monkeypatch.setattr(run_mod.UI, "echo", staticmethod(
+        lambda type_name, text, style="normal": seen.append((type_name, text, style))))
+    return seen
+
+
+def _assert_the_browser_is_told(heard, sid, message=_LOCKED_OR_DAMAGED):
     lines = [e.data["entry"] for e in heard if e.type == "new_log"]
     ends = [e.data for e in heard if e.type == "message_complete"]
-    assert [(x["source"], x["level"]) for x in lines] == [("System", "error")], lines
-    assert lines[0]["message"].startswith(
-        f"The message from the browser is not run, its chat cannot be opened ({sid}, "), lines
-    assert lines[0]["message"].endswith(").") and ".)." not in lines[0]["message"], lines
+    assert [(x["source"], x["level"], x["message"]) for x in lines] == [
+        ("System", "error", message)], lines
     assert ends == [{"content": ""}], ends
     assert [e.type for e in heard] == ["new_log", "message_complete"], heard
 
@@ -886,10 +897,11 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
     """A chat that exists and cannot be read (one damaged byte) is not replaced by an empty
     one: the task is released once without a turn, and the console stays in its prompt mode.
     The browser is told: one System line names the chat, then the turn's end, so the page
-    stops waiting; the terminal prints that same line. MEASURED BEFORE THE FIX: a bare
-    `except:` created a new chat under the id and saved it over the file, 0 messages and no
-    owner; then the reason went to the terminal alone as an "Error" line, which the page
-    drops, and the browser's turn was never closed.
+    stops waiting; the terminal prints that same line, and the chat's id and the error in a
+    line of its own. The damaged byte is in an encrypted chat, so the cipher refuses it.
+    MEASURED BEFORE THE FIX: a bare `except:` created a new chat under the id and saved it
+    over the file, 0 messages and no owner; then the reason went to the terminal alone as an
+    "Error" line, which the page drops, and the browser's turn was never closed.
     MUTATION: put back the bare `except:` with `new()` - red; put `tui.error` back - red;
     drop the `message_complete` - red."""
     from vaf.core.session import SessionManager, session_file_paths
@@ -911,6 +923,7 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
         return real_done(self, task=task, worker_id=worker_id)
     modern_lane.monkeypatch.setattr(TaskQueue, "task_done", _done)
     _arrive(modern_lane, wake, "web", "Hallo", contact=False, sid=sid, scope=_owner_scope())
+    echoes = _echoes(modern_lane.monkeypatch)
     heard, stop_hearing = _heard_for(sid)
     try:
         rec = modern_lane.run(console_breaks=True)
@@ -920,31 +933,95 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
     assert rec["chat_steps"] == []
     assert released == [sid], f"released {released}, expected exactly once"
     _assert_the_browser_is_told(heard, sid)
+    [(speaker, detail, style)] = echoes
+    assert (speaker, style) == ("System", "dim") and detail.startswith(
+        f"Chat {sid} not opened: ValueError: Encrypted file could not be decrypted"), detail
     assert rec["errors"] == [], rec["errors"]
     assert not [w for w in rec["warnings"] if "standard input" in w], rec["warnings"]
     assert rec["prompts"] == (2 if wake else 1), "the loop did not come back to the prompt"
     assert not TaskQueue().is_busy_for_session(sid)
 
 
+def _decrypt_error():
+    """The error `data_files.decrypt_bytes` raises: a ValueError from the cipher's own."""
+    try:
+        try:
+            raise RuntimeError("InvalidTag")
+        except RuntimeError as cause:
+            raise ValueError("Encrypted file could not be decrypted. Restore the "
+                             "keyring.") from cause
+    except ValueError as exc:
+        return exc
+
+
 class _UnreadableStore:
+    def __init__(self, error=None):
+        self.error = error or _decrypt_error()
+
     def load_or_new(self, session_id, *, user_scope_id):
-        raise ValueError("Encrypted file could not be decrypted. Restore the keyring.")
+        raise self.error
 
 
-def test_the_unreadable_chat_error_is_one_sentence():
-    """The reason is the exception's text, which often ends in a period (the at-rest
-    decryption error does). MUTATION: drop the rstrip - red (a double period)."""
+def test_the_unreadable_chat_error_is_one_sentence(monkeypatch):
+    """The terminal's own line carries the exception's text, which often ends in a period
+    (the at-rest decryption error does). MUTATION: drop the rstrip - red (a double period)."""
     sid = "red654321"
+    echoes = _echoes(monkeypatch)
     task = types.SimpleNamespace(session_id=sid, metadata={})
     heard, stop_hearing = _heard_for(sid)
     try:
         assert run_mod._queued_chat(_UnreadableStore(), task) is None
     finally:
         stop_hearing()
-    [line] = [e.data["entry"]["message"] for e in heard if e.type == "new_log"]
-    assert line == ("The message from the browser is not run, its chat cannot be opened "
-                    "(red654321, ValueError: Encrypted file could not be decrypted. Restore "
-                    "the keyring)."), line
+    _assert_the_browser_is_told(heard, sid)
+    assert echoes == [("System", "Chat red654321 not opened: ValueError: Encrypted file could "
+                                 "not be decrypted. Restore the keyring.", "dim")], echoes
+
+
+def _json_error():
+    import json
+    try:
+        json.loads("{not json")
+    except ValueError as exc:
+        return exc
+
+
+_PATH = "/home/user/.vaf/sessions/red654321.json"
+
+
+@pytest.mark.parametrize("error,reason", [
+    (_json_error(), "its file is damaged"),
+    (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), "its file is damaged"),
+    (AttributeError("'list' object has no attribute 'get'"), "its file is damaged"),
+    (PermissionError(13, "Permission denied", _PATH), "its file cannot be opened"),
+    (_decrypt_error(), "its file is damaged, or this machine's key does not open it"),
+    (ValueError("This store is enforced: a file without the encryption header"), None),
+    (RuntimeError("session store gone"), None),
+], ids=["json", "text", "shape", "permission", "cipher", "refused-plaintext", "other"])
+def test_the_browser_reads_a_reason_and_no_internals(monkeypatch, error, reason):
+    """What the person who wrote reads: the kind of failure in words, never the chat's id,
+    the exception's class or its text (an OSError's names the chat file's absolute path),
+    and what to do. The terminal's own line keeps all three.
+    MUTATION: the reason from `str(exc)` - red; drop the OSError branch - red (permission);
+    drop the cipher branch - red; drop the chat id from the terminal line - red."""
+    sid = "red654321"
+    echoes = _echoes(monkeypatch)
+    task = types.SimpleNamespace(session_id=sid, metadata={})
+    heard, stop_hearing = _heard_for(sid)
+    try:
+        assert run_mod._queued_chat(_UnreadableStore(error), task) is None
+    finally:
+        stop_hearing()
+    expected = ("This message was not run: the chat cannot be read"
+                + (f" ({reason})" if reason else "")
+                + ". The chat is left as it is. Open another chat, or restore this one from "
+                  "a backup.")
+    _assert_the_browser_is_told(heard, sid, expected)
+    [published] = [e.data["entry"]["message"] for e in heard if e.type == "new_log"]
+    for internal in (sid, type(error).__name__, _PATH, str(error)):
+        assert internal not in published, internal
+    [(_speaker, detail, _style)] = echoes
+    assert detail.startswith(f"Chat {sid} not opened: {type(error).__name__}: "), detail
 
 
 def test_the_browser_gets_the_line_and_the_turn_end(monkeypatch):

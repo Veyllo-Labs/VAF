@@ -1249,21 +1249,50 @@ def _open_chat(session_mgr, chat_id, user_scope_id):
     return session
 
 
+def _unreadable_chat_reason(exc):
+    """Why a chat that exists did not open, in words the person who wrote into it can act
+    on, or None when the kind of failure says nothing more than "cannot be read". Read from
+    the exception's type, never its text: the text of an OSError names the chat file's
+    absolute path, and a parser's names a character position. The kinds are the session
+    load's (`SessionManager.load`): a JSON, text or gzip parse, a stored shape
+    `Session.from_dict` cannot read, and `data_files.decrypt_bytes`, which raises a
+    ValueError from the cipher's or the key's own error. The cipher cannot tell a damaged
+    file from a key that does not open it, so that reason names both."""
+    import gzip
+    import json
+    import zlib
+    if isinstance(exc, (json.JSONDecodeError, UnicodeError, EOFError, zlib.error,
+                        gzip.BadGzipFile, AttributeError, TypeError, KeyError)):
+        return "its file is damaged"
+    if isinstance(exc, OSError):
+        return "its file cannot be opened"
+    if isinstance(exc, ValueError) and exc.__cause__ is not None:
+        return "its file is damaged, or this machine's key does not open it"
+    return None
+
+
 def _queued_chat(session_mgr, task):
     """`_open_chat` for a queued browser task, or None when its chat cannot be opened: the
-    task is then not run, and the chat is left as it is. The reason is shown in the terminal
-    and in the browser's chat, and the browser's turn is closed (`narrate_failed_turn`), so
-    the page stops waiting for a reply that will not come. Nothing else may narrate for the
-    chat right before it: the web interface keeps one line per chat in a short window and
-    drops the rest, which would leave the browser without the reason."""
+    task is then not run, and the chat is left as it is. The person who wrote is told in the
+    browser's chat, and the terminal prints the same line (`narrate_failed_turn`); the
+    browser's turn is closed, so the page stops waiting for a reply that will not come. The
+    chat's id and the exception go to this terminal only (`UI.echo`, never published).
+    Nothing else may be published as a line for the chat right before it: the web interface
+    keeps one line per chat in a short window and drops the rest, which would leave the
+    browser without the reason."""
     try:
         return _open_chat(session_mgr, task.session_id, _queue_task_scope(task))
     except Exception as exc:
-        # One sentence: the reason is the exception's own text, which often ends in a period.
-        reason = str(exc).strip().rstrip(".")
+        reason = _unreadable_chat_reason(exc)
         narrate_failed_turn(task.session_id,
-                            f"The message from the browser is not run, its chat cannot be "
-                            f"opened ({task.session_id}, {type(exc).__name__}: {reason}).")
+                            "This message was not run: the chat cannot be read"
+                            + (f" ({reason})" if reason else "")
+                            + ". The chat is left as it is. Open another chat, or restore "
+                              "this one from a backup.")
+        # One sentence: the exception's own text often ends in a period.
+        detail = str(exc).strip().rstrip(".")
+        UI.echo("System", f"Chat {task.session_id} not opened: {type(exc).__name__}: "
+                          f"{detail}.", "dim")
         return None
 
 

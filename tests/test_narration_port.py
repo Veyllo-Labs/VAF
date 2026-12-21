@@ -118,8 +118,7 @@ def test_a_failed_turn_is_one_system_line_then_its_end(heard):
 
 def test_a_failed_turn_ends_also_when_its_line_cannot_be_published(heard, monkeypatch):
     """The line and the end are published on their own: a line that raises still closes the
-    turn, and a listener that raises reaches no caller.
-    MUTATION: both publishes in one `try` - red."""
+    turn. MUTATION: both publishes in one `try` - red."""
     import vaf.core.narration as narration_mod
 
     def _raises(*a, **k):
@@ -128,12 +127,16 @@ def test_a_failed_turn_ends_also_when_its_line_cannot_be_published(heard, monkey
     narrate_failed_turn(CHAT_A, "why")
     assert [(e.type, e.session_id, e.data) for e in heard] == [
         ("message_complete", CHAT_A, {"content": ""})]
-    monkeypatch.undo()
 
+
+def test_a_failed_turn_raises_nothing_when_a_listener_raises(heard, monkeypatch):
+    """A listener that raises reaches no caller, and the turn's end still reaches the next
+    listener."""
     def _listener_raises(event):
         raise RuntimeError("listener failed")
-    monkeypatch.setattr(agent_events, "_listeners", (_listener_raises,))
+    monkeypatch.setattr(agent_events, "_listeners", (_listener_raises, heard.append))
     narrate_failed_turn(CHAT_A, "why")
+    assert [e.type for e in heard] == ["new_log", "message_complete"]
 
 
 def test_the_runner_closes_a_failed_load_with_the_same_helper():

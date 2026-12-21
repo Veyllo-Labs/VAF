@@ -26,9 +26,9 @@ linear pass. Checks:
   ``useTranslations`` or ``getTranslations`` in code that is not a recognized binding
   (``const name = useTranslations('ns');``), a ``typeof`` operand or a name in an import: a
   renamed import, an alias, a cast, a destructured or reassigned translator, a non-literal
-  namespace. A bound translator assigned to another name (``const translate = tCommon;``)
-  fails too. A shape the scanner cannot follow is noticed instead of skipped (155 bindings in
-  71 files today, no renamed import, no alias).
+  namespace. A bound translator assigned to another name (``const translate = tCommon;``,
+  exactly which forms in (a)) fails too. A shape the scanner cannot follow is noticed
+  instead of skipped (155 bindings in 71 files today, no renamed import, no alias).
 
 With node and web/node_modules/typescript installed, the TypeScript checker resolves every
 call's identifier to its declaration over every web script and over the seeded random programs,
@@ -39,8 +39,13 @@ Named boundaries, measured on the tree by the oracle (it turns red the day one o
 what the scanner reads); ``_BOUNDARY_SHAPES`` holds one shape each of (c) and (d):
 
 (a) A translator handed on as an argument, a prop or an object property and received as a
-    parameter or a destructured prop is not checked: no binding in its scope names a namespace. 55 calls in 4 files today (web/app/page.tsx 48 through
-    ``t={tMain}``, outbox/HeldSendCard.tsx 4, lib/toolBundles.ts 1, lib/wsRefusal.ts 2).
+    parameter or a destructured prop is not checked: no binding in its scope names a namespace.
+    55 calls in 4 files today (web/app/page.tsx 48 through ``t={tMain}``,
+    outbox/HeldSendCard.tsx 4, lib/toolBundles.ts 1, lib/wsRefusal.ts 2). An alias is refused
+    only as a plain ``=`` assignment that ends its statement, in the block of its binding
+    (``const translate = tCommon;``, ``obj.translate = t;``); other forms are not checked: a
+    compound assignment (``??=``, ``||=``), a comma declaration, a conditional, ``.bind``, an
+    alias in a nested block or function. No alias in the tree today.
 (b) Dynamic keys are not checked: 46 calls today (conditionals with literal branches, variables,
     helper returns, templates that start with ``${``); 42 templates get only the head check;
     the 10 ``.has`` calls are never checked. 3645 calls have a literal key.
@@ -78,10 +83,14 @@ _TYPEOF = re.compile(r"(?<![\w$.])typeof\s+$")
 _IMPORT_CLAUSE = re.compile(r"(?<![\w$.])(?:import|export)\b[^;'\"`()=]*?\bfrom\s*['\"]")
 # A hook imported or re-exported under another name: its local name is not followed.
 _RENAMED = re.compile(r"\s+as\b")
-# A bound translator handed to another name, `const translate = tCommon;` or `x = t as T;`:
-# the new name is not followed, so it is refused like a reassigned hook.
+# A bound translator handed to another name by a plain `=` that ends its statement
+# (`const translate = tCommon;`, `obj.translate = t`, `x = t as T;`): the new name is not
+# followed, so it is refused like a reassigned hook. A line break ends the statement only when
+# the next line does not continue the expression (`t\n('k')`, `t\n.rich(`, `t\n ? a : b`); `\s`
+# is in the refused set so that `\s*` cannot stop short of the next line's first character.
 _ALIAS = re.compile(
-    r"(?<![=!<>+\-*/%&|^?])=(?![=>])\s*([A-Za-z_$][\w$]*)(?![\w$])[ \t]*(?:as\b[^;\n\r]*)?(?=;|[\n\r]|$)")
+    r"(?<![=!<>+\-*/%&|^?])=(?![=>])\s*([A-Za-z_$][\w$]*)(?![\w$])[ \t]*(?:as\b[^;\n\r]*)?"
+    r"(?=;|\Z|[\n\r]\s*(?:\Z|(?![-\s(.?\[+*/%&|^<>=,`]|!=|(?:as|in|instanceof|satisfies)\b)))")
 _BINDING = re.compile(
     r"(?<![\w$.])(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?"
     r"((?:use|get)Translations)\s*\(\s*(?:(['\"])([^'\"\n\r]*)\3\s*)?\)(?=[ \t]*(?:;|[\n\r]|$))")
@@ -121,21 +130,23 @@ def _is_member(blanked: str, pos: int) -> bool:
     return k >= 0 and blanked[k] == "." and blanked[max(0, k - 2):k] != ".."
 
 
-def _structure(blanked: str, bindings: list[int]) -> tuple[list[int], dict[int, int]]:
-    """One pass over the blanked text: the end of each binding's enclosing block (the `}` that
-    closes it, or the end of the text), for binding positions in ascending order, and the
-    closing backtick of every template literal by its opening one. In blanked text the only
-    structure left is `{`, `}`, the backticks and `${`: string, template-text, regex and comment
-    contents are spaces."""
-    ends = [len(blanked)] * len(bindings)
+def _structure(blanked: str, points: list[int]) -> tuple[list[int], list[int], dict[int, int]]:
+    """One pass over the blanked text: for each point (positions in ascending order) the end of
+    its enclosing block (the `}` that closes it, or the end of the text) and that block's
+    opening brace (-1 at the top level), and the closing backtick of every template literal by
+    its opening one. In blanked text the only structure left is `{`, `}`, the backticks and
+    `${`: string, template-text, regex and comment contents are spaces."""
+    ends = [len(blanked)] * len(points)
+    openers = [-1] * len(points)
     template_end: dict[int, int] = {}
-    # (kind, open position, bindings waiting for this block to close)
+    # (kind, open position, points waiting for this block to close)
     stack: list[tuple[str, int, list[int]]] = [("code", -1, [])]
     nxt = 0
     for m in _STRUCTURE.finditer(blanked):
         at, tok = m.start(), m.group()
-        while nxt < len(bindings) and bindings[nxt] < at:
+        while nxt < len(points) and points[nxt] < at:
             stack[-1][2].append(nxt)
+            openers[nxt] = stack[-1][1]
             nxt += 1
         kind, opened, waiting = stack[-1]
         if kind == "template":
@@ -154,7 +165,10 @@ def _structure(blanked: str, bindings: list[int]) -> tuple[list[int], dict[int, 
                     ends[b] = at
         else:
             stack.append(("code", at, []))
-    return ends, template_end
+    while nxt < len(points):
+        openers[nxt] = stack[-1][1]
+        nxt += 1
+    return ends, openers, template_end
 
 
 def _argument(raw: str, blanked: str, at: int, template_end: dict[int, int]) -> tuple[str, str | None]:
@@ -206,10 +220,17 @@ def _key_uses(text: str) -> _Scan:
     names = [m.group(1) for m in found]
     spaces = [text[m.start(4):m.end(4)] if m.group(3) else "" for m in found]
     starts = [m.start() for m in found]
-    ends, template_end = _structure(blanked, starts)
     bound = set(names)
     calls = [m for m in _CALL.finditer(blanked) if m.group(1) in bound and not _is_member(blanked, m.start())]
     aliased = [m for m in _ALIAS.finditer(blanked) if m.group(1) in bound]
+    points = sorted(starts + [m.start(1) for m in aliased])
+    point_ends, point_openers, template_end = _structure(blanked, points)
+    at_point = {pos: k for k, pos in enumerate(points)}
+    ends = [point_ends[at_point[s]] for s in starts]
+    # The block each binding and each alias sits in: an alias is refused only in the block of
+    # its binding, where no parameter, loop variable or inner declaration can shadow the name.
+    block = [point_openers[at_point[s]] for s in starts]
+    alias_block = [point_openers[at_point[m.start(1)]] for m in aliased]
     # One sweep in position order; per name a stack of the live bindings, innermost on top.
     events = sorted([(s, 0, i) for i, s in enumerate(starts)]
                     + [(m.start(), 1, i) for i, m in enumerate(calls)]
@@ -223,8 +244,9 @@ def _key_uses(text: str) -> _Scan:
             stack.pop()
         if kind == 0:
             stack.append(i)
-        elif stack and kind == 2:
-            aliases.append(line(pos))
+        elif kind == 2:
+            if stack and block[stack[-1]] == alias_block[i]:
+                aliases.append(line(pos))
         elif stack:
             m = calls[i]
             cls, value = _argument(text, blanked, m.end(), template_end)
@@ -347,6 +369,10 @@ _DEFECTS = [
      2, "cannot follow"),
     ("translator alias", _component("  const translate = t;\n  return translate('titel');"), 3,
      "assigned to another name"),
+    ("alias to a member", _component("  obj.translate = t;\n  return 1;"), 3, "assigned to another name"),
+    ("alias at the end of the text", "const t = useTranslations('main');\nexport const x = t", 2,
+     "assigned to another name"),
+    ("alias before a new statement", _component("  const translate = t\n  return 1;"), 3, "assigned to another name"),
     ("translator alias cast", "const tc = useTranslations('common');\nlet x;\nx = tc as T;\n", 3,
      "assigned to another name"),
     ("any file shape", "const t = useTranslations('main');\nexport const x = [\n  t(\n    'titel',\n  ),\n];\n",
@@ -393,6 +419,16 @@ _CLEAN = [
     ("spread", _component("  return [...t.raw('phase'), ... t('title')];"), 2),
     ("handed on, not aliased", _component("  const v = t('title');\n  f(t);\n  return <A t={t} o={{ t }} />;"), 1),
     ("comparison, not an alias", _component("  if (x === t) return t == y;\n  const g = (a = t) => a;"), 0),
+    ("operators, not an alias", _component("  const ok = a === t;\n  x !== t;\n  x += t;\n  y ||= t;\n"
+                                           "  z ??= t;\n  w <= t;"), 0),
+    ("call continued on the next line", _component("  const a = t\n('title');\n  const b = t\n  .rich('title');\n"
+                                                   "  const c = t\n    ?.('title');"), 3),
+    ("expression continued on the next line", _component("  const a = t\n ? 1 : 2;\n  const b = t\n + 1;\n"
+                                                         "  const c = t\n  [k];\n  const d = t\n  , e = 1;"), 0),
+    ("parameter shadows the translator", "const t = useTranslations('main');\n"
+                                         "function copy(t: number) { const value = t; }\n"
+                                         "for (const t of xs) { obj.v = t; }\n", 0),
+    ("alias after the block", "{ const t = useTranslations('main'); }\nconst x = t;\n", 0),
     ("optional forms", _component("  return t?.('title') + t.rich?.('title', {}) + t?.markup('title');"), 3),
     ("second argument", _component("  return t('title', { n: 1 }) + t.rich(`title`, { b: (c) => c });"), 2),
     ("hook word in a comment", "// call useTranslations('x') inside\nimport { useTranslations } from 'next-intl';\n", 0),
@@ -406,7 +442,11 @@ _CLEAN = [
 def test_the_guard_leaves_these_alone(src, count):
     """MUTATION, each red: the raw text scanned instead of the blanked one (calls in comments
     count); `.has` checked; a binding's scope made the whole file; the outermost live binding
-    picked instead of the innermost; `?.` dropped from the call pattern (a call is missed)."""
+    picked instead of the innermost; `?.` dropped from the call pattern (a call is missed); the
+    alias pattern's look-behind dropped (operators); its next-line continuation check dropped,
+    or whitespace taken out of its refused set (continued rows); the same-block condition of an
+    alias dropped (parameter shadows); an alias recorded with no live binding (after the
+    block)."""
     scan = _key_uses(src)
     assert _problems(scan, _CATALOGUE) == []
     assert len(scan.uses) == count, scan.uses

@@ -214,6 +214,7 @@ Inside the agentic loop the same two tools are registered as base_dir-wrapped lo
     *   Checks task keywords for template type ("website", "html", etc.) with an LLM-based fallback detector. HTML-specific keywords (`index.html`, `.html`, `html datei`) are included to prevent misclassification.
     *   If a matching template exists, copies files to `base_dir`.
     *   Sets `template_files` list for later reference (soft guidance, not enforcement).
+    *   **Nothing remote:** the scaffolds load nothing from another host (the website scaffold uses the system font stack, no web font, script or stylesheet from a CDN); guarded by `tests/test_coder_templates_load_nothing_remote.py`.
 *   **System Prompt Generation:**
     *   Generates the **Supervisor System Prompt**.
     *   **Crucial Instruction:** "Your FIRST action MUST be to call `set_todos`". Not for a kept plan: its user message says how many tasks are open and that the todo list is fixed, and the run starts in the open task's context (below).

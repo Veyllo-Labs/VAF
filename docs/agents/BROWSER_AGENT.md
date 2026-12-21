@@ -1595,25 +1595,7 @@ The page's host is the one its main frame COMMITTED (`Page.frameNavigated`):
 a redirect or a script navigation that commits moves it, and `Rendered:` then
 names the address of the document the title and text were read from (read in
 the same evaluation, before the screenshot), fragment included and user part
-dropped. That evaluation runs in an isolated world, which shares the page's DOM
-but none of its scripts: a page that replaces `JSON.stringify`, `location` or
-the title getter cannot choose the address, title or text the report names. If
-no isolated world can be created, or its evaluate fails because the document
-changed, title and text are read in the page's world and the address is the
-browser's committed one; if nothing can be read, a page error says so. A commit
-that arrives while the read is being answered makes the probe read once more,
-so address, title and text name one document. The page is parked on
-`about:blank` on every way out, a failed read included.
-Every entry of the report (the address and title lines, each failed request,
-request to another host, page error and console line) is one printable line: a
-newline, a control character, a Unicode line or paragraph separator, a
-direction override, a zero-width or tag character in it is shown as a
-`[U+...]` mark, so no entry can forge the lines below it (a console line
-reading "Page errors: none" would otherwise pass the coder's check). A stack
-trace in a page error therefore reads as one marked line. Named boundary: the
-rendered text, which closes the report, is the page's text as shown, line
-breaks included, and the coder's check looks for "Page errors: none" anywhere
-in the report, so a page whose visible text says it still passes that check. A navigation answered with HTTP 204, or one that fails to an error
+dropped. A navigation answered with HTTP 204, or one that fails to an error
 page, commits nothing, so the page keeps its host and that navigation's
 request to another host is listed. An unmoved page keeps the target as it was
 asked for. Every address in the report (the `Rendered:` URL, failed requests,
@@ -1624,6 +1606,29 @@ it masks values whose names say pass, secret, token, api_key, access_key or
 private_key, and the password of a `user:password@` part; a signature
 (`sig=`, `X-Amz-Signature=`), an OAuth `code=`, a session id or a bare `key=`
 is not masked.
+
+The evaluation that reads address, title and text runs in an isolated world,
+which shares the page's DOM but none of its scripts: a page that replaces
+`JSON.stringify`, `location` or the title getter cannot choose the address,
+title or text the report names. If no isolated world can be created, or its
+evaluate fails because the document changed, title and text are read in the
+page's world and the address is the browser's committed one; if nothing can be
+read, a page error says so. A commit that arrives while the read is being
+answered makes the probe read once more, so address, title and text name one
+document. The page is parked on `about:blank` on every way out, a failed read
+included.
+
+Every entry of the report (the address and title lines, each failed request,
+request to another host, page error and console line) is one printable line: a
+newline, a control character, a Unicode line or paragraph separator, a
+direction override, a zero-width or tag character in it is shown as a
+`[U+...]` mark, so no entry can start or forge a line of its own; a stack
+trace in a page error therefore reads as one marked line. Named boundary: the
+coder's green check is a substring test (`"Page errors: none" in` the
+result), so that phrase still satisfies it wherever it stands, in the title,
+a console line, a page error or the rendered text, which closes the report
+with its line breaks intact. Checking the line position instead is a
+follow-up.
 
 It is a report, not a failure: the coder's check stays green with it, since a
 task may ask for a CDN library or an embed and a public site always loads from

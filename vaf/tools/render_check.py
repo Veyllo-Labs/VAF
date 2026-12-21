@@ -50,9 +50,11 @@ _ALSO_MARKED = frozenset({0x2028, 0x2029, 0x180E, *range(0xE0000, 0xE0080)})
 
 def _one_line(s: str) -> str:
     """Every entry of the report is one printable line: a newline, a control character,
-    a line separator or a direction override in text the page controls would forge or
-    hide the lines below it (a console entry reading "Page errors: none" satisfies the
-    coder's green check). Each is shown as a [U+XXXX] mark, like neutralize shows its own."""
+    a line separator or a direction override in text the page controls would let it
+    start or forge a line of its own. Each is shown as a [U+XXXX] mark, like neutralize
+    shows its own. It does not keep the phrase "Page errors: none" out of an entry: the
+    coder's green check is a substring test, which the phrase satisfies wherever it
+    stands."""
     s = neutralize(s)[0]
     return "".join(f"[U+{ord(c):04X}]" if (ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
                                           or ord(c) in _ALSO_MARKED) else c for c in s)

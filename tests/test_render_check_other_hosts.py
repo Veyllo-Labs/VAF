@@ -47,6 +47,7 @@ Mutations each test was seen red under:
 - the read not repeated after a commit landing while it is answered
   -> reads_again; a failed isolated evaluate not falling back, nothing-read not
   said, or the park only on the success path -> lost_context_falls_back;
+- the park sent although no page was opened -> every_answer_carries;
 - a line or paragraph separator, the vowel separator or a tag character let
   through, or the console and page-error entries left raw
   -> no_entry_can_forge_a_line_of_its_own;
@@ -272,6 +273,8 @@ def test_every_answer_carries_remote_requests(monkeypatch, cdp):
     finally:
         cdp.client.pages = [{"type": "page", "targetId": "T1"}]
     assert not none["ok"] and none["remote_requests"] == []
+    # Nothing was opened, so nothing is parked: the park belongs to an opened page only.
+    assert "about:blank" not in cdp.client.navigations
 
     rendered = cdp(_PAGE, [_req(_PAGE, "Document")])
     assert rendered["ok"] and rendered["remote_requests"] == []

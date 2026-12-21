@@ -2349,7 +2349,7 @@ function OverviewPane({ chainOk, events, totalRaw, dates, date, today, onDateCha
                               </button>
                               <button type="button" onClick={() => { setThreatPending(null); setQCode(''); setQError(null); }}
                                 style={{ fontSize: 11.5, padding: '5px 10px', borderRadius: 6, border: `1px solid ${C.borderLt}`, background: 'transparent', color: C.textMid, cursor: 'pointer' }}>
-                                {t('cancel')}
+                                {tCommon('cancel')}
                               </button>
                             </div>
                             {qError && <div style={{ fontSize: 11, color: red, marginTop: 5 }}>{qError}</div>}

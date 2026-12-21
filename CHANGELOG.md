@@ -258,6 +258,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the image description answer as before, except for a chat file copied or renamed by
   hand so that its name no longer matches the chat inside it: it is now refused, also to
   an admin, because saving it would write into the other chat.
+- The Cancel button of the Remove step in the Security overview's known-bad file list showed
+  `notifications.cancel` instead of Cancel in every language. A new test now checks every
+  literal translation key the web interface looks up against the English catalogue, since the
+  TypeScript build does not.
 
 - Websites the coder builds from its starter site template no longer load the Inter font
   from Google Fonts: every visitor's browser used to contact Google's font servers, and the

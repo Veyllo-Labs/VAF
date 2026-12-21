@@ -472,8 +472,12 @@ def test_frontend_wires_button_banner_and_cancel():
     assert "learnStates={learnDocStates}" in page, "the viewer no longer gets button states"
     viewer = Path("web/components/DocumentViewer.tsx").read_text(encoding="utf-8")
     assert "onLearnDocument" in viewer
-    assert viewer.count("!(learnReady || indexStatus === 'ready')") >= 2, \
-        "the learn button is clickable before indexing is done (both rows must gate)"
+    # The button and its click both gate on the index, so it is not clickable before
+    # indexing is done.
+    assert ("disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}"
+            in viewer), "the learn button is clickable before indexing is done"
+    assert ("if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') "
+            "onLearnDocument(doc.name);" in viewer), "the learn click no longer gates on the index"
     # The DURABLE flag, not the transient header status: that one auto-clears
     # after 4s and re-locked the button right after it unlocked (live run).
     assert "attachmentIndexedDone" in page, \

@@ -721,10 +721,9 @@ def test_document_editor_dispatches_a_workbook_to_the_grid():
     assert "'/api/file/save-xlsx'" not in src and "Excel (.xlsx)" not in src
 
 
-def test_document_viewer_edit_in_both_chains():
+def test_document_viewer_edit_on_the_workbook_card():
     src = _src(DOCVIEW)
     assert "onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPath, doc.name) : undefined}" in src
-    assert "onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPathOverlay, doc.name) : undefined}" in src
 
 
 def test_banner_copy_saved_notice():

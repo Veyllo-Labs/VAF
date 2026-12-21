@@ -24,10 +24,9 @@ function isDocxWithData(doc: DocumentViewerDocument): boolean {
 
 const AUTO_COLLAPSE_MS = 3000;
 // What surrounds a workbook card inside the measured content area, so the card is exactly one
-// panel high: the area's vertical padding (dock py-4, overlay py-6), the name line with its
-// margin (24 px) and the card's bottom padding (p-2, 8 px).
+// panel high: the area's vertical padding (py-4), the name line with its margin (24 px) and the
+// card's bottom padding (p-2, 8 px).
 const SHEET_CARD_CHROME_DOCK_PX = 32 + 24 + 8;
-const SHEET_CARD_CHROME_OVERLAY_PX = 48 + 24 + 8;
 
 /** How long an attached workbook waits for the server's answer that carries its path
  *  before the card shows what it has (the socket can be down, or the chat refused). */
@@ -90,7 +89,6 @@ export type DocumentViewerProps = {
     onClose: () => void;
     canClose?: boolean;
     title?: string;
-    mode?: 'overlay' | 'dock';
     documents: DocumentViewerDocument[];
     onAddFiles: (files: File[]) => void;
     onRemoveDocument: (id: string) => void;
@@ -181,11 +179,11 @@ function markdownFrameHead(): string {
 }
 
 /**
- * The github-markdown-css sheet of a Markdown frame, served by this server from the web build;
- * the frame's policy allows exactly these two files.
+ * The github-markdown-css light sheet of a Markdown frame, served by this server from the web
+ * build; the frame's policy allows exactly that file.
  */
-function markdownFrameSheet(sheet: 'light' | 'auto'): string {
-    return markdownSheetLink(typeof window === 'undefined' ? '' : window.location.origin, sheet);
+function markdownFrameSheet(): string {
+    return markdownSheetLink(typeof window === 'undefined' ? '' : window.location.origin);
 }
 
 /** Check if document is Markdown. */
@@ -565,7 +563,6 @@ export default function DocumentViewer({
     onClose,
     canClose = true,
     title = 'Document Viewer',
-    mode = 'dock',
     documents,
     onAddFiles,
     onRemoveDocument,
@@ -658,8 +655,7 @@ export default function DocumentViewer({
         const observer = new ResizeObserver(measure);
         observer.observe(el);
         return () => observer.disconnect();
-    }, [mode, isOpen, hasDocuments]);
-    const selectedDoc = documents.find((d) => d.id === selectedId) ?? documents[0];
+    }, [isOpen, hasDocuments]);
 
     const getContentWithHighlightsForDoc = React.useCallback(
         (doc: DocumentViewerDocument) => {
@@ -726,343 +722,59 @@ export default function DocumentViewer({
             : indexStatus === 'ready' ? 'Ready'
                 : 'Ready';
 
-    if (!isOpen && mode === 'overlay') return null;
-
-    if (mode === 'dock') {
-        return (
-            <div
-                className={cn(
-                    'relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 bg-[#F7F8FA] transition-all duration-300 ease-out',
-                    isOpen ? 'translate-x-0 opacity-100' : 'translate-x-8 opacity-0 pointer-events-none'
-                )}
-                aria-hidden={!isOpen}
-            >
-                <div className="relative flex flex-row h-full w-full min-w-0">
-                    <div
-                        className={cn(
-                            'flex flex-1 flex-col min-w-0 bg-[#F9FAFB] rounded-r-2xl overflow-hidden transition-[padding] duration-300 ease-out',
-                            !listExpanded && 'pr-12',
-                            // A workbook card spans the panel: the open list would cover its
-                            // toolbar, its scrollbar and its right columns, so its width is
-                            // kept free (a page-like card is centred and clears it).
-                            listExpanded && hasSheetCard && 'lg:pr-[280px]'
-                        )}
-                    >
-                        <div className="flex h-12 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 shrink-0">
-                            <div className="flex items-center gap-3 min-w-0">
-                                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-blue-600">
-                                    <FileText size={14} />
-                                </div>
-                                <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-gray-900">{title}</div>
-                                    {/* With a preview notice the row stays on one line (the header is h-12 and
-                                        clips a wrapped row); below md only the dot and the notice remain. */}
-                                    <div className={previewNotice ? 'flex items-center gap-2 text-[10px] text-gray-500 flex-nowrap' : 'flex items-center gap-2 text-[10px] text-gray-500 flex-wrap'}>
-                                        <span
-                                            className="relative flex h-1.5 w-1.5 shrink-0"
-                                            title={indexStatus === 'indexing' ? 'Attachments are being prepared for search' : undefined}
-                                        >
-                                            {indexStatus === 'indexing' && (
-                                                <span className="absolute inline-flex h-full w-full rounded-full bg-amber-500 opacity-75 animate-ping" />
-                                            )}
-                                            <span className={cn('relative inline-flex h-1.5 w-1.5 rounded-full', previewNotice ? 'bg-amber-500' : idxDotClass)} />
-                                        </span>
-                                        {previewNotice ? (
-                                            <span role="status" aria-live="polite" className="min-w-0 truncate text-amber-600" title={previewNotice}>{previewNotice}</span>
-                                        ) : (
-                                            <span className={cn('uppercase', idxLabelClass)}>{idxLabel}</span>
-                                        )}
-                                        <span className={cn('text-gray-300', previewNotice && 'max-md:hidden')}>·</span>
-                                        <span className={cn('rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-gray-500 shrink-0', previewNotice && 'max-md:hidden')}>
-                                            Attachments
-                                        </span>
-                                        <span className={cn('truncate font-mono text-[11px] text-gray-600', previewNotice && 'max-md:hidden')}>
-                                            {documents.length === 0
-                                                ? 'No document'
-                                                : documents.length === 1
-                                                    ? documents[0].name
-                                                    : `${documents.length} documents (scroll through)`}
-                                        </span>
-                                    </div>
-                                </div>
-                            </div>
-                            <button
-                                onClick={() => { if (canClose) onClose(); }}
-                                disabled={!canClose}
-                                title={canClose ? undefined : (indexStatus === 'indexing' ? 'Attachments are being indexed - please wait or press Stop' : undefined)}
-                                className={cn(
-                                    "rounded-full p-1 shrink-0 transition",
-                                    canClose
-                                        ? "text-gray-400 hover:bg-gray-100 hover:text-gray-600"
-                                        : "text-gray-300 cursor-not-allowed"
-                                )}
-                                aria-label="Close"
-                            >
-                                <X size={14} />
-                            </button>
-                        </div>
-                        <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
-                            <div
-                                ref={contentAreaRef}
-                                onMouseUp={handleContentMouseUp}
-                                className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#d1d5db] w-full"
-                            >
-                                {!hasDocuments ? (
-                                    <div className="flex flex-col items-center justify-center h-full min-h-[200px] gap-2 text-gray-400 text-sm">
-                                        <FileText size={32} className="opacity-50" />
-                                        <p>No documents. Click &quot;Add document&quot; to open attachments.</p>
-                                        <p className="text-xs">The assistant can then respond based on their content.</p>
-                                    </div>
-                                ) : (
-                                    <div className="min-h-full flex flex-col items-center py-4 px-2 gap-6">
-                                        {documents.map((doc, index) => {
-                                            const isImg = doc.mimeType?.startsWith('image/') && doc.content?.startsWith('data:');
-                                            const htmlContent = isHtmlDocument(doc) ? extractHtmlContent(doc.content ?? '') : null;
-                                            const officeHtml = isOfficeWithHtml(doc) ? doc.htmlContent! : null;
-                                            const mdHtml = isMarkdownDocument(doc) && doc.content
-                                                ? `<div class="markdown-body">${renderMarkdownDocument(doc.content)}</div>`
-                                                : null;
-                                            // Force the LIGHT markdown theme: the plain
-                                            // github-markdown.css auto-switches to dark via
-                                            // prefers-color-scheme, so a dark OS/desktop rendered
-                                            // the report on a dark page. The -light variant + an
-                                            // explicit color-scheme keeps it white everywhere.
-                                            const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html data-color-mode="light" data-light-theme="light"><head>${markdownFrameHead()}<meta charset="utf-8"/><meta name="color-scheme" content="light"/>${markdownFrameSheet('light')}<style>:root{color-scheme:light}html,body{background:#fff}.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;background:#fff;color:#1f2328;}</style></head><body>${mdHtml}</body></html>` : null);
-                                            const sheetPath = sheetPathOf(doc);
-                                            const showPdf = isPdfWithData(doc);
-                                            const showDocx = isDocxWithData(doc);
-                                            const showAsDocument = !!sheetPath || showPdf || showDocx || !!displayHtml;
-                                            return (
-                                                <div
-                                                    key={`${doc.id}-${index}`}
-                                                    className={cn(
-                                                        'flex justify-center',
-                                                        // A workbook uses the panel's whole width, as a spreadsheet program does;
-                                                        // a page-like document keeps its reading width.
-                                                        sheetPath ? 'w-full' : showAsDocument ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
-                                                    )}
-                                                    data-document-id={doc.id}
-                                                >
-                                                    <div
-                                                        className={cn(
-                                                            'box-border rounded-sm flex flex-col',
-                                                            sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm',
-                                                        )}
-                                                        style={showAsDocument ? undefined : {
-                                                            backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 297mm, rgba(0,0,0,0.06) 297mm, rgba(0,0,0,0.06) 298mm)',
-                                                        }}
-                                                    >
-                                                        <div className="text-[10px] text-gray-400 font-mono mb-2 shrink-0 flex items-center justify-between gap-2">
-                                                            <span>{doc.name}</span>
-                                                            {onInsertSelection && (
-                                                                <span className="text-[9px] text-gray-400" title="Select text → colored attachment to chat">Select → Attachment</span>
-                                                            )}
-                                                        </div>
-                                                        {sheetPath ? (
-                                                            <div className="min-h-[320px] flex flex-col" style={{ height: sheetCardHeightPx(contentHeight, SHEET_CARD_CHROME_DOCK_PX) }}>
-                                                                <SpreadsheetViewer
-                                                                variant="embedded"
-                                                                filePath={sheetPath}
-                                                                title={doc.name}
-                                                                onDownload={onDownload ?? (() => {})}
-                                                                onUnavailable={() => markUnreadable(doc.id, sheetPath)}
-                                                                onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
-                                                                onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPath, doc.name) : undefined}
-                                                            />
-                                                            </div>
-                                                        ) : isWorkbookPending(doc) ? (
-                                                            <WorkbookPending fallback={textView(doc)} />
-                                                        ) : isImg ? (
-                                                            <div className="flex flex-1 min-h-0 items-center justify-center">
-                                                                <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
-                                                            </div>
-                                                        ) : showPdf ? (
-                                                            <PdfWithHighlights
-                                                                src={pdfDataUrl(doc)}
-                                                                title={doc.name}
-                                                                className="flex-1 min-h-0"
-                                                                insertedSelections={insertedSelections}
-                                                                nextSelectionColorIndex={insertedSelections?.length ?? 0}
-                                                                documentId={doc.id}
-                                                                content={doc.content}
-                                                                onInsertSelection={onInsertSelection}
-                                                            />
-                                                        ) : showDocx ? (
-                                                            <DocxMammothViewer
-                                                                doc={doc}
-                                                                onInsertSelection={onInsertSelection}
-                                                                insertedSelections={insertedSelections}
-                                                                insertedSelectionsCount={insertedSelectionsCount}
-                                                            />
-                                                        ) : displayHtml ? (
-                                                            <HtmlDocumentIframe
-                                                                doc={doc}
-                                                                htmlContent={displayHtml}
-                                                                onInsertSelection={onInsertSelection}
-                                                                insertedSelections={insertedSelections}
-                                                                insertedSelectionsCount={insertedSelectionsCount}
-                                                            />
-                                                        ) : (
-                                                            textView(doc)
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    <div
-                        className={cn(
-                            'absolute top-0 right-0 bottom-0 z-10 flex flex-col border-l border-gray-200 overflow-hidden bg-white shadow-[-4px_0_12px_rgba(0,0,0,0.08)]',
-                            'transition-[width] duration-300 ease-out',
-                            listExpanded ? 'w-[280px]' : 'w-12'
-                        )}
-                    >
-                        {listExpanded ? (
-                            <>
-                                <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4 shrink-0">
-                                    <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                                        Document list
-                                    </span>
-                                    <button
-                                        type="button"
-                                        onClick={() => setListExpanded(false)}
-                                        className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition"
-                                        title="Collapse list"
-                                        aria-label="Collapse list"
-                                    >
-                                        <ChevronRight size={16} />
-                                    </button>
-                                </div>
-                                <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-2 min-h-0 min-w-0">
-                                    <button
-                                        type="button"
-                                        onClick={() => fileInputRef.current?.click()}
-                                        className="flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left text-[13px] font-medium text-gray-700 hover:border-blue-200 hover:bg-blue-50/50 transition"
-                                    >
-                                        <Plus size={14} />
-                                        Add document
-                                    </button>
-                                    <input
-                                        ref={fileInputRef}
-                                        type="file"
-                                        multiple
-                                        accept={FILE_ACCEPT}
-                                        className="hidden"
-                                        onChange={handleFileChange}
-                                    />
-                                    {documents.map((doc, index) => (
-                                        <div
-                                            key={`${doc.id}-${index}`}
-                                            className={cn(
-                                                'flex items-center gap-2 rounded-xl border px-3 py-2.5 transition cursor-pointer',
-                                                selectedId === doc.id
-                                                    ? 'border-blue-200 bg-blue-50/50 ring-1 ring-blue-50'
-                                                    : 'border-gray-100 bg-gray-50 hover:border-gray-200'
-                                            )}
-                                            onClick={() => setSelectedId(doc.id)}
-                                        >
-                                            <FileText size={14} className="shrink-0 text-gray-500" />
-                                            <span className="flex-1 truncate text-[13px] font-medium text-gray-900" title={doc.name}>
-                                                {doc.name}
-                                            </span>
-{onLearnDocument && (
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') onLearnDocument(doc.name);
-                                                    }}
-                                                    disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}
-                                                    className="rounded p-1 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"
-                                                    title={learnStates?.[doc.name] === 'learned' ? 'Learned into long-term memory' : 'Learn this document into long-term memory'}
-                                                    aria-label={`Learn ${doc.name}`}
-                                                >
-                                                    {learnStates?.[doc.name] === 'learning'
-                                                        ? <Loader2 size={12} className="animate-spin text-violet-600" />
-                                                        : learnStates?.[doc.name] === 'learned'
-                                                            ? <Check size={12} className="text-emerald-600" />
-                                                            : indexStatus === 'indexing'
-                                                                ? <Loader2 size={12} className="animate-spin text-amber-500/70" />
-                                                                : <GraduationCap size={12} />}
-                                                </button>
-                                            )}
-                                            <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    onRemoveDocument(doc.id);
-                                                    if (selectedId === doc.id) {
-                                                        const next = documents.find((d) => d.id !== doc.id);
-                                                        setSelectedId(next?.id ?? null);
-                                                    }
-                                                }}
-                                                className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition"
-                                                aria-label={`Remove ${doc.name}`}
-                                            >
-                                                <Trash2 size={12} />
-                                            </button>
-                                        </div>
-                                    ))}
-                                </div>
-                            </>
-                        ) : (
-                            <div className="flex flex-col items-center py-3 gap-2 h-full bg-white">
-                                <button
-                                    type="button"
-                                    onClick={() => setListExpanded(true)}
-                                    className="flex flex-col items-center gap-1.5 rounded-lg p-2 text-gray-600 hover:bg-gray-300 hover:text-gray-800 transition w-full"
-                                    title="Show document list"
-                                    aria-label="Show document list"
-                                >
-                                    <ChevronLeft size={18} />
-                                    <List size={16} />
-                                    <span className="text-[9px] font-medium uppercase tracking-wider" style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}>
-                                        List
-                                    </span>
-                                </button>
-                                {documents.length > 0 && (
-                                    <span className="text-[10px] text-gray-400 tabular-nums">
-                                        {documents.length}
-                                    </span>
-                                )}
-                            </div>
-                        )}
-                    </div>
-                </div>
-            </div>
-        );
-    }
-
     return (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4 sm:p-8 max-md:p-0">
-            <div className="relative flex flex-row h-[90vh] w-full max-w-[1500px] overflow-hidden rounded-2xl bg-[#F3F4F6] shadow-2xl min-w-0 max-md:max-w-none max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0">
+        <div
+            className={cn(
+                'relative h-full w-full overflow-hidden rounded-2xl border border-gray-200 bg-[#F7F8FA] transition-all duration-300 ease-out',
+                isOpen ? 'translate-x-0 opacity-100' : 'translate-x-8 opacity-0 pointer-events-none'
+            )}
+            aria-hidden={!isOpen}
+        >
+            <div className="relative flex flex-row h-full w-full min-w-0">
                 <div
                     className={cn(
-                        'flex flex-1 flex-col min-w-0 bg-[#F9FAFB] overflow-hidden transition-[padding] duration-300 ease-out',
+                        'flex flex-1 flex-col min-w-0 bg-[#F9FAFB] rounded-r-2xl overflow-hidden transition-[padding] duration-300 ease-out',
                         !listExpanded && 'pr-12',
-                        listExpanded && hasSheetCard && 'md:pr-[320px]'
+                        // A workbook card spans the panel: the open list would cover its
+                        // toolbar, its scrollbar and its right columns, so its width is
+                        // kept free (a page-like card is centred and clears it).
+                        listExpanded && hasSheetCard && 'lg:pr-[280px]'
                     )}
                 >
-                    <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-6">
+                    <div className="flex h-12 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 shrink-0">
                         <div className="flex items-center gap-3 min-w-0">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-500 text-white shadow-sm dark:bg-[#3a3a3a] dark:text-gray-100 dark:shadow-none">
-                                <FileText size={18} />
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-white text-blue-600">
+                                <FileText size={14} />
                             </div>
                             <div className="min-w-0">
-                                <div className="text-sm font-semibold text-gray-900">{title}</div>
-                                <div className="flex items-center gap-2 text-xs text-gray-500 flex-wrap">
-                                    <span>Ready</span>
-                                    <span className="text-gray-300">·</span>
-                                    <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gray-500">
+                                <div className="text-xs font-semibold text-gray-900">{title}</div>
+                                {/* With a preview notice the row stays on one line (the header is h-12 and
+                                    clips a wrapped row); below md only the dot and the notice remain. */}
+                                <div className={previewNotice ? 'flex items-center gap-2 text-[10px] text-gray-500 flex-nowrap' : 'flex items-center gap-2 text-[10px] text-gray-500 flex-wrap'}>
+                                    <span
+                                        className="relative flex h-1.5 w-1.5 shrink-0"
+                                        title={indexStatus === 'indexing' ? 'Attachments are being prepared for search' : undefined}
+                                    >
+                                        {indexStatus === 'indexing' && (
+                                            <span className="absolute inline-flex h-full w-full rounded-full bg-amber-500 opacity-75 animate-ping" />
+                                        )}
+                                        <span className={cn('relative inline-flex h-1.5 w-1.5 rounded-full', previewNotice ? 'bg-amber-500' : idxDotClass)} />
+                                    </span>
+                                    {previewNotice ? (
+                                        <span role="status" aria-live="polite" className="min-w-0 truncate text-amber-600" title={previewNotice}>{previewNotice}</span>
+                                    ) : (
+                                        <span className={cn('uppercase', idxLabelClass)}>{idxLabel}</span>
+                                    )}
+                                    <span className={cn('text-gray-300', previewNotice && 'max-md:hidden')}>·</span>
+                                    <span className={cn('rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-gray-500 shrink-0', previewNotice && 'max-md:hidden')}>
                                         Attachments
                                     </span>
-                                    <span className="truncate font-mono text-gray-600">
-                                        {documents.length === 0 ? '—' : documents.length === 1 ? documents[0].name : `${documents.length} documents (scroll through)`}
+                                    <span className={cn('truncate font-mono text-[11px] text-gray-600', previewNotice && 'max-md:hidden')}>
+                                        {documents.length === 0
+                                            ? 'No document'
+                                            : documents.length === 1
+                                                ? documents[0].name
+                                                : `${documents.length} documents (scroll through)`}
                                     </span>
                                 </div>
                             </div>
@@ -1072,14 +784,14 @@ export default function DocumentViewer({
                             disabled={!canClose}
                             title={canClose ? undefined : (indexStatus === 'indexing' ? 'Attachments are being indexed - please wait or press Stop' : undefined)}
                             className={cn(
-                                "rounded-full p-2 shrink-0 transition",
+                                "rounded-full p-1 shrink-0 transition",
                                 canClose
                                     ? "text-gray-400 hover:bg-gray-100 hover:text-gray-600"
                                     : "text-gray-300 cursor-not-allowed"
                             )}
                             aria-label="Close"
                         >
-                            <X size={16} />
+                            <X size={14} />
                         </button>
                     </div>
                     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
@@ -1089,12 +801,13 @@ export default function DocumentViewer({
                             className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#d1d5db] w-full"
                         >
                             {!hasDocuments ? (
-                                <div className="flex flex-col items-center justify-center h-full min-h-[280px] gap-2 text-gray-400 text-sm">
-                                    <FileText size={40} className="opacity-50" />
-                                    <p>No documents. Add a document to open attachments.</p>
+                                <div className="flex flex-col items-center justify-center h-full min-h-[200px] gap-2 text-gray-400 text-sm">
+                                    <FileText size={32} className="opacity-50" />
+                                    <p>No documents. Click &quot;Add document&quot; to open attachments.</p>
+                                    <p className="text-xs">The assistant can then respond based on their content.</p>
                                 </div>
                             ) : (
-                                <div className="min-h-full flex flex-col items-center py-6 px-4 gap-6">
+                                <div className="min-h-full flex flex-col items-center py-4 px-2 gap-6">
                                     {documents.map((doc, index) => {
                                         const isImg = doc.mimeType?.startsWith('image/') && doc.content?.startsWith('data:');
                                         const htmlContent = isHtmlDocument(doc) ? extractHtmlContent(doc.content ?? '') : null;
@@ -1102,43 +815,53 @@ export default function DocumentViewer({
                                         const mdHtml = isMarkdownDocument(doc) && doc.content
                                             ? `<div class="markdown-body">${renderMarkdownDocument(doc.content)}</div>`
                                             : null;
-                                        const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html><head>${markdownFrameHead()}<meta charset="utf-8"/>${markdownFrameSheet('auto')}<style>.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;}</style></head><body>${mdHtml}</body></html>` : null);
-                                        const sheetPathOverlay = sheetPathOf(doc);
-                                        const showPdfOverlay = isPdfWithData(doc);
-                                        const showDocxOverlay = isDocxWithData(doc);
-                                        const showAsDocumentOverlay = !!sheetPathOverlay || showPdfOverlay || showDocxOverlay || !!displayHtml;
+                                        // Force the LIGHT markdown theme: the plain
+                                        // github-markdown.css auto-switches to dark via
+                                        // prefers-color-scheme, so a dark OS/desktop rendered
+                                        // the report on a dark page. The -light variant + an
+                                        // explicit color-scheme keeps it white everywhere.
+                                        const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html data-color-mode="light" data-light-theme="light"><head>${markdownFrameHead()}<meta charset="utf-8"/><meta name="color-scheme" content="light"/>${markdownFrameSheet()}<style>:root{color-scheme:light}html,body{background:#fff}.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;background:#fff;color:#1f2328;}</style></head><body>${mdHtml}</body></html>` : null);
+                                        const sheetPath = sheetPathOf(doc);
+                                        const showPdf = isPdfWithData(doc);
+                                        const showDocx = isDocxWithData(doc);
+                                        const showAsDocument = !!sheetPath || showPdf || showDocx || !!displayHtml;
                                         return (
                                             <div
                                                 key={`${doc.id}-${index}`}
                                                 className={cn(
                                                     'flex justify-center',
-                                                    sheetPathOverlay ? 'w-full' : showAsDocumentOverlay ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
+                                                    // A workbook uses the panel's whole width, as a spreadsheet program does;
+                                                    // a page-like document keeps its reading width.
+                                                    sheetPath ? 'w-full' : showAsDocument ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
                                                 )}
                                                 data-document-id={doc.id}
                                             >
                                                 <div
                                                     className={cn(
                                                         'box-border rounded-sm flex flex-col',
-                                                        sheetPathOverlay ? 'w-full p-2 pt-0 bg-transparent' : showAsDocumentOverlay ? 'w-full min-h-[calc(100vh-8rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm'
+                                                        sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm',
                                                     )}
-                                                    style={showAsDocumentOverlay ? undefined : {
+                                                    style={showAsDocument ? undefined : {
                                                         backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 297mm, rgba(0,0,0,0.06) 297mm, rgba(0,0,0,0.06) 298mm)',
                                                     }}
                                                 >
-                                                    <div className="text-xs text-gray-400 font-mono mb-2 shrink-0">
-                                                        {doc.name}
+                                                    <div className="text-[10px] text-gray-400 font-mono mb-2 shrink-0 flex items-center justify-between gap-2">
+                                                        <span>{doc.name}</span>
+                                                        {onInsertSelection && (
+                                                            <span className="text-[9px] text-gray-400" title="Select text → colored attachment to chat">Select → Attachment</span>
+                                                        )}
                                                     </div>
-                                                    {sheetPathOverlay ? (
-                                                        <div className="min-h-[320px] flex flex-col" style={{ height: sheetCardHeightPx(contentHeight, SHEET_CARD_CHROME_OVERLAY_PX) }}>
+                                                    {sheetPath ? (
+                                                        <div className="min-h-[320px] flex flex-col" style={{ height: sheetCardHeightPx(contentHeight, SHEET_CARD_CHROME_DOCK_PX) }}>
                                                             <SpreadsheetViewer
-                                                                variant="embedded"
-                                                                filePath={sheetPathOverlay}
-                                                                title={doc.name}
-                                                                onDownload={onDownload ?? (() => {})}
-                                                                onUnavailable={() => markUnreadable(doc.id, sheetPathOverlay)}
-                                                                onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
-                                                                onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPathOverlay, doc.name) : undefined}
-                                                            />
+                                                            variant="embedded"
+                                                            filePath={sheetPath}
+                                                            title={doc.name}
+                                                            onDownload={onDownload ?? (() => {})}
+                                                            onUnavailable={() => markUnreadable(doc.id, sheetPath)}
+                                                            onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
+                                                            onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPath, doc.name) : undefined}
+                                                        />
                                                         </div>
                                                     ) : isWorkbookPending(doc) ? (
                                                         <WorkbookPending fallback={textView(doc)} />
@@ -1146,7 +869,7 @@ export default function DocumentViewer({
                                                         <div className="flex flex-1 min-h-0 items-center justify-center">
                                                             <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
                                                         </div>
-                                                    ) : showPdfOverlay ? (
+                                                    ) : showPdf ? (
                                                         <PdfWithHighlights
                                                             src={pdfDataUrl(doc)}
                                                             title={doc.name}
@@ -1157,7 +880,7 @@ export default function DocumentViewer({
                                                             content={doc.content}
                                                             onInsertSelection={onInsertSelection}
                                                         />
-                                                    ) : showDocxOverlay ? (
+                                                    ) : showDocx ? (
                                                         <DocxMammothViewer
                                                             doc={doc}
                                                             onInsertSelection={onInsertSelection}
@@ -1184,38 +907,37 @@ export default function DocumentViewer({
                         </div>
                     </div>
                 </div>
+
                 <div
                     className={cn(
                         'absolute top-0 right-0 bottom-0 z-10 flex flex-col border-l border-gray-200 overflow-hidden bg-white shadow-[-4px_0_12px_rgba(0,0,0,0.08)]',
                         'transition-[width] duration-300 ease-out',
-                        listExpanded ? 'w-[320px]' : 'w-12'
+                        listExpanded ? 'w-[280px]' : 'w-12'
                     )}
                 >
                     {listExpanded ? (
                         <>
-                            <div className="flex h-14 items-center justify-between border-b border-gray-100 px-5 shrink-0">
-                                <span className="text-sm font-semibold text-gray-700">Document list</span>
+                            <div className="flex h-12 items-center justify-between border-b border-gray-100 px-4 shrink-0">
+                                <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                                    Document list
+                                </span>
                                 <button
                                     type="button"
                                     onClick={() => setListExpanded(false)}
-                                    className="rounded p-2 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+                                    className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition"
                                     title="Collapse list"
                                     aria-label="Collapse list"
                                 >
-                                    <ChevronRight size={18} />
+                                    <ChevronRight size={16} />
                                 </button>
                             </div>
-                            <div
-                                className={cn(
-                                    'flex-1 overflow-y-auto px-5 py-4 flex flex-col gap-3 min-h-0 min-w-0'
-                                )}
-                            >
+                            <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-2 min-h-0 min-w-0">
                                 <button
                                     type="button"
                                     onClick={() => fileInputRef.current?.click()}
-                                    className="flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-3 text-left text-sm font-medium text-gray-700 hover:border-blue-200 hover:bg-blue-50/50 transition"
+                                    className="flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-left text-[13px] font-medium text-gray-700 hover:border-blue-200 hover:bg-blue-50/50 transition"
                                 >
-                                    <Plus size={16} />
+                                    <Plus size={14} />
                                     Add document
                                 </button>
                                 <input
@@ -1230,35 +952,39 @@ export default function DocumentViewer({
                                     <div
                                         key={`${doc.id}-${index}`}
                                         className={cn(
-                                            'flex items-center gap-2 rounded-xl border px-4 py-3 transition cursor-pointer',
-                                            selectedId === doc.id ? 'border-blue-200 bg-blue-50/50' : 'border-gray-100 bg-gray-50'
+                                            'flex items-center gap-2 rounded-xl border px-3 py-2.5 transition cursor-pointer',
+                                            selectedId === doc.id
+                                                ? 'border-blue-200 bg-blue-50/50 ring-1 ring-blue-50'
+                                                : 'border-gray-100 bg-gray-50 hover:border-gray-200'
                                         )}
                                         onClick={() => setSelectedId(doc.id)}
                                     >
-                                        <FileText size={16} className="shrink-0 text-gray-500" />
-                                        <span className="flex-1 truncate text-sm font-medium text-gray-900">{doc.name}</span>
+                                        <FileText size={14} className="shrink-0 text-gray-500" />
+                                        <span className="flex-1 truncate text-[13px] font-medium text-gray-900" title={doc.name}>
+                                            {doc.name}
+                                        </span>
 {onLearnDocument && (
-                                                <button
-                                                    type="button"
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') onLearnDocument(doc.name);
-                                                    }}
-                                                    disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}
-                                                    className="rounded p-1.5 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"
-                                                    title={learnStates?.[doc.name] === 'learned' ? 'Learned into long-term memory' : 'Learn this document into long-term memory'}
-                                                    aria-label={`Learn ${doc.name}`}
-                                                >
-                                                    {learnStates?.[doc.name] === 'learning'
-                                                        ? <Loader2 size={14} className="animate-spin text-violet-600" />
-                                                        : learnStates?.[doc.name] === 'learned'
-                                                            ? <Check size={14} className="text-emerald-600" />
-                                                            : indexStatus === 'indexing'
-                                                                ? <Loader2 size={14} className="animate-spin text-amber-500/70" />
-                                                                : <GraduationCap size={14} />}
-                                                </button>
-                                            )}
                                             <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    if ((learnReady || indexStatus === 'ready') && learnStates?.[doc.name] !== 'learning') onLearnDocument(doc.name);
+                                                }}
+                                                disabled={!(learnReady || indexStatus === 'ready') || learnStates?.[doc.name] === 'learning'}
+                                                className="rounded p-1 text-amber-500 hover:text-amber-300 hover:bg-amber-500/10 hover:scale-125 transition-all disabled:opacity-45 disabled:text-gray-500 disabled:hover:scale-100 disabled:hover:bg-transparent"
+                                                title={learnStates?.[doc.name] === 'learned' ? 'Learned into long-term memory' : 'Learn this document into long-term memory'}
+                                                aria-label={`Learn ${doc.name}`}
+                                            >
+                                                {learnStates?.[doc.name] === 'learning'
+                                                    ? <Loader2 size={12} className="animate-spin text-violet-600" />
+                                                    : learnStates?.[doc.name] === 'learned'
+                                                        ? <Check size={12} className="text-emerald-600" />
+                                                        : indexStatus === 'indexing'
+                                                            ? <Loader2 size={12} className="animate-spin text-amber-500/70" />
+                                                            : <GraduationCap size={12} />}
+                                            </button>
+                                        )}
+                                        <button
                                             type="button"
                                             onClick={(e) => {
                                                 e.stopPropagation();
@@ -1268,32 +994,34 @@ export default function DocumentViewer({
                                                     setSelectedId(next?.id ?? null);
                                                 }
                                             }}
-                                            className="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600"
+                                            className="rounded p-1 text-gray-400 hover:bg-red-50 hover:text-red-600 transition"
                                             aria-label={`Remove ${doc.name}`}
                                         >
-                                            <Trash2 size={14} />
+                                            <Trash2 size={12} />
                                         </button>
                                     </div>
                                 ))}
                             </div>
                         </>
                     ) : (
-                        <div className="flex flex-col items-center py-4 gap-2 h-full bg-white">
+                        <div className="flex flex-col items-center py-3 gap-2 h-full bg-white">
                             <button
                                 type="button"
                                 onClick={() => setListExpanded(true)}
-                                className="flex flex-col items-center gap-2 rounded-lg p-2 text-gray-600 hover:bg-gray-300 hover:text-gray-800 transition w-full"
+                                className="flex flex-col items-center gap-1.5 rounded-lg p-2 text-gray-600 hover:bg-gray-300 hover:text-gray-800 transition w-full"
                                 title="Show document list"
                                 aria-label="Show document list"
                             >
-                                <ChevronLeft size={20} />
-                                <List size={18} />
-                                <span className="text-[10px] font-medium uppercase tracking-wider" style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}>
+                                <ChevronLeft size={18} />
+                                <List size={16} />
+                                <span className="text-[9px] font-medium uppercase tracking-wider" style={{ writingMode: 'vertical-rl', textOrientation: 'mixed' }}>
                                     List
                                 </span>
                             </button>
                             {documents.length > 0 && (
-                                <span className="text-xs text-gray-500 tabular-nums">{documents.length}</span>
+                                <span className="text-[10px] text-gray-400 tabular-nums">
+                                    {documents.length}
+                                </span>
                             )}
                         </div>
                     )}

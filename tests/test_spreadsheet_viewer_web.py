@@ -27,7 +27,9 @@ MUTATIONS, each turns the named test red:
 - add dangerouslySetInnerHTML, bind a window keydown, drop vaf-doc-paper -> test_viewer_static_rules;
 - drop path from sidebar_documents_restored, leave an inline viewer list, put the chip after
   the download fallback -> test_page_wiring;
-- embed only in the dock chain -> test_document_viewer_embeds_in_both_chains;
+- drop `onUnavailable` from the viewer's workbook card -> test_document_viewer_embeds_a_workbook;
+- a `mode` prop or an overlay layout back in the viewer, or `mode=` on the page's element
+  -> test_the_document_viewer_has_one_layout;
 - accept the server's no-path sentence -> test_spreadsheet_path_requires_an_absolute_path;
 - add a field to a dataclass in Python only -> test_the_ts_mirror_matches_the_dataclasses;
 - drop one key from th.json -> test_every_spreadsheet_key_in_every_catalogue;
@@ -936,30 +938,45 @@ def test_page_wiring():
         < chain.index(") : documentViewerState.isOpen ? (")
 
 
-def test_document_viewer_embeds_in_both_chains():
+def test_the_document_viewer_has_one_layout():
+    """The viewer is the docked panel and nothing else: no layout chosen by a prop, and the
+    page renders it without one. MUTATION: `mode?: 'overlay' | 'dock'` back in the props, or
+    `mode="dock"` back on the page's element - red."""
     src = _src(DOCVIEW)
-    assert src.count('variant="embedded"') == 2
-    for name in ("sheetPath", "sheetPathOverlay"):
-        branch = src.index(f"{{{name} ? (")
-        assert branch < src.index("isWorkbookPending(doc) ? (", branch) < src.index("PdfWithHighlights\n", branch), name
-    # Each chain once, and once for the list's room beside a workbook card.
-    assert src.count("sheetPathOf(doc)") == 3
+    assert "overlay" not in src.lower()
+    assert "mode?:" not in src and "mode ===" not in src
+    body = src[src.index("export default function DocumentViewer("):]
+    assert len(re.findall(r"^    return \(", body, re.M)) == 1
+    page = _src(PAGE)
+    assert page.count("<DocumentViewer\n") == 1
+    element = page[page.index("<DocumentViewer\n"):]
+    element = element[:re.search(r"\n\s*/>\n", element).end()]
+    assert "isOpen={documentViewerState.isOpen}" in element and "learnStates={learnDocStates}" in element
+    assert "mode=" not in element, element
+
+
+def test_document_viewer_embeds_a_workbook():
+    src = _src(DOCVIEW)
+    assert src.count('variant="embedded"') == 1
+    branch = src.index("{sheetPath ? (")
+    assert branch < src.index("isWorkbookPending(doc) ? (", branch) < src.index("PdfWithHighlights\n", branch)
+    # Once in the document chain, and once for the list's room beside a workbook card.
+    assert src.count("sheetPathOf(doc)") == 2
     # A workbook the viewer may not read (403, 404) falls back to its text, as before.
     assert "onUnavailable={() => markUnreadable(doc.id, sheetPath)}" in src
-    assert "onUnavailable={() => markUnreadable(doc.id, sheetPathOverlay)}" in src
     assert "return path !== null && unreadableSheets.get(doc.id) === path ? null : path;" in src
     # The wait for the path ends: after it the text is shown.
     assert "setTimeout(() => setExpired(true), WORKBOOK_PENDING_MS)" in src
     # The text view after the wait is the document's own, with its identity.
-    assert src.count("<WorkbookPending fallback={textView(doc)} />") == 2
+    assert src.count("<WorkbookPending fallback={textView(doc)} />") == 1
     assert "if (expired) return <>{fallback}</>;" in src
-    assert src.count("textView(doc)") == 4
+    assert src.count("textView(doc)") == 2
     assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(doc\.content \? \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
     # The placeholder is outside the selectable text.
     assert '<p className="m-0 text-sm text-gray-500 select-none">(No text content)</p>' in src
     assert "{getContentWithHighlightsForDoc(doc) ?? doc.content}" in src
     # Select, then attach: the selected cell goes to the chat, read-only.
-    assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 2
+    assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 1
     assert "doc.path === undefined && !!doc.data && isSpreadsheetFile(doc.name || '')" in src
     assert ".xlsx,.xlsm," in src[src.index("const FILE_ACCEPT"):]
 
@@ -1148,25 +1165,21 @@ def test_the_fill_counts_the_rows_left_after_the_frozen_band_is_cut():
 
 
 def test_the_document_viewer_gives_a_workbook_the_whole_panel():
-    """A workbook card in the Document Viewer (dock and overlay) has no paper width cap and
-    is as tall as the content area measures, not the window's 100vh; PDF, DOCX, HTML and
-    paper cards keep their classes. MUTATION: keep max-w-4xl for sheets - red."""
+    """A workbook card in the Document Viewer has no paper width cap and is as tall as the
+    content area measures, not the window's 100vh; PDF, DOCX, HTML and paper cards keep their
+    classes. MUTATION: keep max-w-4xl for sheets - red."""
     src = _src(DOCVIEW)
-    for name, chrome in (("sheetPath", "SHEET_CARD_CHROME_DOCK_PX"),
-                         ("sheetPathOverlay", "SHEET_CARD_CHROME_OVERLAY_PX")):
-        document = "showAsDocument" if name == "sheetPath" else "showAsDocumentOverlay"
-        assert f"{name} ? 'w-full' : {document} ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'" in src
-        assert f"{name} ? 'w-full p-2 pt-0 bg-transparent' : {document} ? 'w-full min-h-[calc(100vh-" in src
-        box = src[src.index(f"{{{name} ? (\n"):]
-        box = box[:box.index("<SpreadsheetViewer")]
-        assert f"style={{{{ height: sheetCardHeightPx(contentHeight, {chrome}) }}}}" in box
-        assert "100vh" not in box and "min-h-[320px]" in box
+    assert "sheetPath ? 'w-full' : showAsDocument ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'" in src
+    assert "sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-" in src
+    box = src[src.index("{sheetPath ? (\n"):]
+    box = box[:box.index("<SpreadsheetViewer")]
+    assert "style={{ height: sheetCardHeightPx(contentHeight, SHEET_CARD_CHROME_DOCK_PX) }}" in box
+    assert "100vh" not in box and "min-h-[320px]" in box
     assert "const observer = new ResizeObserver(measure);" in src
     # The open list keeps its width free beside a workbook card, which spans the panel.
     assert "listExpanded && hasSheetCard && 'lg:pr-[280px]'" in src
-    assert "listExpanded && hasSheetCard && 'md:pr-[320px]'" in src
     assert "const hasSheetCard = documents.some(doc => sheetPathOf(doc) !== null);" in src
-    assert "}, [mode, isOpen, hasDocuments]);" in src
+    assert "}, [isOpen, hasDocuments]);" in src
     assert _js("[x.sheetCardHeightPx(900, 64), x.sheetCardHeightPx(0, 64), x.sheetCardHeightPx(300, 64)]") == [
         836, 320, 320]
 

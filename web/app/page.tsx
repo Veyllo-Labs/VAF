@@ -12776,7 +12776,6 @@ function VAFDashboardContent() {
                                     isOpen={documentViewerState.isOpen}
                                     onClose={handleDocumentViewerClose}
                                     title={tMain('documentViewerTitle')}
-                                    mode="dock"
                                     documents={documentViewerState.documents}
                                     onAddFiles={handleDocumentViewerAddFiles}
                                     onRemoveDocument={handleDocumentViewerRemove}

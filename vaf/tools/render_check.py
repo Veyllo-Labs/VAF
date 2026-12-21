@@ -28,7 +28,7 @@ import base64
 import os
 from typing import Optional
 
-from vaf.core.arg_preview import redact
+from vaf.core.arg_preview import TRUNCATION_MARK, redact
 from vaf.core.browser_render import REMOTE_REQUESTS_MAX
 from vaf.tools.base import BaseTool
 
@@ -37,6 +37,11 @@ from vaf.tools.base import BaseTool
 # rendered text. The report is fitted to that size here instead, so nothing is cut blind.
 _REPORT_MAX = 8000
 _TEXT_CUT = "\n[... rendered text cut to fit the report ...]"
+_HEAD_CUT = "\n[... report cut to fit ...]"
+# The head's fixed fields, so no single one can take the budget: a target is the caller's
+# input and is never cut in the answer itself, only in this line.
+_URL_LINE_MAX = 2048
+_TITLE_MAX = 300
 
 
 class RenderCheckTool(BaseTool):
@@ -184,20 +189,46 @@ class RenderCheckTool(BaseTool):
             text_block = ("\nRendered text: EMPTY - the page produced no visible text "
                           "(blank page, render failure, or purely graphical content).")
 
-        # One budget for the whole report, the coder's history cut: lines of the long
-        # lists give way first, so the rendered text (the proof the page shows what it
-        # should) is the last thing cut, and then visibly.
+        # Prepared once: the trimming below rebuilds the head per step and must not scrub
+        # every item again each time. Addresses go through the shared credential scrubber,
+        # since a page signed in with the user's own browser state sends tokens in query
+        # strings and this text lands in the model's context and the stored chat.
+        def _scrub(s) -> str:
+            return redact(str(s))[0]
+
+        def _capped(s: str, limit: int) -> str:
+            return s if len(s) <= limit else s[:limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
+
+        view = {
+            "url": _capped(_scrub(r.get("url", "")), _URL_LINE_MAX),
+            "title": _capped(str(r.get("title") or ""), _TITLE_MAX),
+            "page_errors": list(r.get("page_errors") or []),
+            "failed_requests": [_scrub(f) for f in (r.get("failed_requests") or [])],
+            "remote_requests": (None if r.get("remote_requests") is None
+                                else [_scrub(u) for u in r.get("remote_requests")]),
+            "console": list(r.get("console") or []),
+        }
+
+        # One budget for the whole report, the coder's history cut, and a hard one: lines
+        # of the long lists give way first (console, then requests to other hosts, failed
+        # requests, page errors), then the rendered text (the proof the page shows what it
+        # should), and a head that still does not fit is cut itself. Every cut is visible.
         shown = {"page_errors": 20, "failed_requests": 30, "remote_requests": 10, "console": 50}
         room = _REPORT_MAX - len(text_block) - 1          # 1: the line break between
-        head = self._head(r, shown, shot_note)
+        head = self._head(r, view, shown, shot_note)
         for key, floor in (("console", 3), ("remote_requests", 3), ("failed_requests", 3),
                            ("page_errors", 5)):
-            while len(head) > room and shown[key] > floor and len(r.get(key) or []) > floor:
-                shown[key] = min(shown[key], len(r.get(key) or [])) - 1
-                head = self._head(r, shown, shot_note)
+            items = view[key] or []
+            while len(head) > room and shown[key] > floor and len(items) > floor:
+                shown[key] = min(shown[key], len(items)) - 1
+                head = self._head(r, view, shown, shot_note)
         if len(head) > room:
-            keep = max(0, _REPORT_MAX - len(head) - 1 - len(_TEXT_CUT))
-            text_block = text_block[:keep] + _TEXT_CUT
+            head_room = _REPORT_MAX - 1 - len(_TEXT_CUT)
+            if len(head) > head_room:
+                head = head[:head_room - len(_HEAD_CUT)] + _HEAD_CUT
+                text_block = _TEXT_CUT
+            else:
+                text_block = text_block[:head_room - len(head)] + _TEXT_CUT
         return head + "\n" + text_block
 
     @staticmethod
@@ -207,37 +238,31 @@ class RenderCheckTool(BaseTool):
             lines.append(f"  - ... and {len(items) - limit} more")
         return lines
 
-    def _head(self, r: dict, shown: dict, shot_note: str) -> str:
-        # Addresses go through the shared credential scrubber: a page signed in with the
-        # user's own browser state sends tokens in query strings, and this text lands in
-        # the model's context and the stored chat.
-        def _scrub(s) -> str:
-            return redact(str(s))[0]
-
-        lines = [f"Rendered: {_scrub(r.get('url', ''))}"]
+    def _head(self, r: dict, view: dict, shown: dict, shot_note: str) -> str:
+        lines = [f"Rendered: {view['url']}"]
         if r.get("rewritten"):
             lines.append(
                 "(localhost was rewritten to host.docker.internal - the sandbox "
                 "browser reached your HOST machine; the server must listen on 0.0.0.0)")
-        if r.get("title"):
-            lines.append(f"Title: {r['title']}")
+        if view["title"]:
+            lines.append(f"Title: {view['title']}")
 
-        errs = r.get("page_errors") or []
+        errs = view["page_errors"]
         lines.append(f"\nPage errors ({len(errs)}):" if errs else "\nPage errors: none")
         lines.extend(self._listed(errs, shown["page_errors"]))
 
-        failed = r.get("failed_requests") or []
+        failed = view["failed_requests"]
         if r.get("failed_requests") is None and "failed_requests" in r:
             lines.append("Failed requests: not measured in this mode")
         elif failed:
             lines.append(f"Failed requests ({len(failed)}):")
-            lines.extend(self._listed([_scrub(f) for f in failed], shown["failed_requests"]))
+            lines.extend(self._listed(failed, shown["failed_requests"]))
         else:
             lines.append("Failed requests: none")
 
         # Absent key: a dict from elsewhere claims nothing, so nothing is printed.
         if "remote_requests" in r:
-            remote = r.get("remote_requests")
+            remote = view["remote_requests"]
             if remote is None:
                 lines.append("Requests to other hosts: not measured in this mode")
             elif remote:
@@ -245,13 +270,13 @@ class RenderCheckTool(BaseTool):
                 count = (f"{len(remote)} or more" if len(remote) >= REMOTE_REQUESTS_MAX
                          else str(len(remote)))
                 lines.append(f"Requests to other hosts ({count}):")
-                lines.append("Load these only if the task asks; otherwise use system fonts "
-                             "and project files.")
-                lines.extend(self._listed([_scrub(u) for u in remote], shown["remote_requests"]))
+                lines.append("  Load these only if the task asks; else use system fonts and "
+                             "project files.")
+                lines.extend(self._listed(remote, shown["remote_requests"]))
             else:
                 lines.append("Requests to other hosts: none")
 
-        console = r.get("console") or []
+        console = view["console"]
         if console:
             lines.append(f"Console ({len(console)}):")
             lines.extend(self._listed(console, shown["console"]))

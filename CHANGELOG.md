@@ -121,8 +121,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The page check (`render_check`) now lists the requests a page sends to another server
   (a web font, a CDN script, an embed), so the coder notices when a site it wrote would
   contact a third party, and the coder is now told to load nothing from other servers
-  unless the task asks for it. Tokens and passwords in the addresses the check reports
-  are hidden, and a long report keeps the page's rendered text in the coder's history.
+  unless the task asks for it. In the addresses the check reports, passwords and values
+  named as a token, secret or API key are hidden (other signed parameters, such as a
+  signature or a bare `key=`, are not). A long report is shortened list by list, so the
+  page's text is not cut off.
 - When the server refuses a change in the tool, skill, workflow or MCP editors, the trusted
   sources, a model download, an automation or speech input, the reason is said in the
   interface language, with the server's detail where it adds something. The skill editor

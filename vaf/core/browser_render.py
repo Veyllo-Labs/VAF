@@ -94,16 +94,17 @@ def _url_host(url) -> Optional[str]:
     return (parts.hostname or "").rstrip(".")      # hostname is lower-cased already, never raises
 
 
-def _shown_url(url) -> str:
-    """A request URL as the report lists it: without its user part, so the line names
-    the host the request went to and not a name the page put in front of an @; cut to
-    200 characters."""
+def _shown_url(url, limit: int = 200) -> str:
+    """A URL as the report names it: without its user part, so the line names the host
+    the request went to and not a name (or a token) the page put in front of an @; cut
+    to `limit` characters."""
     text = str(url)
     cut = text[:_PARSE_MAX]
     # Before parsing: a cut inside the authority can end in an open "[" of an IPv6 host,
     # which the parser refuses, and the raw text would name the user part again.
     if len(text) > _PARSE_MAX and _authority_runs_past(cut):
-        return cut[:cut.find("//")][:24].lower() + "//" + _HOST_NOT_READ.format(_PARSE_MAX)
+        return (cut[:cut.find("//")][:24].lower() + "//"
+                + _HOST_NOT_READ.format(_PARSE_MAX))[:limit]
     try:
         parts = urlsplit(cut)
         if "@" in parts.netloc:
@@ -113,7 +114,7 @@ def _shown_url(url) -> str:
                 text = text[:at] + host + text[at + len(parts.netloc):]
     except ValueError:
         pass
-    return text[:200]
+    return text[:limit]
 
 
 def _is_loopback_name(host: str) -> bool:
@@ -195,8 +196,9 @@ def render_page(target: str, user_scope_id: Optional[str] = None,
     Never raises. BLOCKING (CDP, load wait): call from a worker thread.
     Answer keys: ok, busy, error, requested, url, rewritten, title, text,
     console, page_errors, failed_requests, remote_requests, screenshot_b64.
-    url is the target as requested, or the committed address when the page
-    moved (a redirect, a script navigation). remote_requests: distinct request
+    url is the target as requested, or, when the page moved (a redirect, a
+    script navigation), the address of the document title and text were read
+    from, without its user part. remote_requests: distinct request
     URLs (first REMOTE_REQUESTS_MAX, without their user part, each cut to 200
     characters) whose host is neither the page's own nor a loopback name. The
     page's own host is the one its main frame committed; the navigation that
@@ -419,7 +421,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             ev = await asyncio.wait_for(
                 client.send.Runtime.evaluate(
                     params={"expression":
-                            "JSON.stringify({t: document.title,"
+                            "JSON.stringify({t: document.title, u: location.href,"
                             " x: document.body ? document.body.innerText : ''})",
                             "returnByValue": True},
                     session_id=sid), 15)
@@ -427,6 +429,11 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                 payload = json.loads((ev.get("result") or {}).get("value") or "{}")
             except Exception:
                 payload = {}
+            # The address belongs to the document the title and text were read from: taken
+            # here, before the screenshot, so a document committing during it cannot pair
+            # its address with the previous one's text.
+            moved = nav["moved"]
+            final = str(payload.get("u") or nav["final"])
             res["title"] = str(payload.get("t", ""))[:300]
             text = str(payload.get("x", "")).strip()
             if len(text) > max_text:
@@ -446,8 +453,9 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                     _note_remote(shown)
             res["remote_requests"] = list(remote)
             # The requested target stays the name unless the page moved: Chromium's
-            # committed address is percent-encoded and would rename an unmoved page.
-            res["url"] = nav["final"][:_FINAL_URL_MAX] if nav["moved"] else url
+            # committed address is percent-encoded and would rename an unmoved page. A
+            # moved page's address is the page's choice, so its user part is dropped.
+            res["url"] = _shown_url(final, _FINAL_URL_MAX) if moved else url
             # Park: the probe leaves the browser the way it found it - a page
             # that keeps animating with nobody watching is the 1027% incident.
             try:

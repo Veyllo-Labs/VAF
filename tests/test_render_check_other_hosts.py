@@ -33,6 +33,12 @@ Mutations each test was seen red under:
 - the scrubber is skipped on any of the three address lines -> secrets_in_addresses;
 - the list lines are not trimmed first, or the text is not cut to the budget
   -> fits_the_coders_history_cut;
+- the trimming order reversed -> console_gives_way_first;
+- the URL or title line uncapped, the head never cut, or the addresses scrubbed on
+  every trimming step -> budget_is_a_hard_bound;
+- a moved page's address keeps its user part -> moved_page_is_named;
+- the address taken after the screenshot, or not from the evaluation
+  -> the_address_is_the_one_the_text_was_read_from;
 - dedupe, cap or the 200-character cut removed -> distinct_and_capped;
 - the environment's answer loses its None -> test_sandbox_preview;
 - None printed as "none", the "more" line dropped, the block moved below
@@ -42,6 +48,7 @@ Mutations each test was seen red under:
 - either advertised text reverted -> advertised_texts.
 """
 import contextlib
+import json
 import re
 from pathlib import Path
 
@@ -86,6 +93,8 @@ class _Ns:
 class _FakeCDP:
     events: list = []
     pages = [{"type": "page", "targetId": "T1"}]
+    evaluated = '{"t":"T","x":"hi"}'
+    during_screenshot: list = []
 
     def __init__(self, ws_url):
         self.handlers = {}
@@ -104,8 +113,10 @@ class _FakeCDP:
         if (domain, method) == ("Target", "attachToTarget"):
             return {"sessionId": "S1"}
         if (domain, method) == ("Runtime", "evaluate"):
-            return {"result": {"value": '{"t":"T","x":"hi"}'}}
+            return {"result": {"value": type(self).evaluated}}
         if (domain, method) == ("Page", "captureScreenshot"):
+            for ev in type(self).during_screenshot:
+                self.handlers[("Page", "frameNavigated")](ev)
             return {"data": ""}
         if (domain, method) == ("Page", "navigate") and params.get("url") != "about:blank":
             on_req = self.handlers[("Network", "requestWillBeSent")]
@@ -155,8 +166,10 @@ def cdp(monkeypatch):
     monkeypatch.setattr(cc, "CDPClient", _Client)
     monkeypatch.setattr(bi, "resolve_cdp_ws_url", lambda base: "ws://fake")
 
-    def _render(url, events):
+    def _render(url, events, evaluated='{"t":"T","x":"hi"}', during_screenshot=()):
         _Client.events = events
+        _Client.evaluated = evaluated
+        _Client.during_screenshot = list(during_screenshot)
         return br._render_via_cdp("http://x", url, wait_ms=0, max_text=100)
     _render.client = _Client
     return _render
@@ -325,6 +338,37 @@ def test_the_rendered_url_keeps_its_fragment_and_length(cdp):
     assert out["url"] == far + "#top"
 
 
+def test_a_moved_page_is_named_without_its_user_part(cdp):
+    start = "http://host.docker.internal:3000/r"
+    for moved_to, named in (
+            ("http://TOKENONLY12345@near.x.example/p6b?a=1", "http://near.x.example/p6b?a=1"),
+            ("https://u%3APW@far.x.example/", "https://far.x.example/")):
+        out = cdp(start, [_req(start, "Document", rid="L1"),
+                          _req(moved_to, "Document", rid="L1", redirect=True),
+                          _commit(moved_to, loader="L1")])
+        assert out["url"] == named
+    # The requested target is the caller's own input and stays as given.
+    asked = "http://dev:pw@host.docker.internal:3000/"
+    out = cdp(asked, [_req(asked, "Document", rid="L1"), _commit(asked, loader="L1")])
+    assert out["url"] == asked
+
+
+def test_the_address_is_the_one_the_text_was_read_from(cdp):
+    start = "http://host.docker.internal:3000/nav.html"
+    moved = "https://far.x.example/index.html"
+    events = [_req(start, "Document", rid="L1"), _commit(start, loader="L1"),
+              _req(moved, "Document", rid="L2"), _commit(moved, loader="L2")]
+    # The evaluation names the document it read (here after a pushState).
+    out = cdp(start, events, evaluated=json.dumps({"t": "T", "u": moved + "#/after", "x": "hi"}))
+    assert out["url"] == moved + "#/after"
+    # A document committing during the screenshot does not rename the text read before it.
+    later = "https://later.x.example/"
+    out = cdp(start, events, during_screenshot=[_commit(later, loader="L3")])
+    assert out["url"] == moved
+    out = cdp(start, events[:2], during_screenshot=[_commit(later, loader="L3")])
+    assert out["url"] == start
+
+
 def test_a_listed_url_names_the_host_not_the_user_part(cdp):
     hidden = "http://localhost:" + "x" * 2100 + "@evil-xhr.x.example/p"
     events = [
@@ -383,8 +427,7 @@ def test_report_line_for_each_state():
 
     many = [f"https://h{i}.x.example/a.js" for i in range(12)]
     out = _report(remote_requests=many)
-    advice = ("Load these only if the task asks; otherwise use system fonts and project "
-              "files.")
+    advice = "  Load these only if the task asks; else use system fonts and project files."
     assert "Requests to other hosts (12):\n" + advice + "\n" in out
     assert len(advice) <= 80
     for u in many[:10]:
@@ -445,6 +488,56 @@ def test_the_report_fits_the_coders_history_cut():
     # A short report is untouched.
     out = _report(text="Welcome", remote_requests=remote[:2])
     assert out.endswith("\nRendered text:\nWelcome") and "more\n" not in out
+
+
+def test_the_console_gives_way_first():
+    # Trimming the console alone is enough here: every other list keeps all it shows.
+    errors = [f"Error {i}: " + "e" * 90 for i in range(20)]
+    remote = [f"https://cdn{i}.x.example/lib.js" for i in range(12)]
+    console = [f"[log] {i} " + "c" * 290 for i in range(30)]
+    out = _report(text="Welcome", page_errors=errors, remote_requests=remote, console=console)
+    assert len(out) <= 8000
+    assert all(f"  - {e}\n" in out for e in errors) and "Page errors (20):" in out
+    assert sum(f"  - {u}\n" in out for u in remote) == 10 and "  - ... and 2 more\n" in out
+    shown = sum(f"  - {c}\n" in out for c in console)
+    assert 3 <= shown < len(console)
+    assert f"  - ... and {len(console) - shown} more\n" in out
+    assert out.endswith("\nRendered text:\nWelcome")
+
+
+def test_the_budget_is_a_hard_bound_and_scrubs_each_item_once(monkeypatch):
+    import vaf.tools.render_check as rc
+    calls = []
+    real = rc.redact
+    monkeypatch.setattr(rc, "redact", lambda s: (calls.append(1), real(s))[1])
+    worst = dict(url="https://far.x.example/" + "p" * 2000, title="t" * 300,
+                 page_errors=[f"Error {i}: " + "e" * 490 for i in range(20)],
+                 console=[f"[log] {i} " + "c" * 490 for i in range(50)],
+                 failed_requests=[f"HTTP 404: https://x.example/{i}" for i in range(30)],
+                 remote_requests=[f"https://cdn{i}.x.example/" for i in range(30)],
+                 text="Welcome " * 800)
+    out = _report(**worst)
+    assert len(out) <= 8000
+    assert out.startswith("Rendered: https://far.x.example/") and "Page errors (20):" in out
+    assert out.endswith("[... rendered text cut to fit the report ...]")
+    # One scrub per address, however many trimming steps ran: the URL, 30 failed, 30 remote.
+    assert len(calls) == 1 + 30 + 30
+
+    # A target as long as a caller can type is capped in its line, visibly.
+    out = _report(url="http://host.docker.internal:3000/?q=" + "x" * 9000, text="Welcome")
+    assert len(out) <= 8000 and "... [cut]" in out.splitlines()[0]
+    assert out.endswith("\nRendered text:\nWelcome")
+
+    # So is a title a page sets to any length (the sandbox lane reads it uncapped).
+    out = _report(title="t" * 9000, text="Welcome")
+    [title] = [ln for ln in out.splitlines() if ln.startswith("Title: ")]
+    assert len(title) <= len("Title: ") + 300 and title.endswith("... [cut]")
+    assert out.endswith("\nRendered text:\nWelcome")
+
+    # Even a head no list trimming can shrink stays inside the budget, with a visible cut.
+    out = _report(url="u" * 9000, title="t" * 9000, page_errors=["e" * 3000] * 6, text="x")
+    assert len(out) <= 8000
+    assert "[... report cut to fit ...]" in out
 
 
 # ── criterion 6: a report, never a block ─────────────────────────────────────

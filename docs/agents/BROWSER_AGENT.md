@@ -1545,8 +1545,9 @@ title, page errors (uncaught exceptions), console output, failed network
 requests (HTTP 400+), requests to other hosts, the rendered text, and a
 screenshot saved into the chat workspace (inspect it with `analyze_image` when
 layout matters). It exists for the build-run-inspect-fix loop: write a page,
-render it, read what actually happened, fix, render again. The screenshot is announced with
-`purpose="check"` and the id of the tool call that took it, so the chat shows
+render it, read what actually happened, fix, render again. The screenshot is
+announced with `purpose="check"` and the id of the tool call that took it, so
+the chat shows
 it inside that step (or in the turn's screenshot strip) and not as an
 attachment of the answer; `sandbox_preview` saves through the same method.
 
@@ -1592,20 +1593,28 @@ read", never taken for the page's own.
 
 The page's host is the one its main frame COMMITTED (`Page.frameNavigated`):
 a redirect or a script navigation that commits moves it, and `Rendered:` then
-names the committed address, fragment included. A navigation answered with
-HTTP 204, or one that fails to an error page, commits nothing, so the page
-keeps its host and that navigation's request to another host is listed. An
-unmoved page keeps the target as it was asked for. Every address in the
-report (the `Rendered:` URL, failed requests, requests to other hosts) passes
-through the shared credential scrubber (`vaf.core.arg_preview.redact`), since
-a page signed in with the user's browser state sends tokens in query strings.
+names the address of the document the title and text were read from (read in
+the same evaluation, before the screenshot), fragment included and user part
+dropped. A navigation answered with HTTP 204, or one that fails to an error
+page, commits nothing, so the page keeps its host and that navigation's
+request to another host is listed. An unmoved page keeps the target as it was
+asked for. Every address in the report (the `Rendered:` URL, failed requests,
+requests to other hosts) passes through the shared credential scrubber
+(`vaf.core.arg_preview.redact`), since a page signed in with the user's
+browser state sends tokens in query strings. Its limit is the shared rule's:
+it masks values whose names say pass, secret, token, api_key, access_key or
+private_key, and the password of a `user:password@` part; a signature
+(`sig=`, `X-Amz-Signature=`), an OAuth `code=`, a session id or a bare `key=`
+is not masked.
 
 It is a report, not a failure: the coder's check stays green with it, since a
 task may ask for a CDN library or an embed and a public site always loads from
-other servers. The report is fitted to 8000 characters, the coder's history
-cut for this tool: the long lists (console first, then requests to other
-hosts, failed requests, page errors) give up lines before the rendered text
-does, and text that still does not fit ends in a visible cut mark.
+other servers. The report never exceeds 8000 characters, the coder's history
+cut for this tool: the `Rendered:` URL and the title are capped in their lines
+(2048 and 300 characters), the long lists (console first, then requests to
+other hosts, failed requests, page errors) give up lines before the rendered
+text does, text that still does not fit ends in a visible cut mark, and a head
+that no trimming can bring under the budget is cut itself, visibly.
 
 Named boundaries: WebSocket connections are not counted (they arrive as
 `Network.webSocketCreated`, which the probe does not subscribe to); requests

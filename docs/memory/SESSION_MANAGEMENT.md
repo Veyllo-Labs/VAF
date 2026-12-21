@@ -371,10 +371,17 @@ Every listing of the store (`list`, `list_conversations`, `list_ui`,
 `iter_owned_sessions`, `list_owned`, and with them `vaf.list_sessions`) skips an
 entry it cannot stat or read: a dangling link, a damaged file, a file the key no
 longer opens. It logs that entry once per process as a warning of the
-`vaf.core.session` logger, by file name only (`_report_skipped_entry`). An entry
-deleted between the listing and the read (another connection's delete, the thinking
-GC) is skipped silently. One bad entry therefore never empties a list or ends a web
-connect; the other chats are listed, newest first, as before (`_newest_first`).
+`vaf.core.session` logger, by file name only, on one line (`_report_skipped_entry`).
+The file itself is left as it is. The desktop app writes the warning to the tray's
+debug log (`tray_debug_<date>.log`, see [DEBUGGING.md](../DEBUGGING.md), while
+`debug_logs_enabled` is on, the default); a terminal command prints it on stderr. An
+entry deleted between the listing and the read (another connection's delete, the
+thinking GC) is skipped silently; "deleted" means `lstat` reports it missing, so an
+entry that cannot even be inspected (no search permission on the folder, an I/O
+error) still gets its warning. One bad entry therefore never empties a list or ends
+a web connect; the other chats are listed, newest first, as before
+(`_newest_first`). The archive listings (`list_archived`, `search_archived`) and the
+GC sweep skip such an entry as well, without logging it.
 
 ### Per-turn persistence: tool calls & context summary
 

@@ -25,7 +25,12 @@ MUTATIONS, each turns the named tests red:
   test_vanished_entry_is_skipped_silently;
 - revert `list()`'s per-file except to a bare `continue` ->
   test_damaged_entry_is_listed_around_and_reported;
-- restore `iter_owned_sessions`' own stat loop -> test_owned_walk_shares_the_guard.
+- restore `iter_owned_sessions`' own stat loop -> test_owned_walk_shares_the_guard;
+- revert `iter_owned_sessions`' read except to a bare `continue` ->
+  test_owned_walk_reports_a_damaged_entry;
+- classify "gone" with `os.path.lexists` again (False for ANY OSError) ->
+  test_uninspectable_entry_keeps_the_warning;
+- drop `one_line` from the message arguments -> test_hostile_file_name_stays_one_line.
 """
 import logging
 import os
@@ -130,6 +135,7 @@ def test_dangling_entry_is_reported_once(store, caplog):
     # By file name, never by the full path: the store sits under the person's home.
     assert str(store) not in message
     assert message.isascii()
+    assert all(ord(ch) >= 0x20 for ch in message), repr(message)
 
 
 def test_vanished_entry_is_skipped_silently(store, tmp_path, caplog):
@@ -162,6 +168,58 @@ def test_owned_walk_shares_the_guard(store, caplog):
 
     source = (_REPO / "vaf" / "core" / "session.py").read_bytes().decode("utf-8")
     assert "key=lambda p: p.stat().st_mtime" not in source
+
+
+def test_owned_walk_reports_a_damaged_entry(store, caplog):
+    """The owned walk's READ failure, not only its stat: a damaged regular file is passed
+    over by `list_owned` and named once."""
+    from vaf.core.session import SessionManager
+    _seed(store, OWNED)
+    (store / "damaged-ab12cd34.json").write_bytes(b"\x00not a session{")
+
+    with caplog.at_level(logging.WARNING, logger="vaf.core.session"):
+        rows = SessionManager(storage_dir=store).list_owned(user_scope_id=SCOPE)
+    assert _ids(rows) == [OWNED]
+    assert len(_warnings(caplog, "damaged-ab12cd34.json")) == 1
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX directory permissions that bind the caller")
+def test_uninspectable_entry_keeps_the_warning(store, caplog):
+    """A store that can be read but not searched: every stat and lstat fails with EACCES
+    while the name is still there. That is not a chat deleted mid-scan and must not be
+    hidden at DEBUG."""
+    from vaf.core.session import SessionManager
+    _seed(store, OWNED)
+    mgr = SessionManager(storage_dir=store)
+    os.chmod(store, 0o600)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="vaf.core.session"):
+            assert mgr.list() == []
+    finally:
+        os.chmod(store, 0o700)
+    records = _warnings(caplog, f"{OWNED}.json")
+    assert len(records) == 1 and "PermissionError" in records[0].getMessage()
+
+
+def test_hostile_file_name_stays_one_line(store, caplog):
+    """A file name is chosen by whoever wrote it. A newline in it must not forge a second
+    log line, and an escape sequence must not reach a terminal."""
+    from vaf.core.session import SessionManager
+    _seed(store, OWNED)
+    name = "evil\nERROR forged line\x1b[31m\t.json"
+    try:
+        (store / name).write_bytes(b"\x00not a session{")
+    except (OSError, ValueError):
+        pytest.skip("this platform refuses control characters in a file name")
+
+    with caplog.at_level(logging.WARNING, logger="vaf.core.session"):
+        assert _ids(SessionManager(storage_dir=store).list()) == [OWNED]
+    records = _warnings(caplog, "ERROR forged line")
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert message.isascii()
+    assert all(ord(ch) >= 0x20 for ch in message), repr(message)
 
 
 def test_facade_and_cli_listings_survive_a_dangling_entry(store, monkeypatch, capsys):

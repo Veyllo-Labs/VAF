@@ -246,8 +246,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Fixed
 
 - One unreadable entry in the chat store (a broken link, a damaged file) no longer closes the
-  web app's connection on connect or leaves the chat list empty. The entry is skipped and named
-  once in the log, and the other chats are listed as before. The same applies to the chat
+  web app's connection on connect or leaves the chat list empty. The entry is skipped, left as it
+  is and named once in the log (the desktop app's `tray_debug` log, or the terminal for a
+  command), and the other chats are listed as before. The same applies to the chat
   history lists of the terminal and to `vaf.list_sessions`.
 - The code editor (Code Viewer, the HTML Viewer's source view and the custom tool editor) now
   comes with VAF's web interface instead of being fetched from a public CDN each time it opens,

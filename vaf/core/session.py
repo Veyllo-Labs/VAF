@@ -911,8 +911,8 @@ def _generate_session_id() -> str:
 # store, and a raise there closed the socket for every account. Such an entry is
 # skipped and named once per process; a name deleted between the glob and the stat
 # (another connection's delete, the thinking GC) is the normal case and stays quiet.
-# The set holds one key per distinct bad entry still in the store (a vanished name is
-# never recorded), so it is bounded by the store itself.
+# The set holds one key per distinct bad entry and error class seen in this process;
+# a vanished name is never recorded, and a key is never evicted.
 _REPORTED_STORE_SKIPS: set = set()
 _REPORTED_STORE_SKIPS_LOCK = threading.Lock()
 
@@ -923,22 +923,34 @@ def _report_skipped_entry(path: Path, exc: BaseException) -> None:
     only at DEBUG when the name itself is gone."""
     import logging
     import os
+    from vaf.core.security_events import one_line
     log = logging.getLogger(__name__)
-    if not os.path.lexists(path):
-        log.debug("Session store: entry vanished during a listing: %s", path.name)
+    # Gone means lstat says ENOENT, nothing else: os.path.lexists answers False for ANY
+    # OSError, so a store whose entries cannot be inspected (EACCES on a directory that
+    # can be read but not searched, an I/O error) would pass as "deleted mid-scan".
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        log.debug("Session store: entry vanished during a listing: %s", one_line(path.name))
         return
+    except OSError:
+        pass
     key = (str(path), type(exc).__name__)
     with _REPORTED_STORE_SKIPS_LOCK:
         first = key not in _REPORTED_STORE_SKIPS
         _REPORTED_STORE_SKIPS.add(key)
-    # ASCII only: a log handler with a narrow encoding (cp1252 consoles) must not fail on
-    # a file name, and backslash escapes keep the name recognisable. The detail is the
-    # error's own short text (strerror for an OSError, which never carries the path), capped.
+    # One line and ASCII only. A file name is chosen by whoever wrote it: a newline or
+    # an escape sequence in it must not forge a second log line or recolour a terminal
+    # (`one_line`, also applied to the detail, which may quote the name). A handler with
+    # a narrow encoding (cp1252 consoles) must not fail on it, and backslash escapes keep
+    # it recognisable. The detail is the error's own short text (strerror for an
+    # OSError, which never carries the path), capped.
     detail = str(getattr(exc, "strerror", None) or exc)[:200]
-    args = tuple(str(a).encode("ascii", "backslashreplace").decode("ascii") for a in
+    args = tuple(one_line(a).encode("ascii", "backslashreplace").decode("ascii") for a in
                  (path.name, type(exc).__name__, detail))
     (log.warning if first else log.debug)(
-        "Session store: skipped unreadable entry %s (%s: %s)", *args)
+        "Session store: skipped unreadable entry %s (%s: %s); the file is left as it is, "
+        "the other chats are listed", *args)
 
 
 def _newest_first(paths) -> List[Tuple[float, Path]]:

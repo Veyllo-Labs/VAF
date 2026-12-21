@@ -1595,7 +1595,13 @@ The page's host is the one its main frame COMMITTED (`Page.frameNavigated`):
 a redirect or a script navigation that commits moves it, and `Rendered:` then
 names the address of the document the title and text were read from (read in
 the same evaluation, before the screenshot), fragment included and user part
-dropped. A navigation answered with HTTP 204, or one that fails to an error
+dropped. That evaluation runs in an isolated world, which shares the page's DOM
+but none of its scripts: a page that replaces `JSON.stringify`, `location` or
+the title getter cannot choose the address, title or text the report names. If
+no isolated world can be created, the address is the browser's committed one.
+The address and title lines are each one printable line: a newline, a control
+character or a direction override in them is shown as a `[U+...]` mark, so
+nothing in them can forge the lines below. A navigation answered with HTTP 204, or one that fails to an error
 page, commits nothing, so the page keeps its host and that navigation's
 request to another host is listed. An unmoved page keeps the target as it was
 asked for. Every address in the report (the `Rendered:` URL, failed requests,

@@ -40,6 +40,7 @@ import os
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from vaf.core.arg_preview import TRUNCATION_MARK
 from vaf.core.log_helper import append_domain_log
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
@@ -115,6 +116,15 @@ def _shown_url(url, limit: int = 200) -> str:
     except ValueError:
         pass
     return text[:limit]
+
+
+def _final_address(url) -> str:
+    """A moved page's address for the answer: without its user part, and cut to
+    _FINAL_URL_MAX with a visible mark, so a cut address never reads as complete."""
+    text = _shown_url(url, len(str(url)))
+    if len(text) <= _FINAL_URL_MAX:
+        return text
+    return text[:_FINAL_URL_MAX - len(TRUNCATION_MARK)] + TRUNCATION_MARK
 
 
 def _is_loopback_name(host: str) -> bool:
@@ -418,22 +428,34 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                                    "(the page may still be usable below)")
             await asyncio.sleep(max(0.0, wait_ms / 1000.0))
 
+            # Read in an isolated world: the page's own world can replace JSON.stringify,
+            # location or the title getter and choose what the probe reports (measured: a
+            # page that moved by script answered with the requested address and hid the
+            # move). An isolated world shares the DOM, never the page's script globals.
+            evaluate = {"expression":
+                        "JSON.stringify({t: document.title, u: location.href,"
+                        " x: document.body ? document.body.innerText : ''})",
+                        "returnByValue": True}
+            try:
+                world = await asyncio.wait_for(
+                    client.send.Page.createIsolatedWorld(
+                        params={"frameId": target_id, "worldName": "vaf_render_check"},
+                        session_id=sid), 10)
+                evaluate["contextId"] = int(world["executionContextId"])
+            except Exception:
+                world = None
             ev = await asyncio.wait_for(
-                client.send.Runtime.evaluate(
-                    params={"expression":
-                            "JSON.stringify({t: document.title, u: location.href,"
-                            " x: document.body ? document.body.innerText : ''})",
-                            "returnByValue": True},
-                    session_id=sid), 15)
+                client.send.Runtime.evaluate(params=evaluate, session_id=sid), 15)
             try:
                 payload = json.loads((ev.get("result") or {}).get("value") or "{}")
             except Exception:
                 payload = {}
             # The address belongs to the document the title and text were read from: taken
             # here, before the screenshot, so a document committing during it cannot pair
-            # its address with the previous one's text.
+            # its address with the previous one's text. Without an isolated world the
+            # address is the browser's committed one; the page's own answer never names it.
             moved = nav["moved"]
-            final = str(payload.get("u") or nav["final"])
+            final = str((world is not None and payload.get("u")) or nav["final"])
             res["title"] = str(payload.get("t", ""))[:300]
             text = str(payload.get("x", "")).strip()
             if len(text) > max_text:
@@ -455,7 +477,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             # The requested target stays the name unless the page moved: Chromium's
             # committed address is percent-encoded and would rename an unmoved page. A
             # moved page's address is the page's choice, so its user part is dropped.
-            res["url"] = _shown_url(final, _FINAL_URL_MAX) if moved else url
+            res["url"] = _final_address(final) if moved else url
             # Park: the probe leaves the browser the way it found it - a page
             # that keeps animating with nobody watching is the 1027% incident.
             try:

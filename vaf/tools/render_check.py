@@ -28,7 +28,7 @@ import base64
 import os
 from typing import Optional
 
-from vaf.core.arg_preview import TRUNCATION_MARK, redact
+from vaf.core.arg_preview import TRUNCATION_MARK, neutralize, redact
 from vaf.core.browser_render import REMOTE_REQUESTS_MAX
 from vaf.tools.base import BaseTool
 
@@ -196,16 +196,23 @@ class RenderCheckTool(BaseTool):
         def _scrub(s) -> str:
             return redact(str(s))[0]
 
+        def _one_line(s: str) -> str:
+            # An address or a title is one line of the report: a newline, an escape or a
+            # direction override in it would forge or hide the lines below it.
+            s = neutralize(s)[0]
+            return "".join(f"[U+{ord(c):04X}]" if ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+                           else c for c in s)
+
         def _capped(s: str, limit: int) -> str:
             return s if len(s) <= limit else s[:limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
 
         view = {
-            "url": _capped(_scrub(r.get("url", "")), _URL_LINE_MAX),
-            "title": _capped(str(r.get("title") or ""), _TITLE_MAX),
+            "url": _capped(_one_line(_scrub(r.get("url", ""))), _URL_LINE_MAX),
+            "title": _capped(_one_line(str(r.get("title") or "")), _TITLE_MAX),
             "page_errors": list(r.get("page_errors") or []),
-            "failed_requests": [_scrub(f) for f in (r.get("failed_requests") or [])],
+            "failed_requests": [_one_line(_scrub(f)) for f in (r.get("failed_requests") or [])],
             "remote_requests": (None if r.get("remote_requests") is None
-                                else [_scrub(u) for u in r.get("remote_requests")]),
+                                else [_one_line(_scrub(u)) for u in r.get("remote_requests")]),
             "console": list(r.get("console") or []),
         }
 

@@ -1250,10 +1250,11 @@ def _open_chat(session_mgr, chat_id, user_scope_id):
 
 
 def _unreadable_chat_reason(exc):
-    """Why a chat that exists did not open, in words the person who wrote into it can act
-    on, or None when the kind of failure says nothing more than "cannot be read". Read from
-    the exception's type, never its text: the text of an OSError names the chat file's
-    absolute path, and a parser's names a character position. The kinds are the session
+    """Why a chat that exists did not open and what to do, in words the person who wrote
+    into it can act on, as ``(reason, next_step)``; the reason is None when the kind of
+    failure says nothing more than "cannot be read". Read from the exception's type, never
+    its text: the text of an OSError names the chat file's absolute path, and a parser's
+    names a character position. The kinds are the session
     load's (`SessionManager.load`): a JSON, text or gzip parse, a stored shape
     `Session.from_dict` cannot read, and `data_files.decrypt_bytes`, which raises a
     ValueError from the cipher's or the key's own error. The cipher cannot tell a damaged
@@ -1263,12 +1264,16 @@ def _unreadable_chat_reason(exc):
     import zlib
     if isinstance(exc, (json.JSONDecodeError, UnicodeError, EOFError, zlib.error,
                         gzip.BadGzipFile, AttributeError, TypeError, KeyError)):
-        return "its file is damaged"
+        return "its file is damaged", _FROM_BACKUP
     if isinstance(exc, OSError):
-        return "its file cannot be opened"
+        # A permission or a lock: the file is likely intact, and a backup would replace it.
+        return "its file cannot be opened", "check that its file can be read"
     if isinstance(exc, ValueError) and exc.__cause__ is not None:
-        return "its file is damaged, or this machine's key does not open it"
-    return None
+        return "its file is damaged, or this machine's key does not open it", _FROM_BACKUP
+    return None, _FROM_BACKUP
+
+
+_FROM_BACKUP = "restore this one from a backup"
 
 
 def _queued_chat(session_mgr, task):
@@ -1283,16 +1288,23 @@ def _queued_chat(session_mgr, task):
     try:
         return _open_chat(session_mgr, task.session_id, _queue_task_scope(task))
     except Exception as exc:
-        reason = _unreadable_chat_reason(exc)
+        reason, next_step = _unreadable_chat_reason(exc)
         narrate_failed_turn(task.session_id,
                             "This message was not run: the chat cannot be read"
                             + (f" ({reason})" if reason else "")
-                            + ". The chat is left as it is. Open another chat, or restore "
-                              "this one from a backup.")
-        # One sentence: the exception's own text often ends in a period.
-        detail = str(exc).strip().rstrip(".")
-        UI.echo("System", f"Chat {task.session_id} not opened: {type(exc).__name__}: "
-                          f"{detail}.", "dim")
+                            + f". The chat is left as it is. Open another chat, or "
+                              f"{next_step}.")
+        # A failure of the terminal's own line stays here (a console that cannot print, an
+        # exception whose text cannot be built): raised, it would reach the prompt's handler,
+        # which releases the task but gives up the prompt interface for the rest of the
+        # session. The browser has its line and the turn's end already.
+        try:
+            # One sentence: the exception's own text often ends in a period.
+            detail = str(exc).strip().rstrip(".")
+            UI.echo("System", f"Chat {task.session_id} not opened: {type(exc).__name__}: "
+                              f"{detail}.", "dim")
+        except Exception:
+            pass
         return None
 
 

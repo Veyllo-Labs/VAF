@@ -892,20 +892,10 @@ def _assert_the_browser_is_told(heard, sid, message=_LOCKED_OR_DAMAGED):
     assert [e.type for e in heard] == ["new_log", "message_complete"], heard
 
 
-@pytest.mark.parametrize("wake", [False, True])
-def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
-    """A chat that exists and cannot be read (one damaged byte) is not replaced by an empty
-    one: the task is released once without a turn, and the console stays in its prompt mode.
-    The browser is told: one System line names the chat, then the turn's end, so the page
-    stops waiting; the terminal prints that same line, and the chat's id and the error in a
-    line of its own. The damaged byte is in an encrypted chat, so the cipher refuses it.
-    MEASURED BEFORE THE FIX: a bare `except:` created a new chat under the id and saved it
-    over the file, 0 messages and no owner; then the reason went to the terminal alone as an
-    "Error" line, which the page drops, and the browser's turn was never closed.
-    MUTATION: put back the bare `except:` with `new()` - red; put `tui.error` back - red;
-    drop the `message_complete` - red."""
+def _a_task_into_a_damaged_chat(lane, wake, sid):
+    """The owner's chat `sid` with one damaged byte, a browser task queued into it, and the
+    record of every release: (the file, its bytes, the released chat ids)."""
     from vaf.core.session import SessionManager, session_file_paths
-    sid = "red654321"
     mgr = SessionManager()
     s = mgr.new(name="Damaged", user_scope_id=_owner_scope())
     s.id = sid
@@ -921,15 +911,32 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
     def _done(self, task=None, worker_id=None):
         released.append(getattr(task, "session_id", None))
         return real_done(self, task=task, worker_id=worker_id)
-    modern_lane.monkeypatch.setattr(TaskQueue, "task_done", _done)
-    _arrive(modern_lane, wake, "web", "Hallo", contact=False, sid=sid, scope=_owner_scope())
+    lane.monkeypatch.setattr(TaskQueue, "task_done", _done)
+    _arrive(lane, wake, "web", "Hallo", contact=False, sid=sid, scope=_owner_scope())
+    return path, bytes(raw), released
+
+
+@pytest.mark.parametrize("wake", [False, True])
+def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
+    """A chat that exists and cannot be read (one damaged byte) is not replaced by an empty
+    one: the task is released once without a turn, and the console stays in its prompt mode.
+    The browser is told: one System line names the chat, then the turn's end, so the page
+    stops waiting; the terminal prints that same line, and the chat's id and the error in a
+    line of its own. The damaged byte is in an encrypted chat, so the cipher refuses it.
+    MEASURED BEFORE THE FIX: a bare `except:` created a new chat under the id and saved it
+    over the file, 0 messages and no owner; then the reason went to the terminal alone as an
+    "Error" line, which the page drops, and the browser's turn was never closed.
+    MUTATION: put back the bare `except:` with `new()` - red; put `tui.error` back - red;
+    drop the `message_complete` - red."""
+    sid = "red654321"
+    path, raw, released = _a_task_into_a_damaged_chat(modern_lane, wake, sid)
     echoes = _echoes(modern_lane.monkeypatch)
     heard, stop_hearing = _heard_for(sid)
     try:
         rec = modern_lane.run(console_breaks=True)
     finally:
         stop_hearing()
-    assert path.read_bytes() == bytes(raw), "the unreadable chat was overwritten"
+    assert path.read_bytes() == raw, "the unreadable chat was overwritten"
     assert rec["chat_steps"] == []
     assert released == [sid], f"released {released}, expected exactly once"
     _assert_the_browser_is_told(heard, sid)
@@ -939,6 +946,34 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
     assert rec["errors"] == [], rec["errors"]
     assert not [w for w in rec["warnings"] if "standard input" in w], rec["warnings"]
     assert rec["prompts"] == (2 if wake else 1), "the loop did not come back to the prompt"
+    assert not TaskQueue().is_busy_for_session(sid)
+
+
+@pytest.mark.parametrize("wake", [False, True])
+def test_a_terminal_line_that_fails_changes_nothing_for_the_task(modern_lane, wake):
+    """The chat's id and the error are the terminal's own line, printed after the browser was
+    told. A console that fails on it must not reach the prompt's handler: that handler would
+    release the task too, but it also gives up the prompt interface for the rest of the
+    session ("Switching to standard input mode"). MEASURED BEFORE THE GUARD: both consumer
+    sites sit inside that handler's `try` (`_run_modern`).
+    MUTATION: drop the guard around the terminal line - red."""
+    sid = "red654321"
+    path, raw, released = _a_task_into_a_damaged_chat(modern_lane, wake, sid)
+
+    def _broken_console(*a, **k):
+        raise OSError("console gone")
+    modern_lane.monkeypatch.setattr(run_mod.UI, "echo", staticmethod(_broken_console))
+    heard, stop_hearing = _heard_for(sid)
+    try:
+        rec = modern_lane.run(console_breaks=True)
+    finally:
+        stop_hearing()
+    assert released == [sid], f"released {released}, expected exactly once"
+    _assert_the_browser_is_told(heard, sid)
+    assert rec["errors"] == [], rec["errors"]
+    assert not [w for w in rec["warnings"] if "standard input" in w], rec["warnings"]
+    assert rec["prompts"] == (2 if wake else 1), "the loop did not come back to the prompt"
+    assert path.read_bytes() == raw
     assert not TaskQueue().is_busy_for_session(sid)
 
 
@@ -989,21 +1024,29 @@ def _json_error():
 _PATH = "/home/user/.vaf/sessions/red654321.json"
 
 
-@pytest.mark.parametrize("error,reason", [
-    (_json_error(), "its file is damaged"),
-    (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), "its file is damaged"),
-    (AttributeError("'list' object has no attribute 'get'"), "its file is damaged"),
-    (PermissionError(13, "Permission denied", _PATH), "its file cannot be opened"),
-    (_decrypt_error(), "its file is damaged, or this machine's key does not open it"),
-    (ValueError("This store is enforced: a file without the encryption header"), None),
-    (RuntimeError("session store gone"), None),
+_BACKUP = "restore this one from a backup"
+
+
+@pytest.mark.parametrize("error,reason,next_step", [
+    (_json_error(), "its file is damaged", _BACKUP),
+    (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), "its file is damaged",
+     _BACKUP),
+    (AttributeError("'list' object has no attribute 'get'"), "its file is damaged", _BACKUP),
+    (PermissionError(13, "Permission denied", _PATH), "its file cannot be opened",
+     "check that its file can be read"),
+    (_decrypt_error(), "its file is damaged, or this machine's key does not open it", _BACKUP),
+    (ValueError("This store is enforced: a file without the encryption header"), None,
+     _BACKUP),
+    (RuntimeError("session store gone"), None, _BACKUP),
 ], ids=["json", "text", "shape", "permission", "cipher", "refused-plaintext", "other"])
-def test_the_browser_reads_a_reason_and_no_internals(monkeypatch, error, reason):
+def test_the_browser_reads_a_reason_and_no_internals(monkeypatch, error, reason, next_step):
     """What the person who wrote reads: the kind of failure in words, never the chat's id,
     the exception's class or its text (an OSError's names the chat file's absolute path),
-    and what to do. The terminal's own line keeps all three.
+    and what to do; a file that cannot be opened is likely intact, so not a backup. The
+    terminal's own line keeps all three.
     MUTATION: the reason from `str(exc)` - red; drop the OSError branch - red (permission);
-    drop the cipher branch - red; drop the chat id from the terminal line - red."""
+    drop the cipher branch - red; drop the chat id from the terminal line - red; the backup
+    step for a file that cannot be opened - red (permission)."""
     sid = "red654321"
     echoes = _echoes(monkeypatch)
     task = types.SimpleNamespace(session_id=sid, metadata={})
@@ -1014,14 +1057,33 @@ def test_the_browser_reads_a_reason_and_no_internals(monkeypatch, error, reason)
         stop_hearing()
     expected = ("This message was not run: the chat cannot be read"
                 + (f" ({reason})" if reason else "")
-                + ". The chat is left as it is. Open another chat, or restore this one from "
-                  "a backup.")
+                + f". The chat is left as it is. Open another chat, or {next_step}.")
     _assert_the_browser_is_told(heard, sid, expected)
     [published] = [e.data["entry"]["message"] for e in heard if e.type == "new_log"]
     for internal in (sid, type(error).__name__, _PATH, str(error)):
         assert internal not in published, internal
     [(_speaker, detail, _style)] = echoes
     assert detail.startswith(f"Chat {sid} not opened: {type(error).__name__}: "), detail
+
+
+def test_an_error_whose_text_cannot_be_built_still_tells_the_browser(monkeypatch):
+    """The terminal's line is built from the exception's text; an exception whose `__str__`
+    raises costs that line only. MUTATION: build the line outside the guard - red."""
+    class _NoText(Exception):
+        def __str__(self):
+            raise RuntimeError("no text")
+    sid = "red654321"
+    echoes = _echoes(monkeypatch)
+    task = types.SimpleNamespace(session_id=sid, metadata={})
+    heard, stop_hearing = _heard_for(sid)
+    try:
+        assert run_mod._queued_chat(_UnreadableStore(_NoText()), task) is None
+    finally:
+        stop_hearing()
+    _assert_the_browser_is_told(heard, sid, "This message was not run: the chat cannot be read. "
+                                            "The chat is left as it is. Open another chat, or "
+                                            "restore this one from a backup.")
+    assert echoes == []
 
 
 def test_the_browser_gets_the_line_and_the_turn_end(monkeypatch):

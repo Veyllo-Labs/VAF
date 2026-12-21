@@ -276,7 +276,8 @@ A queued message from the browser (`vaf run --web`) runs on its own chat the sam
 a chat whose file is gone is created under its id with the task's owner, and one that
 cannot be read is left as it is and the message is not run. The terminal and the browser's
 chat both say why and what to do (a `System` line), and the browser stops waiting for a
-reply; the terminal also names the chat and the error in a line of its own.
+reply; in the prompt interface the terminal also names the chat and the error in a line of
+its own.
 
 ## Attached to the VAF service
 

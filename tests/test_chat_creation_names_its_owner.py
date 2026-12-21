@@ -709,15 +709,7 @@ def test_a_chat_planted_under_a_free_id_answers_alike_whatever_its_file_holds(pa
     MUTATION: answer a load that raised with `unreadable` also when the chat had no file
     when the attempt began - red (damaged, empty)."""
     bob = {}
-
-    def _bob_takes_the_id():
-        if planted == "readable":
-            bob["raw"] = _stored_chat(panel.store, FRESH, BOB, message="Bob's first line")
-        elif planted == "damaged":
-            bob["raw"] = _unreadable(panel.store, FRESH, owner=BOB)
-        else:
-            bob["raw"] = _empty_file(panel.store, FRESH, BOB)
-    panel.during[FRESH] = _bob_takes_the_id
+    panel.during[FRESH] = lambda: bob.setdefault("raw", _plant(panel.store, FRESH, planted))
     with _connect(ALICE, "alice") as ws:
         _drain(ws)
         frames = _attach(ws, FRESH)
@@ -725,6 +717,54 @@ def test_a_chat_planted_under_a_free_id_answers_alike_whatever_its_file_holds(pa
     assert _file(panel.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
     assert _uploads(panel, FRESH, ALICE) == [], "the refused upload was left in the folder"
     assert FRESH not in panel.indexed
+
+
+def _plant(mgr, sid, planted):
+    if planted == "readable":
+        return _stored_chat(mgr, sid, BOB, message="Bob's first line")
+    if planted == "damaged":
+        return _unreadable(mgr, sid, owner=BOB)
+    return _empty_file(mgr, sid, BOB)
+
+
+@pytest.mark.parametrize("planted", ["damaged", "empty"])
+def test_an_admin_is_told_a_planted_chat_cannot_be_read(panel, planted):
+    """The admin may open every chat, so the free id's new chat being unreadable is news it
+    can act on, and nothing about it is hidden from the admin.
+    MUTATION: drop the admin half of the planted-chat answer - red."""
+    bob = {}
+    panel.during[FRESH] = lambda: bob.setdefault("raw", _plant(panel.store, FRESH, planted))
+    with _connect(ADMIN, "owner") as ws:
+        _drain(ws)
+        frames = _attach(ws, FRESH)
+    _assert_refused(frames, FRESH, "unreadable")
+    assert _file(panel.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
+    assert _uploads(panel, FRESH, ADMIN) == [], "the refused upload was left in the folder"
+
+
+@pytest.mark.parametrize("planted", ["readable", "damaged"])
+def test_a_chat_planted_right_after_the_gate_answers_alike(panel, monkeypatch, planted):
+    """Another account's chat is written under the free id right after the gate passed it
+    and before the first look (a writer outside the event loop). Whether the account was let
+    into a chat is the gate's own answer, not a second look at the store, so the answer is
+    the same for a readable and a damaged chat, and nothing is converted.
+    MUTATION: decide `had_file` by a look at the store after the gate - red (damaged)."""
+    real_gate = panel.server._ws_session_owner_ok
+    bob = {}
+
+    def _gate(websocket, session_id, **kwargs):
+        answer = real_gate(websocket, session_id, **kwargs)
+        if session_id == FRESH and kwargs.get("allow_missing") and "raw" not in bob:
+            bob["raw"] = _plant(panel.store, FRESH, planted)
+        return answer
+    monkeypatch.setattr(panel.server, "_ws_session_owner_ok", _gate)
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        frames = _attach(ws, FRESH)
+    _assert_refused(frames, FRESH, "not_owned")
+    assert _file(panel.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
+    assert panel.converted == [], "a refused document was converted"
+    assert _uploads(panel, FRESH, ALICE) == []
 
 
 @pytest.mark.parametrize("role,scope,expected", [

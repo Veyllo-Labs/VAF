@@ -1222,14 +1222,21 @@ def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, had_file,
     only the id, and a free id can be taken by another account while the documents are
     converted. Both are measured only after the ownership gate let the caller through; the
     gate's own refusal names no cause (see the `set_sidebar_documents` branch).
-    `had_file` says whether the chat had a file when the attempt began. For an account the
-    gate passed an id with no file only because it may claim it, so a file found there later
-    that cannot be read is answered `not_owned`, as a readable one of another account is:
-    `unreadable` would tell the account whether another account's new chat is intact. (Its
-    own second tab writing that chat first and the file then breaking is answered the same,
-    a rare and harmless imprecision.) An account is
-    told `unreadable` only for a chat that had a file the gate let it open, and an admin,
-    who may open every chat, always.
+    `had_file` is the gate's own answer: did it load a chat under the id. Taken from the
+    gate and not from a later look at the store, because a chat written between the two
+    would count as one the account was let into. The gate lets an account through without
+    a loaded chat only for a missing id it may claim, so a file found there later that
+    cannot be read is answered `not_owned`, as a readable one of another account is:
+    `unreadable` would tell the account whether another account's new chat is intact. An
+    account is told `unreadable` only when the gate loaded a chat under the id and the file
+    under it cannot be read now, and an admin, who may open every chat, always (for an admin
+    `had_file` is not consulted).
+    Two imprecisions, both harmless and both needing a second writer inside one
+    conversion: the account's own second tab creating the chat and its file then breaking is
+    answered `not_owned`; and the account's own chat removed during the conversion (another
+    tab, the sweep) with another account's chat appearing under the id is answered by that
+    file's state, which cannot be told apart from the account's own chat damaged meanwhile,
+    where `unreadable` is the true answer.
     `first_look` is the look before the conversion: it moves no current chat and restores
     no state, because the chat is opened again for the save.
     """
@@ -8014,16 +8021,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     def _refusal(reason):
                         return {"type": "sidebar_documents_denied", "sessionId": session_id,
                                 "reason": reason}
-                    allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
+                    allowed, _gate_loaded = _ws_session_owner_ok(websocket, session_id,
+                                                                 allow_missing=True)
                     if not allowed:
                         log("API", f"Access denied: set_sidebar_documents {session_id} not owned by {user_scope_id}")
                         # Say so. A silent `continue` is indistinguishable from "attachments are
                         # broken", and one legitimate caller lands here: the owner of a session
                         # whose file went corrupt or 0-byte, who is refused because ownership of
                         # an unreadable file cannot be established.
-                        # The answer names no cause, deliberately, and never uses the chat the
-                        # gate loaded: another account's chat, a chat whose file cannot be read
-                        # and an id the caller may not claim answer alike. If they did not, an
+                        # The answer names no cause, deliberately, and never depends on the chat
+                        # the gate loaded (kept only for the reasons after a pass, see
+                        # `_sidebar_documents_chat`): another account's chat, a chat whose file
+                        # cannot be read and an id the caller may not claim answer alike. If they did not, an
                         # account could test which `telegram_<id>` or `whatsapp_<user>_<jid>`
                         # chats exist (who talks to the bot) and whether another account has a
                         # default chat. The owner of an unreadable chat is told their account
@@ -8059,7 +8068,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # Look at the chat before any work. The gate above lets an admin
                             # through for a file that cannot be read; converting would save the
                             # uploads in the chat's folder for a list that is never stored.
-                            _had_file = _session_record_exists(session_id)
+                            _had_file = _gate_loaded is not None
                             _first, _reason = _sidebar_documents_chat(
                                 websocket, session_id, user_scope_id, had_file=_had_file,
                                 first_look=True)

@@ -1291,9 +1291,11 @@ name the snapshot's digest.
   again for the save, after the conversion, and its owner is checked on the chat as loaded,
   so a file that became unreadable meanwhile gets `unreadable`, and, for an account, a free
   id another account took meanwhile gets `not_owned`, also when that chat's file cannot be
-  read (an account is told `unreadable` only for a chat that had a file when it asked, else
-  it could tell whether another account's new chat is intact); the uploads this attempt
-  saved in the chat's attachments folder are removed. Either way nothing is stored or indexed, and the
+  read (an account is told `unreadable` only when the ownership gate loaded a chat under the
+  id, else it could tell whether another account's new chat is intact; the account's own
+  chat removed during the conversion with another account's appearing under the id is
+  answered by that file's state, because it cannot be told apart from its own chat damaged
+  meanwhile); the uploads this attempt saved in the chat's attachments folder are removed. Either way nothing is stored or indexed, and the
   chat's file stays as it was. The page ends that chat's indexing banner (attaching set it
   before the send, and a refused list is never indexed, so no indexing event follows), also
   for a chat switched away from, and shows a passing notice in the neutral toast for the

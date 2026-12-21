@@ -293,6 +293,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                "remote_requests": [], "screenshot_b64": ""}
         client = CDPClient(ws_url)
         await client.start()
+        sid, navigated = None, False
         try:
             targets = await asyncio.wait_for(client.send.Target.getTargets(), 10)
             pages = [t for t in targets.get("targetInfos", []) if t.get("type") == "page"]
@@ -419,6 +420,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             await asyncio.wait_for(client.send.Runtime.enable(session_id=sid), 10)
             await asyncio.wait_for(client.send.Network.enable(params={}, session_id=sid), 10)
             await asyncio.wait_for(client.send.Page.enable(session_id=sid), 10)
+            navigated = True
             await asyncio.wait_for(
                 client.send.Page.navigate(params={"url": url}, session_id=sid), 15)
             try:
@@ -432,30 +434,51 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             # location or the title getter and choose what the probe reports (measured: a
             # page that moved by script answered with the requested address and hid the
             # move). An isolated world shares the DOM, never the page's script globals.
-            evaluate = {"expression":
-                        "JSON.stringify({t: document.title, u: location.href,"
-                        " x: document.body ? document.body.innerText : ''})",
-                        "returnByValue": True}
-            try:
-                world = await asyncio.wait_for(
-                    client.send.Page.createIsolatedWorld(
-                        params={"frameId": target_id, "worldName": "vaf_render_check"},
-                        session_id=sid), 10)
-                evaluate["contextId"] = int(world["executionContextId"])
-            except Exception:
-                world = None
-            ev = await asyncio.wait_for(
-                client.send.Runtime.evaluate(params=evaluate, session_id=sid), 15)
-            try:
-                payload = json.loads((ev.get("result") or {}).get("value") or "{}")
-            except Exception:
-                payload = {}
+            expression = ("JSON.stringify({t: document.title, u: location.href,"
+                          " x: document.body ? document.body.innerText : ''})")
+
+            async def _read():
+                """(payload, isolated): the isolated read, else the page-world one (its
+                address never used), else (None, False). A world created for one document
+                is gone once the next commits; that evaluate then fails and falls back."""
+                try:
+                    world = await asyncio.wait_for(
+                        client.send.Page.createIsolatedWorld(
+                            params={"frameId": target_id, "worldName": "vaf_render_check"},
+                            session_id=sid), 10)
+                    ev = await asyncio.wait_for(client.send.Runtime.evaluate(
+                        params={"expression": expression, "returnByValue": True,
+                                "contextId": int(world["executionContextId"])},
+                        session_id=sid), 15)
+                    return json.loads((ev.get("result") or {}).get("value") or "{}"), True
+                except Exception:
+                    pass
+                try:
+                    ev = await asyncio.wait_for(client.send.Runtime.evaluate(
+                        params={"expression": expression, "returnByValue": True},
+                        session_id=sid), 15)
+                    return json.loads((ev.get("result") or {}).get("value") or "{}"), False
+                except Exception:
+                    return None, False
+
             # The address belongs to the document the title and text were read from: taken
-            # here, before the screenshot, so a document committing during it cannot pair
-            # its address with the previous one's text. Without an isolated world the
-            # address is the browser's committed one; the page's own answer never names it.
-            moved = nav["moved"]
-            final = str((world is not None and payload.get("u")) or nav["final"])
+            # with the read, before the screenshot, so a document committing during it cannot
+            # pair its address with the previous one's text. A commit the client hands over
+            # while the read is answered (its reader dispatches the next message before this
+            # task resumes) means the read may be the old document's: it is read once more.
+            for _attempt in range(2):
+                commits_before = nav["commits"]
+                payload, isolated = await _read()
+                moved, committed = nav["moved"], nav["final"]
+                if nav["commits"] == commits_before:
+                    break
+            if not isinstance(payload, dict):
+                page_errors.append("the page could not be read (its document changed while "
+                                   "it was read); title and text are missing")
+                payload = {}
+            # Without an isolated world the address is the browser's committed one; the
+            # page's own answer never names it.
+            final = str((isolated and payload.get("u")) or committed)
             res["title"] = str(payload.get("t", ""))[:300]
             text = str(payload.get("x", "")).strip()
             if len(text) > max_text:
@@ -468,8 +491,8 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                 res["screenshot_b64"] = cap.get("data") or ""
             except Exception:
                 pass
-            # Snapshot before the park: the about:blank navigation below is the
-            # probe's own, not the page's.
+            # Snapshot before the park: the about:blank navigation in the finally below is
+            # the probe's own, not the page's.
             for hops in list(pending.values()):
                 for shown in hops:
                     _note_remote(shown)
@@ -478,20 +501,22 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             # committed address is percent-encoded and would rename an unmoved page. A
             # moved page's address is the page's choice, so its user part is dropped.
             res["url"] = _final_address(final) if moved else url
-            # Park: the probe leaves the browser the way it found it - a page
-            # that keeps animating with nobody watching is the 1027% incident.
-            try:
-                await asyncio.wait_for(
-                    client.send.Page.navigate(params={"url": "about:blank"},
-                                              session_id=sid), 10)
-            except Exception:
-                pass
             res["console"] = console[:50]
             res["page_errors"] = page_errors[:20]
             res["failed_requests"] = failed[:30]
             res["ok"] = True
             return res
         finally:
+            # Park, on every way out once the page was opened: the probe leaves the browser
+            # the way it found it - a page that keeps animating with nobody watching is the
+            # 1027% incident, and a read that fails halfway must not leave it running.
+            if navigated:
+                try:
+                    await asyncio.wait_for(
+                        client.send.Page.navigate(params={"url": "about:blank"},
+                                                  session_id=sid), 10)
+                except Exception:
+                    pass
             try:
                 await asyncio.wait_for(client.stop(), 5)
             except Exception:

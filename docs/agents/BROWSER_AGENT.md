@@ -1598,10 +1598,22 @@ the same evaluation, before the screenshot), fragment included and user part
 dropped. That evaluation runs in an isolated world, which shares the page's DOM
 but none of its scripts: a page that replaces `JSON.stringify`, `location` or
 the title getter cannot choose the address, title or text the report names. If
-no isolated world can be created, the address is the browser's committed one.
-The address and title lines are each one printable line: a newline, a control
-character or a direction override in them is shown as a `[U+...]` mark, so
-nothing in them can forge the lines below. A navigation answered with HTTP 204, or one that fails to an error
+no isolated world can be created, or its evaluate fails because the document
+changed, title and text are read in the page's world and the address is the
+browser's committed one; if nothing can be read, a page error says so. A commit
+that arrives while the read is being answered makes the probe read once more,
+so address, title and text name one document. The page is parked on
+`about:blank` on every way out, a failed read included.
+Every entry of the report (the address and title lines, each failed request,
+request to another host, page error and console line) is one printable line: a
+newline, a control character, a Unicode line or paragraph separator, a
+direction override, a zero-width or tag character in it is shown as a
+`[U+...]` mark, so no entry can forge the lines below it (a console line
+reading "Page errors: none" would otherwise pass the coder's check). A stack
+trace in a page error therefore reads as one marked line. Named boundary: the
+rendered text, which closes the report, is the page's text as shown, line
+breaks included, and the coder's check looks for "Page errors: none" anywhere
+in the report, so a page whose visible text says it still passes that check. A navigation answered with HTTP 204, or one that fails to an error
 page, commits nothing, so the page keeps its host and that navigation's
 request to another host is listed. An unmoved page keeps the target as it was
 asked for. Every address in the report (the `Rendered:` URL, failed requests,

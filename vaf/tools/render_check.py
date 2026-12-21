@@ -42,6 +42,20 @@ _HEAD_CUT = "\n[... report cut to fit ...]"
 # input and is never cut in the answer itself, only in this line.
 _URL_LINE_MAX = 2048
 _TITLE_MAX = 300
+# Beyond arg_preview.HIDDEN_CHARS (shared with the approval preview, so not widened for
+# a report): the Unicode line and paragraph separators, which splitlines() and some
+# renderers break on, the Mongolian vowel separator, and the invisible tag characters.
+_ALSO_MARKED = frozenset({0x2028, 0x2029, 0x180E, *range(0xE0000, 0xE0080)})
+
+
+def _one_line(s: str) -> str:
+    """Every entry of the report is one printable line: a newline, a control character,
+    a line separator or a direction override in text the page controls would forge or
+    hide the lines below it (a console entry reading "Page errors: none" satisfies the
+    coder's green check). Each is shown as a [U+XXXX] mark, like neutralize shows its own."""
+    s = neutralize(s)[0]
+    return "".join(f"[U+{ord(c):04X}]" if (ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+                                          or ord(c) in _ALSO_MARKED) else c for c in s)
 
 
 class RenderCheckTool(BaseTool):
@@ -196,24 +210,17 @@ class RenderCheckTool(BaseTool):
         def _scrub(s) -> str:
             return redact(str(s))[0]
 
-        def _one_line(s: str) -> str:
-            # An address or a title is one line of the report: a newline, an escape or a
-            # direction override in it would forge or hide the lines below it.
-            s = neutralize(s)[0]
-            return "".join(f"[U+{ord(c):04X}]" if ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
-                           else c for c in s)
-
         def _capped(s: str, limit: int) -> str:
             return s if len(s) <= limit else s[:limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
 
         view = {
             "url": _capped(_one_line(_scrub(r.get("url", ""))), _URL_LINE_MAX),
             "title": _capped(_one_line(str(r.get("title") or "")), _TITLE_MAX),
-            "page_errors": list(r.get("page_errors") or []),
+            "page_errors": [_one_line(str(e)) for e in (r.get("page_errors") or [])],
             "failed_requests": [_one_line(_scrub(f)) for f in (r.get("failed_requests") or [])],
             "remote_requests": (None if r.get("remote_requests") is None
                                 else [_one_line(_scrub(u)) for u in r.get("remote_requests")]),
-            "console": list(r.get("console") or []),
+            "console": [_one_line(str(c)) for c in (r.get("console") or [])],
         }
 
         # One budget for the whole report, the coder's history cut, and a hard one: lines

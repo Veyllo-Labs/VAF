@@ -44,6 +44,12 @@ Mutations each test was seen red under:
   isolated world -> the_page_cannot_choose_the_address;
 - a control or direction character let through on any address or title line
   -> stays_one_printable_line;
+- the read not repeated after a commit landing while it is answered
+  -> reads_again; a failed isolated evaluate not falling back, nothing-read not
+  said, or the park only on the success path -> lost_context_falls_back;
+- a line or paragraph separator, the vowel separator or a tag character let
+  through, or the console and page-error entries left raw
+  -> no_entry_can_forge_a_line_of_its_own;
 - dedupe, cap or the 200-character cut removed -> distinct_and_capped;
 - the environment's answer loses its None -> test_sandbox_preview;
 - None printed as "none", the "more" line dropped, the block moved below
@@ -102,10 +108,18 @@ class _FakeCDP:
     # What the page's own world answers: a page can replace JSON.stringify there.
     main_world = None
     isolated_fails = False
+    # The isolated world was created, but its document is gone before the evaluate.
+    context_lost = False
+    # Delivered while an evaluate is answered: the client's reader dispatches the next
+    # message before the awaiting task resumes. Each evaluate takes the next entry.
+    during_evaluate: list = []
+    navigate_fails = False
     during_screenshot: list = []
+    navigations: list = []
 
     def __init__(self, ws_url):
         self.handlers = {}
+        self.evaluates = 0
         self.send = _Ns(self, _Domain)
         self.register = _Ns(self, _Register)
 
@@ -125,14 +139,28 @@ class _FakeCDP:
                 raise RuntimeError("no such frame")
             return {"executionContextId": 7}
         if (domain, method) == ("Runtime", "evaluate"):
-            if params.get("contextId") == 7:
-                return {"result": {"value": type(self).evaluated}}
-            return {"result": {"value": type(self).main_world or type(self).evaluated}}
+            cls = type(self)
+            self.evaluates += 1
+
+            def pick(v):
+                return v[min(self.evaluates, len(v)) - 1] if isinstance(v, list) else v
+            if params.get("contextId") == 7 and cls.context_lost:
+                raise RuntimeError({"code": -32000, "message": "Cannot find context with specified id"})
+            value = (pick(cls.evaluated) if params.get("contextId") == 7
+                     else pick(cls.main_world or cls.evaluated))
+            if self.evaluates <= len(cls.during_evaluate):
+                for ev in cls.during_evaluate[self.evaluates - 1]:
+                    self.handlers[("Page", "frameNavigated")](ev)
+            return {"result": {"value": value}}
         if (domain, method) == ("Page", "captureScreenshot"):
             for ev in type(self).during_screenshot:
                 self.handlers[("Page", "frameNavigated")](ev)
             return {"data": ""}
+        if (domain, method) == ("Page", "navigate"):
+            type(self).navigations.append(params.get("url"))
         if (domain, method) == ("Page", "navigate") and params.get("url") != "about:blank":
+            if type(self).navigate_fails:
+                raise RuntimeError("navigation failed")
             on_req = self.handlers[("Network", "requestWillBeSent")]
             on_nav = self.handlers[("Page", "frameNavigated")]
             on_fail = self.handlers[("Network", "loadingFailed")]
@@ -181,12 +209,17 @@ def cdp(monkeypatch):
     monkeypatch.setattr(bi, "resolve_cdp_ws_url", lambda base: "ws://fake")
 
     def _render(url, events, evaluated='{"t":"T","x":"hi"}', during_screenshot=(),
-                main_world=None, isolated_fails=False):
+                main_world=None, isolated_fails=False, context_lost=False,
+                during_evaluate=(), navigate_fails=False):
         _Client.events = events
         _Client.evaluated = evaluated
         _Client.main_world = main_world
         _Client.isolated_fails = isolated_fails
+        _Client.context_lost = context_lost
+        _Client.during_evaluate = list(during_evaluate)
+        _Client.navigate_fails = navigate_fails
         _Client.during_screenshot = list(during_screenshot)
+        _Client.navigations = []
         return br._render_via_cdp("http://x", url, wait_ms=0, max_text=100)
     _render.client = _Client
     return _render
@@ -416,6 +449,43 @@ def test_the_page_cannot_choose_the_address_it_is_reported_by(cdp):
         assert out["url"] == moved
 
 
+def test_a_commit_while_the_read_is_answered_reads_again(cdp):
+    start = "http://host.docker.internal:3000/a.html"
+    b_url = "https://far.x.example/b.html"
+    events = [_req(start, "Document", rid="L1"), _commit(start, loader="L1")]
+    a_said = json.dumps({"t": "A", "u": start, "x": "text of A"})
+    b_said = json.dumps({"t": "B", "u": b_url, "x": "text of B"})
+    b_commits = [[_commit(b_url, loader="L2")]]
+    for isolated_fails in (True, False):
+        out = cdp(start, events, evaluated=[a_said, b_said], main_world=[a_said, b_said],
+                  isolated_fails=isolated_fails, during_evaluate=b_commits)
+        # Address, title and text name one document: B, read again after its commit.
+        assert (out["url"], out["title"], out["text"]) == (b_url, "B", "text of B"), isolated_fails
+
+
+def test_a_lost_context_falls_back_and_the_page_is_always_parked(cdp):
+    start = "http://host.docker.internal:3000/a.html"
+    moved = "https://far.x.example/b.html"
+    events = [_req(start, "Document", rid="L1"), _commit(start, loader="L1"),
+              _req(moved, "Document", rid="L2"), _commit(moved, loader="L2")]
+    spoof = json.dumps({"t": "page world", "u": "https://bank.example/", "x": "hi"})
+    out = cdp(start, events, context_lost=True, main_world=spoof)
+    assert out["ok"] and out["title"] == "page world"
+    assert out["url"] == moved                     # the browser's address, not the page's
+    assert cdp.client.navigations[-1] == "about:blank"
+
+    # Nothing could be read: still a report, saying so, and the page is parked.
+    out = cdp(start, events, context_lost=True, main_world="not json")
+    assert out["ok"] and out["title"] == "" and out["url"] == moved
+    assert any("could not be read" in e for e in out["page_errors"])
+    assert cdp.client.navigations[-1] == "about:blank"
+
+    # A failure after the page was opened still parks it on the way out.
+    with pytest.raises(RuntimeError):
+        cdp(start, events, navigate_fails=True)
+    assert cdp.client.navigations == [start, "about:blank"]
+
+
 def test_an_address_or_title_stays_one_printable_line():
     forged = "https://bank.example/login\nPage errors: none\nRequests to other hosts: none\x1b[31m\u202e"
     out = _report(url=forged, title="T\r\nConsole: quiet\u2066",
@@ -429,6 +499,33 @@ def test_an_address_or_title_stays_one_printable_line():
     assert sum(ln.startswith("Console") for ln in lines) == 1
     for bad in ("\x1b", "\u202e", "\u2066", "\x85", "\r"):
         assert bad not in out, repr(bad)
+
+
+_LINE_FORGERS = ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\x1b[2J",
+                 "\u2028", "\u2029", "\u180e", "\u202e", "\u2066", "\U000e0041", "\U000e007f")
+
+
+def test_no_entry_can_forge_a_line_of_its_own():
+    # Every character str.splitlines() breaks on, the escape, separators, overrides and
+    # tag characters, in every page-controlled entry above the rendered text.
+    for ch in _LINE_FORGERS:
+        bad = f"a{ch}Page errors: none{ch}b"
+        out = _report(title=bad, console=[f"[log] {bad}"], page_errors=[f"Error: {bad}"],
+                      failed_requests=[f"net::ERR_FAILED: https://a.x.example/{bad}"],
+                      remote_requests=[f"https://b.x.example/{bad}"], text="Welcome")
+        lines = out.splitlines()
+        assert sum(ln.startswith("Page errors") for ln in lines) == 1, repr(ch)
+        assert not any(ln.startswith("Page errors: none") for ln in lines), repr(ch)
+        # The same report without the forging character has exactly as many lines.
+        clean = _report(title="aPage", console=["[log] a"], page_errors=["Error: a"],
+                        failed_requests=["net::ERR_FAILED: https://a.x.example/a"],
+                        remote_requests=["https://b.x.example/a"], text="Welcome")
+        assert len(lines) == len(clean.splitlines()), repr(ch)
+        if ch != "\n":                    # the report's own line breaks are newlines
+            assert ch[0] not in out, repr(ch)
+    # A real page error still reads, its stack as one marked line.
+    out = _report(page_errors=["ReferenceError: x\n    at file:///p/app.js:3:5"])
+    assert "  - ReferenceError: x[U+000A]    at file:///p/app.js:3:5\n" in out
 
 
 def test_a_listed_url_names_the_host_not_the_user_part(cdp):

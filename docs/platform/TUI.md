@@ -274,7 +274,8 @@ nothing into it (`quit` and Ctrl+C leave the file as it is, `/export` has nothin
 and still runs every command, so `/session <id>` switches away and `quit` ends the session.
 A queued message from the browser (`vaf run --web`) runs on its own chat the same way:
 a chat whose file is gone is created under its id with the task's owner, and one that
-cannot be read is left as it is, the terminal says so and the message is not run.
+cannot be read is left as it is and the message is not run. The terminal and the browser's
+chat both say why (a `System` line), and the browser stops waiting for a reply.
 
 ## Attached to the VAF service
 

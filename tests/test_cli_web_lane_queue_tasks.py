@@ -858,13 +858,40 @@ def test_the_owners_task_into_a_missing_chat_creates_it_owned_by_the_task(modern
     assert stored.metadata.get("user_scope_id") == _owner_scope()
 
 
+def _heard_for(sid):
+    """A process listener recording the events of chat `sid`, and its removal."""
+    import vaf
+    heard = []
+
+    def _listener(event):
+        if event.session_id == sid:
+            heard.append(event)
+    vaf.add_event_listener(_listener)
+    return heard, lambda: vaf.remove_event_listener(_listener)
+
+
+def _assert_the_browser_is_told(heard, sid):
+    lines = [e.data["entry"] for e in heard if e.type == "new_log"]
+    ends = [e.data for e in heard if e.type == "message_complete"]
+    assert [(x["source"], x["level"]) for x in lines] == [("System", "error")], lines
+    assert lines[0]["message"].startswith(
+        f"The message from the browser is not run, its chat cannot be opened ({sid}, "), lines
+    assert lines[0]["message"].endswith(").") and ".)." not in lines[0]["message"], lines
+    assert ends == [{"content": ""}], ends
+    assert [e.type for e in heard] == ["new_log", "message_complete"], heard
+
+
 @pytest.mark.parametrize("wake", [False, True])
 def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
     """A chat that exists and cannot be read (one damaged byte) is not replaced by an empty
-    one: the task is released once without a turn, one error names the chat, and the console
-    stays in its prompt mode. MEASURED BEFORE THE FIX: a bare `except:` created a new chat
-    under the id and saved it over the file, 0 messages and no owner.
-    MUTATION: put back the bare `except:` with `new()` - red."""
+    one: the task is released once without a turn, and the console stays in its prompt mode.
+    The browser is told: one System line names the chat, then the turn's end, so the page
+    stops waiting; the terminal prints that same line. MEASURED BEFORE THE FIX: a bare
+    `except:` created a new chat under the id and saved it over the file, 0 messages and no
+    owner; then the reason went to the terminal alone as an "Error" line, which the page
+    drops, and the browser's turn was never closed.
+    MUTATION: put back the bare `except:` with `new()` - red; put `tui.error` back - red;
+    drop the `message_complete` - red."""
     from vaf.core.session import SessionManager, session_file_paths
     sid = "red654321"
     mgr = SessionManager()
@@ -884,29 +911,96 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
         return real_done(self, task=task, worker_id=worker_id)
     modern_lane.monkeypatch.setattr(TaskQueue, "task_done", _done)
     _arrive(modern_lane, wake, "web", "Hallo", contact=False, sid=sid, scope=_owner_scope())
-    rec = modern_lane.run(console_breaks=True)
+    heard, stop_hearing = _heard_for(sid)
+    try:
+        rec = modern_lane.run(console_breaks=True)
+    finally:
+        stop_hearing()
     assert path.read_bytes() == bytes(raw), "the unreadable chat was overwritten"
     assert rec["chat_steps"] == []
     assert released == [sid], f"released {released}, expected exactly once"
-    assert len(rec["errors"]) == 1 and sid in rec["errors"][0], rec["errors"]
+    _assert_the_browser_is_told(heard, sid)
+    assert rec["errors"] == [], rec["errors"]
     assert not [w for w in rec["warnings"] if "standard input" in w], rec["warnings"]
     assert rec["prompts"] == (2 if wake else 1), "the loop did not come back to the prompt"
     assert not TaskQueue().is_busy_for_session(sid)
 
 
+class _UnreadableStore:
+    def load_or_new(self, session_id, *, user_scope_id):
+        raise ValueError("Encrypted file could not be decrypted. Restore the keyring.")
+
+
 def test_the_unreadable_chat_error_is_one_sentence():
     """The reason is the exception's text, which often ends in a period (the at-rest
     decryption error does). MUTATION: drop the rstrip - red (a double period)."""
-    class _Store:
-        def load_or_new(self, session_id, *, user_scope_id):
-            raise ValueError("Encrypted file could not be decrypted. Restore the keyring.")
-    rec = {"errors": []}
-    task = types.SimpleNamespace(session_id="red654321", metadata={})
-    assert run_mod._queued_chat(_Store(), task, _FakeTUI(rec | {"console": None})) is None
-    [line] = rec["errors"]
+    sid = "red654321"
+    task = types.SimpleNamespace(session_id=sid, metadata={})
+    heard, stop_hearing = _heard_for(sid)
+    try:
+        assert run_mod._queued_chat(_UnreadableStore(), task) is None
+    finally:
+        stop_hearing()
+    [line] = [e.data["entry"]["message"] for e in heard if e.type == "new_log"]
     assert line == ("The message from the browser is not run, its chat cannot be opened "
                     "(red654321, ValueError: Encrypted file could not be decrypted. Restore "
                     "the keyring)."), line
+
+
+def test_the_browser_gets_the_line_and_the_turn_end(monkeypatch):
+    """Through VAF's web listener, as `vaf run --web` hosts it: the chat gets a step line the
+    page shows (a step-list speaker), then the turn's end. The thread has declared the chat,
+    as `Agent.load_session_context` does before the open fails, so any other line narrated
+    for the chat first takes its step-line window and the reason is dropped (measured: an
+    "Error" line first left only the turn's end).
+    MUTATION: narrate `Narration.error(...)` before the helper - red."""
+    pytest.importorskip("fastapi")
+    from vaf.core import agent_events
+    from vaf.core import subagent_ipc as ipc
+    from vaf.harness import web_interface
+    from vaf.harness.ws_protocol import STEP_LIST_SOURCE_WORDS
+    sid = "red654321"
+    web = web_interface.get_web_interface()
+    frames = []
+    monkeypatch.setattr(web, "_get_dispatch_loop", lambda: object())
+    monkeypatch.setattr(web, "_push_session_update",
+                        lambda session_id, data: frames.append((session_id, data)))
+    monkeypatch.setattr(web, "emit_message_complete", lambda content, session_id=None:
+                        frames.append((session_id, {"type": "message_complete",
+                                                    "content": content})))
+    monkeypatch.setattr(web_interface, "_log_windows", {})
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    token = ipc._session_ctx.set(sid)
+    try:
+        task = types.SimpleNamespace(session_id=sid, metadata={})
+        assert run_mod._queued_chat(_UnreadableStore(), task) is None
+    finally:
+        ipc._session_ctx.reset(token)
+    got = [(session_id, data["type"], data["entry"]["source"] if data["type"] == "new_log"
+            else data["content"]) for session_id, data in frames]
+    assert got == [(sid, "new_log", "System"), (sid, "message_complete", "")], frames
+    assert got[0][2] in STEP_LIST_SOURCE_WORDS
+
+
+def test_the_terminal_lane_does_not_import_the_service_runner():
+    """Importing `vaf.core.headless_runner` hides the GPU from in-process torch for the rest
+    of the process (its module-level `hide_gpu_from_inprocess_torch()`), and the terminal
+    runs speech and speaker id in-process. Comments do not count, only import statements.
+    MUTATION: `from vaf.core.headless_runner import answer_failed_load` in `_queued_chat` -
+    red."""
+    import ast
+    tree = ast.parse((ROOT / "vaf" / "cli" / "cmd" / "run.py").read_text(encoding="utf-8"))
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [a.name for a in node.names if a.name.startswith("vaf.core.headless_runner")]
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.startswith("vaf.core.headless_runner") or (
+                    module == "vaf.core" and any(a.name == "headless_runner"
+                                                 for a in node.names)):
+                found.append(module)
+    assert found == [], found
 
 
 def test_a_session_command_counts_as_nobodys_turn_in_the_queue(monkeypatch):

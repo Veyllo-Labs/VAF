@@ -25,6 +25,7 @@ from vaf.core.log_helper import append_crash_log
 from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
 from vaf import own_links_as_labels, terminal_text
 from vaf.core import agent_events
+from vaf.core.narration import narrate_failed_turn
 import threading
 
 
@@ -1248,16 +1249,21 @@ def _open_chat(session_mgr, chat_id, user_scope_id):
     return session
 
 
-def _queued_chat(session_mgr, task, tui):
-    """`_open_chat` for a queued browser task, or None with the reason shown when its chat
-    cannot be opened: the task is then not run, and the chat is left as it is."""
+def _queued_chat(session_mgr, task):
+    """`_open_chat` for a queued browser task, or None when its chat cannot be opened: the
+    task is then not run, and the chat is left as it is. The reason is shown in the terminal
+    and in the browser's chat, and the browser's turn is closed (`narrate_failed_turn`), so
+    the page stops waiting for a reply that will not come. Nothing else may narrate for the
+    chat right before it: the web interface keeps one line per chat in a short window and
+    drops the rest, which would leave the browser without the reason."""
     try:
         return _open_chat(session_mgr, task.session_id, _queue_task_scope(task))
     except Exception as exc:
         # One sentence: the reason is the exception's own text, which often ends in a period.
         reason = str(exc).strip().rstrip(".")
-        tui.error(f"The message from the browser is not run, its chat cannot be opened "
-                  f"({task.session_id}, {type(exc).__name__}: {reason}).")
+        narrate_failed_turn(task.session_id,
+                            f"The message from the browser is not run, its chat cannot be "
+                            f"opened ({task.session_id}, {type(exc).__name__}: {reason}).")
         return None
 
 
@@ -1868,8 +1874,8 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
 
                         # Sync current_session with task session: a missing chat is created
                         # owned by the task's account; one that cannot be read is left as it
-                        # is, and the task is released without a turn.
-                        _task_chat = _queued_chat(session_mgr, task, tui)
+                        # is, the browser is told, and the task is released without a turn.
+                        _task_chat = _queued_chat(session_mgr, task)
                         if _task_chat is None:
                             tq.task_done(task=task)
                             is_web_input = False
@@ -2006,7 +2012,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                 agent.load_session_context(task.session_id)
 
                                 # Sync current_session with task session, as in the poll above.
-                                _task_chat = _queued_chat(session_mgr, task, tui)
+                                _task_chat = _queued_chat(session_mgr, task)
                                 if _task_chat is None:
                                     tq.task_done(task=task)
                                     is_web_input = False

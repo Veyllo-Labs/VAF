@@ -279,6 +279,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   now answered instead of ignored.
 - `vaf run --web` no longer replaces a chat it cannot read with an empty one when a message
   from the browser arrives for it; it shows an error and leaves the chat as it is.
+- `vaf run --web`: a message from the browser into a chat that cannot be read is now answered
+  in the browser. The chat shows why the message was not run, and the browser stops waiting
+  for a reply.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be
   read, and a report for a chat deleted in the meantime is shown without bringing the chat back.
 - Attaching a document to a chat whose file cannot be read (for example because its

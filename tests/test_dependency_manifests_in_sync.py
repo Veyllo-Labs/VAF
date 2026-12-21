@@ -682,18 +682,26 @@ def test_the_version_reader_refuses_no_copy_and_two_copies():
 
 def _moved_host_message(moved: dict) -> str:
     """What to do about each moved host, for the red of the host pin."""
-    return "\n".join(
-        f"web/package-lock.json holds {host} {locked}, the bundled copies were read from "
-        f"{host} {pinned}. Read these files in the new {host} again: "
-        + ", ".join(
+    lines = []
+    for host, (pinned, locked) in moved.items():
+        files = ", ".join(
             f"{file or 'package.json main'} ({library})"
             for h, _hv, file, library, _v in _BUNDLED_COPIES if h == host)
-        + ". Run `npm ci` in web/ so the installed tree matches the lock, run this file "
-        "again to see the copies' real versions, check their advisories and what VAF passes "
-        "them (the comment above _BUNDLED_COPIES), then set the rows' host version (and the "
-        "copy versions, if they moved) and update _BUNDLED_COPY_STATEMENTS."
-        for host, (pinned, locked) in moved.items()
-    )
+        if locked is None:
+            lines.append(
+                f"web/package-lock.json holds no {host}, the bundled copies were read from "
+                f"{host} {pinned} ({files}). If {host} is gone, remove its rows from "
+                "_BUNDLED_COPIES and its statements from _BUNDLED_COPY_STATEMENTS; if it was "
+                "moved or renamed, point the rows at the package that carries the copies now.")
+            continue
+        lines.append(
+            f"web/package-lock.json holds {host} {locked}, the bundled copies were read from "
+            f"{host} {pinned}. Read these files in the new {host} again: {files}. Run "
+            "`npm ci` in web/ so the installed tree matches the lock, run this file again to "
+            "see the copies' real versions, check their advisories and what VAF passes them "
+            "(the comment above _BUNDLED_COPIES), then set the rows' host version (and the "
+            "copy versions, if they moved) and update _BUNDLED_COPY_STATEMENTS.")
+    return "\n".join(lines)
 
 
 def test_a_host_update_rechecks_its_bundled_copies():
@@ -717,6 +725,9 @@ def test_the_host_pin_sees_a_moved_host():
     assert _moved_hosts(packages)["html2pdf.js"] == ("0.14.0", None)
     message = _moved_host_message({"monaco-editor": ("0.56.0", "0.58.0")})
     assert "monaco-editor 0.58.0" in message and "Run `npm ci` in web/" in message
+    gone = _moved_host_message({"html2pdf.js": ("0.14.0", None)})
+    assert "holds no html2pdf.js" in gone and "remove its rows" in gone
+    assert "None" not in gone and "in the new" not in gone
 
 
 def _installed_host(host: str) -> Path:
@@ -779,8 +790,11 @@ _UPPER_KEY_RE = re.compile(
     rb"""|\[\s*['"]([A-Z][A-Z_]{2,})['"]\s*\]""")
 # A member access on the binding, ``x.m``, ``x?.m`` and ``x . m`` alike.
 _PURIFY_MEMBER_RE = re.compile(rb"\s*\??\.\s*([A-Za-z_$][\w$]*)")
-# An assignment into an allowedAttributes entry, what GHSA-cmwh-pvxp-8882's hook does.
-_ALLOWED_ATTRIBUTES_WRITE_RE = re.compile(rb"\ballowedAttributes\s*\[[^\]\n]*\]\s*=(?!=)")
+# A write into an allowedAttributes map, what GHSA-cmwh-pvxp-8882's hook does: an entry
+# assigned by bracket or by dot (not a comparison), or the map as Object.assign's target.
+_ALLOWED_ATTRIBUTES_WRITE_RE = re.compile(
+    rb"\ballowedAttributes\s*(?:\[[^\]\n]*\]|\.\s*[\w$]+)\s*=(?!=)"
+    rb"|\bObject\s*\.\s*assign\s*\(\s*(?:[\w$]+\s*\??\.\s*)*allowedAttributes\b")
 
 
 def _monaco_purify_surface(esm_root: Path) -> tuple:
@@ -788,9 +802,10 @@ def _monaco_purify_surface(esm_root: Path) -> tuple:
     that import the vendored dompurify/dompurify.js; the UPPER_CASE keys in them, in the
     spellings _UPPER_KEY_RE reads; the members used on the name the copy is imported as;
     and every other use of that name (bracket access, destructuring, an alias, the name
-    handed on) or an assignment into an allowedAttributes entry, none of which the member
-    allowlist can judge. Only files carrying the path's bytes are parsed. An importer that
-    does not bind the copy with a default import cannot be read for members and fails."""
+    handed on) or a write into an allowedAttributes map, none of which the member
+    allowlist can judge. Only files carrying the path's bytes are parsed. The members are
+    read on one binding, so an importer that references the copy more than once (a second
+    import, a re-export) or binds it without a default import is an unread use too."""
     importers, keys, members, unread = set(), set(), set(), []
     for path in esm_root.rglob("*"):
         if not path.is_file():
@@ -802,8 +817,13 @@ def _monaco_purify_surface(esm_root: Path) -> tuple:
         importers.add(rel)
         keys.update(
             next(g for g in m.groups() if g).decode("ascii") for m in _UPPER_KEY_RE.finditer(data))
+        references = len(_PURIFY_SPECIFIER_RE.findall(data))
+        if references != 1:
+            unread.append(f"{rel}: {references} references to the copy, one binding is read")
         bound = _PURIFY_DEFAULT_IMPORT_RE.search(data)
-        assert bound, f"{rel} imports the DOMPurify copy without a default import binding"
+        if not bound:
+            unread.append(f"{rel}: the copy is not bound by a default import")
+            continue
         name = re.compile(rb"(?<![\w$.])" + re.escape(bound.group(1)) + rb"(?![\w$])")
         for use in name.finditer(data):
             if bound.start() <= use.start() < bound.end():
@@ -854,7 +874,7 @@ def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
     as such; a file that only names the path in a comment is no importer. MUTATION: the
     scan reads only domSanitize.js - red on the second importer; _UPPER_KEY_RE back to bare
     ``KEY:`` keys - red on the quoted key; the unread-use branch dropped - red on the
-    alias."""
+    alias; the reference count dropped - red on the second import and the re-export."""
     browser = tmp_path / "vs" / "base" / "browser"
     browser.mkdir(parents=True)
     sanitize = browser / "domSanitize.js"
@@ -863,7 +883,8 @@ def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
         b"purify.addHook('afterSanitizeAttributes', (node) => {});\n"
         b"export function s(x) { return purify.sanitize(x, { ALLOWED_TAGS: [],"
         b" RETURN_DOM_FRAGMENT: true }); }\n"
-        b"if (c.SAFE_FOR_TEMPLATES === undefined && config.allowedAttributes) {}\n")
+        b"if (c.SAFE_FOR_TEMPLATES === undefined && config.allowedAttributes) {}\n"
+        b"if (config.allowedAttributes.override === undefined) {}\n")
     sanitize.write_bytes(base)
     (tmp_path / "vs" / "notes.js").write_bytes(b"// see dompurify/dompurify.js\n")
     assert _purify_surface_drift(tmp_path) == []
@@ -873,6 +894,9 @@ def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
     (editor / "hover.js").write_bytes(
         b"import dp from '../base/browser/dompurify/dompurify.js';\ndp.sanitize(x);\n")
     assert any("vs/editor/hover.js" in d for d in _purify_surface_drift(tmp_path))
+    (editor / "hover.js").write_bytes(
+        b"export { default as P } from '../base/browser/dompurify/dompurify.js';\n")
+    assert any("not bound by a default import" in d for d in _purify_surface_drift(tmp_path))
     (editor / "hover.js").unlink()
 
     for option in (
@@ -891,7 +915,10 @@ def test_the_purify_surface_sees_a_new_option_or_caller(tmp_path):
     for line in (
         b"purify['setConfig']({});", b"const { setConfig } = purify;",
         b"const p = purify; p.setConfig({});", b"handOn(purify);",
-        b"data.allowedAttributes[name] = true;",
+        b"data.allowedAttributes[name] = true;", b"data.allowedAttributes.onerror = true;",
+        b"Object.assign(data.allowedAttributes, { onerror: true });",
+        b"import p2 from './dompurify/dompurify.js';",
+        b"export { default as P } from './dompurify/dompurify.js';",
     ):
         sanitize.write_bytes(base + line + b"\n")
         drift = _purify_surface_drift(tmp_path)
@@ -907,7 +934,10 @@ _MONACO_REQUIRE_RE = re.compile(rb"""\brequire\s*\(\s*['"`]monaco-editor['"`/]""
 def _web_modules_reaching_monacos_copies(web: Path) -> list:
     """Web scripts that name a module path inside monaco-editor leading to its DOMPurify or
     marked copy (the copies, the sanitizer module, the markdown renderer), or that require
-    monaco-editor, which resolves to min/, a build with copies of its own."""
+    monaco-editor, which resolves to min/, a build with copies of its own. Named boundary:
+    each pattern reads one string literal, so a specifier built from more than one literal
+    (a concatenation, a template with a literal inside, createRequire(...)('monaco-editor'))
+    is not read."""
     offenders = []
     for root, dirs, files in os.walk(web):
         dirs[:] = sorted(d for d in dirs if d not in {"node_modules", ".next", "out"})

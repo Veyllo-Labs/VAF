@@ -471,8 +471,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf update` installs the web packages and rebuilds the interface at the next start; the
   bridge installs its new packages by itself at its next start. Nothing changes in what you
   see or in how WhatsApp behaves. The code editor and the PDF export each ship their own
-  older copies of DOMPurify (3.4.8 and 3.3.1), and the PDF export ships jsPDF 4.0.0, which
-  a VAF package update does not touch. Reading the code shows that none of their published
+  older copies of DOMPurify (3.4.8 and 3.3.1), and the PDF export ships jsPDF 4.0.0, none of
+  which a VAF package update touches. Reading the code shows that none of their published
   advisories can be triggered by how VAF uses them.
 
 ## [0.1.0a38] - 2026-12-03

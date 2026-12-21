@@ -688,6 +688,21 @@ _INSTALL_HINT = ("run `python -m playwright install chromium` in the venv "
                  "the checks use (see .github/CONTRIBUTING.md)")
 
 
+def _headless_shells(cache):
+    """The headless-shell binaries downloaded under the Playwright browsers directory
+    `cache`, newest build first."""
+    found = sorted(Path(cache).glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell*"),
+                   reverse=True)
+    return [shell for shell in found if shell.is_file() and shell.suffix in ("", ".exe")]
+
+
+def _skip_without_chromium(reason):
+    """Skip with the first line of a failed launch's error and how to install a browser."""
+    first = next((line.strip() for line in str(reason).splitlines() if line.strip()),
+                 type(reason).__name__)
+    pytest.skip(f"Playwright Chromium is not available: {first}; {_INSTALL_HINT}")
+
+
 def _launch_chromium(pw):
     """Playwright's own Chromium, else the newest headless shell already downloaded under
     PLAYWRIGHT_BROWSERS_PATH (a Playwright upgrade asks for a newer build than the one cached);
@@ -697,17 +712,12 @@ def _launch_chromium(pw):
     except Exception as exc:  # no browser downloaded for this Playwright
         reason = exc
     cache = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
-    shells = sorted(Path(cache).glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell*"),
-                    reverse=True) if cache else []
-    for shell in shells:
-        if shell.is_file() and shell.suffix in ("", ".exe"):
-            try:
-                return pw.chromium.launch(headless=True, executable_path=str(shell))
-            except Exception as exc:
-                reason = exc
-    first = next((line.strip() for line in str(reason).splitlines() if line.strip()),
-                 type(reason).__name__)
-    pytest.skip(f"Playwright Chromium is not available: {first}; {_INSTALL_HINT}")
+    for shell in _headless_shells(cache) if cache else []:
+        try:
+            return pw.chromium.launch(headless=True, executable_path=str(shell))
+        except Exception as exc:
+            reason = exc
+    _skip_without_chromium(reason)
 
 
 def test_a_missing_chromium_skips_in_one_line_with_the_install_hint(tmp_path, monkeypatch):

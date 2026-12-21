@@ -212,20 +212,29 @@ def test_a_default_launch_writes_nothing_into_the_browsers_dir(tmp_path, monkeyp
     it when it is missing or older than 30 days). The launch runs against a stand-in for the
     installed directory: every entry linked, the validation file left out, so nothing of
     the real one can change. Runs only where the pass-through found this Playwright's own
-    headless shell.
+    headless shell and that shell starts: it is started by its path first (a launch by path
+    never validates, so the probe writes nothing either), and a host that lacks Chromium's
+    native libraries skips here, as `_launch_chromium` does, instead of failing below.
     MUTATION: drop the PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS line in the conftest - red
     (the file appears)."""
     import os
 
-    from conftest import PLAYWRIGHT_BROWSERS_PASSED
+    import conftest
+    from test_live_view_web import _headless_shells, _skip_without_chromium
 
     sync_api = pytest.importorskip("playwright.sync_api")
-    if not PLAYWRIGHT_BROWSERS_PASSED:
+    if not conftest.PLAYWRIGHT_BROWSERS_PASSED:
         pytest.skip("the conftest passed no Playwright browsers through in this run")
     name = _wanted_headless_shell()
     installed = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"]) / name
-    if not (installed / "INSTALLATION_COMPLETE").is_file():
+    shells = [shell for shell in _headless_shells(installed.parent) if installed in shell.parents]
+    if not (installed / "INSTALLATION_COMPLETE").is_file() or not shells:
         pytest.skip(f"{name} is not installed for this Playwright")
+    with sync_api.sync_playwright() as pw:
+        try:
+            pw.chromium.launch(headless=True, executable_path=str(shells[0])).close()
+        except Exception as exc:    # downloaded, but it cannot start on this host
+            _skip_without_chromium(exc)
     stand_in = tmp_path / "ms-playwright" / name
     stand_in.mkdir(parents=True)
     try:
@@ -240,6 +249,42 @@ def test_a_default_launch_writes_nothing_into_the_browsers_dir(tmp_path, monkeyp
         pw.chromium.launch(headless=True).close()
     assert sorted(p.name for p in stand_in.iterdir()) == before
     assert not (stand_in / "DEPENDENCIES_VALIDATED").exists()
+
+
+def test_a_browser_that_cannot_start_skips_the_launch_test(tmp_path, monkeypatch):
+    """A headless shell that is downloaded but cannot start (a host without Chromium's native
+    libraries) makes the launch test skip with the one-line reason, not fail. Simulated: a
+    stand-in install and a launcher that fails the way Playwright does; no browser runs.
+    MUTATION: launch the probe without its skip - red (the launch error escapes)."""
+    import conftest
+
+    sync_api = pytest.importorskip("playwright.sync_api")
+    installed = tmp_path / "browsers" / _wanted_headless_shell()
+    shell = installed / "chrome-headless-shell-linux64" / "chrome-headless-shell"
+    shell.parent.mkdir(parents=True)
+    shell.write_bytes(b"")
+    (installed / "INSTALLATION_COMPLETE").write_bytes(b"")
+    monkeypatch.setattr(conftest, "PLAYWRIGHT_BROWSERS_PASSED", True)
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(installed.parent))
+
+    class _Chromium:
+        def launch(self, **_kwargs):
+            raise RuntimeError("BrowserType.launch: Host system is missing dependencies\n"
+                               "  libnss3.so")
+
+    class _Playwright:
+        def __enter__(self):
+            return type("PW", (), {"chromium": _Chromium()})()
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(sync_api, "sync_playwright", _Playwright)
+    with pytest.raises(pytest.skip.Exception) as skipped:
+        test_a_default_launch_writes_nothing_into_the_browsers_dir(tmp_path / "run", monkeypatch)
+    assert str(skipped.value).startswith(
+        "Playwright Chromium is not available: BrowserType.launch: Host system is missing "
+        "dependencies; run "), skipped.value
 
 
 # ── nothing in the tree runs Playwright's installer ─────────────────────────────

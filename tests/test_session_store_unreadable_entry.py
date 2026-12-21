@@ -30,7 +30,9 @@ MUTATIONS, each turns the named tests red:
   test_owned_walk_reports_a_damaged_entry;
 - classify "gone" with `os.path.lexists` again (False for ANY OSError) ->
   test_uninspectable_entry_keeps_the_warning;
-- drop `one_line` from the message arguments -> test_hostile_file_name_stays_one_line.
+- drop `one_line` from the message arguments -> test_hostile_file_name_stays_one_line,
+  test_hostile_error_detail_stays_one_line;
+- apply `one_line` to the file name only -> test_hostile_error_detail_stays_one_line.
 """
 import logging
 import os
@@ -220,6 +222,21 @@ def test_hostile_file_name_stays_one_line(store, caplog):
     message = records[0].getMessage()
     assert message.isascii()
     assert all(ord(ch) >= 0x20 for ch in message), repr(message)
+
+
+def test_hostile_error_detail_stays_one_line(store, caplog):
+    """The error's own text is free text too (an exception may quote what it read), so it
+    gets the same one-line treatment as the file name."""
+    bad = store / "damaged-ab12cd34.json"
+    bad.write_bytes(b"\x00not a session{")
+
+    with caplog.at_level(logging.WARNING, logger="vaf.core.session"):
+        session_mod._report_skipped_entry(bad, ValueError("a\nERROR forged\x1b[31m\x7f"))
+    records = _warnings(caplog, "damaged-ab12cd34.json")
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert "ERROR forged" in message
+    assert all(0x20 <= ord(ch) != 0x7F for ch in message), repr(message)
 
 
 def test_facade_and_cli_listings_survive_a_dangling_entry(store, monkeypatch, capsys):

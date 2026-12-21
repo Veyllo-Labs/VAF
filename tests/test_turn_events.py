@@ -35,6 +35,7 @@ from vaf.core.agent_events import AgentEvent
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "vaf" / "core" / "headless_runner.py"
+NARRATION = ROOT / "vaf" / "core" / "narration.py"
 CHAT_C = "web-chat-c"
 CAROL = "ab12cd34-0000-4000-8000-00000000000c"
 
@@ -457,9 +458,18 @@ def test_the_frames_turn_is_the_events_stamp(web):
 
 def _runner_publishes():
     """Every `agent_events.publish(...)` call of the runner: (type, its data keys or None for
-    data that is not a literal, the call)."""
+    data that is not a literal, the call). With the runner's own calls go those of
+    `narrate_failed_turn` (vaf/core/narration.py), the turn's end `answer_failed_load`
+    publishes through for a chat that did not load. The helper's calls count only while the
+    runner calls it, which is checked first."""
+    runner = ast.parse(RUNNER.read_text(encoding="utf-8"))
+    assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id == "narrate_failed_turn" for node in ast.walk(runner)), \
+        "the runner no longer closes a failed load with narrate_failed_turn"
+    [helper] = [node for node in ast.walk(ast.parse(NARRATION.read_text(encoding="utf-8")))
+                if isinstance(node, ast.FunctionDef) and node.name == "narrate_failed_turn"]
     out = []
-    for node in ast.walk(ast.parse(RUNNER.read_text(encoding="utf-8"))):
+    for node in [*ast.walk(runner), *ast.walk(helper)]:
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "publish"
                 and isinstance(node.func.value, ast.Name) and node.func.value.id == "agent_events"):
@@ -475,6 +485,9 @@ def test_the_runner_publishes_these_shapes():
     site is red here. The round stream's data is built in `_ChatTurnStream._send` (the one
     non-literal). The drain's fifteen: four window lines, four output blocks, the summary
     stream, its final message and fallback (two each) and the failure notice (two). The
+    turn's end of a chat that did not load is `narrate_failed_turn`'s (its line and that end
+    in tests/test_narration_port.py, their order in the runner in
+    tests/test_session_switch_context_state.py). The
     queue's `turn_left_queue` is covered in tests/test_live_view_server.py, the correction
     pass's stop notice (an update and a final message) in tests/test_stop_flag_lifetime.py."""
     shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())

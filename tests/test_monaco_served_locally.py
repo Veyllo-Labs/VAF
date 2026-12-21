@@ -50,6 +50,7 @@ CALLERS = (
     "web/components/settings/CustomToolEditor.tsx",
 )
 
+
 def _read(rel: str) -> str:
     return (REPO / rel).read_bytes().decode("utf-8").replace("\r\n", "\n")
 
@@ -74,6 +75,7 @@ def _web_app_stylesheets():
 
 
 def test_no_web_source_loads_from_a_public_cdn():
+    assert "loader.config({ monaco })" in dict(_web_scripts())[RUNTIME], "the strip kept no code to search"
     offenders = []
     for rel, code in (*_web_scripts(), *_web_app_stylesheets()):
         for host in _CDN_HOSTS.findall(code):

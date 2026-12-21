@@ -31,6 +31,7 @@ ALLOWED_LOCAL_SHADOWS = {"status"}
 
 _STATE_DECL = re.compile(r"\bconst\s*\[\s*(\w+)\s*,\s*set\w+\s*\]\s*=\s*useState\b")
 
+
 def _page() -> str:
     return PAGE.read_text(encoding="utf-8")
 
@@ -104,6 +105,17 @@ def test_frame_handler_reads_no_render_state():
     assert not found, (
         "handleFrame is built once per connect; read these through a ref instead:\n"
         + "\n".join(found))
+
+
+def test_a_read_inside_a_template_substitution_is_still_found():
+    """The scan blanks literal text, never the code in `${}`, also in a nested template, and keeps
+    the line count the reported line numbers come from. MUTATION: the template scan treats `${`
+    as text (the whole template is blanked) - red."""
+    src = "speak(`${config.tts_auto_speak}`);\nconst x = `a${`b${ws.readyState}`}\nc`;\n"
+    code = blank_js_literals(src)
+    assert _bare_reads(code, "config") == [src.index("config")]
+    assert _bare_reads(code, "ws") == [src.index("ws.")]
+    assert code.count("\n") == src.count("\n")
 
 
 def test_frame_handler_sends_through_the_socket_ref():

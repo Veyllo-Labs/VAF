@@ -17,24 +17,40 @@ This module is the one scanner, a small lexer that knows strings, template liter
 ``${}`` code, regex literals and both comment forms:
 
 - ``strip_js_comments`` blanks every comment, ``blank_js_literals`` also blanks the contents of
-  string, template-text and regex literals (code inside ``${}`` stays). Both turn a blanked
-  character into a space and keep every newline, so the output has the input's length, offsets
-  and line numbers. ``strip_js_comments`` is idempotent.
-- Each character is visited a constant number of times. The one look-back, which tells a regex
-  literal from a division, walks only the whitespace and the single word right before that
-  ``/``, so the cost is linear in the input on every shape.
+  string, template-text and regex literals (code inside ``${}`` stays, also in a nested
+  template). Both turn a blanked character into a space and keep every line terminator (LF, CR,
+  U+2028, U+2029, each of which ends a line comment), so the output has the input's length,
+  offsets and line numbers. ``strip_js_comments`` is idempotent.
+- A ``/`` is a regex literal or a division by what precedes it: an operator, an opening bracket
+  or a keyword that an expression follows starts a regex; a name, a number, ``)``, ``]``,
+  ``}``, a keyword used as a member name (``obj.of / 2``), TypeScript's non-null ``n!`` and a
+  postfix ``i++`` end an operand, so a division follows. ``</`` (a closing tag) never starts a
+  regex.
+- Each character is visited a constant number of times. The look-backs that tell a regex
+  literal from a division walk only the whitespace and the single word or operator right before
+  that ``/``, so the cost is linear in the input on every shape.
 - ``tests/test_web_source_strip.py`` holds ``strip_js_comments`` equal to the TypeScript
-  parser's comment ranges on every web script and on seeded random programs.
+  parser's comment ranges on every web script, on hard shapes and on seeded random programs,
+  and ``blank_js_literals`` equal to its comment and literal ranges on web/app/page.tsx (its
+  one caller's file), on the same shapes and programs.
 
-Named lexical boundaries, none of which occurs under web/ today (the corpus test turns red the
-day one does, naming the file and line):
+Named lexical boundaries. None of them changes what ``strip_js_comments`` reads in any web
+script today (the corpus test turns red the day one does, naming the file and line).
+``blank_js_literals`` meets (a) in six web files today, through a quote or a ``/`` in JSX text;
+web/app/page.tsx, the one file its caller reads, is not among them and is held to the parser.
+``_BOUNDARY_SHAPES`` in the test holds one shape each, so a boundary that stops being one is
+noticed:
 
-(a) JSX text is lexed as code, so a ``//``, a ``/*`` or an unpaired quote in JSX text is
-    misread. ``</`` (a closing tag) is the one JSX shape handled: it never starts a regex.
+(a) JSX text is lexed as code, so a ``//``, a ``/*``, an unpaired quote or a ``/`` right after
+    the opening tag in JSX text is misread (``<p>see http://x</p>`` hides what follows on the
+    line, ``<p>accepts image/*</p>`` up to the next ``*/``).
 (b) A regex literal right after ``)`` or ``}`` (``if (x) /re/.test(s)``) is read as a division.
-(c) A division right after a postfix ``++`` or ``--`` is read as a regex literal.
+(c) A variable named like a keyword an expression follows (``of``, ``await``, ``yield``, all
+    legal names in some contexts) right before a division is read as the keyword, so the
+    division is read as a regex literal.
 """
 import os
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -48,13 +64,19 @@ BUILD_DIRS = frozenset({"node_modules", ".next", "out"})
 
 # A `/` starts a regex literal after one of these, after a keyword below, or at the start of the
 # text; after anything else it is a division. `)`, `]` and `}` are not here: after them a `/` is
-# a division, or JSX text in `{a}/{b}` (boundary (b) above).
+# a division, or JSX text in `{a}/{b}` (boundary (b) above). A postfix `!` (TypeScript's non-null
+# assertion) and a postfix `++` or `--` are told apart from the prefix forms in `starts_regex`.
 _REGEX_PRECEDERS = frozenset("(,=:[!&|?{;+-*%<>~^")
+# The keywords an expression can follow. Right after a `.` the same word is a member name.
 _REGEX_KEYWORDS = frozenset((
     "return", "typeof", "case", "in", "of", "void", "delete", "throw",
-    "instanceof", "new", "yield", "await", "else", "do",
+    "instanceof", "new", "yield", "await", "else", "do", "default",
 ))
-_WHITESPACE = " \t\r\n"
+# ECMAScript's four line terminators: each one ends a line comment and a regex literal, and a
+# blanked span keeps every one of them, so line numbers stay true.
+_LINE_TERMINATORS = "\n\r\u2028\u2029"
+_LINE_END = re.compile("[\n\r\u2028\u2029]")
+_WHITESPACE = " \t\v\f\xa0\ufeff" + _LINE_TERMINATORS
 
 
 def web_scripts(root: Path = WEB) -> Iterator[tuple[Path, str]]:
@@ -94,27 +116,56 @@ def _scan(src: str, *, blank_literals: bool) -> str:
 
     def blank(a: int, b: int) -> None:
         for k in range(a, b):
-            if out[k] != "\n":
+            if out[k] not in _LINE_TERMINATORS:
                 out[k] = " "
 
     def literal(a: int, b: int) -> None:
         if blank_literals:
             blank(a, b)
 
+    def is_word(ch: str) -> bool:
+        return ch.isalnum() or ch in "_$"
+
+    def before(k: int) -> int:
+        """The last position at or before `k` that is not whitespace, or -1. Reads `out`, not
+        `src`: a comment there is blank by now and counts as whitespace."""
+        while k >= 0 and out[k] in _WHITESPACE:
+            k -= 1
+        return k
+
+    def keyword_ends_at(k: int) -> bool:
+        """Whether the word ending at `k` is a keyword an expression can follow."""
+        j = k
+        while j >= 0 and is_word(out[j]):
+            j -= 1
+        if src[j + 1:k + 1] not in _REGEX_KEYWORDS:
+            return False
+        p = before(j)
+        return not (p >= 0 and out[p] == ".")  # `obj.of / 2`: a member name, not the keyword
+
+    def ends_an_operand(k: int, op: int) -> bool:
+        """Whether position `k` ends an operand that the postfix operator starting at `op` (no
+        line terminator between them) applies to: a name, a `)` or a `]`."""
+        if k < 0 or any(out[x] in _LINE_TERMINATORS for x in range(k + 1, op)):
+            return False
+        if out[k] in ")]":
+            return True
+        return is_word(out[k]) and not keyword_ends_at(k)
+
     def starts_regex(pos: int) -> bool:
         if pos > 0 and src[pos - 1] == "<":
             return False  # `</tag>`: a JSX closing tag, never a regex literal
-        k = pos - 1
-        # `out`, not `src`: a comment before the `/` is blank by now and counts as whitespace.
-        while k >= 0 and out[k] in _WHITESPACE:
-            k -= 1
+        k = before(pos - 1)
         if k < 0:
             return True
-        if out[k].isalnum() or out[k] in "_$":
-            j = k
-            while j >= 0 and (out[j].isalnum() or out[j] in "_$"):
-                j -= 1
-            return src[j + 1:k + 1] in _REGEX_KEYWORDS
+        if is_word(out[k]):
+            return keyword_ends_at(k)
+        if out[k] == "!":
+            # `n! / 2` is TypeScript's non-null assertion; `!/re/.test(s)` is a negation.
+            return not ends_an_operand(before(k - 1), k)
+        if out[k] in "+-" and k > 0 and out[k - 1] == out[k]:
+            # `i++ / 2` is a postfix increment; after a prefix `++` no `/` can follow.
+            return not ends_an_operand(before(k - 2), k - 1)
         return out[k] in _REGEX_PRECEDERS
 
     def scan_template(pos: int) -> int:
@@ -140,8 +191,8 @@ def _scan(src: str, *, blank_literals: bool) -> str:
         c = src[i]
         nxt = src[i + 1] if i + 1 < n else ""
         if c == "/" and nxt == "/":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
+            m = _LINE_END.search(src, i)
+            j = m.start() if m else n
             blank(i, j)
             i = j
         elif c == "/" and nxt == "*":
@@ -150,9 +201,13 @@ def _scan(src: str, *, blank_literals: bool) -> str:
             blank(i, j)
             i = j
         elif c in "'\"":
+            # Only LF and CR end a string unterminated; U+2028 and U+2029 are string content.
             j = i + 1
-            while j < n and src[j] != c and src[j] != "\n":
-                j += 2 if src[j] == "\\" else 1
+            while j < n and src[j] != c and src[j] not in "\n\r":
+                if src[j] == "\\":
+                    j += 3 if src.startswith("\r\n", j + 1) else 2  # an escape or a line continuation
+                else:
+                    j += 1
             literal(i + 1, min(j, n))
             i = j + 1
         elif c == "`":
@@ -160,7 +215,7 @@ def _scan(src: str, *, blank_literals: bool) -> str:
         elif c == "/" and starts_regex(i):
             j = i + 1
             in_class = False
-            while j < n and src[j] != "\n":
+            while j < n and src[j] not in _LINE_TERMINATORS:
                 if src[j] == "\\":
                     j += 2
                     continue

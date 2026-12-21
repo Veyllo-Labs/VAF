@@ -115,11 +115,13 @@ def test_the_measured_literals_are_gone():
     left = []
     for path, literals in _GONE.items():
         code = strip_js_comments(_source(path))
+        assert "export " in code, f"{path.name}: the strip kept no code to search"
         left += [f"{path.name}: {lit!r}" for lit in literals if lit in code]
         # The kill button's label stood alone on its own JSX line.
         if re.search(r"^\s*Kill\s*$", code, flags=re.M):
             left.append(f"{path.name}: the bare 'Kill' label")
     cards = strip_js_comments(_page_cards())
+    assert "const ActionDetails = " in cards, "the strip kept no code to search"
     left += [f"page.tsx cards: {lit!r}" for lit in _PAGE_CARDS_GONE if lit in cards]
     fallbacks = _page_fallback_lines()
     assert len(fallbacks) == 2, f"expected the two tool-card name fallbacks, found {len(fallbacks)}"

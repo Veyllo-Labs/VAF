@@ -8,6 +8,8 @@ which tests/test_app_link_room_web.py runs in node; here each assertion names th
 that calls them, and deleting it turns the test red."""
 from pathlib import Path
 
+from _web_source import strip_js_comments
+
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
 INBOX = (ROOT / "web" / "components" / "inbox" / "InboxWindow.tsx").read_text(encoding="utf-8")
@@ -231,8 +233,8 @@ def test_the_follow_signature_moves_on_every_pass():
     that same state again, read as no change: the view stayed 86 px short of the waiting row
     (measured on the page: 0 of 4 later sends followed with the signature inside the branch,
     every one of 24 after). MUTATION: ask `_chatGrew()` only in the follow branch - red."""
-    effect = _code_only(_between(PAGE, "    useEffect(() => {\n        // The signature moves on EVERY pass",
-                                 "appRoomDrafts.length, dockHeight, appRoomSending.busy]);"))
+    effect = strip_js_comments(_between(PAGE, "    useEffect(() => {\n        // The signature moves on EVERY pass",
+                                        "appRoomDrafts.length, dockHeight, appRoomSending.busy]);"))
     grew_at = effect.index("const grew = _chatGrew();")
     assert grew_at < effect.index("if (pendingScrollRestore.current !== null) {")
     assert "} else if (isAtBottomRef.current && grew) {" in effect
@@ -283,12 +285,6 @@ def test_a_dropped_file_is_refused_in_the_room():
     assert guard < drop.index("addFilesAsAttachments(files)")
 
 
-def _code_only(src):
-    """`src` without its // comments, so a check never matches a line that was commented out."""
-    import re
-    return re.sub(r"(?m)^\s*//.*$|\s//[^'\"`\n]*$", "", src)
-
-
 def test_a_send_gives_up_after_its_timeout_and_scrolls_only_the_room():
     """The sender sends through `sendWithTimeout` (its behaviour is run in node, see
     test_app_link_room_web.py), asks the room once after a give-up before it shows anything,
@@ -296,8 +292,8 @@ def test_a_send_gives_up_after_its_timeout_and_scrolls_only_the_room():
     give-up before the room was asked - red; MUTATION: set the scroll target whatever is on
     screen - red; MUTATION: send no line id, hand the check no transcripts, or stop watching
     for a late line - red."""
-    sender = _code_only(_between(PAGE, "const sendToAppRoom = async (text: string, resendOf?: string) => {",
-                                 "\n    };\n"))
+    sender = strip_js_comments(_between(PAGE, "const sendToAppRoom = async (text: string, resendOf?: string) => {",
+                                        "\n    };\n"))
     assert "await sendWithTimeout(fetch, `${getApiBase()}/api/app-link/room`" in sender
     assert "await fetch(" not in sender
     # The line carries the page's own id, and a give-up hands the check (appRoom.ts
@@ -312,7 +308,7 @@ def test_a_send_gives_up_after_its_timeout_and_scrolls_only_the_room():
     # The view goes to the taken line only by the decision of appRoom.ts `goToTakenLine` (run in
     # node), asked with the room on screen and whether the view is at the bottom NOW: the
     # parked restore is set inside that condition and nowhere else in the sender.
-    taken = _code_only(_between(sender, "const taken = () => {", "\n        };"))
+    taken = strip_js_comments(_between(sender, "const taken = () => {", "\n        };"))
     decision = "if (goToTakenLine(roomViewRef.current?.room.roomId ?? null, isAtBottomRef.current)) {"
     parked = "pendingScrollRestore.current = { followFrom: performance.now() };"
     assert taken.index(decision) < taken.index(parked)
@@ -320,8 +316,8 @@ def test_a_send_gives_up_after_its_timeout_and_scrolls_only_the_room():
     # A follow, never an unconditional restore: a person who scrolls before its frame keeps
     # the view (test_chat_autoscroll_guard.py pins the frame's check).
     assert "pendingScrollRestore.current = 'bottom';" not in sender
-    handler = _code_only(_between(PAGE, "else if (data.type === 'room_transcript') {",
-                                  "else if (data.type === 'room_invite_candidates')"))
+    handler = strip_js_comments(_between(PAGE, "else if (data.type === 'room_transcript') {",
+                                         "else if (data.type === 'room_invite_candidates')"))
     assert "appRoomListenersRef.current.forEach(cb => cb(lines));" in handler
     assert ("const verdict = lateLine(lines, late.lineId, late.sentFrom,\n"
             "                                    roomViewRef.current?.room.roomId ?? null, late.text, inputValueRef.current || '');"
@@ -352,8 +348,8 @@ def test_the_give_up_listeners_see_every_veyllo_app_transcript():
     EVERY Veyllo App transcript, also one the view does not adopt, and only the clearing is
     guarded (`lateLine` through `clearAfterSend`). MUTATION: hand them the transcript only
     inside `if (wanted)` - red."""
-    handler = _code_only(_between(PAGE, "else if (data.type === 'room_transcript') {",
-                                  "else if (data.type === 'room_invite_candidates')"))
+    handler = strip_js_comments(_between(PAGE, "else if (data.type === 'room_transcript') {",
+                                         "else if (data.type === 'room_invite_candidates')"))
     adopted = _block(handler, "if (wanted) {")
     assert "appRoomListenersRef" not in adopted and "appRoomLateRef" not in adopted
     listeners = _block(handler, "if (rid === APP_ROOM_ID) {")
@@ -366,8 +362,8 @@ def test_a_room_send_rearms_the_follow_like_a_chat_send():
     tests/test_chat_autoscroll_guard.py): a reader who scrolled up BEFORE typing sees their
     line and the sending row. The anchor is re-armed in the same block that puts the line on
     its way, before the sending state renders. MUTATION: drop the re-arm - red."""
-    sender = _code_only(_between(PAGE, "const sendToAppRoom = async (text: string, resendOf?: string) => {",
-                                 "\n    };\n"))
+    sender = strip_js_comments(_between(PAGE, "const sendToAppRoom = async (text: string, resendOf?: string) => {",
+                                        "\n    };\n"))
     rearm = sender.index("isAtBottomRef.current = true;")
     assert sender.index("appRoomSendRef.current = next;") < rearm < sender.index("setAppRoomSending(next);")
 

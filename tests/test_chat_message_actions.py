@@ -23,6 +23,8 @@ import json
 import re
 from pathlib import Path
 
+from _web_source import strip_js_comments
+
 _REPO = Path(__file__).resolve().parents[1]
 _CLIPBOARD = _REPO / "web" / "lib" / "clipboard.ts"
 _DOWNLOAD = _REPO / "web" / "lib" / "download.ts"
@@ -44,9 +46,7 @@ def _src(path: Path) -> str:
 def _code(path: Path) -> str:
     """Source without comments. A guard that forbids a token must not trip over
     the comment explaining why it is forbidden."""
-    src = _src(path)
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return "\n".join(line.split("//", 1)[0] for line in src.split("\n"))
+    return strip_js_comments(_src(path))
 
 
 def test_the_clipboard_helper_keeps_a_fallback_for_insecure_contexts():
@@ -70,6 +70,7 @@ def test_the_download_helper_asks_the_host_before_it_falls_back():
     assert "res?.cancelled" in src, \
         "a cancelled Save dialog falls through to a browser download, writing the file the person declined"
     code = _code(_DOWNLOAD)
+    assert "document.createElement('a')" in code, "the strip kept no code to search"
     assert "_blank" not in code and "target" not in code, \
         "an anchor with a target hijacks the desktop window onto the URL instead of downloading"
 

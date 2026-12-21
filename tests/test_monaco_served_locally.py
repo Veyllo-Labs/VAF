@@ -34,11 +34,11 @@ Mutations that turn these tests red, one each:
 - removing microsoft/monaco-editor from the licence list.
 """
 import json
-import os
 import re
 from pathlib import Path
 
 import pytest
+from _web_source import strip_js_comments, web_scripts
 
 REPO = Path(__file__).resolve().parents[1]
 WEB = REPO / "web"
@@ -50,30 +50,13 @@ CALLERS = (
     "web/components/settings/CustomToolEditor.tsx",
 )
 
-_SCRIPT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
-_BUILD_DIRS = {"node_modules", ".next", "out"}
-
-
 def _read(rel: str) -> str:
     return (REPO / rel).read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def _code(src: str) -> str:
-    """The source without comments. Conservative: a comment starts only after whitespace, a
-    line start or a JSX brace, so a `//` inside a string (a URL) stays."""
-    src = re.sub(r"(?:^|(?<=[\s{]))/\*.*?\*/", "", src, flags=re.S | re.M)
-    return re.sub(r"(?:^|(?<=\s))//[^\n]*", "", src, flags=re.M)
-
-
 def _web_scripts():
     """Every script under web/ the build can bundle, as (repo-relative posix path, code)."""
-    for root, dirs, files in os.walk(WEB):
-        dirs[:] = sorted(d for d in dirs if d not in _BUILD_DIRS)  # pruned, never walked
-        for name in sorted(files):
-            path = Path(root) / name
-            if path.suffix in _SCRIPT_SUFFIXES:
-                src = path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
-                yield path.relative_to(REPO).as_posix(), _code(src)
+    return ((path.relative_to(REPO).as_posix(), strip_js_comments(src)) for path, src in web_scripts(WEB))
 
 
 # Public CDN hosts, spelled without their scheme so a protocol-relative or assembled address is
@@ -128,7 +111,7 @@ def test_monaco_is_imported_in_one_module_and_handed_to_the_loader():
     loaders = {rel: loads for rel, code in _web_scripts() if (loads := _monaco_loads(code))}
     assert set(loaders) == {RUNTIME}, f"only {RUNTIME} may load Monaco: {loaders}"
 
-    runtime = _code(_read(RUNTIME))
+    runtime = strip_js_comments(_read(RUNTIME))
     assert "import * as monaco from 'monaco-editor';" in runtime
     assert len(re.findall(r"\bloader\s*\.\s*config\s*\(", runtime)) == 1
     # At module top level, column 0: the call has to run when the module loads, before the first
@@ -158,7 +141,7 @@ def test_the_runtime_module_sits_behind_the_dynamic_import():
     namers = [rel for rel, code in _web_scripts() if rel != RUNTIME and "MonacoEditorRuntime" in code]
     assert namers == [WRAPPER], f"only the wrapper may name MonacoEditorRuntime: {namers}"
 
-    wrapper = _code(_read(WRAPPER))
+    wrapper = strip_js_comments(_read(WRAPPER))
     assert wrapper.count("MonacoEditorRuntime") == 1
     assert _DYNAMIC.search(wrapper), "the wrapper must load the runtime with dynamic(..., { ssr: false })"
     assert "import dynamic from 'next/dynamic';" in wrapper
@@ -170,7 +153,7 @@ def test_the_editor_says_it_is_loading_and_when_it_could_not_load():
     showed); the box says so meanwhile, filling the editor's place. A download that fails throws
     out of dynamic() into no error boundary, and Next replaced the whole page with its error
     screen (measured); the catch puts a line in the editor's box instead and keeps the page."""
-    wrapper = _code(_read(WRAPPER))
+    wrapper = strip_js_comments(_read(WRAPPER))
     dyn = _DYNAMIC.search(wrapper)
     assert dyn, "the wrapper must pass loading: EditorLoading"
 
@@ -195,7 +178,7 @@ def test_the_editor_says_it_is_loading_and_when_it_could_not_load():
 
 @pytest.mark.parametrize("rel", CALLERS)
 def test_the_three_editors_use_the_shared_wrapper(rel):
-    code = _code(_read(rel))
+    code = strip_js_comments(_read(rel))
     assert "import MonacoEditor from '@/components/MonacoEditor';" in code
     assert re.search(r"<MonacoEditor[\s/>]", code), f"{rel} no longer renders the editor"
     assert "next/dynamic" not in code, f"{rel} still sets up its own dynamic import"
@@ -231,7 +214,7 @@ def _worker_map(runtime: str) -> dict:
 
 
 def test_every_monaco_worker_is_bundled():
-    assert _worker_map(_code(_read(RUNTIME))) == _WORKERS
+    assert _worker_map(strip_js_comments(_read(RUNTIME))) == _WORKERS
 
 
 def test_every_monaco_worker_path_exists_in_the_installed_package():
@@ -242,7 +225,7 @@ def test_every_monaco_worker_path_exists_in_the_installed_package():
     pattern, target = "./*.js", exports["./*.js"]
     assert pattern.count("*") == target.count("*") == 1
     prefix, suffix = pattern.split("*")
-    for spec in _worker_map(_code(_read(RUNTIME))).values():
+    for spec in _worker_map(strip_js_comments(_read(RUNTIME))).values():
         sub = "./" + spec[len("monaco-editor/"):]
         assert sub.startswith(prefix) and sub.endswith(suffix), spec
         stem = sub[len(prefix):len(sub) - len(suffix)]

@@ -28,6 +28,8 @@ Two halves are pinned here, because either alone leaves the defect:
 import re
 from pathlib import Path
 
+from _web_source import strip_js_comments
+
 _REPO = Path(__file__).resolve().parents[1]
 _PAGE = _REPO / "web" / "app" / "page.tsx"
 _VAF = _REPO / "vaf"
@@ -47,9 +49,7 @@ def _src(path: Path) -> str:
 def _code(path: Path) -> str:
     """Source without comments, so a guard cannot be satisfied by the comment
     that explains it."""
-    src = _src(path)
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return "\n".join(line.split("//", 1)[0] for line in src.split("\n"))
+    return strip_js_comments(_src(path))
 
 
 def _call_text(src: str, start: int) -> str:

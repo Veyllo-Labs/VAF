@@ -67,6 +67,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _web_source import strip_js_comments
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -98,14 +99,6 @@ def _cut_section(text):
     text = _lf(text)
     start = text.index("function AccessPresetSection(")
     return text[start:text.index("\n}\n", start) + 3]
-
-
-def _strip_comments(source):
-    # Only where a comment can start: a block comment after whitespace or a JSX brace, a line
-    # comment after whitespace. A bare `/*` also occurs inside strings ('image/*'), and
-    # stripping from there eats real code up to the next comment's end.
-    source = re.sub(r"(?<=[\s{])/\*.*?\*/", "", source, flags=re.S)
-    return re.sub(r"(?:^|(?<=\s))//[^\n]*", "", source, flags=re.M)
 
 
 _PRELUDE = r"""
@@ -438,15 +431,15 @@ def test_no_concat_of_the_coder_list_remains():
         for path in sorted((WEB / base).rglob("*.ts*")):
             if path.suffix not in (".ts", ".tsx"):
                 continue
-            if re.search(r"\.\.\.\s*(coderOnly|toolUniverse)", _strip_comments(_source(path))):
+            if re.search(r"\.\.\.\s*(coderOnly|toolUniverse)", strip_js_comments(_source(path))):
                 offenders.append(path.relative_to(ROOT).as_posix())
     assert offenders == []
-    code = _strip_comments(_source(SETTINGS))
+    code = strip_js_comments(_source(SETTINGS))
     assert "const pickerTools = useMemo(() => mergePickerTools(tools, toolUniverse.names)" in code
 
 
 def test_universe_fetch_gate_names_a_real_tab():
-    code = _strip_comments(_source(SETTINGS))
+    code = strip_js_comments(_source(SETTINGS))
     assert "'/api/users/tool-universe'" not in code, "one fetch of the list, in web/lib/accessPresets.ts"
     gate = re.search(r"useToolUniverse\(activeTab === '(\w+)' && currentUser\?\.role === 'admin'\)", code)
     assert gate, "the tool-universe request is no longer gated on the tab and the admin role"
@@ -460,14 +453,14 @@ def test_universe_fetch_gate_names_a_real_tab():
 
 
 def test_preset_hooks_follow_the_merged_list():
-    code = _strip_comments(_source(SETTINGS))
+    code = strip_js_comments(_source(SETTINGS))
     calls = re.findall(r"useAccessPreset\((\w+), (\w+), workflows,", code)
     assert sorted(calls) == [("accessPreset", "pickerTools"), ("editAccessPreset", "pickerTools")], calls
     assert "resolveAccessPreset(" not in code, "a preset resolved outside the hook misses a later list"
 
 
 def test_create_reset_restores_the_standard_preset():
-    code = _strip_comments(_source(SETTINGS))
+    code = strip_js_comments(_source(SETTINGS))
     handler = code[code.index("const handleCreateUser = async"):code.index("const handleUpdateUser = async")]
     assert "resolveAccessPreset(" not in handler
     reset = handler[handler.index("setShowAddUserModal(false);"):]
@@ -479,7 +472,7 @@ def test_create_reset_restores_the_standard_preset():
 
 
 def test_both_save_buttons_wait_for_the_full_list():
-    code = _strip_comments(_source(SETTINGS))
+    code = strip_js_comments(_source(SETTINGS))
     for handler, preset in (("handleCreateUser", "accessPreset"), ("handleUpdateUser", "editAccessPreset")):
         guard = f"presetSaveBlocked({preset}, toolUniverse.state)"
         assert re.search(rf"<button onClick=\{{{handler}\}} disabled=\{{{re.escape(guard)}\}}", code), handler
@@ -490,7 +483,7 @@ def test_both_save_buttons_wait_for_the_full_list():
 
 
 def test_preset_rules_live_in_one_place():
-    lib = _strip_comments(_source(LIB))
+    lib = strip_js_comments(_source(LIB))
     for definition in ("export function resolveAccessPreset(", "export const WW_DESTRUCTIVE_RE =",
                        "export const WW_READABLE_RE =", "export type AccessPreset =",
                        "export function mergePickerTools<", "export function useAccessPreset(",
@@ -503,7 +496,7 @@ def test_preset_rules_live_in_one_place():
                          r"|type\s+AccessPreset\s*=)")
     for base in ("app", "components", "lib"):
         for path in sorted((WEB / base).rglob("*.ts*")):
-            if path.suffix in (".ts", ".tsx") and path != LIB and pattern.search(_strip_comments(_source(path))):
+            if path.suffix in (".ts", ".tsx") and path != LIB and pattern.search(strip_js_comments(_source(path))):
                 defined_elsewhere.append(path.relative_to(ROOT).as_posix())
     assert defined_elsewhere == []
     assert re.search(r"import \{[^}]*\buseAccessPreset\b[^}]*\} from '@/lib/accessPresets';",

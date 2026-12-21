@@ -18,6 +18,8 @@ repo, and the property being pinned is a property of the source, not of a render
 import re
 from pathlib import Path
 
+from _web_source import strip_js_comments
+
 _PAGE = Path(__file__).resolve().parent.parent / "web" / "app" / "page.tsx"
 _CSS = Path(__file__).resolve().parent.parent / "web" / "app" / "globals.css"
 
@@ -100,7 +102,7 @@ def test_the_auto_scroll_sets_the_position_instead_of_animating():
     block = src.split("else if (isAtBottomRef.current", 1)
     assert len(block) == 2, "the auto-scroll branch changed shape"
     body = block[1].split("}, [messages", 1)[0]
-    code = "\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith("//"))
+    code = strip_js_comments(body)
     assert "smooth" not in code, (
         "the auto-scroll asks for a smooth scroll again; measured to move the view "
         "0px in the desktop window while a direct assignment moves it fully"

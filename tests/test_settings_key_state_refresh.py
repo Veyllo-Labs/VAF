@@ -31,31 +31,14 @@ import re
 from pathlib import Path
 
 import pytest
+from _web_source import strip_js_comments
 
 COMPONENT = Path(__file__).resolve().parents[1] / "web" / "components" / "SettingsModal.tsx"
 SOURCE = COMPONENT.read_text(encoding="utf-8")
 
 
-def _code_lines(text: str) -> str:
-    """Drop comment LINES so prose can neither satisfy nor break an assertion.
-
-    Line-level on purpose. The first version deleted `/* ... */` REGIONS with a non-greedy
-    regex and removed 35,000 characters of this file, including the fetch it was meant to
-    find - a `/*` inside a string paired with a distant `*/`. It was red on correct source,
-    which is the one failure a guard cannot have: it measures nothing in either direction.
-    Stripping whole lines that begin a comment cannot run away like that, and it still keeps
-    the explanatory comments in this component from satisfying an assertion about its code.
-    """
-    kept = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("/*"):
-            continue
-        kept.append(line)
-    return "\n".join(kept)
-
-
-CODE = _code_lines(SOURCE)
+# Comments blanked, so prose can neither satisfy nor break an assertion.
+CODE = strip_js_comments(SOURCE)
 
 
 def test_the_key_state_is_fetched_from_the_endpoint_that_reports_it():

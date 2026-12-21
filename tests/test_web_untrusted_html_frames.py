@@ -20,11 +20,11 @@ that in several places, measured in Chromium:
 These are source checks, because the failure is a pattern in the source: a new frame, a new
 sandbox string, a new raw-HTML sink. Each rule names the one place that may differ and why.
 """
-import os
 import re
 from pathlib import Path
 
 import pytest
+from _web_source import strip_js_comments, web_scripts
 
 REPO = Path(__file__).resolve().parents[1]
 WEB_ROOTS = [REPO / "web" / d for d in ("app", "components", "lib", "hooks")]
@@ -189,32 +189,12 @@ def test_editor_content_is_never_parsed_into_the_apps_document():
     assert "wrapper.style.contain = 'layout paint'" in editor
 
 
-# Every script the web app can bundle, beyond the four roots the frame checks walk: html2pdf.js
-# loaded from web/types, web/scripts or a .jsx/.mjs file is still bundled.
-_SCRIPT_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
-_BUILD_DIRS = {"node_modules", ".next", "out"}
-
-
-def _every_web_script():
-    for root, dirs, files in os.walk(REPO / "web"):
-        dirs[:] = sorted(d for d in dirs if d not in _BUILD_DIRS)  # pruned, not walked and filtered
-        for name in sorted(files):
-            path = Path(root) / name
-            if path.suffix in _SCRIPT_SUFFIXES:
-                yield path, path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
-
-
-def _code(src: str) -> str:
-    """The source without comments. Conservative: a comment starts only after whitespace, a
-    line start or a JSX brace, so a `//` or `/*` inside a string or a regex stays (a URL, a
-    glob). What is left of a comment can only make the checks below stricter."""
-    src = re.sub(r"(?:^|(?<=[\s{]))/\*.*?\*/", "", src, flags=re.S | re.M)
-    return re.sub(r"(?:^|(?<=\s))//[^\n]*", "", src, flags=re.M)
-
-
 # A string literal (any quote) naming html2pdf.js or a file inside it: an import, a dynamic
 # import, a require, a template literal or a subpath such as dist/html2pdf.bundle.min.js.
 _HTML2PDF_LITERAL = re.compile(r"""["'`]html2pdf\.js(?:/[^"'`]*)?["'`]""")
+# Searched in every script the web app can bundle (tests/_web_source.py), beyond the four roots
+# the frame checks walk: html2pdf.js loaded from web/types, web/scripts or a .jsx/.mjs file is
+# still bundled.
 _HTML2PDF_LITERAL_SITES = {
     "web/components/DocumentEditor.tsx": 1,  # the PDF export, pinned below
     "web/lib/licenses_data.ts": 1,  # the licence list's name field, not a module load
@@ -228,6 +208,63 @@ _JSPDF_HTML = re.compile(
     r"""|\[\s*["'`](?:html|from)["'`]\s*\]"""
     r"""|[{,]\s*html\s*[,}]"""
     r"""|\btoPdf\b|\boutputPdf\b|\.\s*get\s*\(\s*["'`]pdf["'`]""")
+# Globals whose `.from()` takes an array-like or a string of bytes, never markup.
+_PLAIN_FROM_RECEIVERS = (
+    "Array", "Buffer", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+    "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array",
+    "BigUint64Array",
+)
+_RECEIVER = "|".join(_PLAIN_FROM_RECEIVERS)
+# Every `.from` in one pass; group 1 is set on a plain receiver's `.from`, which is exempt.
+_FROM_SITE = re.compile(r"(?<![\w$.])(" + _RECEIVER + r")\s*\??\.\s*from\b|\??\.\s*from\b")
+# A plain receiver named as anything but a member receiver (`Array.from`, `Array.isArray`) or a
+# type (`Array<...>`): a declaration, a parameter or a value could bind it to a worker.
+_RECEIVER_NAMED = re.compile(r"(?<![\w$.])(?:" + _RECEIVER + r")\b(?!\s*(?:\??\.|<))")
+
+
+def _html2pdf_literal_sites(scripts) -> dict[str, int]:
+    """Literals naming html2pdf.js per script, from (repo-relative posix path, text) pairs."""
+    sites = {}
+    for rel, src in scripts:
+        n = len(_HTML2PDF_LITERAL.findall(strip_js_comments(src)))
+        if n:
+            sites[rel] = n
+    return sites
+
+
+def _pdf_export_problem(editor: str) -> str | None:
+    """The first rule of the PDF export that `editor` (the file, comments stripped) breaks."""
+    if editor.count(_PDF_EXPORT_BINDING) != 1:
+        return "html2pdf.js is no longer bound as html2pdf"
+    if len(re.findall(r"\bhtml2pdf\b", editor)) != 3:
+        return "html2pdf is used beyond its literal, its binding and one html2pdf() call"
+    if len(re.findall(r"(?<![\w.?])html2pdf\(\)", editor)) != 1:
+        return "the call takes an argument"
+    named = _RECEIVER_NAMED.findall(editor)
+    if named:
+        return f"a plain .from receiver is named where it could be bound: {named}"
+    froms = [m.start() for m in _FROM_SITE.finditer(editor) if m.group(1) is None]
+    if len(froms) != 1:
+        return "a second .from( besides the plain receivers' (Array.from, Uint8Array.from, ...)"
+    if not re.match(r"\??\.\s*from\s*\(\s*wrapper\s*\)", editor[froms[0]:]):
+        return editor[froms[0]:froms[0] + 60]
+    jspdf = _JSPDF_HTML.search(editor)
+    if jspdf:
+        return jspdf.group(0)
+    declared = re.findall(r"\b(?:const|let|var)\s+wrapper\b[^\n]*", editor)
+    if declared != [_PDF_EXPORT_WRAPPER]:
+        return f"wrapper is declared as {declared}"
+    if len(re.findall(r"\bwrapper\s*=(?!=)", editor)) != 1:
+        return "wrapper is assigned again"
+    shadow = re.search(r"\bwrapper\s*[:?]|\bwrapper\s*\)?\s*=>|function[^{]*\bwrapper\b"
+                       r"|[{,]\s*wrapper\s*[,}]|catch\s*\(\s*wrapper\b", editor)
+    if shadow:
+        return shadow.group(0)
+    return None
+
+
+def _document_editor() -> str:
+    return (REPO / "web/components/DocumentEditor.tsx").read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
 def test_the_pdf_export_hands_html2pdf_an_element_never_a_string():
@@ -237,40 +274,75 @@ def test_the_pdf_export_hands_html2pdf_an_element_never_a_string():
     ``.html()``, which runs the same worker. An element is taken as it is. The one caller,
     the PDF export, hands ``.from()`` the offscreen wrapper whose content
     ``sanitizeDocumentCopy`` cleaned with the app's own DOMPurify.
-    Pinned, with comments stripped: a literal naming html2pdf.js (any quote, any subpath)
-    appears in no web script but that file and the licence list; in the export the
-    identifier ``html2pdf`` occurs only as that literal, its one binding and one
-    ``html2pdf()`` call with no argument; the file has exactly one ``.from(`` besides
-    ``Array.from``, and it is ``.from(wrapper)``; no jsPDF ``.html``, ``toPdf`` or
-    ``get('pdf')``; ``wrapper`` is declared once, as a created element, never typed,
-    assigned again or shadowed.
+    Pinned, with comments stripped by ``strip_js_comments`` (tests/_web_source.py): a literal
+    naming html2pdf.js (any quote, any subpath) appears in no web script but that file and the
+    licence list; in the export the identifier ``html2pdf`` occurs only as that literal, its
+    one binding and one ``html2pdf()`` call with no argument; the file has exactly one
+    ``.from(`` besides those of the plain global receivers (``Array``, ``Buffer`` and the
+    typed arrays), and it is ``.from(wrapper)``; no jsPDF ``.html``, ``toPdf`` or
+    ``get('pdf')``; ``wrapper`` is declared once, as a created element, never typed, assigned
+    again or shadowed.
+    Deliberately strict. The guard cannot tell an html2pdf worker from any other object by its
+    name, so every ``.from(`` counts except on the pinned global receivers, which never take
+    markup. Because the exemption trusts a name, that name may never be bound in the file:
+    ``const Array = html2pdf()...`` would otherwise pass (it did before this rule). A
+    legitimate ``new Uint8Array(n)``, ``x instanceof Buffer``, a new ``html2pdf`` mention or a
+    second ``.from(`` on an unknown receiver is a false red on purpose: it is reviewed and the
+    pins are updated, never worked around.
     MUTATION, each red: ``.from(wrapper.innerHTML)``; ``.from(wrapper, 'string')``;
     ``html2pdf(x)``; ``html2pdf?.(x)``; ``html2pdf.call(null, x)``; ``const h = html2pdf``;
     the module bound as ``mod.default``; ``const wrapper: any = body.innerHTML``; a saved
     worker's ``w0.from(str)``; ``.toPdf().get('pdf').then(pdf => pdf.html(str))``; in
     another file a ``require('html2pdf.js')``, a subpath, a template-literal import or a
-    .jsx file outside the four roots."""
-    literals = {}
-    for path, src in _every_web_script():
-        n = len(_HTML2PDF_LITERAL.findall(_code(src)))
-        if n:
-            literals[_rel(path)] = n
+    .jsx file outside the four roots; the worker bound as ``const Array = html2pdf()...`` and
+    then ``Array.from(evil)``; the same with ``Buffer``; ``const note = " // "; w0.from(str);``;
+    in another script ``const note = " // "; import("html2pdf.js");``. An innocent
+    ``Uint8Array.from([1, 2])`` or ``Buffer.from('x')`` stays green
+    (test_the_pdf_export_rule_on_mutations runs these on the real file)."""
+    scripts = ((_rel(path), src) for path, src in web_scripts())
+    literals = _html2pdf_literal_sites(scripts)
     assert literals == _HTML2PDF_LITERAL_SITES, literals
-    editor = _code((REPO / "web/components/DocumentEditor.tsx").read_bytes().decode("utf-8").replace("\r\n", "\n"))
-    assert editor.count(_PDF_EXPORT_BINDING) == 1, "html2pdf.js is no longer bound as html2pdf"
-    assert len(re.findall(r"\bhtml2pdf\b", editor)) == 3, (
-        "html2pdf is used beyond its literal, its binding and one html2pdf() call")
-    assert len(re.findall(r"(?<![\w.?])html2pdf\(\)", editor)) == 1, "the call takes an argument"
-    froms = [m.start() for m in re.finditer(r"\??\.\s*from\b", editor)
-             if not re.search(r"\bArray\s*$", editor[:m.start()])]
-    assert len(froms) == 1, "a second .from( besides Array.from"
-    assert re.match(r"\??\.\s*from\s*\(\s*wrapper\s*\)", editor[froms[0]:]), editor[froms[0]:froms[0] + 60]
-    assert not _JSPDF_HTML.search(editor), _JSPDF_HTML.search(editor).group(0)
-    assert re.findall(r"\b(?:const|let|var)\s+wrapper\b[^\n]*", editor) == [_PDF_EXPORT_WRAPPER]
-    assert len(re.findall(r"\bwrapper\s*=(?!=)", editor)) == 1, "wrapper is assigned again"
-    shadow = re.search(r"\bwrapper\s*[:?]|\bwrapper\s*\)?\s*=>|function[^{]*\bwrapper\b"
-                       r"|[{,]\s*wrapper\s*[,}]|catch\s*\(\s*wrapper\b", editor)
-    assert not shadow, shadow.group(0)
+    problem = _pdf_export_problem(strip_js_comments(_document_editor()))
+    assert problem is None, problem
+
+
+_EXPORT_CALL = "await html2pdf().set({"
+_EXPORT_END = "}).from(wrapper).save();"
+
+
+def _bound_as(name: str) -> list[tuple[str, str]]:
+    """The worker bound to a plain receiver's name, then handed a string through it."""
+    return [(_EXPORT_CALL, f"const {name} = html2pdf().set({{"),
+            (_EXPORT_END, f"}}).from(wrapper);\nawait {name}.save(); {name}.from(evil);")]
+
+
+@pytest.mark.parametrize(("edits", "red"), [
+    ([(_EXPORT_END, _EXPORT_END + "\nconst b = Uint8Array.from([1, 2]);")], False),
+    ([(_EXPORT_END, _EXPORT_END + "\nconst b = Buffer.from('x');")], False),
+    (_bound_as("Array"), True),
+    (_bound_as("Buffer"), True),
+    ([(_EXPORT_END, _EXPORT_END + "\nw0.from(str);")], True),
+    ([(_EXPORT_END, _EXPORT_END + '\nconst note = " // "; w0.from(str);')], True),
+], ids=["uint8array-from", "buffer-from", "array-shadow", "buffer-shadow", "saved-worker", "string-hides-call"])
+def test_the_pdf_export_rule_on_mutations(edits, red):
+    """In-memory edits of the real DocumentEditor.tsx. MUTATION: drop the receiver-named rule -
+    the Array shadow is green; exempt only by a prefix `\\bArray\\s*$` again - Uint8Array.from
+    is red; strip with a regex that starts a comment after any whitespace - the " // " case is
+    green."""
+    editor = _document_editor()
+    for old, new in edits:
+        assert editor.count(old) == 1, old
+        editor = editor.replace(old, new)
+    problem = _pdf_export_problem(strip_js_comments(editor))
+    assert (problem is not None) is red, problem
+
+
+def test_a_commented_looking_string_hides_no_html2pdf_literal():
+    """A `//` inside a string starts no comment, so the load after it on the same line is still
+    found. MUTATION: strip with a regex that starts a comment after any whitespace - green."""
+    scripts = [(_rel(path), src) for path, src in web_scripts()]
+    scripts.append(("web/lib/extra.ts", 'const note = " // "; import("html2pdf.js");\n'))
+    assert _html2pdf_literal_sites(scripts) == {**_HTML2PDF_LITERAL_SITES, "web/lib/extra.ts": 1}
 
 
 def test_a_document_copy_keeps_its_formatting_but_not_the_apps_hooks():

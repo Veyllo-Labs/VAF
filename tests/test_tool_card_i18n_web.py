@@ -51,6 +51,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _web_source import strip_js_comments
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -72,11 +73,6 @@ def _source(path):
     # A Windows checkout (core.autocrlf) holds the sources with CRLF; every search below, and
     # the AST walk fed from here, expects LF. The node-side reads only transpile.
     return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
-
-
-def _strip_comments(source):
-    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
-    return re.sub(r"(?<![:'\"`])//[^\n]*", "", source)
 
 
 def _page_cards():
@@ -118,12 +114,12 @@ _PAGE_CARDS_GONE = (">Thinking<", "Thinking Process", '"Action..."', '"Action"',
 def test_the_measured_literals_are_gone():
     left = []
     for path, literals in _GONE.items():
-        code = _strip_comments(_source(path))
+        code = strip_js_comments(_source(path))
         left += [f"{path.name}: {lit!r}" for lit in literals if lit in code]
         # The kill button's label stood alone on its own JSX line.
         if re.search(r"^\s*Kill\s*$", code, flags=re.M):
             left.append(f"{path.name}: the bare 'Kill' label")
-    cards = _strip_comments(_page_cards())
+    cards = strip_js_comments(_page_cards())
     left += [f"page.tsx cards: {lit!r}" for lit in _PAGE_CARDS_GONE if lit in cards]
     fallbacks = _page_fallback_lines()
     assert len(fallbacks) == 2, f"expected the two tool-card name fallbacks, found {len(fallbacks)}"
@@ -151,7 +147,7 @@ def _used_keys():
     """(namespace, key, where) for every literal key the cards can look up."""
     used = []
     for path in (TOOL_MESSAGE, TIMELINE):
-        code = _strip_comments(_source(path))
+        code = strip_js_comments(_source(path))
         used += [(_NAMESPACE[fn], key, path.name) for fn, key in _CALL.findall(code)]
         # workflowBadge returns a key the component looks up; the one routed to tCommon is
         # named in a tCommon call, every other one resolves under main.
@@ -159,7 +155,7 @@ def _used_keys():
         used += [("common" if key in common else "main", key, f"{path.name} key:")
                  for key in _KEY_LITERAL.findall(code)]
     used += [("main", key, "toolCardText.ts key:") for key in _KEY_LITERAL.findall(_source(HELPERS))]
-    page = _strip_comments(_page_cards()) + "\n".join(_page_fallback_lines())
+    page = strip_js_comments(_page_cards()) + "\n".join(_page_fallback_lines())
     used += [(_NAMESPACE[fn], key, "page.tsx") for fn, key in _CALL.findall(page)]
     return used
 

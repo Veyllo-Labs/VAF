@@ -15,6 +15,8 @@ the contents of string, template and regex literals are blanked first, line numb
 import re
 from pathlib import Path
 
+from _web_source import blank_js_literals
+
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
 
@@ -28,112 +30,9 @@ SOCKET_DEPS = "    }, [reconnectAttempt, isAuthenticated, authChecking]);"
 ALLOWED_LOCAL_SHADOWS = {"status"}
 
 _STATE_DECL = re.compile(r"\bconst\s*\[\s*(\w+)\s*,\s*set\w+\s*\]\s*=\s*useState\b")
-# A `/` starts a regex literal (not a division) after one of these, or at the start.
-_REGEX_PRECEDERS = set("(,=:[!&|?{};+-*%<>~^")
-_REGEX_KEYWORDS = ("return", "typeof", "case", "in", "of", "void", "delete", "throw")
-
 
 def _page() -> str:
     return PAGE.read_text(encoding="utf-8")
-
-
-def _strip(src: str) -> str:
-    """Blank comments and literal contents with spaces; keep newlines and code in `${}`."""
-    out = list(src)
-    n = len(src)
-    i = 0
-    # Each entry is the brace depth at which a template's `${` was opened.
-    template_stack: list[int] = []
-    depth = 0
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, b):
-            if out[k] != "\n":
-                out[k] = " "
-
-    def prev_significant(pos: int) -> str:
-        k = pos - 1
-        while k >= 0 and out[k] in " \t\r\n":
-            k -= 1
-        if k < 0:
-            return ""
-        if out[k].isalnum() or out[k] in "_$":
-            j = k
-            while j >= 0 and (out[j].isalnum() or out[j] in "_$"):
-                j -= 1
-            word = "".join(out[j + 1:k + 1])
-            return "kw" if word in _REGEX_KEYWORDS else "id"
-        return out[k]
-
-    def scan_template(pos: int) -> int:
-        """Blank a template body from `pos` (after the backtick) up to `${` or the end."""
-        k = pos
-        while k < n:
-            c = src[k]
-            if c == "\\":
-                k += 2
-                continue
-            if c == "`":
-                blank(pos, k)
-                return k + 1
-            if c == "$" and k + 1 < n and src[k + 1] == "{":
-                blank(pos, k)
-                template_stack.append(depth)
-                return k + 2
-            k += 1
-        blank(pos, n)
-        return n
-
-    while i < n:
-        c = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if c == "/" and nxt == "/":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
-        elif c == "/" and nxt == "*":
-            j = src.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            blank(i, j)
-            i = j
-        elif c in "'\"":
-            j = i + 1
-            while j < n and src[j] != c and src[j] != "\n":
-                j += 2 if src[j] == "\\" else 1
-            blank(i + 1, j)
-            i = j + 1
-        elif c == "`":
-            i = scan_template(i + 1)
-        elif c == "/" and (prev_significant(i) in _REGEX_PRECEDERS or prev_significant(i) in ("", "kw")):
-            j = i + 1
-            in_class = False
-            while j < n and src[j] != "\n":
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == "[":
-                    in_class = True
-                elif src[j] == "]":
-                    in_class = False
-                elif src[j] == "/" and not in_class:
-                    break
-                j += 1
-            blank(i + 1, j)
-            i = j + 1
-        elif c == "{":
-            depth += 1
-            i += 1
-        elif c == "}":
-            if template_stack and template_stack[-1] == depth:
-                template_stack.pop()
-                i = scan_template(i + 1)
-            else:
-                depth -= 1
-                i += 1
-        else:
-            i += 1
-    return "".join(out)
 
 
 def _component(src: str) -> str:
@@ -150,7 +49,7 @@ def _handler(src: str) -> tuple[str, int]:
 
 
 def _state_names(src: str) -> set[str]:
-    return set(_STATE_DECL.findall(_strip(_component(src))))
+    return set(_STATE_DECL.findall(blank_js_literals(_component(src))))
 
 
 def _local_names(code: str) -> set[str]:
@@ -194,7 +93,7 @@ def test_frame_handler_reads_no_render_state():
     `const config = 1;` that would hide a frozen config read - each red."""
     src = _page()
     handler, first_line = _handler(src)
-    code = _strip(handler)
+    code = blank_js_literals(handler)
     states = _state_names(src)
     assert states & _local_names(code) == ALLOWED_LOCAL_SHADOWS
     frozen = states - ALLOWED_LOCAL_SHADOWS
@@ -211,7 +110,7 @@ def test_frame_handler_sends_through_the_socket_ref():
     """MUTATION: one `ws?.send` back (e.g. get_config after config_saved), or
     `sendMessage(undefined, newValue)` back in the dictation auto-send - red."""
     handler, first_line = _handler(_page())
-    code = _strip(handler)
+    code = blank_js_literals(handler)
     bad = [f"page.tsx:{first_line + code.count(chr(10), 0, m.start())}: {m.group(0)}"
            for m in re.finditer(r"(?<![\w$.])(?:ws\??\.send\b|sendMessage\s*\()", code)]
     assert not bad, "\n".join(bad)
@@ -237,7 +136,7 @@ def test_auto_read_uses_live_config_and_socket():
 
 def test_the_refs_follow_their_state():
     """MUTATION: delete the configRef sync effect (auto-read would see `{}` forever) - red."""
-    component = _strip(_component(_page()))
+    component = blank_js_literals(_component(_page()))
     for name in ("config", "playingMessageId", "loadingMessageId", "sendMessage"):
         effect = (f"useEffect(() => {{ {name}Ref.current = {name}; }}, [{name}]);")
         assert component.count(effect) == 1, effect

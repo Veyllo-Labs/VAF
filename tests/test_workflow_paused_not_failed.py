@@ -33,6 +33,7 @@ from vaf.workflows.engine import (
     WorkflowResult,
     paused_tool_message,
 )
+from _web_source import strip_js_comments
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -464,7 +465,7 @@ def test_the_chat_card_never_declares_a_run_dead_on_its_own():
     the run is over: that answer comes from the backend (get_workflow_run_state).
     """
     src = (_REPO / "web/components/workflows/WorkflowChatElement.tsx").read_bytes().decode("utf-8")
-    code = "\n".join(ln for ln in src.splitlines() if not ln.strip().startswith("//"))
+    code = strip_js_comments(src.replace("\r\n", "\n"))
 
     assert "!isOpen" not in code, "a closed panel is not evidence about the run"
     assert "useWorkflowStore.setState" not in code, (

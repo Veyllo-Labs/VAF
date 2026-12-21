@@ -11,13 +11,14 @@ its own, so these are the structural pins in the idiom of test_memory_tag_result
 """
 from pathlib import Path
 
+from _web_source import strip_js_comments
+
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web" / "components" / "memory"
 
 
 def _code(path: Path) -> str:
-    lines = path.read_bytes().decode("utf-8").splitlines()
-    return "\n".join(ln for ln in lines if not ln.lstrip().startswith(("//", "*", "/*")))
+    return strip_js_comments(path.read_bytes().decode("utf-8").replace("\r\n", "\n"))
 
 
 def test_a_chat_click_pins_the_same_result_set_a_tag_does():

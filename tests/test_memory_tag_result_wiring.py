@@ -22,14 +22,13 @@ Each assertion is red when its fix is reverted:
 """
 from pathlib import Path
 
+from _web_source import strip_js_comments
+
 WEB = Path("web/components/memory")
 
 
 def _code(path: Path) -> str:
-    """Source without comment LINES (line level, never a block-comment regex)."""
-    lines = path.read_bytes().decode("utf-8").splitlines()
-    return "\n".join(ln for ln in lines
-                     if not ln.lstrip().startswith(("//", "*", "/*")))
+    return strip_js_comments(path.read_bytes().decode("utf-8").replace("\r\n", "\n"))
 
 
 def test_the_connected_memories_derivation_is_shared():

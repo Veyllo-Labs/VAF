@@ -36,6 +36,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _web_source import strip_js_comments
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "web" / "components" / "chat" / "workingShots.ts"
@@ -188,11 +189,11 @@ def test_page_places_the_strips():
 
 def test_strip_has_no_animation_and_no_filter():
     src = _src(STRIP)
-    code = re.sub(r"^\s*(//|\*|/\*).*$", "", src, flags=re.M)  # rules apply to code, not prose
+    code = strip_js_comments(src)  # rules apply to code, not prose
     for banned in ("animation", "animate-", "filter", "backdrop-blur", "blur-", "setInterval", "setTimeout"):
         assert banned not in code, banned
     assert "prefers-reduced-motion: reduce" in src
-    assert "behavior: prefersReducedMotion() ? 'auto' : 'smooth'" in src
+    assert "behavior: prefersReducedMotion() ? 'auto' : 'smooth'" in code, "the strip kept no code to search"
     assert "maskImage: mask" in src and "WebkitMaskImage: mask" in src
 
 
@@ -262,9 +263,9 @@ def test_keyboard_focus_clears_the_fade():
     button; and a 8px scroll padding left it inside the 28px fade. The row does not snap, and
     the padding clears the fade plus the arrow button (left-1/right-1, 28px wide, so 32px)."""
     src = _src(STRIP)
-    code = re.sub(r"^\s*(//|\*|/\*).*$", "", src, flags=re.M)
+    code = strip_js_comments(src)
     assert not re.search(r"\bsnap-", code), "scroll snapping fights scrollIntoView"
-    assert "scrollPaddingInline: KEEP_CLEAR_PX" in src
+    assert "scrollPaddingInline: KEEP_CLEAR_PX" in code, "the strip kept no code to search"
     extra = int(re.search(r"const KEEP_CLEAR_PX = FADE_PX \+ (\d+);", src).group(1))
     fade = int(re.search(r"export const FADE_PX = (\d+);", _src(MODULE)).group(1))
     assert fade + extra > 4 + 28, "the padding must clear the arrow button over the fade"

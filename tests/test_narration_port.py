@@ -30,7 +30,7 @@ from vaf.core import forget_secrets as fs
 from vaf.core import subagent_ipc as ipc
 from vaf.core import log_helper
 from vaf.core.log_helper import set_log_scope
-from vaf.core.narration import LEVELS, Narration, narrate
+from vaf.core.narration import LEVELS, Narration, narrate, narrate_failed_turn
 from vaf.core.terminal_text import TerminalConsole, escape_markup
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,6 +100,51 @@ def test_the_narration_class_is_the_call_shape(heard):
     assert got == [("Router", "a", "warning"), ("Error", "b", "error"),
                    ("Success", "c", "success"), ("Warning", "d", "warning"),
                    ("Info", "e", "info")]
+
+
+def test_a_failed_turn_is_one_system_line_then_its_end(heard):
+    """A chat turn that did not run: one error line by a step-list speaker for the chat, then
+    the turn's empty end for the chat, in that order and nothing else.
+    MUTATION: speaker "Error" - red; drop the `message_complete` - red; swap the two - red."""
+    narrate_failed_turn(CHAT_A, "The chat cannot be opened (x).")
+    assert [e.type for e in heard] == ["new_log", "message_complete"]
+    line, end = heard
+    assert line.session_id == CHAT_A and end.session_id == CHAT_A
+    entry = line.data["entry"]
+    assert (entry["source"], entry["level"], entry["message"]) == (
+        "System", "error", "The chat cannot be opened (x).")
+    assert end.data == {"content": ""}
+
+
+def test_a_failed_turn_ends_also_when_its_line_cannot_be_published(heard, monkeypatch):
+    """The line and the end are published on their own: a line that raises still closes the
+    turn, and a listener that raises reaches no caller.
+    MUTATION: both publishes in one `try` - red."""
+    import vaf.core.narration as narration_mod
+
+    def _raises(*a, **k):
+        raise RuntimeError("line failed")
+    monkeypatch.setattr(narration_mod, "narrate", _raises)
+    narrate_failed_turn(CHAT_A, "why")
+    assert [(e.type, e.session_id, e.data) for e in heard] == [
+        ("message_complete", CHAT_A, {"content": ""})]
+    monkeypatch.undo()
+
+    def _listener_raises(event):
+        raise RuntimeError("listener failed")
+    monkeypatch.setattr(agent_events, "_listeners", (_listener_raises,))
+    narrate_failed_turn(CHAT_A, "why")
+
+
+def test_the_runner_closes_a_failed_load_with_the_same_helper():
+    """One implementation of a turn that did not run: the runner's failed load calls it and
+    publishes nothing of its own. MUTATION: inline the two publishes back - red."""
+    import inspect
+
+    from vaf.core.headless_runner import answer_failed_load
+    source = inspect.getsource(answer_failed_load)
+    assert "narrate_failed_turn(" in source
+    assert "agent_events.publish" not in source and "narrate(" not in source
 
 
 # ── the stamp ──────────────────────────────────────────────────────────────────────

@@ -35,7 +35,7 @@ from vaf.core.session import (ASKED_AT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Sessio
                               turn_context_messages_since_last_user)
 from vaf.core.tray_context import TrayContext
 from vaf.core import agent_events
-from vaf.core.narration import narrate
+from vaf.core.narration import narrate, narrate_failed_turn
 from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
@@ -411,13 +411,8 @@ def answer_failed_load(task, error, contact=None) -> None:
     The turn's close is an event of no agent (the agent holds no chat to stamp it with), so the
     process's listeners hear it. Never raises."""
     try:
-        narrate("System", f"The chat could not be loaded for session {task.session_id}: {error}",
-                "error", session_id=task.session_id)
-    except Exception:
-        pass
-    try:
-        agent_events.publish(None, "message_complete", {"content": ""},
-                             session_id=task.session_id)
+        narrate_failed_turn(task.session_id,
+                            f"The chat could not be loaded for session {task.session_id}: {error}")
     except Exception:
         pass
     _send_turn_error_reply(task, error, contact=contact)

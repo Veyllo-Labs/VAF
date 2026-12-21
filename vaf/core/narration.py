@@ -31,7 +31,8 @@ like every event of the port.
 
 ``Narration`` is the static call shape the engine's narration sites use (``event``, ``error``,
 ``warning``, ``success``, ``info``); ``vaf.cli.tui.UI`` is a subclass that adds the terminal's
-own members.
+own members. ``narrate_failed_turn(session_id, message)`` closes a chat turn that did not run:
+one ``System`` error line for the chat, then the turn's end (``message_complete``, no text).
 
 Named boundaries, so nobody looks for them elsewhere:
 
@@ -76,6 +77,28 @@ def narrate(source, message, level="info", *, session_id=_UNSET) -> None:
             "source": str(source).replace("|", "").strip(),
         }
         agent_events.publish_declared("new_log", {"entry": entry}, session_id=session_id)
+    except Exception:
+        pass
+
+
+def narrate_failed_turn(session_id, message) -> None:
+    """Close the chat turn of ``session_id`` that did not run: one ``System`` line at level
+    ``error`` saying why, then ``message_complete`` with empty content, both for that chat.
+
+    ``System`` is a step-list speaker, so VAF's web page shows the line in the chat; the empty
+    ``message_complete`` ends the page's wait for the reply, and with no text nothing is read
+    out. Both are events of no agent: a turn that did not run has no agent holding its chat,
+    so the process's listeners hear them. VAF's web interface admits one line per chat per
+    ``LOG_PUSH_THROTTLE_SEC`` (``vaf.harness.web_interface``) and drops the rest, so a caller
+    publishes no other line for the chat right before this one, or the page gets only the
+    turn's end. Each publish runs on its own, so a failed line still closes the turn. Never
+    raises."""
+    try:
+        narrate("System", message, "error", session_id=session_id)
+    except Exception:
+        pass
+    try:
+        agent_events.publish(None, "message_complete", {"content": ""}, session_id=session_id)
     except Exception:
         pass
 

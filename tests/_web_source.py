@@ -23,9 +23,10 @@ This module is the one scanner, a small lexer that knows strings, template liter
   offsets and line numbers. ``strip_js_comments`` is idempotent.
 - A ``/`` is a regex literal or a division by what precedes it: an operator, an opening bracket
   or a keyword that an expression follows starts a regex; a name, a number, ``)``, ``]``,
-  ``}``, a keyword used as a member name (``obj.of / 2``), TypeScript's non-null ``n!`` (also
-  repeated, ``x!!``, and after a literal, ``'a'!``) and a postfix ``i++`` end an operand, so a
-  division follows. Whitespace is what the TypeScript scanner skips, Unicode spaces included.
+  ``}``, a keyword used as a member or private name (``obj.of / 2``, ``this.#default / 2``),
+  TypeScript's non-null ``n!`` (also repeated, ``x!!``, and after a literal, ``'a'!``) and a
+  postfix ``i++`` end an operand, so a division follows; after a spread (``[...typeof /re/]``)
+  the keyword is one. Whitespace is what the TypeScript scanner skips, Unicode spaces included.
   ``</`` (a closing tag) never starts a regex.
 - Each character is visited a constant number of times. The look-backs that tell a regex
   literal from a division walk only the whitespace and the single word or operator right before
@@ -146,7 +147,11 @@ def _scan(src: str, *, blank_literals: bool) -> str:
             j -= 1
         if src[j + 1:k + 1] not in _REGEX_KEYWORDS:
             return False
+        if j >= 0 and out[j] == "#":
+            return False  # `this.#default / 2`: a private name, not the keyword
         p = before(j)
+        if p >= 2 and out[p - 2:p + 1] == [".", ".", "."]:
+            return True  # `[...typeof /re/]`: a spread, the keyword follows it
         return not (p >= 0 and out[p] == ".")  # `obj.of / 2`: a member name, not the keyword
 
     def ends_an_operand(k: int, op: int) -> bool:

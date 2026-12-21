@@ -38,7 +38,7 @@ import re
 from pathlib import Path
 
 import pytest
-from _web_source import strip_js_comments, web_scripts
+from _web_source import blank_js_literals, strip_js_comments, web_scripts
 
 REPO = Path(__file__).resolve().parents[1]
 WEB = REPO / "web"
@@ -75,7 +75,9 @@ def _web_app_stylesheets():
 
 
 def test_no_web_source_loads_from_a_public_cdn():
-    assert "loader.config({ monaco })" in dict(_web_scripts())[RUNTIME], "the strip kept no code to search"
+    # The call itself, in code: comments stripped and literals blanked, any spacing.
+    assert re.search(r"\bloader\s*\.\s*config\s*\(\s*\{\s*monaco\s*,?\s*\}\s*\)",
+                     blank_js_literals(dict(_web_scripts())[RUNTIME])), "the strip kept no code to search"
     offenders = []
     for rel, code in (*_web_scripts(), *_web_app_stylesheets()):
         for host in _CDN_HOSTS.findall(code):

@@ -96,6 +96,10 @@ _STRIP_CASES = [
     # repeated or after a literal, `!` is still the non-null assertion; a Unicode space is a space
     ("const r = obj.x!! / 2 + '/'; doThing(); // c", "const r = obj.x!! / 2 + '/'; doThing(); " + _blank("// c")),
     ("const r = 'a'! / 2 + '/'; doThing(); // c", "const r = 'a'! / 2 + '/'; doThing(); " + _blank("// c")),
+    # a spread before a keyword is no member access; a private name is no keyword
+    ("const c = [...typeof /[//]/]; doThing(); // c", "const c = [...typeof /[//]/]; doThing(); " + _blank("// c")),
+    ("const n = this.#default / 2 + '/'; doThing(); // c",
+     "const n = this.#default / 2 + '/'; doThing(); " + _blank("// c")),
     ("function f(s) { return\u3000/[//]/.test(s); } // c",
      "function f(s) { return\u3000/[//]/.test(s); } " + _blank("// c")),
     ("export default /[/*]/; run(); // c", "export default /[/*]/; run(); " + _blank("// c")),
@@ -433,6 +437,11 @@ _HARD_SHAPES = [
     ("ts", "const r = `a`! / 2 + '/'; doThing(); // c"),
     ("ts", "const r = arr[i]!++ / 2 + '/'; doThing(); // c"),
     ("ts", "const r = !!/[//]/.test(x); doThing(); // c"),
+    ("ts", "const chars = [...typeof /[//]/]; doThing(); // c"),
+    ("ts", "const chars = [... typeof /[//]/]; doThing(); // c"),
+    ("ts", "class C { #default = 4; f() { const n = this.#default / 2 + '/'; doThing(); } } // c"),
+    ("ts", "class C { #default = 4; f() { const n = this.#default! / 2 + '/'; doThing(); } } // c"),
+    ("ts", "class C { #of = 4; f() { const n = this.#of / 2 + '/'; doThing(); } } // c"),
 ]
 # The named boundaries of tests/_web_source.py, one shape each: the scanner still differs from
 # the parser on these. A row that starts to match means the boundary is gone: drop it from the

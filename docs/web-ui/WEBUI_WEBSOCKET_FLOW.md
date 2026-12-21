@@ -1289,10 +1289,11 @@ name the snapshot's digest.
   document is converted: the chat is opened with `load_or_new`, which creates a missing
   chat for the connection's account and raises for one it cannot read. The chat is opened
   again for the save, after the conversion, and its owner is checked on the chat as loaded,
-  so a file that became unreadable meanwhile gets `unreadable`, and, for an account, a free
-  id another account took meanwhile gets `not_owned`, also when that chat's file cannot be
-  read (an account is told `unreadable` only when the ownership gate loaded a chat under the
-  id, else it could tell whether another account's new chat is intact; the account's own
+  by the ownership rule (`session_access_allowed`, handed the loaded chat), so a connection
+  without an account is refused there as at the gate. So a file that became unreadable
+  meanwhile gets `unreadable`, and, for an account, a free id another account took
+  meanwhile gets `not_owned`, also when that chat's file cannot be read (an account is
+  told `unreadable` only when the ownership gate loaded a chat under the id, else it could tell whether another account's new chat is intact; the account's own
   chat removed during the conversion with another account's appearing under the id is
   answered by that file's state, because it cannot be told apart from its own chat damaged
   meanwhile); the uploads this attempt saved in the chat's attachments folder are removed. Either way nothing is stored or indexed, and the

@@ -1190,16 +1190,12 @@ def _ws_session_owner_ok(websocket, session_id, *, loaded=None, allow_missing=Fa
     passes a not-yet-created id, for the chat's first-message-into-a-new-session flow: for a
     non-admin only an id the server hands out (a minted one, or the caller's own default
     chat). An id that cannot name a session file (`check_session_id`) is refused for everyone.
+    `loaded=` is a chat the caller already opened: the same rule judges that object instead
+    of loading the id again.
     """
     user_scope_id = manager.get_connection_user(websocket)
     role = manager.get_connection_user_role(websocket)
     is_admin = is_admin_identity(role, user_scope_id)
-    if loaded is not None:
-        if is_admin:
-            return (True, loaded)
-        session_scope = (getattr(loaded, "metadata", None) or {}).get("user_scope_id")
-        allowed = session_scope is not None and str(session_scope) == str(user_scope_id)
-        return (allowed, loaded)
     from vaf.core.session import session_access_allowed
     return session_access_allowed(
         session_mgr,
@@ -1207,6 +1203,7 @@ def _ws_session_owner_ok(websocket, session_id, *, loaded=None, allow_missing=Fa
         user_scope_id=user_scope_id,
         is_admin=is_admin,
         allow_missing=allow_missing,
+        loaded=loaded,
     )
 
 
@@ -3531,8 +3528,9 @@ def _advisory_note(verdict) -> str:
 def _resolve_session_workspace(session_id: str, request: Request, create: bool = False) -> str:
     """Workspace dir of a chat session ('' if none/unsafe).
 
-    User isolation: the session must belong to the requesting user - the SAME
-    policy as _ws_session_owner_ok (the WebSocket gate): a session with NO
+    User isolation: the session must belong to the requesting user, decided by
+    the one ownership rule `session_access_allowed` (the rule the WebSocket gate
+    asks), handed the session loaded here: a session with NO
     recorded scope is ADMIN-ONLY (a session without an owner belongs to the
     local admin), never "open to any authenticated user". An earlier version
     treated scopeless as owned-by-everyone here, which let an unrelated user
@@ -3559,13 +3557,13 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
         return _resolve_room_workspace(session_id, request, create=create)
     try:
         from vaf.api.config_routes import get_current_user_or_local_admin
+        from vaf.core.session import session_access_allowed
         _user = get_current_user_or_local_admin(request) or {}
         user_scope_id = _user.get("user_scope_id")
         role = str(_user.get("role") or "").lower()
-        session_scope = (getattr(sess, "metadata", None) or {}).get("user_scope_id")
-        is_admin = is_admin_identity(role, user_scope_id)
-        is_owner = session_scope is not None and str(session_scope) == str(user_scope_id)
-        if not (is_owner or is_admin):
+        if not session_access_allowed(session_mgr, session_id, user_scope_id=user_scope_id,
+                                      is_admin=is_admin_identity(role, user_scope_id),
+                                      loaded=sess)[0]:
             raise HTTPException(status_code=403, detail="Session does not belong to this user")
     except HTTPException:
         raise
@@ -4289,21 +4287,20 @@ async def describe_image(request: Request):
         sess = sm.load(session_id)
     except Exception:
         sess = None
-    # User isolation: never read or write another user's session (same ownership rule as
-    # _resolve_session_workspace / the WS load_session gate). A session with NO recorded
-    # scope is ADMIN-ONLY (a session without an owner belongs to the local admin) -
-    # this copy had the same owned-by-everyone hole as _resolve_session_workspace and was
-    # tightened with it (audit finding, fbf9250..HEAD). Fail closed if unverifiable.
+    # User isolation: never read or write another user's session. The one ownership rule
+    # (`session_access_allowed`, the rule _resolve_session_workspace and the WS gate ask)
+    # judges the session loaded here: a session with NO recorded scope is ADMIN-ONLY (a
+    # session without an owner belongs to the local admin). Fail closed if unverifiable.
     if sess is not None:
         try:
             from vaf.api.config_routes import get_current_user_or_local_admin
+            from vaf.core.session import session_access_allowed
             _uinfo = get_current_user_or_local_admin(request) or {}
             _uscope = _uinfo.get("user_scope_id")
             _urole = str(_uinfo.get("role") or "").lower()
-            _sscope = (getattr(sess, "metadata", None) or {}).get("user_scope_id")
-            _admin = is_admin_identity(_urole, _uscope)
-            _owner = _sscope is not None and str(_sscope) == str(_uscope)
-            if not (_owner or _admin):
+            if not session_access_allowed(sm, session_id, user_scope_id=_uscope,
+                                          is_admin=is_admin_identity(_urole, _uscope),
+                                          loaded=sess)[0]:
                 raise HTTPException(status_code=403, detail="Session does not belong to this user")
         except HTTPException:
             raise

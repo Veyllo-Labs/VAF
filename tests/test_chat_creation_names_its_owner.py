@@ -51,6 +51,9 @@ def store(tmp_path, monkeypatch):
     sessions_dir = tmp_path / "sessions"
     sessions_dir.mkdir()
     monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: sessions_dir)
+    # The module-global manager a lookup creates would keep this scratch store for every
+    # later test file; scoped here, it is dropped with the fixture.
+    monkeypatch.setattr(session_mod, "_manager", None)
     monkeypatch.setattr(config_mod, "get_local_admin_scope_id", lambda: ADMIN)
     # The attachment index is another store; these tests are about the chat file.
     import vaf.memory.attachment_rag as attachment_rag
@@ -787,6 +790,54 @@ def test_a_connection_without_a_scope_is_not_given_a_chat(web, monkeypatch, role
     assert reason == expected
     assert (chat is None) == (expected is not None)
     assert not _has_file(web.store, FRESH), "the first look saved a chat"
+
+
+@pytest.mark.parametrize("scope,role,owner,expected", [
+    (None, "user", "None", "not_owned"),
+    ("", "user", "", "not_owned"),
+    (ALICE, "user", ALICE, None),
+], ids=["no-scope", "empty-scope", "owner"])
+def test_a_connection_without_a_scope_cannot_store_into_a_planted_chat(panel, monkeypatch,
+                                                                       scope, role, owner,
+                                                                       expected):
+    """A chat whose recorded owner is the text "None" or "" is written under a free id right
+    after the gate passed it. The owner check of the chat as loaded is the one ownership
+    rule, so a connection whose scope is None or "" does not match it as text: refused,
+    the file untouched, nothing converted, no upload left.
+    The connect path does not produce these identities (a localhost connection without a
+    usable context becomes the local admin, and the network lane needs a token the server
+    never mints), so the identity is forced after the connect: this pins the rule behind
+    that line. No writer records such an owner either; the chat is planted by hand.
+    MUTATION: restore the gate's hand comparison for a loaded chat - red (the document is
+    stored into the planted chat)."""
+    real_gate = panel.server._ws_session_owner_ok
+    planted = {}
+
+    def _gate(websocket, session_id, **kwargs):
+        answer = real_gate(websocket, session_id, **kwargs)
+        if session_id == FRESH and kwargs.get("allow_missing") and "raw" not in planted:
+            s = panel.store.new(name="Planted", user_scope_id=ALICE)
+            s.id = FRESH
+            s.metadata["user_scope_id"] = owner
+            s.add_message("user", "a planted line")
+            panel.store.save(s, sync_state=False)
+            planted["raw"] = _file(panel.store, FRESH).read_bytes()
+        return answer
+    monkeypatch.setattr(panel.server, "_ws_session_owner_ok", _gate)
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        monkeypatch.setattr(panel.server.manager, "get_connection_user", lambda w: scope)
+        monkeypatch.setattr(panel.server.manager, "get_connection_user_role", lambda w: role)
+        frames = _attach(ws, FRESH)
+    assert _owner(panel.store, FRESH) == owner
+    if expected is None:
+        assert _answers(frames)[-1] == ("sidebar_documents_set", None), frames
+        assert _sidebar_names(panel.store, FRESH) == ["notes.txt"]
+        return
+    _assert_refused(frames, FRESH, expected)
+    assert _file(panel.store, FRESH).read_bytes() == planted["raw"], "the planted chat was written"
+    assert panel.converted == [], "a refused document was converted"
+    assert _uploads(panel, FRESH, scope) == []
 
 
 def test_a_chat_damaged_during_the_conversion_is_refused_as_unreadable(panel):

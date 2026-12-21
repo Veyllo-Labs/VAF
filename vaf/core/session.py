@@ -2171,6 +2171,7 @@ def session_access_allowed(
     user_scope_id: Optional[str],
     is_admin: bool,
     allow_missing: bool = False,
+    loaded: Optional["Session"] = None,
 ) -> Tuple[bool, Optional["Session"]]:
     """May this caller act on this session? The one ownership rule, for every transport.
 
@@ -2187,6 +2188,12 @@ def session_access_allowed(
 
     Returns `(allowed, loaded_session_or_None)` so a caller that is about to read the
     session does not load it twice.
+
+    `loaded` is for a caller that already holds the session, loaded by this exact id or
+    opened with `load_or_new`: the rule then judges that object instead of calling
+    `manager.load`, so the answer is about the session as the caller sees it and not about
+    a second read that a concurrent writer may already have changed. The id checks still
+    run first; `allow_missing` has nothing to decide, because the session is there.
 
     Policy, strict:
     - an id that `check_session_id` refuses is refused for EVERYONE, the admin included:
@@ -2210,15 +2217,19 @@ def session_access_allowed(
       corrupt or empty. Any doubt about whether the file is there resolves to "it is",
       i.e. to deny.
 
+    The WebSocket gate's check of a chat it already opened, `_resolve_session_workspace`
+    and `/api/image/describe` ask this rule with the session they loaded (`loaded`); each
+    used to compare the scopes as text by hand without the non-empty clause, which let a
+    caller with no scope into a chat recorded under ``""`` (or under the text ``"None"``,
+    for a scope of None).
+
     Named boundary: these checks still decide ownership by hand instead of calling this
-    rule. In web_server.py, `_resolve_session_workspace` and `/api/image/describe` compare
-    the scope of the session they loaded by its exact id (`load` refuses what
-    `check_session_id` refuses, and neither creates anything from a missing id);
-    `get_workflow_run_state` answers only for the session the connection is subscribed to,
-    which the gate let it subscribe to; `_viewer_agent_workers` is a display filter that
-    fails closed. One channel route is sound on its own terms: Discord's history route is
-    admin-only. The WhatsApp and Telegram history routes call this rule, and so does the
-    supervisor's unit filter (`supervisor_routes._owned_session_ids`), once per unit. WhatsApp's used to
+    rule. In web_server.py, `get_workflow_run_state` answers only for the session the
+    connection is subscribed to, which the gate let it subscribe to;
+    `_viewer_agent_workers` is a display filter that fails closed. One channel route is
+    sound on its own terms: Discord's history route is admin-only. The WhatsApp and
+    Telegram history routes call this rule, and so does the supervisor's unit filter
+    (`supervisor_routes._owned_session_ids`), once per unit. WhatsApp's used to
     compare the id's "whatsapp_<username>_" prefix, which another account's chats match when
     its name extends the caller's; Telegram's admitted a chat id on any of the account's
     whitelist or relay entries, and a relay entry was the account's own claim, so one for
@@ -2232,17 +2243,18 @@ def session_access_allowed(
         # The Veyllo App room's row: no session lives under it, for nobody, the admin
         # included. Deleting, renaming or hiding it would act on nothing that exists.
         return (False, None)
-    try:
-        loaded = manager.load(session_id)
-    except Exception:
-        exists = True
+    if loaded is None:
         try:
-            exists = bool(existing_session_files(manager.storage_dir, session_id))
+            loaded = manager.load(session_id)
         except Exception:
-            exists = True           # cannot tell -> treat as existing -> restrictive
-        if exists:
-            return (is_admin, None)
-        return (is_admin or (bool(allow_missing) and _may_name_new(session_id, user_scope_id)), None)
+            exists = True
+            try:
+                exists = bool(existing_session_files(manager.storage_dir, session_id))
+            except Exception:
+                exists = True           # cannot tell -> treat as existing -> restrictive
+            if exists:
+                return (is_admin, None)
+            return (is_admin or (bool(allow_missing) and _may_name_new(session_id, user_scope_id)), None)
 
     if is_admin:
         return (True, loaded)

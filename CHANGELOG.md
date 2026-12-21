@@ -252,6 +252,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The document panel decides who owns a chat with the same rule as every other chat
+  command, so a connection without an account can no longer store documents into a chat
+  whose recorded owner is blank. The chat workspace and the image description ask that rule
+  too, with no change in what they answer.
+
 - Websites the coder builds from its starter site template no longer load the Inter font
   from Google Fonts: every visitor's browser used to contact Google's font servers, and the
   page looked different without internet. The template now uses the system font of the

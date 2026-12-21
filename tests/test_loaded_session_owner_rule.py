@@ -11,6 +11,10 @@ check of the chat `set_sidebar_documents` opened, `_resolve_session_workspace` a
 None passed on a chat recorded under the text "None", and a caller whose scope is "" passed
 on a chat recorded under "". Measured before the change: 4 of 80 identity x owner cells
 differed, all of them the copy allowing what the rule refuses.
+
+Holding an object is no proof of anything about the id: an object under another id is
+refused, and an unsaved one for a missing id (what `load_or_new` returns, already naming the
+caller as owner) is judged as that missing id, so it claims nothing the load path refuses.
 """
 from __future__ import annotations
 
@@ -26,7 +30,8 @@ from fastapi import HTTPException
 
 import vaf.core.config as cfg
 from vaf.core.config import is_admin_identity
-from vaf.core.session import session_access_allowed
+from vaf.core.session import (SESSION_COLOURS, SessionManager, default_session_id,
+                              session_access_allowed, session_file_paths)
 
 REPO = Path(__file__).resolve().parents[1]
 ADMIN = "12345678-1234-5678-1234-567812345678"     # synthetic machine owner
@@ -42,9 +47,15 @@ def _admin_scope(monkeypatch):
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: ADMIN)
 
 
-def _session(owner):
+def _session(owner, sid=SID):
     metadata = {} if owner is _ABSENT else {"user_scope_id": owner}
-    return types.SimpleNamespace(metadata=metadata)
+    return types.SimpleNamespace(id=sid, metadata=metadata)
+
+
+def _on_disk(storage_dir, sid=SID):
+    """A file under the id, so the rule sees a stored chat (its content is never read)."""
+    session_file_paths(storage_dir, sid)[0].write_bytes(b"{}")
+    return storage_dir
 
 
 class _NoLoadStore:
@@ -83,6 +94,7 @@ def _reference(role, scope, owner) -> bool:
 def _both_paths(tmp_path, role, scope, owner):
     session = _session(owner)
     is_admin = is_admin_identity(role, scope)
+    _on_disk(tmp_path)
     no_load = _NoLoadStore(tmp_path)
     with_loaded = session_access_allowed(no_load, SID, user_scope_id=scope,
                                          is_admin=is_admin, loaded=session)
@@ -114,8 +126,100 @@ def test_a_refused_id_is_refused_with_a_loaded_session(tmp_path, sid):
     """MUTATION: run the id checks only when the session is loaded here - red."""
     store = _NoLoadStore(tmp_path)
     assert session_access_allowed(store, sid, user_scope_id=ADMIN, is_admin=True,
-                                  loaded=_session(ADMIN)) == (False, None)
+                                  loaded=_session(ADMIN, sid)) == (False, None)
     assert store.loads == 0
+
+
+@pytest.mark.parametrize("scope,is_admin", [(ALICE, False), (ADMIN, True)])
+def test_a_session_of_another_id_is_refused(tmp_path, scope, is_admin):
+    """Alice's own session handed in for another id answers nothing about that id.
+    MUTATION: drop the id comparison - red."""
+    store = _NoLoadStore(_on_disk(tmp_path))
+    assert session_access_allowed(store, SID, user_scope_id=scope, is_admin=is_admin,
+                                  loaded=_session(scope, OTHER)) == (False, None)
+
+
+# An unsaved session for a missing id (what `load_or_new` returns) claims nothing.
+
+CAROL = "ef56ab12-0000-4000-8000-000000000003"     # synthetic account
+
+_MISSING_IDS = ["telegram_4242", "whatsapp_bob_1", "system", default_session_id(CAROL),
+                "red123", "RED123456", "green123456", default_session_id(ALICE)]
+
+
+def _may_start(sid, scope) -> bool:
+    """Reference for the ids a non-admin may start: a minted <colour><6 digits> or the
+    caller's own default chat."""
+    minted = re.fullmatch(r"(?:%s)[0-9]{6}" % "|".join(map(re.escape, SESSION_COLOURS)), sid)
+    return bool(minted) or sid == default_session_id(scope)
+
+
+def _missing_reference(role, scope, sid, allow_missing, owner) -> bool:
+    if is_admin_identity(role, scope):
+        return True
+    return bool(allow_missing) and _may_start(sid, scope) and _reference(role, scope, owner)
+
+
+def _missing_paths(mgr, role, scope, sid, allow_missing):
+    is_admin = is_admin_identity(role, scope)
+    fresh = mgr.load_or_new(sid, user_scope_id=scope, restore_state=False, repoint=False)
+    owner = (fresh.metadata or {}).get("user_scope_id", _ABSENT)
+    with_loaded = session_access_allowed(mgr, sid, user_scope_id=scope, is_admin=is_admin,
+                                         allow_missing=allow_missing, loaded=fresh)
+    via_load = session_access_allowed(mgr, sid, user_scope_id=scope, is_admin=is_admin,
+                                      allow_missing=allow_missing)
+    return fresh, owner, with_loaded, via_load
+
+
+def test_an_unsaved_session_for_a_missing_id_claims_nothing(tmp_path):
+    """MUTATIONS: judge a handed-in session as stored without looking for its file - red
+    (Alice's unsaved `telegram_4242`, `system`, Carol's default chat pass); drop the owner
+    match for a missing id - red (a caller without a scope passes on a minted id)."""
+    mgr = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    for role, scope, sid, allow_missing in itertools.product(
+            _ROLES, _SCOPES, _MISSING_IDS, [False, True]):
+        fresh, owner, with_loaded, via_load = _missing_paths(mgr, role, scope, sid,
+                                                             allow_missing)
+        cell = (role, scope, sid, allow_missing)
+        assert with_loaded[1] is fresh, cell
+        assert with_loaded[0] is (via_load[0] and _reference(role, scope, owner)), cell
+        assert with_loaded[0] is _missing_reference(role, scope, sid, allow_missing, owner), cell
+    assert not any(mgr.storage_dir.iterdir()), "judging an unsaved session wrote a file"
+
+    def ask(scope, sid, role="user"):
+        fresh = mgr.load_or_new(sid, user_scope_id=scope, restore_state=False, repoint=False)
+        return session_access_allowed(mgr, sid, user_scope_id=scope,
+                                      is_admin=is_admin_identity(role, scope),
+                                      allow_missing=True, loaded=fresh)[0]
+    for foreign in ("telegram_4242", "whatsapp_bob_1", "system", default_session_id(CAROL)):
+        assert ask(ALICE, foreign) is False, foreign
+    assert ask(ALICE, "green123456") is True
+    assert ask(ALICE, default_session_id(ALICE)) is True
+    assert ask(None, "green123456") is False
+    assert ask(None, "telegram_4242", role="admin") is True
+
+
+class _BlindStore:
+    """A store that cannot say whether a file is there."""
+    storage_dir = None
+
+    def load(self, sid):
+        raise AssertionError("load called although the session was handed in")
+
+
+def test_a_session_whose_file_cannot_be_looked_for_counts_as_missing():
+    """MUTATION: count it as stored when the look fails - red (passes without
+    allow_missing)."""
+    chat = _session(ALICE, "telegram_4242")
+    assert session_access_allowed(_BlindStore(), "telegram_4242", user_scope_id=ALICE,
+                                  is_admin=False, loaded=chat)[0] is False
+    assert session_access_allowed(_BlindStore(), "telegram_4242", user_scope_id=ALICE,
+                                  is_admin=False, allow_missing=True, loaded=chat)[0] is False
+    minted = _session(ALICE, "green123456")
+    assert session_access_allowed(_BlindStore(), "green123456", user_scope_id=ALICE,
+                                  is_admin=False, allow_missing=True, loaded=minted)[0] is True
+    assert session_access_allowed(_BlindStore(), "telegram_4242", user_scope_id=ADMIN,
+                                  is_admin=True, loaded=chat)[0] is True
 
 
 # The WebSocket gate, with the connection identity forced.
@@ -145,7 +249,7 @@ def test_the_ws_gate_asks_the_core_rule_for_a_loaded_chat(tmp_path, monkeypatch,
     empty-scope)."""
     import vaf.harness.web_server as server
     monkeypatch.setattr(server, "manager", _Connection(scope, role))
-    store = _NoLoadStore(tmp_path)
+    store = _NoLoadStore(_on_disk(tmp_path))
     monkeypatch.setattr(server, "session_mgr", store)
     chat = _session(owner)
     allowed, got = server._ws_session_owner_ok(object(), SID, loaded=chat)
@@ -300,12 +404,28 @@ def _draw(rng):
     return "".join(rng.choice(_ALPHABET) for _ in range(rng.randint(0, 8)))
 
 
+def _draw_missing_id(rng, scope):
+    roll = rng.random()
+    if roll < 0.3:
+        return rng.choice(_MISSING_IDS)
+    if roll < 0.55:
+        return rng.choice(SESSION_COLOURS) + f"{rng.randint(0, 999_999):06d}"
+    if roll < 0.7:
+        return default_session_id(rng.choice([scope, ALICE, BOB, None]))
+    return "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789_-")
+                   for _ in range(rng.randint(1, 14)))
+
+
 def test_fuzz_loaded_rule_matches_the_load_path(tmp_path):
-    """MUTATIONS: drop the non-empty clause - red (reference); skip the admin pass for a
-    loaded session - red (both oracles)."""
+    """Two lanes per draw: a stored session handed in, and an unsaved `load_or_new` session
+    for a missing id. MUTATIONS: drop the non-empty clause - red (reference); skip the admin
+    pass for a loaded session - red (both oracles); judge a handed-in session as stored
+    without looking for its file - red (missing lane)."""
+    from vaf.core.session import InvalidSessionId
     rng = random.Random(721)
     draws = int(os.environ.get("F721_FUZZ_DRAWS", "400"))
-    mismatches = []
+    mgr = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    mismatches, missing_lane = [], 0
     for _ in range(draws):
         scope = _draw(rng)
         role = rng.choice(["user", "admin", None, "", "Admin", _draw(rng)])
@@ -314,5 +434,20 @@ def test_fuzz_loaded_rule_matches_the_load_path(tmp_path):
         if (no_load.loads or with_loaded[1] is not session
                 or with_loaded[0] != via_load[0]
                 or with_loaded[0] is not _reference(role, scope, owner)):
-            mismatches.append((role, scope, owner))
+            mismatches.append(("stored", role, scope, owner))
+        sid = _draw_missing_id(rng, scope)
+        allow_missing = rng.random() < 0.7
+        try:
+            fresh, fowner, m_loaded, m_load = _missing_paths(mgr, role, scope, sid,
+                                                             allow_missing)
+        except InvalidSessionId:
+            continue
+        missing_lane += 1
+        if (m_loaded[1] is not fresh
+                or m_loaded[0] is not (m_load[0] and _reference(role, scope, fowner))
+                or m_loaded[0] is not _missing_reference(role, scope, sid, allow_missing,
+                                                         fowner)):
+            mismatches.append(("missing", role, scope, sid, allow_missing))
     assert mismatches == [], mismatches[:10]
+    assert missing_lane > draws // 2
+    assert not any(mgr.storage_dir.iterdir())

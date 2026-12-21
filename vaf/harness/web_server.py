@@ -1191,7 +1191,8 @@ def _ws_session_owner_ok(websocket, session_id, *, loaded=None, allow_missing=Fa
     non-admin only an id the server hands out (a minted one, or the caller's own default
     chat). An id that cannot name a session file (`check_session_id`) is refused for everyone.
     `loaded=` is a chat the caller already opened: the same rule judges that object instead
-    of loading the id again.
+    of loading the id again, and one with no file yet (`load_or_new` for a missing id) is
+    judged as a missing id, so it needs `allow_missing` like the id itself.
     """
     user_scope_id = manager.get_connection_user(websocket)
     role = manager.get_connection_user_role(websocket)
@@ -1250,7 +1251,9 @@ def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, had_file,
                                                   manager.get_connection_user(websocket)):
             return None, "not_owned"
         return None, "unreadable"
-    if not _ws_session_owner_ok(websocket, session_id, loaded=chat)[0]:
+    # allow_missing: for a free id `chat` is the unsaved one `load_or_new` opened, judged
+    # as that missing id, as the gate before the conversion judged it.
+    if not _ws_session_owner_ok(websocket, session_id, loaded=chat, allow_missing=True)[0]:
         log("API", f"Access denied: set_sidebar_documents {session_id} belongs to another account")
         return None, "not_owned"
     return chat, None

@@ -2189,11 +2189,17 @@ def session_access_allowed(
     Returns `(allowed, loaded_session_or_None)` so a caller that is about to read the
     session does not load it twice.
 
-    `loaded` is for a caller that already holds the session, loaded by this exact id or
+    `loaded` is for a caller that already holds the session under this id, loaded or
     opened with `load_or_new`: the rule then judges that object instead of calling
     `manager.load`, so the answer is about the session as the caller sees it and not about
     a second read that a concurrent writer may already have changed. The id checks still
-    run first; `allow_missing` has nothing to decide, because the session is there.
+    run first, and an object whose `id` is not `session_id` is refused. An object with no
+    file under the id (what `load_or_new` returns for a missing id, already naming the
+    caller as owner) is judged as a missing id: a non-admin passes only with
+    `allow_missing`, an id `_may_name_new` allows AND the object's owner matching the
+    caller, so holding an unsaved object claims nothing the load path would refuse.
+    When the store cannot say whether the file is there, the object counts as missing,
+    the stricter of the two answers.
 
     Policy, strict:
     - an id that `check_session_id` refuses is refused for EVERYONE, the admin included:
@@ -2243,7 +2249,17 @@ def session_access_allowed(
         # The Veyllo App room's row: no session lives under it, for nobody, the admin
         # included. Deleting, renaming or hiding it would act on nothing that exists.
         return (False, None)
-    if loaded is None:
+    if loaded is not None:
+        if str(getattr(loaded, "id", "")) != session_id:
+            return (False, None)
+        try:
+            on_disk = bool(existing_session_files(manager.storage_dir, session_id))
+        except Exception:
+            on_disk = False         # cannot tell -> judge as missing -> the stricter answer
+        if not on_disk and not is_admin and not (
+                bool(allow_missing) and _may_name_new(session_id, user_scope_id)):
+            return (False, loaded)
+    else:
         try:
             loaded = manager.load(session_id)
         except Exception:

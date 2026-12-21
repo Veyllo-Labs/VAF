@@ -252,10 +252,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- The document panel decides who owns a chat with the same rule as every other chat
-  command, so a connection without an account can no longer store documents into a chat
-  whose recorded owner is blank. The chat workspace and the image description ask that rule
-  too, with no change in what they answer.
+- Adding documents to a chat is now checked with the same ownership rule as every other
+  chat action. This closes a gap no normal setup could reach: it needed a hand-made
+  sign-in token without an account and a hand-edited chat file. The chat files list and
+  the image description answer as before.
 
 - Websites the coder builds from its starter site template no longer load the Inter font
   from Google Fonts: every visitor's browser used to contact Google's font servers, and the

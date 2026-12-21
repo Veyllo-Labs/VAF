@@ -1288,19 +1288,21 @@ name the snapshot's digest.
   the gate lets through for a file that cannot be read, gets `unreadable` before any
   document is converted: the chat is opened with `load_or_new`, which creates a missing
   chat for the connection's account and raises for one it cannot read. The chat is opened
-  again for the save, after the conversion, and its owner is checked on the chat as loaded,
-  by the ownership rule (`session_access_allowed`, handed the loaded chat), so a connection
-  without an account is refused there as at the gate. So a file that became unreadable
-  meanwhile gets `unreadable`, and, for an account, a free id another account took
-  meanwhile gets `not_owned`, also when that chat's file cannot be read (an account is
-  told `unreadable` only when the ownership gate loaded a chat under the id, else it could tell whether another account's new chat is intact; the account's own
-  chat removed during the conversion with another account's appearing under the id is
-  answered by that file's state, because it cannot be told apart from its own chat damaged
-  meanwhile); the uploads this attempt saved in the chat's attachments folder are removed. Either way nothing is stored or indexed, and the
-  chat's file stays as it was. The page ends that chat's indexing banner (attaching set it
-  before the send, and a refused list is never indexed, so no indexing event follows), also
-  for a chat switched away from, and shows a passing notice in the neutral toast for the
-  chat on screen: `main.sidebarDocumentsUnreadable` for `unreadable`,
+  again for the save, after the conversion. Both times its owner is checked on the chat as
+  loaded, by the ownership rule (`session_access_allowed`, handed the loaded chat; a chat
+  with no file yet is judged as a missing id): a connection without an account gets
+  `not_owned` there, whatever owner the chat records. A file that became unreadable
+  meanwhile gets `unreadable`, and, for an account, a free id another account took meanwhile
+  gets `not_owned`, also when that chat's file cannot be read (an account is told
+  `unreadable` only when the ownership gate loaded a chat under the id, else it could tell
+  whether another account's new chat is intact; the account's own chat removed during the
+  conversion with another account's appearing under the id is answered by that file's state,
+  because it cannot be told apart from its own chat damaged meanwhile); the uploads this
+  attempt saved in the chat's attachments folder are removed. Either way nothing is stored
+  or indexed, and the chat's file stays as it was. The page ends that chat's indexing
+  banner (attaching set it before the send, and a refused list is never indexed, so no
+  indexing event follows), also for a chat switched away from, and shows a passing notice
+  in the neutral toast for the chat on screen: `main.sidebarDocumentsUnreadable` for `unreadable`,
   `main.sidebarDocumentsNotOwned` for `not_owned`, and `main.sidebarDocumentsDenied`, which
   names no cause, for `access_denied` and any other reason.
 - `learn_started` (`{ sessionId, name, taskId }`) and `learn_denied` (`{ sessionId, name,

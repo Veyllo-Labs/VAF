@@ -1210,7 +1210,8 @@ def _ws_session_owner_ok(websocket, session_id, *, loaded=None, allow_missing=Fa
     )
 
 
-def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, first_look=False):
+def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, had_file,
+                            first_look=False):
     """The chat `set_sidebar_documents` stores its documents in, as `(chat, None)`, or
     `(None, reason)` to refuse.
 
@@ -1219,9 +1220,16 @@ def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, first_look=
     storing the documents would replace it with an empty chat. `"not_owned"` for a chat the
     connection may not write, asked of the chat as loaded: the gate before the conversion saw
     only the id, and a free id can be taken by another account while the documents are
-    converted. Both are measured only after the ownership gate let the caller through, for an
-    id it may claim or a chat it may open, so naming them tells it nothing about chats it may
-    not open; the gate's own refusal names no cause (see the `set_sidebar_documents` branch).
+    converted. Both are measured only after the ownership gate let the caller through; the
+    gate's own refusal names no cause (see the `set_sidebar_documents` branch).
+    `had_file` says whether the chat had a file when the attempt began. For an account the
+    gate passed an id with no file only because it may claim it, so a file found there later
+    that cannot be read is answered `not_owned`, as a readable one of another account is:
+    `unreadable` would tell the account whether another account's new chat is intact. (Its
+    own second tab writing that chat first and the file then breaking is answered the same,
+    a rare and harmless imprecision.) An account is
+    told `unreadable` only for a chat that had a file the gate let it open, and an admin,
+    who may open every chat, always.
     `first_look` is the look before the conversion: it moves no current chat and restores
     no state, because the chat is opened again for the save.
     """
@@ -1234,6 +1242,9 @@ def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, first_look=
         log_attachment("SESSION_LOAD_FAILED", session=session_id, error=str(err))
         log("WebServer", f"set_sidebar_documents: chat {session_id} cannot be read "
                          f"({err!r}); the documents are not stored")
+        if not had_file and not is_admin_identity(manager.get_connection_user_role(websocket),
+                                                  manager.get_connection_user(websocket)):
+            return None, "not_owned"
         return None, "unreadable"
     if not _ws_session_owner_ok(websocket, session_id, loaded=chat)[0]:
         log("API", f"Access denied: set_sidebar_documents {session_id} belongs to another account")
@@ -8048,8 +8059,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # Look at the chat before any work. The gate above lets an admin
                             # through for a file that cannot be read; converting would save the
                             # uploads in the chat's folder for a list that is never stored.
+                            _had_file = _session_record_exists(session_id)
                             _first, _reason = _sidebar_documents_chat(
-                                websocket, session_id, user_scope_id, first_look=True)
+                                websocket, session_id, user_scope_id, had_file=_had_file,
+                                first_look=True)
                             if _first is None:
                                 await websocket.send_json(_refusal(_reason))
                                 continue
@@ -8076,7 +8089,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # state, not from the first look. Refused if the file stopped being
                             # readable or another account took the free id in between; nothing
                             # is stored or indexed then, and this attempt's uploads are removed.
-                            loaded, _reason = _sidebar_documents_chat(websocket, session_id, user_scope_id)
+                            loaded, _reason = _sidebar_documents_chat(
+                                websocket, session_id, user_scope_id, had_file=_had_file)
                             if loaded is None:
                                 _discard_sidebar_uploads(contents, session_id, user_scope_id)
                                 await websocket.send_json(_refusal(_reason))

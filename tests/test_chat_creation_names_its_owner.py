@@ -36,6 +36,8 @@ from vaf.core.task_queue import TaskQueue
 
 REPO = Path(__file__).resolve().parents[1]
 ADMIN = "12345678-1234-5678-1234-567812345678"     # synthetic machine owner
+# ALICE and BOB share the first 8 hex digits, which is all `default_session_id` keeps, so
+# they have the same default chat id; a test about another account's default chat uses CAROL.
 ALICE = "ab12cd34-0000-4000-8000-000000000001"     # synthetic account
 BOB = "ab12cd34-0000-4000-8000-000000000002"       # synthetic account
 FRESH = "green123456"                              # a minted id with no file yet
@@ -698,12 +700,62 @@ def test_a_free_id_taken_during_the_conversion_is_refused(panel):
     assert FRESH not in panel.indexed
 
 
+@pytest.mark.parametrize("planted", ["readable", "damaged", "empty"])
+def test_a_chat_planted_under_a_free_id_answers_alike_whatever_its_file_holds(panel, planted):
+    """The gate passed a free minted id; another account's chat appears under it while the
+    documents are converted. The answer is the same whether that chat's file can be read or
+    not, else the account learns whether another account's chat is intact. Bob's file stays
+    as it was, the upload is removed and nothing is indexed.
+    MUTATION: answer a load that raised with `unreadable` also when the chat had no file
+    when the attempt began - red (damaged, empty)."""
+    bob = {}
+
+    def _bob_takes_the_id():
+        if planted == "readable":
+            bob["raw"] = _stored_chat(panel.store, FRESH, BOB, message="Bob's first line")
+        elif planted == "damaged":
+            bob["raw"] = _unreadable(panel.store, FRESH, owner=BOB)
+        else:
+            bob["raw"] = _empty_file(panel.store, FRESH, BOB)
+    panel.during[FRESH] = _bob_takes_the_id
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        frames = _attach(ws, FRESH)
+    _assert_refused(frames, FRESH, "not_owned")
+    assert _file(panel.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
+    assert _uploads(panel, FRESH, ALICE) == [], "the refused upload was left in the folder"
+    assert FRESH not in panel.indexed
+
+
+@pytest.mark.parametrize("role,scope,expected", [
+    ("user", None, "not_owned"),
+    ("user", "", "not_owned"),
+    ("admin", None, None),
+], ids=["no-scope", "empty-scope", "admin"])
+def test_a_connection_without_a_scope_is_not_given_a_chat(web, monkeypatch, role, scope,
+                                                          expected):
+    """A non-admin connection without a scope would create a chat with no owner, which the
+    owner rule reads as the machine owner's, so the chat as loaded is refused. The connect
+    path makes such a connection the local admin or closes it, so this is the helper's own
+    line behind that one, asked directly; the admin row shows the fake identity is what
+    decides.
+    MUTATION: let the owner check of a loaded chat pass when both scopes are missing - red."""
+    monkeypatch.setattr(web.server.manager, "get_connection_user", lambda ws: scope)
+    monkeypatch.setattr(web.server.manager, "get_connection_user_role", lambda ws: role)
+    chat, reason = web.server._sidebar_documents_chat(object(), FRESH, scope, had_file=False,
+                                                      first_look=True)
+    assert reason == expected
+    assert (chat is None) == (expected is not None)
+    assert not _has_file(web.store, FRESH), "the first look saved a chat"
+
+
 def test_a_chat_damaged_during_the_conversion_is_refused_as_unreadable(panel):
     """The account's own chat passes the gate and the first look; its file is damaged while
     the documents are converted, so the open for the save raises. Nothing is stored or
     indexed, the damaged bytes stay as they are, and this attempt's upload is removed.
-    MUTATIONS: answer the second open's refusal with `not_owned` - red; drop the removal of
-    the uploads - red."""
+    MUTATIONS: answer the second open's refusal with `not_owned` - red; answer every load
+    that raised for an account with `not_owned` - red; drop the removal of the uploads -
+    red."""
     sid = "red654321"
     _stored_chat(panel.store, sid, ALICE)
     damaged = {}

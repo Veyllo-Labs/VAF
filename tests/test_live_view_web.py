@@ -1246,17 +1246,33 @@ def test_the_page_handles_no_type_nothing_sends():
             assert "\u2014" not in main[key], (path.name, key)
 
 
+# The sentence every catalogue showed for every refusal before the reasons were split; it
+# names the one cause it is true for and moved unchanged to that reason's key.
+_UNREADABLE_SENTENCE = {
+    "de": "Die Dokumente konnten nicht mit diesem Chat gespeichert werden, weil die Datei dieses Chats nicht gelesen werden kann. Starte bei Bedarf einen neuen Chat.",
+    "en": "The documents could not be saved with this chat because the chat's file cannot be read. Start a new chat if needed.",
+    "ja": "このチャットのファイルを読み込めないため、ドキュメントをこのチャットに保存できませんでした。必要に応じて新しいチャットを開始してください。",
+    "ko": "이 채팅의 파일을 읽을 수 없어서 문서를 이 채팅에 보관하지 못했어요. 필요하면 새 채팅을 시작해 주세요.",
+    "th": "ไม่สามารถเก็บเอกสารไว้กับแชทนี้ได้ เนื่องจากอ่านไฟล์ของแชทนี้ไม่ได้ หากต้องการ ให้เริ่มแชทใหม่",
+    "tr": "Bu sohbetin dosyası okunamadığı için belgeler bu sohbette saklanamadı. Gerekirse yeni bir sohbet başlat.",
+    "zh": "无法读取此聊天的文件，因此文档未能随此聊天保存。如有需要，请开始新的聊天。",
+}
+
+
 def test_a_refused_document_list_has_a_sentence_per_reason():
     """Three sentences: the gate's names no cause (a file that cannot be read and another
     account's chat answer alike there, or chat ids would become testable), the two others
     name theirs. MUTATIONS: put "file" back into the English gate sentence - red; give the
-    not-owned key the gate's text - red."""
+    not-owned key the gate's text - red; reword the unreadable sentence of one catalogue -
+    red."""
     texts = {}
     for path in _CATALOGUES:
         main = json.loads(path.read_text(encoding="utf-8"))["main"]
         texts[path.stem] = [main["sidebarDocumentsDenied"], main["sidebarDocumentsUnreadable"],
                             main["sidebarDocumentsNotOwned"]]
         assert len(set(texts[path.stem])) == 3, path.name
+        assert main["sidebarDocumentsUnreadable"] == _UNREADABLE_SENTENCE[path.stem], path.name
+    assert sorted(texts) == sorted(_UNREADABLE_SENTENCE)
     denied_en, unreadable_en, not_owned_en = texts["en"]
     assert "file" not in denied_en.lower() and "another account" not in denied_en.lower()
     assert "datei" not in texts["de"][0].lower() and "anderen konto" not in texts["de"][0].lower()

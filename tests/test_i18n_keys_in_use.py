@@ -48,9 +48,10 @@ what the scanner reads); ``_BOUNDARY_SHAPES`` holds one shape each of (c) and (d
     line that starts with ``++`` or ``--`` counts as a continuation (``const translate = t``
     followed by ``++n;`` is not refused), and a braceless arrow body is not a block, so a
     parameter it shadows is read as the translator (``const copy = (t) => obj.value = t`` is
-    refused). Not checked: a compound assignment (``??=``, ``||=``), a comma declaration, a
-    conditional, ``.bind``, an alias in a nested block or in a function with a braced body. No
-    alias in the tree today.
+    refused). Not checked: a compound assignment (``??=``, ``||=``), a comma declaration unless
+    the translator is its last declarator (``const a = 1, b = t;`` is refused,
+    ``const a = t, b = 1;`` is not), a conditional, ``.bind``, an alias in a nested block or in
+    a function with a braced body. No alias in the tree today.
 (b) Dynamic keys are not checked: 46 calls today (conditionals with literal branches, variables,
     helper returns, templates that start with ``${``); 42 templates get only the head check;
     the 10 ``.has`` calls are never checked. 3645 calls have a literal key.

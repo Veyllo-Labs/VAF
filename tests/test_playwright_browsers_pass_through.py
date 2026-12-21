@@ -71,6 +71,7 @@ def _assert_passed(report, browsers):
     browser's directory) and the installer's clean-up switched off."""
     assert report["browsers"] == str(browsers)
     assert report["skip_validate"] == "1" and report["skip_gc"] == "1", report
+    assert report["browsers_passed"] is True, report
 
 
 def _assert_isolated(report, proc, tmp_path, browsers_dir):
@@ -92,7 +93,8 @@ def test_the_callers_xdg_cache_is_read_before_the_redirect(tmp_path):
     empty one the redirect put under the session's stores.
     MUTATION: move the pass-through below the ISOLATED_ENV_AXES loop - red (None); drop
     the PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS line - red; drop the
-    PLAYWRIGHT_SKIP_BROWSER_GC line - red."""
+    PLAYWRIGHT_SKIP_BROWSER_GC line - red; report PLAYWRIGHT_BROWSERS_PASSED as always
+    False - red."""
     scratch = tmp_path / "scratch-home"
     scratch.mkdir()
     browsers = tmp_path / "given-xdg_cache_home" / "ms-playwright"
@@ -163,6 +165,7 @@ def test_nothing_is_set_without_an_installed_browser(tmp_path):
     _assert_isolated(report, proc, tmp_path, None)
     assert report["browsers"] is None
     assert report["skip_validate"] is None and report["skip_gc"] is None, report
+    assert report["browsers_passed"] is False, report
 
 
 @needs_pwd
@@ -184,6 +187,7 @@ def test_a_value_the_caller_set_is_kept(tmp_path):
         assert report["browsers"] == value
         # The caller chose the directory, so the skips are the caller's business too.
         assert report["skip_validate"] is None and report["skip_gc"] is None, report
+        assert report["browsers_passed"] is False, report
 
 
 # ── a real launch leaves the browsers directory as it was ───────────────────────
@@ -241,53 +245,73 @@ def test_a_default_launch_writes_nothing_into_the_browsers_dir(tmp_path, monkeyp
 # ── nothing in the tree runs Playwright's installer ─────────────────────────────
 # With the pass-through, an install or uninstall from a test would download into, or delete
 # from, the developer's real browsers directory. Hint strings that TELL a person to install
-# are allowed, each by its exact text.
-_INSTALL_RUN = re.compile(r"playwright[\s\"',]+(?:un)?install\b|\bregistry\.(?:un)?install\(",
-                          re.IGNORECASE)
+# are allowed, each by its exact text. Every literal below that would match is built from
+# pieces ("play" "wright"), so this file is scanned like any other.
+_PLAY = "play" "wright"
+_INSTALL_RUN = re.compile(
+    "|".join([_PLAY + r"[\s\"',]+(?:un)?install\b",  # shell line, or a list over any lines
+              r"\bregistry\.(?:un)?install\(",        # the driver's own registry
+              r"\bcompute_driver" r"_executable\b"]),  # the driver binary, run by hand
+    re.IGNORECASE)
 _INSTALL_HINTS = {
-    ("vaf/tools/browser_agent.py", "playwright install --with-deps chromium"),
-    ("vaf/tools/browser_agent.py", '"  playwright install --with-deps chromium\\n"'),
-    ("tests/test_live_view_web.py", '_INSTALL_HINT = ("run `python -m playwright install chromium` in the venv "'),
+    ("vaf/tools/browser_agent.py", f"{_PLAY} install --with-deps chromium"),
+    ("vaf/tools/browser_agent.py", f'"  {_PLAY} install --with-deps chromium\\n"'),
+    ("tests/test_live_view_web.py",
+     f'_INSTALL_HINT = ("run `python -m {_PLAY} install chromium` in the venv "'),
 }
-_THIS_FILE = "tests/test_playwright_browsers_pass_through.py"
 
 
 def _install_runs(files):
+    """`path:line: text` for each run of the installer in `files` under vaf/, tests/ or
+    scripts/. The whole text is matched, so a list split over lines is found too; a hit is
+    reported, and allowed, by the line it starts on.
+    Named limit: a call assembled at run time (a concatenated name, `shutil.which` of the
+    binary) is not found; the guard catches the shapes code is written in."""
     hits = []
     for rel, path in files:
-        if not rel.startswith(("vaf/", "tests/", "scripts/")) or rel == _THIS_FILE:
+        if not rel.startswith(("vaf/", "tests/", "scripts/")):
             continue
         text = path.read_bytes().decode("utf-8", errors="ignore")
-        for line in text.splitlines():
-            if _INSTALL_RUN.search(line) and (rel, line.strip()) not in _INSTALL_HINTS:
-                hits.append(f"{rel}: {line.strip()}")
+        lines = text.split("\n")
+        for match in _INSTALL_RUN.finditer(text):
+            number = text.count("\n", 0, match.start()) + 1
+            line = lines[number - 1].strip()
+            if (rel, line) not in _INSTALL_HINTS:
+                hits.append(f"{rel}:{number}: {line}")
     return hits
 
 
 def test_no_tracked_file_runs_playwrights_installer():
-    """No tracked file under vaf/, tests/ or scripts/ runs `playwright install`/`uninstall`
-    or `registry.install`; the person-facing hints are allowed by their exact text.
-    MUTATION: add `subprocess.run([sys.executable, "-m", "playwright", "install"])` to a
+    """No tracked file under vaf/, tests/ or scripts/, this one included, runs Playwright's
+    installer or uninstaller; the person-facing hints are allowed by their exact text.
+    MUTATION: add a list `["-m", "play" "wright", "install"]` written as one literal to a
     tracked test - red; drop a hint from the allowlist - red."""
     from test_public_repo_hygiene import _tracked_text_files
 
     files = list(_tracked_text_files())
     assert any(rel == "vaf/tools/browser_agent.py" for rel, _ in files)
+    assert any(rel == "tests/test_playwright_browsers_pass_through.py" for rel, _ in files)
     hits = _install_runs(files)
     assert hits == [], ("a tracked file runs Playwright's installer, which now reaches the "
                         f"developer's real browsers directory: {hits}")
 
 
 def test_the_installer_detector_detects(tmp_path):
-    """The detector itself: each shape of a run is found, a hint outside the allowlist too.
-    MUTATION: drop the list form from the pattern - red; drop `registry.install` - red."""
+    """The detector itself: each shape of a run is found, at the line it starts on, a hint
+    outside the allowlist too; a file outside the scanned directories is not read.
+    MUTATION: drop the list form from the pattern - red; scan line by line - red (the
+    split list); drop `registry.install` - red; drop the driver lookup - red."""
     sample = tmp_path / "sample.py"
-    shapes = ['subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"])',
-              "os.system('playwright uninstall --all')",
-              "await registry.install(executables)",
-              "Playwright Install chromium"]
-    sample.write_text("\n".join(shapes) + "\nprint('playwright is fine')\n", encoding="utf-8")
-    assert _install_runs([("tests/sample.py", sample)]) == [f"tests/sample.py: {s}" for s in shapes]
+    shapes = [f'subprocess.run([sys.executable, "-m", "{_PLAY}", "install", "chromium"])',
+              f"os.system('{_PLAY} uninstall --all')",
+              "await registry." "install(executables)",
+              f"{_PLAY.capitalize()} Install chromium",
+              f'cmd = [sys.executable, "-m", "{_PLAY}",',
+              '       "install"]',
+              "subprocess.run([str(compute_driver" "_executable()[0]), 'install'])"]
+    sample.write_text("\n".join(shapes) + f"\nprint('{_PLAY} is fine')\n", encoding="utf-8")
+    found = [f"tests/sample.py:{n}: {shapes[n - 1].strip()}" for n in (1, 2, 3, 4, 5, 7)]
+    assert _install_runs([("tests/sample.py", sample)]) == found
     assert _install_runs([("docs/sample.py", sample)]) == []
 
 

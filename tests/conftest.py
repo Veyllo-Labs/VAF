@@ -157,8 +157,10 @@ from pathlib import Path as _Path
 #   runs wrote nothing. A launch by `executable_path` (the fallback in `_launch_chromium`)
 #   never validates.
 # - PLAYWRIGHT_SKIP_BROWSER_GC turns off the clean-up an install would run, which deletes
-#   the browsers no installed Playwright points at. Nothing in the tree runs Playwright's
-#   installer; tests/test_playwright_browsers_pass_through.py refuses a tracked file that does.
+#   the browsers no installed Playwright points at. An uninstall ignores it (the driver
+#   clears the variable before it deletes), so there the only protection is that nothing in
+#   the tree runs Playwright's installer or uninstaller:
+#   tests/test_playwright_browsers_pass_through.py refuses a tracked file that does.
 # - The two directories Playwright writes into on its own (`ms-playwright/b` and
 #   `ms-playwright/daemon`) ignore the variable and stay in the redirected cache.
 # A caller who sets PLAYWRIGHT_BROWSERS_PATH chose the directory, and gets none of this.

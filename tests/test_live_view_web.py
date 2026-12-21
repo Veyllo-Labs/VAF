@@ -729,8 +729,8 @@ def test_a_missing_chromium_skips_in_one_line_with_the_install_hint(tmp_path, mo
     reason = str(skipped.value)
     assert "\n" not in reason and "Looks like" not in reason, reason
     assert reason == ("Playwright Chromium is not available: BrowserType.launch: Executable "
-                      "doesn't exist at /x/chrome-headless-shell; run `python -m playwright "
-                      "install chromium` in the venv the checks use (see .github/CONTRIBUTING.md)")
+                      "doesn't exist at /x/chrome-headless-shell; " + _INSTALL_HINT)
+    assert "install chromium` in the venv the checks use" in _INSTALL_HINT
 
 
 def test_model_markup_cannot_pose_as_a_dialog_or_an_unsaved_edit():

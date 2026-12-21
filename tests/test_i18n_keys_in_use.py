@@ -42,10 +42,15 @@ what the scanner reads); ``_BOUNDARY_SHAPES`` holds one shape each of (c) and (d
     parameter or a destructured prop is not checked: no binding in its scope names a namespace.
     55 calls in 4 files today (web/app/page.tsx 48 through ``t={tMain}``,
     outbox/HeldSendCard.tsx 4, lib/toolBundles.ts 1, lib/wsRefusal.ts 2). An alias is refused
-    only as a plain ``=`` assignment that ends its statement, in the block of its binding
-    (``const translate = tCommon;``, ``obj.translate = t;``); other forms are not checked: a
-    compound assignment (``??=``, ``||=``), a comma declaration, a conditional, ``.bind``, an
-    alias in a nested block or function. No alias in the tree today.
+    when a plain ``=`` assigns a bound translator and the statement ends there, in the block of
+    its binding (``const translate = tCommon;``, ``obj.translate = t;``). Whether the statement
+    ends is read from the next line's first character, so two shapes are read wrongly: a next
+    line that starts with ``++`` or ``--`` counts as a continuation (``const translate = t``
+    followed by ``++n;`` is not refused), and a braceless arrow body is not a block, so a
+    parameter it shadows is read as the translator (``const copy = (t) => obj.value = t`` is
+    refused). Not checked: a compound assignment (``??=``, ``||=``), a comma declaration, a
+    conditional, ``.bind``, an alias in a nested block or in a function with a braced body. No
+    alias in the tree today.
 (b) Dynamic keys are not checked: 46 calls today (conditionals with literal branches, variables,
     helper returns, templates that start with ``${``); 42 templates get only the head check;
     the 10 ``.has`` calls are never checked. 3645 calls have a literal key.

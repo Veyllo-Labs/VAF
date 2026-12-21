@@ -13,7 +13,9 @@ final URL and title, page errors, console output, failed network requests,
 requests to other hosts, and the rendered text - the things that answer "did
 my page actually work". Requests to other hosts are a report, never a failure:
 a task may ask for a CDN library or an embed, and the main agent renders
-public sites that always load from other servers.
+public sites that always load from other servers. Every address in the report
+passes through the shared credential scrubber, and the report is fitted to the
+coder's history cut, the long lists giving up lines before the rendered text.
 The screenshot lands in the chat session's workspace (when there is one), so
 a vision-capable setup can inspect it with analyze_image; without a session
 or without vision the text report already carries the loop. That degradation
@@ -26,7 +28,15 @@ import base64
 import os
 from typing import Optional
 
+from vaf.core.arg_preview import redact
+from vaf.core.browser_render import REMOTE_REQUESTS_MAX
 from vaf.tools.base import BaseTool
+
+# The coder keeps the first 8000 characters of a render_check result in its task history
+# (coder.py, _result_char_limit): a longer report loses its end there, which is the
+# rendered text. The report is fitted to that size here instead, so nothing is cut blind.
+_REPORT_MAX = 8000
+_TEXT_CUT = "\n[... rendered text cut to fit the report ...]"
 
 
 class RenderCheckTool(BaseTool):
@@ -165,7 +175,46 @@ class RenderCheckTool(BaseTool):
             prefix = "Browser busy" if r.get("busy") else "render_check failed"
             return f"{prefix}: {r.get('error') or 'unknown error'}"
 
-        lines = [f"Rendered: {r.get('url', '')}"]
+        # Before any budgeting: the screenshot is written once, its line is fixed text.
+        shot_note = self._save_screenshot(r.get("screenshot_b64") or "", r.get("screenshot_ext") or "jpg")
+        text = (r.get("text") or "").strip()
+        if text:
+            text_block = "\nRendered text:\n" + text
+        else:
+            text_block = ("\nRendered text: EMPTY - the page produced no visible text "
+                          "(blank page, render failure, or purely graphical content).")
+
+        # One budget for the whole report, the coder's history cut: lines of the long
+        # lists give way first, so the rendered text (the proof the page shows what it
+        # should) is the last thing cut, and then visibly.
+        shown = {"page_errors": 20, "failed_requests": 30, "remote_requests": 10, "console": 50}
+        room = _REPORT_MAX - len(text_block) - 1          # 1: the line break between
+        head = self._head(r, shown, shot_note)
+        for key, floor in (("console", 3), ("remote_requests", 3), ("failed_requests", 3),
+                           ("page_errors", 5)):
+            while len(head) > room and shown[key] > floor and len(r.get(key) or []) > floor:
+                shown[key] = min(shown[key], len(r.get(key) or [])) - 1
+                head = self._head(r, shown, shot_note)
+        if len(head) > room:
+            keep = max(0, _REPORT_MAX - len(head) - 1 - len(_TEXT_CUT))
+            text_block = text_block[:keep] + _TEXT_CUT
+        return head + "\n" + text_block
+
+    @staticmethod
+    def _listed(items, limit: int) -> list:
+        lines = [f"  - {i}" for i in items[:limit]]
+        if len(items) > limit:
+            lines.append(f"  - ... and {len(items) - limit} more")
+        return lines
+
+    def _head(self, r: dict, shown: dict, shot_note: str) -> str:
+        # Addresses go through the shared credential scrubber: a page signed in with the
+        # user's own browser state sends tokens in query strings, and this text lands in
+        # the model's context and the stored chat.
+        def _scrub(s) -> str:
+            return redact(str(s))[0]
+
+        lines = [f"Rendered: {_scrub(r.get('url', ''))}"]
         if r.get("rewritten"):
             lines.append(
                 "(localhost was rewritten to host.docker.internal - the sandbox "
@@ -175,14 +224,14 @@ class RenderCheckTool(BaseTool):
 
         errs = r.get("page_errors") or []
         lines.append(f"\nPage errors ({len(errs)}):" if errs else "\nPage errors: none")
-        lines.extend(f"  - {e}" for e in errs)
+        lines.extend(self._listed(errs, shown["page_errors"]))
 
         failed = r.get("failed_requests") or []
         if r.get("failed_requests") is None and "failed_requests" in r:
             lines.append("Failed requests: not measured in this mode")
         elif failed:
             lines.append(f"Failed requests ({len(failed)}):")
-            lines.extend(f"  - {f}" for f in failed)
+            lines.extend(self._listed([_scrub(f) for f in failed], shown["failed_requests"]))
         else:
             lines.append("Failed requests: none")
 
@@ -192,32 +241,25 @@ class RenderCheckTool(BaseTool):
             if remote is None:
                 lines.append("Requests to other hosts: not measured in this mode")
             elif remote:
-                lines.append(f"Requests to other hosts ({len(remote)}) - loaded from another "
-                             "server; a page you build should load these only if the task "
-                             "asks for them:")
-                lines.extend(f"  - {u}" for u in remote[:10])
-                if len(remote) > 10:
-                    lines.append(f"  - ... and {len(remote) - 10} more")
+                # A full list is where the probe stopped counting, not the page's total.
+                count = (f"{len(remote)} or more" if len(remote) >= REMOTE_REQUESTS_MAX
+                         else str(len(remote)))
+                lines.append(f"Requests to other hosts ({count}):")
+                lines.append("Load these only if the task asks; otherwise use system fonts "
+                             "and project files.")
+                lines.extend(self._listed([_scrub(u) for u in remote], shown["remote_requests"]))
             else:
                 lines.append("Requests to other hosts: none")
 
         console = r.get("console") or []
         if console:
             lines.append(f"Console ({len(console)}):")
-            lines.extend(f"  - {c}" for c in console)
+            lines.extend(self._listed(console, shown["console"]))
         else:
             lines.append("Console: quiet")
 
-        shot_note = self._save_screenshot(r.get("screenshot_b64") or "", r.get("screenshot_ext") or "jpg")
         if shot_note:
             lines.append(shot_note)
-
-        text = (r.get("text") or "").strip()
-        if text:
-            lines.append("\nRendered text:\n" + text)
-        else:
-            lines.append("\nRendered text: EMPTY - the page produced no visible text "
-                         "(blank page, render failure, or purely graphical content).")
         return "\n".join(lines)
 
     def _save_screenshot(self, b64: str, ext: str = "jpg") -> str:

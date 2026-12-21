@@ -10,7 +10,9 @@ oracles:
   info, host, port, path) and the expected answer is read from the tuple - a networked or
   file scheme, a host that is no loopback name, and a host that is not the page's own. The
   user info includes ``own.example@``, the hidden-host trap: the request goes to the host
-  AFTER the ``@``;
+  AFTER the ``@``, and user parts of about 2 KB, where the host lies past the parsed
+  window and must count as another host. The line the report shows names the host
+  without the user part, or says the host was not read;
 * invariants on arbitrary text (unicode, control characters, lone brackets and percent
   signs): nothing raises, the answer is a bool, and upper-casing the ASCII letters of the
   request URL never changes it.
@@ -28,7 +30,15 @@ _DRAWS = int(os.environ.get("VAF_FUZZ_DRAWS", "2000"))
 _SEED = int(os.environ.get("VAF_FUZZ_SEED", "722"))
 
 # (request_url, page_host, expected) rows that once failed; replayed first on every run.
-_REGRESSIONS: list = []
+_REGRESSIONS: list = [
+    # A user part longer than the parsed window put the parser on "localhost" while
+    # Chromium sent the request to the host after the @ (a real XHR, measured).
+    ("http://localhost:" + "x" * 2100 + "@evil-xhr.invalid/p", "", True),
+    # A scheme that goes to no host stays one when its authority does not parse (an open
+    # "[", also one the parsed window cut open): seed 722, draws 50082 and 105378.
+    ("chrome-extension://[::1/a.js", "example.com", False),
+    ("chrome-extension://localhost:" + "x" * 2040 + "@[::1]/a.js", "example.com", False),
+]
 
 _LOOPBACK = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "host.docker.internal"}
 _NETWORKED = ("http", "https", "ws", "wss", "file")
@@ -56,17 +66,26 @@ def _is_loopback(host):
 
 
 def _draw_generative(rng):
+    """(url, page_host, expected, shown): shown is the line the report must list, None
+    when the scheme goes to no host."""
     scheme = rng.choice(_SCHEMES)
     written, routed = rng.choice(_HOSTS)
     page = rng.choice(_PAGE_HOSTS)
     hostpart = f"[{written}]" if ":" in written else written
     path = "/" + "".join(rng.choice(_PATH_CHARS) for _ in range(rng.randint(0, 30)))
     if scheme.lower() in ("data", "blob", "about", "javascript"):
-        url = f"{scheme}:{hostpart}{path}"
-    else:
-        url = f"{scheme}://{rng.choice(_USERINFO)}{hostpart}{rng.choice(_PORTS)}{path}"
+        return f"{scheme}:{hostpart}{path}", page, False, None
+    user = rng.choice(_USERINFO)
+    if rng.random() < 0.15:                         # straddles the parsed window
+        user = rng.choice(("", "localhost:", "own.example:")) + "x" * rng.randint(2000, 2100) + "@"
+    port = rng.choice(_PORTS)
+    url = f"{scheme}://{user}{hostpart}{port}{path}"
+    if len(f"{scheme}://{user}{hostpart}{port}") >= br._PARSE_MAX:
+        # The authority never ends inside the window: the host is not read, so counted.
+        return url, page, scheme.lower() in _NETWORKED, (
+            f"{scheme.lower()}://[host not read: the address runs past {br._PARSE_MAX} characters]")
     expected = (scheme.lower() in _NETWORKED and not _is_loopback(routed) and routed != page)
-    return url, page, expected
+    return url, page, expected, f"{scheme}://{hostpart}{port}{path}"[:200]
 
 
 _ALPHABET = ("abcXYZ019 :/@.[]%#?;\\\t\n\x00\x7f" "\u00e9\u0130\u2014\uff0e\uff20\u3002\ud7ff")
@@ -100,10 +119,12 @@ def test_generative_oracle():
     bad = []
     for i in range(_DRAWS):
         rng = random.Random(f"{_SEED}:{i}")
-        url, page, expected = _draw_generative(rng)
+        url, page, expected, shown = _draw_generative(rng)
         got = br._goes_to_other_host(url, page)
         if got is not expected:
-            bad.append((i, url, page, got, expected))
+            bad.append((i, url[:120], page, got, expected))
+        elif shown is not None and br._shown_url(url) != shown:
+            bad.append((i, url[:120], "shown", br._shown_url(url)[:120], shown[:120]))
     assert not bad, f"seed {_SEED}, {len(bad)} of {_DRAWS} draws: {bad[:5]}"
 
 
@@ -129,6 +150,11 @@ def test_parse_cost_is_bounded(monkeypatch):
     seen = []
     real = br.urlsplit
     monkeypatch.setattr(br, "urlsplit", lambda s, *a, **kw: (seen.append(len(s)), real(s, *a, **kw))[1])
-    big = "https://" + "a" * 5_000_000 + ".example/x"
-    assert br._goes_to_other_host(big, "") is True
+    long_path = "https://cdn.example/" + "a" * 5_000_000
+    assert br._goes_to_other_host(long_path, "") is True
     assert seen == [br._PARSE_MAX]
+    # A host that runs past the window is not read at all, and still counted.
+    long_host = "https://" + "a" * 5_000_000 + ".example/x"
+    assert br._goes_to_other_host(long_host, "") is True
+    assert br._shown_url(long_host).startswith("https://[host not read")
+    assert all(n <= br._PARSE_MAX for n in seen)

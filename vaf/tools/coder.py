@@ -5368,8 +5368,9 @@ Task {task_idx + 1}: {current_task}
                                 if _env_binding is not None else
                                 ("Open an HTML file you wrote (or a URL) in the sandbox browser and get a "
                                  "developer's report: page errors, console output, failed requests, requests "
-                                 "to other hosts, and the rendered text. USE THIS after writing/changing a web page to verify it "
-                                 "actually renders - a page can be syntactically fine and still blank. "
+                                 "to other hosts, and the rendered text. USE THIS after writing/changing a "
+                                 "web page to verify it actually renders - a page can be syntactically fine "
+                                 "and still blank. "
                                  "Pass a project-relative path like 'index.html'. For a dev server use "
                                  "http://localhost:<port>/ - it is reachable only if the server listens on "
                                  "0.0.0.0 (start it that way, e.g. `python3 -m http.server --bind 0.0.0.0`). "

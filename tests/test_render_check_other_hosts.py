@@ -8,7 +8,11 @@ replays requestWillBeSent events in the shape a real Chromium sends them
 (measured: the main frame's id is its target's id, a redirect is a second
 Document request on that frame carrying `redirectResponse`, an iframe is a
 Document on another frame, a protocol-relative script on a file page arrives
-as a file URL WITH a host, data: URLs fire no request at all).
+as a file URL WITH a host, data: URLs fire no request at all) and
+Page.frameNavigated where Chromium commits a document (the request URL carries
+no fragment, `urlFragment` does; a navigation answered with 204 commits
+nothing; a failed one commits an error page with `unreachableUrl`; the
+navigation's loaderId is its requestId).
 
 Mutations each test was seen red under:
 - either answer dict loses `remote_requests` -> every_answer_carries;
@@ -18,6 +22,17 @@ Mutations each test was seen red under:
 - the frame check is dropped (the iframe passes as the page) -> a_file_page_reports;
 - the main-frame branch is removed, or the page host stays the navigated one,
   or the final URL is not taken over -> same_host_any_port;
+- the host is taken at request time instead of at commit, the error-page or
+  iframe commit is taken as a move, or the never-committed hops are not listed
+  -> never_commits / a_file_page_reports;
+- the requested URL is replaced by the committed one when the page did not
+  move, the fragment is dropped, or the final URL is cut to 200
+  -> rendered_url_keeps;
+- the user part is kept, or a host past the parse window is read from the
+  user part -> names_the_host;
+- the scrubber is skipped on any of the three address lines -> secrets_in_addresses;
+- the list lines are not trimmed first, or the text is not cut to the budget
+  -> fits_the_coders_history_cut;
 - dedupe, cap or the 200-character cut removed -> distinct_and_capped;
 - the environment's answer loses its None -> test_sandbox_preview;
 - None printed as "none", the "more" line dropped, the block moved below
@@ -94,17 +109,38 @@ class _FakeCDP:
             return {"data": ""}
         if (domain, method) == ("Page", "navigate") and params.get("url") != "about:blank":
             on_req = self.handlers[("Network", "requestWillBeSent")]
+            on_nav = self.handlers[("Page", "frameNavigated")]
+            on_fail = self.handlers[("Network", "loadingFailed")]
             for ev in type(self).events:
-                on_req(ev)
+                if "frame" in ev:
+                    on_nav(ev)
+                elif "errorText" in ev:
+                    on_fail(ev)
+                else:
+                    on_req(ev)
             self.handlers[("Page", "loadEventFired")]({})
         return {}
 
 
-def _req(url, type_="Script", frame="T1", rid=None, redirect=False):
+def _req(url, type_="Script", frame="T1", rid=None, redirect=False, fragment=None):
     ev = {"requestId": rid or url, "type": type_, "frameId": frame, "request": {"url": url}}
+    if fragment:
+        ev["request"]["urlFragment"] = fragment
     if redirect:
         ev["redirectResponse"] = {"status": 302}
     return ev
+
+
+def _commit(url, loader, frame="T1", parent=None, fragment=None, unreachable=None):
+    """Page.frameNavigated as Chromium sends it."""
+    f = {"id": frame, "loaderId": loader, "url": url}
+    if parent:
+        f["parentId"] = parent
+    if fragment:
+        f["urlFragment"] = fragment
+    if unreachable:
+        f["unreachableUrl"] = unreachable
+    return {"frame": f, "type": "Navigation"}
 
 
 @pytest.fixture
@@ -183,6 +219,7 @@ def test_every_answer_carries_remote_requests(monkeypatch, cdp):
 def test_a_file_page_reports_what_it_loads_from_other_hosts(cdp):
     events = [
         _req(_PAGE, "Document"),
+        _commit(_PAGE, loader=_PAGE),
         _req("https://fonts.x.example/css2?family=Inter", "Stylesheet"),
         _req("file:///home/browser/Workspace/p/styles.css", "Stylesheet"),
         _req("file://cdn.x.example/lib.js", "Script"),
@@ -192,6 +229,8 @@ def test_a_file_page_reports_what_it_loads_from_other_hosts(cdp):
         _req("http://host.docker.internal:8000/api", "Fetch"),
         _req("http://a.localhost/q.png", "Image"),
         _req("https://video.x.example/embed", "Document", frame="F2"),
+        # The iframe commits in its own frame: the page stays where it is.
+        _commit("https://video.x.example/embed", loader="L2", frame="F2", parent="T1"),
         _req("blob:file:///0b1c2d3e", "Other"),
         _req("data:image/png;base64,AAAA", "Image"),
         _req("chrome-extension://abcdefgh/inject.js", "Script"),
@@ -215,6 +254,7 @@ def test_same_host_any_port_is_own_and_a_redirect_moves_the_page(cdp):
     events = [
         _req(start, "Document", rid="nav"),
         _req("https://www.site.example/", "Document", rid="nav", redirect=True),
+        _commit("https://www.site.example/", loader="nav"),
         _req("https://www.site.example/styles.css", "Stylesheet"),
         _req("http://www.site.example:8443/api", "Fetch"),
         _req("https://WWW.Site.Example./live", "Fetch"),
@@ -224,6 +264,88 @@ def test_same_host_any_port_is_own_and_a_redirect_moves_the_page(cdp):
     out = cdp(start, events)
     assert out["remote_requests"] == ["https://cdn.other.example/x.js"]
     assert out["url"] == "https://www.site.example/"
+
+
+def test_a_committed_script_navigation_moves_the_page(cdp):
+    start = "http://host.docker.internal:3000/nav.html"
+    events = [
+        _req(start, "Document", rid="L1"), _commit(start, loader="L1"),
+        _req("https://far.x.example/index.html", "Document", rid="L2"),
+        _commit("https://far.x.example/index.html", loader="L2"),
+        _req("https://far.x.example/styles.css", "Stylesheet"),
+    ]
+    out = cdp(start, events)
+    assert out["remote_requests"] == []
+    assert out["url"] == "https://far.x.example/index.html"
+
+
+def test_a_navigation_that_never_commits_leaves_the_page_where_it_was(cdp):
+    start = "https://shop.x.example/s204.html"
+    events = [
+        _req(start, "Document", rid="L1"), _commit(start, loader="L1"),
+        # location.href to a 204: the request goes out, nothing commits.
+        _req("https://far.x.example/204", "Document", rid="L2"),
+        _req("https://far.x.example/x.json", "Fetch"),
+        # A failed navigation commits an error page, which is no move either.
+        _req("https://gone.x.example/", "Document", rid="L3"),
+        _commit("chrome-error://chromewebdata/", loader="L3",
+                unreachable="https://gone.x.example/"),
+        _req("https://shop.x.example/app.js", "Script"),
+    ]
+    out = cdp(start, events)
+    assert out["remote_requests"] == [
+        "https://far.x.example/x.json", "https://far.x.example/204", "https://gone.x.example/"]
+    assert out["url"] == start
+
+
+def test_the_rendered_url_keeps_its_fragment_and_length(cdp):
+    # Hash routing: CDP sends the fragment beside the URL, never in it.
+    target = _PAGE + "#/dashboard"
+    out = cdp(target, [_req(_PAGE, "Document", fragment="#/dashboard"),
+                       _commit(_PAGE, loader=_PAGE, fragment="#/dashboard")])
+    assert out["url"] == target
+
+    long_target = "http://host.docker.internal:3000/index.html?q=" + "x" * 300
+    out = cdp(long_target, [_req(long_target, "Document", rid="L1"),
+                            _commit(long_target, loader="L1")])
+    assert out["url"] == long_target
+
+    # An unmoved page keeps the name it was asked by, not Chromium's encoded spelling.
+    spaced = "file:///home/browser/Workspace/p/my page.html"
+    encoded = "file:///home/browser/Workspace/p/my%20page.html"
+    out = cdp(spaced, [_req(encoded, "Document", rid="L1"), _commit(encoded, loader="L1")])
+    assert out["url"] == spaced
+
+    # A redirect to a long address names all of it, with its fragment.
+    far = "https://www.site.example/landing?ref=" + "r" * 400
+    out = cdp("http://host.docker.internal:3000/r", [
+        _req("http://host.docker.internal:3000/r", "Document", rid="L1"),
+        _req(far, "Document", rid="L1", redirect=True, fragment="#top"),
+        _commit(far, loader="L1", fragment="#top")])
+    assert out["url"] == far + "#top"
+
+
+def test_a_listed_url_names_the_host_not_the_user_part(cdp):
+    hidden = "http://localhost:" + "x" * 2100 + "@evil-xhr.x.example/p"
+    events = [
+        _req(_PAGE, "Document"), _commit(_PAGE, loader=_PAGE),
+        _req("http://own.example:pw@evil.x.example/p?a=1", "XHR"),
+        # The user part runs past the parsed window: the host is never read, so the
+        # request is listed, and the line says the host was not read.
+        _req(hidden, "XHR"),
+        {"requestId": hidden, "errorText": "net::ERR_NAME_NOT_RESOLVED"},
+        {"requestId": "http://own.example:pw@evil.x.example/p?a=1", "errorText": "net::ERR_FAILED"},
+    ]
+    out = cdp(_PAGE, events)
+    assert out["remote_requests"] == [
+        "http://evil.x.example/p?a=1",
+        "http://[host not read: the address runs past 2048 characters]",
+    ]
+    # The failed lines name the same hosts.
+    assert out["failed_requests"] == [
+        "net::ERR_NAME_NOT_RESOLVED: http://[host not read: the address runs past 2048 characters]",
+        "net::ERR_FAILED: http://evil.x.example/p?a=1",
+    ]
 
 
 # ── criterion 4: distinct, capped, cut ───────────────────────────────────────
@@ -261,8 +383,10 @@ def test_report_line_for_each_state():
 
     many = [f"https://h{i}.x.example/a.js" for i in range(12)]
     out = _report(remote_requests=many)
-    assert ("Requests to other hosts (12) - loaded from another server; a page you build "
-            "should load these only if the task asks for them:") in out
+    advice = ("Load these only if the task asks; otherwise use system fonts and project "
+              "files.")
+    assert "Requests to other hosts (12):\n" + advice + "\n" in out
+    assert len(advice) <= 80
     for u in many[:10]:
         assert f"  - {u}\n" in out
     assert many[10] not in out and many[11] not in out
@@ -270,11 +394,57 @@ def test_report_line_for_each_state():
     assert out.index("Failed requests") < out.index("Requests to other hosts (12)") \
         < out.index("... and 2 more") < out.index("Console")
 
+    # A full list is where the probe stopped counting.
+    assert "Requests to other hosts (29):" in _report(remote_requests=many * 2 + many[:5])
+    assert "Requests to other hosts (30 or more):" in _report(remote_requests=(many * 3)[:30])
+
     out = _report(remote_requests=None)
     assert "Requests to other hosts: not measured in this mode" in out
     assert "Requests to other hosts: none" not in out
 
     assert "Requests to other hosts" not in _report()
+
+
+def test_secrets_in_addresses_never_reach_the_report():
+    out = _report(url="https://shop.x.example/?access_token=SECRETVALUE0123",
+                  failed_requests=["net::ERR_FAILED: https://a.x.example/?password=hunter2hunter2"],
+                  remote_requests=["https://u:pw0secret@api.x.example/v1?api_key=sk-0123456789abcdef"])
+    for secret in ("SECRETVALUE0123", "hunter2hunter2", "pw0secret", "sk-0123456789abcdef"):
+        assert secret not in out, secret
+    assert out.startswith("Rendered: https://shop.x.example/?access_token=[redacted]")
+    assert "https://a.x.example/?password=[redacted]" in out
+    assert "api.x.example/v1?api_key=[redacted]" in out
+
+
+def test_the_report_fits_the_coders_history_cut():
+    import vaf.tools.render_check as rc
+    src = (_REPO / "vaf" / "tools" / "coder.py").read_bytes().decode("utf-8")
+    assert ('_result_char_limit = 8000 if fn_name in ("read_file", "run_tests", "render_check")'
+            in src), "the coder's history cut changed: the report budget must follow it"
+    assert rc._REPORT_MAX == 8000
+
+    text = "".join(f"line {i} of the page. " for i in range(400))[:5999] + "."
+    remote = [f"https://cdn{i}.x.example/" + "a" * 170 for i in range(30)]
+    # A quiet page loading from thirty hosts: list lines give way, the whole text stays.
+    out = _report(text=text, remote_requests=remote)
+    assert len(out) <= 8000
+    assert out.endswith(text)
+    assert "Requests to other hosts (30 or more):" in out and "more\n" in out
+    assert out.startswith("Rendered:") and "Page errors: none" in out
+
+    # Every list full: they shrink to their floors, and only then is the text cut, visibly.
+    out = _report(text=text, remote_requests=remote,
+                  console=[f"[log] {i} " + "c" * 480 for i in range(50)],
+                  failed_requests=[f"HTTP 404: https://x.example/{i}" + "f" * 190 for i in range(30)],
+                  page_errors=[f"Error {i}: " + "e" * 480 for i in range(20)])
+    assert len(out) <= 8000
+    assert "Page errors (20):" in out and "Console (50):" in out
+    assert "\nRendered text:\n" + text[:300] in out
+    assert out.endswith("[... rendered text cut to fit the report ...]")
+
+    # A short report is untouched.
+    out = _report(text="Welcome", remote_requests=remote[:2])
+    assert out.endswith("\nRendered text:\nWelcome") and "more\n" not in out
 
 
 # ── criterion 6: a report, never a block ─────────────────────────────────────

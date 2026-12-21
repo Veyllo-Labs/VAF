@@ -1544,9 +1544,8 @@ One navigation, no clicking, and a developer's report back - final URL and
 title, page errors (uncaught exceptions), console output, failed network
 requests (HTTP 400+), requests to other hosts, the rendered text, and a
 screenshot saved into the chat workspace (inspect it with `analyze_image` when
-layout matters). It exists for
-the build-run-inspect-fix loop: write a page, render it, read what actually
-happened, fix, render again. The screenshot is announced with
+layout matters). It exists for the build-run-inspect-fix loop: write a page,
+render it, read what actually happened, fix, render again. The screenshot is announced with
 `purpose="check"` and the id of the tool call that took it, so the chat shows
 it inside that step (or in the turn's screenshot strip) and not as an
 attachment of the answer; `sandbox_preview` saves through the same method.
@@ -1577,25 +1576,42 @@ Targets:
   host's docker bridge address was always routable from the container.
 - **Public URLs** pass through unchanged.
 
-Requests to other hosts: the report lists, as `remote_requests` in
-`render_page`'s answer, every distinct request URL whose host is neither the
-page's own nor a loopback name (`localhost`, `127.0.0.1`, `0.0.0.0`, `::1`,
-`host.docker.internal`, any `*.localhost`); at most 30, each cut to 200
-characters, the tool report printing the first 10. The page's host follows
-the main frame through redirects, and the URL in `Rendered:` is where the page
-ended up. Port and scheme do not count (a dev page on `localhost:5173` calling
-its API on `:8000` is local), and `data:`, `blob:` and extension URLs never
-count. A page's own files on a `file://` page have no host; a
-protocol-relative `//cdn...` there arrives as a file URL with a host and is
-listed, because served over https it loads from that CDN. It is a report, not
-a failure: the coder's check stays green with it, since a task may ask for a
-CDN library or an embed and a public site always loads from other servers.
+Requests to other hosts: `render_page`'s answer carries `remote_requests`,
+the distinct request URLs whose host is neither the page's own nor a loopback
+name (`localhost`, `127.0.0.1`, `0.0.0.0`, `::1`, `host.docker.internal`, any
+`*.localhost`). At most 30 are kept, each without its user part (so the line
+names the host the request went to) and cut to 200 characters; the report
+prints the first 10 and says "30 or more" when the list is full. Port and
+scheme do not count (a dev page on `localhost:5173` calling its API on `:8000`
+is local), and `data:`, `blob:` and extension URLs never count. A page's own
+files on a `file://` page have no host; a protocol-relative `//cdn...` there
+arrives as a file URL with a host and is listed, because served over https it
+loads from that CDN. Only the first 2048 characters of a URL are parsed; one
+whose host lies past them (a user part that long) is listed as "host not
+read", never taken for the page's own.
+
+The page's host is the one its main frame COMMITTED (`Page.frameNavigated`):
+a redirect or a script navigation that commits moves it, and `Rendered:` then
+names the committed address, fragment included. A navigation answered with
+HTTP 204, or one that fails to an error page, commits nothing, so the page
+keeps its host and that navigation's request to another host is listed. An
+unmoved page keeps the target as it was asked for. Every address in the
+report (the `Rendered:` URL, failed requests, requests to other hosts) passes
+through the shared credential scrubber (`vaf.core.arg_preview.redact`), since
+a page signed in with the user's browser state sends tokens in query strings.
+
+It is a report, not a failure: the coder's check stays green with it, since a
+task may ask for a CDN library or an embed and a public site always loads from
+other servers. The report is fitted to 8000 characters, the coder's history
+cut for this tool: the long lists (console first, then requests to other
+hosts, failed requests, page errors) give up lines before the rendered text
+does, and text that still does not fit ends in a visible cut mark.
+
 Named boundaries: WebSocket connections are not counted (they arrive as
 `Network.webSocketCreated`, which the probe does not subscribe to); requests
-from a service worker or another target are not seen; a script-driven
-main-frame navigation moves the page's host like a redirect; and a coder
-bound to a sandbox environment renders with a headless shell that has no
-request stream, so its report says "not measured in this mode".
+from a service worker or another target are not seen; and a coder bound to a
+sandbox environment renders with a headless shell that has no request stream,
+so its report says "not measured in this mode".
 
 The probe never evicts anyone: while an interactive session or an agent run
 holds the browser, it answers busy instead of hijacking the visible tab. After

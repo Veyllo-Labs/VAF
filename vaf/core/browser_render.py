@@ -7,8 +7,8 @@
 waits for it to load, and answers with what a developer would look at first:
 the final URL and title, the rendered text, every console message and page
 error, every failed network request and every request to another host, and a
-screenshot. It is a PROBE, not an
-agent: no clicking, no typing, one navigation - the coder calls it after
+screenshot. It is a PROBE, not an agent: no clicking, no typing, one
+navigation - the coder calls it after
 writing a page ("build, render, read, fix, repeat", the same shape as its
 run_tests loop), and the main agent exposes it as the render_check tool. For
 reproducible end-to-end suites, real test tooling remains the right answer;
@@ -52,23 +52,68 @@ _LOAD_TIMEOUT_S = 25.0
 # question and would report both.
 _LOOPBACK_NAMES = frozenset(_LOCAL_HOSTS | {"::1", "host.docker.internal"})
 _NETWORK_SCHEMES = frozenset({"http", "https", "ws", "wss", "file"})
-# Only this much of a request URL is parsed: a page controls its URLs, and a host never
-# sits past the first 2 KB of a real one.
+# Only this much of a request URL is parsed: a page controls its URLs. A host sits in the
+# first 2 KB of any URL a page builds for real; one that does not (a user part longer than
+# that, measured: Chromium sends it) is not read but counted, see _url_host.
 _PARSE_MAX = 2048
-_REMOTE_MAX = 30
+# Distinct URLs kept per render; render_check says "or more" when the list is full.
+REMOTE_REQUESTS_MAX = 30
+# The Rendered URL after a redirect: the page's own address, so longer than a list entry.
+_FINAL_URL_MAX = 2048
+_HOST_NOT_READ = "[host not read: the address runs past {} characters]"
+# What urlsplit drops before it reads a scheme (WHATWG: leading C0 controls and spaces,
+# tabs and newlines anywhere).
+_C0_OR_SPACE = "".join(chr(c) for c in range(0x21))
+_TAB_NEWLINE = str.maketrans("", "", "\t\r\n")
+
+
+def _authority_runs_past(text: str) -> bool:
+    """True when a cut URL ends inside its authority, so its host was never read."""
+    start = text.find("//")
+    return start >= 0 and not any(c in text[start + 2:] for c in "/?#")
 
 
 def _url_host(url) -> Optional[str]:
     """The host a request goes to, lower-cased without a trailing dot. "" for a URL
     that goes to no host (a file without one, data:, blob:, about:, an extension);
-    None for one that cannot be parsed."""
+    None for one that cannot be parsed or whose host lies past the parsed window."""
+    text = str(url)
+    cut = text[:_PARSE_MAX]
     try:
-        parts = urlsplit(str(url)[:_PARSE_MAX])
-        if parts.scheme.lower() not in _NETWORK_SCHEMES:
-            return ""
-        return (parts.hostname or "").rstrip(".")      # hostname is lower-cased already
+        parts = urlsplit(cut)
+        scheme = parts.scheme
     except ValueError:
+        # The authority did not parse (an open "["): the scheme still decides, read the
+        # way the parser reads it, so an extension URL like that goes to no host.
+        parts = None
+        scheme = cut.lstrip(_C0_OR_SPACE).translate(_TAB_NEWLINE).partition(":")[0]
+    if scheme.lower() not in _NETWORK_SCHEMES:
+        return ""
+    if parts is None or (len(text) > _PARSE_MAX and _authority_runs_past(cut)):
         return None
+    return (parts.hostname or "").rstrip(".")      # hostname is lower-cased already, never raises
+
+
+def _shown_url(url) -> str:
+    """A request URL as the report lists it: without its user part, so the line names
+    the host the request went to and not a name the page put in front of an @; cut to
+    200 characters."""
+    text = str(url)
+    cut = text[:_PARSE_MAX]
+    # Before parsing: a cut inside the authority can end in an open "[" of an IPv6 host,
+    # which the parser refuses, and the raw text would name the user part again.
+    if len(text) > _PARSE_MAX and _authority_runs_past(cut):
+        return cut[:cut.find("//")][:24].lower() + "//" + _HOST_NOT_READ.format(_PARSE_MAX)
+    try:
+        parts = urlsplit(cut)
+        if "@" in parts.netloc:
+            at = cut.find(parts.netloc)
+            if at >= 0:
+                host = parts.netloc.rsplit("@", 1)[1]
+                text = text[:at] + host + text[at + len(parts.netloc):]
+    except ValueError:
+        pass
+    return text[:200]
 
 
 def _is_loopback_name(host: str) -> bool:
@@ -150,9 +195,14 @@ def render_page(target: str, user_scope_id: Optional[str] = None,
     Never raises. BLOCKING (CDP, load wait): call from a worker thread.
     Answer keys: ok, busy, error, requested, url, rewritten, title, text,
     console, page_errors, failed_requests, remote_requests, screenshot_b64.
-    remote_requests: distinct request URLs (first 30, each cut to 200
-    characters) whose host is neither the page's own nor a loopback name; the
-    main frame's own navigation and redirects are never in it."""
+    url is the target as requested, or the committed address when the page
+    moved (a redirect, a script navigation). remote_requests: distinct request
+    URLs (first REMOTE_REQUESTS_MAX, without their user part, each cut to 200
+    characters) whose host is neither the page's own nor a loopback name. The
+    page's own host is the one its main frame committed; the navigation that
+    committed it, redirects included, is never in the list, while a main-frame
+    navigation to another host that never committed (an HTTP 204, a failed
+    load) is."""
     from vaf.core.browser_interactive import (
         BrowserHandoverError, BrowserTransferRunning, resolve_browser_scope)
 
@@ -251,8 +301,21 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             req_urls: dict = {}
             remote: list = []
             remote_seen: set = set()
-            nav = {"host": _url_host(url) or "", "url": url}
+            # The page's host and address move only when the main frame COMMITS a
+            # document (Page.frameNavigated): a navigation answered with HTTP 204, or
+            # one that fails, leaves the page where it was (measured on Chromium).
+            nav = {"host": _url_host(url) or "", "final": url, "commits": 0, "moved": False}
+            # Main-frame navigation requests to another host, keyed by loader (the
+            # navigation's requestId): dropped when that navigation commits, listed
+            # when it never does.
+            pending: dict = {}
+            redirected: set = set()
             loaded = asyncio.Event()
+
+            def _note_remote(shown):
+                if shown not in remote_seen and len(remote) < REMOTE_REQUESTS_MAX:
+                    remote_seen.add(shown)
+                    remote.append(shown)
 
             def _on_console(ev, session_id=None):
                 try:
@@ -272,17 +335,35 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             def _on_request(ev, session_id=None):
                 try:
                     full = str((ev.get("request") or {}).get("url", ""))
-                    short = full[:200]
-                    req_urls[ev.get("requestId")] = short
+                    rid = ev.get("requestId")
+                    # The failed line names the same host the list does.
+                    req_urls[rid] = _shown_url(full)
                     if ev.get("type") == "Document" and ev.get("frameId") == target_id:
-                        # A redirect moves the page: its target host is the page's own,
-                        # and the URL the report names is where the page ended up.
-                        nav["host"] = _url_host(full) or ""
-                        nav["url"] = short
-                    elif (_goes_to_other_host(full, nav["host"]) and short not in remote_seen
-                          and len(remote) < _REMOTE_MAX):
-                        remote_seen.add(short)
-                        remote.append(short)
+                        if ev.get("redirectResponse"):
+                            redirected.add(rid)
+                        if _goes_to_other_host(full, nav["host"]):
+                            pending.setdefault(rid, []).append(_shown_url(full))
+                    elif _goes_to_other_host(full, nav["host"]):
+                        _note_remote(_shown_url(full))
+                except Exception:
+                    pass
+
+            def _on_navigated(ev, session_id=None):
+                try:
+                    frame = ev.get("frame") or {}
+                    # An error page commits too (chrome-error://, with unreachableUrl):
+                    # the page did not move to the address it failed to reach.
+                    if (frame.get("id") != target_id or frame.get("parentId")
+                            or frame.get("unreachableUrl")):
+                        return
+                    loader = frame.get("loaderId")
+                    pending.pop(loader, None)
+                    # CDP hands the fragment over on its own; the report names it.
+                    committed = str(frame.get("url", "")) + str(frame.get("urlFragment") or "")
+                    nav["moved"] = nav["moved"] or nav["commits"] > 0 or loader in redirected
+                    nav["commits"] += 1
+                    nav["host"] = _url_host(committed) or ""
+                    nav["final"] = committed
                 except Exception:
                     pass
 
@@ -308,7 +389,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                 try:
                     r = ev.get("response", {})
                     if int(r.get("status", 0)) >= 400:
-                        failed.append(f"HTTP {r.get('status')}: {str(r.get('url', ''))[:200]}")
+                        failed.append(f"HTTP {r.get('status')}: {_shown_url(r.get('url', ''))}")
                 except Exception:
                     pass
 
@@ -321,6 +402,7 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             client.register.Network.loadingFailed(_on_load_failed)
             client.register.Network.responseReceived(_on_response)
             client.register.Page.loadEventFired(_on_loaded)
+            client.register.Page.frameNavigated(_on_navigated)
 
             await asyncio.wait_for(client.send.Runtime.enable(session_id=sid), 10)
             await asyncio.wait_for(client.send.Network.enable(params={}, session_id=sid), 10)
@@ -359,8 +441,13 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                 pass
             # Snapshot before the park: the about:blank navigation below is the
             # probe's own, not the page's.
+            for hops in list(pending.values()):
+                for shown in hops:
+                    _note_remote(shown)
             res["remote_requests"] = list(remote)
-            res["url"] = nav["url"]
+            # The requested target stays the name unless the page moved: Chromium's
+            # committed address is percent-encoded and would rename an unmoved page.
+            res["url"] = nav["final"][:_FINAL_URL_MAX] if nav["moved"] else url
             # Park: the probe leaves the browser the way it found it - a page
             # that keeps animating with nobody watching is the 1027% incident.
             try:

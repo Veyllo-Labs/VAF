@@ -18,6 +18,7 @@ caller as owner) is judged as that missing id, so it claims nothing the load pat
 """
 from __future__ import annotations
 
+import errno
 import itertools
 import os
 import random
@@ -197,6 +198,60 @@ def test_an_unsaved_session_for_a_missing_id_claims_nothing(tmp_path):
     assert ask(ALICE, default_session_id(ALICE)) is True
     assert ask(None, "green123456") is False
     assert ask(None, "telegram_4242", role="admin") is True
+
+
+class _UncheckablePath:
+    """A file name whose look fails (a symlink into a directory the process may not enter)."""
+
+    def exists(self):
+        raise PermissionError(errno.EACCES, "permission denied")
+
+
+def _stored(mgr, sid, owner):
+    s = mgr.new(name="Stored", user_scope_id=owner)
+    s.id = sid
+    s.add_message("user", "keep me")
+    mgr.save(s, sync_state=False)
+    return mgr.load(sid, restore_state=False, repoint=False)
+
+
+def test_a_stored_chat_is_found_when_its_legacy_name_cannot_be_looked_at(tmp_path,
+                                                                        monkeypatch):
+    """The plain file is there and the look at the legacy gz name fails: one file is enough,
+    so the account's own chat under an id it may not start is still its own.
+    MUTATION: ask `existing_session_files` for every file (no `first=True`) - red."""
+    import vaf.core.session as session_mod
+    mgr = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    chat = _stored(mgr, "telegram_4242", ALICE)
+    plain = session_mod.existing_session_files(mgr.storage_dir, "telegram_4242")
+    assert len(plain) == 1
+    monkeypatch.setattr(session_mod, "session_file_paths",
+                        lambda storage_dir, sid: [plain[0], _UncheckablePath()])
+    assert session_access_allowed(mgr, "telegram_4242", user_scope_id=ALICE, is_admin=False,
+                                  loaded=chat) == (True, chat)
+    # A missing id still has both names looked at: the failed look counts as missing.
+    monkeypatch.setattr(session_mod, "session_file_paths",
+                        lambda storage_dir, sid: [tmp_path / "absent.json", _UncheckablePath()])
+    assert session_access_allowed(mgr, "telegram_4242", user_scope_id=ALICE, is_admin=False,
+                                  loaded=chat)[0] is False
+
+
+def test_a_chat_file_whose_recorded_id_is_another_is_refused(tmp_path):
+    """A chat file copied by hand under a new name loads as the chat it was copied from, and
+    saving that object writes the source chat's file. The load path lets its owner and an
+    admin through; handed in, it is refused for both (the named divergence). MUTATION:
+    compare the ids only for a session with no file - red."""
+    mgr = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    _stored(mgr, SID, ALICE)
+    source = session_file_paths(mgr.storage_dir, SID)[0]
+    session_file_paths(mgr.storage_dir, OTHER)[0].write_bytes(source.read_bytes())
+    copied = mgr.load(OTHER, restore_state=False, repoint=False)
+    assert copied.id == SID
+    for scope, is_admin in ((ALICE, False), (ADMIN, True)):
+        assert session_access_allowed(mgr, OTHER, user_scope_id=scope,
+                                      is_admin=is_admin)[0] is True
+        assert session_access_allowed(mgr, OTHER, user_scope_id=scope, is_admin=is_admin,
+                                      loaded=copied) == (False, None)
 
 
 class _BlindStore:

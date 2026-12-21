@@ -255,7 +255,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Adding documents to a chat is now checked with the same ownership rule as every other
   chat action. This closes a gap no normal setup could reach: it needed a hand-made
   sign-in token without an account and a hand-edited chat file. The chat files list and
-  the image description answer as before.
+  the image description answer as before, except for a chat file copied or renamed by
+  hand so that its name no longer matches the chat inside it: it is now refused, also to
+  an admin, because saving it would write into the other chat.
 
 - Websites the coder builds from its starter site template no longer load the Inter font
   from Google Fonts: every visitor's browser used to contact Google's font servers, and the

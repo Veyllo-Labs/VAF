@@ -1229,12 +1229,14 @@ def _sidebar_documents_chat(websocket, session_id, user_scope_id, *, had_file,
     account is told `unreadable` only when the gate loaded a chat under the id and the file
     under it cannot be read now, and an admin, who may open every chat, always (for an admin
     `had_file` is not consulted).
-    Two imprecisions, both harmless and both needing a second writer inside one
+    Three imprecisions, all harmless and all needing a second writer inside one
     conversion: the account's own second tab creating the chat and its file then breaking is
-    answered `not_owned`; and the account's own chat removed during the conversion (another
+    answered `not_owned`; the account's own chat removed during the conversion (another
     tab, the sweep) with another account's chat appearing under the id is answered by that
     file's state, which cannot be told apart from the account's own chat damaged meanwhile,
-    where `unreadable` is the true answer.
+    where `unreadable` is the true answer; and the account's own chat under an id it may not
+    start (``telegram_<id>``, ``whatsapp_<user>_<jid>``) removed during the conversion is
+    answered `not_owned` and not created again, the answer the gate gives such a missing id.
     `first_look` is the look before the conversion: it moves no current chat and restores
     no state, because the chat is opened again for the save.
     """

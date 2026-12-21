@@ -2193,9 +2193,15 @@ def session_access_allowed(
     opened with `load_or_new`: the rule then judges that object instead of calling
     `manager.load`, so the answer is about the session as the caller sees it and not about
     a second read that a concurrent writer may already have changed. The id checks still
-    run first, and an object whose `id` is not `session_id` is refused. An object with no
-    file under the id (what `load_or_new` returns for a missing id, already naming the
-    caller as owner) is judged as a missing id: a non-admin passes only with
+    run first, and an object whose `id` is not `session_id` is refused, for an admin too.
+    Deliberate, and the one place where this path answers differently from the load path:
+    a stored file whose recorded id differs from its name (a chat file copied or renamed by
+    hand, or one without an ``id``, which loads under a generated id) loads as a session of
+    another id, and saving it writes under that id, into another chat's file for a copy;
+    so it is refused here, while `load` lets its owner and an admin through. VAF itself
+    writes every chat under its own id. An object with no file under the id (what
+    `load_or_new` returns for a missing id, already naming the caller as owner) is judged
+    as a missing id: a non-admin passes only with
     `allow_missing`, an id `_may_name_new` allows AND the object's owner matching the
     caller, so holding an unsaved object claims nothing the load path would refuse.
     When the store cannot say whether the file is there, the object counts as missing,
@@ -2253,7 +2259,9 @@ def session_access_allowed(
         if str(getattr(loaded, "id", "")) != session_id:
             return (False, None)
         try:
-            on_disk = bool(existing_session_files(manager.storage_dir, session_id))
+            # Presence needs one file: a failed look at the legacy gz name after the
+            # plain one was found must not make a stored chat look missing.
+            on_disk = bool(existing_session_files(manager.storage_dir, session_id, first=True))
         except Exception:
             on_disk = False         # cannot tell -> judge as missing -> the stricter answer
         if not on_disk and not is_admin and not (

@@ -287,9 +287,11 @@ A full-screen overlay modal (z-[80], above code viewer at z-[70]):
 Each step is a card with:
 - **Prompt** textarea - instruction for the agent. Supports `{variable}` substitution from previous step outputs.
 - **Tool** dropdown - which agent tool to call (`coding_agent`, `web_search`, `research_agent`, etc.). Populated from the full live tool list.
-- **Description** (optional) - label shown in workflow progress output.
+- **Description** (optional) - label shown in workflow progress output. A step left without one is saved and exported as `Step N` (English in every interface language: it is data in the shared workflow file, and the engine prints it in its progress line).
 
-Between each step card (and after the last) an **"Add Step"** button inserts a new blank step. Steps can be removed individually (disabled when only one step remains).
+Between each step card (and after the last) an **"Add step"** button inserts a new blank step. Steps can be removed individually (disabled when only one step remains).
+
+Every label, hint, placeholder and error comes from `modals.workflows.editor` in the interface language (see "Skill and workflow editors" in [I18N.md](../platform/I18N.md#skill-and-workflow-editors)).
 
 The component auto-generates an `output` variable name (`step_1_output`, `step_2_output`, …) for each step before sending to the backend.
 

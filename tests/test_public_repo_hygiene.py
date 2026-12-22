@@ -493,7 +493,9 @@ def test_the_attribution_detector_actually_detects():
 _DASH_FREE_FILES = ("vaf/core/system_prompt.py", "requirements.txt", "requirements-headless.txt",
                     "web/components/connections/TelegramSetupWizard.tsx",
                     "web/components/connections/DiscordSetupWizard.tsx",
-                    "web/components/connections/CloudSetupWizard.tsx")
+                    "web/components/connections/CloudSetupWizard.tsx",
+                    "web/components/settings/SkillsEditor.tsx",
+                    "web/components/settings/WorkflowCreator.tsx")
 _BANNED_TYPOGRAPHY = {"—": "em dash", "–": "en dash",
                       "―": "horizontal bar", "�": "replacement character"}
 

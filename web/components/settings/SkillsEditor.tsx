@@ -47,9 +47,10 @@ export interface SkillsEditorProps {
   };
   /** Non-admin users for the visibility picker. Fetched lazily when the editor opens. */
   users?: SkillEditorUser[];
-  /** Ships with VAF: saving stores the user's own copy; there is no folder to
-   *  delete, so the delete button is not offered (a user-dir OVERRIDE lists as
-   *  builtin=false and deleting it returns the shipped version). */
+  /** Ships with VAF: saving stores an edited copy in the install's skills folder that
+   *  replaces the shipped version for every account; there is no folder to delete, so the
+   *  delete button is not offered (a user-dir OVERRIDE lists as builtin=false and deleting
+   *  it returns the shipped version). */
   builtin?: boolean;
   onSave: (data: SkillSaveData) => void;
   onDelete?: (id: string) => void;
@@ -86,15 +87,6 @@ function skillMdBody(src: string): string {
   return (m[1] ?? '').replace(/^\n+/, '');
 }
 
-const BODY_PLACEHOLDER = `# How to do the thing
-
-1. First, ...
-2. Then, ...
-
-You can bundle helper files (scripts, references) by uploading a .zip with a
-SKILL.md at its root; reference them from these instructions and the agent will
-read them on demand.`;
-
 // ─── Component ───────────────────────────────────────────────────────────────
 
 export default function SkillsEditor({
@@ -112,6 +104,8 @@ export default function SkillsEditor({
 }: SkillsEditorProps) {
   const isEdit = skillId !== null;
   const tSkills = useTranslations('modals.skills');
+  const tEditor = useTranslations('modals.skills.editor');
+  const tCommon = useTranslations('common');
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(dialogRef, true);
 
@@ -144,15 +138,15 @@ export default function SkillsEditor({
     setLocalError(null);
     const finalId = isEdit ? skillId! : sId;
     if (!name.trim()) {
-      setLocalError('Skill name is required.');
+      setLocalError(tEditor('nameRequired'));
       return;
     }
     if (!description.trim()) {
-      setLocalError('Description is required — the router matches skills by it.');
+      setLocalError(tEditor('descriptionRequired'));
       return;
     }
     if (!isEdit && !/^[a-z][a-z0-9_]*$/.test(finalId)) {
-      setLocalError('Skill ID must be lowercase snake_case (e.g. my_skill).');
+      setLocalError(tEditor('idInvalid'));
       return;
     }
     onSave({ skill_id: finalId, name: name.trim(), description: description.trim(), body, override,
@@ -168,9 +162,9 @@ export default function SkillsEditor({
       setLastUpload({ filename: file.name, base64 });
       onUploadZip?.(file.name, base64, override);
     };
-    reader.onerror = () => setLocalError('Could not read the .zip file.');
+    reader.onerror = () => setLocalError(tEditor('zipReadFailed'));
     reader.readAsDataURL(file);
-  }, [onUploadZip, override]);
+  }, [onUploadZip, override, tEditor]);
 
   // ─── render ─────────────────────────────────────────────────────────────────
   return (
@@ -191,7 +185,7 @@ export default function SkillsEditor({
               {isEdit ? tSkills('editorEditTitle', { name: name || skillId || '' }) : tSkills('editorCreateTitle')}
             </h2>
           </div>
-          <button onClick={onClose} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors">
+          <button onClick={onClose} aria-label={tCommon('close')} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors">
             <X size={20} />
           </button>
         </div>
@@ -203,11 +197,11 @@ export default function SkillsEditor({
           {!isEdit && onUploadZip && (
             <div className="flex items-center justify-between gap-3 p-3 bg-emerald-50/60 border border-emerald-100 rounded-lg">
               <div className="text-xs text-gray-600">
-                Have a SKILL.md folder bundle? Upload it as a <span className="font-mono">.zip</span> (with scripts/resources).
+                {tEditor.rich('uploadHint', { mono: (chunks) => <span className="font-mono">{chunks}</span> })}
               </div>
               <label className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-emerald-200 text-emerald-700 rounded-lg hover:bg-emerald-100 cursor-pointer transition-colors">
                 <Upload size={13} />
-                Upload .zip
+                {tEditor('uploadZip')}
                 <input
                   type="file"
                   accept=".zip,application/zip"
@@ -221,18 +215,18 @@ export default function SkillsEditor({
           {/* Name + ID */}
           <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
             <div>
-              <label className="block text-xs font-medium text-gray-500 mb-1">Name *</label>
+              <label className="block text-xs font-medium text-gray-500 mb-1">{tEditor('name')} *</label>
               <input
                 type="text"
                 value={name}
                 onChange={e => setName(e.target.value)}
-                placeholder="My Skill"
+                placeholder={tEditor('namePlaceholder')}
                 className="w-full h-10 px-3 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-500 mb-1">
-                ID{isEdit && <span className="text-gray-400 font-normal ml-1">(read-only)</span>}
+                {tEditor('id')}{isEdit && <span className="text-gray-400 font-normal ml-1">{tEditor('readOnly')}</span>}
               </label>
               <input
                 type="text"
@@ -248,13 +242,13 @@ export default function SkillsEditor({
           {/* Description */}
           <div>
             <label className="block text-xs font-medium text-gray-500 mb-1">
-              Description * <span className="text-gray-300 font-normal">— the router matches the skill by this</span>
+              {tEditor('description')} *<span className="text-gray-300 font-normal ml-1">{tEditor('descriptionHint')}</span>
             </label>
             <input
               type="text"
               value={description}
               onChange={e => setDescription(e.target.value)}
-              placeholder="What the skill does and when to use it"
+              placeholder={tEditor('descriptionPlaceholder')}
               className="w-full h-10 px-3 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
             />
           </div>
@@ -266,7 +260,7 @@ export default function SkillsEditor({
               private stays unreadable for everyone else. */}
           <div>
             <label className="block text-xs font-medium text-gray-500 mb-1">
-              Visibility <span className="text-gray-300 font-normal">— who may see and use this skill</span>
+              {tEditor('visibility')}<span className="text-gray-300 font-normal ml-1">{tEditor('visibilityHint')}</span>
             </label>
             <div className="border border-gray-200 rounded-lg p-3">
               <UserVisibilityPicker
@@ -280,12 +274,12 @@ export default function SkillsEditor({
           {/* Instructions body */}
           <div>
             <label className="block text-xs font-medium text-gray-500 mb-1">
-              Instructions (Markdown) <span className="text-gray-300 font-normal">— loaded on demand when the skill is used</span>
+              {tEditor('instructions')}<span className="text-gray-300 font-normal ml-1">{tEditor('instructionsHint')}</span>
             </label>
             <textarea
               value={body}
               onChange={e => setBody(e.target.value)}
-              placeholder={BODY_PLACEHOLDER}
+              placeholder={tEditor('bodyPlaceholder')}
               rows={12}
               className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm font-mono resize-y focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
             />
@@ -304,7 +298,7 @@ export default function SkillsEditor({
             <div className="flex flex-col gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg">
               <label className="flex items-center gap-2 text-xs text-amber-800 cursor-pointer">
                 <input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />
-                Override the security scan and install anyway (admin — only if you trust this skill).
+                {tEditor('overrideLabel')}
               </label>
               {lastUpload && override && (
                 <button
@@ -313,7 +307,7 @@ export default function SkillsEditor({
                   className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors"
                 >
                   <Upload size={13} />
-                  Re-upload "{lastUpload.filename}" with override
+                  {tEditor('reupload', { filename: lastUpload.filename })}
                 </button>
               )}
             </div>
@@ -325,25 +319,24 @@ export default function SkillsEditor({
           <div>
             {isEdit && builtin && (
               <span className="text-[11px] text-gray-400">
-                Ships with VAF. Saving stores your own copy; deleting that copy
-                later brings the shipped version back.
+                {tEditor('builtinNote')}
               </span>
             )}
             {isEdit && !builtin && onDelete && (
               showDeleteConfirm ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-xs text-red-600">Delete this skill?</span>
+                  <span className="text-xs text-red-600">{tEditor('deleteConfirm')}</span>
                   <button
                     onClick={() => { onDelete(skillId!); }}
                     className="px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
                   >
-                    Delete
+                    {tEditor('delete')}
                   </button>
                   <button
                     onClick={() => setShowDeleteConfirm(false)}
                     className="px-3 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 rounded-lg transition-colors"
                   >
-                    Cancel
+                    {tCommon('cancel')}
                   </button>
                 </div>
               ) : (
@@ -351,7 +344,7 @@ export default function SkillsEditor({
                   onClick={() => setShowDeleteConfirm(true)}
                   className="px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                 >
-                  Delete Skill
+                  {tEditor('deleteSkill')}
                 </button>
               )
             )}
@@ -362,7 +355,7 @@ export default function SkillsEditor({
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
             >
-              Cancel
+              {tCommon('cancel')}
             </button>
             <button
               onClick={handleSave}
@@ -370,7 +363,7 @@ export default function SkillsEditor({
               className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
             >
               {isSaving && <Loader2 size={14} className="animate-spin" />}
-              {isEdit ? 'Update Skill' : 'Create Skill'}
+              {isEdit ? tCommon('saveChanges') : tSkills('editorCreateTitle')}
             </button>
           </div>
         </div>

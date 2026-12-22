@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface WorkflowStep {
-  /** Unique key for React — not sent to backend */
+  /** Unique key for React, not sent to backend */
   _id: string;
   /** Prompt / instruction for this step. Supports {variable} placeholders. */
   input: string;
@@ -44,7 +44,7 @@ export interface WorkflowCreatorProps {
     triggers?: string[];
     steps?: Array<{ input?: string; tool?: string; description?: string }>;
   };
-  /** Full tool list from the agent — used to populate the tool picker */
+  /** Full tool list from the agent: populates the tool picker */
   availableTools: Array<{ name: string; description?: string }>;
   onSave: (data: WorkflowSaveData) => void;
   onDelete?: (id: string) => void;
@@ -63,6 +63,15 @@ function nameToId(name: string): string {
     .trim()
     .replace(/\s+/g, '_');
   return slug || 'my_workflow';
+}
+
+/** The description stored for a step the author left without one.
+ *  Deliberate: stays English in every interface language. It is written into the workflow
+ *  file, which every account shares and which export and import carry between machines, and
+ *  the engine prints it in its English progress lines; the interface label `stepLabel` is
+ *  only what the editor draws. */
+function storedStepDescription(i: number): string {
+  return `Step ${i + 1}`;
 }
 
 let _uid = 0;
@@ -97,6 +106,8 @@ export default function WorkflowCreator({
 }: WorkflowCreatorProps) {
   const isEdit = workflowId !== null;
   const tWorkflows = useTranslations('modals.workflows');
+  const tEditor = useTranslations('modals.workflows.editor');
+  const tCommon = useTranslations('common');
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(dialogRef, true);
 
@@ -185,16 +196,16 @@ export default function WorkflowCreator({
     const finalId = isEdit ? workflowId! : wfId;
 
     if (!name.trim()) {
-      setLocalError('Workflow name is required.');
+      setLocalError(tEditor('nameRequired'));
       return;
     }
     if (!isEdit && !/^[a-z][a-z0-9_]*$/.test(finalId)) {
-      setLocalError('Workflow ID must be lowercase snake_case (e.g. my_workflow).');
+      setLocalError(tEditor('idInvalid'));
       return;
     }
     const emptyPrompt = steps.findIndex(s => !s.input.trim());
     if (emptyPrompt !== -1) {
-      setLocalError(`Step ${emptyPrompt + 1} must have a prompt.`);
+      setLocalError(tEditor('stepPromptRequired', { number: emptyPrompt + 1 }));
       return;
     }
 
@@ -206,7 +217,7 @@ export default function WorkflowCreator({
       steps: steps.map((s, i) => ({
         input:       s.input,
         tool:        s.tool,
-        description: s.description.trim() || `Step ${i + 1}`,
+        description: s.description.trim() || storedStepDescription(i),
         output:      `step_${i + 1}_output`,
       })),
     });
@@ -224,7 +235,7 @@ export default function WorkflowCreator({
       try {
         const wf = JSON.parse(String(reader.result));
         if (!wf || typeof wf !== 'object' || !Array.isArray(wf.steps) || wf.steps.length === 0) {
-          setLocalError('Invalid workflow file: expected an object with a non-empty "steps" array.');
+          setLocalError(tEditor('invalidFile'));
           return;
         }
         setName(String(wf.name ?? '').trim());
@@ -243,7 +254,7 @@ export default function WorkflowCreator({
         }
         setLocalError(null);
       } catch {
-        setLocalError('Could not parse workflow file: not valid JSON.');
+        setLocalError(tEditor('parseFailed'));
       }
     };
     reader.readAsText(file);
@@ -257,7 +268,7 @@ export default function WorkflowCreator({
       steps: steps.map((s, i) => ({
         input:       s.input,
         tool:        s.tool,
-        description: s.description.trim() || `Step ${i + 1}`,
+        description: s.description.trim() || storedStepDescription(i),
         output:      `step_${i + 1}_output`,
       })),
     };
@@ -300,20 +311,20 @@ export default function WorkflowCreator({
             {!isEdit && (
               <button
                 onClick={() => fileInputRef.current?.click()}
-                title="Import a workflow from a .json file"
+                title={tEditor('importTitle')}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
               >
-                <Upload size={14} /> Import
+                <Upload size={14} /> {tEditor('import')}
               </button>
             )}
             <button
               onClick={handleExport}
-              title="Download this workflow as a .json file"
+              title={tEditor('exportTitle')}
               className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
             >
-              <Download size={14} /> Export
+              <Download size={14} /> {tEditor('export')}
             </button>
-            <button onClick={onClose} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors">
+            <button onClick={onClose} aria-label={tCommon('close')} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors">
               <X size={20} />
             </button>
           </div>
@@ -325,18 +336,18 @@ export default function WorkflowCreator({
           {/* Name + ID */}
           <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
             <div>
-              <label className="block text-xs font-medium text-gray-500 mb-1">Name *</label>
+              <label className="block text-xs font-medium text-gray-500 mb-1">{tEditor('name')} *</label>
               <input
                 type="text"
                 value={name}
                 onChange={e => setName(e.target.value)}
-                placeholder="My Workflow"
+                placeholder={tEditor('namePlaceholder')}
                 className="w-full h-10 px-3 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 transition-all"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-gray-500 mb-1">
-                ID{isEdit && <span className="text-gray-400 font-normal ml-1">(read-only)</span>}
+                {tEditor('id')}{isEdit && <span className="text-gray-400 font-normal ml-1">{tEditor('readOnly')}</span>}
               </label>
               <input
                 type="text"
@@ -351,25 +362,25 @@ export default function WorkflowCreator({
 
           {/* Description */}
           <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">Description</label>
+            <label className="block text-xs font-medium text-gray-500 mb-1">{tEditor('description')}</label>
             <input
               type="text"
               value={description}
               onChange={e => setDescription(e.target.value)}
-              placeholder="What does this workflow do?"
+              placeholder={tEditor('descriptionPlaceholder')}
               className="w-full h-10 px-3 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 transition-all"
             />
           </div>
 
           {/* Trigger phrases */}
           <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">Trigger Phrases</label>
+            <label className="block text-xs font-medium text-gray-500 mb-1">{tEditor('triggers')}</label>
             {triggers.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {triggers.map(t => (
                   <span key={t} className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-50 text-purple-700 text-xs font-medium rounded-full">
                     {t}
-                    <button onClick={() => setTriggers(prev => prev.filter(x => x !== t))} className="text-purple-300 hover:text-purple-700 transition-colors">
+                    <button onClick={() => setTriggers(prev => prev.filter(x => x !== t))} aria-label={tEditor('removeTrigger', { phrase: t })} className="text-purple-300 hover:text-purple-700 transition-colors">
                       <X size={10} />
                     </button>
                   </span>
@@ -382,18 +393,18 @@ export default function WorkflowCreator({
                 value={triggerInput}
                 onChange={e => setTriggerInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addTrigger(); } }}
-                placeholder="Type phrase and press Enter"
+                placeholder={tEditor('triggerPlaceholder')}
                 className="flex-1 h-9 px-3 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 transition-all"
               />
               <button onClick={addTrigger} className="px-3 py-1.5 text-xs font-medium bg-purple-50 text-purple-700 rounded-lg hover:bg-purple-100 transition-colors">
-                Add
+                {tEditor('addTrigger')}
               </button>
             </div>
           </div>
 
           {/* Steps chain */}
           <div>
-            <label className="block text-xs font-medium text-gray-500 mb-3">Steps</label>
+            <label className="block text-xs font-medium text-gray-500 mb-3">{tEditor('steps')}</label>
 
             {steps.map((step, idx) => (
               <React.Fragment key={step._id}>
@@ -402,12 +413,13 @@ export default function WorkflowCreator({
                   {/* Step header bar */}
                   <div className="flex items-center justify-between px-4 py-2 bg-gray-50 border-b border-gray-100">
                     <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-widest">
-                      Step {idx + 1}
+                      {tEditor('stepLabel', { number: idx + 1 })}
                     </span>
                     <button
                       onClick={() => removeStep(step._id)}
                       disabled={steps.length === 1}
-                      title="Remove step"
+                      aria-label={tEditor('removeStep')}
+                      title={tEditor('removeStep')}
                       className="p-1 text-gray-300 hover:text-red-500 disabled:opacity-20 disabled:cursor-not-allowed transition-colors"
                     >
                       <Trash2 size={13} />
@@ -419,12 +431,12 @@ export default function WorkflowCreator({
                     {/* Prompt textarea */}
                     <div>
                       <label className="block text-[11px] font-medium text-gray-400 mb-1">
-                        Prompt&nbsp;<span className="text-gray-300 font-normal">— use {'{variable}'} for placeholders</span>
+                        {tEditor('prompt')}<span className="text-gray-300 font-normal ml-1">{tEditor('promptHint', { example: '{variable}' })}</span>
                       </label>
                       <textarea
                         value={step.input}
                         onChange={e => updateStep(step._id, 'input', e.target.value)}
-                        placeholder={`What should the agent do in step ${idx + 1}?`}
+                        placeholder={tEditor('promptPlaceholder', { number: idx + 1 })}
                         rows={3}
                         className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm resize-none focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 transition-all"
                       />
@@ -433,7 +445,7 @@ export default function WorkflowCreator({
                     {/* Tool + Description */}
                     <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
                       <div>
-                        <label className="block text-[11px] font-medium text-gray-400 mb-1">Tool</label>
+                        <label className="block text-[11px] font-medium text-gray-400 mb-1">{tEditor('tool')}</label>
                         <div className="relative" ref={openToolMenu === step._id ? toolMenuRef : null}>
                           <button
                             type="button"
@@ -460,12 +472,12 @@ export default function WorkflowCreator({
                         </div>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-gray-400 mb-1">Description <span className="font-normal text-gray-300">(optional)</span></label>
+                        <label className="block text-[11px] font-medium text-gray-400 mb-1">{tEditor('description')}<span className="font-normal text-gray-300 ml-1">{tEditor('optional')}</span></label>
                         <input
                           type="text"
                           value={step.description}
                           onChange={e => updateStep(step._id, 'description', e.target.value)}
-                          placeholder="Brief step description…"
+                          placeholder={tEditor('stepDescriptionPlaceholder')}
                           className="w-full h-8 px-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 transition-all"
                         />
                       </div>
@@ -480,7 +492,7 @@ export default function WorkflowCreator({
                     className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-gray-400 hover:text-purple-600 hover:bg-purple-50 rounded-full border border-dashed border-gray-200 hover:border-purple-300 transition-all"
                   >
                     <Plus size={12} />
-                    Add Step
+                    {tEditor('addStep')}
                   </button>
                 </div>
               </React.Fragment>
@@ -503,18 +515,18 @@ export default function WorkflowCreator({
             {isEdit && onDelete && (
               showDeleteConfirm ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-xs text-red-600">Delete this workflow?</span>
+                  <span className="text-xs text-red-600">{tEditor('deleteConfirm')}</span>
                   <button
                     onClick={() => { onDelete(workflowId!); }}
                     className="px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
                   >
-                    Delete
+                    {tEditor('delete')}
                   </button>
                   <button
                     onClick={() => setShowDeleteConfirm(false)}
                     className="px-3 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 rounded-lg transition-colors"
                   >
-                    Cancel
+                    {tCommon('cancel')}
                   </button>
                 </div>
               ) : (
@@ -522,7 +534,7 @@ export default function WorkflowCreator({
                   onClick={() => setShowDeleteConfirm(true)}
                   className="px-3 py-1.5 text-xs font-medium text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                 >
-                  Delete Workflow
+                  {tEditor('deleteWorkflow')}
                 </button>
               )
             )}
@@ -534,7 +546,7 @@ export default function WorkflowCreator({
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
             >
-              Cancel
+              {tCommon('cancel')}
             </button>
             <button
               onClick={handleSave}
@@ -542,7 +554,7 @@ export default function WorkflowCreator({
               className="flex items-center gap-2 px-4 py-2 text-sm font-medium bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
             >
               {isSaving && <Loader2 size={14} className="animate-spin" />}
-              {isEdit ? 'Update Workflow' : 'Create Workflow'}
+              {isEdit ? tCommon('saveChanges') : tWorkflows('editorCreateTitle')}
             </button>
           </div>
         </div>

@@ -476,3 +476,75 @@ def keys_not_drawn(src, namespace_keys, handler_only=(), header_key=None):
               and not any(call in r for r in renders)):
             undrawn.append(key)
     return unused, undrawn
+
+
+# ── Rendering a component with the real catalogue ───────────────────────────────────────
+#
+# Two node scripts for the i18n tests that render a window or format its catalogue with the
+# web's own packages (TypeScript, React, use-intl), run as `node -e <script> <web dir> ...`.
+# They live here once, so every test that renders with a catalogue transpiles and translates
+# the same way (the Cloud setup window, the tool cards, the skill and workflow editors). A test
+# that uses them skips without node or web/node_modules/typescript. Named boundary: sixteen
+# other web tests transpile a module in node with a hand-copied loader of their own; three of
+# them also render with React (no catalogue), the rest run a plain module. They are not
+# converted here.
+
+# Defines `path`, `fs`, `W` (the web directory, argv[1]), `req` (require from web/), `ts`,
+# `React`, `intl` (use-intl), `renderToStaticMarkup`, `load(rel, stubs)` (transpile a web
+# file and run it, with `stubs` answering its imports by id), `intlErrors` (every message
+# use-intl reported while formatting) and `translatorStubs(locale, messages)` (the `next-intl`
+# stub: `useTranslations` is use-intl's own `createTranslator`, the one next-intl's hook
+# wraps). The test appends the script that renders and prints.
+NODE_RENDER_PRELUDE = r"""
+const path = require('path'), fs = require('fs');
+const W = process.argv[1];
+const req = require('module').createRequire(path.join(W, 'package.json'));
+const ts = req('typescript'), React = req('react'), intl = req('use-intl');
+const { renderToStaticMarkup } = req('react-dom/server');
+function load(rel, stubs) {
+  const src = fs.readFileSync(path.join(W, rel), 'utf8');
+  const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,
+    jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2019, esModuleInterop: true}}).outputText;
+  const m = {exports: {}};
+  new Function('require', 'module', 'exports', js)((id) => (id in stubs ? stubs[id] : req(id)), m, m.exports);
+  return m.exports;
+}
+const intlErrors = [];
+function translatorStubs(locale, messages) {
+  return {
+    useTranslations: (ns) => intl.createTranslator({locale, messages, namespace: ns,
+      onError: (e) => intlErrors.push(String(e.message || e))}),
+    useLocale: () => locale,
+  };
+}
+"""
+
+# Reads `[locales, namespace, args, rich, tags]` as JSON from stdin and prints, per locale,
+# every string value of `namespace` (dotted) formatted the way the window formats it: `args[key]` as
+# its values, and for a key in `rich` `t.markup` with each tag name in `tags` drawn as
+# `[chunks]`. Each locale also reports the errors use-intl raised.
+ICU_FORMAT_SCRIPT = r"""
+const path = require('path'), fs = require('fs');
+const W = process.argv[1];
+const req = require('module').createRequire(path.join(W, 'package.json'));
+const intl = req('use-intl');
+const [locales, namespace, args, rich, tags] = JSON.parse(fs.readFileSync(0, 'utf8'));
+const out = {};
+for (const locale of locales) {
+  const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
+  const errors = [];
+  const t = intl.createTranslator({locale, messages, namespace,
+    onError: (e) => errors.push(String(e.message || e))});
+  const node = namespace.split('.').reduce((tree, part) => tree[part], messages);
+  const drawn = Object.fromEntries(tags.map((tag) => [tag, (chunks) => '[' + chunks + ']']));
+  const shown = {};
+  for (const key of Object.keys(node)) {
+    if (typeof node[key] !== 'string') continue;
+    shown[key] = rich.includes(key)
+      ? t.markup(key, {...(args[key] || {}), ...drawn})
+      : t(key, args[key] || {});
+  }
+  out[locale] = {shown, errors};
+}
+process.stdout.write(JSON.stringify(out));
+"""

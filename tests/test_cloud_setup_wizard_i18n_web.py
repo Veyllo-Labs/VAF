@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from _web_source import keys_not_drawn, scan_copy, strip_js_comments
+from _web_source import ICU_FORMAT_SCRIPT, NODE_RENDER_PRELUDE, keys_not_drawn, scan_copy, strip_js_comments
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -302,38 +302,14 @@ _ARGS = {
 }
 _RICH = {"nextcloudIntro", "icloudBody"}
 
-_ICU_SCRIPT = r"""
-const path = require('path'), fs = require('fs');
-const W = process.argv[1];
-const req = require('module').createRequire(path.join(W, 'package.json'));
-const intl = req('use-intl');
-const [locales, args, rich] = JSON.parse(fs.readFileSync(0, 'utf8'));
-const out = {};
-for (const locale of locales) {
-  const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
-  const errors = [];
-  const t = intl.createTranslator({locale, messages, namespace: 'settings.cloudWizard',
-    onError: (e) => errors.push(String(e.message || e))});
-  const shown = {};
-  for (const key of Object.keys(messages.settings.cloudWizard)) {
-    shown[key] = rich.includes(key)
-      ? t.markup(key, {strong: (chunks) => '[' + chunks + ']'})
-      : t(key, args[key] || {});
-  }
-  out[locale] = {shown, errors};
-}
-process.stdout.write(JSON.stringify(out));
-"""
-
-
 def test_every_value_formats_in_every_language():
     """use-intl's own createTranslator (the one next-intl's hooks wrap) formats every value of
     the namespace with the values the window passes: no error, no raw placeholder, the
     `<strong>` part where the window wraps one. MUTATION: write `'{provider}'` (an ICU quote)
     into ja `signInHeading` - red."""
     _needs_node()
-    res = subprocess.run(["node", "-e", _ICU_SCRIPT, str(WEB)],
-                         input=json.dumps([list(LOCALES), _ARGS, sorted(_RICH)]),
+    res = subprocess.run(["node", "-e", ICU_FORMAT_SCRIPT, str(WEB)],
+                         input=json.dumps([list(LOCALES), "settings.cloudWizard", _ARGS, sorted(_RICH), ["strong"]]),
                          capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
@@ -350,27 +326,11 @@ def test_every_value_formats_in_every_language():
 
 # ── the intro as the reader sees it ─────────────────────────────────────────────────
 
-_RENDER_SCRIPT = r"""
-const path = require('path'), fs = require('fs');
-const W = process.argv[1];
-const req = require('module').createRequire(path.join(W, 'package.json'));
-const ts = req('typescript'), React = req('react'), intl = req('use-intl');
-const { renderToStaticMarkup } = req('react-dom/server');
+_RENDER_SCRIPT = NODE_RENDER_PRELUDE + r"""
 const locale = process.argv[2];
 const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
-function load(rel, stubs) {
-  const src = fs.readFileSync(path.join(W, rel), 'utf8');
-  const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,
-    jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2019, esModuleInterop: true}}).outputText;
-  const m = {exports: {}};
-  new Function('require', 'module', 'exports', js)((id) => (id in stubs ? stubs[id] : req(id)), m, m.exports);
-  return m.exports;
-}
 const stubs = {
-  'next-intl': {
-    useTranslations: (ns) => intl.createTranslator({locale, messages, namespace: ns}),
-    useLocale: () => locale,
-  },
+  'next-intl': translatorStubs(locale, messages),
   'lucide-react': new Proxy({}, {get: (_, name) => (name === '__esModule' ? undefined : () => null)}),
   '@/lib/utils': {cn: (...a) => a.filter(Boolean).join(' ')},
   '@/hooks/useDialogFocus': {useDialogFocus: () => {}},

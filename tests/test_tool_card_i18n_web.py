@@ -51,7 +51,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from _web_source import strip_js_comments
+from _web_source import NODE_RENDER_PRELUDE, strip_js_comments
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -373,30 +373,14 @@ def test_every_call_passes_the_message_arguments():
 
 # use-intl is not a direct dependency: it comes in through next-intl, whose hooks wrap its
 # createTranslator and createFormatter, and package-lock.json pins the version both use.
-_RENDER_SCRIPT = r"""
-const path = require('path'), fs = require('fs');
-const W = process.argv[1];
-const req = require('module').createRequire(path.join(W, 'package.json'));
-const ts = req('typescript'), React = req('react'), intl = req('use-intl');
-const { renderToStaticMarkup } = req('react-dom/server');
+_RENDER_SCRIPT = NODE_RENDER_PRELUDE + r"""
 const [file, exportName, locale, propsList] = JSON.parse(fs.readFileSync(0, 'utf8'));
 const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
-function load(rel, stubs) {
-  const src = fs.readFileSync(path.join(W, rel), 'utf8');
-  const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,
-    jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2019, esModuleInterop: true}}).outputText;
-  const m = {exports: {}};
-  new Function('require', 'module', 'exports', js)((id) => (id in stubs ? stubs[id] : req(id)), m, m.exports);
-  return m.exports;
-}
 const plain = (tag) => React.forwardRef(({initial, animate, exit, transition, layout, ...rest}, ref) =>
   React.createElement(tag, {...rest, ref}));
 const stubs = {
   // next-intl's hooks are use-intl's translator and formatter bound to the provider's locale.
-  'next-intl': {
-    useTranslations: (ns) => intl.createTranslator({locale, messages, namespace: ns}),
-    useFormatter: () => intl.createFormatter({locale}),
-  },
+  'next-intl': {...translatorStubs(locale, messages), useFormatter: () => intl.createFormatter({locale})},
   'framer-motion': {
     motion: new Proxy({}, {get: (_, tag) => plain(tag)}),
     AnimatePresence: ({children}) => React.createElement(React.Fragment, null, children),

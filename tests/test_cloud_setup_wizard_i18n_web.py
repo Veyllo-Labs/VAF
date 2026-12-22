@@ -106,7 +106,7 @@ def test_the_folder_name_survives_in_every_language():
     assert 'SYNC_FOLDER_NAME = "VAF Sync"' in base
     for locale in LOCALES:
         keys = _keys(locale)
-        for key in ("introBody", "uploadDesc", "icloudFolder"):
+        for key in ("introBody", "uploadDesc", "icloudBody", "icloudFolder"):
             assert "VAF Sync" in keys[key], (locale, key)
 
 
@@ -122,6 +122,27 @@ def test_the_copy_claims_no_download_direction():
     for key, text in _keys("en").items():
         assert not _FALSE_CLAIM.search(text), (key, text)
     assert "Bi-directional" not in _src() and "vice versa" not in _src()
+    assert not re.search(r"(?i)\bsync", _keys("en")["stepIntroSubtitle"])
+    assert "abgleich" not in _keys("de")["stepIntroSubtitle"].lower()
+
+
+def test_the_copy_says_when_files_are_uploaded():
+    """The background sync runs only when an admin sets `cloud_sync_enabled` (default off), so
+    the upload line names the sync button, by its own label, and the admin's switch. MUTATION:
+    pass the button word as a literal - red."""
+    assert "t('uploadDesc', { button: t('syncNow') })" in _src()
+    for locale in LOCALES:
+        assert "{button}" in _keys(locale)["uploadDesc"], locale
+    assert "administrator" in _keys("en")["uploadDesc"]
+
+
+def test_the_icloud_text_names_the_one_folder_vaf_uses():
+    """The iCloud provider is rooted at `ICLOUD_BASE / SYNC_FOLDER_NAME`, so the window does not
+    claim the whole iCloud Drive. MUTATION: write "your local iCloud Drive folder" back - red."""
+    icloud = (ROOT / "vaf" / "cloud" / "icloud.py").read_text(encoding="utf-8")
+    assert "self._sync_root = ICLOUD_BASE / SYNC_FOLDER_NAME" in icloud
+    assert "only a “VAF Sync” folder" in _keys("en")["icloudBody"]
+    assert "nur einen Ordner „VAF Sync“" in _keys("de")["icloudBody"]
 
 
 def test_the_admin_text_names_the_vendor_not_a_client_id():
@@ -148,9 +169,25 @@ def test_no_browser_exception_reaches_the_banner():
     src = strip_js_comments(_src())
     reads = re.findall(r"\.json\(\)(\.catch\(\(\) => null\))?", src)
     assert len(reads) == 8 and all(reads), reads
-    assert src.count("refusalText(res.ok, await res.json().catch(() => null), t(") == 4
+    assert src.count("refusalText(res.ok, await res.json().catch(() => null), t(") == 3
     assert not re.search(r"\be\??\.message\b|err\.detail|\.detail \|\|", src)
     assert "setError(t('startFailed'))" in src
+
+
+def test_a_sync_that_failed_is_shown_and_keeps_the_last_good_time():
+    """The sync route answers 200 with `{"ok": false, "error": ...}` when the run failed
+    (vaf/api/cloud_routes.py). The window reads that as a refusal, shows the server's `error`
+    sentence (else the translated fallback) and does not reload the accounts, so the line keeps
+    the time of the last sync that worked. MUTATION: treat `res.ok` alone as success again - red."""
+    routes = (ROOT / "vaf" / "api" / "cloud_routes.py").read_text(encoding="utf-8")
+    assert '"ok": False,\n            "error": describe_error(exc),' in routes
+    assert '"ok": result.errors == 0,' in routes
+    src = strip_js_comments(_src())
+    handler = src[src.index("const handleTriggerSync"):src.index("const handleSaveAdminOAuth")]
+    assert "const failed = res.ok && body?.ok === false;" in handler
+    assert ("refusalText(res.ok && !failed, failed ? { detail: body?.error } : body, t('syncFailed'))"
+            in handler)
+    assert "if (refusal) setError(refusal);\n            else await fetchAccounts();" in handler
 
 
 # ── names ───────────────────────────────────────────────────────────────────────────
@@ -177,6 +214,9 @@ def test_the_last_sync_line_reads_the_shared_phrase():
     src = _src()
     assert "t('lastSync', { when: agoPhrase(a.last_synced_at, Date.now(), locale) })" in src
     assert ": t('neverSynced')" in src
+    # 4.83:1 on white, 4.72:1 on the dark card (#8a8a8a on #202020); gray-400 was 2.54 and 3.06.
+    line = src[src.index("t('lastSync'") - 200:src.index("t('lastSync'")]
+    assert '<p className="text-xs text-gray-500">' in line
     assert "formatAgo" not in src and "m ago" not in src and "h ago" not in src
 
 
@@ -205,14 +245,17 @@ def _ago(cases):
 def test_the_last_sync_reads_in_the_interface_language():
     """Now below a minute, then minutes, then hours, then the date in the interface locale;
     Japanese sets the number against its counter. MUTATIONS: `elapsed <= 60` - red at 60; drop
-    the close-up from agoPhrase - red for ja."""
+    the close-up from agoPhrase - red for ja; `elapsed <= 3600` - red at 3600; the hours rounded
+    up - red at 7199."""
     cases = [[0, "en"], [59, "de"], [60, "en"], [300, "ja"], [300, "ko"], [10800, "de"],
-             [86400, "en"], [-30, "en"], [3599, "zh"], [7200, "tr"]]
+             [86400, "en"], [-30, "en"], [3599, "zh"], [7200, "tr"],
+             [3600, "en"], [7199, "en"], [86399, "en"], [7199, "ja"]]
     phrases, dates = _ago(cases)
     assert phrases[:6] == ["now", "jetzt", "1 minute ago", "5分前", "5분 전", "vor 3 Stunden"]
     assert phrases[6] == dates[6]
     assert phrases[7] == "now"
     assert phrases[8] == "59分钟前" and phrases[9] == "2 saat önce"
+    assert phrases[10:] == ["1 hour ago", "1 hour ago", "23 hours ago", "1時間前"]
 
 
 # ── ICU: every value formats with what the window passes ────────────────────────────
@@ -220,7 +263,7 @@ def test_the_last_sync_reads_in_the_interface_language():
 _ARGS = {
     "signInHeading": {"provider": "Dropbox"}, "notConfiguredAdmin": {"provider": "Dropbox", "vendor": "Dropbox"},
     "credentialsLink": {"vendor": "Dropbox"}, "askAdmin": {"provider": "Dropbox"},
-    "lastSync": {"when": "5 minutes ago"},
+    "lastSync": {"when": "5 minutes ago"}, "uploadDesc": {"button": "Sync now"},
 }
 _RICH = {"nextcloudIntro", "icloudBody"}
 
@@ -321,7 +364,8 @@ def test_the_intro_renders_in_the_interface_language(locale):
     keys, common = _keys(locale), _catalogue(locale)["common"]
     for key in ("stepIntroTitle", "stepIntroSubtitle", "introHeading", "introBody", "secureTitle",
                 "secureDesc", "uploadTitle", "uploadDesc"):
-        assert keys[key].replace("&", "&amp;") in html or keys[key] in text, (locale, key)
+        shown = keys[key].replace("{button}", keys["syncNow"])
+        assert shown.replace("&", "&amp;") in html or shown in text, (locale, key)
     assert common["back"] in text and common["next"] in text
     assert f'aria-label="{common["close"]}"' in html
     if locale != "en":

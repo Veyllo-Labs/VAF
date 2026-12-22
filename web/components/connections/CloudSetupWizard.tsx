@@ -318,7 +318,11 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/sync`), {
                 method: 'POST', credentials: 'include',
             });
-            const refusal = refusalText(res.ok, await res.json().catch(() => null), t('syncFailed'));
+            const body = await res.json().catch(() => null);
+            // The route answers 200 with `ok: false` (and its own `error` when the run threw) for
+            // a sync that failed; that is a refusal too, and the line keeps the last good time.
+            const failed = res.ok && body?.ok === false;
+            const refusal = refusalText(res.ok && !failed, failed ? { detail: body?.error } : body, t('syncFailed'));
             if (refusal) setError(refusal);
             else await fetchAccounts();
         } catch { setError(t('syncFailed')); }
@@ -451,7 +455,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <FolderSync className="w-8 h-8 text-gray-700 mb-2" />
                                     <h4 className="font-semibold text-gray-900">{t('uploadTitle')}</h4>
-                                    <p className="text-sm text-gray-500">{t('uploadDesc')}</p>
+                                    <p className="text-sm text-gray-500">{t('uploadDesc', { button: t('syncNow') })}</p>
                                 </div>
                             </div>
                         </div>
@@ -617,7 +621,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                                                         <div>
                                                             <span className="font-medium text-gray-900">{a.display_name || a.account_id}</span>
                                                             <span className="ml-2 text-xs text-gray-500">{opt?.name || a.provider}</span>
-                                                            <p className="text-xs text-gray-400">
+                                                            <p className="text-xs text-gray-500">
                                                                 {a.last_synced_at
                                                                     ? t('lastSync', { when: agoPhrase(a.last_synced_at, Date.now(), locale) })
                                                                     : t('neverSynced')}

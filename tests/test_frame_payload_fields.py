@@ -40,8 +40,9 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _nested_reads_of,
-                          _nested_unreadable_of, _trees, followed_builders, frame_producers, nested_sources, page_nested_reads,
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _module_def,
+                          _nested_reads_of, _nested_unreadable_of, _trees, followed_builders,
+                          frame_producers, nested_sources, page_nested_reads,
                           page_nested_unreadable, page_reads, page_unreadable, producer_callees,
                           reader, shape_builder_keys)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
@@ -295,7 +296,8 @@ def test_the_declared_shapes_and_nesting() -> None:
     assert {shape: set(fields) for shape, fields in shapes.items()} == _SHAPES
     assert {kind: dict(inner) for kind, inner in nested.items()} == _NESTED
     for kind, inner in nested.items():
-        assert kind in ws_protocol.PAYLOAD_FIELDS, f"PAYLOAD_NESTED names {kind!r}, no declared type"
+        assert kind in ws_protocol.PAYLOAD_FIELDS, (
+            f"PAYLOAD_NESTED names {kind!r}, no declared type")
         for field, shape in inner.items():
             assert field in ws_protocol.PAYLOAD_FIELDS[kind], (
                 f"PAYLOAD_NESTED[{kind!r}] nests {field!r}, which is no declared field of it")
@@ -361,6 +363,59 @@ def test_the_followed_builders_are_still_there() -> None:
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and node.name == name]
             assert len(defs) == 1, f"anchor lost: {rel} has {len(defs)} `def {name}` ({shape})"
+
+
+# Synthetic modules for the rule a followed builder (and a shape's builder) obeys: its name is
+# its one module-level, undecorated def and nothing else in the file binds it. `_b` is the
+# builder; each refused module breaks the rule one way.
+_BUILDER = "def _b(x):\n    return {\"a\": 1}\n"
+_BUILDER_REFUSED = {
+    "decorator": "@wrap\n" + _BUILDER,
+    "assignment before": "_b = None\n" + _BUILDER,
+    "assignment after": _BUILDER + "_b = wrap(_b)\n",
+    "augmented assignment": _BUILDER + "_b += 1\n",
+    "del": _BUILDER + "del _b\n",
+    "walrus": _BUILDER + "if (_b := 1):\n    pass\n",
+    "for target": _BUILDER + "for _b in []:\n    pass\n",
+    "with target": _BUILDER + "with open(\"f\") as _b:\n    pass\n",
+    "import as": "import os as _b\n" + _BUILDER,
+    "from import as": "from os import path as _b\n" + _BUILDER,
+    "star import": "from os import *\n" + _BUILDER,
+    "class": "class _b:\n    pass\n" + _BUILDER,
+    "second def": _BUILDER + "def f():\n    def _b():\n        return {}\n",
+    "nested only": "def f():\n    def _b():\n        return {}\n",
+    "parameter": _BUILDER + "def f(_b):\n    return _b\n",
+    "lambda parameter": _BUILDER + "f = lambda _b: _b\n",
+    "global": _BUILDER + "def f():\n    global _b\n",
+    "except as": _BUILDER + "try:\n    pass\nexcept Exception as _b:\n    pass\n",
+    "match capture": _BUILDER + "match 1:\n    case _b:\n        pass\n",
+    "match as": _BUILDER + "match 1:\n    case 1 as _b:\n        pass\n",
+    "match star": _BUILDER + "match []:\n    case [*_b]:\n        pass\n",
+    "match mapping rest": _BUILDER + "match {}:\n    case {**_b}:\n        pass\n",
+}
+
+
+def test_a_builder_alone_is_accepted() -> None:
+    """The builder's def with calls and loads of its name, and other names bound every way."""
+    src = (_BUILDER + "def f(y):\n    v = _b(y)\n    w = [_b]\n    for k in []:\n"
+           "        pass\n    return v, w\n" + "import os as other\n")
+    tree = ast.parse(src)
+    problems: list = []
+    func = _module_def(tree, "m.py", "_b", "m.py", problems)
+    assert not problems, problems
+    assert func is tree.body[0]
+
+
+@pytest.mark.parametrize("case", sorted(_BUILDER_REFUSED))
+def test_a_builder_bound_beside_its_def_is_refused(case: str) -> None:
+    """MUTATIONS, each in tests/_page_frames.py `_module_def`, each turning its row red: drop
+    the decorator check (decorator); drop ast.ClassDef from the definitions (class); drop the
+    module-level check (nested only); drop the Name store check (the assignment, del, walrus,
+    for and with rows); drop the parameter check (both parameter rows); drop the global, the
+    import, the star-import, the except, the match-capture and the match-mapping checks."""
+    problems: list = []
+    _module_def(ast.parse(_BUILDER_REFUSED[case]), "m.py", "_b", "m.py", problems)
+    assert problems, f"{case}: the builder rule accepted a module that binds _b beside its def"
 
 
 def _function(rel: str, name: str) -> ast.AST:
@@ -608,13 +663,25 @@ _NESTED_SCAN_ROWS = [
     ("x: data.chatWait[key]", set(), True),
     ("x: {...data.chatWait}", set(), True),
     ("const { position } = data.chatWait;", set(), True),
+    # The object indexed by name is the same object.
+    ("w: data['chatWait'].waited_ms", {"waited_ms"}, False),
+    ("p: data?.['chatWait']?.position, m: data[\"chatWait\"]['more']", {"position", "more"},
+     False),
+    ("const n = data['chatWait'] ? 1 : 0;", set(), False),
+    ("y: meta.data['chatWait'].y", set(), False),
+    ("const w = data['chatWait'];", set(), True),
+    ("const w = data['chatWait'] ?? null;", set(), True),
+    ("x: {...data['chatWait']}", set(), True),
+    ("x: data['chatWait'][key]", set(), True),
 ]
 
 
 @pytest.mark.parametrize("text,reads,unreadable", _NESTED_SCAN_ROWS)
 def test_the_nested_scan_reads_and_refuses(text: str, reads: set, unreadable: bool) -> None:
-    """MUTATION: let every `?` through the alias check again (`[\\w$.?\\[!=]`) - the
-    fallback rows go red."""
+    """MUTATIONS: let every `?` through the alias check again (`[\\w$.?\\[!=]`) - the
+    fallback rows go red; drop the quoted alternative from `_nested` - the `data['chatWait']`
+    rows go red; drop the `(?<=\\.\\.\\.)` spread allowance from `_INDEX_OPEN` - the spread
+    row goes red."""
     assert _nested_reads_of(text, "chatWait") == reads
     assert bool(_nested_unreadable_of(text, "chatWait")) is unreadable
 

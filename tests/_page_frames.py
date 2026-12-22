@@ -83,8 +83,11 @@ def _branch_of(kind: str) -> str:
 
 
 # An index into the frame, or into one of its fields, that a string literal follows: `data[`,
-# `data?.[`, `data.<field>[` and `data.<field>?.[`.
-_INDEX_OPEN = re.compile(r"(?<![\w$.])data\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*)?"
+# `data?.[`, `data.<field>[`, `data.<field>?.[` and `data['<field>'][`, also after a spread's
+# `...` (so the refusal of `...data['<field>']` can name the field).
+_INDEX_OPEN = re.compile(r"(?<![\w$])(?:(?<=\.\.\.)|(?<!\.))data\s*"
+                         r"(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*"
+                         r"|(?:\?\.)?\[\s*(['\"`])[A-Za-z_$][\w$]*\1\s*\]\s*)?"
                          r"(?:\?\.)?\[\s*$")
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
 
@@ -216,11 +219,13 @@ def page_unreadable(kind: str) -> list:
 
 
 def _nested(field: str, bounded: bool = True) -> str:
-    """`data.<field>`, `data?.<field>`: the start of a read into a nested object. `bounded`
-    asks that no identifier or dot comes before `data`; a spread (`...data.x`) has its dots
-    right before it."""
-    return ((r"(?<![\w$.])" if bounded else r"\b") + r"data\s*(?:\?\.|\.)\s*"
-            + re.escape(field) + r"(?![\w$])")
+    """`data.<field>`, `data?.<field>`, `data['<field>']` and `data?.['<field>']`: the start of
+    a read into a nested object. `bounded` asks that no identifier or dot comes before `data`;
+    a spread (`...data.x`) has its dots right before it."""
+    name = re.escape(field)
+    quoted = "|".join(f"{quote}{name}{quote}" for quote in ("'", '"', "`"))
+    return ((r"(?<![\w$.])" if bounded else r"\b") + r"data\s*(?:(?:\?\.|\.)\s*" + name
+            + r"(?![\w$])|(?:\?\.)?\[\s*(?:" + quoted + r")\s*\])")
 
 
 def _nested_reads_of(text: str, field: str) -> set:
@@ -249,9 +254,12 @@ def _nested_unreadable_of(text: str, field: str) -> list:
 
 def page_nested_reads(kind: str, field: str) -> set:
     """The keys the `<kind>` branch reads of the nested object in `field`: `data.<field>.x`,
-    `data.<field>?.x`, `data?.<field>.x` and `data.<field>['x']`. The same named boundary as
-    ``page_reads``, except the alias with a fallback, which is refused here
-    (``page_nested_unreadable``): a read the scan cannot see can only ADD a read."""
+    `data.<field>?.x`, `data?.<field>.x`, `data['<field>'].x` and `data.<field>['x']`. The same
+    named boundary as ``page_reads``, except the alias with a fallback, which is refused here
+    (``page_nested_unreadable``): a cast or a non-null assertion (`(data.<field> as any).x`,
+    `data.<field>!.x`, `data!.<field>.x`) and a helper the object is handed to are not seen. A
+    read the scan cannot see can only ADD a read: the forward check fails safe, the reads-only
+    check misses it."""
     return _nested_reads_of(_branch_of(kind), field)
 
 
@@ -328,7 +336,10 @@ def _module_def(tree: ast.Module, rel: str, name: str, where: str, problems: lis
     """The one module-level `def <name>` of the file, or None with a problem. The builder's
     returns are what the guard reads, so the name must call exactly that def: no decorator
     (it could change the result where the scan does not look) and no other binding of the
-    name anywhere in the file (an assignment, an import, a class, a parameter, a `global`)."""
+    name anywhere in the file: an assignment, a `del`, an augmented assignment, a walrus, a
+    `for` or `with` target, an import (also `import *`, which may bind any name), a class, a
+    second def, a parameter, a `global`, an `except ... as` and a `match` capture (`case x`,
+    `case ... as x`, `*x`, `**x`)."""
     defs = [node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and node.name == name]
@@ -352,7 +363,14 @@ def _module_def(tree: ast.Module, rel: str, name: str, where: str, problems: lis
             rebound.append(f"line {node.lineno}: global {name}")
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             rebound += [f"line {node.lineno}: {ast.unparse(node)}" for alias in node.names
-                        if (alias.asname or alias.name.split(".")[0]) == name]
+                        if alias.name == "*"
+                        or (alias.asname or alias.name.split(".")[0]) == name]
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            rebound.append(f"line {node.lineno}: except ... as {name}")
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == name:
+            rebound.append(f"line {node.lineno}: match capture {name}")
+        elif isinstance(node, ast.MatchMapping) and node.rest == name:
+            rebound.append(f"line {node.lineno}: match capture **{name}")
     if rebound:
         problems.append(f"{rel}: {name}, a builder the guard reads, is bound beside its def "
                         f"({'; '.join(rebound)}); a call of the name may then run something "

@@ -52,6 +52,7 @@ noticed:
     legal names in some contexts) right before a division is read as the keyword, so the
     division is read as a regex literal.
 """
+import html
 import os
 import re
 from collections.abc import Iterator
@@ -476,6 +477,52 @@ def keys_not_drawn(src, namespace_keys, handler_only=(), header_key=None):
               and not any(call in r for r in renders)):
             undrawn.append(key)
     return unused, undrawn
+
+
+
+# ── What a rendered window shows, and the English it may still hold ─────────────────────
+#
+# The render tests of the cleared windows read the markup the way a reader meets it and look
+# for English left in another language. One copy here, so two windows cannot judge "left in
+# English" two ways.
+
+_COPY_ATTRIBUTE = re.compile(r'\b(?:placeholder|title|aria-label)="([^"]*)"')
+_WORD = re.compile(r"[A-Za-z]{4,}")
+# A placeholder, a rich tag and an identifier (`my_tool`) are no words of the sentence.
+_NOT_A_WORD = re.compile(r"\{\w+\}|</?\w+>|\b\w*_\w*\b")
+
+
+def reader_text(markup: str) -> str:
+    """What the reader sees or hears in rendered markup: the text between tags and the copy
+    attributes, entities decoded, whitespace collapsed."""
+    parts = [re.sub(r"<[^>]+>", " ", markup)] + _COPY_ATTRIBUTE.findall(markup)
+    return " ".join(" ".join(html.unescape(part).split()) for part in parts)
+
+
+def english_words(texts) -> set[str]:
+    """The English words of four letters or more in `texts` (the English values a window can
+    show): the vocabulary an untranslated value would carry."""
+    return set(_WORD.findall(" ".join(texts)))
+
+
+def english_words_in(text: str, words: set[str], same_words=()) -> list[str]:
+    """The words of `words` that `text` still holds, leaving out placeholders, tags,
+    identifiers and `same_words` (the words a language writes as English does)."""
+    return sorted((set(_WORD.findall(_NOT_A_WORD.sub(" ", text))) & words) - set(same_words))
+
+
+def values_left_in_english(values: dict, english: dict, words: set[str], same_values=(),
+                           same_words=()) -> dict:
+    """{key: what is left} for each value of one namespace in one language that is still
+    English: the whole value when it equals its English one and is not in `same_values` (this
+    catches the short words the word check skips), else the English words it holds."""
+    left = {}
+    for key, value in values.items():
+        if value == english[key] and value not in same_values:
+            left[key] = value
+        elif found := english_words_in(value, words, same_words):
+            left[key] = found
+    return left
 
 
 # ── Rendering a component with the real catalogue ───────────────────────────────────────

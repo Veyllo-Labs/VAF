@@ -18,7 +18,6 @@ custom tool editor and is not covered here; it is stubbed out of the render.
 The node parts (the ICU probe and the server render) are skipped without node or
 web/node_modules/typescript.
 """
-import html
 import json
 import re
 import shutil
@@ -27,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from _web_source import ICU_FORMAT_SCRIPT, NODE_RENDER_PRELUDE, keys_not_drawn, scan_copy, strip_js_comments
+from _web_source import (ICU_FORMAT_SCRIPT, NODE_RENDER_PRELUDE, english_words, english_words_in, keys_not_drawn,
+                         reader_text, scan_copy, strip_js_comments, values_left_in_english)
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -373,16 +373,7 @@ def _english_words():
     texts = [value for namespace in NAMESPACES for value in _dig(en, namespace).values()]
     texts += [en["common"]["cancel"], en["common"]["close"], en["common"]["saveChanges"],
               en["modals"]["skills"]["editorCreateTitle"], en["modals"]["workflows"]["editorCreateTitle"]]
-    return set(re.findall(r"[A-Za-z]{4,}", " ".join(texts)))
-
-
-_ATTRIBUTE = re.compile(r'\b(?:placeholder|title|aria-label)="([^"]*)"')
-
-
-def _reader_text(markup):
-    """What the reader sees or hears: the text between tags and the copy attributes."""
-    parts = [re.sub(r"<[^>]+>", " ", markup)] + _ATTRIBUTE.findall(markup)
-    return " ".join(" ".join(html.unescape(part).split()) for part in parts)
+    return english_words(texts)
 
 
 def _render(locale):
@@ -405,7 +396,7 @@ def test_the_editors_render_in_the_interface_language(locale):
              "modals.workflows.editor": _formatted("modals.workflows.editor", [locale])[locale]["shown"]}
     texts = {}
     for namespace, renders in (("modals.skills.editor", out["skills"]), ("modals.workflows.editor", out["workflows"])):
-        text = " ".join(_reader_text(markup) for markup in renders)
+        text = " ".join(reader_text(markup) for markup in renders)
         texts[namespace] = text
         for key, value in shown[namespace].items():
             if key in _HANDLER_ONLY[namespace] or key in _STATE_ONLY:
@@ -416,9 +407,8 @@ def test_the_editors_render_in_the_interface_language(locale):
         assert f'aria-label="{common["close"]}"' in "".join(renders), (locale, namespace)
         assert common["cancel"] in text and common["saveChanges"] in text, (locale, namespace)
     if locale != "en":
-        seen = set(re.findall(r"[A-Za-z]{4,}", re.sub(r"\b\w*_\w*\b", " ", " ".join(texts.values()))))
-        left = (seen & _english_words()) - _SAME_WORD
-        assert not left, (locale, sorted(left))
+        left = english_words_in(" ".join(texts.values()), _english_words(), _SAME_WORD)
+        assert not left, (locale, left)
 
 
 # The file's `steps` key, which `invalidFile` names in every language.
@@ -439,18 +429,10 @@ def test_no_value_of_either_namespace_is_left_in_english(locale):
     this skill?" into de `deleteConfirm`, the English sentence into th `nameRequired`, or "Add"
     into tr `addTrigger` - red."""
     cat, en = _catalogue(locale), _catalogue("en")
-    left = {}
-    for namespace in NAMESPACES:
-        english = _dig(en, namespace)
-        for key, value in _dig(cat, namespace).items():
-            if value == english[key] and value not in _SAME_VALUE:
-                left[f"{namespace}.{key}"] = value
-                continue
-            text = re.sub(r"\{\w+\}|</?\w+>|\b\w*_\w*\b", " ", value)
-            words = (set(re.findall(r"[A-Za-z]{4,}", text)) & _english_words()) - _SAME_WORD - _IDENTIFIER_WORDS
-            if words:
-                left[f"{namespace}.{key}"] = sorted(words)
-    assert not left, (locale, left)
+    left = {namespace: values_left_in_english(_dig(cat, namespace), _dig(en, namespace), _english_words(),
+                                              _SAME_VALUE, _SAME_WORD | _IDENTIFIER_WORDS)
+            for namespace in NAMESPACES}
+    assert not any(left.values()), (locale, left)
 
 
 def test_every_same_value_is_still_written_as_english_somewhere():

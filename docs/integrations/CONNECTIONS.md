@@ -1069,6 +1069,7 @@ For **Google Drive**, create an OAuth 2.0 Client (Web application) in [Google Cl
 - A "VAF Sync" folder is created in the cloud root (Google Drive, OneDrive, etc.).
 - Optional sync keeps this folder in sync with a local directory.
 - Known limitation: the cloud-to-local direction does not work at the moment, for two reasons. The providers name remote files with a leading `/`, and the sync engine refuses such a rooted path instead of stripping it; and the local sync folder lies inside VAF's own data, where VAF's safe open (`open_for_write`) refuses the write. Each such download fails and is logged while the rest of the sync goes on. A remote path that would leave the sync folder is refused the same way. Reach files in the cloud with the `search`, `read` and `download` actions instead.
+- Known limitation: the background sync (`cloud_sync_enabled`) syncs a different local folder than **Sync now**. The worker reads `cloud_sync/<provider>`, while **Sync now** and the agent's `cloud_storage` tool use `cloud_sync/<account_id>`, so with background sync on, files in VAF Sync are still uploaded only by **Sync now**.
 - The agent can browse the **entire** drive; sync is optional for specific use cases.
 
 ### Credential storage

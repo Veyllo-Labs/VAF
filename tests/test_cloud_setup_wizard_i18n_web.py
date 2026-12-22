@@ -141,9 +141,16 @@ def test_the_copy_says_when_files_are_uploaded():
     worker = (ROOT / "vaf" / "cloud" / "sync_worker.py").read_text(encoding="utf-8")
     routes = (ROOT / "vaf" / "api" / "cloud_routes.py").read_text(encoding="utf-8")
     tool = (ROOT / "vaf" / "tools" / "cloud_storage.py").read_text(encoding="utf-8")
-    assert 'base = Platform.data_dir() / "users" / username / "cloud_sync" / provider' in worker
+    todo = ("the background worker now syncs the account's folder: the upload line "
+            "(settings.cloudWizard.uploadDesc) in all seven catalogues may name the schedule again; "
+            "update this test, CHANGELOG.md, docs/platform/I18N.md and the VAF Sync limitation in "
+            "docs/integrations/CONNECTIONS.md")
+    assert 'base = Platform.data_dir() / "users" / username / "cloud_sync" / provider' in worker, todo
+    assert "local_dir = _get_user_sync_dir(username, provider_name)" in worker, todo
     for src in (routes, tool):
-        assert 'base = Platform.data_dir() / "users" / username / "cloud_sync" / account_id' in src
+        assert 'base = Platform.data_dir() / "users" / username / "cloud_sync" / account_id' in src, (
+            "the window's sync or the agent's cloud tool moved its folder; check the upload line "
+            "and the VAF Sync limitation in docs/integrations/CONNECTIONS.md against the worker")
 
 
 def test_the_icloud_text_names_the_one_folder_vaf_uses():
@@ -186,9 +193,9 @@ def test_no_browser_exception_reaches_the_banner():
 
 def test_a_failed_sync_is_shown_and_the_line_follows_what_the_server_saved():
     """The sync route answers 200 with `ok: false` in two shapes (vaf/api/cloud_routes.py). With
-    its own `error` the run threw before `last_synced_at` was saved: the window shows that
-    sentence (else the translated fallback) as a refusal and does not reload, so the line keeps
-    the last good time. Without `error` some files failed after the run's time was saved: the
+    its own `error` the run threw before `last_synced_at` was saved (files it handled before the
+    failure may already be uploaded): the window shows that sentence (else the translated
+    fallback) as a refusal and does not reload, so the line keeps the last good time. Without `error` some files failed after the run's time was saved: the
     window says so (`syncPartial`) and reloads the accounts, so the line shows that time.
     MUTATIONS: treat `res.ok` alone as success again, or skip the reload of a partial sync - red."""
     routes = (ROOT / "vaf" / "api" / "cloud_routes.py").read_text(encoding="utf-8")

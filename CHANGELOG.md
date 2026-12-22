@@ -271,6 +271,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   readers. The Discord steps follow today's Developer Portal: no "Add Bot" button any more,
   and the install link is set to "None" and saved before the bot is made private. In the dark
   theme the title of that recommendation is readable again.
+- The Cloud storage setup window now shows all of its text in the interface language,
+  including the sign-in steps, the Nextcloud and iCloud forms, its error messages and the
+  time of the last sync, and it no longer promises that files come back from the cloud on
+  their own: it names the upload on each sync, which is what it does. The Nextcloud hint
+  gives the menu path in the words your Nextcloud shows, the Dropbox form no longer asks for
+  a "Client ID", and a refused request no longer puts a browser error text in the banner.
+  The close, sync and disconnect buttons are named for screen readers.
 - The coder no longer counts a page check (`render_check`) as passed because the page's
   text, title or console output contains the words "Page errors: none"; only the check's
   own line counts. A page whose content cannot be read reliably now says so instead of

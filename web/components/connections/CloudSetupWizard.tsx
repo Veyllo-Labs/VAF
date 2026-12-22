@@ -4,7 +4,7 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import {
     X, ChevronRight, ChevronLeft, Cloud, Loader2, AlertCircle,
@@ -14,6 +14,8 @@ import {
 import { cn } from '@/lib/utils';
 import { displayOAuthValue, BUILTIN_GOOGLE_CLIENT_ID } from '@/lib/oauth_defaults';
 import { reserveAuthTab } from '@/lib/authTab';
+import { refusalText } from '@/lib/apiRefusal';
+import { agoPhrase } from '@/lib/retryAfter';
 import { SetupStepper } from '@/components/connections/SetupWizardShell';
 
 const api = (path: string) => path.startsWith('/') ? path : `/${path}`;
@@ -37,18 +39,29 @@ interface ProviderOption {
     id: string;
     name: string;
     icon: React.ElementType;
-    desc: string;
     authType: 'oauth' | 'webdav' | 'local';
     iconColor: string;
 }
 
+// Deliberate: the product names are the same in every language, so they stay literal here.
 const PROVIDER_OPTIONS: ProviderOption[] = [
-    { id: 'google_drive', name: 'Google Drive', icon: Cloud, desc: 'Sign in with Google to sync files', authType: 'oauth', iconColor: 'bg-yellow-500' },
-    { id: 'onedrive', name: 'Microsoft OneDrive', icon: Cloud, desc: 'Sign in with Microsoft to sync files', authType: 'oauth', iconColor: 'bg-blue-500' },
-    { id: 'dropbox', name: 'Dropbox', icon: FolderSync, desc: 'Sign in with Dropbox to sync files', authType: 'oauth', iconColor: 'bg-blue-600' },
-    { id: 'nextcloud', name: 'Nextcloud', icon: HardDrive, desc: 'Connect via WebDAV with app password', authType: 'webdav', iconColor: 'bg-cyan-600' },
-    { id: 'icloud', name: 'Apple iCloud', icon: Cloud, desc: 'Sync via local iCloud Drive (macOS only)', authType: 'local', iconColor: 'bg-sky-400' },
+    { id: 'google_drive', name: 'Google Drive', icon: Cloud, authType: 'oauth', iconColor: 'bg-yellow-500' },
+    { id: 'onedrive', name: 'Microsoft OneDrive', icon: Cloud, authType: 'oauth', iconColor: 'bg-blue-500' },
+    { id: 'dropbox', name: 'Dropbox', icon: FolderSync, authType: 'oauth', iconColor: 'bg-blue-600' },
+    { id: 'nextcloud', name: 'Nextcloud', icon: HardDrive, authType: 'webdav', iconColor: 'bg-cyan-600' },
+    { id: 'icloud', name: 'Apple iCloud', icon: Cloud, authType: 'local', iconColor: 'bg-sky-400' },
 ];
+const ICLOUD_DRIVE = 'Apple iCloud Drive';
+
+type OAuthProvider = 'google_drive' | 'onedrive' | 'dropbox';
+
+// Where an admin gets each vendor's app credentials. Deliberate: the vendor names and the
+// address formats are the same in every language.
+const OAUTH_CREDENTIALS: Record<OAuthProvider, { vendor: string; href: string; idPlaceholder?: string }> = {
+    google_drive: { vendor: 'Google', href: 'https://console.cloud.google.com/apis/credentials', idPlaceholder: 'xxx.apps.googleusercontent.com' },
+    onedrive: { vendor: 'Microsoft', href: 'https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade' },
+    dropbox: { vendor: 'Dropbox', href: 'https://www.dropbox.com/developers/apps' },
+};
 
 interface CloudAccount {
     account_id: string;
@@ -60,6 +73,9 @@ interface CloudAccount {
 
 export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialProvider, currentUser }: CloudSetupWizardProps) {
     const t = useTranslations('settings.cloudWizard');
+    const tCommon = useTranslations('common');
+    const tGeneral = useTranslations('settings.general');
+    const locale = useLocale();
     const stepWords: Record<typeof STEPS[number]['id'], readonly [string, string]> = {
         intro: [t('stepIntroTitle'), t('stepIntroSubtitle')],
         connect: [t('stepConnectTitle'), t('stepConnectSubtitle')],
@@ -94,8 +110,8 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
         try {
             const res = await fetch(api('api/cloud/accounts'), { credentials: 'include' });
             if (res.ok) {
-                const data = await res.json();
-                setAccounts(data.accounts || []);
+                const data = await res.json().catch(() => null);
+                setAccounts(data?.accounts || []);
             }
         } catch { setAccounts([]); }
     };
@@ -104,9 +120,9 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
         try {
             const res = await fetch(api('api/cloud/providers'), { credentials: 'include' });
             if (res.ok) {
-                const data = await res.json();
+                const data = await res.json().catch(() => null);
                 const status: Record<string, boolean> = {};
-                for (const p of (data.providers || [])) {
+                for (const p of (data?.providers || [])) {
                     status[p.id] = p.oauth_configured;
                 }
                 setOauthStatus(status);
@@ -117,8 +133,8 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
     const loadAdminConfig = async () => {
         try {
             const res = await fetch(api('api/config'), { credentials: 'include' });
-            if (res.ok) {
-                const c = await res.json();
+            const c = await res.json().catch(() => null);
+            if (res.ok && c) {
                 setOauthGoogleId(displayOAuthValue(c.cloud_oauth_google_client_id, BUILTIN_GOOGLE_CLIENT_ID));
                 setOauthGoogleSecret((c.cloud_oauth_google_client_secret ?? '').trim());
                 setOauthMicrosoftId((c.cloud_oauth_microsoft_client_id ?? '').trim());
@@ -158,8 +174,8 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
         }
     }, [isOpen, currentUser?.role, initialProvider]);
 
-    // When opened with a specific provider, skip intro + choose steps and go straight to connect
-    // EXCEPT when returning from OAuth success – then we must NOT start OAuth again (would cause a loop)
+    // When opened with a specific provider, skip intro + choose steps and go straight to connect,
+    // EXCEPT when returning from OAuth success: then we must NOT start OAuth again (would cause a loop)
     useEffect(() => {
         if (!isOpen || !initialProvider || initialProviderHandled.current) return;
         const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -183,7 +199,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
             return;
         }
 
-        // OAuth flow – pass redirect_base so post-OAuth redirect matches the host (localhost vs 127.0.0.1)
+        // OAuth flow: pass redirect_base so post-OAuth redirect matches the host (localhost vs 127.0.0.1)
         // The tab is taken now, while the click still allows one (lib/authTab.ts); the step below
         // keeps the address as a link for a browser that blocked it anyway.
         const tab = reserveAuthTab();
@@ -196,11 +212,13 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
             : api(`api/cloud/oauth/start?provider=${id}`);
         fetch(startUrl, { credentials: 'include' })
             .then(r => {
-                if (!r.ok) throw new Error('Could not start sign-in. Check OAuth settings.');
-                return r.json();
+                // The step below explains an unconfigured provider, so the status is all the
+                // catch needs; it shows the one sentence for every failed start.
+                if (!r.ok) throw new Error(String(r.status));
+                return r.json().catch(() => null);
             })
             .then(data => {
-                const url = data.authorization_url || '';
+                const url = data?.authorization_url || '';
                 setAuthUrl(url);
                 setCurrentStep(1);
                 if (!url) tab.cancel();
@@ -208,16 +226,16 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                     // Open in the SYSTEM browser, not the embedded desktop (Qt) webview: Google blocks
                     // OAuth inside embedded webviews ("this browser may not be secure"), and the desktop
                     // window cannot load the https callback (self-signed cert).
-                    // Losing the new tab's session cookie is fine — the loopback callback is authorized
+                    // Losing the new tab's session cookie is fine: the loopback callback is authorized
                     // via the signed, single-use OAuth state (see oauth_session_binding loopback path).
                     tab.open(url);
                 } else if (!url) {
-                    setError('No sign-in URL returned. Check OAuth client ID in Settings.');
+                    setError(t('noSignInUrl'));
                 }
             })
-            .catch(e => {
+            .catch(() => {
                 tab.cancel();
-                setError(e?.message || 'Failed to start sign-in');
+                setError(t('startFailed'));
                 setCurrentStep(1);
             })
             .finally(() => setLoading(false));
@@ -225,7 +243,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
 
     const handleConnectWebdav = async () => {
         if (!webdavUrl.trim() || !webdavUser.trim() || !webdavPass.trim()) {
-            setError('All fields are required.');
+            setError(t('fieldsRequired'));
             return;
         }
         setLoading(true);
@@ -241,17 +259,18 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                     password: webdavPass,
                 }),
             });
-            if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.detail || 'Failed to connect');
+            const refusal = refusalText(res.ok, await res.json().catch(() => null), t('connectFailed'));
+            if (refusal) {
+                setError(refusal);
+                return;
             }
             await fetchAccounts();
             setWebdavUrl('');
             setWebdavUser('');
             setWebdavPass('');
             setCurrentStep(2);
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Connection failed');
+        } catch {
+            setError(t('connectFailed'));
         } finally { setLoading(false); }
     };
 
@@ -265,14 +284,15 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                 credentials: 'include',
                 body: JSON.stringify({ url: 'local://icloud', username: 'local', password: '' }),
             });
-            if (!res.ok) {
-                const err = await res.json();
-                throw new Error(err.detail || 'iCloud Drive not available. Are you on macOS with iCloud Drive enabled?');
+            const refusal = refusalText(res.ok, await res.json().catch(() => null), t('icloudFailed'));
+            if (refusal) {
+                setError(refusal);
+                return;
             }
             await fetchAccounts();
             setCurrentStep(2);
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to connect iCloud');
+        } catch {
+            setError(t('icloudFailed'));
         } finally { setLoading(false); }
     };
 
@@ -281,13 +301,14 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}`), {
                 method: 'DELETE', credentials: 'include',
             });
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                throw new Error(err.detail || `Failed to remove account (${res.status})`);
+            const refusal = refusalText(res.ok, await res.json().catch(() => null), t('removeFailed'));
+            if (refusal) {
+                setError(refusal);
+                return;
             }
             await fetchAccounts();
-        } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to remove account');
+        } catch {
+            setError(t('removeFailed'));
         }
     };
 
@@ -297,13 +318,10 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/sync`), {
                 method: 'POST', credentials: 'include',
             });
-            if (res.ok) {
-                await fetchAccounts();
-            } else {
-                const err = await res.json().catch(() => ({}));
-                setError(err.detail || 'Sync failed');
-            }
-        } catch { setError('Sync request failed'); }
+            const refusal = refusalText(res.ok, await res.json().catch(() => null), t('syncFailed'));
+            if (refusal) setError(refusal);
+            else await fetchAccounts();
+        } catch { setError(t('syncFailed')); }
         finally { setSyncLoading(null); }
     };
 
@@ -323,7 +341,10 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                     cloud_oauth_dropbox_client_secret: oauthDropboxSecret.trim(),
                 }),
             });
-            if (!res.ok) throw new Error('Failed to save');
+            if (!res.ok) {
+                setAdminSaveStatus('fail');
+                return;
+            }
             setAdminSaveStatus('ok');
             fetchOAuthStatus();
         } catch {
@@ -348,21 +369,32 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
         if (currentStep < STEPS.length - 1) setCurrentStep(currentStep + 1);
     };
 
-    const formatAgo = (ts?: number | null) => {
-        if (!ts) return 'Never';
-        const diff = Math.floor(Date.now() / 1000 - ts);
-        if (diff < 60) return 'Just now';
-        if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-        if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-        return new Date(ts * 1000).toLocaleDateString();
-    };
-
     const dialogRef = useRef<HTMLDivElement>(null);
     useDialogFocus(dialogRef, isOpen);
 
     if (!isOpen) return null;
 
     const providerOpt = PROVIDER_OPTIONS.find(p => p.id === provider);
+    const oauthApp = provider in OAUTH_CREDENTIALS ? OAUTH_CREDENTIALS[provider as OAuthProvider] : undefined;
+    // The admin form's two fields per vendor; the labels are the Settings form's, for the same keys.
+    const oauthFields: Record<OAuthProvider, {
+        idLabel: string; id: string; setId: (v: string) => void;
+        secretLabel: string; secret: string; setSecret: (v: string) => void;
+    }> = {
+        google_drive: {
+            idLabel: tGeneral('googleClientId'), id: oauthGoogleId, setId: setOauthGoogleId,
+            secretLabel: tGeneral('googleClientSecret'), secret: oauthGoogleSecret, setSecret: setOauthGoogleSecret,
+        },
+        onedrive: {
+            idLabel: tGeneral('microsoftClientId'), id: oauthMicrosoftId, setId: setOauthMicrosoftId,
+            secretLabel: tGeneral('microsoftClientSecret'), secret: oauthMicrosoftSecret, setSecret: setOauthMicrosoftSecret,
+        },
+        dropbox: {
+            idLabel: tGeneral('dropboxAppKey'), id: oauthDropboxId, setId: setOauthDropboxId,
+            secretLabel: tGeneral('dropboxAppSecret'), secret: oauthDropboxSecret, setSecret: setOauthDropboxSecret,
+        },
+    };
+    const fields = oauthApp ? oauthFields[provider as OAuthProvider] : undefined;
     const isNextDisabled =
         (currentStep === 1 && !provider) ||
         (currentStep === 1 && provider === 'nextcloud' && (!webdavUrl.trim() || !webdavUser.trim() || !webdavPass.trim())) ||
@@ -382,7 +414,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                             <p className="text-sm text-gray-500">{stepWords[STEPS[currentStep].id][1]}</p>
                         </div>
                     </div>
-                    <button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
+                    <button onClick={onClose} aria-label={tCommon('close')} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
                         <X className="w-5 h-5 text-gray-500" />
                     </button>
                 </div>
@@ -407,22 +439,19 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                                 <div className="w-20 h-20 mx-auto rounded-2xl bg-gray-900 dark:bg-[#2e2e2e] flex items-center justify-center mb-4">
                                     <Cloud className="w-10 h-10 text-white" />
                                 </div>
-                                <h3 className="text-2xl font-bold text-gray-900 mb-2">Connect Cloud Storage</h3>
-                                <p className="text-gray-500 max-w-md mx-auto">
-                                    Sync documents, research, and exports with your cloud storage. VAF creates
-                                    a &quot;VAF Sync&quot; folder in your cloud — files you place there appear locally, and vice versa.
-                                </p>
+                                <h3 className="text-2xl font-bold text-gray-900 mb-2">{t('introHeading')}</h3>
+                                <p className="text-gray-500 max-w-md mx-auto">{t('introBody')}</p>
                             </div>
                             <div className="grid grid-cols-2 gap-4 max-md:grid-cols-1">
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <Shield className="w-8 h-8 text-green-600 mb-2" />
-                                    <h4 className="font-semibold text-gray-900">Secure</h4>
-                                    <p className="text-sm text-gray-500">Tokens in OS keyring or encrypted storage</p>
+                                    <h4 className="font-semibold text-gray-900">{t('secureTitle')}</h4>
+                                    <p className="text-sm text-gray-500">{t('secureDesc')}</p>
                                 </div>
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <FolderSync className="w-8 h-8 text-gray-700 mb-2" />
-                                    <h4 className="font-semibold text-gray-900">Bi-directional</h4>
-                                    <p className="text-sm text-gray-500">Upload and download sync automatically</p>
+                                    <h4 className="font-semibold text-gray-900">{t('uploadTitle')}</h4>
+                                    <p className="text-sm text-gray-500">{t('uploadDesc')}</p>
                                 </div>
                             </div>
                         </div>
@@ -431,118 +460,65 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                     {/* Step 1: Connect */}
                     {currentStep === 1 && providerOpt?.authType === 'oauth' && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Sign in with {providerOpt.name}</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('signInHeading', { provider: providerOpt.name })}</h3>
                             {authUrl ? (
                                 <>
-                                    <p className="text-sm text-gray-600">
-                                        A browser window was opened. Sign in and authorize VAF to access your files.
-                                        When done, click the button below to refresh.
-                                    </p>
+                                    <p className="text-sm text-gray-600">{t('browserOpened')}</p>
                                     <a href={authUrl} target="_blank" rel="noopener noreferrer"
                                         className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-900 text-white text-sm font-medium hover:bg-gray-800 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none">
                                         <ExternalLink className="w-4 h-4" />
-                                        Open sign-in page
+                                        {tCommon('openSignInPage')}
                                     </a>
                                     <button onClick={() => fetchAccounts()}
                                         className="block w-full py-2 text-sm text-gray-600 hover:text-gray-900 border border-gray-200 rounded-lg">
-                                        I&apos;ve completed sign-in — refresh list
+                                        {t('signedInRefresh')}
                                     </button>
                                 </>
-                            ) : currentUser?.role === 'admin' ? (
+                            ) : currentUser?.role === 'admin' && oauthApp && fields ? (
                                 <>
                                     <p className="text-sm text-gray-600">
-                                        OAuth is not configured for {providerOpt.name}. Enter Client ID and Client Secret below, then save and retry.
+                                        {t('notConfiguredAdmin', { provider: providerOpt.name, vendor: oauthApp.vendor })}
                                     </p>
-                                    {provider === 'google_drive' && (
-                                        <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800">
-                                            <ExternalLink className="w-4 h-4" />
-                                            Where to get Google OAuth credentials
-                                        </a>
-                                    )}
-                                    {provider === 'onedrive' && (
-                                        <a href="https://portal.azure.com/#blade/Microsoft_AAD_RegisteredApps/ApplicationsListBlade" target="_blank" rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800">
-                                            <ExternalLink className="w-4 h-4" />
-                                            Where to get Microsoft OAuth credentials
-                                        </a>
-                                    )}
-                                    {provider === 'dropbox' && (
-                                        <a href="https://www.dropbox.com/developers/apps" target="_blank" rel="noopener noreferrer"
-                                            className="inline-flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800">
-                                            <ExternalLink className="w-4 h-4" />
-                                            Where to get Dropbox App credentials
-                                        </a>
-                                    )}
+                                    <a href={oauthApp.href} target="_blank" rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800">
+                                        <ExternalLink className="w-4 h-4" />
+                                        {t('credentialsLink', { vendor: oauthApp.vendor })}
+                                    </a>
                                     <div className="space-y-3">
-                                        {provider === 'google_drive' && (
-                                            <>
-                                                <div>
-                                                    <label className="block text-sm font-medium text-gray-700 mb-1">Google Client ID</label>
-                                                    <input type="text" value={oauthGoogleId} onChange={e => { setOauthGoogleId(e.target.value); setAdminSaveStatus('idle'); }}
-                                                        placeholder="xxx.apps.googleusercontent.com"
-                                                        className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-sm font-medium text-gray-700 mb-1">Google Client Secret</label>
-                                                    <input type="password" value={oauthGoogleSecret} onChange={e => { setOauthGoogleSecret(e.target.value); setAdminSaveStatus('idle'); }}
-                                                        className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-                                                </div>
-                                            </>
-                                        )}
-                                        {provider === 'onedrive' && (
-                                            <>
-                                                <div>
-                                                    <label className="block text-sm font-medium text-gray-700 mb-1">Microsoft Client ID</label>
-                                                    <input type="text" value={oauthMicrosoftId} onChange={e => { setOauthMicrosoftId(e.target.value); setAdminSaveStatus('idle'); }}
-                                                        className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-sm font-medium text-gray-700 mb-1">Microsoft Client Secret</label>
-                                                    <input type="password" value={oauthMicrosoftSecret} onChange={e => { setOauthMicrosoftSecret(e.target.value); setAdminSaveStatus('idle'); }}
-                                                        className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-                                                </div>
-                                            </>
-                                        )}
-                                        {provider === 'dropbox' && (
-                                            <>
-                                                <div>
-                                                    <label className="block text-sm font-medium text-gray-700 mb-1">Dropbox App Key</label>
-                                                    <input type="text" value={oauthDropboxId} onChange={e => { setOauthDropboxId(e.target.value); setAdminSaveStatus('idle'); }}
-                                                        className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-                                                </div>
-                                                <div>
-                                                    <label className="block text-sm font-medium text-gray-700 mb-1">Dropbox App Secret</label>
-                                                    <input type="password" value={oauthDropboxSecret} onChange={e => { setOauthDropboxSecret(e.target.value); setAdminSaveStatus('idle'); }}
-                                                        className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
-                                                </div>
-                                            </>
-                                        )}
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-1">{fields.idLabel}</label>
+                                            <input type="text" value={fields.id} onChange={e => { fields.setId(e.target.value); setAdminSaveStatus('idle'); }}
+                                                placeholder={oauthApp.idPlaceholder}
+                                                className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
+                                        </div>
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700 mb-1">{fields.secretLabel}</label>
+                                            <input type="password" value={fields.secret} onChange={e => { fields.setSecret(e.target.value); setAdminSaveStatus('idle'); }}
+                                                className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
+                                        </div>
                                     </div>
                                     <div className="flex items-center gap-2 flex-wrap">
                                         <button onClick={handleSaveAdminOAuth} disabled={adminSaveStatus === 'saving'}
                                             className="px-4 py-2 rounded-xl text-sm font-medium bg-gray-900 text-white hover:bg-gray-800 disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none">
-                                            {adminSaveStatus === 'saving' ? <Loader2 className="w-4 h-4 animate-spin inline" /> : 'Save'}
+                                            {adminSaveStatus === 'saving' ? <Loader2 className="w-4 h-4 animate-spin inline" /> : tCommon('save')}
                                         </button>
                                         {adminSaveStatus === 'ok' && (
                                             <button onClick={() => { setError(''); handleChooseProvider(provider); }}
                                                 className="px-4 py-2 rounded-xl text-sm font-medium border border-gray-300 text-gray-700 hover:bg-gray-50">
-                                                Retry sign-in
+                                                {t('retrySignIn')}
                                             </button>
                                         )}
-                                        {adminSaveStatus === 'ok' && <span className="text-sm text-green-600">Saved.</span>}
-                                        {adminSaveStatus === 'fail' && <span className="text-sm text-red-600">Failed to save.</span>}
+                                        {adminSaveStatus === 'ok' && <span className="text-sm text-green-600">{t('saved')}</span>}
+                                        {adminSaveStatus === 'fail' && <span className="text-sm text-red-600">{t('saveFailed')}</span>}
                                     </div>
                                 </>
                             ) : (
                                 <div className="flex flex-col gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-4">
                                     <div className="flex items-center gap-2">
                                         <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                                        <span className="font-medium">OAuth not configured</span>
+                                        <span className="font-medium">{t('notConfiguredTitle')}</span>
                                     </div>
-                                    <p>
-                                        Please ask your administrator to configure OAuth for {providerOpt.name}.
-                                    </p>
+                                    <p>{t('askAdmin', { provider: providerOpt.name })}</p>
                                 </div>
                             )}
                         </div>
@@ -550,31 +526,30 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
 
                     {currentStep === 1 && provider === 'nextcloud' && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Connect Nextcloud</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('nextcloudHeading')}</h3>
                             <p className="text-sm text-gray-600 bg-gray-50 p-3 rounded-lg border border-gray-200">
-                                Enter your Nextcloud server URL and an <strong>app password</strong>.
-                                Create one in Nextcloud under Settings &rarr; Security &rarr; Devices &amp; sessions.
+                                {t.rich('nextcloudIntro', { strong: (chunks) => <strong>{chunks}</strong> })}
                             </p>
                             <a href="https://docs.nextcloud.com/server/stable/user_manual/en/user_2fa.html#device-tokens" target="_blank" rel="noopener noreferrer"
                                 className="inline-flex items-center gap-2 text-sm text-blue-600 hover:text-blue-800">
                                 <ExternalLink className="w-4 h-4" />
-                                Where to create an app password
+                                {t('appPasswordLink')}
                             </a>
                             <div className="space-y-3">
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Server URL</label>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">{t('serverUrl')}</label>
                                     <input type="url" value={webdavUrl} onChange={e => setWebdavUrl(e.target.value)}
                                         placeholder="https://cloud.example.com"
                                         className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
                                 </div>
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">{t('username')}</label>
                                     <input type="text" value={webdavUser} onChange={e => setWebdavUser(e.target.value)}
-                                        placeholder="your-username"
+                                        placeholder={t('usernamePlaceholder')}
                                         className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
                                 </div>
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700 mb-1">App Password</label>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">{t('appPassword')}</label>
                                     <input type="password" value={webdavPass} onChange={e => setWebdavPass(e.target.value)}
                                         placeholder="••••••••"
                                         className="w-full px-4 py-3 rounded-xl border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400" />
@@ -585,20 +560,17 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
 
                     {currentStep === 1 && provider === 'icloud' && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Apple iCloud Drive</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{ICLOUD_DRIVE}</h3>
                             <p className="text-sm text-gray-600 bg-amber-50 p-4 rounded-xl border border-amber-200">
-                                iCloud Drive sync works by reading and writing directly to your local iCloud Drive folder on macOS.
-                                Apple handles the cloud sync automatically. This only works on <strong>macOS</strong> with iCloud Drive enabled.
+                                {t.rich('icloudBody', { strong: (chunks) => <strong>{chunks}</strong> })}
                             </p>
-                            <p className="text-sm text-gray-500">
-                                A &quot;VAF Sync&quot; folder will be created in your iCloud Drive.
-                            </p>
+                            <p className="text-sm text-gray-500">{t('icloudFolder')}</p>
                         </div>
                     )}
 
                     {currentStep === 1 && !provider && (
                         <div className="space-y-4">
-                            <p className="text-sm text-gray-600">Choose a provider to connect.</p>
+                            <p className="text-sm text-gray-600">{t('chooseProvider')}</p>
                             <div className="flex flex-wrap gap-2">
                                 {PROVIDER_OPTIONS.map((p) => {
                                     const Icon = p.icon;
@@ -629,7 +601,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                     {currentStep === 2 && (
                         <div className="space-y-6">
                             {accounts.length === 0 ? (
-                                <p className="text-gray-500 text-sm">No cloud accounts connected yet. Use Back to add one.</p>
+                                <p className="text-gray-500 text-sm">{t('noAccounts')}</p>
                             ) : (
                                 <ul className="space-y-2">
                                     {accounts.map((a) => {
@@ -645,21 +617,25 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                                                         <div>
                                                             <span className="font-medium text-gray-900">{a.display_name || a.account_id}</span>
                                                             <span className="ml-2 text-xs text-gray-500">{opt?.name || a.provider}</span>
-                                                            <p className="text-xs text-gray-400">Last sync: {formatAgo(a.last_synced_at)}</p>
+                                                            <p className="text-xs text-gray-400">
+                                                                {a.last_synced_at
+                                                                    ? t('lastSync', { when: agoPhrase(a.last_synced_at, Date.now(), locale) })
+                                                                    : t('neverSynced')}
+                                                            </p>
                                                         </div>
                                                     </div>
                                                     <div className="flex items-center gap-2">
                                                         <button onClick={() => handleTriggerSync(a.account_id)}
                                                             disabled={syncLoading === a.account_id}
                                                             className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-                                                            title="Sync now">
+                                                            aria-label={t('syncNow')} title={t('syncNow')}>
                                                             {syncLoading === a.account_id
                                                                 ? <Loader2 className="w-4 h-4 animate-spin text-gray-400" />
                                                                 : <RefreshCw className="w-4 h-4 text-gray-500" />}
                                                         </button>
                                                         <button onClick={() => handleRemoveAccount(a.account_id)}
                                                             className="p-2 hover:bg-red-50 rounded-lg transition-colors group"
-                                                            title="Disconnect">
+                                                            aria-label={t('disconnect')} title={t('disconnect')}>
                                                             <Trash2 className="w-4 h-4 text-gray-400 group-hover:text-red-500" />
                                                         </button>
                                                     </div>
@@ -672,7 +648,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                             <button
                                 onClick={() => { setCurrentStep(1); setError(''); setProvider(''); }}
                                 className="w-full py-2 rounded-xl border border-gray-200 text-sm font-medium text-gray-700 hover:bg-gray-50">
-                                Add another account
+                                {accounts.length ? t('addAnother') : t('addAccount')}
                             </button>
                         </div>
                     )}
@@ -688,7 +664,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                             currentStep === 0 ? "text-gray-300 cursor-not-allowed" : "text-gray-600 hover:bg-gray-200"
                         )}>
                         <ChevronLeft className="w-4 h-4" />
-                        Back
+                        {tCommon('back')}
                     </button>
 
                     {currentStep < STEPS.length - 1 ? (
@@ -700,8 +676,8 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                                 !isNextDisabled ? "bg-gray-900 hover:bg-gray-800 text-white dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none" : "bg-gray-200 text-gray-400 cursor-not-allowed"
                             )}>
                             {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                            {currentStep === 1 && provider === 'nextcloud' ? 'Connect' :
-                             currentStep === 1 && provider === 'icloud' ? 'Enable' : 'Next'}
+                            {currentStep === 1 && provider === 'nextcloud' ? t('connect') :
+                             currentStep === 1 && provider === 'icloud' ? t('enable') : tCommon('next')}
                             <ChevronRight className="w-4 h-4" />
                         </button>
                     ) : (
@@ -709,7 +685,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                             onClick={handleFinish}
                             className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium bg-green-500 hover:bg-green-600 text-white transition-colors">
                             <CheckCircle2 className="w-4 h-4" />
-                            Finish
+                            {t('finish')}
                         </button>
                     )}
                 </div>

@@ -124,6 +124,9 @@ _LITERALS = (
     "Install Link",
     "Authorization Flow",
     "Public Bot",
+    # The folder VAF creates in the cloud (`SYNC_FOLDER_NAME` in vaf/cloud/base.py): the reader
+    # looks for it by this name.
+    "VAF Sync",
 )
 
 
@@ -171,7 +174,8 @@ _DASHES = {"\u2014": "em dash", "\u2015": "horizontal bar", "\u2013": "en dash",
 # inside another one, for a sweep that reached part of a top-level namespace.
 _DASH_SWEPT_NAMESPACES = [
     (locale, namespace)
-    for namespace in ("onboarding", "settings.botSetup", "settings.telegramWizard", "settings.discordWizard")
+    for namespace in ("onboarding", "settings.botSetup", "settings.telegramWizard", "settings.discordWizard",
+                      "settings.cloudWizard")
     for locale in ("de", "en")
 ]
 
@@ -748,7 +752,7 @@ _HARDCODED_COPY_DEBT = {
     "web/components/TrainingDashboard.tsx": 6,
     "web/components/connections/CalendarSetupWizard.tsx": 4,
     "web/components/connections/CloudDashboard.tsx": 15,
-    "web/components/connections/CloudSetupWizard.tsx": 26,
+    "web/components/connections/CloudSetupWizard.tsx": 0,
     "web/components/connections/ConnectionsPanel.tsx": 3,
     "web/components/connections/ContactsDashboard.tsx": 0,
     "web/components/connections/DiscordDashboard.tsx": 0,
@@ -840,7 +844,7 @@ _HARDCODED_ERROR_DEBT = {
     "web/components/NotificationsModal.tsx": 2,
     "web/components/connections/CalendarSetupWizard.tsx": 2,
     "web/components/connections/CloudDashboard.tsx": 6,
-    "web/components/connections/CloudSetupWizard.tsx": 8,
+    "web/components/connections/CloudSetupWizard.tsx": 0,
     "web/components/connections/GitHubDashboard.tsx": 1,
     "web/components/connections/TelegramSetupWizard.tsx": 0,
     "web/components/connections/WhatsAppDashboard.tsx": 0,

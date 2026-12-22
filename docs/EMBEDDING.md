@@ -3361,7 +3361,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
 | `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
 | `coder_state` | `fileTree`, `git`, `diffs`, `tasks`, `loop`, `taskProgress`, `linterOk`, `projectName`, `projectPath`, `activity`, `guards`, `phases` | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
-| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account). The same window's lines also come from VAF's spawn in the parent of a piped sub-agent (running, completed, an exit with an error), from the research agent's progress, and from `vaf subagent run` (its completion and its error) |
+| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`, and `taskId` when the line belongs to a task) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account). The same window's lines also come from VAF's spawn in the parent of a piped sub-agent (running, completed, an exit with an error), from the research agent's progress, and from `vaf subagent run` (its completion and its error) |
 | `subagent_output` | `taskId`, `agentType`, `status` (`completed` \| `failed` \| `timeout`), `output` | VAF's chat runner delivered a finished sub-agent's result to the chat of `session_id`: its output (at most 8000 characters), the error, or a fixed line for a stop or a timeout |
 | `research_state` | `topic`, `stage`, `sections`, `sectionsHtml`, `sources`, `wordsTarget`, `loop` | the research report grew or its step changed (the plan, a step, a section and its word count, a source, the end: `Completed`, or `Stopped` for a run that ended early) |
 | `document_state` | `title`, `format`, `docType`, `stage`, `sections`, `sectionsHtml`, `placeholders`, `wordsTarget`, `savePath`, `loop` | the document grew |
@@ -3378,7 +3378,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `stats` | `stats`: `used`, `total`, `percent` (0 to 100), `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner and VAF's terminal: the context figures before (without the two token counts) and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts). The terminal sends none without a chat |
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
 | `model_download_progress` | `repo_id`, `progress_pct`, `bytes_done`, `bytes_total`, `speed_str` | VAF's download of a local model (a GGUF, or a model for its vLLM engine) is running: twice a second while bytes arrive. No chat and no account: the machine's, like `model_state` |
-| `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download | that download ended, also when it failed or was cancelled; no chat and no account. After the download's last progress event: when a listener still holds that one, the end follows on a thread of its own once it is delivered, or after 60 seconds at most, so a listener that never returns cannot hold the end back (then that progress event reaches the listeners behind it after the end) |
+| `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download. VAF's own `/ws` answer to a `download_model` command it refused, or whose download failed, adds `error` and `code`; the port event never carries them | that download ended, also when it failed or was cancelled; no chat and no account. After the download's last progress event: when a listener still holds that one, the end follows on a thread of its own once it is delivered, or after 60 seconds at most, so a listener that never returns cannot hold the end back (then that progress event reaches the listeners behind it after the end) |
 | `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). Its stamp names that chat and the turn (`turn_id`), never an account or a room. No web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
 | `coder_output` | `runId` (one per run) and `kind` with its fields: `start` (`task`), `line` (`line`: what the coder says, without its reasoning), `action` (`action`), `loop` (`loop`), `task` (`task`), `file` (`name`, `status`, `size`), `file_status` (`name`, and `status` and `size` when they changed), `preview` (`file`, `language`, `code`, `firstLine`: the last 25 lines of the code being written, at most 6000 characters, and the number of the first of them), `tasks` (`tasks`: the plan as rows of `title` and `status`, `running` for the task being worked on; sent whenever the rows changed), `response` (a model response starts), `stream_end`, `partial` (`text`: the line the model is typing) and `end` | what the coding agent shows while it runs, one event per step, with or without a chat; `start` comes first and `end` last, on every way the run ends. VAF's terminal paints its panel from it. No web socket frame: VAF's web interface sends nothing for it (its Sub-Agent window shows `coder_state`) |
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
@@ -3402,23 +3402,27 @@ and a `turnId`, and on `agent_message_update`, `agent_message_append` and
 browser would get is these fields under this type.
 
 The ten live views (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows.
-For eight of them (`coder_state`, `research_state`, `document_state`, `librarian_state`,
-`browser_state`, `learn_state`, `browser_frame_update`, `browser_step_update`) the top-level
-fields in the table are declared (`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal
-module like the type set). What sits inside those fields is described in
+For nine of them (`coder_state`, `research_state`, `document_state`, `librarian_state`,
+`browser_state`, `learn_state`, `browser_frame_update`, `browser_step_update`,
+`subagent_update`) the top-level fields in the table are declared
+(`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set). What sits
+inside those fields is described in
 [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change
-with the view. The other two views, `subagent_update` and `browser_interactive_state`, are
-not declared yet: their `data` is whatever that view shows.
+with the view. The tenth, `browser_interactive_state`, is not declared yet: its payload is
+also the lease manager's answer to a start or a stop, so its `data` is whatever that view
+shows.
 
-Three other events have declared fields too (`vaf.core.agent_events.VAF_EVENT_FIELDS`,
-internal as well): `speaker_confirm_pending` and `model_download_progress`, whose fields are
-in the table above, and the sink's `gate_required`, whose fields are in the event table of
+Eight other events have declared fields too (`vaf.core.agent_events.VAF_EVENT_FIELDS`,
+internal as well): `speaker_confirm_pending`, `model_download_progress`,
+`model_download_done` and the four Workflow Runtime events (`workflow_start`,
+`workflow_update`, `workflow_output_stream`, `workflow_done`), whose fields are in the table
+above, and the sink's `gate_required`, whose fields are in the event table of
 [OBSERVABILITY.md](OBSERVABILITY.md#event-types). Each declared set is every key some
 producer of the type builds; a producer may send fewer (the confirmation store's fallback
-question has only `gate_id`, `tool` and `reason`, and on `/ws` the download frames VAF's web
-server sends for a download it started itself have no `repo_id`). Every declared field, of
-a view or an event, is versioned with the `/ws` protocol: a field removed or renamed is a
-break.
+question has only `gate_id`, `tool` and `reason`, on `/ws` the download frames VAF's web
+server sends for a download it started itself have no `repo_id`, and a download's end on the
+port has no `error` or `code`). Every declared field, of a view or an event, is versioned with
+the `/ws` protocol: a field removed or renamed is a break.
 
 The session view commands (the ten rows from `workflow_start` on) are masked like every
 event, in the process that publishes them: a password the person typed in the chat arrives as

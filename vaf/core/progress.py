@@ -143,8 +143,8 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # against this list (generated into web/lib/wsProtocol.ts by scripts/wire_contract.py: the
 # five Sub-Agent window views and `learn_state`) the web build fails too. A removed or renamed
 # field is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The
-# other two live views (`subagent_update`, `browser_interactive_state`) declare no fields yet,
-# because their producers pass built or copied dicts that a guard cannot read field by field.
+# other live view, `browser_interactive_state`, declares no fields yet, because its payload is
+# also the lease manager's return value, which the web server spreads into its direct reply.
 VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "coder_state": frozenset({
         "activity", "diffs", "fileTree", "git", "guards", "linterOk", "loop", "phases",
@@ -169,6 +169,13 @@ VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     }),
     "browser_frame_update": frozenset({"frame", "timestamp", "url"}),
     "browser_step_update": frozenset({"line"}),
+    # Two feeds under one type: the coder's live editor (`file`, `code`) and a Sub-Agent
+    # window's status line (the chat runner, the spawn in the parent, the research agent's
+    # progress and `vaf subagent run`).
+    "subagent_update": frozenset({
+        "agentName", "code", "file", "model", "presence", "provider", "status", "steps",
+        "taskId",
+    }),
 })
 
 

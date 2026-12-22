@@ -154,9 +154,13 @@ def _unreadable_of(text: str) -> list:
     return [match.group(0) for match in _UNREADABLE.finditer(_code_text(text))]
 
 
-# What a page branch may read beside the declared fields: the routing stamps of the web
-# interface and the page's own marker for a replayed frame.
-PAGE_EXTRAS = frozenset({"sessionId", "roomId", "replay"})
+# The routing stamps of the web interface and the server: no declared set holds one
+# (tests/test_frame_payload_fields.py), and a server's own frame that stamps one itself
+# (`workflow_run_state`) is checked without it.
+ROUTING_KEYS = frozenset({"sessionId", "roomId"})
+# What a page branch may read beside the declared fields: the routing stamps and the page's
+# own marker for a replayed frame.
+PAGE_EXTRAS = ROUTING_KEYS | {"replay"}
 
 
 def page_reads(kind: str) -> set:
@@ -188,6 +192,15 @@ PAGE_UNREAD = {
     # time (the live replay, vaf/harness/live_view.py, stores the event and reads only the
     # frame's size).
     "browser_frame_update": frozenset({"timestamp"}),
+    # The window shows the model beside the status line, never the provider. Steps are keyed by
+    # their own `id`, and the window follows the chat's feed, not a task id.
+    "subagent_update": frozenset({"provider", "taskId"}),
+    # The panel shows the run's outcome as a state; a failure's text reaches the chat through
+    # the run's own result. The panel holds one run per page and the frame is routed by chat:
+    # the web listener needs `workflowId` to send it at all (`_REQUIRED_FIELD`).
+    "workflow_done": frozenset({"error", "workflowId"}),
+    # The same routing reason: one run per page, the frame routed by chat.
+    "workflow_output_stream": frozenset({"workflowId"}),
 }
 
 
@@ -271,6 +284,14 @@ def _callee(call: ast.Call) -> str:
     return getattr(func, "id", "") or ast.unparse(func)
 
 
+def producer_callees(kind: str, not_producers=frozenset(), files=None) -> frozenset:
+    """The `(file, callee)` of every rule-(b) site of `kind` (a call that names the kind with a
+    dict literal right after it), from the same scan as ``frame_producers``: the callables a
+    payload reaches the port through, for a guard that pins them."""
+    return _scan(kind, frozenset(not_producers),
+                 None if files is None else frozenset(files))[2]
+
+
 def frame_producers(kind: str, not_producers=frozenset(), files=None):
     """Every site under vaf/ (or only `files`, paths relative to the repo) that builds a frame
     of `kind`, as `(sites, excused)`: `sites` is a list of `("<file>:<line>", keys)`, `excused`
@@ -291,14 +312,15 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None):
     found only by the literal it copies; and a type held in a name (`{"type": _KIND}`, `kind =
     "<kind>"; publish(None, kind, payload)`) is not recognised as the kind at all."""
     return _scan(kind, frozenset(not_producers),
-                 None if files is None else frozenset(files))
+                 None if files is None else frozenset(files))[:2]
 
 
 @functools.lru_cache(maxsize=None)
 def _scan(kind: str, not_producers: frozenset, files) -> tuple:
-    """``frame_producers``, once per argument set: the trees are parsed once, so the answer
-    cannot change within a run. A scan that raises is not cached and raises again."""
-    sites, excused, problems, seen = [], set(), [], set()
+    """``frame_producers`` and ``producer_callees``, once per argument set, as `(sites,
+    excused, callees)`: the trees are parsed once, so the answer cannot change within a run. A
+    scan that raises is not cached and raises again."""
+    sites, excused, callees, problems, seen = [], set(), set(), [], set()
     for path, tree in _trees():
         rel = path.relative_to(ROOT).as_posix()
         if files is not None and rel not in files:
@@ -320,6 +342,7 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
                     if isinstance(after, ast.Dict):
                         seen.add(id(after))
                         sites.append((where, _literal_keys(after, where, problems)))
+                        callees.add((rel, _callee(node)))
                     elif (rel, _callee(node)) in not_producers:
                         excused.add((rel, _callee(node)))
                     else:
@@ -346,4 +369,5 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
                                         "the scan does not follow; bind it to a plain name")
                 sites.append((where, keys))
     assert not problems, "\n".join(problems)
-    return tuple((where, frozenset(keys)) for where, keys in sites), frozenset(excused)
+    return (tuple((where, frozenset(keys)) for where, keys in sites), frozenset(excused),
+            frozenset(callees))

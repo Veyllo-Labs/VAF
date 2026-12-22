@@ -486,12 +486,20 @@ name the snapshot's digest.
 - **Named boundary:** the payload fields are declared in the registry only for the frames the
   page rebuilds field by field whose producers build literal payloads: the live views
   `coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-  `learn_state`, `browser_frame_update` and `browser_step_update` (`VAF_LIVE_VIEW_FIELDS`), the
-  events `gate_required`, `model_download_progress` and `speaker_confirm_pending`
-  (`VAF_EVENT_FIELDS`), and the server's `maintenance_progress` (`SERVER_OWN_PAYLOAD_FIELDS`),
-  recorded in the snapshot's `payload_fields`. Every other type's fields are described here,
-  not declared: their producers pass built or copied dicts (a `data` parameter, `dict(payload)`,
-  a `**` spread, a send wrapper) whose keys a guard cannot read, or nest shapes of their own.
+  `learn_state`, `browser_frame_update`, `browser_step_update` and `subagent_update`
+  (`VAF_LIVE_VIEW_FIELDS`), the events `gate_required`, `model_download_progress`,
+  `model_download_done`, `speaker_confirm_pending`, `workflow_start`, `workflow_update`,
+  `workflow_output_stream` and `workflow_done` (`VAF_EVENT_FIELDS`), and the server's
+  `maintenance_progress`, `workflow_run_state` and `workflow_error`
+  (`SERVER_OWN_PAYLOAD_FIELDS`), recorded in the snapshot's `payload_fields`. The workflow
+  frames' producers publish through wrappers that take `(event_type, data)` and add only the
+  chat; the guard (`tests/test_frame_payload_fields.py`) pins each as passing `data` on
+  unchanged and reads the literals at their calls. The one live view left undeclared is
+  `browser_interactive_state`: its payload is also the lease manager's return value of a start
+  or a stop, which the server spreads into its direct reply, so no call site holds its
+  literal. Every other type's fields are described here, not declared: their producers pass
+  built or copied dicts (a `data` parameter, `dict(payload)`, a `**` spread) whose keys a guard
+  cannot read, or nest shapes of their own.
 - **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
   `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
   `vaf.UI_EVENT_TYPES`, and one that is no frame is named in `NOT_ON_THE_WIRE`, today
@@ -789,7 +797,7 @@ name the snapshot's digest.
   installation profile forbids local inference. Without `filename` it downloads the smallest
   GGUF in the repo. It streams `model_download_progress`
   (`{ progress_pct, bytes_done, bytes_total, speed_str }`) and ends with `model_download_done`
-  (`{ success, error, models }`); every refusal is a `model_download_done` with
+  (`{ success, error, code, models }`); every refusal is a `model_download_done` with
   `success: false`. `cancel_model_download` (no payload) cancels this socket's own download.
   Any other running download (the first-run GGUF, a vLLM model of an engine switch) can be
   cancelled only by an admin. It is never answered: a refused cancel is silent.
@@ -822,7 +830,7 @@ name the snapshot's digest.
   `name` and at least one step are required. The replies are `workflow_created`,
   `workflow_updated` or `workflow_deleted` (`{ workflow_id }`), followed by a fresh
   `workflows_list` to this socket only. A non-admin and every failure get `workflow_error`
-  (`{ error }`).
+  (`{ error, code }`).
 - **Skills:** `get_skills` (no payload) is answered for every account with `skills_list`
   (`{ skills }`). An admin gets every skill, invalid ones included, each with its SKILL.md
   `source` and `can_manage: true`. Any other account gets only the skills shared with its scope,
@@ -1043,6 +1051,9 @@ name the snapshot's digest.
   more, NOT that the run succeeded or failed. The panel must never turn it into either -
   it does not know the outcome, and the real result is in the chat message. `unknown`
   means the question could not be answered for this connection and nothing is changed.
+- `workflow_error`: `{ error, code }`, the server's own answer to `create_workflow`,
+  `update_workflow` and `delete_workflow` for a non-admin or a refused or failed write, on the
+  asking socket only; `code` is one of the error codes above.
 - **Live call (voice agent):** client sends `voice_call_start` / `voice_call_turn` / `voice_call_end` / `voice_call_speak`; server answers `voice_call_reply` / `voice_call_error` / `speaker_enroll_tts`, and sends `voice_call_wait` (`{ resource, position, eta_ms, waited_ms }`) while a turn or its TTS waits in a speech queue. `voice_call_error` with `error: "busy"` (plus `resource`, `reason`, `waited_ms`, `text`, `audio`) is the honest busy; `voice_call_reply.tts_busy` marks a reply sent without audio (no TTS slot, or no audio within the line's budget). These are read by `VoiceCallLayer.tsx` on its own listener, not through `page.tsx`. Enrollment uses the `speaker_enroll_*` / `speaker_profile_*` family. Payloads, guards and the delegation protocol are documented in [VOICE_AGENT.md](../agents/VOICE_AGENT.md). With `voice_semantic_endpoint_enabled` on, the client additionally streams `voice_call_chunk` (16 kHz mono int16 PCM, base64, ~100 ms frames, ~43 kB/s while actively listening, never while muted) and `voice_call_reset` (mute toggled - drop server stream state); the server may push `voice_turn_end {reason}` proposing the endpoint, which triggers the same stop the browser's silence timer would - the timer always remains the fallback. `voice_call_turn` and `voice_call_reply` carry a `timings` object (per-stage latency in ms: browser `endpoint_wait`/`encode`, server `gate`/`stt`/`speaker`/`policy`/`llm`/`tts`).
 
 - `session_list`: available sessions. The Veyllo App room's row comes first while a device is
@@ -1167,7 +1178,7 @@ name the snapshot's digest.
 - `stats`: token/usage metrics (used/total, percent 0 to 100; can include input/output from API). Filtered by session when `sessionId` is set. Published by the runner and the terminal on the event port (one builder, `agent_events.context_stats`); the runner's copies at an agent's start and after RELOAD_CONFIG name no chat and reach every connection, and the terminal sends none without a chat.
 - `status_update`: `status` (`thinking` or `idle`) of the chat of `sessionId`, and `latest_state["status"]` on the server, which a `history_update` of the registered agent's chat carries as `currentStatus`. Published by the terminal on the event port (above); the listener sends none without a chat. No component reads the frame itself.
 - `context_status`: detailed context stats (tokens, max_tokens, percent, system/history/tools breakdown, compaction progress). Published by the agent as an event; the web listener sends it only to connections subscribed to that session, so the context bar stays correct per tab, and drops one without a session.
-- `subagent_update`: sub-agent window payload. Besides the sub-agents' own live view (below), the runner's drain publishes the window of each chat with a running sub-agent on the port: per finished result its status line (Completed, Stopped/Cancelled, Failed, Timed out), stamped with the account of the chat it loaded, and once a second the running tasks with their heartbeat age, then "Completed" for 15 s, then "Idle", stamped with no account (outside a turn the agent's account is the last turn's). The same window's lines also come from VAF's spawn in the parent of a piped child (running, completed, an exit with an error), from the research agent's progress and from `vaf subagent run` (its completion and its error), each published on the port; in a sub-agent child the web listener relays them like every live view.
+- `subagent_update`: sub-agent window payload: `agentName`, `status`, `presence`, `provider`, `model`, `steps` and `taskId` (when the line belongs to a task) for a window's status line, `file` and `code` for the coding agent's live editor (below). Besides the sub-agents' own live view (below), the runner's drain publishes the window of each chat with a running sub-agent on the port: per finished result its status line (Completed, Stopped/Cancelled, Failed, Timed out), stamped with the account of the chat it loaded, and once a second the running tasks with their heartbeat age, then "Completed" for 15 s, then "Idle", stamped with no account (outside a turn the agent's account is the last turn's). The same window's lines also come from VAF's spawn in the parent of a piped child (running, completed, an exit with an error), from the research agent's progress and from `vaf subagent run` (its completion and its error), each published on the port; in a sub-agent child the web listener relays them like every live view.
 - `subagent_output`: final sub-agent output block (`taskId`, `agentType`, `status`, `output`, the output cut at 8000 characters; a credential of the chat that the cut would split is cut off whole, so no first part of it shows). Published by the runner's drain on the port when it delivers a result, for the chat the result's record names; the web listener sends it to that chat with `_push_session_update` (the `memory_learning` branch), never without a chat and never when the masking withheld its `output`. Like every port event it is masked: a password typed in the chat that the sub-agent repeats shows as `[redacted]`. It is not a live view: a block is appended, never merged, and no sub-agent child publishes one.
 - `subagent_output_stream`: live stdout/stderr lines from headless sub-agents (`taskId` and `agentType` only when known, `line`). Published on the port by VAF's spawn in the parent, from its stream thread, which runs in a copy of the spawning context so the lines of a room turn without a chat keep the producer's room; the web listener sends them to the chat with `_push_session_update`, or without a chat to the room's proven tenant, else to nobody.
 - `workflow_start` (`{ workflowId, name, steps }`), `workflow_update` (`{ stepId, status,
@@ -1250,7 +1261,7 @@ name the snapshot's digest.
 - **Workflows (admin only):** `workflow_updated` and `workflow_deleted` (`{ workflow_id }`)
   confirm `update_workflow` and `delete_workflow` (as `workflow_created` does for
   `create_workflow`), each followed by a fresh `workflows_list`; `workflow_error`
-  (`{ error }`) answers a non-admin or a refused save (a bad id, a built-in workflow).
+  (`{ error, code }`) answers a non-admin or a refused save (a bad id, a built-in workflow).
   Asking socket only; the page clears the editor's saving state or shows the error.
 - **Skills:** `skills_list` (`{ skills, error? }`) answers `get_skills` filtered by the
   account (admins also get invalid skills, `can_manage` and each skill's `source`); after
@@ -1495,7 +1506,7 @@ The model announced work and called no tool, and the chat's model-health score r
 ### 4) Sub-Agent Panel Does Not Open
 
 Expected triggers for the docked panel:
-- `subagent_update` (preferred)
+- a `subagent_update` frame (preferred)
 - `subagent_output` / `subagent_output_stream`
 - `tool_update` with sub-agent tool name (e.g., `librarian_agent`)
 - `new_log` with source/message containing "Sub-Agent"

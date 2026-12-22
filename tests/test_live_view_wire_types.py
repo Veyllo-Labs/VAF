@@ -21,9 +21,10 @@ to appear in `VAF_LIVE_VIEW_TYPES`. That set is VAF's own ten views, and it is
 what the guard can check; a third party declares their own type and ships their own
 consumer, which this repo cannot see.
 
-THE FIELDS, ONE LEVEL DOWN. For the eight views the page rebuilds field by field
+THE FIELDS, ONE LEVEL DOWN. For the nine views the page rebuilds field by field
 (`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-`learn_state`, `browser_frame_update`, `browser_step_update`) the field list is declared too,
+`learn_state`, `browser_frame_update`, `browser_step_update`, `subagent_update`) the field
+list is declared too,
 `VAF_LIVE_VIEW_FIELDS`, and the second half of this file pins every copy of it: the producers'
 literal payloads, the page branch's `data.<field>` reads, the page's DeclaredView state types,
 the terminal panels' reads, the bridge model's typed overlap and the two docs. The page
@@ -152,7 +153,7 @@ def test_one_relay_for_the_live_views() -> None:
 
 # ── the declared payload fields of the live views ───────────────────────────
 #
-# `VAF_LIVE_VIEW_FIELDS` is the field list of the eight views the page rebuilds key by key.
+# `VAF_LIVE_VIEW_FIELDS` is the field list of the nine views the page rebuilds key by key.
 # Every copy of that list is pinned to it below: the producers (by their literal payload), the
 # page's rebuild (by its `data.<field>` reads), the page's state types (DeclaredView, checked
 # by the TypeScript build and by tests/test_live_view_fields_web.py), the terminal panels'
@@ -180,6 +181,8 @@ _DECLARED = {
     "learn_state": {"batch", "batchesTotal", "docName", "docTag", "phase"},
     "browser_frame_update": {"frame", "timestamp", "url"},
     "browser_step_update": {"line"},
+    "subagent_update": {"agentName", "code", "file", "model", "presence", "provider", "status",
+                        "steps", "taskId"},
 }
 # The state view of each declared type in SubAgentWindow.tsx; learn_state lives in the page.
 _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchViewState",
@@ -187,8 +190,9 @@ _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchVie
                  "browser_state": "BrowserViewState"}
 
 
-def test_the_declared_fields_are_the_eight_views() -> None:
-    """MUTATION: add "elapsed" to coder_state in vaf/core/progress.py - red."""
+def test_the_declared_fields_are_the_nine_views() -> None:
+    """MUTATIONS: add "elapsed" to coder_state, or to subagent_update, in vaf/core/progress.py -
+    red."""
     import types
 
     import vaf
@@ -200,7 +204,10 @@ def test_the_declared_fields_are_the_eight_views() -> None:
     assert {kind: set(fields) for kind, fields in VAF_LIVE_VIEW_FIELDS.items()} == _DECLARED
     assert all(isinstance(fields, frozenset) for fields in VAF_LIVE_VIEW_FIELDS.values())
     assert set(VAF_LIVE_VIEW_FIELDS) <= VAF_LIVE_VIEW_TYPES
-    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 58
+    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 67
+    # Named boundary (progress.py, above the declaration): its payload is also the lease
+    # manager's return value, which the web server spreads into its direct reply.
+    assert "browser_interactive_state" not in VAF_LIVE_VIEW_FIELDS
     # Named boundary (progress.py docstring): not on the facade.
     assert not hasattr(vaf, "VAF_LIVE_VIEW_FIELDS")
     assert "VAF_LIVE_VIEW_FIELDS" not in vaf.__all__
@@ -548,11 +555,12 @@ def _browser_keys() -> set:
     return _keys(returned[0], anchor)
 
 
-def _learn_keys() -> set:
-    anchor = "vaf/tools/learn_job.py run_learn_job publisher.publish({...})"
-    tree = _tree_of("vaf/tools/learn_job.py")
-    _function(tree, "run_learn_job", anchor)
-    receiver = _publisher_of(tree, "learn_state", anchor)
+def _literal_publishes(rel: str, kind: str, anchor: str) -> list:
+    """The keys of every frame the module's one `StatePublisher("<kind>")` publishes: the
+    publisher is used only as `.publish`, and every publish is a dict literal whose keys are
+    declared."""
+    tree = _tree_of(rel)
+    receiver = _publisher_of(tree, kind, anchor)
     _publisher_stays(tree, tree, receiver, anchor)
     firsts = _publish_firsts(tree, receiver)
     assert firsts, f"anchor lost: {anchor}"
@@ -561,11 +569,47 @@ def _learn_keys() -> set:
              if not isinstance(arg, ast.Dict)]
     assert not other, f"{anchor}: {receiver}.publish sends {other}, not a literal frame"
     frames = [_keys(arg, anchor) for arg in firsts]
-    union = set().union(*frames)
-    declared = set(VAF_LIVE_VIEW_FIELDS["learn_state"])
+    declared = set(VAF_LIVE_VIEW_FIELDS[kind])
     for frame in frames:
         assert frame <= declared, f"{anchor}: a frame sends undeclared keys {frame - declared}"
-    return union
+    return frames
+
+
+def _learn_keys() -> set:
+    anchor = "vaf/tools/learn_job.py run_learn_job publisher.publish({...})"
+    _function(_tree_of("vaf/tools/learn_job.py"), "run_learn_job", anchor)
+    return set().union(*_literal_publishes("vaf/tools/learn_job.py", "learn_state", anchor))
+
+
+# The files that publish `subagent_update`: the chat runner's window lines, the spawn in the
+# parent of a piped child (through its pass-through `_send_web_update`, pinned in
+# tests/test_frame_payload_fields.py), the research agent's progress, `vaf subagent run`'s
+# status line and the coder's live editor feed.
+_SUBAGENT_UPDATE_FILES = frozenset({
+    "vaf/cli/cmd/subagent.py", "vaf/core/headless_runner.py", "vaf/core/platform.py",
+    "vaf/tools/coder.py", "vaf/tools/research_agent.py",
+})
+
+
+def _subagent_update_keys() -> set:
+    """Two feeds under one type: the window's lines, literals at their calls (the generic scan
+    reads them and raises on a site it cannot read), and the coder's live editor, whose
+    `StatePublisher` publishes only literals. MUTATIONS: revert vaf/cli/cmd/subagent.py to
+    `data.update(...)` - red, naming subagent.py; add `"elapsed": 0` to the coder's
+    `_code_pub.publish({...})` - red."""
+    coder = "vaf/tools/coder.py"
+    publisher = (coder, "StatePublisher")
+    sites, excused = frame_producers("subagent_update", {publisher})
+    assert excused == {publisher}, (
+        f"anchor lost: {coder} StatePublisher('subagent_update') (excused {sorted(excused)})")
+    stray = [where for where, _ in sites if where.rsplit(":", 1)[0] not in _SUBAGENT_UPDATE_FILES]
+    assert not stray, (
+        f"subagent_update is built at {stray}, outside its anchored files; extend "
+        "_SUBAGENT_UPDATE_FILES (tests/test_live_view_wire_types.py) for the new site")
+    frames = [set(keys) for _, keys in sites]
+    frames += _literal_publishes(coder, "subagent_update",
+                                 f"{coder} _emit_live_code _code_pub.publish({{...}})")
+    return set().union(*frames)
 
 
 def _screenshot_loop_keys(kind: str):
@@ -580,20 +624,21 @@ def _screenshot_loop_keys(kind: str):
         sites, _ = frame_producers(kind, files={rel})
         assert sites, f"anchor lost: {rel} publish(None, {kind!r}, {{...}})"
         return set().union(*(site_keys for _, site_keys in sites))
-    return rel, keys
+    return frozenset({rel}), keys
 
 
-# The producer of each declared view: the file its producer sites must be in, and the
+# The producer of each declared view: the files its producer sites must be in, and the
 # function that reads the keys it builds.
 _PRODUCERS = {
-    "coder_state": ("vaf/tools/coder.py", _coder_keys),
-    "research_state": ("vaf/tools/research_agent.py", _research_keys),
-    "document_state": ("vaf/tools/document_agent.py", _document_keys),
-    "librarian_state": ("vaf/tools/librarian.py", _librarian_keys),
-    "browser_state": ("vaf/tools/browser_agent.py", _browser_keys),
-    "learn_state": ("vaf/tools/learn_job.py", _learn_keys),
+    "coder_state": (frozenset({"vaf/tools/coder.py"}), _coder_keys),
+    "research_state": (frozenset({"vaf/tools/research_agent.py"}), _research_keys),
+    "document_state": (frozenset({"vaf/tools/document_agent.py"}), _document_keys),
+    "librarian_state": (frozenset({"vaf/tools/librarian.py"}), _librarian_keys),
+    "browser_state": (frozenset({"vaf/tools/browser_agent.py"}), _browser_keys),
+    "learn_state": (frozenset({"vaf/tools/learn_job.py"}), _learn_keys),
     "browser_frame_update": _screenshot_loop_keys("browser_frame_update"),
     "browser_step_update": _screenshot_loop_keys("browser_step_update"),
+    "subagent_update": (_SUBAGENT_UPDATE_FILES, _subagent_update_keys),
 }
 
 
@@ -622,13 +667,13 @@ def test_every_producer_site_of_a_declared_view_is_anchored() -> None:
     """A second producer of a declared view would send fields no anchor reads.
     MUTATION: add StatePublisher("research_state") to another module under vaf/tools - red."""
     produced = _produced_types()
-    for kind, (rel, _) in sorted(_PRODUCERS.items()):
+    for kind, (files, _) in sorted(_PRODUCERS.items()):
         sites = produced.get(kind, [])
         assert sites, f"{kind}: no producer site found"
-        stray = [site for site in sites if site.rsplit(":", 1)[0] != rel]
+        stray = [site for site in sites if site.rsplit(":", 1)[0] not in files]
         assert not stray, (
-            f"{kind} is produced at {stray}, outside its anchored producer {rel}; the field "
-            "guard reads only the anchor, so extend _PRODUCERS for the new site")
+            f"{kind} is produced at {stray}, outside its anchored producers {sorted(files)}; "
+            "the field guard reads only the anchor, so extend _PRODUCERS for the new site")
 
 
 # The page scan's rows: a snippet, the fields it reads, whether it holds an unnamed read.
@@ -740,16 +785,22 @@ def test_the_bridge_model_overlap_is_pinned() -> None:
     """A declared field that the sub-agent bridge model also types is a loaded gun: a value of
     another type there is a ValidationError that swallows the run's whole bridge stream
     (vaf/core/progress.py, "WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN"). The two overlaps
-    today are strings on both sides: `browser_state.status`, and `browser_step_update.line`,
-    which the browser agent's sub-agent child sends over the bridge as a log record's message.
-    MUTATIONS: add `step: Optional[str] = None` or `frame: Optional[str] = None` to
-    SubAgentStreamUpdate - red."""
+    today are type-safe on both sides: `browser_state.status`, `browser_step_update.line`, which
+    the browser agent's sub-agent child sends over the bridge as a log record's message, and all
+    nine fields of `subagent_update`, the model's own reason to exist: every producer that runs
+    in a child (vaf/cli/cmd/subagent.py, vaf/tools/research_agent.py, vaf/tools/coder.py) sends
+    strings, and `steps` as a list. MUTATIONS: add `step: Optional[str] = None` or `frame:
+    Optional[str] = None` to SubAgentStreamUpdate - red; add `agentType` to the
+    subagent_update declaration and to a producer - red."""
     from vaf.harness.web_server import SubAgentStreamUpdate
 
     typed = set(SubAgentStreamUpdate.model_fields) - {"type"}
     overlap = {(kind, field) for kind, fields in VAF_LIVE_VIEW_FIELDS.items()
                for field in fields if field in typed}
-    assert overlap == {("browser_state", "status"), ("browser_step_update", "line")}, (
+    window = {("subagent_update", field) for field in (
+        "agentName", "code", "file", "model", "presence", "provider", "status", "steps",
+        "taskId")}
+    assert overlap == {("browser_state", "status"), ("browser_step_update", "line")} | window, (
         f"declared live-view fields that SubAgentStreamUpdate also types: {sorted(overlap)}. "
         "Read the progress.py docstring on the bridge's typed fields before adding one: a "
         "value of another type there drops every event of the run on the bridge lane.")

@@ -22,10 +22,10 @@ Pinned here: every field the workflow runner publishes survives the model of the
 reaches, `success` in both directions, and both models accept unknown fields instead of
 dropping them.
 """
-import ast
 import re
 from pathlib import Path
 
+from _page_frames import frame_producers
 from vaf.harness.web_server import SubAgentStreamUpdate, WorkflowUpdate
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -48,22 +48,18 @@ def _source(rel: str) -> str:
     return (_REPO / rel).read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-def _published(rel: str) -> dict:
-    """{event type: the keys of its data} for every `send_web_update("<type>", {...})`."""
-    out = {}
-    for node in ast.walk(ast.parse(_source(rel))):
-        if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "send_web_update"
-                and len(node.args) == 2 and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[1], ast.Dict)):
-            keys = {k.value for k in node.args[1].keys if isinstance(k, ast.Constant)}
-            out.setdefault(node.args[0].value, set()).update(keys)
-    return out
-
-
 def test_every_field_the_workflow_runner_publishes_survives_its_endpoint():
-    """MUTATION: drop extra="allow" from SubAgentStreamUpdate (`success` and `error` are carried
-    by it), or declare `progress` as a string - red."""
-    published = _published(_PRODUCER)
+    """The runner's keys come from the shared producer scan (tests/_page_frames.py), which
+    raises on a payload key it cannot read instead of skipping it; its wrapper
+    `send_web_update` is pinned as a pass-through in tests/test_frame_payload_fields.py.
+    MUTATIONS: drop extra="allow" from SubAgentStreamUpdate (`success` and `error` are carried
+    by it), or declare `progress` as a string - red; add a key that is no string literal to a
+    `send_web_update` call in vaf/cli/cmd/workflow.py - red, naming the line."""
+    published = {}
+    for kind in _EVENT_TYPES:
+        sites, _ = frame_producers(kind, files={_PRODUCER})
+        if sites:
+            published[kind] = set().union(*(keys for _, keys in sites))
     assert set(published) == _EVENT_TYPES, published
     for event_type, keys in published.items():
         assert keys <= set(_SAMPLE), f"{event_type}: give {keys - set(_SAMPLE)} a sample"

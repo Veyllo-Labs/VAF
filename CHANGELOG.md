@@ -142,6 +142,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `PayloadType` and `PayloadField`; `DeclaredView` keeps its name), and the test suite fails
   when the page does not pass on a field VAF sends, so such a field can no longer go missing
   silently. Nothing visible changes (wire contract `7dd35311ce6a`).
+- The Sub-Agent window's status lines, the model download's end and the Workflow Runtime
+  panel's frames in the web UI now take their field lists from the same declaration in VAF,
+  and the test suite fails when the page does not pass on a field VAF sends or reads one VAF
+  never sends. Nothing visible changes (wire contract `672733adaf7a`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

@@ -32,11 +32,13 @@ The table, in one place:
   read-only union of three declarations, each value the source's own set, not a copy: the
   framework's live views (``VAF_LIVE_VIEW_FIELDS``, vaf/core/progress.py: ``coder_state``,
   ``research_state``, ``document_state``, ``librarian_state``, ``browser_state``,
-  ``learn_state``, ``browser_frame_update``, ``browser_step_update``), the framework's events
-  (``VAF_EVENT_FIELDS``, vaf/core/agent_events.py: ``gate_required``,
-  ``model_download_progress``, ``speaker_confirm_pending``), whose producers are the
-  framework's own, and the frames the server builds itself (``SERVER_OWN_PAYLOAD_FIELDS``:
-  ``maintenance_progress``). Generated into the TypeScript, where the web UI's state types are
+  ``learn_state``, ``browser_frame_update``, ``browser_step_update``, ``subagent_update``), the
+  framework's events (``VAF_EVENT_FIELDS``, vaf/core/agent_events.py: ``gate_required``,
+  ``model_download_progress``, ``model_download_done``, ``speaker_confirm_pending`` and the
+  Workflow Runtime panel's ``workflow_start``, ``workflow_update``, ``workflow_output_stream``,
+  ``workflow_done``), whose producers are the framework's own, and the frames the server builds
+  itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``, ``workflow_run_state``,
+  ``workflow_error``). Generated into the TypeScript, where the web UI's state types are
   checked against it, and recorded in the snapshot, so a removed field is a break by the
   version rule and is reported as one.
 
@@ -158,11 +160,15 @@ SERVER_OWN_TYPES = frozenset({
 })
 
 # The payload fields of the frames the server builds itself that a page rebuilds field by
-# field: exactly the keys the server's own producers build. A field added here is forwarded by
-# web/app/page.tsx in the same change (tests/test_frame_payload_fields.py fails until it is).
+# field: exactly the keys the server's own producers build, without the routing stamp the
+# server writes into some of them itself (`sessionId` of `workflow_run_state`), which no set
+# holds. A field added here is forwarded by web/app/page.tsx in the same change
+# (tests/test_frame_payload_fields.py fails until it is).
 SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "maintenance_progress": frozenset({"active", "done", "error", "kind", "pct", "phase",
                                        "total"}),
+    "workflow_run_state": frozenset({"state", "workflowId"}),
+    "workflow_error": frozenset({"code", "error"}),
 })
 
 SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES

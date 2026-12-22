@@ -6825,6 +6825,8 @@ function VAFDashboardContent() {
                     setRoomHistoryLoading(false);
                 }
                 else if (data.type === 'workflow_start') {
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     if (!eventBelongsHere(data, activeSessionId, 'chat')) return;
 
                     loadWorkflow({
@@ -6849,10 +6851,15 @@ function VAFDashboardContent() {
                     // Adding a message here caused duplicate workflow elements in the chat.
                 }
                 else if (data.type === 'workflow_update') {
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
-                    updateStepStatus(data.stepId, data.status, data.progress, data.result);
+                    updateStepStatus(data.stepId, data.status, data.progress, undefined);
                 }
                 else if (data.type === 'workflow_done') {
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here and not
+                    // listed with its reason in PAGE_UNREAD (tests/_page_frames.py).
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
                     // Mark all pending steps as failed/done so the store triggers auto-close
                     const wfStore = useWorkflowStore.getState();
@@ -6872,11 +6879,16 @@ function VAFDashboardContent() {
                     setSubAgentState(prev => ({ ...prev, browserFrame: '', browserUrl: '' }));
                 }
                 else if (data.type === 'workflow_output_stream') {
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here and not
+                    // listed with its reason in PAGE_UNREAD (tests/_page_frames.py).
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
                     const line = typeof data.line === 'string' ? data.line : '';
                     appendWorkflowLine(line);
                 }
                 else if (data.type === 'workflow_run_state') {
+                    // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     // The backend's answer to "is the run my panel shows still going?".
                     // Workflow panel events are fire and forget, so a socket that dies mid-run
                     // leaves the panel on its last received state with no way to notice the
@@ -7031,6 +7043,9 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'subagent_update') {
+                    // The fields are declared in vaf/core/progress.py (VAF_LIVE_VIEW_FIELDS);
+                    // tests/test_live_view_wire_types.py fails when one is not read here and not
+                    // listed with its reason in PAGE_UNREAD (tests/_page_frames.py).
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
                     if (data.roomId && roomViewRef.current && data.roomId === roomViewRef.current.room.roomId) {
                         // The one feed that says WHEN a worker is finished, so it is
@@ -7877,6 +7892,8 @@ function VAFDashboardContent() {
                     }));
                 }
                 else if (data.type === 'model_download_done') {
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     // A vLLM model's closing frame carries no model list (it is no GGUF): the
                     // list on the page stays as it was instead of being emptied.
                     if (Array.isArray(data.models)) setAvailableModels(data.models);
@@ -7983,6 +8000,8 @@ function VAFDashboardContent() {
                     // workflows_list refresh is sent by the backend immediately after
                 }
                 else if (data.type === 'workflow_error') {
+                    // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     setIsWorkflowSaving(false);
                     setWorkflowBackendError(refusalText(tRefusal, data.code, data.error));
                 }

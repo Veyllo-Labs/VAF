@@ -380,6 +380,12 @@ export const PAYLOAD_FIELDS = {
         'phase',
         'total',
     ],
+    model_download_done: [
+        'code',
+        'error',
+        'models',
+        'success',
+    ],
     model_download_progress: [
         'bytes_done',
         'bytes_total',
@@ -401,6 +407,44 @@ export const PAYLOAD_FIELDS = {
         'confirmId',
         'question',
         'score',
+    ],
+    subagent_update: [
+        'agentName',
+        'code',
+        'file',
+        'model',
+        'presence',
+        'provider',
+        'status',
+        'steps',
+        'taskId',
+    ],
+    workflow_done: [
+        'error',
+        'success',
+        'workflowId',
+    ],
+    workflow_error: [
+        'code',
+        'error',
+    ],
+    workflow_output_stream: [
+        'line',
+        'workflowId',
+    ],
+    workflow_run_state: [
+        'state',
+        'workflowId',
+    ],
+    workflow_start: [
+        'name',
+        'steps',
+        'workflowId',
+    ],
+    workflow_update: [
+        'progress',
+        'status',
+        'stepId',
     ],
 } as const;
 export type PayloadType = keyof typeof PAYLOAD_FIELDS;

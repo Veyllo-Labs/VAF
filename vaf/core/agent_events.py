@@ -269,7 +269,9 @@ UI_EVENT_TYPES = frozenset({
 # The `data` keys of VAF's own events, beyond the live views (``progress.VAF_LIVE_VIEW_FIELDS``),
 # that a UI rebuilds field by field. A field set is every key some producer of the type
 # builds; a producer may send fewer: the confirmation store's fallback question has `gate_id`,
-# `tool` and `reason` only, the web server's own download frames carry no `repo_id`, and
+# `tool` and `reason` only, the web server's own download frames carry no `repo_id`, a
+# download's end on the port carries only `success` and, for a GGUF, `models` (`error` and
+# `code` come from the web server's own answer to `download_model`), and
 # `command_categories` is set for a shell command only. The routing keys the web interface
 # adds (`sessionId`) are not part of a set. `gate_required` is the sink's vocabulary (`emit`),
 # not ``UI_EVENT_TYPES``: it reaches a browser through the confirmation listener, and its
@@ -285,7 +287,15 @@ VAF_EVENT_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "model_download_progress": frozenset({
         "bytes_done", "bytes_total", "progress_pct", "repo_id", "speed_str",
     }),
+    "model_download_done": frozenset({"code", "error", "models", "success"}),
     "speaker_confirm_pending": frozenset({"audioPath", "confirmId", "question", "score"}),
+    # The Workflow Runtime panel's frames: `execute_workflow`, `create_agent_workflow` and
+    # `vaf workflow run` publish them, most through a wrapper that only adds the chat
+    # (tests/test_frame_payload_fields.py pins that it passes `data` on unchanged).
+    "workflow_start": frozenset({"name", "steps", "workflowId"}),
+    "workflow_update": frozenset({"progress", "status", "stepId"}),
+    "workflow_output_stream": frozenset({"line", "workflowId"}),
+    "workflow_done": frozenset({"error", "success", "workflowId"}),
 })
 
 # The agent whose tool call this context is running, with what it was serving when the call

@@ -38,9 +38,17 @@ The table, in one place:
   Workflow Runtime panel's ``workflow_start``, ``workflow_update``, ``workflow_output_stream``,
   ``workflow_done``), whose producers are the framework's own, and the frames the server builds
   itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``, ``workflow_run_state``,
-  ``workflow_error``). Generated into the TypeScript, where the web UI's state types are
-  checked against it, and recorded in the snapshot, so a removed field is a break by the
-  version rule and is reported as one.
+  ``workflow_error``, the four waiting places ``chat_wait``, ``stt_wait``,
+  ``voice_call_wait`` and ``document_preview_wait``, and ``history_update``). Generated into
+  the TypeScript, where the web UI's state types are checked against it, and recorded in the
+  snapshot, so a removed field is a break by the version rule and is reported as one.
+* ``PAYLOAD_SHAPES`` and ``PAYLOAD_NESTED``: the declared nested objects of those frames. A
+  shape is the field set of one object, by shape name (``chat_wait_place``, the place of a
+  queued chat turn); the nesting names the frame field that holds an object of that shape or
+  null (``history_update.chatWait``). Recorded in the snapshot (``payload_shapes``,
+  ``payload_nested``), so a removed nested field is a break too; not generated into the
+  TypeScript yet, because no state type of the page reads a shape as it is sent (each place
+  state renames ``eta_ms`` to ``etaMs``).
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -55,8 +63,17 @@ measures, the test ties them. web/lib/wsProtocol.ts is generated from this modul
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
 Named boundaries: the payload fields of a type are declared only for the frames a page rebuilds
-field by field whose producers build literal payloads (``PAYLOAD_FIELDS``) and, as speaker
-words, for ``new_log``; every other type's fields are described in the doc; the frames whose
+field by field whose producers build literal payloads, or spread the result of a builder the
+guard follows (``_wait_place`` and ``_session_activity`` in web_server.py)
+(``PAYLOAD_FIELDS``) and, as speaker words, for ``new_log``; every other type's fields are
+described in the doc. Of the nested objects only ``history_update.chatWait`` is declared: the
+elements of ``history_update.messages`` and the nested shapes of the room frames are built by
+writers that copy or merge dicts (``dict(entry)``, ``setdefault``, a computed key), whose keys
+a guard cannot read. A framework live view's nested shapes, once declared, sit beside
+``VAF_LIVE_VIEW_FIELDS`` in vaf/core, and ``PAYLOAD_SHAPES`` becomes a union of the two, as
+``PAYLOAD_FIELDS`` is. The value types of a field (text, number) are not declared: a keyed
+type already turns a stray or a dropped read into an error, the class these declarations
+catch. The frames whose
 ``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
 ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
 ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry
@@ -161,14 +178,40 @@ SERVER_OWN_TYPES = frozenset({
 
 # The payload fields of the frames the server builds itself that a page rebuilds field by
 # field: exactly the keys the server's own producers build, without the routing stamp the
-# server writes into some of them itself (`sessionId` of `workflow_run_state`), which no set
-# holds. A field added here is forwarded by web/app/page.tsx in the same change
-# (tests/test_frame_payload_fields.py fails until it is).
+# server writes into some of them itself (`sessionId` of `workflow_run_state`, `chat_wait`,
+# `document_preview_wait` and `history_update`), which no set holds. A field added here is
+# forwarded by its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx for
+# `voice_call_wait`) in the same change (tests/test_frame_payload_fields.py fails until it
+# is). The four waiting places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`,
+# `waited_ms`, built by `_wait_place` in web_server.py) and add their own keys after it.
 SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "maintenance_progress": frozenset({"active", "done", "error", "kind", "pct", "phase",
                                        "total"}),
     "workflow_run_state": frozenset({"state", "workflowId"}),
     "workflow_error": frozenset({"code", "error"}),
+    "chat_wait": frozenset({"eta_ms", "more", "position", "waited_ms"}),
+    "stt_wait": frozenset({"eta_ms", "position", "waited_ms"}),
+    "voice_call_wait": frozenset({"eta_ms", "position", "resource", "waited_ms"}),
+    "document_preview_wait": frozenset({"eta_ms", "name", "position", "waited_ms"}),
+    "history_update": frozenset({"autoLoad", "chatWait", "currentStatus", "isActive", "live",
+                                 "messages"}),
+})
+
+# The fields of a declared nested object, by shape name. A shape is an object whose keys are
+# exactly these; the value of a nested field (PAYLOAD_NESTED) is an object of its shape or
+# null. A shape name follows the type names' rule (`[a-z][a-z_0-9]*`), a field the fields'
+# rule. A list-valued nested field gets its container (one object or a list of them) with its
+# first instance.
+PAYLOAD_SHAPES: Mapping[str, frozenset] = MappingProxyType({
+    # The place of a chat's first queued turn as a reload or a chat switch shows it: no
+    # `waited_ms`, and `more` beyond the counted places (`_session_chat_wait`).
+    "chat_wait_place": frozenset({"eta_ms", "more", "position"}),
+})
+
+# The nested fields of a declared frame: type -> field -> shape. The field is one of the
+# type's declared fields (PAYLOAD_FIELDS), the shape one of PAYLOAD_SHAPES.
+PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    "history_update": MappingProxyType({"chatWait": "chat_wait_place"}),
 })
 
 SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES

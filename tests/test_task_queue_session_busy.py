@@ -142,7 +142,7 @@ def test_web_server_history_update_consumes_the_primitive() -> None:
     )
     assert '"isActive":' not in live, "the load/auto-load builder computes isActive by hand"
     assert src.count("_live_history_update(loaded, sid)") == 1, "load_session"
-    assert src.count("_live_history_update(loaded, sid, autoLoad=True)") == 1, "the auto-load"
+    assert src.count("_live_history_update(loaded, sid, auto_load=True)") == 1, "the auto-load"
     assert not re.search(
         r"latest_state\.get\(\"status\"\)\s*!=\s*\"idle\"", src
     ), (

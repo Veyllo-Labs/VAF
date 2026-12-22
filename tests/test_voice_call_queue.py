@@ -487,7 +487,8 @@ def test_the_grant_disarms_the_read_ahead():
     async def main():
         loop = asyncio.get_running_loop()
         armed = asyncio.Event()
-        on_wait = ws_mod._queue_wait_sender(_Sock(), loop, "voice_call_wait", armed=armed)
+        on_wait = ws_mod._queue_wait_sender(_Sock(), loop, ws_mod._voice_call_wait_frame,
+                                            armed=armed)
         await loop.run_in_executor(None, on_wait, fair_queue.WaitInfo("stt", 1, None, 0.0))
         await asyncio.sleep(0.01)
         first = armed.is_set()

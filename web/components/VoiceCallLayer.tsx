@@ -593,6 +593,8 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
             try { data = JSON.parse(ev.data); } catch { return; }
 
             if (data.type === 'voice_call_wait') {
+                // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
+                // tests/test_frame_payload_fields.py fails when one is not read here.
                 // This turn (stt) or its reply (tts) waits in a speech queue: show the
                 // place; position 0 = the slot was granted, back to what the call was doing.
                 const stW = useVoiceCallStore.getState();

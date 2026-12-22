@@ -861,9 +861,52 @@ manager = get_web_interface()
 _VOICE_CALLS: dict = {}
 
 
-def _queue_wait_sender(websocket, loop, msg_type: str, armed=None, resource=None, *,
-                       send=None, extra=None, throttle_s: float = 1.0, grace_s: float = 0.0,
-                       still_waiting=None):
+def _wait_place(info) -> dict:
+    """The place of a `vaf.WaitInfo` as every waiting frame sends it: `position`, `eta_ms`
+    (null until the queue can estimate) and `waited_ms`, the seconds truncated to whole
+    milliseconds. Each frame builder spreads it first and adds its own keys after it; the
+    guard (tests/test_frame_payload_fields.py) follows this spread."""
+    return {"position": int(info.position),
+            "eta_ms": None if info.eta_s is None else int(info.eta_s * 1000),
+            "waited_ms": int(info.waited_s * 1000)}
+
+
+def _beyond_counted(position) -> bool:
+    """`more` of a chat's place: a place beyond the counted ones. `position` is then
+    `PLACES_COUNTED + 1` and means "that place or later", at least PLACES_COUNTED turns
+    ahead (the page says so with count = position - 1)."""
+    from vaf.core.task_queue import PLACES_COUNTED
+    return int(position or 0) > PLACES_COUNTED
+
+
+def _stt_wait_frame(info) -> dict:
+    """`stt_wait`: a dictation's place in the speech recognizer's queue."""
+    return {"type": "stt_wait", **_wait_place(info)}
+
+
+def _voice_call_wait_frame(info) -> dict:
+    """`voice_call_wait`: a live call's turn (`stt`) or its reply (`tts`) in a speech queue."""
+    return {"type": "voice_call_wait", **_wait_place(info),
+            "resource": _call_resource(info.resource)}
+
+
+def _chat_wait_frame(session_id: str, info) -> dict:
+    """`chat_wait`: a queued web chat turn's place, for that chat's subscribers."""
+    return {"type": "chat_wait", **_wait_place(info), "sessionId": session_id,
+            "more": _beyond_counted(info.position)}
+
+
+def _document_preview_wait_frame(name: str, session_id, info) -> dict:
+    """`document_preview_wait`: an Office document's conversion in the preview queue, with the
+    chat it belongs to when the upload named one."""
+    frame = {"type": "document_preview_wait", **_wait_place(info), "name": name}
+    if session_id:
+        frame["sessionId"] = session_id
+    return frame
+
+
+def _queue_wait_sender(websocket, loop, frame, armed=None, *, send=None,
+                       throttle_s: float = 1.0, grace_s: float = 0.0, still_waiting=None):
     """An `on_wait` for a fair queue that tells THIS socket the caller's place.
 
     Runs in the thread that reports (the executor thread that waits, or a queue worker), so
@@ -873,8 +916,9 @@ def _queue_wait_sender(websocket, loop, msg_type: str, armed=None, resource=None
     ahead (_ReadAhead), and cleared again by the grant: the rest of the work (the call's LLM
     step) does not read ahead.
 
-    `send(payload)` returns the coroutine that delivers it (default: this socket's
-    `send_json`), `extra` is merged into every payload. With `grace_s` the first place is
+    `frame(info)` builds the payload (one of the `_*_wait_frame` builders above), and it is
+    handed on unchanged. `send(payload)` returns the coroutine that delivers it (default: this
+    socket's `send_json`). With `grace_s` the first place is
     held back that long and dropped when the grant comes first, and the grant is sent only
     when a place was: a queue whose idle worker takes the turn a moment later must not
     flash "place 1" before every answer. That state lives on the loop, so it needs no lock.
@@ -884,19 +928,9 @@ def _queue_wait_sender(websocket, loop, msg_type: str, armed=None, resource=None
     last = {"at": None}
     deliver = send if send is not None else (lambda payload: websocket.send_json(payload))
 
-    def _payload(info) -> dict:
-        payload = {"type": msg_type, "position": int(info.position),
-                   "eta_ms": None if info.eta_s is None else int(info.eta_s * 1000),
-                   "waited_ms": int(info.waited_s * 1000)}
-        if resource is not None:
-            payload["resource"] = resource(info.resource)
-        if extra:
-            payload.update(extra)
-        return payload
-
     def _send(info) -> None:
         try:
-            asyncio.run_coroutine_threadsafe(deliver(_payload(info)), loop)
+            asyncio.run_coroutine_threadsafe(deliver(frame(info)), loop)
         except Exception:
             pass
 
@@ -964,17 +998,8 @@ def _queue_wait_sender(websocket, loop, msg_type: str, armed=None, resource=None
 CHAT_WAIT_GRACE_S = 0.5
 
 
-def _chat_wait_payload(payload: dict) -> dict:
-    """`more` marks a place beyond the counted ones: `position` is then
-    `PLACES_COUNTED + 1` and means "that place or later", at least PLACES_COUNTED turns
-    ahead (the page says so with count = position - 1)."""
-    from vaf.core.task_queue import PLACES_COUNTED
-    payload["more"] = int(payload.get("position") or 0) > PLACES_COUNTED
-    return payload
-
-
 def _send_chat_wait(session_id: str, payload: dict):
-    return manager.broadcast_to_session(session_id, _chat_wait_payload(payload))
+    return manager.broadcast_to_session(session_id, payload)
 
 
 def _chat_wait_sender(loop, session_id):
@@ -985,9 +1010,8 @@ def _chat_wait_sender(loop, session_id):
     1's agent runs a room turn, and a place in line belongs to the chat's own viewers."""
     from vaf.core.task_queue import TaskQueue
     sid = str(session_id)
-    return _queue_wait_sender(None, loop, "chat_wait",
-                              send=functools.partial(_send_chat_wait, sid),
-                              extra={"sessionId": sid}, throttle_s=0.0,
+    return _queue_wait_sender(None, loop, functools.partial(_chat_wait_frame, sid),
+                              send=functools.partial(_send_chat_wait, sid), throttle_s=0.0,
                               grace_s=CHAT_WAIT_GRACE_S,
                               still_waiting=functools.partial(TaskQueue().has_queued, sid))
 
@@ -1128,8 +1152,7 @@ def _call_wait_hooks(websocket, loop):
     """One await of a live call: the event that arms the read-ahead, and the on_wait that
     sends `voice_call_wait` to this socket."""
     armed = asyncio.Event()
-    return armed, _queue_wait_sender(websocket, loop, "voice_call_wait", armed=armed,
-                                     resource=_call_resource)
+    return armed, _queue_wait_sender(websocket, loop, _voice_call_wait_frame, armed=armed)
 
 
 class CommandRefused(ValueError):
@@ -1617,8 +1640,9 @@ def _session_is_active(session_id) -> bool:
 
 
 def _session_chat_wait(session_id):
-    """`{position, eta_ms}` of this chat's first queued turn, or None: a reload or a chat
-    switch shows the place again at once instead of waiting for the next change."""
+    """`{position, eta_ms, more}` of this chat's first queued turn (the `chat_wait_place`
+    shape of vaf/harness/ws_protocol.py), or None: a reload or a chat switch shows the place
+    again at once instead of waiting for the next change."""
     if not session_id:
         return None
     try:
@@ -1628,8 +1652,10 @@ def _session_chat_wait(session_id):
         return None
     if info is None:
         return None
-    return _chat_wait_payload({"position": int(info.position),
-                               "eta_ms": None if info.eta_s is None else int(info.eta_s * 1000)})
+    position = int(info.position)
+    return {"position": position,
+            "eta_ms": None if info.eta_s is None else int(info.eta_s * 1000),
+            "more": _beyond_counted(position)}
 
 
 def _session_activity(session_id) -> dict:
@@ -1676,18 +1702,22 @@ def _chat_owner(loaded) -> Optional[str]:
         return None
 
 
-def _live_history_update(loaded, sid: str, **extra) -> dict:
+def _live_history_update(loaded, sid: str, *, auto_load: bool = False) -> dict:
     """The `history_update` of a chat a connection opens: the stored transcript, the prompts
     of its running turns appended (the runner stores them only with the answer, the
     regenerate repaint's precedent), and `live` when a running turn is on record, whose
-    events the `live_replay` sent right after it brings (`_send_live_view`)."""
+    events the `live_replay` sent right after it brings (`_send_live_view`). `auto_load` adds
+    `autoLoad: true`, last: the server picked this chat at connect."""
     activity = _session_activity(sid)
     messages = _history_projection(loaded, sid)
     snap = manager.live_view.snapshot(sid, active=bool(activity.get("isActive")),
                                       owner=_chat_owner(loaded))
     messages.extend(_unstored_prompts(snap["prompts"], loaded))
-    return {"type": "history_update", "messages": messages, "sessionId": sid,
-            **activity, "live": bool(snap["turn"]), **extra}
+    frame = {"type": "history_update", "messages": messages, "sessionId": sid,
+             **activity, "live": bool(snap["turn"])}
+    if auto_load:
+        frame["autoLoad"] = True
+    return frame
 
 
 async def _send_live_view(websocket, sid: str, loaded) -> None:
@@ -5921,7 +5951,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
             # `autoLoad`: the server picked this chat. A browser that already shows another
             # one (a reconnect) asks for its own chat again instead of being moved here.
-            await websocket.send_json(_live_history_update(loaded, sid, autoLoad=True))
+            await websocket.send_json(_live_history_update(loaded, sid, auto_load=True))
             await _send_live_view(websocket, sid, loaded)
             artifact_payload = _build_artifact_payload(loaded, sid)
             if artifact_payload:
@@ -9713,7 +9743,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _stt_key = _stt_user or "local"
                         # A person is watching the mic spin: they learn their place
                         # (stt_wait) and, past WAIT_LIVE_S, an honest "busy".
-                        _stt_on_wait = _queue_wait_sender(websocket, loop, "stt_wait")
+                        _stt_on_wait = _queue_wait_sender(websocket, loop, _stt_wait_frame)
                         if _speech_api.resolve_stt_engine() == "docker":
                             # Shared speech client: cloud provider lane first when
                             # speech_stt_provider is set, then Docker Whisper
@@ -11732,8 +11762,10 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     on_wait = None
                     if notify is not None:
                         on_wait = _queue_wait_sender(
-                            None, asyncio.get_running_loop(), "document_preview_wait",
-                            send=notify, extra=dict(_event), grace_s=PREVIEW_WAIT_GRACE_S,
+                            None, asyncio.get_running_loop(),
+                            functools.partial(_document_preview_wait_frame, filename,
+                                              session_id),
+                            send=notify, grace_s=PREVIEW_WAIT_GRACE_S,
                             still_waiting=functools.partial(_preview_still_waiting, _preview))
                     preview_busy = False
                     try:

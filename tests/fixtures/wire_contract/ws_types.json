@@ -127,7 +127,7 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes and payload_fields (the declared payload fields of the frames a page rebuilds field by field) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes and payload_nested (their declared nested objects) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",
@@ -147,6 +147,12 @@
   "browser_step_update": [
    "line"
   ],
+  "chat_wait": [
+   "eta_ms",
+   "more",
+   "position",
+   "waited_ms"
+  ],
   "coder_state": [
    "activity",
    "diffs",
@@ -160,6 +166,12 @@
    "projectPath",
    "taskProgress",
    "tasks"
+  ],
+  "document_preview_wait": [
+   "eta_ms",
+   "name",
+   "position",
+   "waited_ms"
   ],
   "document_state": [
    "docType",
@@ -185,6 +197,14 @@
    "offer_standing",
    "reason",
    "tool"
+  ],
+  "history_update": [
+   "autoLoad",
+   "chatWait",
+   "currentStatus",
+   "isActive",
+   "live",
+   "messages"
   ],
   "learn_state": [
    "batch",
@@ -244,6 +264,11 @@
    "question",
    "score"
   ],
+  "stt_wait": [
+   "eta_ms",
+   "position",
+   "waited_ms"
+  ],
   "subagent_update": [
    "agentName",
    "code",
@@ -254,6 +279,12 @@
    "status",
    "steps",
    "taskId"
+  ],
+  "voice_call_wait": [
+   "eta_ms",
+   "position",
+   "resource",
+   "waited_ms"
   ],
   "workflow_done": [
    "error",
@@ -281,6 +312,18 @@
    "progress",
    "status",
    "stepId"
+  ]
+ },
+ "payload_nested": {
+  "history_update": {
+   "chatWait": "chat_wait_place"
+  }
+ },
+ "payload_shapes": {
+  "chat_wait_place": [
+   "eta_ms",
+   "more",
+   "position"
   ]
  },
  "protocol_version": 1,

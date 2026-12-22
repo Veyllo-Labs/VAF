@@ -75,14 +75,18 @@ modules does not churn it:
   client_to_server;
 - payload_fields: the registry's declared payload fields of the frames a page rebuilds
   field by field (`PAYLOAD_FIELDS`: the framework's live views and events and the server's own
-  frames), type -> sorted field names. A client reads them, so a removed one is a break.
+  frames), type -> sorted field names. A client reads them, so a removed one is a break;
+- payload_shapes and payload_nested: the registry's declared nested objects of those frames
+  (`PAYLOAD_SHAPES`, shape -> sorted field names; `PAYLOAD_NESTED`, type -> field -> shape). A
+  client reads a nested object's fields too, so a removed shape field or nesting is a break.
 
 The drift text starts with BREAKING: when something leaves the wire: an HTTP operation, a
 schema, a socket path, a dispatched client type, a type the server sent before and sends no
 more (handled_by_the_web_ui minus handled_without_a_sender, and of those only the registered
 ones once the snapshot carries the registry's types, plus sent_without_a_handler), a
-registered server type, an error code or a declared payload field; and when the protocol version changes (it goes up only for a break). An added error
-code and an added payload field are listed. A
+registered server type, an error code, a declared payload field or a declared nested field
+(a shape's field or a nesting); and when the protocol version changes (it goes up only for a
+break). An added error code, payload field or nested field is listed. A
 type that is still sent and only moves between the lists (the UI starts or stops handling it)
 is listed, not marked. A changed operation or schema is listed as changed and never marked:
 whether a renamed field breaks a client is not decided here.
@@ -116,10 +120,11 @@ TS_REL = "web/lib/wsProtocol.ts"
 TS_NAME = "wsProtocol.ts"
 
 NOTE = ("Characterisation snapshot of the /ws message types: the lists are measured from the "
-        "code, protocol_version, error_codes and payload_fields (the declared payload fields of "
-        "the frames a page rebuilds field by field) are the versioned registry's "
-        "(vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name "
-        "the printed digest in CHANGELOG.md.")
+        "code, protocol_version, error_codes, payload_fields (the declared payload fields of "
+        "the frames a page rebuilds field by field), payload_shapes and payload_nested (their "
+        "declared nested objects) are the versioned registry's (vaf/harness/ws_protocol.py). "
+        "Regenerate with scripts/wire_contract.py --write and name the printed digest in "
+        "CHANGELOG.md.")
 
 # The files that attach a message listener to the /ws socket. A new one is a consumer the
 # snapshot would miss, so discovery raises until it is named here.
@@ -172,7 +177,9 @@ WS_LEGEND = (
     "sends; sent_without_a_handler: frames the web modules send that no listener handles; "
     "server_to_client.registered: the registry's server types; error_codes: the codes of the "
     "registry's error frames and answer frames; payload_fields.<type>: the declared payload "
-    "fields of the frames a page rebuilds field by field)")
+    "fields of the frames a page rebuilds field by field; payload_shapes.<shape>: the fields "
+    "of a declared nested object; payload_nested.<type>: the type's nested fields as "
+    "field:shape)")
 
 
 class ExtractorError(RuntimeError):
@@ -408,7 +415,8 @@ def unhandled_sends(root: Path = ROOT, client_to_server: Optional[Iterable[str]]
 
 def build_ws_types(root: Path = ROOT, registry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The measured lists; with `registry` (the child's dump of vaf/harness/ws_protocol.py)
-    also its protocol version, error codes, server types and declared payload fields."""
+    also its protocol version, error codes, server types, declared payload fields and declared
+    nested objects."""
     consumed = extract_consumed(root)
     produced = python_constants_among(consumed, root)
     literals = extract_web_module_literals(root)
@@ -428,6 +436,10 @@ def build_ws_types(root: Path = ROOT, registry: Optional[Dict[str, Any]] = None)
         out["server_to_client"]["registered"] = sorted(registry["server_types"])
         out["payload_fields"] = {kind: sorted(fields) for kind, fields
                                  in sorted((registry.get("payload_fields") or {}).items())}
+        out["payload_shapes"] = {shape: sorted(fields) for shape, fields
+                                 in sorted((registry.get("payload_shapes") or {}).items())}
+        out["payload_nested"] = {kind: dict(sorted(nested.items())) for kind, nested
+                                 in sorted((registry.get("payload_nested") or {}).items())}
     return out
 
 
@@ -592,6 +604,10 @@ def _emit(outdir: str) -> int:
                 "error_codes": sorted(ws_protocol.ERROR_CODES),
                 "payload_fields": {kind: sorted(fields) for kind, fields
                                    in sorted(ws_protocol.PAYLOAD_FIELDS.items())},
+                "payload_shapes": {shape: sorted(fields) for shape, fields
+                                   in sorted(ws_protocol.PAYLOAD_SHAPES.items())},
+                "payload_nested": {kind: dict(sorted(nested.items())) for kind, nested
+                                   in sorted(ws_protocol.PAYLOAD_NESTED.items())},
                 "step_list_source_words": list(ws_protocol.STEP_LIST_SOURCE_WORDS)}
     (out / "registry.json").write_bytes(json.dumps(registry, sort_keys=True).encode("utf-8"))
     return 0
@@ -693,6 +709,13 @@ def _ws_lists(obj: Dict[str, Any]) -> Dict[str, List[str]]:
     # as removed, because its key is missing on the new side.
     for kind, fields in sorted((obj.get("payload_fields") or {}).items()):
         lists[f"payload_fields.{kind}"] = fields or []
+    # The nested objects the same way: a shape's fields, and a type's nestings as field:shape,
+    # so a nesting that names another shape is one removed and one added entry.
+    for shape, fields in sorted((obj.get("payload_shapes") or {}).items()):
+        lists[f"payload_shapes.{shape}"] = fields or []
+    for kind, nested in sorted((obj.get("payload_nested") or {}).items()):
+        lists[f"payload_nested.{kind}"] = [f"{field}:{shape}" for field, shape
+                                           in sorted((nested or {}).items())]
     return lists
 
 
@@ -738,7 +761,8 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
             for item in sorted(old_set - new_set):
                 lines.append(f"  {key}: removed {item}")
                 if key in ("websocket_paths", "client_to_server", "error_codes",
-                           "server_to_client.registered") or key.startswith("payload_fields."):
+                           "server_to_client.registered") or key.startswith(
+                               ("payload_fields.", "payload_shapes.", "payload_nested.")):
                     breaking = True
             for item in sorted(new_set - old_set):
                 lines.append(f"  {key}: added {item}")

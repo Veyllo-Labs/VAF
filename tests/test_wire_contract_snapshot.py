@@ -774,13 +774,20 @@ def test_the_version_and_the_codes_in_the_drift_text():
 def test_the_snapshot_carries_the_declared_fields(built):
     """The declared payload fields of the frames a page rebuilds field by field are in
     ws_types.json (so a change of them changes the digest) and in the TypeScript, under the
-    payload names and none of the live-view-only names they replaced. MUTATION: hand-edit one
-    field out of ws_types.json - red."""
-    from vaf.harness.ws_protocol import PAYLOAD_FIELDS
+    payload names and none of the live-view-only names they replaced; so are the declared
+    nested objects, which the TypeScript does not carry yet. MUTATIONS: hand-edit one field out
+    of ws_types.json - red; hand-delete `more` from its payload_shapes - red."""
+    from vaf.harness.ws_protocol import PAYLOAD_FIELDS, PAYLOAD_NESTED, PAYLOAD_SHAPES
     expected = {kind: sorted(fields) for kind, fields in sorted(PAYLOAD_FIELDS.items())}
     assert built[wire.REGISTRY]["payload_fields"] == expected
     assert built["ws_types.json"]["payload_fields"] == expected
     assert _committed("ws_types.json")["payload_fields"] == expected
+    shapes = {shape: sorted(fields) for shape, fields in sorted(PAYLOAD_SHAPES.items())}
+    nested = {kind: dict(inner) for kind, inner in sorted(PAYLOAD_NESTED.items())}
+    assert shapes and nested, "anchor lost: the registry declares no nested object"
+    for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
+        assert source["payload_shapes"] == shapes
+        assert source["payload_nested"] == nested
     text = TS_FILE.read_text(encoding="ascii")
     assert "export const PAYLOAD_FIELDS = {" in text
     for line in ("export type PayloadType = keyof typeof PAYLOAD_FIELDS;",
@@ -818,6 +825,41 @@ def test_a_removed_payload_field_is_breaking():
         **ws, "payload_fields": {"coder_state": ["diffs", "loop"]}})
     assert gone.startswith("BREAKING: ") and "payload_fields.learn_state: removed batch" in gone
     assert "payload_fields.<type>" in wire.WS_LEGEND and "payload_fields" in wire.NOTE
+
+
+def test_a_removed_nested_field_is_breaking():
+    """A declared nested object is read by a client too: a removed shape field and a removed
+    or re-pointed nesting are breaks, an added one is listed. MUTATION: drop the
+    payload_shapes. branch from the breaking check - red."""
+    ws = {"note": "n", "websocket_paths": ["/ws"], "client_to_server": ["a"],
+          "server_to_client": {"handled_by_the_web_ui": ["s"], "handled_without_a_sender": [],
+                               "sent_without_a_handler": []},
+          "protocol_version": 1, "error_codes": ["access_denied"],
+          "payload_fields": {"history_update": ["chatWait", "messages"]},
+          "payload_shapes": {"chat_wait_place": ["eta_ms", "more", "position"]},
+          "payload_nested": {"history_update": {"chatWait": "chat_wait_place"}}}
+    field = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_shapes": {"chat_wait_place": ["eta_ms", "position"]}})
+    assert field.startswith("BREAKING: ") and "payload_shapes.chat_wait_place: removed more" in field
+    nesting = wire.describe_drift("ws_types.json", ws, {**ws, "payload_nested": {}})
+    assert nesting.startswith("BREAKING: ") and (
+        "payload_nested.history_update: removed chatWait:chat_wait_place" in nesting)
+    moved = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_nested": {"history_update": {"chatWait": "other_place"}}})
+    assert moved.startswith("BREAKING: ") and (
+        "payload_nested.history_update: added chatWait:other_place" in moved)
+    added = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_shapes": {"chat_wait_place": ["eta_ms", "more", "position", "since"]}})
+    assert not added.startswith("BREAKING") and (
+        "payload_shapes.chat_wait_place: added since" in added)
+    added_nesting = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_nested": {"history_update": {"chatWait": "chat_wait_place"},
+                                 "chat_wait": {"place": "chat_wait_place"}}})
+    assert not added_nesting.startswith("BREAKING") and (
+        "payload_nested.chat_wait: added place:chat_wait_place" in added_nesting)
+    for name in ("payload_shapes.<shape>", "payload_nested.<type>", "field:shape"):
+        assert name in wire.WS_LEGEND, name
+    assert "payload_shapes" in wire.NOTE and "payload_nested" in wire.NOTE
 
 
 @pytest.mark.parametrize("kind", ["1a", "_state", "9"])

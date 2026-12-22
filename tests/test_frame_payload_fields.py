@@ -15,30 +15,43 @@ literal payloads:
   Runtime panel's `workflow_start`, `workflow_update`, `workflow_output_stream` and
   `workflow_done`;
 - the server's own frames, `vaf.harness.ws_protocol.SERVER_OWN_PAYLOAD_FIELDS`:
-  `maintenance_progress`, `workflow_run_state` and `workflow_error`.
+  `maintenance_progress`, `workflow_run_state`, `workflow_error`, the four waiting places
+  `chat_wait`, `stt_wait`, `voice_call_wait` and `document_preview_wait`, and
+  `history_update`;
+- the nested objects, `PAYLOAD_SHAPES` and `PAYLOAD_NESTED` beside them: `history_update`'s
+  `chatWait`, of the shape `chat_wait_place`.
 
-Every copy is pinned to the declaration: the producers' literals, the page branch's reads (both
-ways), the page's maintenance banner type, the registry's union, the web listener's required
-fields, the terminal's gate screen and the canonical doc row. The calls a payload reaches the
-port through are pinned too: the port's own `publish` and `announce_to_account`, or a wrapper
-that passes its `data` on unchanged (`_PASS_THROUGH`), so a wrapper cannot add a key the scan
-of its call sites does not see.
+Every copy is pinned to the declaration: the producers' literals with the builders they spread
+(`_SPREAD_BUILDERS`), the builder of each nested shape, the reader branch's reads (both ways,
+nested reads included, in the one /ws listener that handles the type), the page's maintenance
+banner type, the registry's union, the web listener's required fields, the terminal's gate
+screen and history reader, and the canonical doc row. The calls a payload reaches the port
+through are pinned too: the port's own `publish` and `announce_to_account`, or a wrapper that
+passes its `data` on unchanged (`_PASS_THROUGH`), so a wrapper cannot add a key the scan of
+its call sites does not see. The waiting places' sender hands its frame builder's payload on
+unchanged.
 """
 import ast
+import functools
+import importlib.util
 import re
 import types
 from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _trees, frame_producers,
-                          page_reads, page_unreadable, producer_callees)
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _trees,
+                          followed_builders, frame_producers, nested_sources, page_nested_reads,
+                          page_nested_unreadable, page_reads, page_unreadable, producer_callees,
+                          reader, shape_builder_keys)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 from vaf.harness import ws_protocol
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_BRIDGE = ROOT / "vaf" / "cli" / "tui_app" / "agent_bridge.py"
+SERVICE_BRIDGE = ROOT / "vaf" / "cli" / "tui_app" / "service_bridge.py"
+WEB_SERVER = "vaf/harness/web_server.py"
 EMBEDDING_DOC = ROOT / "docs" / "EMBEDDING.md"
 OBSERVABILITY_DOC = ROOT / "docs" / "OBSERVABILITY.md"
 FLOW_DOC = ROOT / "docs" / "web-ui" / "WEBUI_WEBSOCKET_FLOW.md"
@@ -62,8 +75,27 @@ _SERVER_OWN = {
     "maintenance_progress": {"active", "done", "error", "kind", "pct", "phase", "total"},
     "workflow_run_state": {"state", "workflowId"},
     "workflow_error": {"code", "error"},
+    "chat_wait": {"eta_ms", "more", "position", "waited_ms"},
+    "stt_wait": {"eta_ms", "position", "waited_ms"},
+    "voice_call_wait": {"eta_ms", "position", "resource", "waited_ms"},
+    "document_preview_wait": {"eta_ms", "name", "position", "waited_ms"},
+    "history_update": {"autoLoad", "chatWait", "currentStatus", "isActive", "live", "messages"},
 }
 _DECLARED = {**_EVENTS, **_SERVER_OWN}
+# The nested objects, literal for the same reason: shape -> fields, and type -> field -> shape.
+_SHAPES = {"chat_wait_place": {"eta_ms", "more", "position"}}
+_NESTED = {"history_update": {"chatWait": "chat_wait_place"}}
+
+# The builders whose `**` spread the producer scan follows into their dict-literal returns:
+# the waiting places' one projection of `vaf.WaitInfo`, and the activity fields every
+# history_update built from the stored transcript shares. A stale entry fails
+# test_the_followed_builders_are_still_there.
+_SPREAD_BUILDERS = frozenset({
+    (WEB_SERVER, "_wait_place"),
+    (WEB_SERVER, "_session_activity"),
+})
+# The builders of each nested shape: every value of a nested field is a call of one of them.
+_SHAPE_BUILDERS = {"chat_wait_place": {(WEB_SERVER, "_session_chat_wait")}}
 
 # The calls that name a declared type with no payload after them, each with why it builds none.
 _NOT_PRODUCERS = frozenset({
@@ -199,7 +231,7 @@ def test_every_producer_builds_only_declared_fields(kind: str) -> None:
     MUTATIONS: add "eta": 0 to speaker_confirm.py's payload - red; `event["elapsed"] = 1` after
     tool_dispatch.py's gate event - red; publish model_download_progress from a variable - red,
     naming the line; a `**extra` in web_interface.py's maintenance frame - red."""
-    sites, _ = frame_producers(kind, _NOT_PRODUCERS)
+    sites, _ = frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
     declared = _declared(kind)
     beyond = {site: sorted(_site_keys(kind, keys) - declared) for site, keys in sites
               if _site_keys(kind, keys) - declared}
@@ -213,7 +245,7 @@ def test_every_producer_builds_only_declared_fields(kind: str) -> None:
 def test_the_producers_cover_the_declaration(kind: str) -> None:
     """A declared field no producer builds is a promise the declaration should not make.
     MUTATION: remove "cwd" from tool_dispatch.py's gate event - red."""
-    sites, _ = frame_producers(kind, _NOT_PRODUCERS)
+    sites, _ = frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
     assert sites, f"anchor lost: no producer of {kind} under vaf/"
     built = set().union(*(_site_keys(kind, keys) for _, keys in sites))
     assert built == _declared(kind), (
@@ -225,7 +257,8 @@ def test_the_producers_cover_the_declaration(kind: str) -> None:
 def test_the_non_producers_are_still_there() -> None:
     """A listed non-producer that no longer exists is a stale allowance.
     MUTATION: add an unused ("vaf/x.py", "f") to _NOT_PRODUCERS - red."""
-    excused = set().union(*(frame_producers(kind, _NOT_PRODUCERS)[1] for kind in _DECLARED))
+    excused = set().union(*(frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)[1]
+                            for kind in _DECLARED))
     assert excused == set(_NOT_PRODUCERS), (
         f"_NOT_PRODUCERS lists {sorted(set(_NOT_PRODUCERS) - excused)}, which no longer names "
         "a frame of a declared type; remove the entry from _NOT_PRODUCERS")
@@ -241,6 +274,143 @@ def test_no_declared_set_holds_a_routing_key() -> None:
         "interface or the server (tests/_page_frames.py ROUTING_KEYS); remove it from the set")
 
 
+# ── the nested objects ──────────────────────────────────────────────────────
+
+_SHAPE_NAME = re.compile(r"[a-z][a-z_0-9]*")
+_FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+
+
+def test_the_declared_shapes_and_nesting() -> None:
+    """The nested tables are read-only at both levels, equal the literal tables here, nest
+    only declared fields of declared types, use every shape, follow the generator's name rules
+    and hold no routing stamp. MUTATIONS: nest chatWait under chat_wait instead of
+    history_update - red; add an unused shape - red; name a shape "ChatPlace" - red."""
+    shapes, nested = ws_protocol.PAYLOAD_SHAPES, ws_protocol.PAYLOAD_NESTED
+    assert isinstance(shapes, types.MappingProxyType)
+    assert isinstance(nested, types.MappingProxyType)
+    assert all(isinstance(inner, types.MappingProxyType) for inner in nested.values()), (
+        "a nesting of PAYLOAD_NESTED is a plain dict; wrap it in MappingProxyType")
+    assert all(isinstance(fields, frozenset) for fields in shapes.values())
+    assert {shape: set(fields) for shape, fields in shapes.items()} == _SHAPES
+    assert {kind: dict(inner) for kind, inner in nested.items()} == _NESTED
+    for kind, inner in nested.items():
+        assert kind in ws_protocol.PAYLOAD_FIELDS, f"PAYLOAD_NESTED names {kind!r}, no declared type"
+        for field, shape in inner.items():
+            assert field in ws_protocol.PAYLOAD_FIELDS[kind], (
+                f"PAYLOAD_NESTED[{kind!r}] nests {field!r}, which is no declared field of it")
+            assert shape in shapes, f"{kind}.{field} names {shape!r}, which is no declared shape"
+    used = {shape for inner in nested.values() for shape in inner.values()}
+    assert used == set(shapes), f"shapes no nesting uses: {sorted(set(shapes) - used)}"
+    for shape, fields in shapes.items():
+        assert _SHAPE_NAME.fullmatch(shape), (
+            f"shape name {shape!r} does not follow the type names' rule [a-z][a-z_0-9]*")
+        bad = sorted(field for field in fields if not _FIELD_NAME.fullmatch(field))
+        assert not bad, f"{shape}: fields the generator cannot carry: {bad}"
+        assert not fields & ROUTING_KEYS, (
+            f"{shape} holds the routing stamps {sorted(fields & ROUTING_KEYS)}; remove them")
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_every_shape_builder_builds_its_fields(shape: str) -> None:
+    """The dict-literal returns of the shape's builders build exactly its fields; the other
+    returns are None. MUTATION: add "waited_ms" to _session_chat_wait's literal - red."""
+    built = set()
+    for rel, name in sorted(_SHAPE_BUILDERS[shape]):
+        keys, _ = shape_builder_keys(rel, name)
+        assert keys, f"anchor lost: {rel} {name} returns no dict literal"
+        beyond = keys - _SHAPES[shape]
+        assert not beyond, (
+            f"{rel} {name} builds {sorted(beyond)} into {shape}, which the shape does not "
+            "declare; declare the field in PAYLOAD_SHAPES (vaf/harness/ws_protocol.py) and read "
+            "it in the page in the same change, or drop it")
+        built |= keys
+    assert built == _SHAPES[shape], (
+        f"{shape}: declared but built by no builder: {sorted(_SHAPES[shape] - built)}")
+
+
+@pytest.mark.parametrize("kind,field", sorted((kind, field) for kind, inner in _NESTED.items()
+                                              for field in inner))
+def test_the_nested_fields_come_from_their_shape_builders(kind: str, field: str) -> None:
+    """Every value of a nested field, in the type's site literals and the builders they
+    spread, is a call of a builder of its shape. MUTATION: set "chatWait": None in
+    _session_activity - red."""
+    sources = nested_sources(kind, field, _NOT_PRODUCERS, _SPREAD_BUILDERS)
+    assert sources, f"anchor lost: no producer of {kind} sets {field}"
+    shape = _NESTED[kind][field]
+    wrong = sorted((where, callee) for where, callee in sources
+                   if callee not in _SHAPE_BUILDERS[shape])
+    assert not wrong, (
+        f"{kind}.{field} is made by {wrong}, no builder of {shape} "
+        f"({sorted(_SHAPE_BUILDERS[shape])}); build the object there and call that builder")
+
+
+def test_the_followed_builders_are_still_there() -> None:
+    """Every pinned spread builder is followed by some declared type's scan, and every shape
+    builder still exists. MUTATION: add an unused (web_server.py, "_x") to _SPREAD_BUILDERS -
+    red; drop _session_activity from it - red (the forget repaint's spread raises)."""
+    followed = set().union(*(followed_builders(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
+                             for kind in _DECLARED))
+    assert followed == set(_SPREAD_BUILDERS), (
+        f"_SPREAD_BUILDERS lists {sorted(set(_SPREAD_BUILDERS) - followed)}, which no declared "
+        "frame spreads any more; remove the entry")
+    for shape, pairs in sorted(_SHAPE_BUILDERS.items()):
+        for rel, name in sorted(pairs):
+            defs = [node for node in _tree(rel).body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name == name]
+            assert len(defs) == 1, f"anchor lost: {rel} has {len(defs)} `def {name}` ({shape})"
+
+
+def _function(rel: str, name: str) -> ast.AST:
+    defs = [node for node in _tree(rel).body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    assert len(defs) == 1, f"anchor lost: {rel} has {len(defs)} module-level `def {name}`"
+    return defs[0]
+
+
+def test_the_wait_sender_passes_the_frame_on() -> None:
+    """The producer scan reads the waiting places' frame builders, so the sender they are
+    handed to must deliver what they build unchanged: `frame` is used once, as
+    `deliver(frame(info))`, `deliver` is the given send or the socket's `send_json`, and the
+    chat's send passes its payload straight to the broadcast. MUTATIONS:
+    `deliver(dict(frame(info), x=1))` - red; `p = frame(info); p["x"] = 1` - red; put the old
+    `_chat_wait_payload` back into `_send_chat_wait` - red."""
+    sender = _function(WEB_SERVER, "_queue_wait_sender")
+    params = [arg.arg for arg in sender.args.posonlyargs + sender.args.args
+              + sender.args.kwonlyargs]
+    assert "frame" in params, "anchor lost: _queue_wait_sender(websocket, loop, frame, ...)"
+    for gone in ("msg_type", "resource", "extra"):
+        assert gone not in params, (
+            f"_queue_wait_sender takes {gone!r} again; the frame builder builds every key")
+    uses = _names(sender, "frame")
+    assert all(isinstance(node.ctx, ast.Load) for node in uses), (
+        "_queue_wait_sender rebinds frame")
+    assert len(uses) == 1, (
+        f"_queue_wait_sender uses frame {len(uses)} times, expected once: deliver(frame(info))")
+    calls = [node for node in ast.walk(sender)
+             if isinstance(node, ast.Call) and node.func is uses[0]]
+    assert len(calls) == 1 and ast.unparse(calls[0]) == "frame(info)", (
+        "_queue_wait_sender does not call frame(info)")
+    delivered = [node for node in ast.walk(sender) if isinstance(node, ast.Call)
+                 and isinstance(node.func, ast.Name) and node.func.id == "deliver"]
+    assert [ast.unparse(node) for node in delivered] == ["deliver(frame(info))"], (
+        f"_queue_wait_sender hands deliver {[ast.unparse(node) for node in delivered]}, "
+        "expected exactly deliver(frame(info))")
+    binds = [node for node in ast.walk(sender)
+             if isinstance(node, ast.Name) and node.id == "deliver"
+             and not isinstance(node.ctx, ast.Load)]
+    assigns = [node for node in ast.walk(sender) if isinstance(node, ast.Assign)
+               and any(isinstance(t, ast.Name) and t.id == "deliver" for t in node.targets)]
+    assert len(binds) == 1 and len(assigns) == 1 and ast.unparse(assigns[0].value) == (
+        "send if send is not None else lambda payload: websocket.send_json(payload)"), (
+        "deliver is no longer exactly the given send or the socket's send_json")
+    chat = _function(WEB_SERVER, "_send_chat_wait")
+    body = [ast.unparse(node) for node in chat.body
+            if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))]
+    assert body == ["return manager.broadcast_to_session(session_id, payload)"], (
+        f"_send_chat_wait changes the chat_wait frame on its way: {body}")
+
+
 @pytest.mark.parametrize("kind", sorted(ws_protocol.PAYLOAD_FIELDS))
 def test_the_producers_call_the_port_or_a_pass_through(kind: str) -> None:
     """A literal reaches the port through `publish` or `announce_to_account` of
@@ -252,7 +422,7 @@ def test_the_producers_call_the_port_or_a_pass_through(kind: str) -> None:
     vaf/cli/cmd/subagent.py - red; bind `publish` to another module's in research_agent.py -
     red."""
     anchors = _VIEW_ANCHORS.get(kind, set())
-    callees = producer_callees(kind, _NOT_PRODUCERS | anchors)
+    callees = producer_callees(kind, _NOT_PRODUCERS | anchors, builders=_SPREAD_BUILDERS)
     other = sorted(pair for pair in callees
                    if pair[1] not in _PORT_CALLS and pair not in _PASS_THROUGH)
     assert not other, (
@@ -269,7 +439,7 @@ def test_the_producers_call_the_port_or_a_pass_through(kind: str) -> None:
             f"{rel} publishes {kind} through {callee}, but {head} there is not only the port's "
             f"import: {wrong}; import it as `from {_PORT_CALLS[callee][0]} import "
             f"{_PORT_CALLS[callee][1]}` and bind the name to nothing else in that file")
-    _, excused = frame_producers(kind, _NOT_PRODUCERS | anchors)
+    _, excused = frame_producers(kind, _NOT_PRODUCERS | anchors, builders=_SPREAD_BUILDERS)
     assert anchors <= excused, (
         f"{kind}: _VIEW_ANCHORS lists {sorted(anchors - excused)}, which names no {kind} "
         "publisher any more; remove or correct the entry")
@@ -352,28 +522,88 @@ def test_the_pass_through_wrappers_add_nothing(rel: str, name: str) -> None:
 
 
 
+def _reader_rel(kind: str) -> str:
+    return reader(kind).relative_to(ROOT).as_posix()
+
+
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_reads_every_declared_field(kind: str) -> None:
-    """MUTATION: delete the `args_preview_redacted:` line of the gate branch - red."""
+    """MUTATIONS: delete the `args_preview_redacted:` line of the gate branch - red; delete
+    the `etaMs:` read of the stt_wait branch - red; remove waited_ms from PAGE_UNREAD for
+    stt_wait - red."""
     missing = _declared(kind) - PAGE_UNREAD.get(kind, frozenset()) - page_reads(kind)
     assert not missing, (
-        f"web/app/page.tsx's {kind} branch does not read {sorted(missing)}: the field-by-field "
-        "rebuild drops them. Read each one in the branch, or, when the page deliberately does "
-        "not show it, list it with the reason in PAGE_UNREAD (tests/_page_frames.py)")
+        f"{_reader_rel(kind)}'s {kind} branch does not read {sorted(missing)}: the "
+        "field-by-field rebuild drops them. Read each one in the branch, or, when the page "
+        "deliberately does not show it, list it with the reason in PAGE_UNREAD "
+        "(tests/_page_frames.py)")
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_reads_only_declared_fields(kind: str) -> None:
-    """MUTATION: read data.waited in the maintenance branch - red."""
+    """MUTATIONS: read data.waited in the maintenance branch - red; read data.waited in the
+    chat_wait branch - red; a second `else if (data.type === 'history_update') {` branch -
+    red (raises)."""
     unreadable = page_unreadable(kind)
     assert not unreadable, (
-        f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
+        f"{_reader_rel(kind)}'s {kind} branch reads the frame in a way whose field cannot be "
         f"named ({unreadable}); read each field by name, and do not alias the frame")
     stray = page_reads(kind) - _declared(kind) - PAGE_EXTRAS
     assert not stray, (
-        f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which no producer sends; "
+        f"{_reader_rel(kind)}'s {kind} branch reads {sorted(stray)}, which no producer sends; "
         "declare it (VAF_EVENT_FIELDS in vaf/core/agent_events.py, or SERVER_OWN_PAYLOAD_FIELDS "
         "in vaf/harness/ws_protocol.py) and build it, or drop the read")
+
+
+_NESTED_FIELDS = sorted((kind, field) for kind, inner in _NESTED.items() for field in inner)
+
+
+@pytest.mark.parametrize("kind,field", _NESTED_FIELDS)
+def test_the_page_reads_every_nested_field(kind: str, field: str) -> None:
+    """MUTATION: delete `data.chatWait.more` from the history_update branch - red."""
+    shape = _SHAPES[_NESTED[kind][field]]
+    missing = shape - page_nested_reads(kind, field)
+    assert not missing, (
+        f"{_reader_rel(kind)}'s {kind} branch does not read {sorted(missing)} of "
+        f"data.{field}: the rebuild drops them. Read each one as data.{field}.<key>")
+
+
+@pytest.mark.parametrize("kind,field", _NESTED_FIELDS)
+def test_the_page_reads_only_nested_fields(kind: str, field: str) -> None:
+    """MUTATION: add `const w = data.chatWait;` to the history_update branch - red; read
+    data.chatWait.waited_ms there - red."""
+    unreadable = page_nested_unreadable(kind, field)
+    assert not unreadable, (
+        f"{_reader_rel(kind)}'s {kind} branch reads data.{field} in a way whose key cannot "
+        f"be named ({unreadable}); read each key as data.{field}.<key>, and do not alias it")
+    stray = page_nested_reads(kind, field) - _SHAPES[_NESTED[kind][field]]
+    assert not stray, (
+        f"{_reader_rel(kind)}'s {kind} branch reads {sorted(stray)} of data.{field}, which "
+        f"its shape {_NESTED[kind][field]} does not declare (PAYLOAD_SHAPES in "
+        "vaf/harness/ws_protocol.py); declare and build it, or drop the read")
+
+
+@functools.lru_cache(maxsize=1)
+def _socket_consumers() -> frozenset:
+    """The files that listen on /ws, as the snapshot's generator names them."""
+    spec = importlib.util.spec_from_file_location(
+        "wire_contract_for_frame_fields", ROOT / "scripts" / "wire_contract.py")
+    wire = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wire)
+    return frozenset(wire.SOCKET_CONSUMERS)
+
+
+@pytest.mark.parametrize("kind", sorted(_DECLARED))
+def test_each_declared_frame_has_one_reader(kind: str) -> None:
+    """A declared type's branch sits in exactly one /ws listener, the one the scan reads
+    (`READERS`, else page.tsx): a second reader's reads would be pinned by nothing.
+    MUTATION: add a voice_call_wait branch to page.tsx - red."""
+    branch = re.compile(re.escape(f"data.type === '{kind}'") + r"\s*\)\s*\{")
+    holders = sorted(rel for rel in _socket_consumers()
+                     if branch.search((ROOT / rel).read_text(encoding="utf-8")))
+    assert holders == [_reader_rel(kind)], (
+        f"{kind} is handled in {holders}, expected only in {_reader_rel(kind)}; handle the "
+        "frame in one listener, or name its file in READERS (tests/_page_frames.py)")
 
 
 def test_the_page_unread_allowances_are_live() -> None:
@@ -419,27 +649,28 @@ def test_the_required_fields_are_declared() -> None:
         "a field the type's producers build, or declare and build the field")
 
 
-def _gate_reads() -> set:
-    """The keys `show_gate_event` reads from its event, `<evt>.get("k")` and `<evt>["k"]`, the
-    event being its second parameter. Anchored on the function's name, not on a line."""
-    tree = ast.parse(AGENT_BRIDGE.read_text(encoding="utf-8"))
+def _param_reads(path: Path, name: str, index: int) -> set:
+    """The keys the function `name` of `path` reads from its parameter at `index`,
+    `<param>.get("k")` and `<param>["k"]`. Anchored on the function's name, not on a line."""
+    rel = path.relative_to(ROOT).as_posix()
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     found = [node for node in ast.walk(tree)
-             if isinstance(node, ast.FunctionDef) and node.name == "show_gate_event"]
-    assert len(found) == 1, "anchor lost: vaf/cli/tui_app/agent_bridge.py show_gate_event"
+             if isinstance(node, ast.FunctionDef) and node.name == name]
+    assert len(found) == 1, f"anchor lost: {rel} {name}"
     func = found[0]
-    assert len(func.args.args) >= 2, "anchor lost: show_gate_event(events, evt)"
-    evt = func.args.args[1].arg
+    assert len(func.args.args) > index, f"anchor lost: {rel} {name} has no parameter {index}"
+    param = func.args.args[index].arg
     reads = set()
     for node in ast.walk(func):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == evt and node.args
+                and node.func.value.id == param and node.args
                 and isinstance(node.args[0], ast.Constant)):
             reads.add(node.args[0].value)
         elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
-              and node.value.id == evt):
+              and node.value.id == param):
             assert isinstance(node.slice, ast.Constant), (
-                f"show_gate_event reads a computed key at line {node.lineno}")
+                f"{rel} {name} reads a computed key at line {node.lineno}")
             reads.add(node.slice.value)
     return reads
 
@@ -447,13 +678,26 @@ def _gate_reads() -> set:
 def test_the_terminal_gate_reads_declared_fields() -> None:
     """The terminal's gate screen (both bridges call it) reads the gate's event itself, so a
     renamed field would blank its notes. MUTATION: make it read evt.get("preview") - red."""
-    reads = _gate_reads()
+    reads = _param_reads(AGENT_BRIDGE, "show_gate_event", 1)
     stray = reads - _declared("gate_required")
     assert not stray, (
         f"vaf/cli/tui_app/agent_bridge.py show_gate_event reads {sorted(stray)}, which no "
         "gate_required producer sends; declare and build the field (VAF_EVENT_FIELDS in "
         "vaf/core/agent_events.py) or stop reading it")
     assert {"gate_id", "tool", "reason", "args_preview"} <= reads, "anchor lost: the gate reads"
+
+
+def test_the_terminal_history_reads_declared_fields() -> None:
+    """The attached terminal reads the history_update frame itself (which chat, its messages,
+    whether the server picked it), so a renamed field would leave its switch unanswered.
+    MUTATION: make _on_history read frame.get("history") - red."""
+    reads = _param_reads(SERVICE_BRIDGE, "_on_history", 1)
+    stray = reads - _declared("history_update") - ROUTING_KEYS
+    assert not stray, (
+        f"vaf/cli/tui_app/service_bridge.py _on_history reads {sorted(stray)}, which no "
+        "history_update producer sends; declare and build the field (SERVER_OWN_PAYLOAD_FIELDS "
+        "in vaf/harness/ws_protocol.py) or stop reading it")
+    assert {"autoLoad", "messages"} <= reads, "anchor lost: the terminal's history reads"
 
 
 # The canonical doc of each declared type: the file and the start of its one row or line.
@@ -469,7 +713,14 @@ _DOC_ROWS = {
     "maintenance_progress": (FLOW_DOC, "- `maintenance_progress`:"),
     "workflow_run_state": (FLOW_DOC, "- `workflow_run_state`:"),
     "workflow_error": (FLOW_DOC, "- `workflow_error`:"),
+    "chat_wait": (FLOW_DOC, "- `chat_wait`:"),
+    "history_update": (FLOW_DOC, "- `history_update`:"),
+    "document_preview_wait": (FLOW_DOC, "- `document_preview_wait` ("),
+    "stt_wait": (FLOW_DOC, "- **Speech:** `stt_result`"),
+    "voice_call_wait": (FLOW_DOC, "- **Live call (voice agent):**"),
 }
+# The canonical doc of each declared shape: the row of the frame that nests it.
+_SHAPE_DOC_ROWS = {"chat_wait_place": (FLOW_DOC, "- `history_update`:")}
 
 
 def test_every_declared_type_has_a_doc_row() -> None:
@@ -496,15 +747,36 @@ def test_the_mirror_rows_name_every_declared_field(kind: str) -> None:
     _row_names_every_field(kind, *_MIRROR_ROWS[kind], cell=2)
 
 
-def _row_names_every_field(kind: str, doc: Path, head: str, cell=None) -> None:
-    """The doc's one line starting `head` (or, with `cell`, that cell of the table row) names
-    every declared field of `kind` as a whole word."""
-    rows = [line for line in doc.read_text(encoding="utf-8").splitlines()
-            if line.startswith(head)]
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_the_docs_name_every_shape_field(shape: str) -> None:
+    """MUTATION: delete `more` from the history_update bullet's chatWait passage - red."""
+    _row_names_every_field(shape, *_SHAPE_DOC_ROWS[shape], fields=_SHAPES[shape])
+
+
+def _row_text(doc: Path, head: str) -> str:
+    """The doc's one row starting `head`: a table row or a line, and for a list bullet (`- `)
+    the bullet whole, its head line and the lines after it that start with two spaces."""
+    lines = doc.read_text(encoding="utf-8").splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith(head)]
     rel = doc.relative_to(ROOT).as_posix()
-    assert len(rows) == 1, f"{rel}: {len(rows)} rows starting {head!r}, expected exactly one"
-    text = rows[0] if cell is None else rows[0].split("|")[cell]
-    missing = sorted(field for field in _declared(kind)
+    assert len(starts) == 1, f"{rel}: {len(starts)} rows starting {head!r}, expected exactly one"
+    rows = [lines[starts[0]]]
+    if head.startswith("- "):
+        for line in lines[starts[0] + 1:]:
+            if not line.startswith("  "):
+                break
+            rows.append(line)
+    return "\n".join(rows)
+
+
+def _row_names_every_field(kind: str, doc: Path, head: str, cell=None, fields=None) -> None:
+    """The doc's one row starting `head` (a list bullet whole, or, with `cell`, that cell of
+    the table row) names every declared field of `kind` (or `fields`) as a whole word."""
+    text = _row_text(doc, head)
+    if cell is not None:
+        text = text.split("|")[cell]
+    rel = doc.relative_to(ROOT).as_posix()
+    missing = sorted(field for field in (fields if fields is not None else _declared(kind))
                      if not re.search(rf"\b{re.escape(field)}\b", text))
     assert not missing, (
         f"{rel}'s {kind} row misses {missing}; add each field to that row with what it "

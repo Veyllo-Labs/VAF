@@ -312,7 +312,7 @@ def test_the_speech_sender_is_unchanged():
             got.append(payload)
 
     try:
-        on_wait = server._queue_wait_sender(_Socket(), loop, "stt_wait")
+        on_wait = server._queue_wait_sender(_Socket(), loop, server._stt_wait_frame)
         on_wait(WaitInfo("stt", 3, None, 0.0))
         on_wait(WaitInfo("stt", 2, None, 0.1))
         on_wait(WaitInfo("stt", 0, None, 0.2))
@@ -324,6 +324,141 @@ def test_the_speech_sender_is_unchanged():
         loop.call_soon_threadsafe(loop.stop)
         runner.join(5)
         loop.close()
+
+
+# ── the bytes on the wire ────────────────────────────────────────────────────────
+
+# What the frames carried before their builders moved into one place projection, measured on
+# the earlier code: `send_json` writes the keys in this order, so the order is the bytes too.
+_WAIT_BYTES = [
+    ("stt", None, ("stt", 3, None, 0.0),
+     '{"type": "stt_wait", "position": 3, "eta_ms": null, "waited_ms": 0}'),
+    ("stt", None, ("stt", 0, 1.25, 0.3456),
+     '{"type": "stt_wait", "position": 0, "eta_ms": 1250, "waited_ms": 345}'),
+    ("voice", None, ("stt_whisper", 2, 4.0, 1.0),
+     '{"type": "voice_call_wait", "position": 2, "eta_ms": 4000, "waited_ms": 1000, '
+     '"resource": "stt"}'),
+    ("voice", None, ("tts", 0, None, 2.5),
+     '{"type": "voice_call_wait", "position": 0, "eta_ms": null, "waited_ms": 2500, '
+     '"resource": "tts"}'),
+    ("preview", "s1", ("gotenberg", 1, None, 0.0),
+     '{"type": "document_preview_wait", "position": 1, "eta_ms": null, "waited_ms": 0, '
+     '"name": "r.docx", "sessionId": "s1"}'),
+    ("preview", None, ("gotenberg", 1, 0.5, 0.0),
+     '{"type": "document_preview_wait", "position": 1, "eta_ms": 500, "waited_ms": 0, '
+     '"name": "r.docx"}'),
+    ("chat", "s9", ("chat", 2, None, 0.1),
+     '{"type": "chat_wait", "position": 2, "eta_ms": null, "waited_ms": 100, '
+     '"sessionId": "s9", "more": false}'),
+    ("chat", "s9", ("chat", 21, None, 0.2),
+     '{"type": "chat_wait", "position": 21, "eta_ms": null, "waited_ms": 200, '
+     '"sessionId": "s9", "more": true}'),
+    ("chat", "s9", ("chat", 0, 3.0, 0.5),
+     '{"type": "chat_wait", "position": 0, "eta_ms": 3000, "waited_ms": 500, '
+     '"sessionId": "s9", "more": false}'),
+]
+
+
+@pytest.mark.parametrize("lane,sid,info,expected", _WAIT_BYTES)
+def test_the_wait_frames_keep_their_bytes(monkeypatch, lane, sid, info, expected):
+    """Each waiting frame, built by its real builder and handed through the real sender to
+    the socket or the send its caller passes, is the byte string it was before.
+    MUTATIONS: swap "sessionId" and "more" in _chat_wait_frame - red; put "name" before the
+    spread in _document_preview_wait_frame - red; int(round(...)) for waited_ms - red on 345."""
+    import asyncio
+    import functools
+
+    import vaf.harness.web_server as server
+    from vaf.core.fair_queue import WaitInfo
+
+    loop = asyncio.new_event_loop()
+    runner = threading.Thread(target=loop.run_forever, daemon=True)
+    runner.start()
+    got = []
+
+    class _Socket:
+        async def send_json(self, payload):
+            got.append(payload)
+
+    async def _notify(payload):
+        got.append(payload)
+
+    async def _broadcast(session_id, payload):
+        got.append(payload)
+
+    monkeypatch.setattr(server.manager, "broadcast_to_session", _broadcast)
+    try:
+        if lane == "stt":
+            on_wait = server._queue_wait_sender(_Socket(), loop, server._stt_wait_frame)
+        elif lane == "voice":
+            on_wait = server._queue_wait_sender(_Socket(), loop, server._voice_call_wait_frame,
+                                                armed=asyncio.Event())
+        elif lane == "preview":
+            on_wait = server._queue_wait_sender(
+                None, loop, functools.partial(server._document_preview_wait_frame, "r.docx",
+                                              sid), send=_notify)
+        else:
+            on_wait = server._queue_wait_sender(
+                None, loop, functools.partial(server._chat_wait_frame, sid),
+                send=functools.partial(server._send_chat_wait, sid), throttle_s=0.0)
+        on_wait(WaitInfo(*info))
+        assert _wait_for(lambda: len(got) >= 1, timeout=5.0)
+        assert [json.dumps(frame) for frame in got] == [expected]
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(5)
+        loop.close()
+
+
+_PLACE_BYTES = [
+    ("s1", ("chat", 2, None, 0.0), '{"position": 2, "eta_ms": null, "more": false}'),
+    ("s1", ("chat", 21, 2.5, 1.0), '{"position": 21, "eta_ms": 2500, "more": true}'),
+    ("s1", None, "null"),
+    ("", ("chat", 2, None, 0.0), "null"),
+]
+
+
+@pytest.mark.parametrize("sid,info,expected", _PLACE_BYTES)
+def test_the_place_on_a_reload_keeps_its_bytes(monkeypatch, sid, info, expected):
+    """`history_update.chatWait` as a reload or a chat switch sends it, or null without a
+    queued turn or a chat. MUTATION: put "more" before "eta_ms" in _session_chat_wait - red."""
+    import vaf.core.task_queue as tq_mod
+    import vaf.harness.web_server as server
+    from vaf.core.fair_queue import WaitInfo
+
+    class _Queue:
+        def wait_for_session(self, session_id):
+            return None if info is None else WaitInfo(*info)
+
+    monkeypatch.setattr(tq_mod, "TaskQueue", _Queue)
+    assert json.dumps(server._session_chat_wait(sid)) == expected
+
+
+_HISTORY_BYTES = (
+    '{"type": "history_update", "messages": [{"role": "user", "content": "hi", '
+    '"timestamp": "t"}], "sessionId": "s1", "isActive": true, "currentStatus": "working", '
+    '"chatWait": {"position": 2, "eta_ms": null, "more": false}, "live": true')
+
+
+@pytest.mark.parametrize("auto_load,tail", [(False, "}"), (True, ', "autoLoad": true}')])
+def test_history_update_keeps_its_bytes(monkeypatch, auto_load, tail):
+    """The history_update a connection gets when it opens a chat, and the connect-time
+    auto-load's, which ends with autoLoad. MUTATION: store autoLoad before live - red."""
+    import vaf.harness.web_server as server
+
+    class _LiveView:
+        def snapshot(self, sid, active, owner):
+            return {"prompts": [], "turn": True}
+
+    monkeypatch.setattr(server, "_session_activity", lambda sid: {
+        "isActive": True, "currentStatus": "working",
+        "chatWait": {"position": 2, "eta_ms": None, "more": False}})
+    monkeypatch.setattr(server, "_history_projection", lambda loaded, sid: [
+        {"role": "user", "content": "hi", "timestamp": "t"}])
+    monkeypatch.setattr(server, "_chat_owner", lambda loaded: "owner")
+    monkeypatch.setattr(server.manager, "live_view", _LiveView())
+    frame = server._live_history_update(object(), "s1", auto_load=auto_load)
+    assert json.dumps(frame) == _HISTORY_BYTES + tail
 
 
 # ── the place on a reload or a chat switch ───────────────────────────────────────
@@ -358,7 +493,7 @@ def test_one_activity_helper():
     live = src[src.index("def _live_history_update("):src.index("async def _send_live_view(")]
     assert "activity = _session_activity(sid)" in live and "**activity" in live
     assert src.count("_live_history_update(loaded, sid)") == 1               # load_session
-    assert src.count("_live_history_update(loaded, sid, autoLoad=True)") == 1  # connect
+    assert src.count("_live_history_update(loaded, sid, auto_load=True)") == 1  # connect
     helper = src[src.index("def _session_activity("):src.index("def _session_status_label(")]
     # Two in the whole file: the helper's own and the regenerate repaint's literal.
     assert len(re.findall(r'"isActive":\s', src)) == 2
@@ -378,16 +513,10 @@ def _branch(src, marker, length=None):
 
 
 def test_page_forwards_and_shows_the_place():
-    """Every field is read explicitly (the handler rebuilds objects field by field), the
-    three texts sit in the loading bubble's status slot, and every end of the wait clears it.
-    MUTATIONS: drop the eta_ms forward; drop the clear in generation_stopped - red."""
+    """The texts sit in the loading bubble's status slot, and every end of the wait clears it.
+    The reads of chat_wait and of history_update's chatWait are pinned to their declaration in
+    tests/test_frame_payload_fields.py. MUTATION: drop the clear in generation_stopped - red."""
     src = PAGE.read_bytes().decode()
-    wait = _branch(src, "else if (data.type === 'chat_wait')")
-    for read in ("data.sessionId", "data.position", "data.eta_ms", "data.more"):
-        assert read in wait, read
-    history = _branch(src, "else if (data.type === 'history_update')")
-    assert "data.chatWait.position" in history and "data.chatWait.eta_ms" in history
-    assert "data.chatWait.more" in history
     for key in ("'chatWaiting'", "'chatWaitingMinutes'", "'chatWaitingNoEta'",
                 "'chatWaitingMany'"):
         assert key in src, key

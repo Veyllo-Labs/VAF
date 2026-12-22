@@ -146,6 +146,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   panel's frames in the web UI now take their field lists from the same declaration in VAF,
   and the test suite fails when the page does not pass on a field VAF sends or reads one VAF
   never sends. Nothing visible changes (wire contract `672733adaf7a`).
+- The web UI's waiting places (a chat message in line, a dictation, a live call and a document
+  preview) and a chat's history, including the place it carries for a queued message, now
+  take their field lists from one declaration in VAF. The /ws snapshot also records the
+  fields of that nested place, and the test suite fails when the page does not pass on a
+  field VAF sends or reads one VAF never sends. Nothing visible changes
+  (wire contract `acc02c15497e`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

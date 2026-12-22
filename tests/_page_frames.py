@@ -9,10 +9,14 @@ the other does not carry is no error anywhere. The guards that pin both halves t
 payload fields (tests/test_live_view_wire_types.py for the live views,
 tests/test_frame_payload_fields.py for the other frames) share this module:
 
-- the page scanner: the one `data.type === '<kind>'` branch of a type and the `data.<field>`
-  reads in its code (comments and string text are no reads);
+- the page scanner: the one `data.type === '<kind>'` branch of a type in its reader (page.tsx,
+  or the file ``READERS`` names), the `data.<field>` reads in its code (comments and string
+  text are no reads) and the `data.<field>.<key>` reads of a nested object;
 - the producer scan, ``frame_producers``: every site under vaf/ that builds a frame of a type,
-  with the keys it builds, or the site's file and line when its keys cannot be read.
+  with the keys it builds, or the site's file and line when its keys cannot be read; the `**`
+  spread of a builder the guard pins is followed into that builder's returns;
+- the nested scan, ``nested_sources`` and ``shape_builder_keys``: which builder makes the value
+  of a nested field, and the keys that builder returns.
 """
 import ast
 import functools
@@ -21,6 +25,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
+# The types whose branch sits in another /ws listener than the page's: the live call's own
+# listener reads its waiting place.
+READERS = {"voice_call_wait": ROOT / "web" / "components" / "VoiceCallLayer.tsx"}
+
+
+def reader(kind: str) -> Path:
+    """The file whose listener holds the `<kind>` branch."""
+    return READERS.get(kind, PAGE)
 
 
 @functools.lru_cache(maxsize=1)
@@ -44,19 +56,36 @@ def _parents(tree: ast.AST) -> dict:
 
 # ── the page ────────────────────────────────────────────────────────────────
 
-def _page_branch(src: str, kind: str) -> str:
-    """The text of page.tsx's `data.type === '<kind>'` branch, up to the next one."""
+def _page_branch(src: str, kind: str, name: str = "page.tsx") -> str:
+    """The text of the `data.type === '<kind>'` branch, up to the next `data.type ===`. When the
+    head occurs more than once (a type also named in a condition such as page.tsx's
+    `crossSessionAllowed`), the branch is the one head that opens a block, `data.type ===
+    '<kind>') {`, and that one must be unique."""
     head = f"data.type === '{kind}'"
     count = src.count(head)
-    if count != 1:
-        raise AssertionError(f"page.tsx has {count} `{head}` branches, expected exactly one")
-    start = src.index(head) + len(head)
+    if count == 1:
+        start = src.index(head) + len(head)
+    else:
+        opens = [match.end() for match in
+                 re.finditer(re.escape(head) + r"\s*\)\s*\{", src)]
+        if count == 0 or len(opens) != 1:
+            raise AssertionError(
+                f"{name} has {count} `{head}` heads and {len(opens)} of them open a branch "
+                f"(`{head}) {{`), expected exactly one branch")
+        start = opens[0]
     end = src.find("data.type ===", start)
     return src[start:end if end != -1 else len(src)]
 
 
-# An index into the frame that a string literal follows: `data[` or `data?.[`.
-_INDEX_OPEN = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[\s*$")
+def _branch_of(kind: str) -> str:
+    path = reader(kind)
+    return _page_branch(path.read_text(encoding="utf-8"), kind, path.name)
+
+
+# An index into the frame, or into one of its fields, that a string literal follows: `data[`,
+# `data?.[`, `data.<field>[` and `data.<field>?.[`.
+_INDEX_OPEN = re.compile(r"(?<![\w$.])data\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*)?"
+                         r"(?:\?\.)?\[\s*$")
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
 
 
@@ -164,12 +193,13 @@ PAGE_EXTRAS = ROUTING_KEYS | {"replay"}
 
 
 def page_reads(kind: str) -> set:
-    """The fields page.tsx's `<kind>` branch reads. An alias of the frame (`const d = data`) is
-    refused as unreadable (``page_unreadable``). Named boundary: `(data as any).x`, `data!.x`,
-    an alias through a cast or a non-null assertion (`const d = data as any`, `const d =
-    data!`), an alias ended by a line break instead of a semicolon (`const d = data` with
-    `d.x` on the next line: the alias check takes the next line's first character for part of
-    the expression) and an alias with a fallback (`const d = data ?? {}`): none of these is
+    """The fields the `<kind>` branch of its reader (page.tsx, or ``READERS``) reads. An alias
+    of the frame (`const d = data`) is refused as unreadable (``page_unreadable``). Named
+    boundary: `(data as any).x`, `data!.x`, an alias through a cast or a non-null assertion
+    (`const d = data as any`, `const d = data!`), an alias ended by a line break instead of a
+    semicolon (`const d = data` with `d.x` on the next line: the alias check takes the next
+    line's first character for part of the expression) and an alias with a fallback
+    (`const d = data ?? {}`): none of these is
     refused, and their reads are not seen. Measured on web/app/page.tsx: of its 1573 `const`,
     `let` and `var` lines, 1248 end in a semicolon and the other 325 continue the expression on
     the next line (an open bracket or operator at the end, or an operator at the start of the
@@ -177,12 +207,45 @@ def page_reads(kind: str) -> set:
     `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d => d.x)(data)`)
     are not seen either. All of them can only ADD a read: the reads-only check misses it, and
     the forward check fails safe (a declared field read only that way counts as dropped)."""
-    return _reads_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
+    return _reads_of(_branch_of(kind))
 
 
 def page_unreadable(kind: str) -> list:
     """The reads of the `<kind>` branch whose field cannot be named."""
-    return _unreadable_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
+    return _unreadable_of(_branch_of(kind))
+
+
+def _nested(field: str, bounded: bool = True) -> str:
+    """`data.<field>`, `data?.<field>`: the start of a read into a nested object. `bounded`
+    asks that no identifier or dot comes before `data`; a spread (`...data.x`) has its dots
+    right before it."""
+    return ((r"(?<![\w$.])" if bounded else r"\b") + r"data\s*(?:\?\.|\.)\s*"
+            + re.escape(field) + r"(?![\w$])")
+
+
+def page_nested_reads(kind: str, field: str) -> set:
+    """The keys the `<kind>` branch reads of the nested object in `field`: `data.<field>.x`,
+    `data.<field>?.x`, `data?.<field>.x` and `data.<field>['x']`. The same named boundary as
+    ``page_reads``: a read the scan cannot see can only ADD a read."""
+    pattern = re.compile(_nested(field)
+                         + r"\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)"
+                           r"|(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\])")
+    return {match.group(1) or match.group(3)
+            for match in pattern.finditer(_code_text(_branch_of(kind)))}
+
+
+def page_nested_unreadable(kind: str, field: str) -> list:
+    """The reads of `field`'s nested object in the `<kind>` branch whose key cannot be named:
+    a computed index, a spread, a destructuring and an alias (`const w = data.<field>`), the
+    shapes ``page_unreadable`` refuses for the frame itself."""
+    head = _nested(field)
+    pattern = re.compile(
+        head + r"\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
+        r"|\.\.\.\s*" + _nested(field, bounded=False) + r"|\}\s*=\s*" + head
+        + r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*" + head
+        + r"(?!\s*[\w$.?\[!=])"
+        r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*" + head + r"(?!\s*[\w$.?\[!=])")
+    return [match.group(0) for match in pattern.finditer(_code_text(_branch_of(kind)))]
 
 
 # The declared fields a page branch does not read, each with the reason. A stale entry (a field
@@ -201,6 +264,12 @@ PAGE_UNREAD = {
     "workflow_done": frozenset({"error", "workflowId"}),
     # The same routing reason: one run per page, the frame routed by chat.
     "workflow_output_stream": frozenset({"workflowId"}),
+    # The waiting texts show the place and the estimate; nothing in web/ or vaf/cli shows how
+    # long the request already waited. The field stays on the wire: a removal is a /ws break.
+    "chat_wait": frozenset({"waited_ms"}),
+    "stt_wait": frozenset({"waited_ms"}),
+    "voice_call_wait": frozenset({"waited_ms"}),
+    "document_preview_wait": frozenset({"waited_ms"}),
 }
 
 
@@ -218,26 +287,141 @@ def _names_kind(node: ast.Dict, kind: str) -> bool:
                for key, value in zip(node.keys, node.values))
 
 
-def _literal_keys(node: ast.Dict, where: str, problems: list) -> set:
+class _Reading:
+    """What one scan collects while it reads literals: its problems, the pinned builders it may
+    follow (`(file, name)`), the ones it did follow, the value of every key it read (`(where,
+    file, key, value node)`) and the builders being read right now (the cycle guard)."""
+
+    def __init__(self, builders: frozenset) -> None:
+        self.builders = builders
+        self.problems: list = []
+        self.followed: set = set()
+        self.values: list = []
+        self.reading: list = []
+        self.read: dict = {}
+
+
+def _builder_call(node: ast.AST):
+    """The plain name `node` calls, as `name(...)` or `await name(...)`, else None."""
+    if isinstance(node, ast.Await):
+        node = node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id
+    return None
+
+
+def _module_def(tree: ast.Module, rel: str, name: str, where: str, problems: list):
+    """The one module-level `def <name>` of the file, or None with a problem."""
+    defs = [node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    if len(defs) != 1:
+        problems.append(f"{where}: {rel} has {len(defs)} module-level `def {name}`, expected "
+                        "exactly one for the builder the guard follows")
+        return None
+    return defs[0]
+
+
+def _own_returns(func: ast.AST) -> list:
+    """The `return` statements of `func` itself, not of a function or class nested in it."""
+    found, todo = [], list(ast.iter_child_nodes(func))
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Return):
+            found.append(node)
+        todo.extend(ast.iter_child_nodes(node))
+    return sorted(found, key=lambda node: node.lineno)
+
+
+def _builder_keys(rel: str, tree: ast.Module, parents: dict, name: str, where: str,
+                  reading: _Reading) -> set:
+    """The keys of a pinned builder: the union of its dict-literal returns, read by the same
+    rules as a site (a spread in them is followed again). Any other return is a problem."""
+    if (rel, name) in reading.read:
+        return reading.read[(rel, name)]
+    if (rel, name) in reading.reading:
+        reading.problems.append(f"{where}: the builders {reading.reading} spread each other in "
+                                "a cycle")
+        return set()
+    func = _module_def(tree, rel, name, where, reading.problems)
+    if func is None:
+        return set()
+    reading.reading.append((rel, name))
     keys = set()
-    for key in node.keys:
+    for ret in _own_returns(func):
+        at = f"{rel}:{ret.lineno}"
+        if isinstance(ret.value, ast.Dict):
+            keys |= _literal_keys(ret.value, at, reading, rel, tree, parents)
+        else:
+            reading.problems.append(
+                f"{at}: {name}, a builder the guard follows, returns "
+                f"{ast.unparse(ret.value) if ret.value is not None else 'nothing'}, not a dict "
+                "literal; return the payload as a literal")
+    reading.reading.pop()
+    reading.followed.add((rel, name))
+    reading.read[(rel, name)] = keys
+    return keys
+
+
+def _bound_builder(scope: ast.AST, var: str):
+    """The builder a plain name is bound to in `scope`: exactly one `var = name(...)` (or
+    `await name(...)`) and no other binding, store into or in-place change of `var`; else
+    None."""
+    bound, other = [], 0
+    for node in ast.walk(scope):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == var
+                and _builder_call(node.value)):
+            bound.append(node)
+        elif isinstance(node, ast.Name) and node.id == var and not isinstance(node.ctx, ast.Load):
+            other += 1
+        elif isinstance(node, ast.arg) and node.arg == var:
+            other += 1
+        elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+              and node.value.id == var and not isinstance(node.ctx, ast.Load)):
+            other += 1
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in _KEY_WRITERS and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == var):
+            other += 1
+    # The one binding's own target is a store too.
+    if len(bound) == 1 and other == 1:
+        return _builder_call(bound[0].value)
+    return None
+
+
+def _literal_keys(node: ast.Dict, where: str, reading: _Reading, rel: str = "",
+                  tree: ast.AST = None, parents: dict = None) -> set:
+    keys = set()
+    for key, value in zip(node.keys, node.values):
         if key is None:
-            problems.append(f"{where}: a ** spread in the payload; its keys cannot be read. "
-                            "Write each key into the literal")
+            name = _builder_call(value)
+            if name is None and isinstance(value, ast.Name) and tree is not None:
+                name = _bound_builder(_scope_of(parents, node, tree), value.id)
+            if name is not None and (rel, name) in reading.builders:
+                keys |= _builder_keys(rel, tree, parents, name, f"{rel}:{value.lineno}", reading)
+                continue
+            reading.problems.append(
+                f"{rel}:{value.lineno}: a ** spread in the payload ({ast.unparse(value)}); its "
+                "keys cannot be read. Write each key into the literal, or spread a builder the "
+                "guard follows (_SPREAD_BUILDERS in tests/test_frame_payload_fields.py) that "
+                "returns its keys as a literal")
         elif not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
-            problems.append(f"{where}: a payload key that is not a string literal "
-                            f"({ast.unparse(key)}); write the key as a string literal")
+            reading.problems.append(f"{where}: a payload key that is not a string literal "
+                                    f"({ast.unparse(key)}); write the key as a string literal")
         else:
             keys.add(key.value)
+            reading.values.append((f"{rel}:{value.lineno}", rel, key.value, value))
     keys.discard("type")
     return keys
 
 
-def _stored_keys(scope: ast.AST, name: str, where: str, problems: list) -> set:
+def _stored_keys(scope: ast.AST, name: str, where: str, reading: _Reading, rel: str) -> set:
     """The keys stored later into the payload bound to `name` in `scope`: `name["k"] = ...`.
     A computed key, `name |= ...` and an in-place change that hides its key (`.update`,
     `.setdefault`) are problems."""
-    keys = set()
+    keys, problems = set(), reading.problems
     for node in ast.walk(scope):
         targets = []
         if isinstance(node, ast.Assign):
@@ -255,6 +439,9 @@ def _stored_keys(scope: ast.AST, name: str, where: str, problems: list) -> set:
                         and isinstance(sub.value, ast.Name) and sub.value.id == name):
                     if isinstance(sub.slice, ast.Constant) and isinstance(sub.slice.value, str):
                         keys.add(sub.slice.value)
+                        if sub is target and node.value is not None:
+                            reading.values.append((f"{rel}:{node.lineno}", rel,
+                                                   sub.slice.value, node.value))
                     else:
                         problems.append(f"{where}: line {node.lineno} stores a computed key "
                                         f"({ast.unparse(node)}); store each key as "
@@ -284,17 +471,22 @@ def _callee(call: ast.Call) -> str:
     return getattr(func, "id", "") or ast.unparse(func)
 
 
-def producer_callees(kind: str, not_producers=frozenset(), files=None) -> frozenset:
+def _args(not_producers, files, builders) -> tuple:
+    return (frozenset(not_producers), None if files is None else frozenset(files),
+            frozenset(builders))
+
+
+def producer_callees(kind: str, not_producers=frozenset(), files=None,
+                     builders=frozenset()) -> frozenset:
     """The `(file, callee)` of every rule-(b) site of `kind` (a call that names the kind with a
     dict literal right after it), from the same scan as ``frame_producers``: the callables a
     payload reaches the port through, for a guard that pins them. The callee is the call's
     whole function expression as written (`publish`, `agent_events.publish`, `_push`), not
     only its last name, so `other.publish(...)` is not mistaken for the port."""
-    return _scan(kind, frozenset(not_producers),
-                 None if files is None else frozenset(files))[2]
+    return _scan(kind, *_args(not_producers, files, builders))[2]
 
 
-def frame_producers(kind: str, not_producers=frozenset(), files=None):
+def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=frozenset()):
     """Every site under vaf/ (or only `files`, paths relative to the repo) that builds a frame
     of `kind`, as `(sites, excused)`: `sites` is a list of `("<file>:<line>", keys)`, `excused`
     the `(file, callee)` pairs of `not_producers` that were met. A site whose keys cannot be
@@ -305,24 +497,89 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None):
     `announce_to_account`); and for a literal bound to a plain name (`event = {...}`), (c) every
     `<name>["<key>"] = ...` in the same function is one of its keys too.
 
+    A `**` spread in a site's literal is read when it spreads a builder of `builders`, the
+    `(file, name)` pairs of module-level functions the guard pins: `**name(...)`, `**await
+    name(...)`, or `**var` where `var` is bound in the same function by exactly one `var =
+    name(...)` and never rebound, stored into or changed in place. The builder's keys are the
+    union of its returns, each of which must be a dict literal, read by the same rules (its
+    own spreads are followed again, a cycle is refused).
+
     Raises AssertionError, naming the file and line, when a key cannot be read: a key that is
-    no string literal, a `**` spread, a computed stored key, `.update`/`.setdefault` or `|=`
-    on the name, a literal bound to something that is no plain name, and a call that names
-    the kind with no dict literal after it, unless `(file, callee)` is in `not_producers`, and
-    a frame built as `dict(type="<kind>", ...)`. Named boundary: a copy (`payload =
-    dict(event)`) and a helper the payload is handed to are not followed, so such a site is
-    found only by the literal it copies; and a type held in a name (`{"type": _KIND}`, `kind =
-    "<kind>"; publish(None, kind, payload)`) is not recognised as the kind at all."""
-    return _scan(kind, frozenset(not_producers),
-                 None if files is None else frozenset(files))[:2]
+    no string literal, a `**` spread of anything else, a builder that returns something other
+    than a dict literal or whose def is missing or doubled, a computed stored key,
+    `.update`/`.setdefault` or `|=` on the name, a literal bound to something that is no plain
+    name, and a call that names the kind with no dict literal after it, unless `(file,
+    callee)` is in `not_producers`, and a frame built as `dict(type="<kind>", ...)`. Named
+    boundary: a copy (`payload = dict(event)`) and a helper the payload is handed to are not
+    followed, except the `**` spread of a pinned builder, so such a site is found only by the
+    literal it copies; and a type held in a name (`{"type": _KIND}`, `kind = "<kind>";
+    publish(None, kind, payload)`) is not recognised as the kind at all."""
+    return _scan(kind, *_args(not_producers, files, builders))[:2]
+
+
+def followed_builders(kind: str, not_producers=frozenset(), files=None,
+                      builders=frozenset()) -> frozenset:
+    """The `(file, name)` of every pinned builder the scan of `kind` followed into, for a guard
+    that keeps its list of builders free of stale entries."""
+    return _scan(kind, *_args(not_producers, files, builders))[3]
+
+
+def nested_sources(kind: str, field: str, not_producers=frozenset(),
+                   builders=frozenset()) -> frozenset:
+    """The `(where, (file, callee))` of every value of `field` the scan of `kind` met, in the
+    site literals, their stored keys and the builders they spread: the plain name whose call
+    makes that value. A value that is no call of a plain name raises with its file and line,
+    because the shape of what it makes cannot be read."""
+    values = _scan(kind, *_args(not_producers, None, builders))[4]
+    found, problems = set(), []
+    for where, rel, key, value in values:
+        if key != field:
+            continue
+        name = _builder_call(value)
+        if name is None:
+            problems.append(f"{where}: {kind}.{field} is {ast.unparse(value)[:80]}, no call of "
+                            "the builder of its shape; build the nested object in that builder "
+                            "and call it here")
+        else:
+            found.add((where, (rel, name)))
+    assert not problems, "\n".join(problems)
+    return frozenset(found)
+
+
+def shape_builder_keys(rel: str, name: str) -> tuple:
+    """`(keys, returns_none)` of a shape's builder, the module-level `def <name>` of `rel`: the
+    keys of its dict-literal returns (no spread, no computed key) and whether it also returns
+    None. Any other return raises with its file and line."""
+    tree = next((tree for path, tree in _trees() if path.relative_to(ROOT).as_posix() == rel),
+                None)
+    assert tree is not None, f"anchor lost: {rel} is gone"
+    reading = _Reading(frozenset())
+    func = _module_def(tree, rel, name, f"{rel}", reading.problems)
+    assert func is not None, "\n".join(reading.problems)
+    keys, returns_none = set(), False
+    for ret in _own_returns(func):
+        at = f"{rel}:{ret.lineno}"
+        if isinstance(ret.value, ast.Dict):
+            keys |= _literal_keys(ret.value, at, reading, rel)
+        elif ret.value is None or (isinstance(ret.value, ast.Constant) and ret.value.value is None):
+            returns_none = True
+        else:
+            reading.problems.append(f"{at}: {name}, the builder of a declared shape, returns "
+                                    f"{ast.unparse(ret.value)[:80]}, neither a dict literal nor "
+                                    "None; return the object as a literal")
+    assert not reading.problems, "\n".join(reading.problems)
+    return frozenset(keys), returns_none
 
 
 @functools.lru_cache(maxsize=None)
-def _scan(kind: str, not_producers: frozenset, files) -> tuple:
-    """``frame_producers`` and ``producer_callees``, once per argument set, as `(sites,
-    excused, callees)`: the trees are parsed once, so the answer cannot change within a run. A
-    scan that raises is not cached and raises again."""
-    sites, excused, callees, problems, seen = [], set(), set(), [], set()
+def _scan(kind: str, not_producers: frozenset, files, builders: frozenset) -> tuple:
+    """``frame_producers``, ``producer_callees``, ``followed_builders`` and the values of
+    ``nested_sources``, once per argument set, as `(sites, excused, callees, followed,
+    values)`: the trees are parsed once, so the answer cannot change within a run. A scan that
+    raises is not cached and raises again."""
+    sites, excused, callees, seen = [], set(), set(), set()
+    reading = _Reading(builders)
+    problems = reading.problems
     for path, tree in _trees():
         rel = path.relative_to(ROOT).as_posix()
         if files is not None and rel not in files:
@@ -343,7 +600,8 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
                     after = node.args[index + 1] if index + 1 < len(node.args) else None
                     if isinstance(after, ast.Dict):
                         seen.add(id(after))
-                        sites.append((where, _literal_keys(after, where, problems)))
+                        sites.append((where, _literal_keys(after, where, reading, rel, tree,
+                                                           parents)))
                         callees.add((rel, ast.unparse(node.func)))
                     elif (rel, _callee(node)) in not_producers:
                         excused.add((rel, _callee(node)))
@@ -358,13 +616,13 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
             elif isinstance(node, ast.Dict) and _names_kind(node, kind) and id(node) not in seen:
                 seen.add(id(node))
                 where = f"{rel}:{node.lineno}"
-                keys = _literal_keys(node, where, problems)
+                keys = _literal_keys(node, where, reading, rel, tree, parents)
                 parent = parents.get(node)
                 if isinstance(parent, (ast.Assign, ast.AnnAssign)) and parent.value is node:
                     targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
                     if len(targets) == 1 and isinstance(targets[0], ast.Name):
                         keys |= _stored_keys(_scope_of(parents, node, tree), targets[0].id,
-                                             where, problems)
+                                             where, reading, rel)
                     else:
                         problems.append(f"{where}: the payload is bound to "
                                         f"{', '.join(ast.unparse(t) for t in targets)}, which "
@@ -372,4 +630,4 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
                 sites.append((where, keys))
     assert not problems, "\n".join(problems)
     return (tuple((where, frozenset(keys)) for where, keys in sites), frozenset(excused),
-            frozenset(callees))
+            frozenset(callees), frozenset(reading.followed), tuple(reading.values))

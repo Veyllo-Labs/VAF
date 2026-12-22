@@ -182,9 +182,9 @@ def sink_frame_types():
     return found
 
 
-# The two helpers of web_server.py that build a frame from a type name handed to them
-# (`{"type": kind, ...}`): the wait notices and the attachment index's progress.
-_FRAME_BUILDERS = frozenset({"_queue_wait_sender", "_notify_attachment_index"})
+# The one helper of web_server.py that builds a frame from a type name handed to it
+# (`{"type": kind, ...}`): the attachment index's progress.
+_FRAME_BUILDERS = frozenset({"_notify_attachment_index"})
 
 
 def frame_built_types():

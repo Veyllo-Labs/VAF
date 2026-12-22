@@ -311,6 +311,12 @@ export const PAYLOAD_FIELDS = {
     browser_step_update: [
         'line',
     ],
+    chat_wait: [
+        'eta_ms',
+        'more',
+        'position',
+        'waited_ms',
+    ],
     coder_state: [
         'activity',
         'diffs',
@@ -324,6 +330,12 @@ export const PAYLOAD_FIELDS = {
         'projectPath',
         'taskProgress',
         'tasks',
+    ],
+    document_preview_wait: [
+        'eta_ms',
+        'name',
+        'position',
+        'waited_ms',
     ],
     document_state: [
         'docType',
@@ -349,6 +361,14 @@ export const PAYLOAD_FIELDS = {
         'offer_standing',
         'reason',
         'tool',
+    ],
+    history_update: [
+        'autoLoad',
+        'chatWait',
+        'currentStatus',
+        'isActive',
+        'live',
+        'messages',
     ],
     learn_state: [
         'batch',
@@ -408,6 +428,11 @@ export const PAYLOAD_FIELDS = {
         'question',
         'score',
     ],
+    stt_wait: [
+        'eta_ms',
+        'position',
+        'waited_ms',
+    ],
     subagent_update: [
         'agentName',
         'code',
@@ -418,6 +443,12 @@ export const PAYLOAD_FIELDS = {
         'status',
         'steps',
         'taskId',
+    ],
+    voice_call_wait: [
+        'eta_ms',
+        'position',
+        'resource',
+        'waited_ms',
     ],
     workflow_done: [
         'error',

@@ -46,18 +46,49 @@ _TITLE_MAX = 300
 # a report): the Unicode line and paragraph separators, which splitlines() and some
 # renderers break on, the Mongolian vowel separator, and the invisible tag characters.
 _ALSO_MARKED = frozenset({0x2028, 0x2029, 0x180E, *range(0xE0000, 0xE0080)})
+# One entry of the four lists (page errors, failed requests, requests to other hosts,
+# console), after marking: the probe's own raw cap, so marking (up to 9 characters per
+# character) never makes an entry longer than an unmarked one may be. _ENTRY_TIGHT is the
+# second tier, taken only when the head at the list floors still exceeds its room: with
+# it the worst head measures about 6100 characters against a room of about 7950.
+_ENTRY_MAX = 500
+_ENTRY_TIGHT = 200
 
 
 def _one_line(s: str) -> str:
     """Every entry of the report is one printable line: a newline, a control character,
     a line separator or a direction override in text the page controls would let it
     start or forge a line of its own. Each is shown as a [U+XXXX] mark, like neutralize
-    shows its own. It does not keep the phrase "Page errors: none" out of an entry: the
-    coder's green check is a substring test, which the phrase satisfies wherever it
-    stands."""
+    shows its own. The phrase "Page errors: none" may still stand inside an entry; the
+    green check (report_has_no_page_errors) reads only the report's own line."""
     s = neutralize(s)[0]
     return "".join(f"[U+{ord(c):04X}]" if (ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
                                           or ord(c) in _ALSO_MARKED) else c for c in s)
+
+
+def report_has_no_page_errors(report: str) -> bool:
+    """True when a render_check report says the page threw nothing: the report opens with
+    `Rendered:` and its FIRST line starting with `Page errors` is exactly
+    `Page errors: none`. No such line, a failure answer (`render_check failed:`,
+    `Browser busy:`) or anything else is False.
+
+    The first such line is the report's own. The lines above it start with fixed labels
+    (`Rendered: `, the rewrite note, `Title: `, an empty line), and every entry above the
+    rendered text is one line (_one_line), so a page cannot start a line of its own there.
+    The head cut never reaches it either: with every field at its cap that line ends near
+    character 2500, and the last-resort cut keeps about 7900. So the phrase in the title,
+    the address, an entry or the rendered text (which closes the report with its line
+    breaks intact) never counts.
+
+    Named boundary: this reads text, as BaseTool.failure_openers does. Only one loop has
+    a verify-before-done gate (the coder's); when a second one needs this verdict, it
+    becomes a BaseTool declaration beside failure_openers instead of a text reader."""
+    if not isinstance(report, str) or not report.startswith("Rendered:"):
+        return False
+    for line in report.split("\n"):
+        if line.startswith("Page errors"):
+            return line == "Page errors: none"
+    return False
 
 
 class RenderCheckTool(BaseTool):
@@ -215,22 +246,31 @@ class RenderCheckTool(BaseTool):
         def _capped(s: str, limit: int) -> str:
             return s if len(s) <= limit else s[:limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
 
+        def _entries(items, limit: int) -> list:
+            return [_capped(i, limit) for i in items]
+
         view = {
             "url": _capped(_one_line(_scrub(r.get("url", ""))), _URL_LINE_MAX),
             "title": _capped(_one_line(str(r.get("title") or "")), _TITLE_MAX),
-            "page_errors": [_one_line(str(e)) for e in (r.get("page_errors") or [])],
-            "failed_requests": [_one_line(_scrub(f)) for f in (r.get("failed_requests") or [])],
+            "page_errors": _entries([_one_line(str(e)) for e in (r.get("page_errors") or [])],
+                                    _ENTRY_MAX),
+            "failed_requests": _entries([_one_line(_scrub(f))
+                                         for f in (r.get("failed_requests") or [])], _ENTRY_MAX),
             "remote_requests": (None if r.get("remote_requests") is None
-                                else [_one_line(_scrub(u)) for u in r.get("remote_requests")]),
-            "console": [_one_line(str(c)) for c in (r.get("console") or [])],
+                                else _entries([_one_line(_scrub(u))
+                                               for u in r.get("remote_requests")], _ENTRY_MAX)),
+            "console": _entries([_one_line(str(c)) for c in (r.get("console") or [])],
+                                _ENTRY_MAX),
         }
 
         # One budget for the whole report, the coder's history cut, and a hard one: lines
         # of the long lists give way first (console, then requests to other hosts, failed
-        # requests, page errors), then the rendered text (the proof the page shows what it
-        # should), and a head that still does not fit is cut itself. Every cut is visible.
+        # requests, page errors), then each entry's length, then the rendered text (the
+        # proof the page shows what it should), and a head that still does not fit is cut
+        # itself. Every cut is visible.
         shown = {"page_errors": 20, "failed_requests": 30, "remote_requests": 10, "console": 50}
         room = _REPORT_MAX - len(text_block) - 1          # 1: the line break between
+        head_room = _REPORT_MAX - 1 - len(_TEXT_CUT)
         head = self._head(r, view, shown, shot_note)
         for key, floor in (("console", 3), ("remote_requests", 3), ("failed_requests", 3),
                            ("page_errors", 5)):
@@ -238,8 +278,14 @@ class RenderCheckTool(BaseTool):
             while len(head) > room and shown[key] > floor and len(items) > floor:
                 shown[key] = min(shown[key], len(items)) - 1
                 head = self._head(r, view, shown, shot_note)
+        if len(head) > head_room:
+            # The text alone cannot make room: the entries give up length, so the
+            # screenshot line and the text are not the part that falls off.
+            for key in ("page_errors", "failed_requests", "remote_requests", "console"):
+                if view[key] is not None:
+                    view[key] = _entries(view[key], _ENTRY_TIGHT)
+            head = self._head(r, view, shown, shot_note)
         if len(head) > room:
-            head_room = _REPORT_MAX - 1 - len(_TEXT_CUT)
             if len(head) > head_room:
                 head = head[:head_room - len(_HEAD_CUT)] + _HEAD_CUT
                 text_block = _TEXT_CUT

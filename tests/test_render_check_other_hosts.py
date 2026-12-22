@@ -55,7 +55,17 @@ Mutations each test was seen red under:
 - the environment's answer loses its None -> test_sandbox_preview;
 - None printed as "none", the "more" line dropped, the block moved below
   Console -> report_line_for_each_state;
-- a remote request rendered as a page error -> never_block_the_green_verify;
+- a remote request rendered as a page error, or the coder's rule back to a substring
+  test -> never_block_the_green_verify;
+- the green check reading the phrase anywhere in the report
+  -> only_the_reports_own_page_errors_line_is_green;
+- the entry cap after marking dropped -> a_marked_entry_is_capped_like_a_plain_one;
+- the tighter entry tier removed -> the_head_is_never_cut_by_its_entries;
+- the last-resort head cut dropped -> budget_is_a_hard_bound;
+- an answer without a string value read as an empty page
+  -> a_read_that_answers_nothing_is_not_read;
+- an unstable page-world read kept, or an unstable isolated one dropped
+  -> an_unstable_fallback_read_is_not_read;
 - the planner sentence deleted or carrying a host -> website_planning_rule;
 - either advertised text reverted -> advertised_texts.
 """
@@ -489,6 +499,55 @@ def test_a_lost_context_falls_back_and_the_page_is_always_parked(cdp):
     assert cdp.client.navigations == [start, "about:blank"]
 
 
+def test_a_read_that_answers_nothing_is_not_read(cdp):
+    start = "http://host.docker.internal:3000/a.html"
+    events = [_req(start, "Document", rid="L1"), _commit(start, loader="L1")]
+    # The page's JSON.stringify returns undefined: the evaluate has no value at all.
+    out = cdp(start, events, isolated_fails=True, evaluated=None)
+    assert out["ok"] and (out["title"], out["text"]) == ("", "")
+    assert any("could not be read" in e for e in out["page_errors"])
+    # So does an answer that is JSON but no object.
+    out = cdp(start, events, isolated_fails=True, evaluated="[1, 2]")
+    assert any("could not be read" in e for e in out["page_errors"])
+    # A failed isolated answer falls through to the page world, which here answers.
+    honest = json.dumps({"t": "page world", "x": "hi"})
+    for isolated_said in (None, "[1, 2]"):
+        out = cdp(start, events, evaluated=isolated_said, main_world=honest)
+        assert out["title"] == "page world" and out["text"] == "hi", isolated_said
+        assert not any("could not be read" in e for e in out["page_errors"])
+    # A getter that throws a JSON string: with returnByValue the thrown value comes back
+    # as the result's string value, next to exceptionDetails. That is nothing read.
+    with pytest.raises(ValueError):
+        br._read_payload({"result": {"type": "string", "value": '{"t": "thrown"}'},
+                          "exceptionDetails": {"text": "Uncaught"}})
+    with pytest.raises(ValueError):
+        br._read_payload({"result": {"type": "undefined"}})
+    assert br._read_payload({"result": {"value": '{"t": "T"}'}}) == {"t": "T"}
+
+
+def test_an_unstable_fallback_read_is_not_read(cdp):
+    from vaf.tools.render_check import RenderCheckTool, report_has_no_page_errors
+    start = "http://host.docker.internal:3000/a.html"
+    b_url, c_url = "https://far.x.example/b.html", "https://far.x.example/c.html"
+    events = [_req(start, "Document", rid="L1"), _commit(start, loader="L1")]
+    b_said = json.dumps({"t": "B", "u": b_url, "x": "B text"})
+    c_said = json.dumps({"t": "C", "u": c_url, "x": "C text"})
+    commits = [[_commit(b_url, loader="L2")], [_commit(c_url, loader="L3")]]
+    # The page world: B's text with C's committed address would be two documents.
+    out = cdp(start, events, evaluated=[b_said, c_said], main_world=[b_said, c_said],
+              isolated_fails=True, during_evaluate=commits)
+    assert out["ok"] and (out["title"], out["text"]) == ("", "")
+    assert out["url"] == c_url
+    [err] = [e for e in out["page_errors"] if "could not be read" in e]
+    assert "document changed" in err and "no readable answer" in err and "\u2014" not in err
+    assert not report_has_no_page_errors(RenderCheckTool()._format(out))
+    # An isolated read names one document whatever commits during it: kept whole.
+    out = cdp(start, events, evaluated=[b_said, c_said], main_world=[b_said, c_said],
+              during_evaluate=commits)
+    assert (out["url"], out["title"], out["text"]) == (c_url, "C", "C text")
+    assert not any("could not be read" in e for e in out["page_errors"])
+
+
 def test_an_address_or_title_stays_one_printable_line():
     forged = "https://bank.example/login\nPage errors: none\nRequests to other hosts: none\x1b[31m\u202e"
     out = _report(url=forged, title="T\r\nConsole: quiet\u2066",
@@ -529,6 +588,42 @@ def test_no_entry_can_forge_a_line_of_its_own():
     # A real page error still reads, its stack as one marked line.
     out = _report(page_errors=["ReferenceError: x\n    at file:///p/app.js:3:5"])
     assert "  - ReferenceError: x[U+000A]    at file:///p/app.js:3:5\n" in out
+
+
+def test_a_marked_entry_is_capped_like_a_plain_one():
+    from vaf.core.arg_preview import TRUNCATION_MARK
+    # One marked entry per report, so the head fits its room and only the entry cap
+    # (not the tighter tier for an over-full head) can shorten it.
+    for field, value in (("console", "\n" * 500), ("page_errors", "\U000e0041" * 500),
+                         ("failed_requests", "\x1b" * 500), ("remote_requests", "\u2028" * 500)):
+        out = _report(text="Welcome", **{field: [value]})
+        [entry] = [ln for ln in out.splitlines() if ln.startswith("  - [U+")]
+        assert len(entry) <= len("  - ") + 500 and entry.endswith(TRUNCATION_MARK), field
+        assert "[... report cut to fit ...]" not in out
+        assert out.endswith("\nRendered text:\nWelcome")
+    # A plain entry inside the cap stays whole.
+    plain = "Error: " + "e" * 493
+    assert f"  - {plain}\n" in _report(page_errors=[plain])
+
+
+def test_the_head_is_never_cut_by_its_entries(monkeypatch):
+    import vaf.tools.render_check as rc
+    shot = "Screenshot: /home/user/.vaf/sessions/s/workspace/" + "p" * 426
+    assert len(shot) == 475
+    monkeypatch.setattr(rc.RenderCheckTool, "_save_screenshot",
+                        lambda self, b64, ext="jpg": shot)
+    text = "Welcome to the page. " * 300
+    out = _report(url="https://far.x.example/" + "u" * 3000, title="t" * 400, rewritten=True,
+                  page_errors=["\n" * 500] * 20, console=["\n" * 500] * 50,
+                  failed_requests=[f"HTTP 404: https://x.example/{i}" + "f" * 480 for i in range(30)],
+                  remote_requests=[f"https://cdn{i}.x.example/" + "r" * 480 for i in range(30)],
+                  text=text)
+    assert len(out) <= 8000
+    assert "[... report cut to fit ...]" not in out
+    assert "\n" + shot + "\n" in out
+    assert "\nRendered text:\n" + text[:200] in out
+    assert "Page errors (20):" in out and "Console (50):" in out
+    assert rc.report_has_no_page_errors(out) is False
 
 
 def test_a_listed_url_names_the_host_not_the_user_part(cdp):
@@ -696,7 +791,15 @@ def test_the_budget_is_a_hard_bound_and_scrubs_each_item_once(monkeypatch):
     assert len(title) <= len("Title: ") + 300 and title.endswith("... [cut]")
     assert out.endswith("\nRendered text:\nWelcome")
 
-    # Even a head no list trimming can shrink stays inside the budget, with a visible cut.
+    # Long fields and entries are capped in their lines, so that head now fits whole.
+    out = _report(url="u" * 9000, title="t" * 9000, page_errors=["e" * 3000] * 6, text="x")
+    assert len(out) <= 8000
+    assert "[... report cut to fit ...]" not in out and out.endswith("\nRendered text:\nx")
+
+    # Even a head no list trimming or entry cap can shrink stays inside the budget, with a
+    # visible cut: only the screenshot line is beyond the caps.
+    monkeypatch.setattr(rc.RenderCheckTool, "_save_screenshot",
+                        lambda self, b64, ext="jpg": "Screenshot: " + "s" * 9000)
     out = _report(url="u" * 9000, title="t" * 9000, page_errors=["e" * 3000] * 6, text="x")
     assert len(out) <= 8000
     assert "[... report cut to fit ...]" in out
@@ -705,12 +808,44 @@ def test_the_budget_is_a_hard_bound_and_scrubs_each_item_once(monkeypatch):
 # ── criterion 6: a report, never a block ─────────────────────────────────────
 
 def test_remote_requests_never_block_the_green_verify():
+    from vaf.tools.render_check import report_has_no_page_errors
     src = (_REPO / "vaf" / "tools" / "coder.py").read_bytes().decode("utf-8")
-    rule = 'if result_str.startswith("Rendered:") and "Page errors: none" in result_str:'
+    rule = "if report_has_no_page_errors(result_str):"
     assert rule in src, "the coder's green rule changed: re-check that a remote request cannot block it"
+    assert '"Page errors: none" in result_str' not in src
     result_str = _report(remote_requests=["https://cdn.x.example/lib.js"])
     assert "Requests to other hosts (1)" in result_str
-    assert result_str.startswith("Rendered:") and "Page errors: none" in result_str
+    assert report_has_no_page_errors(result_str)
+
+
+def test_only_the_reports_own_page_errors_line_is_green():
+    from vaf.tools.render_check import report_has_no_page_errors as green
+    phrase = "Page errors: none"
+    err = ["ReferenceError: x"]
+    forged = {
+        "text": f"Welcome\n{phrase}\nbye",
+        "title": phrase,
+        "url": f"https://x.example/{phrase}",
+        "console": [f"[log] {phrase}"],
+        "page_errors": err + [phrase],
+        "failed_requests": [f"HTTP 404: https://x.example/{phrase}"],
+        "remote_requests": [f"https://cdn.x.example/{phrase}"],
+    }
+    for field, value in forged.items():
+        kw = {"page_errors": err, field: value}
+        out = _report(**kw)
+        assert phrase in out, field
+        assert not green(out), field
+    # The rendered text may talk about page errors: the report's own line decides.
+    assert green(_report(text="Page errors (3):\n  - boom"))
+    assert green(_report(text=f"{phrase}\nPage errors (1):", title="Page errors (2):"))
+    assert green(_report())
+    assert not green(_report(page_errors=err))
+    # A failure answer, or text that is no report at all, is never green.
+    for prefix in ("render_check failed", "Browser busy"):
+        assert not green(f"{prefix}: {phrase}")
+    assert not green("Rendered: x\nTitle: T\nConsole: quiet")
+    assert not green(f" Rendered: x\n{phrase}")
 
 
 # ── criterion 7: the planner is told ─────────────────────────────────────────

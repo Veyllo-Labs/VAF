@@ -1613,31 +1613,43 @@ which shares the page's DOM but none of its scripts: a page that replaces
 title or text the report names. If no isolated world can be created, or its
 evaluate fails because the document changed, title and text are read in the
 page's world and the address is the browser's committed one; if nothing can be
-read, a page error says so. A commit that arrives while the read is being
-answered makes the probe read once more, so address, title and text name one
-document. The page is parked on `about:blank` on every way out, a failed read
-included.
+read, a page error says so. Nothing read also covers an answer that is no JSON
+object (a page that replaced `JSON.stringify` to return nothing, a title getter
+that throws), so such a page is never reported as an empty page without errors.
+A commit that arrives while the read is being answered makes the probe read
+once more, so address, title and text name one document. A page-world read
+during which the document committed on both attempts counts as nothing read,
+since its text may be one document's and the committed address a later one's;
+an isolated read in the same case is kept, because its address, title and text
+come from one evaluation. The page is parked on `about:blank` on every way
+out, a failed read included.
 
 Every entry of the report (the address and title lines, each failed request,
 request to another host, page error and console line) is one printable line: a
 newline, a control character, a Unicode line or paragraph separator, a
 direction override, a zero-width or tag character in it is shown as a
 `[U+...]` mark, so no entry can start or forge a line of its own; a stack
-trace in a page error therefore reads as one marked line. Named boundary: the
-coder's green check is a substring test (`"Page errors: none" in` the
-result), so that phrase still satisfies it wherever it stands, in the title,
-a console line, a page error or the rendered text, which closes the report
-with its line breaks intact. Checking the line position instead is a
-follow-up.
+trace in a page error therefore reads as one marked line. The coder counts a
+`render_check` as green only when the report opens with `Rendered:` and its
+own `Page errors` line, the first line that starts with those words, reads
+`Page errors: none` (`render_check.report_has_no_page_errors`). Every line
+above it starts with a fixed label and every entry is one line, so the phrase
+in the title, the address, an entry or the rendered text (which closes the
+report with its line breaks intact) never counts.
 
 It is a report, not a failure: the coder's check stays green with it, since a
 task may ask for a CDN library or an embed and a public site always loads from
 other servers. The report never exceeds 8000 characters, the coder's history
 cut for this tool: the `Rendered:` URL and the title are capped in their lines
-(2048 and 300 characters), the long lists (console first, then requests to
-other hosts, failed requests, page errors) give up lines before the rendered
-text does, text that still does not fit ends in a visible cut mark, and a head
-that no trimming can bring under the budget is cut itself, visibly.
+(2048 and 300 characters), each entry of the four lists is capped at 500
+characters after marking (the probe's own cap, so a line full of marked
+newlines is no longer than a plain one), the long lists (console first, then
+requests to other hosts, failed requests, page errors) give up lines before
+the rendered text does, and when the head alone would still not fit, every
+entry is shortened to 200 characters before the text is cut. Text that still
+does not fit ends in a visible cut mark, and a head that no trimming can bring
+under the budget (only an over-long screenshot line can) is cut itself,
+visibly.
 
 Named boundaries: WebSocket connections are not counted (they arrive as
 `Network.webSocketCreated`, which the probe does not subscribe to); requests

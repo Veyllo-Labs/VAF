@@ -211,7 +211,11 @@ def test_the_result_append_tracks_writes_and_green_verifies():
     src = _coder_src()
     assert "current_state.last_write_seq = loop.guard_seq" in src
     assert 'result_str.lstrip().startswith("TESTS PASSED")' in src
-    assert '"Page errors: none" in result_str' in src
+    # render_check is green by the report's own Page errors line, never by the phrase
+    # wherever it stands (the page writes its title, text and console).
+    assert "if report_has_no_page_errors(result_str):" in src
+    assert "from vaf.tools.render_check import report_has_no_page_errors" in src
+    assert '"Page errors: none" in result_str' not in src
 
 
 def test_immediate_lint_covers_both_write_lanes_and_feeds_the_gate():

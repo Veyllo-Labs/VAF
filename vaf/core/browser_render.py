@@ -127,6 +127,22 @@ def _final_address(url) -> str:
     return text[:_FINAL_URL_MAX - len(TRUNCATION_MARK)] + TRUNCATION_MARK
 
 
+def _read_payload(ev) -> dict:
+    """The answer of the probe's read evaluate, as the object it asked for. An answer with
+    no string value (the page's JSON.stringify replaced to return undefined, a title
+    getter that throws and leaves only exceptionDetails), or one that is no JSON object,
+    is nothing read: ValueError, never an empty page passed off as a successful read."""
+    if not isinstance(ev, dict) or ev.get("exceptionDetails"):
+        raise ValueError("the read evaluate threw")
+    value = (ev.get("result") or {}).get("value")
+    if not isinstance(value, str):
+        raise ValueError("the read evaluate gave no string")
+    payload = json.loads(value)
+    if not isinstance(payload, dict):
+        raise ValueError("the read evaluate gave no JSON object")
+    return payload
+
+
 def _is_loopback_name(host: str) -> bool:
     # Chromium resolves every *.localhost name to loopback itself.
     return host in _LOOPBACK_NAMES or host.endswith(".localhost")
@@ -440,7 +456,8 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             async def _read():
                 """(payload, isolated): the isolated read, else the page-world one (its
                 address never used), else (None, False). A world created for one document
-                is gone once the next commits; that evaluate then fails and falls back."""
+                is gone once the next commits; that evaluate then fails and falls back. An
+                answer that is no JSON object fails the same way (_read_payload)."""
                 try:
                     world = await asyncio.wait_for(
                         client.send.Page.createIsolatedWorld(
@@ -450,14 +467,14 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
                         params={"expression": expression, "returnByValue": True,
                                 "contextId": int(world["executionContextId"])},
                         session_id=sid), 15)
-                    return json.loads((ev.get("result") or {}).get("value") or "{}"), True
+                    return _read_payload(ev), True
                 except Exception:
                     pass
                 try:
                     ev = await asyncio.wait_for(client.send.Runtime.evaluate(
                         params={"expression": expression, "returnByValue": True},
                         session_id=sid), 15)
-                    return json.loads((ev.get("result") or {}).get("value") or "{}"), False
+                    return _read_payload(ev), False
                 except Exception:
                     return None, False
 
@@ -466,15 +483,23 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             # pair its address with the previous one's text. A commit the client hands over
             # while the read is answered (its reader dispatches the next message before this
             # task resumes) means the read may be the old document's: it is read once more.
+            # A page-world read still unstable on the second attempt counts as nothing read:
+            # its title and text may be one document's and the committed address a later
+            # one's. An unstable isolated read is kept, since its address, title and text
+            # come from one evaluation and so name one document.
             for _attempt in range(2):
                 commits_before = nav["commits"]
                 payload, isolated = await _read()
                 moved, committed = nav["moved"], nav["final"]
-                if nav["commits"] == commits_before:
+                stable = nav["commits"] == commits_before
+                if stable:
                     break
+            if not stable and not isolated:
+                payload = None
             if not isinstance(payload, dict):
                 page_errors.append("the page could not be read (its document changed while "
-                                   "it was read); title and text are missing")
+                                   "it was read, or the page's own scripts gave no readable "
+                                   "answer); title and text are missing")
                 payload = {}
             # Without an isolated world the address is the browser's committed one; the
             # page's own answer never names it.

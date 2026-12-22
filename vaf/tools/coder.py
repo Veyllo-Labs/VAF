@@ -10830,7 +10830,10 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                         if result_str.lstrip().startswith("TESTS PASSED"):
                             current_state.last_green_verify_seq = loop.guard_seq
                     elif fn_name == "render_check":
-                        if result_str.startswith("Rendered:") and "Page errors: none" in result_str:
+                        # The report's own Page errors line only: the phrase anywhere else
+                        # (the page's title, text or console) is the page's to write.
+                        from vaf.tools.render_check import report_has_no_page_errors
+                        if report_has_no_page_errors(result_str):
                             current_state.last_green_verify_seq = loop.guard_seq
                 except Exception:
                     pass

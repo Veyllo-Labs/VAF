@@ -217,9 +217,9 @@ _FOOTER_RIGHT = '<div className="flex items-center gap-3 max-md:ml-auto">'
 
 
 def test_the_footer_and_header_fit_a_phone_and_keep_the_desktop():
-    """Every class added is behind `max-md:`, so the desktop layout is the one it was; and the
-    Import and Export labels are read aloud but not drawn below `md`, where the German labels
-    pushed the Close button out of the card (the buttons keep their `title`).
+    """The footers of both editors and the workflow header's Import and Export labels: the
+    footer keeps its desktop classes and adds only `max-md:` ones, and the two labels are
+    screen-reader only below `md` (the buttons keep their `title`).
     MUTATIONS: drop `max-md:flex-wrap`, or write `empty:hidden` without its prefix, or drop the
     `max-md:sr-only` span of Export - red."""
     for path in (SKILLS, WORKFLOWS):
@@ -258,6 +258,30 @@ def test_the_saved_and_exported_workflow_is_unchanged():
         assert "storedStepDescription(i)" in payload and "tEditor(" not in payload and "tCommon(" not in payload, start
     engine = (ROOT / "vaf" / "workflows" / "engine.py").read_text(encoding="utf-8")
     assert "step_desc = step.description if step.description else step.tool" in engine
+
+
+# ── a failed render reports every error ─────────────────────────────────────────────
+
+_MANY_ERRORS_SCRIPT = NODE_RENDER_PRELUDE + r"""
+const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', 'en.json'), 'utf8'));
+const t = translatorStubs('en', messages).useTranslations('modals.skills.editor');
+for (let i = 0; i < 5000; i++) t('missingKeyNumber' + i);
+failOnIntlErrors();
+process.stdout.write('not reached');
+"""
+
+
+def test_a_failed_render_reports_every_use_intl_error():
+    """`failOnIntlErrors()` writes every message before it exits 3. An asynchronous stderr write
+    on a pipe was cut at 65536 bytes by `process.exit()` (1041 of 5000 lines arrived).
+    MUTATION: write with `process.stderr.write` again - red."""
+    _needs_node()
+    res = subprocess.run(["node", "-e", _MANY_ERRORS_SCRIPT, str(WEB)], capture_output=True, text=True,
+                         encoding="utf-8", timeout=60)
+    assert res.returncode == 3 and res.stdout == "", (res.returncode, res.stdout[:200])
+    assert res.stderr.startswith("use-intl reported:\n"), res.stderr[:200]
+    assert len(re.findall(r"missingKeyNumber\d+", res.stderr)) == 5000
+    assert "missingKeyNumber4999" in res.stderr
 
 
 # ── ICU: every value formats with what the editors pass ─────────────────────────────
@@ -399,6 +423,10 @@ def test_the_editors_render_in_the_interface_language(locale):
 
 # The file's `steps` key, which `invalidFile` names in every language.
 _IDENTIFIER_WORDS = {"steps"}
+# Whole values a language writes exactly as English does: the ID label, German "Name" and
+# "(optional)". A value that equals its English one is otherwise left untranslated, whatever
+# the length of its words (a Turkish "Add" has no word of four letters).
+_SAME_VALUE = {"ID", "Name", "(optional)"}
 
 
 @pytest.mark.parametrize("locale", [loc for loc in LOCALES if loc != "en"])
@@ -406,14 +434,29 @@ def test_no_value_of_either_namespace_is_left_in_english(locale):
     """Every value, also those no first render draws (the delete confirmation, the re-upload
     button, the nine error sentences), holds no English word of the two namespaces. Placeholders
     and tags are left out, and the words a language writes as English does (`_SAME_WORD`, the
-    `steps` key) are allowed. MUTATIONS: write "Delete this skill?" into de `deleteConfirm`, or
-    the English sentence into th `nameRequired` - red."""
-    cat = _catalogue(locale)
+    `steps` key) are allowed. A value equal to its English one is refused too, apart from
+    `_SAME_VALUE`, which catches the short words the word check skips. MUTATIONS: write "Delete
+    this skill?" into de `deleteConfirm`, the English sentence into th `nameRequired`, or "Add"
+    into tr `addTrigger` - red."""
+    cat, en = _catalogue(locale), _catalogue("en")
     left = {}
     for namespace in NAMESPACES:
+        english = _dig(en, namespace)
         for key, value in _dig(cat, namespace).items():
+            if value == english[key] and value not in _SAME_VALUE:
+                left[f"{namespace}.{key}"] = value
+                continue
             text = re.sub(r"\{\w+\}|</?\w+>|\b\w*_\w*\b", " ", value)
             words = (set(re.findall(r"[A-Za-z]{4,}", text)) & _english_words()) - _SAME_WORD - _IDENTIFIER_WORDS
             if words:
                 left[f"{namespace}.{key}"] = sorted(words)
     assert not left, (locale, left)
+
+
+def test_every_same_value_is_still_written_as_english_somewhere():
+    """An entry of `_SAME_VALUE` no language uses any more would let a later English value pass
+    unseen; drop it when this turns red."""
+    en = _catalogue("en")
+    used = {value for locale in LOCALES if locale != "en" for namespace in NAMESPACES
+            for key, value in _dig(_catalogue(locale), namespace).items() if value == _dig(en, namespace)[key]}
+    assert _SAME_VALUE <= used, sorted(_SAME_VALUE - used)

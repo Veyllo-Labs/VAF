@@ -2863,7 +2863,7 @@
         "nameRequired": "Gib dem Workflow einen Namen.",
         "idInvalid": "Die ID darf nur Kleinbuchstaben von a bis z, Ziffern und _ enthalten und muss mit einem Buchstaben beginnen, zum Beispiel my_workflow.",
         "stepPromptRequired": "Schritt {number} braucht eine Anweisung.",
-        "invalidFile": "Das ist keine Workflow-Datei: Sie braucht ein Objekt mit einer nicht leeren Liste „steps“.",
+        "invalidFile": "Das ist keine Workflow-Datei: Sie braucht ein Objekt mit einer nicht leeren Liste „steps“. Versuche es mit einer anderen Datei.",
         "parseFailed": "Die Workflow-Datei konnte nicht gelesen werden: Sie ist kein gültiges JSON. Versuche es mit einer anderen Datei.",
         "deleteConfirm": "Diesen Workflow löschen?",
         "delete": "Löschen",

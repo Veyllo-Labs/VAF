@@ -515,10 +515,20 @@ function load(rel, stubs) {
 }
 const intlErrors = [];
 function failOnIntlErrors() {
-  if (intlErrors.length) {
-    process.stderr.write('use-intl reported:\n' + intlErrors.join('\n') + '\n');
-    process.exit(3);
+  if (!intlErrors.length) return;
+  // Written synchronously, because process.exit() drops what an asynchronous stderr write still
+  // holds: on a pipe the message was cut at the 64 KiB pipe buffer. A non-blocking pipe that is
+  // full answers EAGAIN, so the loop writes again until every byte is out.
+  const buf = Buffer.from('use-intl reported:\n' + intlErrors.join('\n') + '\n');
+  let off = 0;
+  while (off < buf.length) {
+    try {
+      off += fs.writeSync(2, buf, off);
+    } catch (e) {
+      if (e.code !== 'EAGAIN') throw e;
+    }
   }
+  process.exit(3);
 }
 function translatorStubs(locale, messages) {
   return {

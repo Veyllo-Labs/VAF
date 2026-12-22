@@ -118,6 +118,13 @@ export default function Probe() {
             {items.map((m) => { if (m.x) { skip(); } const Icon = m.icon; return (<Icon />); })}
             {items.map((m) => { if (m.x) { skip(); } return (<Icon />); })}
             <Row role={kind} {...{ mode: 'compact' }} />
+            {rows.map(r => r.open ? <A /> : <B />)}
+            <p>Please set const x = 3 here</p>
+            <Row {...{ a: x ? 1 : 2, b: 'alpha' }} />
+            <Row opts={ok ? { k: 'beta' } : null} />
+            {items.map((m: { role?: 'gamma' }) => <A key={m.role} />)}
+            {(() => { switch (k) { case a ?? b: 'delta'; case c?.d: 'epsilon'; } return null; })()}
+            <span>{a ?? b ? 'kappa' : 'iota'}</span>
         </div>
     );
 }
@@ -145,15 +152,19 @@ _FLOOR_FINDS = (
     "Only whitelisted users; nobody else", "Open the portal now", "saving", "saved", "done", "0 ago",
     "Connect now", "name", "ready", "waiting", "Press Back to return to the list",
     "Please let us know what happened", "Keep the const value as it is", ": files are uploaded later",
-    ") are available online", "? Click the button below",
+    ") are available online", "? Click the button below", "Please set const x = 3 here",
+    "kappa", "iota",
 )
 # Code beside the copy above, which the scan must leave unread.
 _FLOOR_CODE = ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Type", "use client",
                "react", "bg-gray-100", "flex gap-2", "none", "idle", "https://x.example",
-               "noopener noreferrer", "\u2022 \u2022", "M4 12 L20 12", "0 0 24 24", "compact")
+               "noopener noreferrer", "\u2022 \u2022", "M4 12 L20 12", "0 0 24 24", "compact",
+               # what the second-branch walk must leave: a comma, an opening brace, an optional
+               # property and a `??` or `?.` before a colon that belongs to no ternary
+               "alpha", "beta", "gamma", "delta", "epsilon")
 # JSX-text-shaped code, one per alternative of `_CODE_SHAPE`: no reading may hold it.
 _FLOOR_CODE_TEXT = ("r.id === sel", "r.id !== sel", "r.open &&", "r.open ||", "aria-label=",
-                    "const Icon = m.icon", "return (")
+                    "const Icon = m.icon", "return (", "r.open ?", ": null", ": 'waiting'")
 
 
 def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
@@ -167,7 +178,10 @@ def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
     attributes; drop the `(c)` copy-prop pass (`name`); find the second branch only after a
     literal first branch (`ready`, `waiting`); count parentheses inside strings again (`Connect
     now`); match `return`, `let` or `const` anywhere, or a leading `:`, `?` or `)`, again (the
-    prose rows); drop any one alternative of `_CODE_SHAPE` (its code row is read)."""
+    prose rows); drop any one alternative of `_CODE_SHAPE` (its code row is read); read the
+    text after an arrow's `>` again (`r.open ?`); drop the anchor of the declaration alternative
+    (the `const x = 3` sentence); in the second-branch walk, step over a comma, an opening
+    brace, the `?` of `?:`, of `?.` or either `?` of `??` (`alpha` to `epsilon`)."""
     found = scan_copy(_FLOOR)
     missing = [text for text in _FLOOR_FINDS if text not in found]
     assert not missing, f"the scan no longer sees: {missing}\nfound: {found}"

@@ -412,6 +412,8 @@ def scan_copy(src: str) -> list[str]:
     render_at = start if start >= 0 else 0
     # (a) JSX text in the render.
     for match in _JSX_TEXT.finditer(src, render_at):
+        if src[match.start() - 2:match.start()] == "=>":
+            continue  # an arrow's body (`r => r.open ? <A /> : <B />`), never JSX text
         text = match.group(1)
         for entity, char in _ENTITIES.items():
             text = text.replace(entity, char)

@@ -287,7 +287,9 @@ def _callee(call: ast.Call) -> str:
 def producer_callees(kind: str, not_producers=frozenset(), files=None) -> frozenset:
     """The `(file, callee)` of every rule-(b) site of `kind` (a call that names the kind with a
     dict literal right after it), from the same scan as ``frame_producers``: the callables a
-    payload reaches the port through, for a guard that pins them."""
+    payload reaches the port through, for a guard that pins them. The callee is the call's
+    whole function expression as written (`publish`, `agent_events.publish`, `_push`), not
+    only its last name, so `other.publish(...)` is not mistaken for the port."""
     return _scan(kind, frozenset(not_producers),
                  None if files is None else frozenset(files))[2]
 
@@ -342,7 +344,7 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
                     if isinstance(after, ast.Dict):
                         seen.add(id(after))
                         sites.append((where, _literal_keys(after, where, problems)))
-                        callees.add((rel, _callee(node)))
+                        callees.add((rel, ast.unparse(node.func)))
                     elif (rel, _callee(node)) in not_producers:
                         excused.add((rel, _callee(node)))
                     else:

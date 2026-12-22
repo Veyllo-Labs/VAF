@@ -306,7 +306,7 @@ The component auto-generates an `output` variable name (`step_1_output`, `step_2
 | `workflow_created` | `{workflow_id}` | Confirms creation; followed immediately by `workflows_list` |
 | `workflow_updated` | `{workflow_id}` | Confirms update; followed immediately by `workflows_list` |
 | `workflow_deleted` | `{workflow_id}` | Confirms deletion; followed immediately by `workflows_list` |
-| `workflow_error` | `{error}` | Validation or permission error |
+| `workflow_error` | `{error, code}` | Validation or permission error; `code` is one of the codes in [Version, registry and errors](WEBUI_WEBSOCKET_FLOW.md#version-registry-and-errors) |
 | `workflows_list` | `{workflows: [...]}` | Refreshed list (each entry includes `is_custom: bool`) |
 
 All three write operations are **admin-only** - the server checks the session's user role/scope before executing. Built-in workflows (those in `vaf/workflows/workflows/`) cannot be modified or deleted via the WebUI; attempting to do so returns a `workflow_error`.

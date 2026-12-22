@@ -42,6 +42,7 @@ AGENT_BRIDGE = ROOT / "vaf" / "cli" / "tui_app" / "agent_bridge.py"
 EMBEDDING_DOC = ROOT / "docs" / "EMBEDDING.md"
 OBSERVABILITY_DOC = ROOT / "docs" / "OBSERVABILITY.md"
 FLOW_DOC = ROOT / "docs" / "web-ui" / "WEBUI_WEBSOCKET_FLOW.md"
+WORKFLOW_UI_DOC = ROOT / "docs" / "web-ui" / "WORKFLOW_UI_COMPONENTS.md"
 
 # Literal, so a mutation of a declaration cannot carry the test with it.
 _EVENTS = {
@@ -97,12 +98,60 @@ _PASS_THROUGH = frozenset({
     ("vaf/tools/workflow_executor.py", "_push"),
     ("vaf/tools/agent_workflow_builder.py", "_push"),
 })
-# The port's own entry points a producer may call with the literal.
-_PORT_CALLS = frozenset({"publish", "announce_to_account"})
+# The port's own entry points a producer may call with the literal, as written at the call,
+# and the import the call's first name must be bound to in that file (and by nothing else).
+_PORT_CALLS = {
+    "publish": ("vaf.core.agent_events", "publish"),
+    "announce_to_account": ("vaf.core.agent_events", "announce_to_account"),
+    "agent_events.publish": ("vaf.core", "agent_events"),
+    "agent_events.announce_to_account": ("vaf.core", "agent_events"),
+}
+# What to do when a wrapper pin fails, said in every one of its messages.
+_WRAPPER_FIX = ("If the wrapper moved or was renamed, adapt its entry in _PASS_THROUGH "
+                "(tests/test_frame_payload_fields.py); if it now changes the payload, call "
+                "publish with the literal at each call site instead.")
 
 
 def _declared(kind: str) -> set:
     return set(ws_protocol.PAYLOAD_FIELDS[kind])
+
+
+def _tree(rel: str) -> ast.Module:
+    tree = next((tree for path, tree in _trees() if path.relative_to(ROOT).as_posix() == rel),
+                None)
+    assert tree is not None, f"anchor lost: {rel} is gone"
+    return tree
+
+
+def _wrong_bindings(tree: ast.AST, name: str, module: str, imported: str) -> list:
+    """Every binding of `name` in the module that is not `from <module> import <imported>`
+    (an import under another name, a def or class, an assignment, a parameter, an `except ...
+    as`), and "no import" when that import is missing. Empty means every use of `name` in the
+    file is the import, whatever scope it sits in."""
+    wrong, imports = [], 0
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                if bound != name:
+                    continue
+                if (isinstance(node, ast.ImportFrom) and node.module == module
+                        and alias.name == imported and alias.asname is None):
+                    imports += 1
+                else:
+                    wrong.append(f"line {node.lineno}: {ast.unparse(node)}")
+        elif (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+              and node.name == name):
+            wrong.append(f"line {node.lineno}: def {name}")
+        elif isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
+            wrong.append(f"line {node.lineno}: {name} bound or deleted")
+        elif isinstance(node, ast.arg) and node.arg == name:
+            wrong.append(f"line {node.lineno}: parameter {name}")
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            wrong.append(f"line {node.lineno}: except ... as {name}")
+    if not imports:
+        wrong.append(f"no `from {module} import {imported}`")
+    return wrong
 
 
 def _site_keys(kind: str, keys: frozenset) -> set:
@@ -194,18 +243,32 @@ def test_no_declared_set_holds_a_routing_key() -> None:
 
 @pytest.mark.parametrize("kind", sorted(ws_protocol.PAYLOAD_FIELDS))
 def test_the_producers_call_the_port_or_a_pass_through(kind: str) -> None:
-    """A literal reaches the port through `publish`, `announce_to_account` or a pinned
-    pass-through wrapper: any other callee could add or drop keys after the scan read them.
-    MUTATION: route one workflow_update site through a new local helper `_send2` - red."""
+    """A literal reaches the port through `publish` or `announce_to_account` of
+    vaf.core.agent_events (called bare or as `agent_events.<name>`, the name bound only by that
+    import in the file) or a pinned pass-through wrapper: any other callee could add or drop
+    keys after the scan read them. The callee is compared as written, so `other.publish(...)`
+    is not the port. MUTATIONS: route one workflow_update site through a new local helper
+    `_send2` - red; call `_bus.publish(None, "subagent_update", {...})` in
+    vaf/cli/cmd/subagent.py - red; bind `publish` to another module's in research_agent.py -
+    red."""
     anchors = _VIEW_ANCHORS.get(kind, set())
     callees = producer_callees(kind, _NOT_PRODUCERS | anchors)
     other = sorted(pair for pair in callees
                    if pair[1] not in _PORT_CALLS and pair not in _PASS_THROUGH)
     assert not other, (
         f"{kind} is published through {other}, which is neither the port's publish nor a "
-        "pinned pass-through wrapper; call publish with the literal, or make the helper "
-        "`def <name>(event_type, data)` that hands data unchanged to publish and add it to "
-        "_PASS_THROUGH in tests/test_frame_payload_fields.py")
+        "pinned pass-through wrapper; call publish (vaf.core.agent_events) with the literal, "
+        "or make the helper `def <name>(event_type, data)` that hands data unchanged to "
+        "publish and add it to _PASS_THROUGH in tests/test_frame_payload_fields.py")
+    for rel, callee in sorted(callees):
+        if callee not in _PORT_CALLS:
+            continue
+        head = callee.split(".")[0]
+        wrong = _wrong_bindings(_tree(rel), head, *_PORT_CALLS[callee])
+        assert not wrong, (
+            f"{rel} publishes {kind} through {callee}, but {head} there is not only the port's "
+            f"import: {wrong}; import it as `from {_PORT_CALLS[callee][0]} import "
+            f"{_PORT_CALLS[callee][1]}` and bind the name to nothing else in that file")
     _, excused = frame_producers(kind, _NOT_PRODUCERS | anchors)
     assert anchors <= excused, (
         f"{kind}: _VIEW_ANCHORS lists {sorted(anchors - excused)}, which names no {kind} "
@@ -218,27 +281,46 @@ def _names(func: ast.AST, name: str) -> list:
 
 @pytest.mark.parametrize("rel,name", sorted(_PASS_THROUGH))
 def test_the_pass_through_wrappers_add_nothing(rel: str, name: str) -> None:
-    """Each wrapper hands `data` unchanged to one `publish(None, event_type, data, ...)`, and is
-    called only with a literal type and never handed on. MUTATIONS: `data["x"] = 1` inside
+    """Each wrapper is a plain `def <name>(event_type, data)` (no decorator) that hands `data`
+    unchanged to one `publish(None, event_type, data, ...)`, `publish` being the file's import
+    from vaf.core.agent_events and `event_type` and `data` never rebound; it is called only
+    with a literal type and never handed on. MUTATIONS: `data["x"] = 1` inside
     workflow_executor.py's `_push` - red; `publish(None, event_type, dict(data, x=1))` in
     cli/cmd/workflow.py's wrapper - red; `_push(kind_name, {...})` with a variable type in
-    agent_workflow_builder.py - red."""
-    tree = next((tree for path, tree in _trees() if path.relative_to(ROOT).as_posix() == rel),
-                None)
-    assert tree is not None, f"anchor lost: {rel} is gone"
+    agent_workflow_builder.py - red; a decorator on `_push` - red; a local `def publish` inside
+    the wrapper - red; `event_type = "workflow_done"` before its publish - red."""
+    tree = _tree(rel)
     defs = [node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
-    assert len(defs) == 1, f"anchor lost: {rel} has {len(defs)} functions named {name}"
+    assert len(defs) == 1, (
+        f"anchor lost: {rel} has {len(defs)} functions named {name}. {_WRAPPER_FIX}")
     func = defs[0]
     params = [arg.arg for arg in func.args.posonlyargs + func.args.args]
     assert params == ["event_type", "data"] and not (
         func.args.vararg or func.args.kwarg or func.args.kwonlyargs), (
-        f"anchor lost: {rel} {name} is not `def {name}(event_type, data)`")
+        f"anchor lost: {rel} {name} is not `def {name}(event_type, data)`. {_WRAPPER_FIX}")
+    assert not func.decorator_list, (
+        f"{rel} {name} is decorated ({[ast.unparse(d) for d in func.decorator_list]}); a "
+        f"decorator can change the payload where the scan does not look. {_WRAPPER_FIX}")
+    rebound = [f"line {node.lineno}: {ast.unparse(node)}" for node in ast.walk(func)
+               if (isinstance(node, ast.Name) and node.id in ("event_type", "data")
+                   and not isinstance(node.ctx, ast.Load))
+               or (isinstance(node, ast.arg) and node.arg in ("event_type", "data")
+                   and node not in func.args.args + func.args.posonlyargs)]
+    assert not rebound, (
+        f"{rel} {name} rebinds event_type or data ({rebound}); the frame it publishes is then "
+        f"not the one its call site names. {_WRAPPER_FIX}")
+    wrong = _wrong_bindings(tree, "publish", "vaf.core.agent_events", "publish")
+    assert not wrong, (
+        f"{rel}: publish is not only the port's import ({wrong}), so {name} may hand data to "
+        f"another function. Import it as `from vaf.core.agent_events import publish` and bind "
+        f"the name to nothing else in that file. {_WRAPPER_FIX}")
     publishes, bad = [], []
     for node in _names(func, "data"):
         parent = next((up for up in ast.walk(func) if node in ast.iter_child_nodes(up)), None)
         if (isinstance(node.ctx, ast.Load) and isinstance(parent, ast.Call)
-                and _callee_name(parent) == "publish" and len(parent.args) >= 3
+                and isinstance(parent.func, ast.Name) and parent.func.id == "publish"
+                and len(parent.args) >= 3
                 and parent.args[2] is node and isinstance(parent.args[0], ast.Constant)
                 and parent.args[0].value is None and isinstance(parent.args[1], ast.Name)
                 and parent.args[1].id == "event_type"):
@@ -246,29 +328,28 @@ def test_the_pass_through_wrappers_add_nothing(rel: str, name: str) -> None:
         else:
             bad.append(f"line {node.lineno}: {ast.unparse(parent) if parent else 'data'}")
     assert not bad, (f"{rel} {name} uses data beyond handing it to publish: {bad}; a key it "
-                     "adds or drops there is one the scan of its call sites does not see")
+                     f"adds or drops there is one the scan of its call sites does not see. "
+                     f"{_WRAPPER_FIX}")
     assert len(publishes) == 1, (
-        f"{rel} {name} hands data to publish {len(publishes)} times, expected exactly once")
+        f"{rel} {name} hands data to publish {len(publishes)} times, expected exactly once. "
+        f"{_WRAPPER_FIX}")
     calls = [node for node in ast.walk(tree)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
              and node.func.id == name]
-    assert calls, f"anchor lost: {rel} never calls {name}"
+    assert calls, f"anchor lost: {rel} never calls {name}. {_WRAPPER_FIX}"
     variable = [f"line {call.lineno}: {ast.unparse(call)[:80]}" for call in calls
                 if not (call.args and isinstance(call.args[0], ast.Constant)
                         and isinstance(call.args[0].value, str))]
     assert not variable, (
         f"{rel} calls {name} with a type that is no string literal: {variable}; the scan "
-        "recognises a frame only by its literal type")
+        f"recognises a frame only by its literal type, so pass the type as a string literal at "
+        f"the call. {_WRAPPER_FIX}")
     called = {id(call.func) for call in calls}
-    handed = [f"line {node.lineno}" for node in _names(tree, name)
-              if isinstance(node.ctx, ast.Load) and id(node) not in called]
-    assert not handed, (f"{rel} hands {name} on without calling it ({handed}); a call through "
-                        "the alias is one the scan does not see")
+    handed = [f"line {node.lineno}" for node in _names(tree, name) if id(node) not in called]
+    assert not handed, (f"{rel} hands {name} on or rebinds it without calling it ({handed}); a "
+                        f"call through the alias is one the scan does not see, so call {name} "
+                        f"by its name. {_WRAPPER_FIX}")
 
-
-def _callee_name(call: ast.Call) -> str:
-    func = call.func
-    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
@@ -395,16 +476,36 @@ def test_every_declared_type_has_a_doc_row() -> None:
     assert set(_DOC_ROWS) == set(_DECLARED)
 
 
+# The other docs that give a declared type's payload in a table row of their own; the row's
+# payload cell (its second) names every field too.
+_MIRROR_ROWS = {
+    "workflow_error": (WORKFLOW_UI_DOC, "| `workflow_error` |"),
+}
+
+
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_docs_name_every_declared_field(kind: str) -> None:
     """MUTATION: delete `score` from EMBEDDING.md's speaker_confirm_pending row - red."""
-    doc, head = _DOC_ROWS[kind]
+    _row_names_every_field(kind, *_DOC_ROWS[kind])
+
+
+@pytest.mark.parametrize("kind", sorted(_MIRROR_ROWS))
+def test_the_mirror_rows_name_every_declared_field(kind: str) -> None:
+    """MUTATION: put WORKFLOW_UI_COMPONENTS.md's workflow_error payload back to `{error}` -
+    red."""
+    _row_names_every_field(kind, *_MIRROR_ROWS[kind], cell=2)
+
+
+def _row_names_every_field(kind: str, doc: Path, head: str, cell=None) -> None:
+    """The doc's one line starting `head` (or, with `cell`, that cell of the table row) names
+    every declared field of `kind` as a whole word."""
     rows = [line for line in doc.read_text(encoding="utf-8").splitlines()
             if line.startswith(head)]
     rel = doc.relative_to(ROOT).as_posix()
     assert len(rows) == 1, f"{rel}: {len(rows)} rows starting {head!r}, expected exactly one"
+    text = rows[0] if cell is None else rows[0].split("|")[cell]
     missing = sorted(field for field in _declared(kind)
-                     if not re.search(rf"\b{re.escape(field)}\b", rows[0]))
+                     if not re.search(rf"\b{re.escape(field)}\b", text))
     assert not missing, (
         f"{rel}'s {kind} row misses {missing}; add each field to that row with what it "
         "carries")

@@ -205,6 +205,9 @@ _END_BYTES = [
     ({"models": lambda: ["m.gguf"]}, True, '{"success": true, "models": ["m.gguf"]}'),
     ({"models": _raises}, True, '{"success": true}'),
     ({"succeeded": lambda: False, "models": _raises}, True, '{"success": true}'),
+    # `succeeded`'s value goes out as returned, as the dict-building version sent it: a later
+    # bool() around it would change these bytes.
+    ({"succeeded": lambda: 1}, False, '{"success": 1}'),
 ]
 
 
@@ -213,7 +216,7 @@ def test_the_end_event_keeps_its_bytes(heard, kwargs, success, wire):
     """The end is a literal at its publish now, so the field guard reads its keys; its bytes
     and key order are what the dict-building version sent. MUTATIONS: `{"models": listed,
     "success": success}` - red; assign `success` before `models` is computed - red on the
-    raising-models row."""
+    raising-models row; `bool(succeeded())` - red on the non-bool row."""
     with mds.downloading("a/b", "b", **kwargs) as outcome:
         if success is not None:
             outcome["success"] = success

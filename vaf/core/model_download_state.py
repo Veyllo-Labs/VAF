@@ -189,7 +189,8 @@ def downloading(repo: str, filename: str, succeeded: Optional[Callable[[], bool]
     when ``models`` is given (machine level: no chat and no account, also when a tool call of
     an agent started the download, whose listeners hear it too), which closes VAF's download
     banner. The caller sets ``outcome["success"]`` on the yielded dict, and ``succeeded``, when
-    given, decides ``success`` instead (the GGUF download asks whether its file is there);
+    given, decides ``success`` instead, its value sent as it returns it (the GGUF download asks
+    whether its file is there);
     ``models`` lists what its own download changed (the GGUF download sends the new model list;
     a vLLM model sends none, and a page keeps its GGUF list for a frame without ``models``).
     When either callable raises, both are dropped and the end publishes ``{"success": ...}``
@@ -222,7 +223,8 @@ def downloading(repo: str, filename: str, succeeded: Optional[Callable[[], bool]
                 pass
         success, listed = bool(outcome.get("success")), None
         try:
-            ok = bool(succeeded()) if succeeded is not None else success
+            # Sent as returned, as the end always sent its caller's value.
+            ok = succeeded() if succeeded is not None else success
             got = models() if models is not None else None
             success, listed = ok, got
         except Exception:

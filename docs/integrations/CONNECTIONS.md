@@ -338,7 +338,7 @@ never sent back to the browser, and **Disconnect** removes it together with the 
 - Then: Right-click the bot in your server → Message → send the verification code.
 
 **"Verification failed"**
-- Click **Start Verification** first, then go to Discord and send the code.
+- Click **Start verification** first, then go to Discord and send the code.
 - Send the code via **Direct Message** (right-click bot → Message), not in a server channel.
 - Make sure you're sending the exact code (no extra spaces).
 

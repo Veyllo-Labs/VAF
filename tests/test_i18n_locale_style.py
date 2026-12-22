@@ -112,6 +112,18 @@ _LITERALS = (
     "smtp.example.com",
     "deepseek-chat",
     "github.com/settings/tokens",
+    # Labels of the Telegram and Discord interfaces the setup windows send the reader to: they
+    # appear there in English, so the reader can only find them by these exact words.
+    "/newbot",
+    "BotFather",
+    "OAuth2",
+    "URL Generator",
+    "Privileged Gateway Intents",
+    "New Application",
+    "Add Bot",
+    "Reset Token",
+    "Authorization Flow",
+    "Public Bot",
 )
 
 
@@ -155,8 +167,13 @@ _DASHES = {"\u2014": "em dash", "\u2015": "horizontal bar", "\u2013": "en dash",
 # de and en are swept one namespace at a time. A namespace joins this list in
 # the same change that sweeps it, the ratchet of `_DASH_FREE_FILES` in
 # tests/test_public_repo_hygiene.py, so a swept namespace cannot regress while
-# the rest of the catalogue still waits.
-_DASH_SWEPT_NAMESPACES = [("de", "onboarding"), ("en", "onboarding")]
+# the rest of the catalogue still waits. A dotted name is a namespace nested
+# inside another one, for a sweep that reached part of a top-level namespace.
+_DASH_SWEPT_NAMESPACES = [
+    (locale, namespace)
+    for namespace in ("onboarding", "settings.botSetup", "settings.telegramWizard", "settings.discordWizard")
+    for locale in ("de", "en")
+]
 
 
 def _dash_hits(flat):
@@ -178,7 +195,10 @@ def test_no_dash_in_any_form(locale):
 
 @pytest.mark.parametrize("locale,namespace", _DASH_SWEPT_NAMESPACES)
 def test_a_swept_namespace_stays_dash_free(locale, namespace):
-    hits = _dash_hits(_flatten(_load(locale)[namespace], namespace))
+    node = _load(locale)
+    for part in namespace.split("."):
+        node = node[part]
+    hits = _dash_hits(_flatten(node, namespace))
     assert not hits, f"{locale}.json {namespace} uses a banned dash:\n" + "\n".join(hits[:10])
 
 
@@ -708,11 +728,11 @@ _HARDCODED_COPY_DEBT = {
     "web/components/connections/ConnectionsPanel.tsx": 3,
     "web/components/connections/ContactsDashboard.tsx": 0,
     "web/components/connections/DiscordDashboard.tsx": 0,
-    "web/components/connections/DiscordSetupWizard.tsx": 47,
+    "web/components/connections/DiscordSetupWizard.tsx": 0,
     "web/components/connections/GitHubDashboard.tsx": 3,
     "web/components/connections/MessagesChart.tsx": 1,
     "web/components/connections/TelegramDashboard.tsx": 0,
-    "web/components/connections/TelegramSetupWizard.tsx": 32,
+    "web/components/connections/TelegramSetupWizard.tsx": 0,
     "web/components/connections/WhatsAppDashboard.tsx": 0,
     "web/components/connections/WhatsAppSetupWizard.tsx": 0,
     "web/components/memory/MemoryDetailPanel.tsx": 14,
@@ -798,7 +818,7 @@ _HARDCODED_ERROR_DEBT = {
     "web/components/connections/CloudDashboard.tsx": 6,
     "web/components/connections/CloudSetupWizard.tsx": 8,
     "web/components/connections/GitHubDashboard.tsx": 1,
-    "web/components/connections/TelegramSetupWizard.tsx": 1,
+    "web/components/connections/TelegramSetupWizard.tsx": 0,
     "web/components/connections/WhatsAppDashboard.tsx": 0,
     "web/components/connections/WhatsAppSetupWizard.tsx": 0,
     "web/components/settings/SkillsEditor.tsx": 4,

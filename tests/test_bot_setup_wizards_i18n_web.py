@@ -1,0 +1,393 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The Telegram and Discord setup windows speak the interface language throughout.
+
+`tests/test_i18n_locale_style.py` counts hardcoded copy with two narrow scans (JSX text that
+starts with a capital letter, a sentence inside `set...Error(`), and both windows are held at
+zero there. Those scans skip shapes these two files used to carry: text that starts lower-case
+or with a digit, text after an icon ternary, quoted words inside `<strong>`, a fallback in
+`throw new Error('...')`, `setErrorMessage(...)`. The wider scan below reads every one of them,
+and its floor test proves it still does.
+
+The step a hint names is computed from the `STEPS` list the stepper draws, the button a
+sentence names is the button's own label, and the paste check that refuses the verification
+text as a token reads the phrases in the interface language (web/lib/botTokenPaste.ts, run as
+the web's real code in node, skipped without node).
+"""
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_live_view_web import _TS, _run
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+TELEGRAM = WEB / "components" / "connections" / "TelegramSetupWizard.tsx"
+DISCORD = WEB / "components" / "connections" / "DiscordSetupWizard.tsx"
+PASTE = WEB / "lib" / "botTokenPaste.ts"
+LOCALES = ("de", "en", "ja", "ko", "th", "tr", "zh")
+NAMESPACES = ("settings.botSetup", "settings.telegramWizard", "settings.discordWizard")
+
+
+def _src(path):
+    return path.read_text(encoding="utf-8")
+
+
+def _catalogue(locale):
+    return json.loads((WEB / "messages" / f"{locale}.json").read_bytes())
+
+
+def _dig(tree, dotted):
+    for part in dotted.split("."):
+        tree = tree[part]
+    return tree
+
+
+# ── the wider scan ──────────────────────────────────────────────────────────────────
+
+_ENTITIES = {"&quot;": '"', "&apos;": "'", "&amp;": "&", "&rarr;": "\u2192", "&nbsp;": " "}
+# Text between a closing `>` or `}` and the next `<` or `{`: JSX text, whatever its first
+# character, and the text after an expression such as an icon ternary.
+_JSX_TEXT = re.compile(r"(?<=[>}])([^<>{}]+)(?=[<{])")
+_LETTER = re.compile(r"[^\W\d_]")
+_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
+_TEMPLATE_HOLE = re.compile(r"\$\{[^{}]*\}")
+_CAPITALISED = re.compile(r"\b[A-Z][a-z]")
+_ATTRIBUTE = re.compile(r"[\w-]+=$")
+_COPY_PROP = re.compile(
+    r"\b(?:placeholder|title|aria-label|alt)\s*=\s*(\"[^\"]*\"|'[^']*'|\{\s*(['\"`])[^'\"`]*\2\s*\})"
+)
+# A Tailwind token: carries a variant, a scale step, an arbitrary value, or is a bare utility.
+_CLASS_TOKEN = re.compile(r"^!?[a-z0-9:\[\]#()./%_-]+$")
+_BARE_UTILITIES = {"flex", "grid", "block", "inline", "hidden", "underline", "rounded", "border",
+                   "shadow", "relative", "absolute", "truncate", "italic", "uppercase", "contents"}
+# Calls whose string arguments are code, not copy.
+_CODE_CALLS = ("cn(", "fetch(", "api(")
+
+# The only literal text left in the two windows, each for a reason the copy cannot change:
+# the two addresses the reader opens, and the Discord Developer Portal's own labels, which
+# the reader has to find there by exactly these words.
+_ALLOWED = {
+    "t.me/BotFather", "discord.com/developers/applications",
+    "Message Content Intent", "Server Members Intent",
+    "Send Messages", "Read Message History", "View Channels",
+}
+
+
+def _drop_comments(src):
+    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
+    return re.sub(r"(?<=\s)//[^\n]*", "", src)
+
+
+def _spans(src, opener):
+    """(start, end) of every `opener ... )` with balanced parentheses."""
+    spans = []
+    for match in re.finditer(re.escape(opener), src):
+        if match.start() and (src[match.start() - 1].isalnum() or src[match.start() - 1] in "_."):
+            continue
+        depth, i = 0, match.end() - 1
+        while i < len(src):
+            if src[i] == "(":
+                depth += 1
+            elif src[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        spans.append((match.start(), i))
+    return spans
+
+
+def _is_class_list(text):
+    tokens = text.split()
+    return bool(tokens) and all(
+        _CLASS_TOKEN.match(tok) and (any(c in tok for c in "-:[/") or tok in _BARE_UTILITIES)
+        for tok in tokens
+    )
+
+
+def scan_copy(src):
+    """Every piece of user-facing text written into a component, as the reader would see it."""
+    src = _drop_comments(src)
+    found = []
+    # (a) JSX text in the render.
+    start = src.find("\n    return (\n")
+    for match in _JSX_TEXT.finditer(src[start:] if start >= 0 else src):
+        text = match.group(1)
+        for entity, char in _ENTITIES.items():
+            text = text.replace(entity, char)
+        text = " ".join(text.split())
+        if len(_LETTER.findall(text)) < 2 or any(code in text for code in (";", "=", "&&", "||")):
+            continue
+        found.append(text)
+    # (b) string literals that read as words.
+    code_spans = [span for opener in _CODE_CALLS for span in _spans(src, opener)]
+    for match in _STRING.finditer(src):
+        line_start = src.rfind("\n", 0, match.start()) + 1
+        line = src[line_start:match.start()]
+        if line.lstrip().startswith("import ") or line.strip() == "" and match.group(0) == "'use client'":
+            continue
+        if _ATTRIBUTE.search(src[max(0, match.start() - 40):match.start()]):
+            continue  # a JSX attribute; the copy props among them are (c)
+        if any(lo <= match.start() <= hi for lo, hi in code_spans):
+            continue
+        text = match.group(0)[1:-1]
+        if match.group(0).startswith("`"):
+            text = _TEMPLATE_HOLE.sub("", text)
+        text = text.strip()
+        if not text or _is_class_list(text):
+            continue
+        if " " in text or _CAPITALISED.search(text):
+            found.append(" ".join(text.split()))
+    # (c) a copy prop given as a literal.
+    for match in _COPY_PROP.finditer(src):
+        found.append(match.group(1).strip("{}`'\" "))
+    return found
+
+
+_FLOOR = """'use client';
+import React from 'react';
+const PROVIDERS = [{ id: 'drive', desc: 'Sync your files' }];
+const BODY_PLACEHOLDER = `# Title
+
+Write the body here`;
+export default function Probe() {
+    const save = () => { setErrorMessage('Verification timed out. Please try again.'); };
+    const load = async () => { throw new Error(err.detail || 'Failed to start verification'); };
+    const res = fetch(api('api/x'), { headers: { 'Content-Type': 'application/json' } });
+    return (
+        <div className={cn("flex items-center gap-2", on ? "bg-gray-900 text-white" : "")}>
+            <p className="text-gray-900">Send <code className="bg-gray-100">/newbot</code> and follow the prompts (name and username)</p>
+            <li>1. Open Telegram and start a chat with your bot</li>
+            <button onClick={add}>
+                {busy ? <Loader2 className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                add to whitelist
+            </button>
+            <li>2. Click <strong>&quot;Start Verification&quot;</strong> below</li>
+            <span>{ready ? 'Connect' : 'Next'}</span>
+            <textarea placeholder={BODY_PLACEHOLDER} />
+            <input placeholder={`e.g. 123`} />
+            <button title="Copy code" />
+            <p>{formatAgo(date)} ago</p>
+        </div>
+    );
+}
+"""
+
+_FLOOR_FINDS = (
+    "Sync your files", "# Title Write the body here", "Verification timed out. Please try again.",
+    "Failed to start verification", "Send", "and follow the prompts (name and username)",
+    "1. Open Telegram and start a chat with your bot", "add to whitelist", "2. Click",
+    '"Start Verification"', "below", "Connect", "Next", "e.g. 123", "Copy code", "ago",
+)
+
+
+def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
+    """The scanner's floor: one example of each skipped shape, every one found, and none of
+    the code around them (class lists, a header name, the directive, an import). MUTATION:
+    drop the `}` from the JSX lookbehind - red (the text after the icon ternary)."""
+    found = scan_copy(_FLOOR)
+    missing = [text for text in _FLOOR_FINDS if text not in found]
+    assert not missing, f"the scan no longer sees: {missing}\nfound: {found}"
+    for code in ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Type", "use client",
+                 "react", "bg-gray-100"):
+        assert code not in found, code
+
+
+@pytest.mark.parametrize("path", [TELEGRAM, DISCORD], ids=["telegram", "discord"])
+def test_no_english_copy_is_left_in_the_window(path):
+    """MUTATIONS: restore the `'Failed to connect'` fallback in Telegram, or the lower-case
+    `and follow the prompts` text - red."""
+    left = [text for text in scan_copy(_src(path)) if text not in _ALLOWED]
+    assert not left, f"{path.name} still writes copy outside the catalogue:\n" + "\n".join(left)
+
+
+# ── step numbers and button names ──────────────────────────────────────────────────
+
+def _step_ids(src):
+    block = src[src.index("const STEPS = ["):src.index("] as const;")]
+    return re.findall(r"\{ id: '(\w+)' \}", block)
+
+
+def test_every_hint_names_the_step_the_stepper_draws():
+    """Telegram's token step and Discord's invite step are read from `STEPS`, so the hints say
+    3 where the circles say 3, and no catalogue value writes a step number of its own.
+    MUTATION: hard-code `step: 2` in the Telegram paste refusal - red."""
+    tg, dc = _src(TELEGRAM), _src(DISCORD)
+    assert _step_ids(tg).index("token") + 1 == 3 and _step_ids(dc).index("invite") + 1 == 3
+    assert "const TOKEN_STEP = STEPS.findIndex(s => s.id === 'token') + 1;" in tg
+    assert "const INVITE_STEP = STEPS.findIndex(s => s.id === 'invite') + 1;" in dc
+    assert "t('verifyIntro', { step: TOKEN_STEP })" in tg
+    assert "t('instructionsPasted', { step: TOKEN_STEP, name: t('stepTokenTitle') })" in tg
+    assert "t('cantFind', { step: INVITE_STEP })" in dc
+    assert "t('notOnServer', { step: INVITE_STEP })" in dc
+    for src in (tg, dc):
+        assert not re.search(r"\bstep:\s*\d", src)
+    en, de = _catalogue("en"), _catalogue("de")
+    for namespace in NAMESPACES:
+        for key, text in _dig(en, namespace).items():
+            assert not re.search(r"(?i)\bstep \d", text), (namespace, key, text)
+        for key, text in _dig(de, namespace).items():
+            assert not re.search(r"(?i)\bschritt \d", text), (namespace, key, text)
+    for key in ("verifyIntro", "instructionsPasted"):
+        assert "{step}" in en["settings"]["telegramWizard"][key]
+    for key in ("cantFind", "notOnServer"):
+        assert "{step}" in en["settings"]["discordWizard"][key]
+
+
+def test_the_server_names_the_token_step_the_window_draws():
+    """The Telegram routes refuse a pasted instruction text in English with a step number of
+    their own; it is the one the stepper draws. MUTATION: put `step 2` back - red."""
+    routes = (ROOT / "vaf" / "api" / "telegram_routes.py").read_text(encoding="utf-8")
+    named = re.findall(r"(?i)\bstep (\d+) \(Enter Token\)", routes)
+    assert len(named) == 2, named
+    token_step = _step_ids(_src(TELEGRAM)).index("token") + 1
+    assert all(int(n) == token_step for n in named), (named, token_step)
+
+
+def test_the_button_a_sentence_names_is_the_button():
+    """Telegram's third instruction and Discord's first quote the verification button by its
+    label, in every language, because the label is passed in. MUTATION: write the German
+    button word into de `settings.telegramWizard.verifyStep3` - red."""
+    assert "t('verifyStep3', { button: tBot('startVerification') })" in _src(TELEGRAM)
+    assert "t.rich('verifyStep1', { button: tBot('startVerification')," in _src(DISCORD)
+    for locale in LOCALES:
+        cat = _catalogue(locale)
+        label = cat["settings"]["botSetup"]["startVerification"]
+        for text in (cat["settings"]["telegramWizard"]["verifyStep3"],
+                     cat["settings"]["discordWizard"]["verifyStep1"]):
+            assert "{button}" in text and label not in text, (locale, text)
+
+
+def _opening_tags(src, needle):
+    return [tag for tag in re.findall(r"<button\b[^>]*>", src) if needle in tag]
+
+
+def test_the_icon_buttons_have_a_name_in_the_interface_language():
+    """The X and every copy button are named by a catalogue word, not by their icon.
+    MUTATION: drop `aria-label={tBot('copyCode')}` from Discord's copy button - red."""
+    for path, copies in ((TELEGRAM, 2), (DISCORD, 1)):
+        src = _src(path)
+        close = _opening_tags(src, "onClick={onClose}")
+        assert len(close) == 1 and "aria-label={tCommon('close')}" in close[0], path.name
+        copy = _opening_tags(src, "onClick={handleCopyCode}")
+        assert len(copy) == copies, path.name
+        for tag in copy:
+            assert "aria-label={tBot('copyCode')}" in tag and "title={tBot('copyCode')}" in tag, (path.name, tag)
+
+
+# ── the paste check ──────────────────────────────────────────────────────────────────
+
+_TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw2Q"  # the token shape, 46 characters
+
+
+def _paste(text, phrases):
+    return _run(PASTE, f"m.looksLikePastedInstructions({json.dumps(text)}, {json.dumps(phrases)})")
+
+
+def _phrases(locale):
+    cat = _catalogue(locale)
+    return [cat["settings"]["botSetup"]["waiting"], cat["settings"]["telegramWizard"]["waitingSendCode"]]
+
+
+def test_the_component_checks_the_phrases_the_reader_sees():
+    src = _src(TELEGRAM)
+    assert "looksLikePastedInstructions(botToken, [tBot('waiting'), t('waitingSendCode')])" in src
+    assert "Waiting for verification" not in src
+
+
+@pytest.mark.parametrize("locale", ["de", "ja", "en"])
+def test_a_pasted_instruction_line_is_refused_in_the_interface_language(locale):
+    """The verification step's line, copied with the code after it, is refused; so is the
+    waiting line on its own. MUTATION: drop the given phrases from the loop - red for de and
+    ja (the English line still meets the server's phrases)."""
+    phrases = _phrases(locale)
+    line = f"{phrases[1]} 123456"
+    assert len(line) <= 60, line
+    assert _paste(line, phrases) is True
+    assert _paste(phrases[0], phrases) is True
+    assert _paste(_TOKEN, phrases) is False
+
+
+def test_a_phrase_without_a_letter_never_refuses_a_token():
+    """MUTATION: drop the letter check - red (the empty phrase is inside every string)."""
+    assert len(_TOKEN) == 46
+    assert _paste(_TOKEN, ["\u2026", "", " : ", "\uff1a"]) is False
+    assert _paste(_TOKEN, []) is False
+    assert _paste("x" * 61, []) is True
+
+
+# The fuzz oracle. The classifier must refuse every short string that holds a drawn phrase,
+# with the punctuation that ends it on screen removed, in any case of its ASCII letters; it
+# must never refuse a string of the Telegram token shape; and a phrase without a letter must
+# never refuse anything. Draws come from the seven catalogues' two phrases.
+_TRAILING = re.compile(r"[\s\u2026:.!\uff1a\u3002\uff01]+$")
+_TOKEN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+_JUNK_PHRASES = ["", "\u2026", " : ", "!", "\u3002", "\uff1a", "  "]
+
+
+def _needle(phrase):
+    return _TRAILING.sub("", phrase.strip())
+
+
+def _draws(count, seed):
+    rng = random.Random(seed)
+    pool = [phrase for locale in LOCALES for phrase in _phrases(locale)]
+    draws = []
+    for i in range(count):
+        phrases = rng.sample(pool, rng.randint(1, 4))
+        token = "".join(rng.choice("0123456789") for _ in range(rng.randint(8, 10))) + ":" + "".join(
+            rng.choice(_TOKEN_ALPHABET) for _ in range(35))
+        kind = i % 3
+        if kind == 0:
+            draws.append({"text": token, "phrases": phrases, "want": False})
+        elif kind == 1:
+            needle = _needle(rng.choice(phrases))
+            flipped = "".join(c.swapcase() if c.isascii() and rng.random() < 0.5 else c for c in needle)
+            room = max(0, 60 - len(flipped))
+            prefix_len = rng.randint(0, room)
+            suffix_len = rng.randint(0, room - prefix_len)
+            filler = _TOKEN_ALPHABET + " :"
+            text = ("".join(rng.choice(filler) for _ in range(prefix_len)) + flipped
+                    + "".join(rng.choice(filler) for _ in range(suffix_len)))
+            draws.append({"text": text, "phrases": phrases, "want": True})
+        else:
+            junk = rng.sample(_JUNK_PHRASES, rng.randint(1, len(_JUNK_PHRASES)))
+            draws.append({"text": token, "phrases": junk + (phrases if rng.random() < 0.5 else []), "want": False})
+    return draws
+
+
+def _classify(draws):
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const fs = require('fs');"
+        "const src = fs.readFileSync(process.argv[2], 'utf8');"
+        "const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+        " target: ts.ScriptTarget.ES2019}}).outputText;"
+        "const mod = {exports: {}}; new Function('module', 'exports', 'require', js)(mod, mod.exports, require);"
+        "const draws = JSON.parse(fs.readFileSync(0, 'utf8'));"
+        "process.stdout.write(JSON.stringify(draws.map(d => mod.exports.looksLikePastedInstructions(d.text, d.phrases))));"
+    )
+    res = subprocess.run(["node", "-e", script, str(_TS), str(PASTE)], input=json.dumps(draws),
+                         capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+def test_the_paste_check_holds_its_invariants_under_fuzz():
+    """Seeded draws (300 in the suite; `VAF_FUZZ_DRAWS` for a larger run outside it).
+    MUTATIONS: drop the letter check, or drop the trailing-punctuation trim - red."""
+    count = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
+    draws = _draws(count, seed=701)
+    got = _classify(draws)
+    wrong = [(d, g) for d, g in zip(draws, got) if g != d["want"]]
+    assert not wrong, f"{len(wrong)} of {count} draws misjudged, first: {wrong[:3]}"

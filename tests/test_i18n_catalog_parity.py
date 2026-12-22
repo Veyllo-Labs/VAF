@@ -69,3 +69,36 @@ def test_every_locale_takes_the_same_placeholders(locale):
         if want != got:
             drifted.append(f"{path}: {_REFERENCE}={sorted(want)} {locale}={sorted(got)}")
     assert not drifted, "placeholder drift (next-intl throws on a missing one):\n" + "\n".join(drifted[:10])
+
+
+# A rich-text tag: `<code>`, `</strong>`. next-intl hands the content of each tag to the
+# function of that name in `t.rich(...)`, so a tag a locale drops or renames renders its
+# text unstyled, or throws for a tag that has no function. The placeholder check above
+# cannot see it, because a tag is not a `{placeholder}`.
+_TAG = re.compile(r"</?([A-Za-z][A-Za-z0-9_-]*)\s*/?>")
+
+
+def _tags(text):
+    return set(_TAG.findall(text))
+
+
+def test_the_tag_detector_reads_open_close_and_self_closing_tags():
+    """The detector's own floor, so an empty drift list means equal tags rather than blind."""
+    assert _tags("Send <code>/newbot</code> and <strong>{name}</strong>") == {"code", "strong"}
+    assert _tags("a <br/> b") == {"br"}
+    assert _tags("no tags, {count} items") == set()
+
+
+@pytest.mark.parametrize("locale", [loc for loc in _LOCALES if loc != _REFERENCE])
+def test_every_locale_takes_the_same_rich_tags(locale):
+    """MUTATION: drop `<code>` from ja settings.telegramWizard.createStep2 - red."""
+    reference = _flatten(_load(_REFERENCE))
+    other = _flatten(_load(locale))
+    drifted = []
+    for path, text in reference.items():
+        if not isinstance(text, str) or not isinstance(other.get(path), str):
+            continue
+        want, got = _tags(text), _tags(other[path])
+        if want != got:
+            drifted.append(f"{path}: {_REFERENCE}={sorted(want)} {locale}={sorted(got)}")
+    assert not drifted, "rich-tag drift (t.rich renders the tag's text unstyled or throws):\n" + "\n".join(drifted[:10])

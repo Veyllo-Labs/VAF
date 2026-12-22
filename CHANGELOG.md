@@ -259,6 +259,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The Telegram and Discord setup windows now show all of their text in the interface
+  language, not only the step titles, and their hints name the right step numbers: the
+  token step and the invite step are step 3, where the windows and the server's own
+  Telegram error said step 2 or step 1. A verification text pasted into the token field is
+  now recognised in every language, and the close and copy buttons are named for screen
+  readers.
 - The coder no longer counts a page check (`render_check`) as passed because the page's
   text, title or console output contains the words "Page errors: none"; only the check's
   own line counts. A page whose content cannot be read reliably now says so instead of

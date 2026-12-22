@@ -41,8 +41,20 @@ const STEPS = [
     { id: 'complete' },
 ] as const;
 
+// A hint names the invite step by the number the stepper draws, so moving a step cannot leave
+// the copy pointing at the wrong circle.
+const INVITE_STEP = STEPS.findIndex(s => s.id === 'invite') + 1;
+
+// Deliberate: the Discord Developer Portal's own labels stay in English in every language,
+// because the reader has to find them there by exactly these words.
+const REQUIRED_INTENT = 'Message Content Intent';
+const OPTIONAL_INTENT = 'Server Members Intent';
+const BOT_PERMISSIONS = ['Send Messages', 'Read Message History', 'View Channels'] as const;
+
 export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existingConfig }: DiscordSetupWizardProps) {
     const t = useTranslations('settings.discordWizard');
+    const tBot = useTranslations('settings.botSetup');
+    const tCommon = useTranslations('common');
     const stepWords: Record<typeof STEPS[number]['id'], readonly [string, string]> = {
         intro: [t('stepIntroTitle'), t('stepIntroSubtitle')],
         create: [t('stepCreateTitle'), t('stepCreateSubtitle')],
@@ -97,7 +109,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
 
             if (!response.ok) {
                 const error = await response.json();
-                throw new Error(error.detail || 'Failed to start verification');
+                throw new Error(error.detail || tBot('startFailed'));
             }
 
             // Poll for verification status
@@ -127,14 +139,14 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                 clearInterval(pollInterval);
                 if (verificationStatus === 'waiting') {
                     setVerificationStatus('error');
-                    setErrorMessage('Verification timed out. Please try again.');
+                    setErrorMessage(tBot('timedOut'));
                     setIsVerifying(false);
                 }
             }, 300000);
 
         } catch (error: any) {
             setVerificationStatus('error');
-            setErrorMessage(error.message || 'Failed to connect to Discord');
+            setErrorMessage(error.message || t('connectFailed'));
             setIsVerifying(false);
         }
     };
@@ -195,7 +207,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                             <p className="text-sm text-gray-500">{stepWords[STEPS[currentStep].id][1]}</p>
                         </div>
                     </div>
-                    <button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
+                    <button onClick={onClose} aria-label={tCommon('close')} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
                         <X className="w-5 h-5 text-gray-500" />
                     </button>
                 </div>
@@ -213,22 +225,21 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                 <div className="w-20 h-20 mx-auto rounded-2xl bg-gray-900 dark:bg-[#2e2e2e] flex items-center justify-center mb-4">
                                     <MessageCircle className="w-10 h-10 text-white" />
                                 </div>
-                                <h3 className="text-2xl font-bold text-gray-900 mb-2">Connect Discord to VAF</h3>
+                                <h3 className="text-2xl font-bold text-gray-900 mb-2">{t('introHeading')}</h3>
                                 <p className="text-gray-500 max-w-md mx-auto">
-                                    Chat with your VAF agent directly through Discord. Send messages,
-                                    execute commands, and get responses in real-time.
+                                    {t('introBody')}
                                 </p>
                             </div>
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <Shield className="w-8 h-8 text-green-600 mb-2" />
-                                    <h4 className="font-semibold text-gray-900">Secure</h4>
-                                    <p className="text-sm text-gray-500">Only verified admins can control the bot</p>
+                                    <h4 className="font-semibold text-gray-900">{tBot('secure')}</h4>
+                                    <p className="text-sm text-gray-500">{t('secureDesc')}</p>
                                 </div>
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <MessageCircle className="w-8 h-8 text-gray-700 mb-2" />
-                                    <h4 className="font-semibold text-gray-900">Real-time</h4>
-                                    <p className="text-sm text-gray-500">Instant responses via WebSocket</p>
+                                    <h4 className="font-semibold text-gray-900">{tBot('realtime')}</h4>
+                                    <p className="text-sm text-gray-500">{t('realtimeDesc')}</p>
                                 </div>
                             </div>
                         </div>
@@ -237,12 +248,12 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                     {/* Step 1: Create Bot */}
                     {currentStep === 1 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Create a Discord Bot</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('createHeading')}</h3>
                             <ol className="space-y-4">
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">1</span>
                                     <div>
-                                        <p className="text-gray-900">Go to Discord Developer Portal</p>
+                                        <p className="text-gray-900">{t('createStep1')}</p>
                                         <a
                                             href="https://discord.com/developers/applications"
                                             target="_blank"
@@ -256,30 +267,30 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">2</span>
                                     <div>
-                                        <p className="text-gray-900">Click "New Application" and give it a name (e.g., "VAF Agent")</p>
+                                        <p className="text-gray-900">{t('createStep2')}</p>
                                     </div>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">3</span>
                                     <div>
-                                        <p className="text-gray-900">Go to "Bot" in the sidebar and click "Add Bot"</p>
+                                        <p className="text-gray-900">{t('createStep3')}</p>
                                     </div>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">4</span>
                                     <div>
-                                        <p className="text-gray-900">Under "Privileged Gateway Intents", enable:</p>
+                                        <p className="text-gray-900">{t('createStep4')}</p>
                                         <ul className="text-sm text-gray-500 mt-1 space-y-1">
-                                            <li>- Message Content Intent</li>
-                                            <li>- Server Members Intent (optional)</li>
+                                            <li>- {REQUIRED_INTENT}</li>
+                                            <li>- {t('intentOptional', { intent: OPTIONAL_INTENT })}</li>
                                         </ul>
                                     </div>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">5</span>
                                     <div>
-                                        <p className="text-gray-900">Click "Reset Token" and copy the token</p>
-                                        <p className="text-sm text-amber-600 mt-1">Keep this token secret!</p>
+                                        <p className="text-gray-900">{t('createStep5')}</p>
+                                        <p className="text-sm text-amber-600 mt-1">{t('keepSecret')}</p>
                                     </div>
                                 </li>
                             </ol>
@@ -289,21 +300,21 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                     {/* Step 2: Invite Bot */}
                     {currentStep === 2 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Invite Bot to Your Server</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('inviteHeading')}</h3>
                             <p className="text-gray-500">
-                                You must invite the bot to a Discord server. Otherwise you cannot send it a Direct Message (DM), and verification will fail.
+                                {t('inviteBody')}
                             </p>
                             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
-                                <p className="text-sm text-amber-800 font-medium mb-2">Why is this required?</p>
+                                <p className="text-sm text-amber-800 font-medium mb-2">{t('whyTitle')}</p>
                                 <p className="text-sm text-amber-700">
-                                    Discord only allows DMs to bots when you share at least one server with the bot. Without an invite you cannot find or message it.
+                                    {t('whyBody')}
                                 </p>
                             </div>
                             <ol className="space-y-4">
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-sm flex items-center justify-center flex-shrink-0">1</span>
                                     <div>
-                                        <p className="text-gray-900">Open the Discord Developer Portal – your application</p>
+                                        <p className="text-gray-900">{t('inviteStep1')}</p>
                                         <a href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:text-indigo-700 text-sm flex items-center gap-1 underline">
                                             discord.com/developers/applications <ExternalLink className="w-3 h-3" />
                                         </a>
@@ -312,35 +323,33 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-sm flex items-center justify-center flex-shrink-0">2</span>
                                     <div>
-                                        <p className="text-gray-900">Go to <strong>OAuth2 → URL Generator</strong></p>
+                                        <p className="text-gray-900">{t.rich('inviteStep2', { strong: (chunks) => <strong>{chunks}</strong> })}</p>
                                     </div>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-sm flex items-center justify-center flex-shrink-0">3</span>
                                     <div>
-                                        <p className="text-gray-900">Select scope: <strong>bot</strong></p>
+                                        <p className="text-gray-900">{t.rich('inviteStep3', { strong: (chunks) => <strong>{chunks}</strong> })}</p>
                                     </div>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-sm flex items-center justify-center flex-shrink-0">4</span>
                                     <div>
-                                        <p className="text-gray-900">Select permissions:</p>
+                                        <p className="text-gray-900">{t('inviteStep4')}</p>
                                         <ul className="text-sm text-gray-500 mt-1 space-y-1">
-                                            <li>• Send Messages</li>
-                                            <li>• Read Message History</li>
-                                            <li>• View Channels</li>
+                                            {BOT_PERMISSIONS.map(permission => <li key={permission}>• {permission}</li>)}
                                         </ul>
                                     </div>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-sm flex items-center justify-center flex-shrink-0">5</span>
                                     <div>
-                                        <p className="text-gray-900">Copy the generated URL, open it in your browser, and add the bot to your server</p>
+                                        <p className="text-gray-900">{t('inviteStep5')}</p>
                                     </div>
                                 </li>
                             </ol>
                             <p className="text-sm text-gray-500">
-                                After that the bot will appear on your server. In the next steps you can open a DM by right-clicking the bot → Message.
+                                {t('inviteAfter')}
                             </p>
                         </div>
                     )}
@@ -348,36 +357,36 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                     {/* Step 3: Enter Token */}
                     {currentStep === 3 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Enter Your Bot Token</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{tBot('tokenHeading')}</h3>
                             <p className="text-gray-500">
-                                Paste the bot token you copied from the Discord Developer Portal.
+                                {t('tokenIntro')}
                             </p>
                             <div className="space-y-2">
-                                <label className="text-sm text-gray-600">Bot Token</label>
+                                <label className="text-sm text-gray-600">{tBot('tokenLabel')}</label>
                                 <input
                                     type="password"
                                     value={botToken}
                                     onChange={(e) => setBotToken(e.target.value)}
-                                    placeholder="Paste your Discord bot token here..."
+                                    placeholder={t('tokenPlaceholder')}
                                     className="w-full px-4 py-3 rounded-xl bg-white border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-transparent"
                                 />
                                 <p className="text-xs text-gray-400">
-                                    Your token goes to this VAF server, which stores it encrypted and uses it only to connect the bot to Discord.
+                                    {t('tokenStorage')}
                                 </p>
                                 {tokenStored && !botToken && (
-                                    <p className="text-xs text-gray-500">A token is already stored for this bot and is never shown again. Paste it (or a new one) only to set the bot up again.</p>
+                                    <p className="text-xs text-gray-500">{tBot('tokenStored')}</p>
                                 )}
                             </div>
                             {botToken.length > 0 && botToken.length < 50 && (
                                 <div className="flex items-center gap-2 text-amber-600 text-sm">
                                     <AlertCircle className="w-4 h-4" />
-                                    Token seems too short. Please check and paste the complete token.
+                                    {tBot('tokenTooShort')}
                                 </div>
                             )}
                             {botToken.length >= 50 && (
                                 <div className="flex items-center gap-2 text-green-600 text-sm">
                                     <CheckCircle2 className="w-4 h-4" />
-                                    Token format looks correct!
+                                    {tBot('tokenLooksRight')}
                                 </div>
                             )}
                         </div>
@@ -386,21 +395,23 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                     {/* Step 4: Verify Admin */}
                     {currentStep === 4 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Verify Your Identity</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('verifyHeading')}</h3>
                             <p className="text-gray-500">
-                                To ensure only you can control the bot, send the verification code to your bot via Discord DM.
+                                {t('verifyIntro')}
                             </p>
 
                             {verificationStatus === 'pending' && (
                                 <>
                                     <div className="p-6 rounded-xl bg-gray-50 border border-gray-200 text-center">
-                                        <p className="text-sm text-gray-500 mb-2">Your Verification Code</p>
+                                        <p className="text-sm text-gray-500 mb-2">{tBot('codeLabel')}</p>
                                         <div className="flex items-center justify-center gap-2">
                                             <span className="text-4xl font-mono font-bold text-gray-900 tracking-widest">
                                                 {verificationCode}
                                             </span>
                                             <button
                                                 onClick={handleCopyCode}
+                                                title={tBot('copyCode')}
+                                                aria-label={tBot('copyCode')}
                                                 className="p-2 hover:bg-gray-200 rounded-lg transition-colors"
                                             >
                                                 {copied ? <Check className="w-5 h-5 text-green-600" /> : <Copy className="w-5 h-5 text-gray-500" />}
@@ -408,22 +419,22 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                         </div>
                                     </div>
                                     <div className="space-y-3">
-                                        <p className="text-gray-900 font-medium">Instructions (in this order):</p>
+                                        <p className="text-gray-900 font-medium">{t('instructionsTitle')}</p>
                                         <ol className="space-y-2 text-sm text-gray-500">
-                                            <li>1. Click <strong>&quot;Start Verification&quot;</strong> below – the bot will start</li>
-                                            <li>2. Open Discord and find your bot in your server</li>
-                                            <li>3. Right-click the bot → <strong>Message</strong> (opens the DM)</li>
-                                            <li>4. Send the verification code as a message: <code className="text-gray-900 bg-gray-100 px-1 rounded">{verificationCode}</code></li>
+                                            <li>1. {t.rich('verifyStep1', { button: tBot('startVerification'), strong: (chunks) => <strong>{chunks}</strong> })}</li>
+                                            <li>2. {t('verifyStep2')}</li>
+                                            <li>3. {t.rich('verifyStep3', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
+                                            <li>4. {t.rich('verifyStep4', { digits: verificationCode, code: (chunks) => <code className="text-gray-900 bg-gray-100 px-1 rounded">{chunks}</code> })}</li>
                                         </ol>
                                         <p className="text-xs text-amber-600 mt-1">
-                                            Can&apos;t find the bot? Invite it first (step 1). Without a shared server you cannot DM it.
+                                            {t('cantFind', { step: INVITE_STEP })}
                                         </p>
                                     </div>
                                     <button
                                         onClick={handleStartVerification}
                                         className="w-full py-3 rounded-xl bg-gray-900 hover:bg-gray-800 text-white font-medium transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                     >
-                                        Start Verification
+                                        {tBot('startVerification')}
                                     </button>
                                 </>
                             )}
@@ -431,11 +442,11 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                             {verificationStatus === 'waiting' && (
                                 <div className="text-center py-8">
                                     <Loader2 className="w-12 h-12 text-gray-600 animate-spin mx-auto mb-4" />
-                                    <p className="text-gray-900 font-medium">Waiting for verification...</p>
+                                    <p className="text-gray-900 font-medium">{tBot('waiting')}</p>
                                     <p className="text-sm text-gray-500 mt-2">
-                                        Right-click your bot in Discord → Message, then send: <span className="text-gray-900 font-mono bg-gray-100 px-1 rounded">{verificationCode}</span>
+                                        {t.rich('waitingHint', { digits: verificationCode, code: (chunks) => <span className="text-gray-900 font-mono bg-gray-100 px-1 rounded">{chunks}</span> })}
                                     </p>
-                                    <p className="text-xs text-gray-400 mt-2">If the bot is not on any server, invite it first (OAuth2 URL from step 1).</p>
+                                    <p className="text-xs text-gray-400 mt-2">{t('notOnServer', { step: INVITE_STEP })}</p>
                                 </div>
                             )}
 
@@ -444,9 +455,9 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                     <div className="w-16 h-16 rounded-full bg-green-500 flex items-center justify-center mx-auto mb-4">
                                         <Check className="w-8 h-8 text-white" />
                                     </div>
-                                    <p className="text-gray-900 font-medium text-lg">Verification Successful!</p>
+                                    <p className="text-gray-900 font-medium text-lg">{tBot('verified')}</p>
                                     <p className="text-gray-500 mt-2">
-                                        Verified admin: <span className="text-gray-900 font-medium">@{adminInfo.username}</span>
+                                        {t.rich('verifiedAdmin', { name: `@${adminInfo.username}`, strong: (chunks) => <span className="text-gray-900 font-medium">{chunks}</span> })}
                                     </p>
                                 </div>
                             )}
@@ -456,13 +467,13 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                     <div className="w-16 h-16 rounded-full bg-red-500 flex items-center justify-center mx-auto mb-4">
                                         <X className="w-8 h-8 text-white" />
                                     </div>
-                                    <p className="text-gray-900 font-medium text-lg">Verification Failed</p>
+                                    <p className="text-gray-900 font-medium text-lg">{tBot('failed')}</p>
                                     <p className="text-red-600 mt-2">{errorMessage}</p>
                                     <button
                                         onClick={() => setVerificationStatus('pending')}
                                         className="mt-4 px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-900 transition-colors"
                                     >
-                                        Try Again
+                                        {tBot('tryAgain')}
                                     </button>
                                 </div>
                             )}
@@ -476,14 +487,14 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                 <div className="w-20 h-20 mx-auto rounded-2xl bg-green-500 flex items-center justify-center mb-4">
                                     <Check className="w-10 h-10 text-white" />
                                 </div>
-                                <h3 className="text-2xl font-bold text-gray-900 mb-2">Setup Complete!</h3>
+                                <h3 className="text-2xl font-bold text-gray-900 mb-2">{tBot('completeHeading')}</h3>
                                 <p className="text-gray-500 max-w-md mx-auto">
-                                    Your Discord bot is now connected to VAF. You can chat with your agent by sending messages to the bot.
+                                    {t('completeBody')}
                                 </p>
                             </div>
                             {adminInfo && (
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 text-center">
-                                    <p className="text-sm text-gray-500">Authorized Admin</p>
+                                    <p className="text-sm text-gray-500">{t('authorizedAdmin')}</p>
                                     <p className="text-lg text-gray-900 font-medium">@{adminInfo.username}</p>
                                 </div>
                             )}
@@ -493,16 +504,15 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                     <Shield className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
                                     <div>
                                         <p className="text-sm font-semibold text-amber-900 mb-1">
-                                            Recommendation: Set the bot to &quot;Private&quot;
+                                            {t('privateTitle')}
                                         </p>
                                         <p className="text-sm text-amber-800 mb-2">
-                                            Your bot is currently public — anyone could invite it to their server with an OAuth link.
-                                            Since it is meant only for you, you should set it to <strong>Private</strong>.
+                                            {t.rich('privateBody', { strong: (chunks) => <strong>{chunks}</strong> })}
                                         </p>
                                         <ol className="text-sm text-amber-700 space-y-1 mb-3">
-                                            <li>1. Developer Portal → your app → <strong>Bot</strong> tab</li>
-                                            <li>2. <strong>&quot;Authorization Flow&quot;</strong> section</li>
-                                            <li>3. Disable <strong>&quot;Public Bot&quot;</strong> → Save</li>
+                                            <li>1. {t.rich('privateStep1', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
+                                            <li>2. {t.rich('privateStep2', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
+                                            <li>3. {t.rich('privateStep3', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
                                         </ol>
                                         <a
                                             href="https://discord.com/developers/applications"
@@ -510,7 +520,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                             rel="noopener noreferrer"
                                             className="inline-flex items-center gap-1 text-sm text-amber-700 hover:text-amber-900 underline font-medium"
                                         >
-                                            Open the Discord Developer Portal <ExternalLink className="w-3 h-3" />
+                                            {t('openPortal')} <ExternalLink className="w-3 h-3" />
                                         </a>
                                     </div>
                                 </div>
@@ -530,7 +540,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                         )}
                     >
                         <ChevronLeft className="w-4 h-4" />
-                        Back
+                        {tCommon('back')}
                     </button>
 
                     {currentStep < STEPS.length - 1 ? (
@@ -544,7 +554,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                     : "bg-gray-200 text-gray-400 cursor-not-allowed"
                             )}
                         >
-                            Next
+                            {tCommon('next')}
                             <ChevronRight className="w-4 h-4" />
                         </button>
                     ) : (
@@ -553,7 +563,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                             className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium bg-green-500 hover:bg-green-600 text-white transition-colors"
                         >
                             <Check className="w-4 h-4" />
-                            Finish Setup
+                            {tBot('finishSetup')}
                         </button>
                     )}
                 </div>

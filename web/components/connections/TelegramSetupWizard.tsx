@@ -13,6 +13,7 @@ import {
 import { cn } from '@/lib/utils';
 import { copyText } from '@/lib/clipboard';
 import { SetupStepper } from '@/components/connections/SetupWizardShell';
+import { looksLikePastedInstructions } from '@/lib/botTokenPaste';
 
 /** Relative /api/: the backend that serves the page answers it on the same origin. */
 const api = (path: string) => path.startsWith('/') ? path : `/${path}`;
@@ -41,8 +42,14 @@ const STEPS = [
     { id: 'complete' },
 ] as const;
 
+// A hint names the token step by the number the stepper draws, so moving a step cannot leave
+// the copy pointing at the wrong circle.
+const TOKEN_STEP = STEPS.findIndex(s => s.id === 'token') + 1;
+
 export default function TelegramSetupWizard({ isOpen, onClose, onComplete, existingConfig }: TelegramSetupWizardProps) {
     const t = useTranslations('settings.telegramWizard');
+    const tBot = useTranslations('settings.botSetup');
+    const tCommon = useTranslations('common');
     const stepWords: Record<typeof STEPS[number]['id'], readonly [string, string]> = {
         intro: [t('stepIntroTitle'), t('stepIntroSubtitle')],
         create: [t('stepCreateTitle'), t('stepCreateSubtitle')],
@@ -80,14 +87,9 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
     };
 
     const handleStartVerification = async () => {
-        const looksLikeInstructions =
-            botToken.length > 60 ||
-            /Waiting for verification|Send the code|to your bot in Telegram/i.test(botToken);
-        if (looksLikeInstructions) {
+        if (looksLikePastedInstructions(botToken, [tBot('waiting'), t('waitingSendCode')])) {
             setVerificationStatus('error');
-            setErrorMessage(
-                'That looks like the verification instructions, not your bot token. Go back to step 2 (Enter Token) and paste only the token from BotFather (e.g. 123456789:ABC...).'
-            );
+            setErrorMessage(t('instructionsPasted', { step: TOKEN_STEP, name: t('stepTokenTitle') }));
             return;
         }
 
@@ -108,7 +110,7 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
 
             if (!response.ok) {
                 const err = await response.json();
-                throw new Error(err.detail || 'Failed to start verification');
+                throw new Error(err.detail || tBot('startFailed'));
             }
 
             const pollInterval = setInterval(async () => {
@@ -139,14 +141,14 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                 clearInterval(pollInterval);
                 if (verificationStatus === 'waiting') {
                     setVerificationStatus('error');
-                    setErrorMessage('Verification timed out. Please try again.');
+                    setErrorMessage(tBot('timedOut'));
                     setIsVerifying(false);
                 }
             }, 300000);
 
         } catch (error: unknown) {
             setVerificationStatus('error');
-            setErrorMessage(error instanceof Error ? error.message : 'Failed to connect');
+            setErrorMessage(error instanceof Error ? error.message : t('connectFailed'));
             setIsVerifying(false);
         }
     };
@@ -167,11 +169,11 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
             });
             if (!response.ok) {
                 const err = await response.json();
-                throw new Error(err.detail || 'Failed to add to whitelist');
+                throw new Error(err.detail || t('addFailed'));
             }
             setWhitelistAdded(true);
         } catch (error: unknown) {
-            setWhitelistError(error instanceof Error ? error.message : 'Failed to add');
+            setWhitelistError(error instanceof Error ? error.message : t('addFailed'));
         } finally {
             setIsAddingWhitelist(false);
         }
@@ -213,6 +215,10 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
 
     if (!isOpen) return null;
 
+    const account = telegramUser
+        ? (telegramUser.username ? `@${telegramUser.username}` : t('accountId', { id: telegramUser.id }))
+        : '';
+
     return (
         <div ref={dialogRef} role="dialog" aria-labelledby="telegram-setup-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0 focus:outline-none">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
@@ -226,7 +232,7 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                             <p className="text-sm text-gray-500">{stepWords[STEPS[currentStep].id][1]}</p>
                         </div>
                     </div>
-                    <button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
+                    <button onClick={onClose} aria-label={tCommon('close')} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
                         <X className="w-5 h-5 text-gray-500" />
                     </button>
                 </div>
@@ -243,21 +249,21 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                 <div className="w-20 h-20 mx-auto rounded-2xl bg-gray-900 dark:bg-[#2e2e2e] flex items-center justify-center mb-4">
                                     <MessageCircle className="w-10 h-10 text-white" />
                                 </div>
-                                <h3 className="text-2xl font-bold text-gray-900 mb-2">Connect Telegram to VAF</h3>
+                                <h3 className="text-2xl font-bold text-gray-900 mb-2">{t('introHeading')}</h3>
                                 <p className="text-gray-500 max-w-md mx-auto">
-                                    Use VAF from Telegram and let VAF reach you there. Send messages, get responses in real time, and keep your data scoped to your account.
+                                    {t('introBody')}
                                 </p>
                             </div>
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <Shield className="w-8 h-8 text-green-600 mb-2" />
-                                    <h4 className="font-semibold text-gray-900">Secure</h4>
-                                    <p className="text-sm text-gray-500">Only whitelisted users can use the bot</p>
+                                    <h4 className="font-semibold text-gray-900">{tBot('secure')}</h4>
+                                    <p className="text-sm text-gray-500">{t('secureDesc')}</p>
                                 </div>
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
                                     <MessageCircle className="w-8 h-8 text-gray-700 mb-2" />
-                                    <h4 className="font-semibold text-gray-900">Real-time</h4>
-                                    <p className="text-sm text-gray-500">Same experience as the Web UI</p>
+                                    <h4 className="font-semibold text-gray-900">{tBot('realtime')}</h4>
+                                    <p className="text-sm text-gray-500">{t('realtimeDesc')}</p>
                                 </div>
                             </div>
                         </div>
@@ -266,12 +272,12 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                     {/* Step 1: Create Bot */}
                     {currentStep === 1 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Create a Telegram Bot</h3>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('createHeading')}</h3>
                             <ol className="space-y-4">
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">1</span>
                                     <div>
-                                        <p className="text-gray-900">Open Telegram and search for BotFather</p>
+                                        <p className="text-gray-900">{t('createStep1')}</p>
                                         <a href="https://t.me/BotFather" target="_blank" rel="noopener noreferrer" className="text-gray-600 hover:text-gray-900 flex items-center gap-1 text-sm underline">
                                             t.me/BotFather <ExternalLink className="w-3 h-3" />
                                         </a>
@@ -279,11 +285,11 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">2</span>
-                                    <p className="text-gray-900">Send <code className="bg-gray-100 px-1 rounded">/newbot</code> and follow the prompts (name and username)</p>
+                                    <p className="text-gray-900">{t.rich('createStep2', { code: (chunks) => <code className="bg-gray-100 px-1 rounded">{chunks}</code> })}</p>
                                 </li>
                                 <li className="flex gap-3">
                                     <span className="w-6 h-6 rounded-full bg-gray-900 dark:bg-[#2e2e2e] text-white text-sm flex items-center justify-center flex-shrink-0">3</span>
-                                    <p className="text-gray-900">Copy the bot token BotFather gives you (keep it secret)</p>
+                                    <p className="text-gray-900">{t('createStep3')}</p>
                                 </li>
                             </ol>
                         </div>
@@ -292,32 +298,32 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                     {/* Step 2: Enter Token */}
                     {currentStep === 2 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Enter Your Bot Token</h3>
-                            <p className="text-gray-500">Paste the bot token from BotFather.</p>
+                            <h3 className="text-lg font-semibold text-gray-900">{tBot('tokenHeading')}</h3>
+                            <p className="text-gray-500">{t('tokenIntro')}</p>
                             <div className="space-y-2">
-                                <label className="text-sm text-gray-600">Bot Token</label>
+                                <label className="text-sm text-gray-600">{tBot('tokenLabel')}</label>
                                 <input
                                     type="password"
                                     value={botToken}
                                     onChange={(e) => setBotToken(e.target.value)}
-                                    placeholder="e.g. 123456789:ABCdefGHI..."
+                                    placeholder={t('tokenPlaceholder')}
                                     className="w-full px-4 py-3 rounded-xl bg-white border border-gray-300 text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-transparent"
                                 />
-                                <p className="text-xs text-gray-400">Paste only the token from BotFather. Do not paste the verification text (&quot;Send the code...&quot;) from the next step.</p>
+                                <p className="text-xs text-gray-400">{t('tokenHint')}</p>
                                 {tokenStored && !botToken && (
-                                    <p className="text-xs text-gray-500">A token is already stored for this bot and is never shown again. Paste it (or a new one) only to set the bot up again.</p>
+                                    <p className="text-xs text-gray-500">{tBot('tokenStored')}</p>
                                 )}
                             </div>
                             {botToken.length > 0 && botToken.length < 30 && (
                                 <div className="flex items-center gap-2 text-amber-600 text-sm">
                                     <AlertCircle className="w-4 h-4" />
-                                    Token seems too short. Paste the full token.
+                                    {tBot('tokenTooShort')}
                                 </div>
                             )}
                             {botToken.length >= 30 && (
                                 <div className="flex items-center gap-2 text-green-600 text-sm">
                                     <CheckCircle2 className="w-4 h-4" />
-                                    Token format looks correct.
+                                    {tBot('tokenLooksRight')}
                                 </div>
                             )}
                         </div>
@@ -326,30 +332,30 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                     {/* Step 3: Verify Bot */}
                     {currentStep === 3 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Verify Your Bot</h3>
-                            <p className="text-gray-500">Send only the 6-digit code below to your bot in a Telegram DM. Do not paste this page&apos;s text into the token field (step 2).</p>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('verifyHeading')}</h3>
+                            <p className="text-gray-500">{t('verifyIntro', { step: TOKEN_STEP })}</p>
 
                             {verificationStatus === 'pending' && (
                                 <>
                                     <div className="p-6 rounded-xl bg-gray-50 border border-gray-200 text-center">
-                                        <p className="text-sm text-gray-500 mb-2">Your Verification Code</p>
+                                        <p className="text-sm text-gray-500 mb-2">{tBot('codeLabel')}</p>
                                         <div className="flex items-center justify-center gap-2">
                                             <span className="text-4xl font-mono font-bold text-gray-900 tracking-widest">{verificationCode}</span>
-                                            <button onClick={handleCopyCode} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
+                                            <button onClick={handleCopyCode} title={tBot('copyCode')} aria-label={tBot('copyCode')} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">
                                                 {copied ? <Check className="w-5 h-5 text-green-600" /> : <Copy className="w-5 h-5 text-gray-500" />}
                                             </button>
                                         </div>
                                     </div>
                                     <ol className="space-y-2 text-sm text-gray-500">
-                                        <li>1. Open Telegram and start a chat with your bot</li>
-                                        <li>2. Send the verification code: <code className="text-gray-900 bg-gray-100 px-1 rounded">{verificationCode}</code></li>
-                                        <li>3. Click &quot;Start Verification&quot; below</li>
+                                        <li>1. {t('verifyStep1')}</li>
+                                        <li>2. {t.rich('verifyStep2', { digits: verificationCode, code: (chunks) => <code className="text-gray-900 bg-gray-100 px-1 rounded">{chunks}</code> })}</li>
+                                        <li>3. {t('verifyStep3', { button: tBot('startVerification') })}</li>
                                     </ol>
                                     <button
                                         onClick={handleStartVerification}
                                         className="w-full py-3 rounded-xl bg-gray-900 hover:bg-gray-800 text-white font-medium transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                     >
-                                        Start Verification
+                                        {tBot('startVerification')}
                                     </button>
                                 </>
                             )}
@@ -357,8 +363,8 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                             {verificationStatus === 'waiting' && (
                                 <div className="text-center space-y-6">
                                     <Loader2 className="w-12 h-12 text-gray-600 animate-spin mx-auto" />
-                                    <p className="text-gray-900 font-medium">Waiting for verification…</p>
-                                    <p className="text-sm text-gray-500">Send this code to your bot in Telegram:</p>
+                                    <p className="text-gray-900 font-medium">{tBot('waiting')}</p>
+                                    <p className="text-sm text-gray-500">{t('waitingSendCode')}</p>
                                     <div className="p-6 rounded-xl bg-gray-50 border border-gray-200 text-center">
                                         <div className="flex items-center justify-center gap-2">
                                             <span className="text-4xl font-mono font-bold text-gray-900 tracking-widest">
@@ -367,7 +373,8 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                             <button
                                                 onClick={handleCopyCode}
                                                 className="p-2 hover:bg-gray-200 rounded-lg transition-colors"
-                                                title="Copy code"
+                                                title={tBot('copyCode')}
+                                                aria-label={tBot('copyCode')}
                                             >
                                                 {copied ? <Check className="w-5 h-5 text-green-600" /> : <Copy className="w-5 h-5 text-gray-500" />}
                                             </button>
@@ -381,8 +388,8 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                     <div className="w-16 h-16 rounded-full bg-green-500 flex items-center justify-center mx-auto mb-4">
                                         <Check className="w-8 h-8 text-white" />
                                     </div>
-                                    <p className="text-gray-900 font-medium text-lg">Verification successful</p>
-                                    <p className="text-gray-500 mt-2">Telegram: {telegramUser.username ? `@${telegramUser.username}` : `ID ${telegramUser.id}`}</p>
+                                    <p className="text-gray-900 font-medium text-lg">{tBot('verified')}</p>
+                                    <p className="text-gray-500 mt-2">{t('verifiedAs', { account })}</p>
                                 </div>
                             )}
 
@@ -391,10 +398,10 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                     <div className="w-16 h-16 rounded-full bg-red-500 flex items-center justify-center mx-auto mb-4">
                                         <X className="w-8 h-8 text-white" />
                                     </div>
-                                    <p className="text-gray-900 font-medium text-lg">Verification failed</p>
+                                    <p className="text-gray-900 font-medium text-lg">{tBot('failed')}</p>
                                     <p className="text-red-600 mt-2">{errorMessage}</p>
                                     <button onClick={() => setVerificationStatus('pending')} className="mt-4 px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-900 transition-colors">
-                                        Try Again
+                                        {tBot('tryAgain')}
                                     </button>
                                 </div>
                             )}
@@ -404,19 +411,19 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                     {/* Step 4: Whitelist */}
                     {currentStep === 4 && (
                         <div className="space-y-6">
-                            <h3 className="text-lg font-semibold text-gray-900">Add Your Telegram to the Whitelist</h3>
-                            <p className="text-gray-500">Add your Telegram so VAF can reach you and you can use VAF from Telegram.</p>
+                            <h3 className="text-lg font-semibold text-gray-900">{t('whitelistHeading')}</h3>
+                            <p className="text-gray-500">{t('whitelistIntro')}</p>
 
                             <div className="p-4 rounded-xl bg-amber-50 border border-amber-200">
                                 <p className="text-sm font-medium text-amber-800">
-                                    Please enter your own number or username, not someone else&apos;s!
+                                    {t('whitelistWarning')}
                                 </p>
                             </div>
 
                             {telegramUser && (
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200">
-                                    <p className="text-sm text-gray-500 mb-1">Verified Telegram account</p>
-                                    <p className="text-gray-900 font-medium">{telegramUser.username ? `@${telegramUser.username}` : `ID ${telegramUser.id}`}</p>
+                                    <p className="text-sm text-gray-500 mb-1">{t('verifiedAccount')}</p>
+                                    <p className="text-gray-900 font-medium">{account}</p>
                                     {!whitelistAdded ? (
                                         <button
                                             onClick={handleAddToWhitelist}
@@ -424,12 +431,12 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                             className="mt-3 flex items-center gap-2 px-4 py-2 rounded-lg bg-gray-900 hover:bg-gray-800 text-white font-medium disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                                         >
                                             {isAddingWhitelist ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-                                            Add to whitelist
+                                            <span>{t('addToWhitelist')}</span>
                                         </button>
                                     ) : (
                                         <div className="mt-3 flex items-center gap-2 text-green-600">
                                             <CheckCircle2 className="w-5 h-5" />
-                                            Added to whitelist
+                                            {t('addedToWhitelist')}
                                         </div>
                                     )}
                                     {whitelistError && <p className="text-red-600 text-sm mt-2">{whitelistError}</p>}
@@ -444,14 +451,14 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                             <div className="w-20 h-20 mx-auto rounded-2xl bg-green-500 flex items-center justify-center mb-4">
                                 <Check className="w-10 h-10 text-white" />
                             </div>
-                            <h3 className="text-2xl font-bold text-gray-900 mb-2">Setup complete!</h3>
+                            <h3 className="text-2xl font-bold text-gray-900 mb-2">{tBot('completeHeading')}</h3>
                             <p className="text-gray-500 max-w-md mx-auto mb-6">
-                                Your Telegram bot is connected to VAF. You can chat with your agent from Telegram and VAF can reach you there.
+                                {t('completeBody')}
                             </p>
                             {telegramUser && (
                                 <div className="p-4 rounded-xl bg-gray-50 border border-gray-200 inline-block">
-                                    <p className="text-sm text-gray-500">Whitelisted</p>
-                                    <p className="text-lg text-gray-900 font-medium">{telegramUser.username ? `@${telegramUser.username}` : `ID ${telegramUser.id}`}</p>
+                                    <p className="text-sm text-gray-500">{t('whitelisted')}</p>
+                                    <p className="text-lg text-gray-900 font-medium">{account}</p>
                                 </div>
                             )}
                         </div>
@@ -467,7 +474,7 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                             currentStep === 0 ? "text-gray-300 cursor-not-allowed" : "text-gray-600 hover:bg-gray-200"
                         )}
                     >
-                        <ChevronLeft className="w-4 h-4" /> Back
+                        <ChevronLeft className="w-4 h-4" /> {tCommon('back')}
                     </button>
 
                     {currentStep < STEPS.length - 1 ? (
@@ -481,14 +488,14 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                                     : "bg-gray-200 text-gray-400 cursor-not-allowed"
                             )}
                         >
-                            Next <ChevronRight className="w-4 h-4" />
+                            {tCommon('next')} <ChevronRight className="w-4 h-4" />
                         </button>
                     ) : (
                         <button
                             onClick={handleComplete}
                             className="flex items-center gap-2 px-6 py-2 rounded-lg font-medium bg-green-500 hover:bg-green-600 text-white transition-colors"
                         >
-                            <Check className="w-4 h-4" /> Finish Setup
+                            <Check className="w-4 h-4" /> {tBot('finishSetup')}
                         </button>
                     )}
                 </div>

@@ -89,7 +89,7 @@ async def start_verification(request: StartVerificationRequest, _: Dict[str, Any
         if not token or len(token) > 100 or "Waiting for verification" in token or "Send the code" in token or "to your bot" in token:
             raise HTTPException(
                 status_code=400,
-                detail="That looks like the verification instructions, not your bot token. In step 2 (Enter Token), paste only the token from BotFather (e.g. 123456789:ABC...). Do not paste the text from this step.",
+                detail="That looks like the verification instructions, not your bot token. In step 3 (Enter Token), paste only the token from BotFather (e.g. 123456789:ABC...). Do not paste the text from this step.",
             )
 
         def run_verification_bot():
@@ -127,7 +127,7 @@ async def start_verification(request: StartVerificationRequest, _: Dict[str, Any
                 err_msg = describe_error(e)
                 if "rejected" in err_msg.lower() or "invalid token" in err_msg.lower():
                     _verification_state["error"] = (
-                        "Invalid bot token. Paste only the token from BotFather in step 2 (Enter Token), "
+                        "Invalid bot token. Paste only the token from BotFather in step 3 (Enter Token), "
                         "not the verification instructions from this page."
                     )
                 else:

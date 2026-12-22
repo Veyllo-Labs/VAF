@@ -270,8 +270,10 @@ def _scan(src: str, *, blank_literals: bool) -> str:
 # name, a lower-case word a render branch draws, a template tail.
 #
 # Named limits, each a shape no window that adopts the scan carries:
-# - JSX text holding a JS operator token (`===`, `=>`, `&&`, `||`, `?.`, `word=` before a quote
-#   or brace) reads as code, because the `>`/`}` lookbehind also meets code there;
+# - JSX text holding `===`, `!==`, `&&` or `||`, an attribute run (`word=` before a quote or a
+#   brace), or starting with a declaration (`const x =`, `let {`) or `return (`, reads as code,
+#   because the `>`/`}` lookbehind also meets code there; prose holding the words "return",
+#   "let" or "const", or starting with `:`, `?` or `)` after a tag, is read;
 # - an attribute in `_CODE_ATTRIBUTES` is never read (an unknown attribute is, so the set fails
 #   safe);
 # - a lower-case single word outside a render branch (a table value, a helper's return) reads
@@ -282,11 +284,13 @@ _ENTITIES = {"&quot;": '"', "&apos;": "'", "&amp;": "&", "&rarr;": "\u2192", "&n
 # Text between a closing `>` or `}` and the next `<` or `{`: JSX text, whatever its first
 # character, and the text after an expression such as an icon ternary.
 _JSX_TEXT = re.compile(r"(?<=[>}])([^<>{}]+)(?=[<{])")
-# What JSX text never holds and code always does around the lookbehind above: the attribute run
-# after a `{...}` attribute (`className=`), an arrow's body, a condition (`0 && n.length`), a
-# ternary's joints and a declaration.
+# What JSX text never holds and code does where the lookbehind above meets it: a comparison
+# (`p.id === a.provider`), a condition (`0 && n.length`, `opt || Cloud`), the attribute run after a
+# `{...}` attribute (`className=`), and a callback body that starts with a declaration or its
+# `return (`. Each alternative is the one that holds a code shape of the six files that adopt the
+# scan; prose is never dropped for a word it shares with code.
 _CODE_SHAPE = re.compile(
-    r"===|!==|==|=>|&&|\|\||\?\.|[\w-]+=\s*(?:[\"'{`]|$)|\)\s*:|\?\s*\(|^\s*[:?)]|\b(?:const|let|return)\b"
+    r"[=!]==|&&|\|\||[\w-]+=\s*(?:[\"'{`]|$)|^[\s;]*(?:const|let|var)\s+(?:[\w$]+\s*=|[{\[])|^[\s;]*return\s*\("
 )
 _LETTER = re.compile(r"[^\W\d_]")
 _STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
@@ -307,8 +311,11 @@ _COPY_PROP = re.compile(
     r"\b(?:placeholder|title|aria-label|alt)\s*=\s*(\"[^\"]*\"|'[^']*'|\{\s*(['\"`])[^'\"`]*\2\s*\})"
 )
 # A literal right after one of these is what a render branch draws: `{busy ? 'saving' : ...}`,
-# `{ok && 'done'}`, `{name || 'unnamed'}`, and the second branch after `? '...' :`.
-_BRANCH_BEFORE = re.compile(r"(?:\?|&&|\|\|)\s*$|\?\s*(['\"`])[^'\"`\n]*\1\s*:\s*$")
+# `{ok && 'done'}`, `{name || 'unnamed'}`. The second branch of a ternary is found by its `:`
+# (`_after_ternary_colon`), whatever the first branch is.
+_BRANCH_BEFORE = re.compile(r"(?:\?|&&|\|\|)\s*$")
+# How far back a ternary's `?` is looked for from its `:`.
+_TERNARY_REACH = 400
 # The render: the first `return (` whose next token is a tag, at any indent.
 _RENDER_START = re.compile(r"\n[ \t]*return \(\s*\n\s*<")
 # A Tailwind token: carries a variant, a scale step, an arbitrary value, or is a bare utility.
@@ -352,6 +359,32 @@ def _is_code_attribute(name: str) -> bool:
             or bool(re.match(r"on[A-Z]", name)))
 
 
+def _after_ternary_colon(blanked: str, pos: int) -> bool:
+    """Whether the literal at `pos` is the second branch of a ternary: right after a `:` whose
+    `?` sits at the same bracket depth (`{busy ? <Loader2 /> : 'ready'}`), not an object key or
+    a type annotation (`{ display: 'none' }`, `role?: 'admin'`). Reads the literal-blanked text,
+    so a bracket, comma or `?` inside a string is no code."""
+    k = pos - 1
+    while k >= 0 and blanked[k] in _WHITESPACE:
+        k -= 1
+    if k < 0 or blanked[k] != ":":
+        return False
+    depth = 0
+    for j in range(k - 1, max(-1, k - 1 - _TERNARY_REACH), -1):
+        c = blanked[j]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            if depth == 0:
+                return False
+            depth -= 1
+        elif depth == 0 and c in ",;":
+            return False
+        elif depth == 0 and c == "?" and blanked[j + 1] not in ".?:" and (j == 0 or blanked[j - 1] != "?"):
+            return True
+    return False
+
+
 def _render_start(stripped: str) -> int:
     match = _RENDER_START.search(stripped)
     return match.start() if match else -1
@@ -387,7 +420,10 @@ def scan_copy(src: str) -> list[str]:
             continue
         found.append(text)
     # (b) string literals that read as words.
-    code_spans = [span for opener in _CODE_CALLS for span in _spans(src, opener)]
+    # Spans and the ternary walk read a copy with the literals blanked (same offsets), so a
+    # parenthesis or a `?` inside a string (`fetch('/files?filter=(')`) is no code.
+    blanked = blank_js_literals(src)
+    code_spans = [span for opener in _CODE_CALLS for span in _spans(blanked, opener)]
     for match in _STRING.finditer(src):
         line_start = src.rfind("\n", 0, match.start()) + 1
         line = src[line_start:match.start()]
@@ -408,7 +444,7 @@ def scan_copy(src: str) -> list[str]:
         if " " in text or _CAPITALISED.search(text):
             found.append(text)
         elif (match.start() >= render_at and start >= 0 and _LOWER_WORD.fullmatch(text)
-              and _BRANCH_BEFORE.search(before)):
+              and (_BRANCH_BEFORE.search(before) or _after_ternary_colon(blanked, match.start()))):
             found.append(text)
     # (c) a copy prop given as a literal, read even as a single lower-case word.
     for match in _COPY_PROP.finditer(src):

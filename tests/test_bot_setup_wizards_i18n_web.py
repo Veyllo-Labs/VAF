@@ -77,6 +77,7 @@ export default function Probe() {
     const save = () => { setErrorMessage('Verification timed out. Please try again.'); };
     const load = async () => { throw new Error(err.detail || 'Failed to start verification'); };
     const res = fetch(api('api/x'), { headers: { 'Content-Type': 'application/json' } });
+    const probe = fetch('/files?filter=(');
     return (
         <div className={cn("flex items-center gap-2", on ? "bg-gray-900 text-white" : "")}>
             <p className="text-gray-900">Send <code className="bg-gray-100">/newbot</code> and follow the prompts (name and username)</p>
@@ -99,6 +100,24 @@ export default function Probe() {
             <div style={{ display: 'none' }}>{status === 'idle' ? <Dot /> : null}</div>
             <a href="https://x.example" rel="noopener noreferrer">{'• •'}</a>
             <svg viewBox="0 0 24 24"><path d="M4 12 L20 12" /></svg>
+            <span>{"Connect now"}</span>
+            <input placeholder="name" />
+            <span>{busy ? null : 'ready'}</span>
+            <span>{busy ? <Loader2 className="w-4 h-4" /> : 'waiting'}</span>
+            <p>Press Back to return to the list</p>
+            <p>Please let us know what happened</p>
+            <p>Keep the const value as it is</p>
+            <p><b>Note</b>: files are uploaded later</p>
+            <p>(<a href="https://x.example">docs</a>) are available online</p>
+            <p><b>Ready</b>? Click the button below</p>
+            {rows.map(r => r.id === sel ? <A /> : <B />)}
+            {rows.map(r => r.id !== sel ? <A /> : <B />)}
+            {rows.map(r => r.open && <A />)}
+            {rows.map(r => r.open || <A />)}
+            <button onClick={go} aria-label={label} />
+            {items.map((m) => { if (m.x) { skip(); } const Icon = m.icon; return (<Icon />); })}
+            {items.map((m) => { if (m.x) { skip(); } return (<Icon />); })}
+            <Row role={kind} {...{ mode: 'compact' }} />
         </div>
     );
 }
@@ -124,11 +143,17 @@ _FLOOR_FINDS = (
     "1. Open Telegram and start a chat with your bot", "add to whitelist", "2. Click",
     '"Start Verification"', "below", "Connect", "Next", "e.g. 123", "Copy code", "ago",
     "Only whitelisted users; nobody else", "Open the portal now", "saving", "saved", "done", "0 ago",
+    "Connect now", "name", "ready", "waiting", "Press Back to return to the list",
+    "Please let us know what happened", "Keep the const value as it is", ": files are uploaded later",
+    ") are available online", "? Click the button below",
 )
 # Code beside the copy above, which the scan must leave unread.
 _FLOOR_CODE = ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Type", "use client",
                "react", "bg-gray-100", "flex gap-2", "none", "idle", "https://x.example",
-               "noopener noreferrer", "\u2022 \u2022", "M4 12 L20 12", "0 0 24 24")
+               "noopener noreferrer", "\u2022 \u2022", "M4 12 L20 12", "0 0 24 24", "compact")
+# JSX-text-shaped code, one per alternative of `_CODE_SHAPE`: no reading may hold it.
+_FLOOR_CODE_TEXT = ("r.id === sel", "r.id !== sel", "r.open &&", "r.open ||", "aria-label=",
+                    "const Icon = m.icon", "return (")
 
 
 def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
@@ -139,11 +164,15 @@ def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
     whitelist sentence); skip every attribute literal again (the `label`); read no branch word
     (`saving`, `done`); remove template holes instead of writing `0` (`0 ago`); read every
     lower-case word as a branch word (`none`, `idle`); drop `rel` or `d` from the code
-    attributes."""
+    attributes; drop the `(c)` copy-prop pass (`name`); find the second branch only after a
+    literal first branch (`ready`, `waiting`); count parentheses inside strings again (`Connect
+    now`); match `return`, `let` or `const` anywhere, or a leading `:`, `?` or `)`, again (the
+    prose rows); drop any one alternative of `_CODE_SHAPE` (its code row is read)."""
     found = scan_copy(_FLOOR)
     missing = [text for text in _FLOOR_FINDS if text not in found]
     assert not missing, f"the scan no longer sees: {missing}\nfound: {found}"
     read = [code for code in _FLOOR_CODE if code in found]
+    read += [code for code in _FLOOR_CODE_TEXT if any(code in text for text in found)]
     assert not read, f"the scan reads code as copy: {read}"
 
 
@@ -231,7 +260,8 @@ def test_every_key_of_the_three_namespaces_is_shown():
         unrendered += [f"{namespace}.{key}" for key in not_drawn]
         items = " ".join(re.findall(r"<li\b[^>]*>(.*?)</li>", "".join(renders[namespace]), re.S))
         unlisted += [f"{namespace}.{key}" for key in keys
-                     if key not in not_named and _NUMBERED.search(key) and f"('{key}'" not in items]
+                     if key not in not_named and key not in not_drawn and _NUMBERED.search(key)
+                     and f"('{key}'" not in items]
     assert not unused, f"catalogue keys no window names: {unused}"
     assert not unrendered, f"catalogue keys no window draws: {unrendered}"
     assert not unlisted, f"numbered steps outside a list item: {unlisted}"

@@ -361,14 +361,18 @@ name the snapshot's digest.
   type, a read of a field it does not carry, a key its nested object lacks or an unguarded read of
   a nested object that may be null fails `npm run build`, and so does a head for a type the
   registry does not know; a registered type without declared fields stays open to any read. What
-  the compiler reports, and the fix: TS2339 on a `PayloadFrame<...>` ("Property 'x' does not
-  exist") means the field is not declared, so declare it where the type's fields are declared,
-  build it in the producer and run `scripts/wire_contract.py --write`, or drop the read; TS2367 on
-  a `data.type === '...'` head means the type is not registered, so register it in
-  `vaf/harness/ws_protocol.py`; TS18049 on a nested object means it may be null, so read it as
-  `data.<field>?.<key>`. Value types are not declared: every value is a `WireValue` (`any`), so
-  checking a value stays the reader's, and a declared field the page does not read is caught only
-  by the field guards (`tests/test_frame_payload_fields.py`,
+  the compiler reports, and the fix: TS2339 ("Property 'x' does not exist on type ...") on a frame
+  means the field is not declared for that type, so declare it where the type's fields are
+  declared, build it in the producer and run `scripts/wire_contract.py --write`, or drop the read.
+  In `page.tsx` the type is printed expanded, starting `{ type: "<kind>"; }`, and in the voice
+  listeners as `PayloadFrame<"<kind>">`; a read before the dispatch narrows the frame names
+  `HandledFrame`, so read the field inside its type's branch. TS2367 on a `data.type === '...'`
+  head means the type is not a registered server message type (a type only the browser sends fails
+  too), so register it in `vaf/harness/ws_protocol.py` if the server sends it; the TS2339 errors
+  on type `never` inside that branch follow from it. TS18049 on a nested object means it may be
+  null, so read it as `data.<field>?.<key>`. Value types are not declared: every value is a
+  `WireValue` (`any`), so checking a value stays the reader's, and a declared field the page does
+  not read is caught only by the field guards (`tests/test_frame_payload_fields.py`,
   `tests/test_live_view_wire_types.py`). The one read across frame types, the room worker card's
   status word before the dispatch narrows the frame, goes through one untyped view
   (`Record<string, WireValue>`), and `tests/test_frame_payload_fields.py` keeps it the only one.

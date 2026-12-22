@@ -334,24 +334,36 @@ def _frame_names(code: str) -> list:
 
 
 def _frame_escapes(body: str) -> tuple:
-    """(casts, spreads, typed views) of the frame and its aliases in a handler's code: what
-    would hand a read past the generated frame type.
+    """(casts, spreads, typed declarations, typed views) of the frame and its aliases in a
+    handler's code: what would hand a read past the generated frame type.
 
     - a cast or a non-null assertion, bare or in parentheses: `data as any`, `data!.x`,
       `(data) as any`, `(d as any).x` after `const d = data;` (`data !== x` and `data != x`
       are comparisons);
     - a spread of the whole frame (`{...data}`), a copy a cast could then widen; a spread of a
       field (`...data.stats`) is a read like any other;
+    - a typed declaration of an alias apart from its binding (`let d: any; d = data;`), which
+      widens the frame with no cast;
     - a typed binding (`const v: T = data;`), a view the dispatch does not narrow.
 
     Comments and string text are dropped first (`_code_text`), so a sentence that names the
-    frame is no finding. Named boundary: a helper the frame is handed to (`pick(data)`,
-    `((f: any) => f)(data)`) is not followed; the compiler checks the call against the helper's
-    parameter type, so the escape needs a parameter typed `any` or a cast inside the helper."""
+    frame is no finding. Named boundary: only a plain binding is followed (`const d = data;`,
+    `d = data;`, `const v: T = data;`, in parentheses or not). Any other expression the frame
+    goes into is not: a call (`pick(data)`, `((f: any) => f)(data)`,
+    `JSON.parse(JSON.stringify(data))`), a ternary (`c ? data : data`), `Object.assign({}, data)`.
+    For a call the compiler checks the argument against the parameter's type, so the escape
+    needs a parameter typed `any` or a cast inside the callee."""
     code = _code_text(body)
-    casts, spreads, views = [], [], []
-    for name in _frame_names(code):
+    casts, spreads, declared, views = [], [], [], []
+    names = _frame_names(code)
+    bound = r"\s*=\s*(?:\(\s*)*(?:" + "|".join(map(re.escape, names)) + r")(?:\s*\))*\s*;"
+    for name in names:
         n = re.escape(name)
+        if name != "data":
+            # A typed declaration of the alias that is not itself the binding of the frame.
+            declared += [m.group(0) for m in re.finditer(
+                r"(?<![\w$.])(?:const|let|var)\s+" + n + r"\s*:[^;]*;", code)
+                if not re.search(bound + r"$", m.group(0))]
         casts += [m.group(0) for m in re.finditer(
             r"(?<![\w$.])" + n + r"\s*(?:as\b|!(?!=))"
             r"|(?<![\w$.)\]])(?:\(\s*)+" + n + r"\s*(?:\)\s*)+(?:as\b|!(?!=))", code)]
@@ -360,7 +372,7 @@ def _frame_escapes(body: str) -> tuple:
         views += [m.group(1) for m in re.finditer(
             r"(?<![\w$.])(?:const|let|var)\s+" + _IDENT + r"\s*:\s*([^=;]+?)\s*=\s*(?:\(\s*)*"
             + n + r"(?:\s*\))*\s*;", code)]
-    return casts, spreads, views
+    return casts, spreads, declared, views
 
 # Each listener's handler: from its head to the end of the code that dispatches on the frame.
 _LISTENER_SLICES = {
@@ -390,7 +402,8 @@ def test_every_listener_types_its_frames() -> None:
     MUTATIONS: revert VoiceEnrollmentCall.tsx's frame to `let data: any;` - red; add
     `const d = data as any;` in a page branch - red; add `(data) as any;` - red; add
     `({...data} as any).zz;` - red; add `const dz = data; (dz as any).zz;` - red; add
-    `const dz = data; const dy = dz; dy!.zz;` - red; add a second
+    `const dz = data; const dy = dz; dy!.zz;` - red; add `let dr: any; dr = data; dr.zz;` -
+    red; add a second
     `const v: Record<string, WireValue> = data;` to the page's handler - red; revert the
     handler head to `(data: any)` - red."""
     assert set(_LISTENER_SLICES) == set(_socket_consumers()), (
@@ -402,8 +415,11 @@ def test_every_listener_types_its_frames() -> None:
             f"{rel} does not type its frame as `let data: ServerFrame;` exactly once")
         assert not re.search(r"let data\s*:\s*any\b", src), (
             f"{rel} types a frame as `any`; type it `ServerFrame` from `@/lib/wsProtocol`")
-        casts, spreads, views = _frame_escapes(_listener_slice(rel))
+        casts, spreads, declared, views = _frame_escapes(_listener_slice(rel))
         assert not casts, f"{rel}'s handler casts the frame ({casts}); read it as its type allows"
+        assert not declared, (
+            f"{rel}'s handler declares an alias of the frame with a type of its own ({declared}); "
+            "read the frame itself, where the dispatch narrows it")
         assert not spreads, (
             f"{rel}'s handler copies the whole frame ({spreads}); read its fields by name")
         expected = ["Record<string, WireValue>"] if rel == "web/app/page.tsx" else []

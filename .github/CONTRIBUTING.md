@@ -205,10 +205,15 @@ remove or change a route, a request or response model or a message type on purpo
    (`PAYLOAD_SHAPES` in `vaf/harness/ws_protocol.py`; `PAYLOAD_NESTED` names the frame field
    that holds it) and is read by the page as `data.<field>?.<key>` (the generated frame type
    gives a nested field its shape or null). The page's listeners type their frames from the
-   registry, so the web build names what is missing: TS2339 on a `PayloadFrame<...>` ("Property
-   'x' does not exist") means the field is not declared (declare it as above and run step 2),
-   TS2367 on a `data.type === '...'` head means the message type is not registered, and TS18049
-   on a nested object means it may be null (read it as `data.<field>?.<key>`).
+   registry, so the web build names what is missing. TS2339
+   ("Property 'x' does not exist on type ...") on a frame means the field is not declared for
+   that type: declare it as above and run step 2. In `web/app/page.tsx` the type is printed
+   expanded, starting `{ type: "<kind>"; }`, and in the voice listeners as
+   `PayloadFrame<"<kind>">`; a read before the dispatch narrows the frame names `HandledFrame`
+   (read the field inside its type's branch). TS2367 on a `data.type === '...'` head means the
+   type is not a registered server message type (a type only the browser sends fails too); the
+   TS2339 errors on type `never` inside that branch follow from it. TS18049 on a nested object
+   means it may be null: read it as `data.<field>?.<key>`.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type

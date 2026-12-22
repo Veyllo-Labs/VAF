@@ -226,7 +226,7 @@ export default function CustomToolEditor({
       >
         {/* ── Header ─────────────────────────────────────────────────────── */}
         <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 shrink-0 max-md:px-4 max-md:gap-3">
-          <h2 id="custom-tool-editor-title" className="text-lg font-bold text-white max-md:min-w-0 max-md:truncate">
+          <h2 id="custom-tool-editor-title" className="text-lg font-bold text-white max-md:min-w-0 max-md:truncate" title={toolName ?? undefined}>
             {isEditMode ? tTools('editorEditTitle', { name: toolName ?? '' }) : tTools('editorCreateTitle')}
           </h2>
           <button
@@ -238,9 +238,9 @@ export default function CustomToolEditor({
         </div>
 
         {/* ── Body (name + editor + sidebar) ─────────────────────────────── */}
-        <div className="flex flex-1 overflow-hidden max-md:flex-col">
+        <div className="flex flex-1 overflow-hidden max-md:flex-col max-md:overflow-y-auto">
           {/* Left: name input + Monaco editor */}
-          <div className="flex flex-1 flex-col overflow-hidden max-md:min-h-0">
+          <div className="flex flex-1 flex-col overflow-hidden max-md:min-h-min">
             {/* Tool name (create mode only — in edit mode the name is fixed) */}
             {!isEditMode && (
               <div className="px-4 pt-3 pb-2 border-b border-white/10 shrink-0">
@@ -326,8 +326,10 @@ export default function CustomToolEditor({
               </button>
             </div>
 
-            {/* Monaco code editor */}
-            <div className="flex-1 overflow-hidden">
+            {/* Monaco code editor. Below md the code keeps a floor on a short (landscape) screen and
+                the stacked body scrolls instead; size containment keeps the editor's own pixel
+                height out of the column's min-content, so the floor is the only minimum. */}
+            <div className="flex-1 overflow-hidden max-md:min-h-[10rem] max-md:[contain:size]">
               <MonacoEditor
                 height="100%"
                 language="python"

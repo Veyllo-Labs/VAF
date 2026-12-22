@@ -303,6 +303,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
             onClick={() => setMdPreview((v) => !v)}
             className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] transition-colors shrink-0"
             title={mdPreview ? 'Show Markdown source' : 'Show rendered preview'}
+            aria-label={mdPreview ? 'Source' : 'Preview'}
           >
             {mdPreview ? (
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
@@ -343,6 +344,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
           disabled={!isDirty || isSaving}
           className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
           title="Save (Ctrl+S)"
+          aria-label="Save"
         >
           {isSaving ? (
             <svg className="w-3 h-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10" opacity=".25"/><path d="M12 2a10 10 0 0 1 10 10" /></svg>
@@ -366,6 +368,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
           disabled={!content}
           className="flex items-center gap-1 text-xs px-2 py-1 rounded bg-[#3e3e3e] hover:bg-[#4e4e4e] disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
           title="Download file"
+          aria-label="Download"
         >
           <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span className="max-md:hidden">Download</span>

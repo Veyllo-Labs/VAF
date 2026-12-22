@@ -162,15 +162,18 @@ sheet's back chevron covered the badge. Now:
 - The language badge is `max-md:hidden`: the extension in the name and the path in the footer
   say the same.
 - The **Source**/**Preview**, **Save** and **Download** labels are each in a
-  `<span className="max-md:hidden">`. The icons stay, and the buttons' `title` (`Save (Ctrl+S)`,
-  `Download file`, the toggle's two titles) is their accessible name.
+  `<span className="max-md:hidden">`. The icons stay. Each of the three buttons carries the
+  word the desktop shows as its `aria-label`, so its accessible name is the same on every
+  width: a `title` alone shows no tooltip on a touch screen. The titles (`Save (Ctrl+S)`,
+  `Download file`, the toggle's two) stay as the hover hint.
 - **LIVE** and **Saved** keep their words: a pulsing dot alone does not say what it means.
   Undo, Redo, Reload and Close stay as they are, because a phone without a keyboard needs them.
 - No button carries `.touch-target`: on a touch screen six 44 px buttons would take back the
   room this frees, so they stay 22 to 28 px wide.
 
-Measured at 390 px, the file name is now 138 px for `demo.py` (the whole name), 160 px for a
-Markdown file in preview and 100 px with LIVE on, and the header does not overflow. Below `md`
+Measured in headless Chromium at 390x844, the file name is now 138 px for `demo.py` (the whole
+name), 160 px for a Markdown file in preview and about 100 px (99.6) with LIVE on, and the header
+does not overflow. Below `md`
 the save state is shown by the Save icon's opacity (dimmed while nothing is unsaved) and the
 footer's "Unsaved changes".
 
@@ -179,10 +182,22 @@ already a full-screen sheet below `md`. Its Visibility column (`w-64`) used to s
 code and left Monaco 134 px. It now follows the two-pane pattern below: the body row is
 `max-md:flex-col`, the code column `max-md:min-h-0`, and the Visibility panel goes under the
 code with `max-md:w-full max-md:max-h-[38vh] max-md:border-l-0 max-md:border-t` (it scrolls
-inside its 38vh). Monaco is then 390 px wide, about 500 px tall at 844 px with Visibility closed
-(the default) and about 380 px with it open. The header is compact (`max-md:px-4 max-md:gap-3`,
-the title `max-md:min-w-0 max-md:truncate`, the close X `max-md:shrink-0`), so a 40-character
-tool name truncates and the X stays on the screen.
+inside its 38vh). Measured at 390x844, Monaco is then 390 x 498 px with Visibility closed (the
+default), 390 x 380 px with it open and 390 x 468 px in create mode. The header is compact
+(`max-md:px-4 max-md:gap-3`, the title `max-md:min-w-0 max-md:truncate`, the close X
+`max-md:shrink-0`), so a 40-character tool name truncates and the X stays on the screen; the
+heading's `title` holds the whole name.
+
+A phone held sideways is below `md` too, and short: at 568x320 the body between the header and
+the footer is 200 px, and the rows above the code (Bundle, Undo/Redo, the name field in create
+mode) plus the Visibility panel took all of it, leaving the editor 0 px. So the code keeps a
+floor of 10rem (`max-md:min-h-[10rem]` on the editor's box), the code column's floor is its
+min-content (`max-md:min-h-min`) and the stacked body scrolls (`max-md:overflow-y-auto`) to the
+panel. The editor's box also carries `max-md:[contain:size]`: without it the editor's last pixel
+height counts as the column's min-content, and after a rotation the column never gives it back
+(measured: 390x667 turned to 667x390 kept 321 px of code). Measured at 568x320 and 667x375,
+the editor is 160 px tall and takes typing in edit mode, with Visibility open and in create
+mode; on a portrait phone nothing changes, because the column is taller than its floor there.
 
 Every class is `max-md:` or `max-lg:`, so the desktop is unchanged.
 

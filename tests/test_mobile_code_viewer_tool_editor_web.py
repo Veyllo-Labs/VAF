@@ -20,10 +20,17 @@ MUTATIONS, each turns the named test red:
 - unwrap `Save` back to a bare text node -> test_code_viewer_labels_fold_below_md;
 - drop `max-md:hidden` from the language badge -> test_code_viewer_labels_fold_below_md;
 - delete `title="Download file"` -> test_icon_only_buttons_keep_their_names;
+- delete `aria-label="Download"` -> test_icon_only_buttons_keep_their_names;
 - drop `max-md:flex-col` from the body row -> test_tool_editor_stacks_the_sidebar_below_md;
 - drop `max-md:w-full` from the sidebar -> test_tool_editor_stacks_the_sidebar_below_md;
 - drop `max-md:truncate` from the title -> test_tool_editor_stacks_the_sidebar_below_md;
+- drop the title's `title={toolName ?? undefined}` -> test_tool_editor_stacks_the_sidebar_below_md;
+- drop `max-md:min-h-[10rem]` from the Monaco wrapper -> test_tool_editor_code_keeps_a_floor_on_a_short_screen;
+- drop `max-md:[contain:size]` from the Monaco wrapper -> test_tool_editor_code_keeps_a_floor_on_a_short_screen;
+- drop `max-md:overflow-y-auto` from the body row -> test_tool_editor_code_keeps_a_floor_on_a_short_screen;
+- put `max-md:min-h-0` back on the code column -> test_tool_editor_code_keeps_a_floor_on_a_short_screen;
 - add a bare `min-w-0` to the file-name span -> test_desktop_class_strings_unchanged;
+- add a bare `min-h-0` to the Monaco wrapper -> test_desktop_class_strings_unchanged;
 - remove `px-6` from the editor header -> test_desktop_class_strings_unchanged.
 """
 import re
@@ -73,6 +80,7 @@ _EDITOR_TITLE = 'id="custom-tool-editor-title"'
 _EDITOR_BODY = "{/* ── Body"
 _EDITOR_LEFT = "{/* Left: name input"
 _EDITOR_SIDE = "{/* Right sidebar"
+_EDITOR_CODE = "{/* Monaco code editor"
 
 
 def _close_button(src: str) -> str:
@@ -114,18 +122,22 @@ def test_code_viewer_labels_fold_below_md():
 
 
 def test_icon_only_buttons_keep_their_names():
-    """Below md the three buttons are icons; their title is the accessible name."""
+    """Below md the three buttons are icons. Each one's aria-label is the word the desktop
+    shows, so the accessible name is the same on every width (a title alone shows no tooltip
+    on a touch screen); the titles stay as the hover hint."""
     viewer = _src(VIEWER)
-    assert 'title="Save (Ctrl+S)"' in _block(viewer, "{/* Save button */}")
-    assert 'title="Download file"' in _block(viewer, "{/* Download button */}")
-    assert ("title={mdPreview ? 'Show Markdown source' : 'Show rendered preview'}"
-            in _block(viewer, "{/* Markdown preview toggle"))
+    save = _block(viewer, "{/* Save button */}")
+    assert 'title="Save (Ctrl+S)"' in save and 'aria-label="Save"' in save
+    download = _block(viewer, "{/* Download button */}")
+    assert 'title="Download file"' in download and 'aria-label="Download"' in download
+    toggle = _block(viewer, "{/* Markdown preview toggle")
+    assert "title={mdPreview ? 'Show Markdown source' : 'Show rendered preview'}" in toggle
+    assert "aria-label={mdPreview ? 'Source' : 'Preview'}" in toggle
 
 
 def test_tool_editor_stacks_the_sidebar_below_md():
     editor = _src(EDITOR)
     assert "max-md:flex-col" in _tokens(_class_after(editor, _EDITOR_BODY, "div"))
-    assert "max-md:min-h-0" in _tokens(_class_after(editor, _EDITOR_LEFT, "div"))
     side = _tokens(_class_after(editor, _EDITOR_SIDE, "div"))
     for token in ("max-md:w-full", "max-md:max-h-[38vh]", "max-md:border-l-0", "max-md:border-t"):
         assert token in side, token
@@ -135,7 +147,26 @@ def test_tool_editor_stacks_the_sidebar_below_md():
     header = _tokens(_class_after(editor, _EDITOR_HEADER, "div"))
     assert {"max-md:px-4", "max-md:gap-3"} <= set(header)
     assert {"max-md:min-w-0", "max-md:truncate"} <= set(_tokens(_title(editor)))
+    # The truncated name stays reachable as the heading's hover hint.
+    assert re.search(r'<h2 ' + re.escape(_EDITOR_TITLE) + r' className="[^"]*" title=\{toolName \?\? undefined\}>',
+                     editor)
     assert "max-md:shrink-0" in _tokens(_close_button(editor))
+
+
+def test_tool_editor_code_keeps_a_floor_on_a_short_screen():
+    """At 568x320 the stacked body is 200 px: the fixed rows above the code and the
+    Visibility panel left the editor 0 px. The code keeps a 10rem floor and the body scrolls."""
+    editor = _src(EDITOR)
+    assert "max-md:overflow-y-auto" in _tokens(_class_after(editor, _EDITOR_BODY, "div"))
+    left = _tokens(_class_after(editor, _EDITOR_LEFT, "div"))
+    # The column's floor is its min-content (the rows above the code plus the code's floor);
+    # min-h-0 would let it shrink under the code again.
+    assert "max-md:min-h-min" in left and "max-md:min-h-0" not in left
+    code = _tokens(_class_after(editor, _EDITOR_CODE, "div"))
+    # Without size containment the editor's last pixel height is the column's min-content,
+    # so the column never gives it back (measured: 390x667 rotated to 667x390 kept 321 px of
+    # code where the 160 px floor applies, and 568x320 rotated and back stayed at 206).
+    assert {"max-md:min-h-[10rem]", "max-md:[contain:size]"} <= set(code)
 
 
 def test_desktop_class_strings_unchanged():
@@ -156,6 +187,7 @@ def test_desktop_class_strings_unchanged():
          "p-2 text-gray-400 hover:text-white rounded-full hover:bg-white/10 transition-colors"),
         (_class_after(editor, _EDITOR_BODY, "div"), "flex flex-1 overflow-hidden"),
         (_class_after(editor, _EDITOR_LEFT, "div"), "flex flex-1 flex-col overflow-hidden"),
+        (_class_after(editor, _EDITOR_CODE, "div"), "flex-1 overflow-hidden"),
         (_class_after(editor, _EDITOR_SIDE, "div"),
          "w-64 border-l border-white/10 flex flex-col shrink-0 overflow-y-auto bg-[#252526]"),
     ]

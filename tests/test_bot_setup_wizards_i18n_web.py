@@ -7,16 +7,12 @@
 starts with a capital letter, a sentence inside `set...Error(`), and both windows are held at
 zero there. Those scans skip shapes these two files used to carry: text that starts lower-case
 or with a digit, text after an icon ternary, quoted words inside `<strong>`, a fallback in
-`throw new Error('...')`, `setErrorMessage(...)`. The wider scan below reads every one of them,
-and its floor test proves it still does.
-
-The wider scan has four known limits, each a shape these two files do not carry: JSX text
-holding `;`, `=`, `&&` or `||` is read as code and skipped; string props other than
-`placeholder`, `title`, `aria-label` and `alt` are not read (any other `attr="..."` counts as
-code); a lower-case single word in a string literal reads as an identifier; and a template
-literal is judged after its `${...}` holes are removed, so a one-word tail such as `${n} ago`
-is that same lower-case word and is missed (`${n} minutes ago` is seen). Widening it goes with
-the next windows that adopt it.
+`throw new Error('...')`, `setErrorMessage(...)`. The wider scan (`scan_copy` in
+tests/_web_source.py, shared with the Cloud window's test) reads every one of them, and the
+floor test below proves it still does, for each of its widenings: JSX text holding `;` or `=`,
+a string prop of any name but a code attribute, a lower-case word a render branch draws, a
+template tail (`${n} ago`), and a render indented by two spaces. Its remaining limits are named
+in that module.
 
 The step a hint names is computed from the `STEPS` list the stepper draws, the button a
 sentence names is the button's own label, and the paste check that refuses the verification
@@ -33,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from _web_source import strip_js_comments
+from _web_source import keys_not_drawn, render_region, scan_copy
 from test_live_view_web import _TS, _run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,26 +55,7 @@ def _dig(tree, dotted):
     return tree
 
 
-# ── the wider scan ──────────────────────────────────────────────────────────────────
-
-_ENTITIES = {"&quot;": '"', "&apos;": "'", "&amp;": "&", "&rarr;": "\u2192", "&nbsp;": " "}
-# Text between a closing `>` or `}` and the next `<` or `{`: JSX text, whatever its first
-# character, and the text after an expression such as an icon ternary.
-_JSX_TEXT = re.compile(r"(?<=[>}])([^<>{}]+)(?=[<{])")
-_LETTER = re.compile(r"[^\W\d_]")
-_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
-_TEMPLATE_HOLE = re.compile(r"\$\{[^{}]*\}")
-_CAPITALISED = re.compile(r"\b[A-Z][a-z]")
-_ATTRIBUTE = re.compile(r"[\w-]+=$")
-_COPY_PROP = re.compile(
-    r"\b(?:placeholder|title|aria-label|alt)\s*=\s*(\"[^\"]*\"|'[^']*'|\{\s*(['\"`])[^'\"`]*\2\s*\})"
-)
-# A Tailwind token: carries a variant, a scale step, an arbitrary value, or is a bare utility.
-_CLASS_TOKEN = re.compile(r"^!?[a-z0-9:\[\]#()./%_-]+$")
-_BARE_UTILITIES = {"flex", "grid", "block", "inline", "hidden", "underline", "rounded", "border",
-                   "shadow", "relative", "absolute", "truncate", "italic", "uppercase", "contents"}
-# Calls whose string arguments are code, not copy.
-_CODE_CALLS = ("cn(", "fetch(", "api(")
+# ── the wider scan (tests/_web_source.py) ──────────────────────────────────────────
 
 # The only literal text left in the two windows, each for a reason the copy cannot change:
 # the two addresses the reader opens, and the Discord Developer Portal's own labels, which
@@ -88,72 +65,6 @@ _ALLOWED = {
     "Message Content Intent", "Server Members Intent",
     "Send Messages", "Read Message History", "View Channels",
 }
-
-
-def _spans(src, opener):
-    """(start, end) of every `opener ... )` with balanced parentheses."""
-    spans = []
-    for match in re.finditer(re.escape(opener), src):
-        if match.start() and (src[match.start() - 1].isalnum() or src[match.start() - 1] in "_."):
-            continue
-        depth, i = 0, match.end() - 1
-        while i < len(src):
-            if src[i] == "(":
-                depth += 1
-            elif src[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        spans.append((match.start(), i))
-    return spans
-
-
-def _is_class_list(text):
-    tokens = text.split()
-    return bool(tokens) and all(
-        _CLASS_TOKEN.match(tok) and (any(c in tok for c in "-:[/") or tok in _BARE_UTILITIES)
-        for tok in tokens
-    )
-
-
-def scan_copy(src):
-    """Every piece of user-facing text written into a component, as the reader would see it."""
-    src = strip_js_comments(src)
-    found = []
-    # (a) JSX text in the render.
-    start = src.find("\n    return (\n")
-    for match in _JSX_TEXT.finditer(src[start:] if start >= 0 else src):
-        text = match.group(1)
-        for entity, char in _ENTITIES.items():
-            text = text.replace(entity, char)
-        text = " ".join(text.split())
-        if len(_LETTER.findall(text)) < 2 or any(code in text for code in (";", "=", "&&", "||")):
-            continue
-        found.append(text)
-    # (b) string literals that read as words.
-    code_spans = [span for opener in _CODE_CALLS for span in _spans(src, opener)]
-    for match in _STRING.finditer(src):
-        line_start = src.rfind("\n", 0, match.start()) + 1
-        line = src[line_start:match.start()]
-        if line.lstrip().startswith("import ") or line.strip() == "" and match.group(0) == "'use client'":
-            continue
-        if _ATTRIBUTE.search(src[max(0, match.start() - 40):match.start()]):
-            continue  # a JSX attribute; the copy props among them are (c)
-        if any(lo <= match.start() <= hi for lo, hi in code_spans):
-            continue
-        text = match.group(0)[1:-1]
-        if match.group(0).startswith("`"):
-            text = _TEMPLATE_HOLE.sub("", text)
-        text = text.strip()
-        if not text or _is_class_list(text):
-            continue
-        if " " in text or _CAPITALISED.search(text):
-            found.append(" ".join(text.split()))
-    # (c) a copy prop given as a literal.
-    for match in _COPY_PROP.finditer(src):
-        found.append(match.group(1).strip("{}`'\" "))
-    return found
 
 
 _FLOOR = """'use client';
@@ -180,8 +91,30 @@ export default function Probe() {
             <input placeholder={`e.g. 123`} />
             <button title="Copy code" />
             <p>{formatAgo(date)} ago</p>
+            <p>Only whitelisted users; nobody else</p>
+            <Item label="Open the portal now" className="flex gap-2" />
+            <span>{busy ? 'saving' : 'saved'}</span>
+            <span>{ok && 'done'}</span>
+            <span>{`${n} ago`}</span>
+            <div style={{ display: 'none' }}>{status === 'idle' ? <Dot /> : null}</div>
+            <a href="https://x.example" rel="noopener noreferrer">{'• •'}</a>
+            <svg viewBox="0 0 24 24"><path d="M4 12 L20 12" /></svg>
         </div>
     );
+}
+"""
+
+# A component indented by two spaces, with code before its render that the `>`/`}` lookbehind
+# meets (`export interface` after a closing brace).
+_FLOOR_TWO_SPACES = """'use client';
+function nameToId(name: string) {
+  return name.toLowerCase();
+}
+export interface ProbeProps { name: string }
+export default function Probe({ name }: ProbeProps) {
+  return (
+    <p>Name the new skill</p>
+  );
 }
 """
 
@@ -190,19 +123,35 @@ _FLOOR_FINDS = (
     "Failed to start verification", "Send", "and follow the prompts (name and username)",
     "1. Open Telegram and start a chat with your bot", "add to whitelist", "2. Click",
     '"Start Verification"', "below", "Connect", "Next", "e.g. 123", "Copy code", "ago",
+    "Only whitelisted users; nobody else", "Open the portal now", "saving", "saved", "done", "0 ago",
 )
+# Code beside the copy above, which the scan must leave unread.
+_FLOOR_CODE = ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Type", "use client",
+               "react", "bg-gray-100", "flex gap-2", "none", "idle", "https://x.example",
+               "noopener noreferrer", "\u2022 \u2022", "M4 12 L20 12", "0 0 24 24")
 
 
 def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
     """The scanner's floor: one example of each skipped shape, every one found, and none of
-    the code around them (class lists, a header name, the directive, an import). MUTATION:
-    drop the `}` from the JSX lookbehind - red (the text after the icon ternary)."""
+    the code around them (class lists, a header name, the directive, an import, a style
+    value, a compared state, code attributes, a bullet run). MUTATIONS, each red: drop the `}`
+    from the JSX lookbehind (the text after the icon ternary); drop `;` text again (the
+    whitelist sentence); skip every attribute literal again (the `label`); read no branch word
+    (`saving`, `done`); remove template holes instead of writing `0` (`0 ago`); read every
+    lower-case word as a branch word (`none`, `idle`); drop `rel` or `d` from the code
+    attributes."""
     found = scan_copy(_FLOOR)
     missing = [text for text in _FLOOR_FINDS if text not in found]
     assert not missing, f"the scan no longer sees: {missing}\nfound: {found}"
-    for code in ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Type", "use client",
-                 "react", "bg-gray-100"):
-        assert code not in found, code
+    read = [code for code in _FLOOR_CODE if code in found]
+    assert not read, f"the scan reads code as copy: {read}"
+
+
+def test_the_wider_scan_finds_a_render_at_any_indent():
+    """MUTATION: find the render by four spaces again - red (the whole file is read as JSX
+    text, `export interface ProbeProps` among it)."""
+    assert render_region(_FLOOR_TWO_SPACES).lstrip().startswith("return (")
+    assert scan_copy(_FLOOR_TWO_SPACES) == ["Name the new skill"]
 
 
 @pytest.mark.parametrize("path", [TELEGRAM, DISCORD], ids=["telegram", "discord"])
@@ -260,12 +209,6 @@ _HEADER_RENDER = ("{stepWords[STEPS[currentStep].id][0]}", "{stepWords[STEPS[cur
 _NUMBERED = re.compile(r"(?:create|invite|verify|private)Step\d+$")
 
 
-def _render(path):
-    """The component's JSX, comments removed: what the window can draw."""
-    src = strip_js_comments(_src(path))
-    return src[src.index("\n    return (\n"):]
-
-
 def test_every_key_of_the_three_namespaces_is_shown():
     """The key guard checks the other direction (a key the code names exists); this one catches
     a catalogue key the window never draws. A key counts only inside the render with comments
@@ -274,25 +217,21 @@ def test_every_key_of_the_three_namespaces_is_shown():
     test reads the source, so a key inside a branch no state ever shows still counts.
     MUTATIONS: drop the `privateStep4` line from the Discord window, drop the `verifyStep2`
     line from the Telegram window, or comment it out - red."""
-    renders = {"settings.telegramWizard": _render(TELEGRAM), "settings.discordWizard": _render(DISCORD)}
-    renders["settings.botSetup"] = renders["settings.telegramWizard"] + renders["settings.discordWizard"]
-    sources = {"settings.telegramWizard": _src(TELEGRAM), "settings.discordWizard": _src(DISCORD)}
+    sources = {"settings.telegramWizard": [_src(TELEGRAM)], "settings.discordWizard": [_src(DISCORD)]}
     sources["settings.botSetup"] = sources["settings.telegramWizard"] + sources["settings.discordWizard"]
+    renders = {ns: [render_region(src) for src in srcs] for ns, srcs in sources.items()}
     for namespace in ("settings.telegramWizard", "settings.discordWizard"):
-        assert all(part in renders[namespace] for part in _HEADER_RENDER), namespace
+        assert all(part in renders[namespace][0] for part in _HEADER_RENDER), namespace
     en = _catalogue("en")
     unused, unrendered, unlisted = [], [], []
     for namespace in NAMESPACES:
-        items = " ".join(re.findall(r"<li\b[^>]*>(.*?)</li>", renders[namespace], re.S))
-        for key in _dig(en, namespace):
-            name = f"{namespace}.{key}"
-            if f"('{key}'" not in sources[namespace]:
-                unused.append(name)
-            elif (key not in _HANDLER_ONLY[namespace] and not _HEADER_KEY.match(key)
-                  and f"('{key}'" not in renders[namespace]):
-                unrendered.append(name)
-            elif _NUMBERED.search(key) and f"('{key}'" not in items:
-                unlisted.append(name)
+        keys = list(_dig(en, namespace))
+        not_named, not_drawn = keys_not_drawn(sources[namespace], keys, _HANDLER_ONLY[namespace], _HEADER_KEY)
+        unused += [f"{namespace}.{key}" for key in not_named]
+        unrendered += [f"{namespace}.{key}" for key in not_drawn]
+        items = " ".join(re.findall(r"<li\b[^>]*>(.*?)</li>", "".join(renders[namespace]), re.S))
+        unlisted += [f"{namespace}.{key}" for key in keys
+                     if key not in not_named and _NUMBERED.search(key) and f"('{key}'" not in items]
     assert not unused, f"catalogue keys no window names: {unused}"
     assert not unrendered, f"catalogue keys no window draws: {unrendered}"
     assert not unlisted, f"numbered steps outside a list item: {unlisted}"

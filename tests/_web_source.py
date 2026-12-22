@@ -258,3 +258,183 @@ def _scan(src: str, *, blank_literals: bool) -> str:
         else:
             i += 1
     return "".join(out)
+
+
+# ── Copy a component writes ─────────────────────────────────────────────────────────────
+#
+# The copy guards in tests/test_i18n_locale_style.py are two narrow scans (JSX text starting
+# with a capital letter, a sentence inside `set...Error(`), counted per file as a debt. A window
+# that is cleared of English entirely is held by the wider scan below, which reads every shape
+# those two skip: text that starts lower-case or with a digit, text after an icon ternary,
+# quoted words inside `<strong>`, a fallback in `throw new Error('...')`, a string prop of any
+# name, a lower-case word a render branch draws, a template tail.
+#
+# Named limits, each a shape no window that adopts the scan carries:
+# - JSX text holding a JS operator token (`===`, `=>`, `&&`, `||`, `?.`, `word=` before a quote
+#   or brace) reads as code, because the `>`/`}` lookbehind also meets code there;
+# - an attribute in `_CODE_ATTRIBUTES` is never read (an unknown attribute is, so the set fails
+#   safe);
+# - a lower-case single word outside a render branch (a table value, a helper's return) reads
+#   as an identifier and is missed;
+# - text built at run time (server text, data) is out of reach of any source scan.
+
+_ENTITIES = {"&quot;": '"', "&apos;": "'", "&amp;": "&", "&rarr;": "\u2192", "&nbsp;": " "}
+# Text between a closing `>` or `}` and the next `<` or `{`: JSX text, whatever its first
+# character, and the text after an expression such as an icon ternary.
+_JSX_TEXT = re.compile(r"(?<=[>}])([^<>{}]+)(?=[<{])")
+# What JSX text never holds and code always does around the lookbehind above: the attribute run
+# after a `{...}` attribute (`className=`), an arrow's body, a condition (`0 && n.length`), a
+# ternary's joints and a declaration.
+_CODE_SHAPE = re.compile(
+    r"===|!==|==|=>|&&|\|\||\?\.|[\w-]+=\s*(?:[\"'{`]|$)|\)\s*:|\?\s*\(|^\s*[:?)]|\b(?:const|let|return)\b"
+)
+_LETTER = re.compile(r"[^\W\d_]")
+_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
+_TEMPLATE_HOLE = re.compile(r"\$\{[^{}]*\}")
+_CAPITALISED = re.compile(r"\b[A-Z][a-z]")
+_LOWER_WORD = re.compile(r"[a-z]+")
+# The attribute a literal is the value of: `name="..."`, `name={'...'}`, `name={`...`}`.
+_ATTRIBUTE_BEFORE = re.compile(r"([\w-]+)=\{?\s*$")
+# Attributes whose value is code, never copy. Everything else (`label`, `hint`, `message`,
+# `statusLabel`, ...) is read, so a new copy prop is seen without being listed.
+_CODE_ATTRIBUTES = frozenset({
+    "className", "id", "key", "href", "src", "rel", "target", "type", "role", "name", "htmlFor",
+    "value", "defaultValue", "displayName", "d", "viewBox", "points", "fill", "stroke",
+    "transform", "xmlns", "tabIndex", "autoComplete", "inputMode", "accept", "pattern", "allow",
+    "sandbox", "lang", "dir", "aria-labelledby", "aria-describedby", "aria-controls",
+})
+_COPY_PROP = re.compile(
+    r"\b(?:placeholder|title|aria-label|alt)\s*=\s*(\"[^\"]*\"|'[^']*'|\{\s*(['\"`])[^'\"`]*\2\s*\})"
+)
+# A literal right after one of these is what a render branch draws: `{busy ? 'saving' : ...}`,
+# `{ok && 'done'}`, `{name || 'unnamed'}`, and the second branch after `? '...' :`.
+_BRANCH_BEFORE = re.compile(r"(?:\?|&&|\|\|)\s*$|\?\s*(['\"`])[^'\"`\n]*\1\s*:\s*$")
+# The render: the first `return (` whose next token is a tag, at any indent.
+_RENDER_START = re.compile(r"\n[ \t]*return \(\s*\n\s*<")
+# A Tailwind token: carries a variant, a scale step, an arbitrary value, or is a bare utility.
+_CLASS_TOKEN = re.compile(r"^!?[a-z0-9:\[\]#()./%_-]+$")
+_BARE_UTILITIES = frozenset({"flex", "grid", "block", "inline", "hidden", "underline", "rounded",
+                             "border", "shadow", "relative", "absolute", "truncate", "italic",
+                             "uppercase", "contents"})
+# Calls whose string arguments are code, not copy.
+_CODE_CALLS = ("cn(", "fetch(", "api(")
+
+
+def _spans(src: str, opener: str) -> list[tuple[int, int]]:
+    """(start, end) of every `opener ... )` with balanced parentheses."""
+    spans = []
+    for match in re.finditer(re.escape(opener), src):
+        if match.start() and (src[match.start() - 1].isalnum() or src[match.start() - 1] in "_."):
+            continue
+        depth, i = 0, match.end() - 1
+        while i < len(src):
+            if src[i] == "(":
+                depth += 1
+            elif src[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        spans.append((match.start(), i))
+    return spans
+
+
+def _is_class_list(text: str) -> bool:
+    tokens = text.split()
+    return bool(tokens) and all(
+        _CLASS_TOKEN.match(tok) and (any(c in tok for c in "-:[/") or tok in _BARE_UTILITIES)
+        for tok in tokens
+    )
+
+
+def _is_code_attribute(name: str) -> bool:
+    return (name in _CODE_ATTRIBUTES or name.endswith("ClassName") or name.startswith("data-")
+            or bool(re.match(r"on[A-Z]", name)))
+
+
+def _render_start(stripped: str) -> int:
+    match = _RENDER_START.search(stripped)
+    return match.start() if match else -1
+
+
+def render_region(src: str) -> str:
+    """The component's render with comments removed, from its first `return (` whose next
+    token is a tag: what the window can draw. Raises ValueError when there is none."""
+    stripped = strip_js_comments(src)
+    start = _render_start(stripped)
+    if start < 0:
+        raise ValueError("no `return (` followed by a tag")
+    return stripped[start:]
+
+
+def _has_letters(text: str) -> bool:
+    return len(_LETTER.findall(text)) >= 2
+
+
+def scan_copy(src: str) -> list[str]:
+    """Every piece of user-facing text written into a component, as the reader would see it."""
+    src = strip_js_comments(src)
+    found = []
+    start = _render_start(src)
+    render_at = start if start >= 0 else 0
+    # (a) JSX text in the render.
+    for match in _JSX_TEXT.finditer(src, render_at):
+        text = match.group(1)
+        for entity, char in _ENTITIES.items():
+            text = text.replace(entity, char)
+        text = " ".join(text.split())
+        if not _has_letters(text) or _CODE_SHAPE.search(text):
+            continue
+        found.append(text)
+    # (b) string literals that read as words.
+    code_spans = [span for opener in _CODE_CALLS for span in _spans(src, opener)]
+    for match in _STRING.finditer(src):
+        line_start = src.rfind("\n", 0, match.start()) + 1
+        line = src[line_start:match.start()]
+        if line.lstrip().startswith("import ") or line.strip() == "" and match.group(0) == "'use client'":
+            continue
+        before = src[max(0, match.start() - 60):match.start()]
+        attribute = _ATTRIBUTE_BEFORE.search(before)
+        if attribute and _is_code_attribute(attribute.group(1)):
+            continue
+        if any(lo <= match.start() <= hi for lo, hi in code_spans):
+            continue
+        text = match.group(0)[1:-1]
+        if match.group(0).startswith("`"):
+            text = _TEMPLATE_HOLE.sub("0", text)
+        text = " ".join(text.split())
+        if not _has_letters(text) or _is_class_list(text):
+            continue
+        if " " in text or _CAPITALISED.search(text):
+            found.append(text)
+        elif (match.start() >= render_at and start >= 0 and _LOWER_WORD.fullmatch(text)
+              and _BRANCH_BEFORE.search(before)):
+            found.append(text)
+    # (c) a copy prop given as a literal, read even as a single lower-case word.
+    for match in _COPY_PROP.finditer(src):
+        text = _TEMPLATE_HOLE.sub("0", match.group(1).strip("{}`'\" "))
+        if _has_letters(text):
+            found.append(text)
+    return found
+
+
+def keys_not_drawn(src, namespace_keys, handler_only=(), header_key=None):
+    """(unused, undrawn) for a window's catalogue keys.
+
+    `src` is one component's source or several (a namespace shared by more than one window); a
+    key counts when any of them names it. A key is unused when no source calls it (`('key'`,
+    comments removed), and undrawn when it is not handler-only, does not match `header_key` (the
+    step titles bound once and drawn through `stepWords`) and no render calls it. Known limit:
+    a key inside a branch no state ever shows still counts as drawn."""
+    sources = [src] if isinstance(src, str) else list(src)
+    stripped = [strip_js_comments(s) for s in sources]
+    renders = [render_region(s) for s in sources]
+    unused, undrawn = [], []
+    for key in namespace_keys:
+        call = f"('{key}'"
+        if not any(call in s for s in stripped):
+            unused.append(key)
+        elif (key not in handler_only and not (header_key and header_key.match(key))
+              and not any(call in r for r in renders)):
+            undrawn.append(key)
+    return unused, undrawn

@@ -861,13 +861,18 @@ manager = get_web_interface()
 _VOICE_CALLS: dict = {}
 
 
+def _eta_ms(info):
+    """The estimate of a `vaf.WaitInfo` in whole milliseconds, truncated as /ws has always
+    sent it, or None until the queue can estimate. Not fair_queue's `_ms`, which rounds."""
+    return None if info.eta_s is None else int(info.eta_s * 1000)
+
+
 def _wait_place(info) -> dict:
     """The place of a `vaf.WaitInfo` as every waiting frame sends it: `position`, `eta_ms`
     (null until the queue can estimate) and `waited_ms`, the seconds truncated to whole
     milliseconds. Each frame builder spreads it first and adds its own keys after it; the
     guard (tests/test_frame_payload_fields.py) follows this spread."""
-    return {"position": int(info.position),
-            "eta_ms": None if info.eta_s is None else int(info.eta_s * 1000),
+    return {"position": int(info.position), "eta_ms": _eta_ms(info),
             "waited_ms": int(info.waited_s * 1000)}
 
 
@@ -1653,9 +1658,7 @@ def _session_chat_wait(session_id):
     if info is None:
         return None
     position = int(info.position)
-    return {"position": position,
-            "eta_ms": None if info.eta_s is None else int(info.eta_s * 1000),
-            "more": _beyond_counted(position)}
+    return {"position": position, "eta_ms": _eta_ms(info), "more": _beyond_counted(position)}
 
 
 def _session_activity(session_id) -> dict:

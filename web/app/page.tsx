@@ -8116,7 +8116,8 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'chat_wait') {
                     // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
-                    // tests/test_frame_payload_fields.py fails when one is not read here.
+                    // tests/test_frame_payload_fields.py fails when one is not read here, except the
+                    // fields named in PAGE_UNREAD (tests/_page_frames.py).
                     // A queued chat turn's place in line; position 0 = a worker took it.
                     const waitSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
                     const waitPosition = Number(data.position) || 0;
@@ -8130,7 +8131,8 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'document_preview_wait') {
                     // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
-                    // tests/test_frame_payload_fields.py fails when one is not read here.
+                    // tests/test_frame_payload_fields.py fails when one is not read here, except the
+                    // fields named in PAGE_UNREAD (tests/_page_frames.py).
                     // An Office document's preview waits for the converter; position 0 = its turn now.
                     // Kept per chat (also for a chat not on screen: crossSessionAllowed).
                     const previewSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
@@ -8178,7 +8180,8 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'stt_wait') {
                     // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
-                    // tests/test_frame_payload_fields.py fails when one is not read here.
+                    // tests/test_frame_payload_fields.py fails when one is not read here, except the
+                    // fields named in PAGE_UNREAD (tests/_page_frames.py).
                     // The dictation waits for the speech recognizer: position 0 = it is its turn now.
                     const position = Number(data.position) || 0;
                     setSttWait(position > 0

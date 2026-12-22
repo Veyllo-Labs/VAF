@@ -858,8 +858,12 @@ def test_a_removed_nested_field_is_breaking():
     assert not added_nesting.startswith("BREAKING") and (
         "payload_nested.chat_wait: added place:chat_wait_place" in added_nesting)
     for name in ("payload_shapes.<shape>", "payload_nested.<type>", "field:shape"):
-        assert name in wire.WS_LEGEND, name
-    assert "payload_shapes" in wire.NOTE and "payload_nested" in wire.NOTE
+        assert name in wire.WS_LEGEND, (
+            f"WS_LEGEND (scripts/wire_contract.py) does not explain {name!r}; add one line for it "
+            "to the legend, so a reader of the drift text knows what the list holds")
+    assert "payload_shapes" in wire.NOTE and "payload_nested" in wire.NOTE, (
+        "NOTE (scripts/wire_contract.py) does not name payload_shapes and payload_nested; say "
+        "there that both are the registry's declared nested objects")
 
 
 @pytest.mark.parametrize("kind", ["1a", "_state", "9"])

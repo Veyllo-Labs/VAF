@@ -40,8 +40,8 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _trees,
-                          followed_builders, frame_producers, nested_sources, page_nested_reads,
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _nested_reads_of,
+                          _nested_unreadable_of, _trees, followed_builders, frame_producers, nested_sources, page_nested_reads,
                           page_nested_unreadable, page_reads, page_unreadable, producer_callees,
                           reader, shape_builder_keys)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
@@ -230,7 +230,8 @@ def test_every_producer_builds_only_declared_fields(kind: str) -> None:
     """Every site under vaf/ that builds the frame is a literal whose keys are declared.
     MUTATIONS: add "eta": 0 to speaker_confirm.py's payload - red; `event["elapsed"] = 1` after
     tool_dispatch.py's gate event - red; publish model_download_progress from a variable - red,
-    naming the line; a `**extra` in web_interface.py's maintenance frame - red."""
+    naming the line; a `**extra` in web_interface.py's maintenance frame - red; a decorator on
+    web_server.py's `_wait_place` - red; `_wait_place = _wait_place` after its def - red."""
     sites, _ = frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
     declared = _declared(kind)
     beyond = {site: sorted(_site_keys(kind, keys) - declared) for site, keys in sites
@@ -313,7 +314,8 @@ def test_the_declared_shapes_and_nesting() -> None:
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 def test_every_shape_builder_builds_its_fields(shape: str) -> None:
     """The dict-literal returns of the shape's builders build exactly its fields; the other
-    returns are None. MUTATION: add "waited_ms" to _session_chat_wait's literal - red."""
+    returns are None. MUTATIONS: add "waited_ms" to _session_chat_wait's literal - red; a
+    decorator on _session_chat_wait - red."""
     built = set()
     for rel, name in sorted(_SHAPE_BUILDERS[shape]):
         keys, _ = shape_builder_keys(rel, name)
@@ -581,6 +583,40 @@ def test_the_page_reads_only_nested_fields(kind: str, field: str) -> None:
         f"{_reader_rel(kind)}'s {kind} branch reads {sorted(stray)} of data.{field}, which "
         f"its shape {_NESTED[kind][field]} does not declare (PAYLOAD_SHAPES in "
         "vaf/harness/ws_protocol.py); declare and build it, or drop the read")
+
+
+# The nested scan on its own text: what it reads of `data.chatWait`, and whether it refuses the
+# text as unreadable.
+_NESTED_SCAN_ROWS = [
+    ("p: data.chatWait.position", {"position"}, False),
+    ("e: data.chatWait?.eta_ms, m: data?.chatWait.more, p: data.chatWait['position']",
+     {"eta_ms", "more", "position"}, False),
+    ("// data.chatWait.more", set(), False),
+    ("label: 'data.chatWait.more'", set(), False),
+    ("x: data.chatWaitLine.position", set(), False),
+    # A ternary or a test of the object is no alias.
+    ("const n = data.chatWait ? 1 : 0;", set(), False),
+    ("const ok = data.chatWait !== null;", set(), False),
+    ("const ok = data.chatWait === null;", set(), False),
+    # An alias, a computed index, a spread and a destructuring are refused.
+    ("const w = data.chatWait; console.log(w.waited_ms);", set(), True),
+    ("w = data.chatWait;", set(), True),
+    # The alias with a fallback binds the object too.
+    ("const w = data.chatWait ?? null; console.log(w.waited_ms);", set(), True),
+    ("let w = data.chatWait ?? {};", set(), True),
+    ("w = data.chatWait??null;", set(), True),
+    ("x: data.chatWait[key]", set(), True),
+    ("x: {...data.chatWait}", set(), True),
+    ("const { position } = data.chatWait;", set(), True),
+]
+
+
+@pytest.mark.parametrize("text,reads,unreadable", _NESTED_SCAN_ROWS)
+def test_the_nested_scan_reads_and_refuses(text: str, reads: set, unreadable: bool) -> None:
+    """MUTATION: let every `?` through the alias check again (`[\\w$.?\\[!=]`) - the
+    fallback rows go red."""
+    assert _nested_reads_of(text, "chatWait") == reads
+    assert bool(_nested_unreadable_of(text, "chatWait")) is unreadable
 
 
 @functools.lru_cache(maxsize=1)

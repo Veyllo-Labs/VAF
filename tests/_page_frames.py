@@ -223,29 +223,43 @@ def _nested(field: str, bounded: bool = True) -> str:
             + re.escape(field) + r"(?![\w$])")
 
 
-def page_nested_reads(kind: str, field: str) -> set:
-    """The keys the `<kind>` branch reads of the nested object in `field`: `data.<field>.x`,
-    `data.<field>?.x`, `data?.<field>.x` and `data.<field>['x']`. The same named boundary as
-    ``page_reads``: a read the scan cannot see can only ADD a read."""
+def _nested_reads_of(text: str, field: str) -> set:
     pattern = re.compile(_nested(field)
                          + r"\s*(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)"
                            r"|(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\])")
-    return {match.group(1) or match.group(3)
-            for match in pattern.finditer(_code_text(_branch_of(kind)))}
+    return {match.group(1) or match.group(3) for match in pattern.finditer(_code_text(text))}
 
 
-def page_nested_unreadable(kind: str, field: str) -> list:
-    """The reads of `field`'s nested object in the `<kind>` branch whose key cannot be named:
-    a computed index, a spread, a destructuring and an alias (`const w = data.<field>`), the
-    shapes ``page_unreadable`` refuses for the frame itself."""
+# What may follow `data.<field>` when it is no alias: the rest of a read (`.x`, `?.x`, `[`),
+# a test (`!==`, `===`, `==`) or a ternary's `?`. Not `??`: `const w = data.<field> ?? null`
+# binds the object as surely as a plain `=`, and its reads `w.x` would not be seen.
+_NOT_AN_ALIAS = r"(?!\s*(?:[\w$.\[!=]|\?(?!\?)))"
+
+
+def _nested_unreadable_of(text: str, field: str) -> list:
     head = _nested(field)
     pattern = re.compile(
         head + r"\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
         r"|\.\.\.\s*" + _nested(field, bounded=False) + r"|\}\s*=\s*" + head
         + r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*" + head
-        + r"(?!\s*[\w$.?\[!=])"
-        r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*" + head + r"(?!\s*[\w$.?\[!=])")
-    return [match.group(0) for match in pattern.finditer(_code_text(_branch_of(kind)))]
+        + _NOT_AN_ALIAS
+        + r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*" + head + _NOT_AN_ALIAS)
+    return [match.group(0) for match in pattern.finditer(_code_text(text))]
+
+
+def page_nested_reads(kind: str, field: str) -> set:
+    """The keys the `<kind>` branch reads of the nested object in `field`: `data.<field>.x`,
+    `data.<field>?.x`, `data?.<field>.x` and `data.<field>['x']`. The same named boundary as
+    ``page_reads``, except the alias with a fallback, which is refused here
+    (``page_nested_unreadable``): a read the scan cannot see can only ADD a read."""
+    return _nested_reads_of(_branch_of(kind), field)
+
+
+def page_nested_unreadable(kind: str, field: str) -> list:
+    """The reads of `field`'s nested object in the `<kind>` branch whose key cannot be named:
+    a computed index, a spread, a destructuring and an alias (`const w = data.<field>`, also
+    with a fallback, `?? null`), the shapes ``page_unreadable`` refuses for the frame itself."""
+    return _nested_unreadable_of(_branch_of(kind), field)
 
 
 # The declared fields a page branch does not read, each with the reason. A stale entry (a field
@@ -311,14 +325,39 @@ def _builder_call(node: ast.AST):
 
 
 def _module_def(tree: ast.Module, rel: str, name: str, where: str, problems: list):
-    """The one module-level `def <name>` of the file, or None with a problem."""
-    defs = [node for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
-    if len(defs) != 1:
-        problems.append(f"{where}: {rel} has {len(defs)} module-level `def {name}`, expected "
-                        "exactly one for the builder the guard follows")
+    """The one module-level `def <name>` of the file, or None with a problem. The builder's
+    returns are what the guard reads, so the name must call exactly that def: no decorator
+    (it could change the result where the scan does not look) and no other binding of the
+    name anywhere in the file (an assignment, an import, a class, a parameter, a `global`)."""
+    defs = [node for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            and node.name == name]
+    if len(defs) != 1 or defs[0] not in tree.body or isinstance(defs[0], ast.ClassDef):
+        problems.append(f"{where}: {rel} has {len(defs)} definitions named {name}, expected "
+                        "exactly one module-level `def` for the builder the guard follows")
         return None
-    return defs[0]
+    func = defs[0]
+    if func.decorator_list:
+        problems.append(f"{rel}:{func.lineno}: {name}, a builder the guard reads, is decorated "
+                        f"({', '.join(ast.unparse(d) for d in func.decorator_list)}); a "
+                        "decorator can change what it returns where the scan does not look. "
+                        "Drop the decorator")
+    rebound = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
+            rebound.append(f"line {node.lineno}: {name} bound or deleted")
+        elif isinstance(node, ast.arg) and node.arg == name:
+            rebound.append(f"line {node.lineno}: parameter {name}")
+        elif isinstance(node, ast.Global) and name in node.names:
+            rebound.append(f"line {node.lineno}: global {name}")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            rebound += [f"line {node.lineno}: {ast.unparse(node)}" for alias in node.names
+                        if (alias.asname or alias.name.split(".")[0]) == name]
+    if rebound:
+        problems.append(f"{rel}: {name}, a builder the guard reads, is bound beside its def "
+                        f"({'; '.join(rebound)}); a call of the name may then run something "
+                        "else. Bind the name to the def alone")
+    return func
 
 
 def _own_returns(func: ast.AST) -> list:

@@ -62,10 +62,10 @@ measures, the test ties them. web/lib/wsProtocol.ts is generated from this modul
 (``scripts/wire_contract.py --write``); the protocol doc is the "Message Types" section of
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
-Named boundaries: the payload fields of a type are declared only for the frames a page rebuilds
-field by field whose producers build literal payloads, or spread the result of a builder the
-guard follows (``_wait_place`` and ``_session_activity`` in web_server.py)
-(``PAYLOAD_FIELDS``) and, as speaker words, for ``new_log``; every other type's fields are
+Named boundaries: the payload fields of a type (``PAYLOAD_FIELDS``) are declared only for the
+frames a page rebuilds field by field whose producers build literal payloads, or spread the
+result of a builder the guard follows (``_wait_place`` and ``_session_activity`` in
+web_server.py), and, as speaker words, for ``new_log``; every other type's fields are
 described in the doc. Of the nested objects only ``history_update.chatWait`` is declared: the
 elements of ``history_update.messages`` and the nested shapes of the room frames are built by
 writers that copy or merge dicts (``dict(entry)``, ``setdefault``, a computed key), whose keys
@@ -73,14 +73,13 @@ a guard cannot read. A framework live view's nested shapes, once declared, sit b
 ``VAF_LIVE_VIEW_FIELDS`` in vaf/core, and ``PAYLOAD_SHAPES`` becomes a union of the two, as
 ``PAYLOAD_FIELDS`` is. The value types of a field (text, number) are not declared: a keyed
 type already turns a stray or a dropped read into an error, the class these declarations
-catch. The frames whose
-``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
-``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
-``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry
-no ``code``, because a second name for the same answer would add nothing a client can decide
-on; the ``error`` of a ``mcp_server_test_result`` the server built from a connection test it
-carried out is that test's result, not a refusal; a type is registered once, not per
-direction of a reply.
+catch. The frames whose ``reason`` is already a token (``learn_denied``,
+``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``,
+``tts_state``, and ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that
+token and carry no ``code``, because a second name for the same answer would add nothing a
+client can decide on; the ``error`` of a ``mcp_server_test_result`` the server built from a
+connection test it carried out is that test's result, not a refusal; a type is registered
+once, not per direction of a reply.
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the

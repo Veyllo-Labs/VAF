@@ -335,6 +335,9 @@ _WAIT_BYTES = [
      '{"type": "stt_wait", "position": 3, "eta_ms": null, "waited_ms": 0}'),
     ("stt", None, ("stt", 0, 1.25, 0.3456),
      '{"type": "stt_wait", "position": 0, "eta_ms": 1250, "waited_ms": 345}'),
+    # The estimate is truncated too: 0.3456 s is 345 ms, not the 346 rounding would give.
+    ("stt", None, ("stt", 1, 0.3456, 0.0),
+     '{"type": "stt_wait", "position": 1, "eta_ms": 345, "waited_ms": 0}'),
     ("voice", None, ("stt_whisper", 2, 4.0, 1.0),
      '{"type": "voice_call_wait", "position": 2, "eta_ms": 4000, "waited_ms": 1000, '
      '"resource": "stt"}'),
@@ -364,7 +367,8 @@ def test_the_wait_frames_keep_their_bytes(monkeypatch, lane, sid, info, expected
     """Each waiting frame, built by its real builder and handed through the real sender to
     the socket or the send its caller passes, is the byte string it was before.
     MUTATIONS: swap "sessionId" and "more" in _chat_wait_frame - red; put "name" before the
-    spread in _document_preview_wait_frame - red; int(round(...)) for waited_ms - red on 345."""
+    spread in _document_preview_wait_frame - red; int(round(...)) for waited_ms - red on 345;
+    int(round(...)) in _eta_ms - red on 345."""
     import asyncio
     import functools
 
@@ -413,6 +417,7 @@ def test_the_wait_frames_keep_their_bytes(monkeypatch, lane, sid, info, expected
 _PLACE_BYTES = [
     ("s1", ("chat", 2, None, 0.0), '{"position": 2, "eta_ms": null, "more": false}'),
     ("s1", ("chat", 21, 2.5, 1.0), '{"position": 21, "eta_ms": 2500, "more": true}'),
+    ("s1", ("chat", 2, 0.3456, 0.0), '{"position": 2, "eta_ms": 345, "more": false}'),
     ("s1", None, "null"),
     ("", ("chat", 2, None, 0.0), "null"),
 ]
@@ -421,7 +426,8 @@ _PLACE_BYTES = [
 @pytest.mark.parametrize("sid,info,expected", _PLACE_BYTES)
 def test_the_place_on_a_reload_keeps_its_bytes(monkeypatch, sid, info, expected):
     """`history_update.chatWait` as a reload or a chat switch sends it, or null without a
-    queued turn or a chat. MUTATION: put "more" before "eta_ms" in _session_chat_wait - red."""
+    queued turn or a chat. MUTATIONS: put "more" before "eta_ms" in _session_chat_wait - red;
+    int(round(...)) in _eta_ms - red on 345."""
     import vaf.core.task_queue as tq_mod
     import vaf.harness.web_server as server
     from vaf.core.fair_queue import WaitInfo

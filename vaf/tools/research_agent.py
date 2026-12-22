@@ -51,19 +51,32 @@ def _publish_progress(session_id: str, task_id: str, message: str, presence: str
     """One progress line of the chat's Sub-Agent window (``subagent_update``), on the event
     port: the web listener pushes it in the server and relays it from a sub-agent child.
     ``taskId`` only when known, as the server's model dump left it; a finished run (``idle``
-    with a task) also closes its step."""
+    with a task) also closes its step. Each line is a literal at its call, in the wire's key
+    order, so the field guard reads its keys (tests/test_live_view_wire_types.py)."""
     from vaf.core.agent_events import publish
-    data = {"taskId": task_id} if task_id else {}
-    data.update(agentName="Research Agent", status=message, presence=presence)
-    if presence == "idle" and task_id:
-        data["steps"] = [{
-            "id": task_id,
-            "title": "Research Agent",
-            "description": "Completed",
-            "status": "completed",
-            "actions": [],
-        }]
-    publish(None, "subagent_update", data, session_id=session_id)
+    if not task_id:
+        publish(None, "subagent_update",
+                {"agentName": "Research Agent", "status": message, "presence": presence},
+                session_id=session_id)
+    elif presence == "idle":
+        publish(None, "subagent_update", {
+            "taskId": task_id,
+            "agentName": "Research Agent",
+            "status": message,
+            "presence": presence,
+            "steps": [{
+                "id": task_id,
+                "title": "Research Agent",
+                "description": "Completed",
+                "status": "completed",
+                "actions": [],
+            }],
+        }, session_id=session_id)
+    else:
+        publish(None, "subagent_update", {
+            "taskId": task_id, "agentName": "Research Agent", "status": message,
+            "presence": presence,
+        }, session_id=session_id)
 
 
 def _process_stdout_is_tty() -> bool:

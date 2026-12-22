@@ -51,12 +51,18 @@ def _safe_print(*args, **kwargs):
 def _publish_window_line(session_id, task_id, agent_type, status, presence) -> None:
     """One status line of the chat's Sub-Agent window (``subagent_update``) on the event port:
     the web listener installed in this process relays it to the server. ``taskId`` only when
-    there is one, as the server's model dump left it."""
+    there is one, as the server's model dump left it. A literal at each call, in the wire's key
+    order, so the field guard reads its keys (tests/test_live_view_wire_types.py)."""
     from vaf.core.agent_events import publish
-    data = {"taskId": task_id} if task_id else {}
-    data.update(agentName=(agent_type or "sub-agent").replace("_", " ").title(),
-                status=status, presence=presence)
-    publish(None, "subagent_update", data, session_id=session_id)
+    name = (agent_type or "sub-agent").replace("_", " ").title()
+    if task_id:
+        publish(None, "subagent_update",
+                {"taskId": task_id, "agentName": name, "status": status, "presence": presence},
+                session_id=session_id)
+    else:
+        publish(None, "subagent_update",
+                {"agentName": name, "status": status, "presence": presence},
+                session_id=session_id)
 
 
 @contextmanager

@@ -287,9 +287,8 @@ def ensure_model_available(model_name, models_dir) -> str:
             # On the event port, so VAF's download banner sees tray/auto (first-run)
             # downloads too, not only WebUI-started ones; the closing event carries the
             # GGUF list.
-            with downloading(repo_id, fname, done_extra=lambda: {
-                    "success": local.is_file(),
-                    "models": [p.name for p in models_dir.glob("*.gguf")]}):
+            with downloading(repo_id, fname, succeeded=local.is_file,
+                             models=lambda: [p.name for p in models_dir.glob("*.gguf")]):
                 hf_hub_download(repo_id=repo_id, filename=fname, local_dir=str(models_dir),
                                 tqdm_class=make_state_tqdm(inference_profile.download_guard()))
             UI.event("System", "Download complete", style="success")

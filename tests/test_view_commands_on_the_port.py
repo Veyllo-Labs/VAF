@@ -638,6 +638,52 @@ def test_research_progress_in_the_server_sends_no_null_task(web, monkeypatch):
     assert None not in got[0].values()
 
 
+# The two window lines' bytes, `json.dumps(event.data)`, as the dict-building versions sent
+# them before each became a literal at its publish. Key order is the in-process wire's byte
+# order (`{"type", **data}`).
+_STEP = ('[{"id": "t-1", "title": "Research Agent", "description": "Completed", '
+         '"status": "completed", "actions": []}]')
+_WINDOW_LINE_BYTES = [
+    ("window", ("t-1", "coding_agent", "Completed successfully", "idle"),
+     '{"taskId": "t-1", "agentName": "Coding Agent", "status": "Completed successfully", '
+     '"presence": "idle"}'),
+    ("window", ("", "coding_agent", "ERROR: boom", "error"),
+     '{"agentName": "Coding Agent", "status": "ERROR: boom", "presence": "error"}'),
+    ("window", ("t-1", None, "x", "online"),
+     '{"taskId": "t-1", "agentName": "Sub-Agent", "status": "x", "presence": "online"}'),
+    ("research", ("t-1", "[1/3] Quellen suchen", "online"),
+     '{"taskId": "t-1", "agentName": "Research Agent", "status": "[1/3] Quellen suchen", '
+     '"presence": "online"}'),
+    ("research", ("t-1", "[1/3] Quellen suchen", "idle"),
+     '{"taskId": "t-1", "agentName": "Research Agent", "status": "[1/3] Quellen suchen", '
+     '"presence": "idle", "steps": ' + _STEP + '}'),
+    ("research", ("", "[1/3] Quellen suchen", "online"),
+     '{"agentName": "Research Agent", "status": "[1/3] Quellen suchen", "presence": "online"}'),
+    ("research", ("", "[1/3] Quellen suchen", "idle"),
+     '{"agentName": "Research Agent", "status": "[1/3] Quellen suchen", "presence": "idle"}'),
+]
+
+
+@pytest.mark.parametrize("line,args,wire", _WINDOW_LINE_BYTES)
+def test_the_window_lines_keep_their_bytes(monkeypatch, line, args, wire):
+    """`_publish_window_line` and `_publish_progress` publish a literal at each call, so the
+    field guard reads their keys; the bytes and key order are what they sent before.
+    MUTATIONS: swap "status" and "presence" in vaf/cli/cmd/subagent.py's literal - red; put
+    `steps` before `presence` in vaf/tools/research_agent.py - red."""
+    heard = []
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    agent_events.add_event_listener(
+        lambda e: heard.append(e) if e.type == "subagent_update" else None)
+    if line == "window":
+        from vaf.cli.cmd.subagent import _publish_window_line
+        _publish_window_line("web-chat-w", *args)
+    else:
+        from vaf.tools.research_agent import _publish_progress
+        _publish_progress("web-chat-w", *args)
+    assert len(heard) == 1
+    assert json.dumps(heard[0].data) == wire
+
+
 # ── the spawn's feed in the parent ─────────────────────────────────────────────────────
 
 class _Proc:

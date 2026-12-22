@@ -9,6 +9,7 @@ hand. They publish ``model_download_progress`` and ``model_download_done`` now, 
 (no chat), and any listener sees them: VAF's web interface turns them into its download banner
 (tests/test_agent_events_web_sink.py), an application's own UI hears the same events.
 """
+import json
 import os
 import subprocess
 import sys
@@ -58,12 +59,11 @@ def _alive_progress_threads():
 
 def test_a_download_is_heard_on_the_port(heard):
     """While the download runs, progress with exactly the banner's five fields; at its end one
-    `model_download_done` with `success` and the extra's keys; every event machine level (no
+    `model_download_done` with `success` and the `models` list; every event machine level (no
     chat, no account); when the `with` is left the progress thread is gone and nothing follows
-    the end. MUTATION: drop `**done_extra()`, skip the join, rename `speed_str`, or publish
-    with the thread's declared chat - red."""
-    with mds.downloading("org/repo", "m.gguf",
-                         done_extra=lambda: {"models": ["m.gguf"]}) as outcome:
+    the end. MUTATION: drop `models` from the end, skip the join, rename `speed_str`, or
+    publish with the thread's declared chat - red."""
+    with mds.downloading("org/repo", "m.gguf", models=lambda: ["m.gguf"]) as outcome:
         assert MODEL_DOWNLOAD.active
         MODEL_DOWNLOAD.update(5, 10)
         assert _wait_for(lambda: any(e.data.get("bytes_done") == 5 for e in heard))
@@ -180,12 +180,46 @@ def test_a_listener_that_never_returns_does_not_hold_the_end_back(monkeypatch):
 
 
 def test_the_end_is_published_when_the_extra_fails(heard):
-    """The extra is optional; the event that closes the banner is not.
-    MUTATION: let a raising done_extra skip the publish - red."""
-    with mds.downloading("a/b", "b", done_extra=lambda: 1 / 0) as outcome:
+    """`succeeded` and `models` are optional; the event that closes the banner is not.
+    MUTATION: let a raising `models` skip the publish - red."""
+    with mds.downloading("a/b", "b", models=lambda: 1 / 0) as outcome:
         outcome["success"] = True
     done = [e.data for e in heard if e.type == "model_download_done"]
     assert done == [{"success": True}]
+
+
+def _raises():
+    raise ValueError("listing failed")
+
+
+# The end event's bytes, `json.dumps(event.data)`, as `downloading` sent them before its two
+# callables replaced the `done_extra` dict: the outcome, then what the callables decide (the
+# last row is a case only the two callables can express). Key order is the wire's byte order.
+_END_BYTES = [
+    ({}, True, '{"success": true}'),
+    ({}, None, '{"success": false}'),
+    ({"succeeded": lambda: True, "models": lambda: ["m.gguf"]}, None,
+     '{"success": true, "models": ["m.gguf"]}'),
+    ({"succeeded": lambda: False, "models": lambda: []}, True,
+     '{"success": false, "models": []}'),
+    ({"models": lambda: ["m.gguf"]}, True, '{"success": true, "models": ["m.gguf"]}'),
+    ({"models": _raises}, True, '{"success": true}'),
+    ({"succeeded": lambda: False, "models": _raises}, True, '{"success": true}'),
+]
+
+
+@pytest.mark.parametrize("kwargs,success,wire", _END_BYTES)
+def test_the_end_event_keeps_its_bytes(heard, kwargs, success, wire):
+    """The end is a literal at its publish now, so the field guard reads its keys; its bytes
+    and key order are what the dict-building version sent. MUTATIONS: `{"models": listed,
+    "success": success}` - red; assign `success` before `models` is computed - red on the
+    raising-models row."""
+    with mds.downloading("a/b", "b", **kwargs) as outcome:
+        if success is not None:
+            outcome["success"] = success
+    done = [e for e in heard if e.type == "model_download_done"]
+    assert len(done) == 1
+    assert json.dumps(done[0].data) == wire
 
 
 def test_a_failed_download_still_closes_the_banner(heard):

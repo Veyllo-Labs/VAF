@@ -181,17 +181,19 @@ def start_download_progress(poll_seconds: float = 0.5,
 
 
 @contextlib.contextmanager
-def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict]] = None,
-                end_wait: float = 60.0):
+def downloading(repo: str, filename: str, succeeded: Optional[Callable[[], bool]] = None,
+                models: Optional[Callable[[], list]] = None, end_wait: float = 60.0):
     """A download every listener sees: marks :data:`MODEL_DOWNLOAD` active, publishes its
     progress (``start_download_progress``), and at the end marks it finished, stops the
-    progress thread and publishes one ``model_download_done`` ``{success, **done_extra()}``
-    (machine level: no chat and no account, also when a tool call of an agent started the
-    download, whose listeners hear it too), which closes VAF's download banner. The caller sets
-    ``outcome["success"]`` on the yielded dict; ``done_extra`` adds what its own download
-    changed (the GGUF download sends the new model list; a vLLM model sends none, and a page
-    keeps its GGUF list for a frame without ``models``). A raising ``done_extra`` still
-    publishes ``{"success": ...}``: the extra is optional, the end is not. The end comes after
+    progress thread and publishes one ``model_download_done`` ``{success}``, plus ``models``
+    when ``models`` is given (machine level: no chat and no account, also when a tool call of
+    an agent started the download, whose listeners hear it too), which closes VAF's download
+    banner. The caller sets ``outcome["success"]`` on the yielded dict, and ``succeeded``, when
+    given, decides ``success`` instead (the GGUF download asks whether its file is there);
+    ``models`` lists what its own download changed (the GGUF download sends the new model list;
+    a vLLM model sends none, and a page keeps its GGUF list for a frame without ``models``).
+    When either callable raises, both are dropped and the end publishes ``{"success": ...}``
+    from the outcome: they are optional, the end is not. The end comes after
     the last progress event, also when a listener held that one past the progress thread's
     stop wait: then the end is published once that thread is done, from a thread of its own
     in this thread's context (the same listeners hear it), and the download returns
@@ -218,16 +220,24 @@ def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict
                 in_flight = stop()
             except Exception:
                 pass
-        done = {"success": bool(outcome.get("success"))}
-        if done_extra is not None:
-            try:
-                done.update(done_extra() or {})
-            except Exception:
-                pass
+        success, listed = bool(outcome.get("success")), None
+        try:
+            ok = bool(succeeded()) if succeeded is not None else success
+            got = models() if models is not None else None
+            success, listed = ok, got
+        except Exception:
+            pass
 
         def _publish_done() -> None:
-            agent_events.publish(None, "model_download_done", done, session_id=None,
-                                 user_scope_id=None)
+            # A literal at each call, in the wire's key order: the field guard reads the keys
+            # off the call (tests/test_frame_payload_fields.py).
+            if listed is None:
+                agent_events.publish(None, "model_download_done", {"success": success},
+                                     session_id=None, user_scope_id=None)
+            else:
+                agent_events.publish(None, "model_download_done",
+                                     {"success": success, "models": listed},
+                                     session_id=None, user_scope_id=None)
 
         if isinstance(in_flight, threading.Thread) and in_flight.is_alive():
             # Delivery is synchronous and in order, so a progress event still in a listener

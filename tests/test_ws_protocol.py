@@ -852,18 +852,38 @@ def test_flow_doc_states_version_and_codes():
     rows = set(re.findall(r"^\|\s*`([a-z_]+)`\s*\|", section, re.MULTILINE))
     assert rows == set(ERROR_CODES), sorted(rows ^ set(ERROR_CODES))
     # A stranger's client shows its own words per code: the message is English and not meant to
-    # be matched. Of the TypeScript's type lists, the client one is generated, not yet consumed,
+    # be matched. Of the TypeScript's type lists, the client one is consumed by one cast only,
     # and the server one types the listeners' frames. MUTATION: drop either sentence.
     flat = " ".join(section.split())
     assert ("`message` is English, may be reworded in a later version, and is not meant to be "
             "matched") in flat
     assert "shows its own localised text per `code`" in flat
-    assert "The client type list is generated but not yet consumed" in flat
-    assert "the server type list is what `ServerFrame` is built from" in flat
+    assert "The client type list is consumed by one cast only" in flat
+    assert "The server type list is what `ServerFrame` is built from" in flat
     # Answer frames and the command an error frame names. MUTATION: drop either bullet - red.
     assert "**Answer frames.** An answer the server builds with an `error` text" in flat
     assert "non-null exactly when `error` is" in flat
     assert "`command` names the client type the frame answers" in flat
+
+
+def test_the_client_type_list_is_consumed_by_one_cast():
+    """The protocol doc says the web UI consumes `ClientFrameType` by one cast only; a second
+    use (typed sends, for one) makes that sentence false. MUTATION: add a second
+    `as ClientFrameType` to page.tsx - red."""
+    uses = []
+    for sub in ("app", "components", "lib", "hooks"):
+        for path in sorted((ROOT / "web" / sub).rglob("*.ts*")):
+            if "node_modules" in path.parts or path.name == "wsProtocol.ts":
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "ClientFrameType" in line and not line.lstrip().startswith("import "):
+                    uses.append(f"{path.relative_to(ROOT).as_posix()}:{number}")
+    assert len(uses) == 1, (
+        f"ClientFrameType is used at {uses}; the client type list paragraph of "
+        "docs/web-ui/WEBUI_WEBSOCKET_FLOW.md says it is consumed by one cast only, so update "
+        "that sentence and the count here")
+    page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    assert page.count("as ClientFrameType") == 1, "anchor lost: the one ClientFrameType cast"
 
 
 def test_no_doc_claims_what_the_page_no_longer_does():

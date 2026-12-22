@@ -204,15 +204,18 @@ remove or change a route, a request or response model or a message type on purpo
    fails until it is. A field of a declared nested object goes into its shape
    (`PAYLOAD_SHAPES` in `vaf/harness/ws_protocol.py`; `PAYLOAD_NESTED` names the frame field
    that holds it) and is read by the page as `data.<field>?.<key>` (the generated frame type
-   gives a nested field its shape or null).
+   gives a nested field its shape or null). The page's listeners type their frames from the
+   registry, so the web build names what is missing: TS2339 on a `PayloadFrame<...>` ("Property
+   'x' does not exist") means the field is not declared (declare it as above and run step 2),
+   TS2367 on a `data.type === '...'` head means the message type is not registered, and TS18049
+   on a nested object means it may be null (read it as `data.<field>?.<key>`).
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
-   the handler dispatches on, a message the server no longer sends, an error code, a
-   declared payload field, a declared nested field or a routing key, and when the protocol
-   version changed),
-   a 12-character digest and the marker to add. Review `git diff tests/fixtures/wire_contract/`
-   for the details of each change.
+   the handler dispatches on, a message the server no longer sends, an error code, a declared
+   payload field, a declared nested field or a routing key, and when the protocol version
+   changed), a 12-character digest and the marker to add. Review
+   `git diff tests/fixtures/wire_contract/` for the details of each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
    "Breaking:".

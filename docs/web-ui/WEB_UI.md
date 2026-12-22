@@ -1247,14 +1247,16 @@ The local LLM runs as a single HTTP backend on `127.0.0.1:8080`. When a prompt a
 The `/ws` protocol between this UI and the server (its version, every message type in both
 directions with its payload, the error codes and the answers to an unknown or malformed
 message) is documented in one place: [WEBUI_WEBSOCKET_FLOW.md](WEBUI_WEBSOCKET_FLOW.md#message-types).
-The table behind it is `vaf/harness/ws_protocol.py`, and this UI reads it as generated
-TypeScript (`web/lib/wsProtocol.ts`). That file also carries the declared payload fields of the
-frames the page rebuilds field by field, and the Sub-Agent window's state types, the page's
-learn state and its maintenance banner are checked against them (`DeclaredView`): a field VAF
-sends that the page does not pass on fails the build. Every /ws listener of this UI types the
-frames it receives with the generated `ServerFrame`, so reading a field VAF does not send, a
-key a nested object does not have, or handling a message type VAF never sends fails the build
-too; values stay untyped (`WireValue`).
+The table behind it is `vaf/harness/ws_protocol.py`, and this UI reads it as generated TypeScript
+(`web/lib/wsProtocol.ts`). That file also carries the declared payload fields of the frames the
+page rebuilds field by field, and the Sub-Agent window's state types, the page's learn state and
+its maintenance banner are checked against them (`DeclaredView`): a field VAF sends that the page
+does not pass on fails the build. Every /ws listener of this UI types the frames it receives with
+the generated `ServerFrame`, checked when the UI is built, not at runtime. For a message type with
+declared payload fields, reading a field VAF does not send or a key a declared nested object does
+not have fails the build; a registered type without declared fields stays open to any read.
+Handling a message type VAF never sends fails the build for every type. Values stay untyped
+(`WireValue`).
 
 ## Configuration
 

@@ -41,7 +41,7 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _module_def,
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _code_text, _module_def,
                           _nested_reads_of, _nested_unreadable_of, _trees, followed_builders,
                           frame_producers, nested_sources, page_nested_reads,
                           page_nested_unreadable, page_reads, page_unreadable, producer_callees,
@@ -313,12 +313,55 @@ def test_the_routing_keys_are_registered() -> None:
         "into a frame; remove the dead stamp from vaf/harness/ws_protocol.py")
 
 
-# A cast or a non-null assertion of the frame (`data as any`, `data!.x`), which would hand a
-# read past the generated frame type; `data !== x` and `data != x` are comparisons.
-_FRAME_CAST = re.compile(r"(?<![\w$.])data\s*(?:as\b|!(?!=))")
-# A typed binding of the whole frame (`const d: T = data;`), a view the dispatch does not narrow.
-_FRAME_VIEW = re.compile(r"(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*:\s*([^=;]+?)\s*=\s*"
-                         r"data\s*;")
+_IDENT = r"[A-Za-z_$][\w$]*"
+
+
+def _frame_names(code: str) -> list:
+    """`data` and every name bound to the whole frame in `code`: `const d = data;`, `d = data;`,
+    `const v: T = data;`, a parenthesised `(data)`, and an alias of an alias."""
+    names = ["data"]
+    while True:
+        found = []
+        for name in names:
+            bind = re.compile(r"(?:(?<![\w$.])(?:const|let|var)\s+|(?<![\w$.=!<>]))(" + _IDENT
+                              + r")\s*(?::\s*[^=;]+?\s*)?=\s*(?:\(\s*)*" + re.escape(name)
+                              + r"(?:\s*\))*\s*;")
+            found += [match.group(1) for match in bind.finditer(code)]
+        new = [name for name in dict.fromkeys(found) if name not in names]
+        if not new:
+            return names
+        names += new
+
+
+def _frame_escapes(body: str) -> tuple:
+    """(casts, spreads, typed views) of the frame and its aliases in a handler's code: what
+    would hand a read past the generated frame type.
+
+    - a cast or a non-null assertion, bare or in parentheses: `data as any`, `data!.x`,
+      `(data) as any`, `(d as any).x` after `const d = data;` (`data !== x` and `data != x`
+      are comparisons);
+    - a spread of the whole frame (`{...data}`), a copy a cast could then widen; a spread of a
+      field (`...data.stats`) is a read like any other;
+    - a typed binding (`const v: T = data;`), a view the dispatch does not narrow.
+
+    Comments and string text are dropped first (`_code_text`), so a sentence that names the
+    frame is no finding. Named boundary: a helper the frame is handed to (`pick(data)`,
+    `((f: any) => f)(data)`) is not followed; the compiler checks the call against the helper's
+    parameter type, so the escape needs a parameter typed `any` or a cast inside the helper."""
+    code = _code_text(body)
+    casts, spreads, views = [], [], []
+    for name in _frame_names(code):
+        n = re.escape(name)
+        casts += [m.group(0) for m in re.finditer(
+            r"(?<![\w$.])" + n + r"\s*(?:as\b|!(?!=))"
+            r"|(?<![\w$.)\]])(?:\(\s*)+" + n + r"\s*(?:\)\s*)+(?:as\b|!(?!=))", code)]
+        spreads += [m.group(0) for m in re.finditer(
+            r"\.\.\.\s*(?:\(\s*)*" + n + r"(?![\w$])(?!\s*(?:\?\.|\.|\[))", code)]
+        views += [m.group(1) for m in re.finditer(
+            r"(?<![\w$.])(?:const|let|var)\s+" + _IDENT + r"\s*:\s*([^=;]+?)\s*=\s*(?:\(\s*)*"
+            + n + r"(?:\s*\))*\s*;", code)]
+    return casts, spreads, views
+
 # Each listener's handler: from its head to the end of the code that dispatches on the frame.
 _LISTENER_SLICES = {
     "web/app/page.tsx": ("        const handleFrame = (data: HandledFrame) => {",
@@ -342,9 +385,12 @@ def _listener_slice(rel: str) -> str:
 def test_every_listener_types_its_frames() -> None:
     """Every /ws listener types its frame with the generated `ServerFrame`, so a read of a
     field a declared frame does not carry fails `npm run build`, and no cast hands a read past
-    it. The one untyped view is the room worker card's, the single read across frame types
-    before the dispatch narrows the frame. MUTATIONS: revert VoiceEnrollmentCall.tsx's frame to
-    `let data: any;` - red; add `const d = data as any;` in a page branch - red; add a second
+    it (``_frame_escapes``, which names its boundary). The one untyped view is the room worker
+    card's, the single read across frame types before the dispatch narrows the frame.
+    MUTATIONS: revert VoiceEnrollmentCall.tsx's frame to `let data: any;` - red; add
+    `const d = data as any;` in a page branch - red; add `(data) as any;` - red; add
+    `({...data} as any).zz;` - red; add `const dz = data; (dz as any).zz;` - red; add
+    `const dz = data; const dy = dz; dy!.zz;` - red; add a second
     `const v: Record<string, WireValue> = data;` to the page's handler - red; revert the
     handler head to `(data: any)` - red."""
     assert set(_LISTENER_SLICES) == set(_socket_consumers()), (
@@ -354,11 +400,12 @@ def test_every_listener_types_its_frames() -> None:
         src = (ROOT / rel).read_text(encoding="utf-8")
         assert src.count("let data: ServerFrame;") == 1, (
             f"{rel} does not type its frame as `let data: ServerFrame;` exactly once")
-        assert not re.search(r"let data\s*:\s*any\b", src), f"{rel} types a frame as `any`"
-        body = _listener_slice(rel)
-        casts = [match.group(0) for match in _FRAME_CAST.finditer(body)]
+        assert not re.search(r"let data\s*:\s*any\b", src), (
+            f"{rel} types a frame as `any`; type it `ServerFrame` from `@/lib/wsProtocol`")
+        casts, spreads, views = _frame_escapes(_listener_slice(rel))
         assert not casts, f"{rel}'s handler casts the frame ({casts}); read it as its type allows"
-        views = [match.group(1) for match in _FRAME_VIEW.finditer(body)]
+        assert not spreads, (
+            f"{rel}'s handler copies the whole frame ({spreads}); read its fields by name")
         expected = ["Record<string, WireValue>"] if rel == "web/app/page.tsx" else []
         assert views == expected, (
             f"{rel}'s handler binds the frame to the typed views {views}, expected {expected}: "

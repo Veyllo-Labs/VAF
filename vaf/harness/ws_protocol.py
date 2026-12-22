@@ -41,7 +41,8 @@ The table, in one place:
   ``workflow_error``, the four waiting places ``chat_wait``, ``stt_wait``,
   ``voice_call_wait`` and ``document_preview_wait``, and ``history_update``). Generated into
   the TypeScript, where the web UI's state types are checked against it and the frame type of
-  its /ws listeners (``ServerFrame``) is built from it, and recorded in the snapshot, so a removed field is a break by the version rule and is reported as one.
+  its /ws listeners (``ServerFrame``) is built from it, and recorded in the snapshot, so a
+  removed field is a break by the version rule and is reported as one.
 * ``PAYLOAD_SHAPES`` and ``PAYLOAD_NESTED``: the declared nested objects of those frames. A
   shape is the field set of one object, by shape name (``chat_wait_place``, the place of a
   queued chat turn); the nesting names the frame field that holds an object of that shape or
@@ -183,9 +184,9 @@ SERVER_OWN_TYPES = frozenset({
 # The payload fields of the frames the server builds itself that a page rebuilds field by
 # field: exactly the keys the server's own producers build, without the routing stamp the
 # server writes into some of them itself (`sessionId` of `workflow_run_state`, `chat_wait`,
-# `document_preview_wait` and `history_update`), which no set holds (ROUTING_KEYS). A field added here is
-# forwarded by its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx for
-# `voice_call_wait`) in the same change (tests/test_frame_payload_fields.py fails until it
+# `document_preview_wait` and `history_update`), which no set holds (ROUTING_KEYS). A field
+# added here is forwarded by its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx
+# for `voice_call_wait`) in the same change (tests/test_frame_payload_fields.py fails until it
 # is). The four waiting places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`,
 # `waited_ms`, built by `_wait_place` in web_server.py) and add their own keys after it.
 SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
@@ -242,7 +243,8 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
 # The payload fields of the frames a page rebuilds field by field: the framework's live views
 # and events and the server's own frames, each value its declaration's own set (the three key
 # sets are disjoint). Generated into web/lib/wsProtocol.ts (`PAYLOAD_FIELDS`, `DeclaredView`,
-# and the frame types `PayloadFrame` and `ServerFrame`) and recorded in the snapshot's `payload_fields`.
+# and the frame types `PayloadFrame` and `ServerFrame`) and recorded in the snapshot's
+# `payload_fields`.
 PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     **VAF_LIVE_VIEW_FIELDS, **VAF_EVENT_FIELDS, **SERVER_OWN_PAYLOAD_FIELDS,
 })

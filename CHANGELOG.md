@@ -152,6 +152,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   VAF. The /ws snapshot also records the fields of that nested place, and the test suite
   fails when the page does not pass on a field VAF sends or reads one VAF never sends
   (wire contract `acc02c15497e`).
+- The web UI now types every message it receives over its connection to VAF from the
+  generated wire contract: reading a field VAF does not send, a key a nested object does not
+  have, or handling a message type VAF never sends fails the web build. The generated
+  `web/lib/wsProtocol.ts` also carries the routing stamps (`ROUTING_KEYS`, recorded in the /ws
+  snapshot as `routing_keys`) and the declared nested objects for your own UI. Nothing visible
+  changes (wire contract `df757582068a`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

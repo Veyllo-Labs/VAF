@@ -40,15 +40,18 @@ The table, in one place:
   itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``, ``workflow_run_state``,
   ``workflow_error``, the four waiting places ``chat_wait``, ``stt_wait``,
   ``voice_call_wait`` and ``document_preview_wait``, and ``history_update``). Generated into
-  the TypeScript, where the web UI's state types are checked against it, and recorded in the
-  snapshot, so a removed field is a break by the version rule and is reported as one.
+  the TypeScript, where the web UI's state types are checked against it and the frame type of
+  its /ws listeners (``ServerFrame``) is built from it, and recorded in the snapshot, so a removed field is a break by the version rule and is reported as one.
 * ``PAYLOAD_SHAPES`` and ``PAYLOAD_NESTED``: the declared nested objects of those frames. A
   shape is the field set of one object, by shape name (``chat_wait_place``, the place of a
   queued chat turn); the nesting names the frame field that holds an object of that shape or
   null (``history_update.chatWait``). Recorded in the snapshot (``payload_shapes``,
-  ``payload_nested``), so a removed nested field is a break too; not generated into the
-  TypeScript yet, because no state type of the page reads a shape as it is sent (each place
-  state renames ``eta_ms`` to ``etaMs``).
+  ``payload_nested``), so a removed nested field is a break too, and generated into the
+  TypeScript, where a /ws listener's frame type gives a nested field its shape or null.
+* ``ROUTING_KEYS``: the stamps the web interface and the server write into a frame beside its
+  payload, the chat (``sessionId``) and the room (``roomId``) it belongs to. Recorded in the
+  snapshot (``routing_keys``), so a removed one is a break, and generated into the
+  TypeScript as an optional key of every frame type.
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -73,7 +76,9 @@ a guard cannot read. A framework live view's nested shapes, once declared, sit b
 ``VAF_LIVE_VIEW_FIELDS`` in vaf/core, and ``PAYLOAD_SHAPES`` becomes a union of the two, as
 ``PAYLOAD_FIELDS`` is. The value types of a field (text, number) are not declared: a keyed
 type already turns a stray or a dropped read into an error, the class these declarations
-catch. The frames whose ``reason`` is already a token (``learn_denied``,
+catch; the generated frame types carry every value as ``WireValue``, so a read of a field a
+declared frame does not carry fails to compile and a value stays the reader's to check. The
+frames whose ``reason`` is already a token (``learn_denied``,
 ``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``,
 ``tts_state``, and ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that
 token and carry no ``code``, because a second name for the same answer would add nothing a
@@ -178,7 +183,7 @@ SERVER_OWN_TYPES = frozenset({
 # The payload fields of the frames the server builds itself that a page rebuilds field by
 # field: exactly the keys the server's own producers build, without the routing stamp the
 # server writes into some of them itself (`sessionId` of `workflow_run_state`, `chat_wait`,
-# `document_preview_wait` and `history_update`), which no set holds. A field added here is
+# `document_preview_wait` and `history_update`), which no set holds (ROUTING_KEYS). A field added here is
 # forwarded by its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx for
 # `voice_call_wait`) in the same change (tests/test_frame_payload_fields.py fails until it
 # is). The four waiting places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`,
@@ -213,6 +218,14 @@ PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
     "history_update": MappingProxyType({"chatWait": "chat_wait_place"}),
 })
 
+# The routing stamps the web interface and the server write into a frame beside its payload:
+# the chat (`sessionId`) and the room (`roomId`) it belongs to. Any frame may carry them, and
+# no declared payload field set or shape holds one (tests/test_frame_payload_fields.py). The
+# per-type stamps of docs/EMBEDDING.md (`turnId`, `timestamp`) sit on types whose fields are
+# not declared. Generated into web/lib/wsProtocol.ts (ROUTING_KEYS, an optional key of every
+# frame type) and recorded in the snapshot's `routing_keys`.
+ROUTING_KEYS = frozenset({"roomId", "sessionId"})
+
 SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES
 
 # The speakers of a `new_log` line the web UI shows in the chat's live step line: a line is a
@@ -228,8 +241,8 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
 
 # The payload fields of the frames a page rebuilds field by field: the framework's live views
 # and events and the server's own frames, each value its declaration's own set (the three key
-# sets are disjoint). Generated into web/lib/wsProtocol.ts (`PAYLOAD_FIELDS`, `DeclaredView`)
-# and recorded in the snapshot's `payload_fields`.
+# sets are disjoint). Generated into web/lib/wsProtocol.ts (`PAYLOAD_FIELDS`, `DeclaredView`,
+# and the frame types `PayloadFrame` and `ServerFrame`) and recorded in the snapshot's `payload_fields`.
 PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     **VAF_LIVE_VIEW_FIELDS, **VAF_EVENT_FIELDS, **SERVER_OWN_PAYLOAD_FIELDS,
 })

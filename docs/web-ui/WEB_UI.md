@@ -1251,7 +1251,10 @@ The table behind it is `vaf/harness/ws_protocol.py`, and this UI reads it as gen
 TypeScript (`web/lib/wsProtocol.ts`). That file also carries the declared payload fields of the
 frames the page rebuilds field by field, and the Sub-Agent window's state types, the page's
 learn state and its maintenance banner are checked against them (`DeclaredView`): a field VAF
-sends that the page does not pass on fails the build.
+sends that the page does not pass on fails the build. Every /ws listener of this UI types the
+frames it receives with the generated `ServerFrame`, so reading a field VAF does not send, a
+key a nested object does not have, or handling a message type VAF never sends fails the build
+too; values stay untyped (`WireValue`).
 
 ## Configuration
 

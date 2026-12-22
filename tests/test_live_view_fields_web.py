@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""`DeclaredView` from the generated web/lib/wsProtocol.ts, checked by the app's own TypeScript.
+"""`DeclaredView` and `ServerFrame` from the generated web/lib/wsProtocol.ts, checked by the
+app's own TypeScript.
 
 The web UI writes the state types of the frames it rebuilds field by field as
 `DeclaredView<'<type>', {...}>` against the declared payload fields (vaf/harness/ws_protocol.py,
@@ -12,9 +13,21 @@ and accepts the exact type: a scratch .ts per case beside a copy of the generate
 program with the app's strict settings, the diagnostics counted per case. Skipped without node
 or web/node_modules/typescript (the pattern of tests/test_step_line_web.py).
 
+Every /ws listener types its frame as `ServerFrame`: a declared type's member has exactly its
+declared fields and the routing keys, each optional and untyped (`WireValue`), a declared nested
+field its shape or null, and every other registered type is open. The `frame_*` cases prove it
+accepts the reads the page makes and refuses a stray read, through an alias too, a stray nested
+key, an unguarded nested read and a head for a type the registry does not know.
+
 MUTATIONS, each turns the named case red:
 - drop the `never` half of DeclaredView in the generated file -> the `extra` cases;
-- drop the `{ [K in PayloadField<T>]: unknown }` half -> the `missing` and `optional` cases.
+- drop the `{ [K in PayloadField<T>]: unknown }` half -> the `missing` and `optional` cases;
+- drop `& { [K in RoutingKey]?: WireValue }` from PayloadFrame -> `frame_exact` (three TS2339);
+- make PayloadValue always WireValue -> `frame_nested_stray` and `frame_nested_unguarded`;
+- make UndeclaredFrame's `type` a plain `string` -> `frame_unknown_type`, `frame_nested_stray`
+  and `frame_nested_unguarded`;
+- drop the `| null` of a nested field -> `frame_nested_unguarded` (18048 instead of 18049);
+- make the declared fields required -> `frame_nested_unguarded` (18047).
 """
 import json
 import shutil
@@ -82,6 +95,41 @@ def _cases() -> dict:
     return {name: head + body for name, body in cases.items()}
 
 
+_FRAME_HEAD = ("import { type ServerFrame } from './wsProtocol';\n"
+               "declare function show(x: unknown): void;\n"
+               "declare const data: ServerFrame;\n")
+
+
+def _frame_cases() -> dict:
+    """Case name -> (TypeScript source, the diagnostic codes it must give)."""
+    exact = (
+        "show(data.sessionId); show(data.roomId);\n"
+        "if (data.type === 'chat_wait') {\n"
+        "    show(data.position); show(data.eta_ms); show(data.waited_ms); show(data.more);\n"
+        "    show(data.sessionId);\n"
+        "}\n"
+        "if (data.type === 'history_update') {\n"
+        "    show(data.chatWait?.position); show(data.chatWait?.eta_ms); show(data.chatWait?.more);\n"
+        "    show(data.messages); show(data.autoLoad);\n"
+        "}\n"
+        "if (data.type === 'error') { show(data.code); show(data.command); show(data.message); }\n"
+        "let parsed: ServerFrame;\n"
+        "parsed = JSON.parse('{}');\n"
+        "show(parsed);\n")
+    cases = {
+        "frame_exact": (exact, []),
+        "frame_stray": ("if (data.type === 'chat_wait') { show(data.waited); }\n", [2339]),
+        "frame_alias": ("if (data.type === 'chat_wait') { const d = data; show(d.waited); }\n",
+                        [2339]),
+        "frame_nested_stray": ("if (data.type === 'history_update') "
+                               "{ show(data.chatWait?.waited_ms); }\n", [2339]),
+        "frame_nested_unguarded": ("if (data.type === 'history_update') "
+                                   "{ show(data.chatWait.position); }\n", [18049]),
+        "frame_unknown_type": ("if (data.type === 'no_such_frame') { show(data); }\n", [2367]),
+    }
+    return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
+
+
 @pytest.fixture(scope="module")
 def diagnostics(tmp_path_factory) -> dict:
     if shutil.which("node") is None or not _TS.is_dir():
@@ -89,7 +137,9 @@ def diagnostics(tmp_path_factory) -> dict:
     folder = tmp_path_factory.mktemp("declared_view")
     shutil.copyfile(PROTOCOL, folder / "wsProtocol.ts")
     files = []
-    for name, source in _cases().items():
+    sources = dict(_cases())
+    sources.update({name: source for name, (source, _codes) in _frame_cases().items()})
+    for name, source in sources.items():
         path = folder / f"{name}.ts"
         path.write_bytes(source.encode("utf-8"))
         files.append(str(path))
@@ -123,3 +173,12 @@ def test_a_setter_literal_that_drops_a_field_fails(diagnostics, name) -> None:
     declared field out of it is a compile error."""
     codes = diagnostics[f"{name}.ts"]
     assert len(codes) == 1 and codes[0] in (2322, 2345, 2741), codes
+
+
+@pytest.mark.parametrize("name", sorted(_frame_cases()))
+def test_the_frame_type_accepts_and_refuses(diagnostics, name) -> None:
+    """`frame_exact` compiles; each other case gives exactly its one diagnostic: a stray read
+    (TS2339, also through an alias and in a nested object), an unguarded read of a nested
+    object that may be null (TS18049), a head for an unregistered type (TS2367)."""
+    expected = _frame_cases()[name][1]
+    assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]

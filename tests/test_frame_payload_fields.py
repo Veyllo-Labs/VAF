@@ -3,8 +3,9 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The declared payload fields of the frames beyond the live views, pinned across every copy.
 
-web/app/page.tsx rebuilds a frame key by key from `data` (typed `any`): a field a producer adds
-and the rebuild does not copy is no error anywhere, it is absent. That is how the confirmation
+web/app/page.tsx rebuilds a frame key by key from `data`, typed by the generated `ServerFrame`,
+whose values are untyped: the type refuses a stray read, but a field a producer adds and the
+rebuild does not copy is no error anywhere, it is absent. That is how the confirmation
 dialog's redaction notes once never reached the dialog. The live views are pinned in
 tests/test_live_view_wire_types.py; this file pins the other frames whose producers build
 literal payloads:
@@ -40,7 +41,7 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _module_def,
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _module_def,
                           _nested_reads_of, _nested_unreadable_of, _trees, followed_builders,
                           frame_producers, nested_sources, page_nested_reads,
                           page_nested_unreadable, page_reads, page_unreadable, producer_callees,
@@ -48,6 +49,7 @@ from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, ROUTING_KEYS, _module_
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 from vaf.harness import ws_protocol
+from vaf.harness.ws_protocol import ROUTING_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT_BRIDGE = ROOT / "vaf" / "cli" / "tui_app" / "agent_bridge.py"
@@ -273,7 +275,98 @@ def test_no_declared_set_holds_a_routing_key() -> None:
                for kind, fields in ws_protocol.PAYLOAD_FIELDS.items() if fields & ROUTING_KEYS}
     assert not stamped, (
         f"declared payload fields hold routing keys: {stamped}. The stamp is added by the web "
-        "interface or the server (tests/_page_frames.py ROUTING_KEYS); remove it from the set")
+        "interface or the server (ROUTING_KEYS in vaf/harness/ws_protocol.py); remove it from "
+        "the set")
+
+
+_STAMPING_MODULES = ("vaf/harness/web_interface.py", "vaf/harness/web_server.py")
+
+
+def _stored_string_keys(rel: str) -> set:
+    """The string keys `rel` stores by subscript, `<x>["<key>"] = ...`."""
+    keys = set()
+    for node in ast.walk(ast.parse((ROOT / rel).read_bytes())):
+        targets = node.targets if isinstance(node, ast.Assign) else (
+            [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
+        for target in targets:
+            if (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                    and isinstance(target.slice.value, str)):
+                keys.add(target.slice.value)
+    return keys
+
+
+def test_the_routing_keys_are_registered() -> None:
+    """The routing stamps are one registry entry, which the generated frame types, the
+    snapshot and these guards all read, and each is a stamp the web interface or the server
+    really writes. MUTATIONS: add "turnId" to ROUTING_KEYS - red; put a local ROUTING_KEYS back
+    into tests/_page_frames.py - red; rename every `roomId` store of web_interface.py and
+    web_server.py (five) to `room_id` - red."""
+    import _page_frames
+
+    assert ws_protocol.ROUTING_KEYS == frozenset({"roomId", "sessionId"})
+    assert _page_frames.ROUTING_KEYS is ws_protocol.ROUTING_KEYS, (
+        "tests/_page_frames.py holds a ROUTING_KEYS of its own; import the registry's")
+    stored = set().union(*(_stored_string_keys(rel) for rel in _STAMPING_MODULES))
+    dead = sorted(ws_protocol.ROUTING_KEYS - stored)
+    assert not dead, (
+        f"ROUTING_KEYS names {dead}, which neither {' nor '.join(_STAMPING_MODULES)} stores "
+        "into a frame; remove the dead stamp from vaf/harness/ws_protocol.py")
+
+
+# A cast or a non-null assertion of the frame (`data as any`, `data!.x`), which would hand a
+# read past the generated frame type; `data !== x` and `data != x` are comparisons.
+_FRAME_CAST = re.compile(r"(?<![\w$.])data\s*(?:as\b|!(?!=))")
+# A typed binding of the whole frame (`const d: T = data;`), a view the dispatch does not narrow.
+_FRAME_VIEW = re.compile(r"(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*:\s*([^=;]+?)\s*=\s*"
+                         r"data\s*;")
+# Each listener's handler: from its head to the end of the code that dispatches on the frame.
+_LISTENER_SLICES = {
+    "web/app/page.tsx": ("        const handleFrame = (data: HandledFrame) => {",
+                         "        socket.onclose = () => {"),
+    "web/components/VoiceCallLayer.tsx": ("        const handler = (ev: MessageEvent) => {",
+                                          "        ws.addEventListener('message', handler);"),
+    "web/components/VoiceEnrollmentCall.tsx": ("        const handler = (ev: MessageEvent) => {",
+                                               "        ws.addEventListener('message', handler);"),
+}
+
+
+def _listener_slice(rel: str) -> str:
+    src = (ROOT / rel).read_text(encoding="utf-8")
+    start, end = _LISTENER_SLICES[rel]
+    assert src.count(start) == 1, f"anchor lost: {rel} {start.strip()!r}"
+    begin = src.index(start)
+    assert src.find(end, begin) != -1, f"anchor lost: {rel} {end.strip()!r}"
+    return src[begin:src.index(end, begin)]
+
+
+def test_every_listener_types_its_frames() -> None:
+    """Every /ws listener types its frame with the generated `ServerFrame`, so a read of a
+    field a declared frame does not carry fails `npm run build`, and no cast hands a read past
+    it. The one untyped view is the room worker card's, the single read across frame types
+    before the dispatch narrows the frame. MUTATIONS: revert VoiceEnrollmentCall.tsx's frame to
+    `let data: any;` - red; add `const d = data as any;` in a page branch - red; add a second
+    `const v: Record<string, WireValue> = data;` to the page's handler - red; revert the
+    handler head to `(data: any)` - red."""
+    assert set(_LISTENER_SLICES) == set(_socket_consumers()), (
+        "the /ws listeners changed (SOCKET_CONSUMERS in scripts/wire_contract.py); name the new "
+        "listener's handler in _LISTENER_SLICES and type its frame with ServerFrame")
+    for rel in sorted(_LISTENER_SLICES):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert src.count("let data: ServerFrame;") == 1, (
+            f"{rel} does not type its frame as `let data: ServerFrame;` exactly once")
+        assert not re.search(r"let data\s*:\s*any\b", src), f"{rel} types a frame as `any`"
+        body = _listener_slice(rel)
+        casts = [match.group(0) for match in _FRAME_CAST.finditer(body)]
+        assert not casts, f"{rel}'s handler casts the frame ({casts}); read it as its type allows"
+        views = [match.group(1) for match in _FRAME_VIEW.finditer(body)]
+        expected = ["Record<string, WireValue>"] if rel == "web/app/page.tsx" else []
+        assert views == expected, (
+            f"{rel}'s handler binds the frame to the typed views {views}, expected {expected}: "
+            "the room worker card's is the only read across frame types; read a declared "
+            "frame inside its branch, where the dispatch narrows it")
+    page = PAGE.read_text(encoding="utf-8")
+    assert page.count("type HandledFrame = ServerFrame & { replay?: boolean };") == 1
+    assert page.count("const handleFrame = (data: HandledFrame) => {") == 1
 
 
 # ── the nested objects ──────────────────────────────────────────────────────
@@ -617,12 +710,12 @@ _NESTED_FIELDS = sorted((kind, field) for kind, inner in _NESTED.items() for fie
 
 @pytest.mark.parametrize("kind,field", _NESTED_FIELDS)
 def test_the_page_reads_every_nested_field(kind: str, field: str) -> None:
-    """MUTATION: delete `data.chatWait.more` from the history_update branch - red."""
+    """MUTATION: delete `data.chatWait?.more` from the history_update branch - red."""
     shape = _SHAPES[_NESTED[kind][field]]
     missing = shape - page_nested_reads(kind, field)
     assert not missing, (
         f"{_reader_rel(kind)}'s {kind} branch does not read {sorted(missing)} of "
-        f"data.{field}: the rebuild drops them. Read each one as data.{field}.<key>")
+        f"data.{field}: the rebuild drops them. Read each one as data.{field}?.<key>")
 
 
 @pytest.mark.parametrize("kind,field", _NESTED_FIELDS)
@@ -632,7 +725,7 @@ def test_the_page_reads_only_nested_fields(kind: str, field: str) -> None:
     unreadable = page_nested_unreadable(kind, field)
     assert not unreadable, (
         f"{_reader_rel(kind)}'s {kind} branch reads data.{field} in a way whose key cannot "
-        f"be named ({unreadable}); read each key as data.{field}.<key>, and do not alias it")
+        f"be named ({unreadable}); read each key as data.{field}?.<key>, and do not alias it")
     stray = page_nested_reads(kind, field) - _SHAPES[_NESTED[kind][field]]
     assert not stray, (
         f"{_reader_rel(kind)}'s {kind} branch reads {sorted(stray)} of data.{field}, which "

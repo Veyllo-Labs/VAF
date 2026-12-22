@@ -268,7 +268,7 @@ def test_replayed_frames_are_quiet(guard):
 
 def test_the_replay_goes_through_the_one_dispatch():
     src = _page()
-    assert "const handleFrame = (data: any) => {" in src
+    assert "const handleFrame = (data: HandledFrame) => {" in src
     assert "handleFrame(data);" in _between(src, "socket.onmessage = (event) => {", "socket.onclose")
     # Never a replay inside a replay. A replayed message_complete (a turn that ended and is not
     # stored yet) is quiet by the guards above.

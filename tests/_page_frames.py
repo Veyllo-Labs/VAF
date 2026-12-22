@@ -4,8 +4,10 @@
 """The frames web/app/page.tsx rebuilds field by field, as the field guards read them.
 
 Two halves of one contract written in two languages: a producer under vaf/ builds a frame's
-payload, and page.tsx copies it key by key from `data` (typed `any`), so a key one side adds and
-the other does not carry is no error anywhere. The guards that pin both halves to the declared
+payload, and page.tsx copies it key by key from `data`, typed by the generated `ServerFrame`
+(web/lib/wsProtocol.ts), whose values are untyped. The type refuses a stray read; a dropped read
+is seen only here, so a key a producer adds and the page does not carry is no error anywhere
+else. The guards that pin both halves to the declared
 payload fields (tests/test_live_view_wire_types.py for the live views,
 tests/test_frame_payload_fields.py for the other frames) share this module:
 
@@ -22,6 +24,8 @@ import ast
 import functools
 import re
 from pathlib import Path
+
+from vaf.harness.ws_protocol import ROUTING_KEYS
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
@@ -186,11 +190,9 @@ def _unreadable_of(text: str) -> list:
     return [match.group(0) for match in _UNREADABLE.finditer(_code_text(text))]
 
 
-# The routing stamps of the web interface and the server: no declared set holds one
-# (tests/test_frame_payload_fields.py), and a server's own frame that stamps one itself
-# (`workflow_run_state`) is checked without it.
-ROUTING_KEYS = frozenset({"sessionId", "roomId"})
-# What a page branch may read beside the declared fields: the routing stamps and the page's
+# What a page branch may read beside the declared fields: the routing stamps of the web
+# interface and the server (the registry's ROUTING_KEYS, which no declared set holds; a server's
+# own frame that stamps one itself, `workflow_run_state`, is checked without it) and the page's
 # own marker for a replayed frame.
 PAGE_EXTRAS = ROUTING_KEYS | {"replay"}
 

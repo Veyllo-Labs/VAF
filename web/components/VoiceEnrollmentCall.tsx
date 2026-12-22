@@ -8,6 +8,7 @@ import { useTranslations } from 'next-intl';
 import { toWav16k } from '@/lib/wav';
 import { AgentAvatar, type AvatarMode } from '@/components/AgentAvatar';
 import { useLocaleStore } from '@/lib/localeStore';
+import type { ServerFrame } from '@/lib/wsProtocol';
 
 // ── Voice-profile enrollment as a LIVE CALL ──
 // The first use case of the call surface: the agent asks casual questions,
@@ -212,7 +213,7 @@ export function VoiceEnrollmentCall({ open, ws, displayName, onClose }: Props) {
     useEffect(() => {
         if (!open || !ws) return;
         const handler = (ev: MessageEvent) => {
-            let data: any;
+            let data: ServerFrame;
             try { data = JSON.parse(ev.data); } catch { return; }
             if (data.type === 'speaker_enroll_tts') {
                 pendingTts.current?.(data.audio || null);

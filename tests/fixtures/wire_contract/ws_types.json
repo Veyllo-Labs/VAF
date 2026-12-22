@@ -127,7 +127,7 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes and payload_nested (their declared nested objects) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes and payload_nested (their declared nested objects) and routing_keys (the stamps that route a frame to its chat or room) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",
@@ -327,6 +327,10 @@
   ]
  },
  "protocol_version": 1,
+ "routing_keys": [
+  "roomId",
+  "sessionId"
+ ],
  "server_to_client": {
   "handled_by_the_web_ui": [
    "agent_message_append",

@@ -852,13 +852,14 @@ def test_flow_doc_states_version_and_codes():
     rows = set(re.findall(r"^\|\s*`([a-z_]+)`\s*\|", section, re.MULTILINE))
     assert rows == set(ERROR_CODES), sorted(rows ^ set(ERROR_CODES))
     # A stranger's client shows its own words per code: the message is English and not meant to
-    # be matched. The type
-    # lists of the TypeScript are generated, not yet consumed. MUTATION: drop either sentence.
+    # be matched. Of the TypeScript's type lists, the client one is generated, not yet consumed,
+    # and the server one types the listeners' frames. MUTATION: drop either sentence.
     flat = " ".join(section.split())
     assert ("`message` is English, may be reworded in a later version, and is not meant to be "
             "matched") in flat
     assert "shows its own localised text per `code`" in flat
-    assert "the two type lists are generated but not yet consumed" in flat
+    assert "The client type list is generated but not yet consumed" in flat
+    assert "the server type list is what `ServerFrame` is built from" in flat
     # Answer frames and the command an error frame names. MUTATION: drop either bullet - red.
     assert "**Answer frames.** An answer the server builds with an `error` text" in flat
     assert "non-null exactly when `error` is" in flat

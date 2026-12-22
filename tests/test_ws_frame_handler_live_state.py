@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
 
 COMPONENT_START = "function VAFDashboardContent() {"
-HANDLER_START = "        const handleFrame = (data: any) => {"
+HANDLER_START = "        const handleFrame = (data: HandledFrame) => {"
 HANDLER_END = "        socket.onmessage = (event) => {"
 SOCKET_DEPS = "    }, [reconnectAttempt, isAuthenticated, authChecking]);"
 # State names the handler may declare as its own locals. Pinned, not computed: a local that

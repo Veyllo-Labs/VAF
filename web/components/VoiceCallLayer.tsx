@@ -11,6 +11,7 @@ import { AgentAvatar } from '@/components/AgentAvatar';
 import { useVoiceCallStore } from '@/lib/voiceCallStore';
 import { voiceCallAudio } from '@/lib/voiceCallAudio';
 import { useLocaleStore } from '@/lib/localeStore';
+import type { ServerFrame } from '@/lib/wsProtocol';
 
 // ── Live-call controller + agent window ──
 // The voice-agent FIRST LAYER (user-approved design): hands-free mic loop
@@ -589,7 +590,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
     useEffect(() => {
         if (!active || !ws) return;
         const handler = (ev: MessageEvent) => {
-            let data: any;
+            let data: ServerFrame;
             try { data = JSON.parse(ev.data); } catch { return; }
 
             if (data.type === 'voice_call_wait') {

@@ -31,7 +31,7 @@ import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
 import { refusalText } from '@/lib/wsRefusal';
-import type { DeclaredView } from '@/lib/wsProtocol';
+import type { DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
 import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
@@ -5754,7 +5754,10 @@ function VAFDashboardContent() {
         // ONE dispatch for a frame, whoever hands it over: the socket below, and the
         // `live_replay` branch, which feeds a chat's recorded live events through the very
         // same handlers so a replayed event is drawn exactly like a live one.
-        const handleFrame = (data: any) => {
+        // The page marks a recorded frame it hands back from live_replay as `replay`; that
+        // marker never comes over the wire.
+        type HandledFrame = ServerFrame & { replay?: boolean };
+        const handleFrame = (data: HandledFrame) => {
             try {
 
                 // CRITICAL: Filter by session to prevent cross-contamination!
@@ -5815,12 +5818,16 @@ function VAFDashboardContent() {
                         browser_state: 'Browser', learn_state: 'Lernen',
                     };
                     const label = workerLabels[String(data.type)];
+                    // The one read across frame types, before the dispatch narrows the frame:
+                    // the status word of whichever of the six live views this is.
+                    const workerFields: Record<string, WireValue> = data;
                     const rid = typeof data.roomId === 'string' ? data.roomId : '';
                     if (label && rid && roomViewRef.current
                         && rid === roomViewRef.current.room.roomId) {
                         const detail = String(
-                            data.activity || data.stage || data.step || data.task
-                            || data.topic || data.title || data.phase || '',
+                            workerFields.activity || workerFields.stage || workerFields.step
+                            || workerFields.task || workerFields.topic || workerFields.title
+                            || workerFields.phase || '',
                         ).trim();
                         setRoomLiveWorker({ label, status: detail || `${label} läuft`,
                                             at: Date.now() });
@@ -7479,8 +7486,8 @@ function VAFDashboardContent() {
                     const historyWaitPosition = data.chatWait ? (Number(data.chatWait.position) || 0) : 0;
                     setChatWait(historyWaitPosition > 0 && data.sessionId
                         ? { sessionId: data.sessionId, position: historyWaitPosition,
-                            etaMs: typeof data.chatWait.eta_ms === 'number' ? data.chatWait.eta_ms : null,
-                            more: data.chatWait.more === true }
+                            etaMs: typeof data.chatWait?.eta_ms === 'number' ? data.chatWait?.eta_ms : null,
+                            more: data.chatWait?.more === true }
                         : null);
                     // New Chat reaches a new session only through here, past handleSessionSwitch.
                     if (data.sessionId !== prevSessionId) {
@@ -8376,7 +8383,7 @@ function VAFDashboardContent() {
         };
         socket.onmessage = (event) => {
             if (reloadingRef.current) return;
-            let data: any;
+            let data: ServerFrame;
             try { data = JSON.parse(event.data); } catch (e) { console.error(e); return; }
             // The connection's first frame says whose it is. Another account than this page
             // load's first connect: reload before anything else of this socket is applied.

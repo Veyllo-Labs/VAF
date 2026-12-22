@@ -306,8 +306,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   only their icons there, so the close button stays in view.
 - The visibility choice in the skill and custom tool editors, and the custom tool editor
   itself, now show all of their text in the interface language; only the starting code of a
-  new tool stays in English. The admin choice reads "Admins only" in both editors, because
-  every admin account sees such a skill or tool. The name error says which characters a tool
+  new tool stays in English. The row that limits a skill or custom tool to administrators
+  now reads "Admins only" in both editors instead of "Only me (admin)", because it is not
+  tied to the one account that made it. The name error says which characters a tool
   name may contain, and the close buttons of the editor and of the user list are named for
   screen readers. In the light theme, the visibility choices in the custom tool editor's side
   panel are now readable.

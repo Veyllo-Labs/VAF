@@ -2761,7 +2761,7 @@
         "toolNameHint": "(a부터 z까지의 소문자, 숫자, _. 예: my_tool)",
         "nameInvalid": "이름에는 a부터 z까지의 소문자, 숫자, _만 쓸 수 있고 첫 글자는 영문자여야 해요. 예: my_tool",
         "bundle": "그룹",
-        "bundleHint": "원하는 이름을 입력하거나 제안된 이름을 고르세요. 내가 만든 도구는 항상 자체 그룹에 들어가고, VAF에 포함된 그룹에는 들어가지 않아요.",
+        "bundleHint": "원하는 이름을 입력하거나 제안된 이름을 고르세요. 내가 만든 도구는 항상 사용자 지정 그룹 아래에 표시되고, VAF에 포함된 그룹 아래에는 표시되지 않아요.",
         "bundlePlaceholder": "없음(‘{group}’ 아래에 표시)",
         "visibility": "공개 범위",
         "deleteConfirm": "<tool>{name}</tool> 도구를 삭제할까요? 이 작업은 되돌릴 수 없어요.",
@@ -2928,7 +2928,7 @@
     "visibilityPicker": {
       "everyone": "모든 사용자",
       "adminsOnly": "관리자만",
-      "pickDisabledHint": "사용자를 한 명씩 선택하려면 ‘{option}’ 옵션을 끄세요",
+      "pickDisabledHint": "사용자를 한 명씩 선택하려면 ‘{option}’ 옵션을 끄세요.",
       "specificUsers": "특정 사용자",
       "selectedCount": "{count}명 선택됨",
       "noneSelected": "선택한 사용자 없음",

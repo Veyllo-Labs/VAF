@@ -189,6 +189,17 @@ default), 390 x 380 px with it open and 390 x 468 px in create mode. The header 
 `max-md:shrink-0`), so a 40-character tool name truncates and the X stays on the screen; the
 heading's `title` holds the whole name.
 
+The footer is one 56 px row on a desktop, with the server's error beside Cancel and the save
+button. At 390 px the translated labels ("Create Custom Tool", "Änderungen speichern") left the
+error a 66 px column: five lines in 56 px, with "No BaseTool subclass found in the code." cut
+off at the screen's edge. Below `md` the footer now wraps (`max-md:h-auto max-md:min-h-14
+max-md:flex-wrap max-md:gap-y-2 max-md:py-2 max-md:px-4`), the error column takes a row of its
+own (`max-md:mr-0 max-md:basis-full`) and the buttons stay on the right (`max-md:ml-auto`).
+Measured at 390 px in English, German and Thai, the error is one line 358 px wide and the
+footer 77 px. Without an error the column is gone (`max-md:empty:hidden`, kept behind its prefix
+so an empty column still holds the buttons to the right on a desktop) and the footer stays
+56 px.
+
 A phone held sideways is below `md` too, and short: at 568x320 the body between the header and
 the footer is 200 px, and the rows above the code (Bundle, Undo/Redo, the name field in create
 mode) plus the Visibility panel took all of it, leaving the editor 0 px. So the code keeps a

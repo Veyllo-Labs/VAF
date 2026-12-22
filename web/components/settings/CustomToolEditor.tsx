@@ -428,9 +428,12 @@ export default function CustomToolEditor({
         </div>
 
         {/* ── Footer ─────────────────────────────────────────────────────── */}
-        <div className="h-14 border-t border-white/10 flex items-center justify-between px-6 shrink-0 bg-[#1e1e1e]">
+        {/* Below md the footer wraps: a backend error takes a row of its own above the buttons,
+            which the longer translated labels left a 66 px column on a 390 px screen. Without an
+            error the column is gone and the footer keeps its 56 px. */}
+        <div className="h-14 border-t border-white/10 flex items-center justify-between px-6 shrink-0 bg-[#1e1e1e] max-md:h-auto max-md:min-h-14 max-md:flex-wrap max-md:gap-y-2 max-md:py-2 max-md:px-4">
           {/* Backend error message */}
-          <div className="flex-1 mr-4">
+          <div className="flex-1 mr-4 max-md:mr-0 max-md:basis-full max-md:empty:hidden">
             {backendError && (
               <p className="text-xs text-red-400 flex items-center gap-1">
                 <AlertCircle size={12} />
@@ -440,7 +443,7 @@ export default function CustomToolEditor({
           </div>
 
           {/* Action buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-md:ml-auto">
             <button
               onClick={onClose}
               className="px-4 py-2 text-sm text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"

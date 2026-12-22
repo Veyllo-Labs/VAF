@@ -154,10 +154,12 @@ export default function UserVisibilityPicker({
             ? 'w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-white/10 text-sm hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors'
             : 'w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-black/10 dark:border-white/10 text-sm hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors'}
         >
-          <span className="flex items-center gap-2">
+          {/* A button centres its text, so a label or count that wraps in a narrow column would
+              read centred; text-left starts each line at the left. A line that fits does not move. */}
+          <span className="flex items-center gap-2 text-left">
             <Users size={14} /> {tPicker('specificUsers')}
           </span>
-          <span className="flex items-center gap-1 text-xs opacity-70">
+          <span className="flex items-center gap-1 text-xs opacity-70 text-left">
             {namedCount === 0 ? tPicker('noneSelected') : tPicker('selectedCount', { count: namedCount })}
             <ChevronRight size={13} />
           </span>

@@ -157,12 +157,21 @@ def test_both_namespaces_have_their_keys_in_every_language():
 def test_the_copy_says_what_the_code_does():
     """`shared_with: []` admits every admin account, and VAF has several, so no value says
     "Only me"; the name rule is spelled out as the editor checks it (`^[a-z][a-z0-9_]*$`), not
-    named "snake_case"; and the one admin row is the same in both editors, so the prop that let
-    them word it differently is gone. MUTATION: restore "Only me (admin)" in en - red."""
+    named "snake_case"; the one admin row is the same in both editors, so the prop that let
+    them word it differently is gone; and the bundle hint promises only what the loader does: a
+    tool without a bundle shares the one `custom` bundle with the others, so no tool is promised
+    a bundle of its own. MUTATIONS: restore "Only me (admin)" in en, or "Your tools always get a
+    bundle of their own" - red."""
     en = _catalogue("en")
     for namespace in NAMESPACES:
         for key, text in _dig(en, namespace).items():
-            assert not re.search(r"(?i)only me|snake_case", text), (namespace, key, text)
+            assert not re.search(r"(?i)only me|snake_case|of their own", text), (namespace, key, text)
+    assert "under a custom bundle" in _dig(en, "modals.tools.editor")["bundleHint"]
+    # The editor writes "general" for an empty field; the loader moves both into the shared
+    # custom bundle and a named one into the custom namespace.
+    from vaf.core.tool_contract import namespaced_custom_category
+    assert namespaced_custom_category("general") == namespaced_custom_category(None) == "custom"
+    assert namespaced_custom_category("github") == "custom_github"
     assert _dig(en, "modals.visibilityPicker")["adminsOnly"] == "Admins only"
     for path in (PICKER, EDITOR, SKILLS):
         assert "adminOnlyLabel" not in _src(path), path.name
@@ -185,6 +194,19 @@ def test_the_identifiers_survive_in_every_language():
             for literal in literals:
                 assert literal in editor[key], (locale, key, literal)
             assert "my-tool" not in editor[key], (locale, key)
+
+
+def test_the_disabled_hint_ends_as_its_language_writes_a_sentence():
+    """The hint on the disabled "Specific users" button is an explanatory sentence: Japanese and
+    Korean end one with a period (JA glossary rule 4, KO glossary rule 7), the other languages
+    write it like a tooltip, without one. MUTATION: drop the period of ko `pickDisabledHint` - red."""
+    ends = {"ja": "。", "ko": "."}
+    for locale in LOCALES:
+        hint = _dig(_catalogue(locale), "modals.visibilityPicker")["pickDisabledHint"]
+        if locale in ends:
+            assert hint.endswith(ends[locale]), (locale, hint)
+        else:
+            assert not hint.endswith((".", "。")), (locale, hint)
 
 
 # ── names ───────────────────────────────────────────────────────────────────────────
@@ -422,14 +444,17 @@ def test_the_picker_and_both_editors_render_in_the_interface_language(locale):
 
 
 # Every class the picker draws in its default mode, in render order, as it drew them before the
-# dark surface existed: closed with Everyone, then the popup with two users and one picked.
+# dark surface existed: closed with Everyone, then the popup with two users and one picked. The
+# one addition is `text-left` on the button's two spans, so a label or count that wraps in a
+# narrow column reads from the left rather than centred; a line that fits is as wide as its
+# text, so it does not move.
 _ROW = "flex items-center gap-2 cursor-pointer select-none"
 _BUTTON = ("w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-black/10 "
            "dark:border-white/10 text-sm hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40 "
            "disabled:cursor-not-allowed transition-colors")
 _ACCENT = "accent-emerald-600 dark:accent-[#d9d9d9]"
 _INLINE = ["space-y-2", _ROW, _ACCENT, "text-sm", _ROW, _ACCENT, "text-sm", _BUTTON,
-           "flex items-center gap-2", "flex items-center gap-1 text-xs opacity-70"]
+           "flex items-center gap-2 text-left", "flex items-center gap-1 text-xs opacity-70 text-left"]
 _POPUP = [
     "fixed inset-0 z-[95] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm",
     "w-[26rem] max-w-full rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#252526] "
@@ -459,10 +484,11 @@ def _classes(markup):
 
 
 def test_the_picker_keeps_its_classes_and_sets_a_light_ink_on_a_dark_surface():
-    """In its default mode the picker draws every class it drew before, so the skill editor does
-    not change; the popup is the same in both modes. On the dark surface the rows carry a light
+    """In its default mode the picker draws every class it drew before (and `text-left` on the
+    button's two spans), so the skill editor does not change; the popup is the same in both modes. On the dark surface the rows carry a light
     ink that the theme does not fold (`text-gray-50..300`, `text-white`) and white hairlines.
-    MUTATIONS: make the dark branch's ink `text-gray-900`, or add a class to the popup panel - red."""
+    MUTATIONS: make the dark branch's ink `text-gray-900`, add a class to the popup panel, or drop
+    `text-left` from the count - red."""
     out = _render("en")
     closed, popup = out["picker"][0], out["picker"][2]
     assert _classes(closed) == _INLINE, _classes(closed)

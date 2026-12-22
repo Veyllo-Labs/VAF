@@ -479,7 +479,6 @@ def keys_not_drawn(src, namespace_keys, handler_only=(), header_key=None):
     return unused, undrawn
 
 
-
 # ── What a rendered window shows, and the English it may still hold ─────────────────────
 #
 # The render tests of the cleared windows read the markup the way a reader meets it and look

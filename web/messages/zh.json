@@ -2761,7 +2761,7 @@
         "toolNameHint": "（小写字母 a 到 z、数字和 _，例如 my_tool）",
         "nameInvalid": "名称只能包含小写字母 a 到 z、数字和 _，并且必须以字母开头，例如 my_tool。",
         "bundle": "分组",
-        "bundleHint": "可以输入任意名称，也可以选择建议的名称。你的工具总会有自己的分组，不会放进 VAF 自带的分组。",
+        "bundleHint": "可以输入任意名称，也可以选择建议的名称。你的工具总是列在自定义分组下，不会列在 VAF 自带的分组下。",
         "bundlePlaceholder": "无（列在“{group}”下）",
         "visibility": "可见范围",
         "deleteConfirm": "删除 <tool>{name}</tool>？此操作无法撤销。",

@@ -31,7 +31,11 @@ MUTATIONS, each turns the named test red:
 - put `max-md:min-h-0` back on the code column -> test_tool_editor_code_keeps_a_floor_on_a_short_screen;
 - add a bare `min-w-0` to the file-name span -> test_desktop_class_strings_unchanged;
 - add a bare `min-h-0` to the Monaco wrapper -> test_desktop_class_strings_unchanged;
-- remove `px-6` from the editor header -> test_desktop_class_strings_unchanged.
+- remove `px-6` from the editor header -> test_desktop_class_strings_unchanged;
+- drop `max-md:flex-wrap` from the editor footer -> test_tool_editor_footer_gives_an_error_its_own_row_on_a_phone;
+- write `empty:hidden` without its prefix -> test_tool_editor_footer_gives_an_error_its_own_row_on_a_phone;
+- drop `max-md:ml-auto` from the button group -> test_tool_editor_footer_gives_an_error_its_own_row_on_a_phone;
+- add a bare `flex-wrap` to the editor footer -> test_desktop_class_strings_unchanged.
 """
 import re
 from pathlib import Path
@@ -81,6 +85,9 @@ _EDITOR_BODY = "{/* ── Body"
 _EDITOR_LEFT = "{/* Left: name input"
 _EDITOR_SIDE = "{/* Right sidebar"
 _EDITOR_CODE = "{/* Monaco code editor"
+_EDITOR_FOOTER = "{/* ── Footer"
+_EDITOR_ERROR = "{/* Backend error message */}"
+_EDITOR_ACTIONS = "{/* Action buttons */}"
 
 
 def _close_button(src: str) -> str:
@@ -169,6 +176,23 @@ def test_tool_editor_code_keeps_a_floor_on_a_short_screen():
     assert {"max-md:min-h-[10rem]", "max-md:[contain:size]"} <= set(code)
 
 
+def test_tool_editor_footer_gives_an_error_its_own_row_on_a_phone():
+    """At 390 px the translated button labels left the server's error a 66 px column, five lines
+    in the 56 px footer and cut off at the screen's edge. Below `md` the footer wraps, the error
+    takes a row of its own above the buttons, and without an error the column is gone, so the
+    footer keeps its 56 px. `empty:hidden` stays behind `max-md:`: on a desktop an empty column
+    has to keep its place, or the buttons move to the left."""
+    editor = _src(EDITOR)
+    footer = _tokens(_class_after(editor, _EDITOR_FOOTER, "div"))
+    for token in ("max-md:h-auto", "max-md:min-h-14", "max-md:flex-wrap", "max-md:gap-y-2", "max-md:py-2",
+                  "max-md:px-4"):
+        assert token in footer, token
+    error = _tokens(_class_after(editor, _EDITOR_ERROR, "div"))
+    assert {"max-md:mr-0", "max-md:basis-full", "max-md:empty:hidden"} <= set(error), error
+    assert "empty:hidden" not in error, error
+    assert "max-md:ml-auto" in _tokens(_class_after(editor, _EDITOR_ACTIONS, "div"))
+
+
 def test_desktop_class_strings_unchanged():
     """Each touched element minus its max-md:/max-lg: tokens equals its string before the change."""
     viewer = _src(VIEWER)
@@ -190,6 +214,10 @@ def test_desktop_class_strings_unchanged():
         (_class_after(editor, _EDITOR_CODE, "div"), "flex-1 overflow-hidden"),
         (_class_after(editor, _EDITOR_SIDE, "div"),
          "w-64 border-l border-white/10 flex flex-col shrink-0 overflow-y-auto bg-[#252526]"),
+        (_class_after(editor, _EDITOR_FOOTER, "div"),
+         "h-14 border-t border-white/10 flex items-center justify-between px-6 shrink-0 bg-[#1e1e1e]"),
+        (_class_after(editor, _EDITOR_ERROR, "div"), "flex-1 mr-4"),
+        (_class_after(editor, _EDITOR_ACTIONS, "div"), "flex items-center gap-2"),
     ]
     for got, base in expected:
         assert _base(got) == base, got

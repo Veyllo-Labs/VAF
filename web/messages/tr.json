@@ -2761,7 +2761,7 @@
         "toolNameHint": "(a ile z arasındaki küçük harfler, rakamlar ve _, örneğin my_tool)",
         "nameInvalid": "Ad yalnızca a ile z arasındaki küçük harfleri, rakamları ve _ karakterini içerebilir ve bir harfle başlamalıdır, örneğin my_tool.",
         "bundle": "Grup",
-        "bundleHint": "Herhangi bir ad yaz ya da önerilenlerden birini seç. Araçların her zaman kendi grubunu alır, VAF ile gelen bir grubu asla almaz.",
+        "bundleHint": "Herhangi bir ad yaz ya da önerilenlerden birini seç. Araçların her zaman özel bir grupta listelenir, VAF ile gelen bir grupta asla listelenmez.",
         "bundlePlaceholder": "Yok (“{group}” altında listelenir)",
         "visibility": "Görünürlük",
         "deleteConfirm": "<tool>{name}</tool> silinsin mi? Bu işlem geri alınamaz.",

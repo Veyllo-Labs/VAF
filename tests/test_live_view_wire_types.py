@@ -36,8 +36,8 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_UNREAD, _reads_of, _trees, _unreadable_of, frame_producers,
-                          page_reads, page_unreadable)
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _parents, _reads_of, _trees,
+                          _unreadable_of, frame_producers, page_reads, page_unreadable)
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,10 +152,11 @@ def test_one_relay_for_the_live_views() -> None:
 
 # ── the declared payload fields of the live views ───────────────────────────
 #
-# `VAF_LIVE_VIEW_FIELDS` is the field list of the eight views the page rebuilds key by key. Every copy of that list is pinned to it below: the producers (by their
-# literal payload), the page's rebuild (by its `data.<field>` reads), the page's state types
-# (DeclaredView, checked by the TypeScript build and by tests/test_live_view_fields_web.py),
-# the terminal panels' reads and the two docs. The generated TypeScript and the snapshot are
+# `VAF_LIVE_VIEW_FIELDS` is the field list of the eight views the page rebuilds key by key.
+# Every copy of that list is pinned to it below: the producers (by their literal payload), the
+# page's rebuild (by its `data.<field>` reads), the page's state types (DeclaredView, checked
+# by the TypeScript build and by tests/test_live_view_fields_web.py), the terminal panels'
+# reads and the two docs. The generated TypeScript and the snapshot are
 # pinned in tests/test_wire_contract_snapshot.py.
 
 SUBAGENT_WINDOW = ROOT / "web" / "components" / "SubAgentWindow.tsx"
@@ -180,9 +181,6 @@ _DECLARED = {
     "browser_frame_update": {"frame", "timestamp", "url"},
     "browser_step_update": {"line"},
 }
-# What a page branch may read beside the declared fields: the routing stamps of the web
-# interface and the page's own marker for a replayed frame.
-_PAGE_EXTRAS = {"sessionId", "roomId", "replay"}
 # The state view of each declared type in SubAgentWindow.tsx; learn_state lives in the page.
 _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchViewState",
                  "document_state": "DocumentViewState", "librarian_state": "LibrarianViewState",
@@ -332,14 +330,8 @@ def _every_publish_sends(tree: ast.AST, receiver: str, payload: str, anchor: str
                        "a payload the guard does not read can carry any key")
 
 
-_PARENTS: dict = {}
-
-
 def _parent_of(tree: ast.AST, node: ast.AST) -> ast.AST:
-    if id(tree) not in _PARENTS:
-        _PARENTS[id(tree)] = {child: parent for parent in ast.walk(tree)
-                              for child in ast.iter_child_nodes(parent)}
-    return _PARENTS[id(tree)].get(node)
+    return _parents(tree).get(node)
 
 
 def _loads(scope: ast.AST, var: str) -> list:
@@ -578,7 +570,10 @@ def _learn_keys() -> set:
 
 def _screenshot_loop_keys(kind: str):
     """The browser agent's screenshot loop publishes its two views as literals at the call;
-    the generic producer scan reads them, and each publish must be one."""
+    the generic producer scan reads them, and each publish must be one: a site whose keys it
+    cannot read raises there, so none is left out of the union. MUTATION: add
+    `publish(None, "browser_frame_update", payload)` (or the step line's) beside the literal -
+    red, naming the line."""
     rel = "vaf/tools/browser_agent.py"
 
     def keys() -> set:
@@ -654,6 +649,12 @@ _SCAN_ROWS = [
     ("x: data['a-b']", set(), True),
     ("x: {...data}", set(), True),
     ("const { stage } = data;", set(), True),
+    # An alias of the frame: its reads `d.x` are not followed, so it is refused.
+    ("const d: any = data; console.log(d.waited);", set(), True),
+    ("let d = data;", set(), True),
+    ("d = data;", set(), True),
+    ("const ok = data.ok; const two = data?.two;", {"ok", "two"}, False),
+    ("if (x === data) {} if (y == data) {} if (z !== data) {}", set(), False),
     ("x: meta.data.x, y: metadata.y", set(), False),
 ]
 
@@ -673,10 +674,13 @@ def test_the_page_forwards_every_declared_field(kind: str) -> None:
     line of the coder_state branch - red; keep it as `phases: prev.coder?.phases ?? [], //
     data.phases` or with `_s: 'data.phases'` beside it - red; add "elapsed" to the
     declaration and to coder.py's payload but not to the page - red."""
-    missing = set(VAF_LIVE_VIEW_FIELDS[kind]) - PAGE_UNREAD.get(kind, frozenset()) - page_reads(kind)
+    unread = PAGE_UNREAD.get(kind, frozenset())
+    missing = set(VAF_LIVE_VIEW_FIELDS[kind]) - unread - page_reads(kind)
     assert not missing, (
         f"web/app/page.tsx's {kind} branch does not read {sorted(missing)}: the field-by-field "
-        "rebuild drops them, and the window never sees them")
+        "rebuild drops them, and the window never sees them. Read each one in the branch, or, "
+        "when the page deliberately does not show it, list it with the reason in PAGE_UNREAD "
+        "(tests/_page_frames.py)")
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
@@ -687,7 +691,7 @@ def test_the_page_reads_only_declared_fields(kind: str) -> None:
     assert not unreadable, (
         f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
         f"named ({unreadable}); read each field by name")
-    stray = page_reads(kind) - set(VAF_LIVE_VIEW_FIELDS[kind]) - _PAGE_EXTRAS
+    stray = page_reads(kind) - set(VAF_LIVE_VIEW_FIELDS[kind]) - PAGE_EXTRAS
     assert not stray, (
         f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which the producer never "
         "sends; declare it in VAF_LIVE_VIEW_FIELDS (and build it) or drop the read")

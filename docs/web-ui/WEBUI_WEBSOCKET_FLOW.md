@@ -346,11 +346,11 @@ name the snapshot's digest.
   maintenance banner are written as `DeclaredView<'<type>', {...}>`, so a field declared there
   that the page does not forward, makes optional or does not know fails `npm run build`, and
   `tests/test_live_view_wire_types.py` and `tests/test_frame_payload_fields.py` fail without a
-  build (the producers' payloads and the page branch's reads are pinned to the same list). The page reads `WS_PROTOCOL_VERSION` and
-  compares error codes through `WsErrorCode`; it reads the step-list words through
-  `web/lib/stepLine.ts` (`isStepListSource` for the `new_log` handler's step check,
-  `stepLineParts` for the speaker label and the text of the live step line), so no speaker list
-  is typed in the page. The words are no type and no field, so they are not part of the
+  build (the producers' payloads and the page branch's reads are pinned to the same list). The
+  page reads `WS_PROTOCOL_VERSION` and compares error codes through `WsErrorCode`; it reads the
+  step-list words through `web/lib/stepLine.ts` (`isStepListSource` for the `new_log` handler's
+  step check, `stepLineParts` for the speaker label and the text of the live step line), so no
+  speaker list is typed in the page. The words are no type and no field, so they are not part of the
   snapshot's digest; the generated file is still compared byte for byte. Of the rest, the two
   type lists are generated but not yet consumed (sends and handlers typed by them are a later
   step). The page compares the server's version with its own in the `auth_state` branch, before

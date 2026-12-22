@@ -138,13 +138,13 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # The payload fields of the live views the web UI rebuilds field by field: exactly the
 # top-level keys each producer builds, no more and no fewer. The routing fields the web
 # interface stamps on (`sessionId`, `roomId`) are not part of it. A field added here must be
-# forwarded by web/app/page.tsx in the same change: the page's state types are written as
-# `DeclaredView` against this list (generated into web/lib/wsProtocol.ts by
-# scripts/wire_contract.py), so the web build fails until the page carries it, and
-# tests/test_live_view_wire_types.py fails without a build. A removed or renamed field is a
-# break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The other two live
-# views (`subagent_update`, `browser_interactive_state`) declare no fields yet, because their
-# producers pass built or copied dicts that a guard cannot read field by field.
+# forwarded by web/app/page.tsx in the same change: tests/test_live_view_wire_types.py fails
+# until the page branch reads it, and for the views whose page state type is a `DeclaredView`
+# against this list (generated into web/lib/wsProtocol.ts by scripts/wire_contract.py: the
+# five Sub-Agent window views and `learn_state`) the web build fails too. A removed or renamed
+# field is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The
+# other two live views (`subagent_update`, `browser_interactive_state`) declare no fields yet,
+# because their producers pass built or copied dicts that a guard cannot read field by field.
 VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "coder_state": frozenset({
         "activity", "diffs", "fileTree", "git", "guards", "linterOk", "loop", "phases",

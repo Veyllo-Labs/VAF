@@ -26,7 +26,8 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import PAGE, PAGE_UNREAD, frame_producers, page_reads, page_unreadable
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, frame_producers, page_reads,
+                          page_unreadable)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 from vaf.harness import ws_protocol
@@ -57,10 +58,6 @@ _NOT_PRODUCERS = frozenset({
     # the two `gate_required` literals the scan reads (tool_dispatch.py, the store's fallback).
     ("vaf/core/confirmation_store.py", "_notify"),
 })
-
-# What a page branch may read beside the declared fields: the routing stamps of the web
-# interface and the page's own marker for a replayed frame.
-_PAGE_EXTRAS = {"sessionId", "roomId", "replay"}
 
 
 def _declared(kind: str) -> set:
@@ -122,7 +119,9 @@ def test_the_producers_cover_the_declaration(kind: str) -> None:
     assert sites, f"anchor lost: no producer of {kind} under vaf/"
     built = set().union(*(keys for _, keys in sites))
     assert built == _declared(kind), (
-        f"{kind}: declared but built by no producer: {sorted(_declared(kind) - built)}")
+        f"{kind}: declared but built by no producer: {sorted(_declared(kind) - built)}. Remove "
+        "the field from the declaration (a removal is a /ws break: CHANGELOG line, and the page "
+        "stops reading it), or build it in a producer")
 
 
 def test_the_non_producers_are_still_there() -> None:
@@ -137,7 +136,8 @@ def test_the_page_reads_every_declared_field(kind: str) -> None:
     missing = _declared(kind) - PAGE_UNREAD.get(kind, frozenset()) - page_reads(kind)
     assert not missing, (
         f"web/app/page.tsx's {kind} branch does not read {sorted(missing)}: the field-by-field "
-        "rebuild drops them")
+        "rebuild drops them. Read each one in the branch, or, when the page deliberately does "
+        "not show it, list it with the reason in PAGE_UNREAD (tests/_page_frames.py)")
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
@@ -147,7 +147,7 @@ def test_the_page_reads_only_declared_fields(kind: str) -> None:
     assert not unreadable, (
         f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
         f"named ({unreadable}); read each field by name")
-    stray = page_reads(kind) - _declared(kind) - _PAGE_EXTRAS
+    stray = page_reads(kind) - _declared(kind) - PAGE_EXTRAS
     assert not stray, (
         f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which no producer sends; "
         "declare it (and build it) or drop the read")
@@ -157,9 +157,13 @@ def test_the_page_unread_allowances_are_live() -> None:
     """Every allowance names a declared field its branch really does not read.
     MUTATION: add "score" to PAGE_UNREAD for speaker_confirm_pending - red."""
     for kind, fields in PAGE_UNREAD.items():
-        assert fields <= _declared(kind), f"{kind}: allowed unread {sorted(fields)} not declared"
+        assert fields <= _declared(kind), (
+            f"{kind}: PAGE_UNREAD allows {sorted(fields - _declared(kind))}, which is not "
+            "declared; remove it from PAGE_UNREAD (tests/_page_frames.py)")
         read = fields & page_reads(kind)
-        assert not read, f"{kind}: the page reads {sorted(read)}, so the allowance is stale"
+        assert not read, (
+            f"{kind}: the page reads {sorted(read)}, so the allowance is stale; remove it from "
+            "PAGE_UNREAD (tests/_page_frames.py)")
 
 
 def test_the_maintenance_banner_is_a_declared_view() -> None:
@@ -219,7 +223,10 @@ def test_the_terminal_gate_reads_declared_fields() -> None:
     renamed field would blank its notes. MUTATION: make it read evt.get("preview") - red."""
     reads = _gate_reads()
     stray = reads - _declared("gate_required")
-    assert not stray, f"show_gate_event reads undeclared gate_required fields {sorted(stray)}"
+    assert not stray, (
+        f"vaf/cli/tui_app/agent_bridge.py show_gate_event reads {sorted(stray)}, which no "
+        "gate_required producer sends; declare and build the field (VAF_EVENT_FIELDS in "
+        "vaf/core/agent_events.py) or stop reading it")
     assert {"gate_id", "tool", "reason", "args_preview"} <= reads, "anchor lost: the gate reads"
 
 
@@ -242,10 +249,13 @@ def test_the_docs_name_every_declared_field(kind: str) -> None:
     doc, head = _DOC_ROWS[kind]
     rows = [line for line in doc.read_text(encoding="utf-8").splitlines()
             if line.startswith(head)]
-    assert len(rows) == 1, f"{doc.name}: {len(rows)} rows starting {head!r}"
+    rel = doc.relative_to(ROOT).as_posix()
+    assert len(rows) == 1, f"{rel}: {len(rows)} rows starting {head!r}, expected exactly one"
     missing = sorted(field for field in _declared(kind)
                      if not re.search(rf"\b{re.escape(field)}\b", rows[0]))
-    assert not missing, f"{doc.name}'s {kind} row misses {missing}"
+    assert not missing, (
+        f"{rel}'s {kind} row misses {missing}; add each field to that row with what it "
+        "carries")
 
 
 def test_embedding_says_which_frames_are_declared() -> None:

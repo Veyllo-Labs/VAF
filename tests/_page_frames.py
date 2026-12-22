@@ -30,6 +30,18 @@ def _trees() -> tuple:
                  for path in sorted((ROOT / "vaf").rglob("*.py")))
 
 
+# Each tree's child -> parent map, built once: the trees are cached for the session, so their
+# ids stay valid keys.
+_PARENTS: dict = {}
+
+
+def _parents(tree: ast.AST) -> dict:
+    if id(tree) not in _PARENTS:
+        _PARENTS[id(tree)] = {child: parent for parent in ast.walk(tree)
+                              for child in ast.iter_child_nodes(parent)}
+    return _PARENTS[id(tree)]
+
+
 # ── the page ────────────────────────────────────────────────────────────────
 
 def _page_branch(src: str, kind: str) -> str:
@@ -123,9 +135,13 @@ def _code_text(src: str) -> str:
 # `data.x`, `data?.x`, `data['x']` and `data?.['x']`: every spelling of one field read.
 _READ = re.compile(r"(?<![\w$.])data\s*(?:\?\.\s*|\.\s*)([A-Za-z_$][\w$]*)"
                    r"|(?<![\w$.])data\s*(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\]")
-# A read whose field cannot be named: a computed index, a spread, a destructuring.
+# A read whose field cannot be named: a computed index, a spread, a destructuring, and an alias
+# of the frame (`const d = data`, `d = data`), whose reads `d.x` the scan would not follow.
 _UNREADABLE = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
-                         r"|\.\.\.\s*data\b|\}\s*=\s*data\b")
+                         r"|\.\.\.\s*data\b|\}\s*=\s*data\b"
+                         r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*data\s*"
+                         r"(?![\w$.?\[!])"
+                         r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*data\s*(?![\w$.?\[!=])")
 
 
 def _reads_of(text: str) -> set:
@@ -136,13 +152,18 @@ def _unreadable_of(text: str) -> list:
     return [match.group(0) for match in _UNREADABLE.finditer(_code_text(text))]
 
 
+# What a page branch may read beside the declared fields: the routing stamps of the web
+# interface and the page's own marker for a replayed frame.
+PAGE_EXTRAS = frozenset({"sessionId", "roomId", "replay"})
+
 
 def page_reads(kind: str) -> set:
-    """The fields page.tsx's `<kind>` branch reads. Named boundary: `(data as any).x`,
-    `data!.x`, `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d =>
+    """The fields page.tsx's `<kind>` branch reads. An alias of the frame (`const d = data`) is
+    refused as unreadable (``page_unreadable``). Named boundary: `(data as any).x`, `data!.x`,
+    an alias through a cast or a non-null assertion (`const d = data as any`, `const d =
+    data!`), `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d =>
     d.x)(data)`) are not seen. They can only ADD a read: the reads-only check misses it, and the
-    forward check fails safe (a declared field read only through such a helper counts as
-    dropped)."""
+    forward check fails safe (a declared field read only that way counts as dropped)."""
     return _reads_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
 
 
@@ -179,10 +200,11 @@ def _literal_keys(node: ast.Dict, where: str, problems: list) -> set:
     keys = set()
     for key in node.keys:
         if key is None:
-            problems.append(f"{where}: a ** spread in the payload; its keys cannot be read")
+            problems.append(f"{where}: a ** spread in the payload; its keys cannot be read. "
+                            "Write each key into the literal")
         elif not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
             problems.append(f"{where}: a payload key that is not a string literal "
-                            f"({ast.unparse(key)})")
+                            f"({ast.unparse(key)}); write the key as a string literal")
         else:
             keys.add(key.value)
     keys.discard("type")
@@ -242,7 +264,8 @@ def _callee(call: ast.Call) -> str:
 def frame_producers(kind: str, not_producers=frozenset(), files=None):
     """Every site under vaf/ (or only `files`, paths relative to the repo) that builds a frame
     of `kind`, as `(sites, excused)`: `sites` is a list of `("<file>:<line>", keys)`, `excused`
-    the `(file, callee)` pairs of `not_producers` that were met.
+    the `(file, callee)` pairs of `not_producers` that were met. A site whose keys cannot be
+    read is never returned: it raises (below).
 
     A site is (a) a dict literal holding `"type": "<kind>"`, its keys minus `type`; (b) a call
     with `"<kind>"` as a positional argument and a dict literal right after it (`publish`,
@@ -252,18 +275,33 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None):
     Raises AssertionError, naming the file and line, when a key cannot be read: a key that is
     no string literal, a `**` spread, a computed stored key, `.update`/`.setdefault` or `|=`
     on the name, a literal bound to something that is no plain name, and a call that names
-    the kind with no dict literal after it, unless `(file, callee)` is in `not_producers`.
-    Named boundary: a copy (`payload = dict(event)`) and a helper the payload is handed to are
-    not followed; such a site is found only by the literal it copies."""
+    the kind with no dict literal after it, unless `(file, callee)` is in `not_producers`, and
+    a frame built as `dict(type="<kind>", ...)`. Named boundary: a copy (`payload =
+    dict(event)`) and a helper the payload is handed to are not followed, so such a site is
+    found only by the literal it copies; and a type held in a name (`{"type": _KIND}`, `kind =
+    "<kind>"; publish(None, kind, payload)`) is not recognised as the kind at all."""
+    return _scan(kind, frozenset(not_producers),
+                 None if files is None else frozenset(files))
+
+
+@functools.lru_cache(maxsize=None)
+def _scan(kind: str, not_producers: frozenset, files) -> tuple:
+    """``frame_producers``, once per argument set: the trees are parsed once, so the answer
+    cannot change within a run. A scan that raises is not cached and raises again."""
     sites, excused, problems, seen = [], set(), [], set()
     for path, tree in _trees():
         rel = path.relative_to(ROOT).as_posix()
         if files is not None and rel not in files:
             continue
-        parents = {child: parent for parent in ast.walk(tree)
-                   for child in ast.iter_child_nodes(parent)}
+        parents = _parents(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
+                if (isinstance(node.func, ast.Name) and node.func.id == "dict" and any(
+                        kw.arg == "type" and isinstance(kw.value, ast.Constant)
+                        and kw.value.value == kind for kw in node.keywords)):
+                    problems.append(f"{rel}:{node.lineno}: dict(type={kind!r}, ...) builds the "
+                                    "frame from keywords the scan does not read; write it as a "
+                                    "dict literal")
                 for index, arg in enumerate(node.args):
                     if not (isinstance(arg, ast.Constant) and arg.value == kind):
                         continue
@@ -277,8 +315,10 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None):
                     else:
                         problems.append(
                             f"{where}: {_callee(node)}(...) names {kind} with no dict literal "
-                            f"after it ({ast.unparse(node)[:120]}); build the payload at the "
-                            "call, or name the call in the guard's list of non-producers")
+                            f"after it ({ast.unparse(node)[:120]}); build the payload as a "
+                            "literal at the call, or, when the call builds no payload, name it "
+                            "with its reason in _NOT_PRODUCERS "
+                            "(tests/test_frame_payload_fields.py)")
             elif isinstance(node, ast.Dict) and _names_kind(node, kind) and id(node) not in seen:
                 seen.add(id(node))
                 where = f"{rel}:{node.lineno}"
@@ -295,4 +335,4 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None):
                                         "the scan does not follow; bind it to a plain name")
                 sites.append((where, keys))
     assert not problems, "\n".join(problems)
-    return sites, excused
+    return tuple((where, frozenset(keys)) for where, keys in sites), frozenset(excused)

@@ -3399,24 +3399,29 @@ its error codes: [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#messag
 VAF's web interface adds routing (`sessionId`, `roomId`, on `tool_update` a `timestamp`
 and a `turnId`, and on `agent_message_update`, `agent_message_append` and
 `message_complete` the `turnId` of the event's stamp) and nothing else, so the frame your
-browser would get is these fields under this type. The ten live views
-(`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows. For eight of them
-(`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-`learn_state`, `browser_frame_update`, `browser_step_update`) the top-level fields in the
-table are declared (`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the
-type set), and so are those of three other events, `speaker_confirm_pending`,
-`model_download_progress` and the sink's `gate_required`
-(`vaf.core.agent_events.VAF_EVENT_FIELDS`, internal too). Each declared set is every key some
-producer of the type builds; a producer may send fewer (the confirmation store's fallback
-question has only `gate_id`, `tool` and `reason`, and on `/ws` the download frames VAF's web
-server sends for a download it started itself have no `repo_id`). The declared fields are
-versioned with the `/ws` protocol: a field removed or renamed is a break. What sits inside
-those fields is described in
+browser would get is these fields under this type.
+
+The ten live views (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows.
+For eight of them (`coder_state`, `research_state`, `document_state`, `librarian_state`,
+`browser_state`, `learn_state`, `browser_frame_update`, `browser_step_update`) the top-level
+fields in the table are declared (`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal
+module like the type set). What sits inside those fields is described in
 [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change
 with the view. The other two views, `subagent_update` and `browser_interactive_state`, are
-not declared yet: their `data` is whatever that view shows. The session view
-commands (the ten rows from `workflow_start` on) are masked like every event, in the
-process that publishes them: a password the person typed in the chat arrives as
+not declared yet: their `data` is whatever that view shows.
+
+Three other events have declared fields too (`vaf.core.agent_events.VAF_EVENT_FIELDS`,
+internal as well): `speaker_confirm_pending` and `model_download_progress`, whose fields are
+in the table above, and the sink's `gate_required`, whose fields are in the event table of
+[OBSERVABILITY.md](OBSERVABILITY.md#event-types). Each declared set is every key some
+producer of the type builds; a producer may send fewer (the confirmation store's fallback
+question has only `gate_id`, `tool` and `reason`, and on `/ws` the download frames VAF's web
+server sends for a download it started itself have no `repo_id`). Every declared field, of
+a view or an event, is versioned with the `/ws` protocol: a field removed or renamed is a
+break.
+
+The session view commands (the ten rows from `workflow_start` on) are masked like every
+event, in the process that publishes them: a password the person typed in the chat arrives as
 `[redacted]` in a workflow line, in an attachment's extracted text (`content`) and in an
 edit's `newText`. An attachment's `data`, the file's bytes in base64 from which a PDF, an
 Office file or a workbook is drawn, is not masked, and the attachment list stored in the

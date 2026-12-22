@@ -472,9 +472,13 @@ and routinely outlives the turn that produced it. That stop is quiet; only
 Ctrl+P (palette), Ctrl+S (sessions), F1 (help) and Ctrl+Q (quit) reach the same
 places. Every overlay walks with arrow keys, activates with enter or space, and
 closes with esc.
+
 The help overlay is 76 columns wide and narrows with the terminal. Below 60 columns
-each description moves under its key, indented, because a narrower description column
-wraps long descriptions into thin strips and, further down, splits words.
+each command's description moves under its key, indented, because a narrower
+description column wraps long descriptions into thin strips and, narrower still, splits
+words. Stacking costs rows, so in that form the box drops its title spacing and the six
+Keys rows stay beside their keys down to 40 columns: on a 24-row terminal the command
+list keeps 11 to 13 lines between 40 and 59 columns, and at least 5 down to 22.
 
 The prompt carries the affordances the classic one had, from the same code:
 

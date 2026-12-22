@@ -462,9 +462,24 @@ class VafApp(App):
     .help-row { height: auto; }
     .help-key { width: 27; }
     .help-desc { width: 1fr; }
-    HelpScreen.-stacked .help-row { layout: vertical; }
-    HelpScreen.-stacked .help-key { width: 1fr; }
-    HelpScreen.-stacked .help-desc { width: 1fr; padding-left: 2; }
+    /* Below 60 columns (-stacked, and -narrow under 40) the help spends its
+       rows on the command list: a 24-row terminal otherwise left it 2 lines.
+       Commands stack, the description indented under its key. The six Keys
+       rows stay beside a 19-cell key column (keys are at most 17 cells)
+       down to 40 columns and stack only below, where that column would
+       split words. */
+    HelpScreen.-narrow #help-box, HelpScreen.-stacked #help-box { padding: 0 1; }
+    HelpScreen.-narrow .modal-title, HelpScreen.-stacked .modal-title,
+    HelpScreen.-narrow .modal-title-mid, HelpScreen.-stacked .modal-title-mid {
+        margin: 0;
+    }
+    HelpScreen.-narrow .help-row,
+    HelpScreen.-stacked #help-commands .help-row { layout: vertical; }
+    HelpScreen.-narrow .help-key,
+    HelpScreen.-stacked #help-commands .help-key { width: 1fr; }
+    HelpScreen.-narrow .help-desc,
+    HelpScreen.-stacked #help-commands .help-desc { width: 1fr; padding-left: 2; }
+    HelpScreen.-stacked #help-box > .help-row > .help-key { width: 19; }
     #voice-bars { margin-bottom: 1; }
     #settings-list {
         background: $surface; height: auto; max-height: 22; margin-bottom: 1;

@@ -258,7 +258,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   reporting an empty page, and very long console and error lines no longer push the
   screenshot and page text out of the report.
 - `vaf run`: the help overlay (F1) fits terminals narrower than 76 columns. It used to cut
-  off its right side there. Below 60 columns each description now sits under its key.
+  off its right side there. Below 60 columns each command's description now sits under its
+  key, and the command list keeps room to read on a 24-row terminal.
 
 - Adding documents to a chat is now checked with the same ownership rule as every other
   chat action. This closes a gap no normal setup could reach: it needed a hand-made

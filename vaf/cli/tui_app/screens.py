@@ -1643,8 +1643,13 @@ class HelpScreen(ModalScreen[None]):
     # Below 60 columns the description column beside the 27-cell key column
     # drops under 25 cells: long descriptions turn into strips of three or four
     # lines, and below 48 columns words split. Textual sets the class on mount
-    # and on every resize, and the CSS stacks each row under `-stacked`.
-    HORIZONTAL_BREAKPOINTS = [(0, "-stacked"), (60, "-columns")]
+    # and on every resize; under `-stacked` the CSS stacks each command row,
+    # under `-narrow` the Keys rows too (see the help rules in VafApp.CSS).
+    # Named boundary: at 24 rows `esc closes` stays on screen down to 22
+    # columns. At 20 and narrower the stacked Keys section alone is taller than
+    # the screen, which then scrolls the box; capping the box height would only
+    # clip the line inside the box.
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (40, "-stacked"), (60, "-columns")]
 
     # Keys are the app's own; the command half is DERIVED, so the help can
     # never list a word the dispatcher does not have (or omit one it does).
@@ -1675,10 +1680,10 @@ class HelpScreen(ModalScreen[None]):
         A single Static wraps at the box edge and continues at column ZERO, so
         a long description reappeared underneath the key column and read like
         another command. Giving the description its own column makes the wrap
-        land under itself. Below 60 columns the same two widgets stack, the
-        description indented under its key, because a narrower description
-        column wraps long descriptions into thin strips and, further down,
-        splits words.
+        land under itself. Below 60 columns the same two widgets stack for the
+        commands (for the Keys rows only below 40), the description indented
+        under its key, because a narrower description column wraps long
+        descriptions into thin strips and, narrower still, splits words.
         """
         with Horizontal(classes="help-row"):
             yield Static(f"[$text]{key}[/]", classes="help-key")

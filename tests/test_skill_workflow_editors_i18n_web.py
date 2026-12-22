@@ -202,6 +202,40 @@ def test_the_icon_buttons_have_a_name_in_the_interface_language():
     assert "aria-label={tEditor('removeStep')}" in trash[0] and "title={tEditor('removeStep')}" in trash[0], trash
 
 
+# ── mobile layout ───────────────────────────────────────────────────────────────────
+
+# The desktop classes of the footer as they were; below `md` it may grow, wrap the left column
+# onto a row of its own (the shipped-skill note, the delete confirmation) and keep the buttons
+# on the right. At 390 px the note took 109 px (en) to 157 px (de) of a 64 px footer, and the
+# German delete confirmation pushed the save button off the screen.
+_FOOTER_DESKTOP = "h-16 border-t border-gray-100 flex items-center justify-between px-6 shrink-0 bg-gray-50/50"
+_FOOTER_MOBILE = "max-md:h-auto max-md:min-h-16 max-md:flex-wrap max-md:gap-y-2 max-md:py-2"
+# `empty:hidden` stays behind `max-md:`: on a desktop an empty left column has to keep its
+# place, or the buttons of the create mode move to the left.
+_FOOTER_LEFT = '<div className="max-md:w-full max-md:empty:hidden">'
+_FOOTER_RIGHT = '<div className="flex items-center gap-3 max-md:ml-auto">'
+
+
+def test_the_footer_and_header_fit_a_phone_and_keep_the_desktop():
+    """Every class added is behind `max-md:`, so the desktop layout is the one it was; and the
+    Import and Export labels are read aloud but not drawn below `md`, where the German labels
+    pushed the Close button out of the card (the buttons keep their `title`).
+    MUTATIONS: drop `max-md:flex-wrap`, or write `empty:hidden` without its prefix, or drop the
+    `max-md:sr-only` span of Export - red."""
+    for path in (SKILLS, WORKFLOWS):
+        src = _src(path)
+        footer = f'<div className="{_FOOTER_DESKTOP} {_FOOTER_MOBILE}">'
+        assert src.count(footer) == 1, path.name
+        after = src[src.index(footer) + len(footer):]
+        assert after.lstrip("\n ").split("\n")[0 if path == SKILLS else 1].strip() == _FOOTER_LEFT, path.name
+        assert src.count(_FOOTER_RIGHT) == 1, path.name
+        assert "className=\"empty:hidden" not in src and " empty:hidden" not in src, path.name
+    src = _src(WORKFLOWS)
+    for icon, key in (("Upload", "import"), ("Download", "export")):
+        assert f"<{icon} size={{14}} /> <span className=\"max-md:sr-only\">{{tEditor('{key}')}}</span>" in src, key
+        assert f"title={{tEditor('{key}Title')}}" in src, key
+
+
 # ── the saved workflow is the same data ─────────────────────────────────────────────
 
 def _block(src, start, end):
@@ -284,7 +318,7 @@ const skills = load('components/settings/SkillsEditor.tsx', stubs).default;
 const workflows = load('components/settings/WorkflowCreator.tsx', stubs).default;
 const base = {onSave() {}, onClose() {}};
 const draw = (C, props) => renderToStaticMarkup(React.createElement(C, {...base, ...props}));
-process.stdout.write(JSON.stringify({
+const out = {
   skills: [
     draw(skills, {skillId: null, onUploadZip() {}, backendError: 'x', scanBlocked: true}),
     draw(skills, {skillId: 'my_skill', builtin: true, initialData: {name: 'A', description: 'd', source: ''}}),
@@ -295,8 +329,9 @@ process.stdout.write(JSON.stringify({
                      initialData: {triggers: ['abc'], steps: [{input: 'a'}, {input: 'b'}]}}),
     draw(workflows, {workflowId: 'my_workflow', availableTools: [], onDelete() {}, initialData: {name: 'W'}}),
   ],
-  errors: intlErrors,
-}));
+};
+failOnIntlErrors();
+process.stdout.write(JSON.stringify(out));
 """
 
 # Keys only a later state draws: the delete confirmation and the re-upload button, which
@@ -305,6 +340,18 @@ _STATE_ONLY = {"deleteConfirm", "delete", "reupload"}
 # Words a language writes the same as English: product and format names, the key name, and
 # words German shares with English ("Name", "optional", "Skill", "Workflow").
 _SAME_WORD = {"Name", "Skill", "Workflow", "Markdown", "SKILL", "Enter", "optional", "JSON", "json"}
+
+
+def _english_words():
+    """The English words of four letters or more the two editors can show: every value of both
+    namespaces and the window titles and `common` words they reuse."""
+    en = _catalogue("en")
+    texts = [value for namespace in NAMESPACES for value in _dig(en, namespace).values()]
+    texts += [en["common"]["cancel"], en["common"]["close"], en["common"]["saveChanges"],
+              en["modals"]["skills"]["editorCreateTitle"], en["modals"]["workflows"]["editorCreateTitle"]]
+    return set(re.findall(r"[A-Za-z]{4,}", " ".join(texts)))
+
+
 _ATTRIBUTE = re.compile(r'\b(?:placeholder|title|aria-label)="([^"]*)"')
 
 
@@ -329,7 +376,6 @@ def test_the_editors_render_in_the_interface_language(locale):
     buttons carry the locale's Close, and outside English none of the English values is left.
     MUTATION: write `Visibility` back as JSX text - red outside en."""
     out = _render(locale)
-    assert not out["errors"], out["errors"]
     common = _catalogue(locale)["common"]
     shown = {"modals.skills.editor": _formatted("modals.skills.editor", [locale])[locale]["shown"],
              "modals.workflows.editor": _formatted("modals.workflows.editor", [locale])[locale]["shown"]}
@@ -346,13 +392,28 @@ def test_the_editors_render_in_the_interface_language(locale):
         assert f'aria-label="{common["close"]}"' in "".join(renders), (locale, namespace)
         assert common["cancel"] in text and common["saveChanges"] in text, (locale, namespace)
     if locale != "en":
-        en = _catalogue("en")
-        english = set()
-        for namespace in NAMESPACES:
-            english |= set(re.findall(r"[A-Za-z]{4,}", " ".join(_dig(en, namespace).values())))
-        english |= set(re.findall(r"[A-Za-z]{4,}", " ".join(
-            [en["common"]["cancel"], en["common"]["close"], en["common"]["saveChanges"],
-             en["modals"]["skills"]["editorCreateTitle"], en["modals"]["workflows"]["editorCreateTitle"]])))
         seen = set(re.findall(r"[A-Za-z]{4,}", re.sub(r"\b\w*_\w*\b", " ", " ".join(texts.values()))))
-        left = (seen & english) - _SAME_WORD
+        left = (seen & _english_words()) - _SAME_WORD
         assert not left, (locale, sorted(left))
+
+
+# The file's `steps` key, which `invalidFile` names in every language.
+_IDENTIFIER_WORDS = {"steps"}
+
+
+@pytest.mark.parametrize("locale", [loc for loc in LOCALES if loc != "en"])
+def test_no_value_of_either_namespace_is_left_in_english(locale):
+    """Every value, also those no first render draws (the delete confirmation, the re-upload
+    button, the nine error sentences), holds no English word of the two namespaces. Placeholders
+    and tags are left out, and the words a language writes as English does (`_SAME_WORD`, the
+    `steps` key) are allowed. MUTATIONS: write "Delete this skill?" into de `deleteConfirm`, or
+    the English sentence into th `nameRequired` - red."""
+    cat = _catalogue(locale)
+    left = {}
+    for namespace in NAMESPACES:
+        for key, value in _dig(cat, namespace).items():
+            text = re.sub(r"\{\w+\}|</?\w+>|\b\w*_\w*\b", " ", value)
+            words = (set(re.findall(r"[A-Za-z]{4,}", text)) & _english_words()) - _SAME_WORD - _IDENTIFIER_WORDS
+            if words:
+                left[f"{namespace}.{key}"] = sorted(words)
+    assert not left, (locale, left)

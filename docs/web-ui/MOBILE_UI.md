@@ -202,6 +202,26 @@ mode; on a portrait phone nothing changes, because the column is taller than its
 
 Every class is `max-md:` or `max-lg:`, so the desktop is unchanged.
 
+## The skill and workflow editors
+
+The two editors (`web/components/settings/SkillsEditor.tsx`, `WorkflowCreator.tsx`) are the
+full-screen sheet on a phone. Their footer is a fixed `h-16` row: on the left the note on a
+shipped skill or the delete confirmation, on the right Cancel and the save button. In the
+interface language that row did not fit at 390 px: the shipped-skill note wrapped to 109 px
+(English) and 157 px (German) inside the 64 px footer, so its second half was cut off at the
+screen's edge and the Japanese and Korean buttons beside it broke after every character, and
+the German delete confirmation pushed the save button off the screen (459 px of content in
+390). Below `md` the footer now grows and wraps (`max-md:h-auto max-md:min-h-16
+max-md:flex-wrap max-md:gap-y-2 max-md:py-2`): the left column takes a row of its own
+(`max-md:w-full`) and hides when it is empty (`max-md:empty:hidden`, behind the prefix: an
+empty left column has to keep its place on a desktop, or the buttons of the create mode move
+to the left), and the buttons stay on the right (`max-md:ml-auto`). The workflow editor's
+header put the German Import and Export labels next to the title, which pushed Close out of
+the card (3 px at 390, 33 px at 360). Their labels are in a `<span className="max-md:sr-only">`:
+a phone shows the icons, a screen reader still reads the label, and each button keeps its
+`title`. Every class is `max-md:`, so the desktop is unchanged (pinned in
+`tests/test_skill_workflow_editors_i18n_web.py`).
+
 ## Reusable patterns (copy the class strings)
 
 ### Full-screen sheet (modals / dialogs with real content)

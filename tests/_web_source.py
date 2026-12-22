@@ -484,17 +484,21 @@ def keys_not_drawn(src, namespace_keys, handler_only=(), header_key=None):
 # web's own packages (TypeScript, React, use-intl), run as `node -e <script> <web dir> ...`.
 # They live here once, so every test that renders with a catalogue transpiles and translates
 # the same way (the Cloud setup window, the tool cards, the skill and workflow editors). A test
-# that uses them skips without node or web/node_modules/typescript. Named boundary: sixteen
-# other web tests transpile a module in node with a hand-copied loader of their own; three of
-# them also render with React (no catalogue), the rest run a plain module. They are not
-# converted here.
+# that uses them skips without node or web/node_modules/typescript. Named boundary: 18 test
+# files still transpile a module in node with a hand-copied loader of their own. Sixteen do not
+# use these scripts at all (three of them render with React, without a catalogue, the rest run
+# a plain module); the Cloud and tool card tests use them for their renders and keep a second,
+# plain-module loader for one helper each (`agoPhrase`, the tool card text helpers). They are
+# not converted here.
 
 # Defines `path`, `fs`, `W` (the web directory, argv[1]), `req` (require from web/), `ts`,
 # `React`, `intl` (use-intl), `renderToStaticMarkup`, `load(rel, stubs)` (transpile a web
 # file and run it, with `stubs` answering its imports by id), `intlErrors` (every message
-# use-intl reported while formatting) and `translatorStubs(locale, messages)` (the `next-intl`
-# stub: `useTranslations` is use-intl's own `createTranslator`, the one next-intl's hook
-# wraps). The test appends the script that renders and prints.
+# use-intl reported while formatting: a missing key, an ICU syntax error, a missing value),
+# `failOnIntlErrors()` (exit 3 with them on stderr; every render script calls it after
+# rendering, so no such error passes silently) and `translatorStubs(locale, messages)` (the
+# `next-intl` stub: `useTranslations` is use-intl's own `createTranslator`, the one
+# next-intl's hook wraps). The test appends the script that renders and prints.
 NODE_RENDER_PRELUDE = r"""
 const path = require('path'), fs = require('fs');
 const W = process.argv[1];
@@ -510,6 +514,12 @@ function load(rel, stubs) {
   return m.exports;
 }
 const intlErrors = [];
+function failOnIntlErrors() {
+  if (intlErrors.length) {
+    process.stderr.write('use-intl reported:\n' + intlErrors.join('\n') + '\n');
+    process.exit(3);
+  }
+}
 function translatorStubs(locale, messages) {
   return {
     useTranslations: (ns) => intl.createTranslator({locale, messages, namespace: ns,

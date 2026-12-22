@@ -399,6 +399,7 @@ const out = propsList.map((p) => {
   }
   return renderToStaticMarkup(React.createElement(mod[exportName], p));
 });
+failOnIntlErrors();
 process.stdout.write(JSON.stringify(out));
 """
 

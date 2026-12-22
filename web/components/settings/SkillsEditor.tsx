@@ -315,8 +315,8 @@ export default function SkillsEditor({
         </div>
 
         {/* ── Footer ── */}
-        <div className="h-16 border-t border-gray-100 flex items-center justify-between px-6 shrink-0 bg-gray-50/50">
-          <div>
+        <div className="h-16 border-t border-gray-100 flex items-center justify-between px-6 shrink-0 bg-gray-50/50 max-md:h-auto max-md:min-h-16 max-md:flex-wrap max-md:gap-y-2 max-md:py-2">
+          <div className="max-md:w-full max-md:empty:hidden">
             {isEdit && builtin && (
               <span className="text-[11px] text-gray-400">
                 {tEditor('builtinNote')}
@@ -350,7 +350,7 @@ export default function SkillsEditor({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 max-md:ml-auto">
             <button
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"

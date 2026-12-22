@@ -2864,7 +2864,7 @@
         "idInvalid": "The ID may contain only lowercase letters a to z, digits and _, and must start with a letter, for example my_workflow.",
         "stepPromptRequired": "Step {number} needs a prompt.",
         "invalidFile": "This is not a workflow file: it needs an object with a non-empty “steps” list.",
-        "parseFailed": "The workflow file could not be read: it is not valid JSON.",
+        "parseFailed": "The workflow file could not be read: it is not valid JSON. Try another file.",
         "deleteConfirm": "Delete this workflow?",
         "delete": "Delete",
         "deleteWorkflow": "Delete workflow"
@@ -2903,7 +2903,7 @@
         "nameRequired": "Enter a name for the skill.",
         "descriptionRequired": "Enter a description. VAF uses it to decide when to suggest the skill.",
         "idInvalid": "The ID may contain only lowercase letters a to z, digits and _, and must start with a letter, for example my_skill.",
-        "zipReadFailed": "The .zip file could not be read.",
+        "zipReadFailed": "The .zip file could not be read. Try another file.",
         "overrideLabel": "Install anyway despite the security scan. Do this only if you trust this skill.",
         "reupload": "Upload “{filename}” again and install anyway",
         "builtinNote": "Ships with VAF. Saving stores an edited copy that replaces the shipped version; deleting that copy later brings the shipped version back.",

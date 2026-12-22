@@ -341,7 +341,9 @@ const stubs = {
 };
 stubs['@/lib/retryAfter'] = load('lib/retryAfter.ts', {});
 const mod = load('components/connections/CloudSetupWizard.tsx', stubs);
-process.stdout.write(renderToStaticMarkup(React.createElement(mod.default, {isOpen: true, onClose() {}})));
+const markup = renderToStaticMarkup(React.createElement(mod.default, {isOpen: true, onClose() {}}));
+failOnIntlErrors();
+process.stdout.write(markup);
 """
 
 

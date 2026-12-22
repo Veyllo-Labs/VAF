@@ -291,7 +291,7 @@ Each step is a card with:
 
 Between each step card (and after the last) an **"Add step"** button inserts a new blank step. Steps can be removed individually (disabled when only one step remains).
 
-Every label, hint, placeholder and error comes from `modals.workflows.editor` in the interface language (see "Skill and workflow editors" in [I18N.md](../platform/I18N.md#skill-and-workflow-editors)).
+Every label, hint, placeholder and error comes from `modals.workflows.editor` in the interface language, except the title and the create button (`modals.workflows.editorCreateTitle`, `editorEditTitle`) and Cancel, Close and Save Changes, which come from `common`. A refusal from the server is worded by its code in the interface language; the server's own detail after it can stay English (see "Skill and workflow editors" in [I18N.md](../platform/I18N.md#skill-and-workflow-editors)). On a phone the footer grows and wraps instead of cutting its content off, and Import and Export show only their icons (their labels stay readable to screen readers), see [MOBILE_UI.md](MOBILE_UI.md).
 
 The component auto-generates an `output` variable name (`step_1_output`, `step_2_output`, …) for each step before sending to the backend.
 

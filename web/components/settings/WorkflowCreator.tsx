@@ -314,7 +314,7 @@ export default function WorkflowCreator({
                 title={tEditor('importTitle')}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
               >
-                <Upload size={14} /> {tEditor('import')}
+                <Upload size={14} /> <span className="max-md:sr-only">{tEditor('import')}</span>
               </button>
             )}
             <button
@@ -322,7 +322,7 @@ export default function WorkflowCreator({
               title={tEditor('exportTitle')}
               className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"
             >
-              <Download size={14} /> {tEditor('export')}
+              <Download size={14} /> <span className="max-md:sr-only">{tEditor('export')}</span>
             </button>
             <button onClick={onClose} aria-label={tCommon('close')} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors">
               <X size={20} />
@@ -509,9 +509,9 @@ export default function WorkflowCreator({
         </div>
 
         {/* ── Footer ── */}
-        <div className="h-16 border-t border-gray-100 flex items-center justify-between px-6 shrink-0 bg-gray-50/50">
+        <div className="h-16 border-t border-gray-100 flex items-center justify-between px-6 shrink-0 bg-gray-50/50 max-md:h-auto max-md:min-h-16 max-md:flex-wrap max-md:gap-y-2 max-md:py-2">
           {/* Left: delete */}
-          <div>
+          <div className="max-md:w-full max-md:empty:hidden">
             {isEdit && onDelete && (
               showDeleteConfirm ? (
                 <div className="flex items-center gap-2">
@@ -541,7 +541,7 @@ export default function WorkflowCreator({
           </div>
 
           {/* Right: cancel + save */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 max-md:ml-auto">
             <button
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors"

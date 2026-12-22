@@ -1646,7 +1646,8 @@ characters after marking (the probe's own cap, so a line full of marked
 newlines is no longer than a plain one), the long lists (console first, then
 requests to other hosts, failed requests, page errors) give up lines before
 the rendered text does, and when the head alone would still not fit, every
-entry is shortened to 200 characters before the text is cut. Text that still
+entry is shortened to 200 characters before the text is cut. A cut entry,
+address or title never ends inside a `[U+...]` mark. Text that still
 does not fit ends in a visible cut mark, and a head that no trimming can bring
 under the budget (only an over-long screenshot line can) is cut itself,
 visibly.

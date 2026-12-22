@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from typing import Optional
 
 from vaf.core.arg_preview import TRUNCATION_MARK, neutralize, redact
@@ -49,10 +50,14 @@ _ALSO_MARKED = frozenset({0x2028, 0x2029, 0x180E, *range(0xE0000, 0xE0080)})
 # One entry of the four lists (page errors, failed requests, requests to other hosts,
 # console), after marking: the probe's own raw cap, so marking (up to 9 characters per
 # character) never makes an entry longer than an unmarked one may be. _ENTRY_TIGHT is the
-# second tier, taken only when the head at the list floors still exceeds its room: with
-# it the worst head measures about 6100 characters against a room of about 7950.
+# second tier, taken only when the head at the list floors fits neither beside the text
+# nor beside its cut: with it the worst head measures about 6100 characters against a
+# room of about 7950.
 _ENTRY_MAX = 500
 _ENTRY_TIGHT = 200
+# The start of a [U+XXXX] mark left open at the end of a cut line (a mark is at most nine
+# characters, so only the last eight of the kept part are searched).
+_OPEN_MARK = re.compile(r"\[(?:U(?:\+[0-9A-F]{0,5})?)?\Z")
 
 
 def _one_line(s: str) -> str:
@@ -244,7 +249,16 @@ class RenderCheckTool(BaseTool):
             return redact(str(s))[0]
 
         def _capped(s: str, limit: int) -> str:
-            return s if len(s) <= limit else s[:limit - len(TRUNCATION_MARK)] + TRUNCATION_MARK
+            if len(s) <= limit:
+                return s
+            kept = s[:limit - len(TRUNCATION_MARK)]
+            # A cut inside a mark goes back to the mark's start, so a line never ends in
+            # half a mark (a "[" the page wrote there is dropped with it).
+            tail = kept[-8:]
+            m = _OPEN_MARK.search(tail)
+            if m:
+                kept = kept[:len(kept) - len(tail) + m.start()]
+            return kept + TRUNCATION_MARK
 
         def _entries(items, limit: int) -> list:
             return [_capped(i, limit) for i in items]
@@ -278,9 +292,10 @@ class RenderCheckTool(BaseTool):
             while len(head) > room and shown[key] > floor and len(items) > floor:
                 shown[key] = min(shown[key], len(items)) - 1
                 head = self._head(r, view, shown, shot_note)
-        if len(head) > head_room:
-            # The text alone cannot make room: the entries give up length, so the
-            # screenshot line and the text are not the part that falls off.
+        if len(head) > max(room, head_room):
+            # Neither the text nor its cut makes room: the entries give up length, so the
+            # screenshot line and the text are not the part that falls off. (A text shorter
+            # than its cut mark leaves more room than the cut, so room can be the larger.)
             for key in ("page_errors", "failed_requests", "remote_requests", "console"):
                 if view[key] is not None:
                     view[key] = _entries(view[key], _ENTRY_TIGHT)

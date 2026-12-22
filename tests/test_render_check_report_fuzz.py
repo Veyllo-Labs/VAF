@@ -16,7 +16,10 @@ rendered text included. Oracle, per draw:
 * the check is green exactly when the draw has no page error;
 * the report opens with ``Rendered:``, is at most 8000 characters, is never head-cut
   and carries the screenshot line whole;
-* each address is scrubbed once, however many trimming steps ran.
+* each address is scrubbed once, however many trimming steps ran;
+* entries are shortened to the tighter tier only when the head needs it: rendered
+  without that tier, the same draw's head would be cut;
+* no cut ends inside a ``[U+XXXX]`` mark.
 
 ``VAF_FUZZ_DRAWS`` (default 200) and ``VAF_FUZZ_SEED`` (default 726) size a larger run
 outside the suite. A failing draw is reported with its seed and draw number, and its
@@ -24,6 +27,7 @@ input becomes a row of ``_REGRESSIONS``.
 """
 import os
 import random
+import re
 
 import vaf.tools.render_check as rc
 
@@ -31,9 +35,23 @@ _DRAWS = int(os.environ.get("VAF_FUZZ_DRAWS", "200"))
 _SEED = int(os.environ.get("VAF_FUZZ_SEED", "726"))
 # Taken once: each draw installs its own counting spy around this, never around the last spy.
 _REDACT = rc.redact
+_TIGHT = rc._ENTRY_TIGHT
+# Half a mark right before the cut mark: "[U", or "[U+" and up to five hex digits. The
+# alphabet has no "U" and no "+", so only a mark can start that way; a lone "[" there may
+# be the page's own (the unit test covers a cut right after a mark's "[").
+_HALF_MARK = re.compile(r"\[U(?:\+[0-9A-F]{0,5})?" + re.escape(rc.TRUNCATION_MARK))
 
 # _format inputs (with the screenshot line under "_shot") that once failed; replayed first.
-_REGRESSIONS: list = []
+_REGRESSIONS: list = [
+    # A text shorter than the text-cut mark leaves more room than the cut text would: a
+    # head of about 7970 characters fits whole, and the tighter tier still shortened every
+    # entry to 200 (seed 726, draws 61 and 190).
+    {"ok": True, "url": "https://far.x.example/" + "u" * 700, "title": "T",
+     "page_errors": ["e" * 600] * 5, "console": ["c" * 600] * 3,
+     "failed_requests": ["f" * 600] * 3,
+     "remote_requests": ["https://r.x.example/" + "r" * 600] * 3,
+     "text": "x", "screenshot_b64": "", "_shot": ""},
+]
 
 _FORGERS = ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\x1b[2J",
             "\u2028", "\u2029", "\u180e", "\u202e", "\u2066", "\U000e0041", "\U000e007f",
@@ -121,7 +139,29 @@ def _check(r, monkeypatch):
     want = 1 + len(r["failed_requests"] or []) + (len(remote) if isinstance(remote, list) else 0)
     if len(calls) != want:
         bad.append(f"{len(calls)} scrubs for {want} addresses")
+    if _HALF_MARK.search(out):
+        bad.append("a cut inside a mark")
+    if _tight_cut(out):
+        monkeypatch.setattr(rc, "_ENTRY_TIGHT", rc._ENTRY_MAX)
+        try:
+            untightened = rc.RenderCheckTool()._format(r_without_shot(r))
+        finally:
+            monkeypatch.setattr(rc, "_ENTRY_TIGHT", _TIGHT)
+        if "[... report cut to fit ...]" not in untightened:
+            bad.append("entries shortened although the head fit")
     return bad, out
+
+
+def r_without_shot(r):
+    return {k: v for k, v in r.items() if k != "_shot"}
+
+
+def _tight_cut(out):
+    """True when an entry line was cut by the tighter tier (its line, prefix and mark
+    included, is exactly that tier's length)."""
+    return any(ln.startswith("  - ") and ln.endswith(rc.TRUNCATION_MARK)
+               and len(ln) <= 4 + _TIGHT and len(ln) > 4 + _TIGHT - 9
+               for ln in out.split("\n"))
 
 
 def test_regression_rows_hold(monkeypatch):
@@ -143,7 +183,7 @@ def test_the_report_and_its_green_check_hold_for_any_page(monkeypatch):
             seen["forged_with_errors"] += 1
         cut = [len(ln) for ln in out.split("\n")
                if ln.startswith("  - ") and ln.endswith(rc.TRUNCATION_MARK)]
-        seen["capped"] += 4 + rc._ENTRY_MAX in cut
-        seen["tight"] += 4 + rc._ENTRY_TIGHT in cut
+        seen["capped"] += any(4 + rc._ENTRY_MAX - 9 < n <= 4 + rc._ENTRY_MAX for n in cut)
+        seen["tight"] += _tight_cut(out)
     assert not bad, f"seed {_SEED}, {len(bad)} of {_DRAWS} draws: {bad[:5]}"
     assert all(n > 0 for n in seen.values()), seen

@@ -255,7 +255,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The coder no longer counts a page check (`render_check`) as passed because the page's
   text, title or console output contains the words "Page errors: none"; only the check's
   own line counts. A page whose content cannot be read reliably now says so instead of
-  reporting an empty page, and very long console or error lines no longer push the
+  reporting an empty page, and very long console and error lines no longer push the
   screenshot and page text out of the report.
 
 - Adding documents to a chat is now checked with the same ownership rule as every other

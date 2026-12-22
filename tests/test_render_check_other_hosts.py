@@ -61,6 +61,9 @@ Mutations each test was seen red under:
   -> only_the_reports_own_page_errors_line_is_green;
 - the entry cap after marking dropped -> a_marked_entry_is_capped_like_a_plain_one;
 - the tighter entry tier removed -> the_head_is_never_cut_by_its_entries;
+- the tighter tier taken whenever the text does not fit, instead of only when the head
+  does not -> entries_keep_their_length_when_only_the_text_must_give;
+- a cut left inside a [U+XXXX] mark -> a_cut_never_ends_in_half_a_mark;
 - the last-resort head cut dropped -> budget_is_a_hard_bound;
 - an answer without a string value read as an empty page
   -> a_read_that_answers_nothing_is_not_read;
@@ -540,6 +543,8 @@ def test_an_unstable_fallback_read_is_not_read(cdp):
     assert out["url"] == c_url
     [err] = [e for e in out["page_errors"] if "could not be read" in e]
     assert "document changed" in err and "no readable answer" in err and "\u2014" not in err
+    assert err.endswith("run the check again, and if it stays unreadable, look at the "
+                        "page's own scripts")
     assert not report_has_no_page_errors(RenderCheckTool()._format(out))
     # An isolated read names one document whatever commits during it: kept whole.
     out = cdp(start, events, evaluated=[b_said, c_said], main_world=[b_said, c_said],
@@ -604,6 +609,40 @@ def test_a_marked_entry_is_capped_like_a_plain_one():
     # A plain entry inside the cap stays whole.
     plain = "Error: " + "e" * 493
     assert f"  - {plain}\n" in _report(page_errors=[plain])
+
+
+def test_entries_keep_their_length_when_only_the_text_must_give():
+    from vaf.core.arg_preview import TRUNCATION_MARK
+    # The head fits its own room; only the long text does not. The text gives way, the
+    # entries the lists still show keep their whole 300 characters.
+    errors = [f"Error {i}: " + "e" * 291 for i in range(8)]
+    console = [f"[log] {i} " + "c" * 292 for i in range(8)]
+    assert {len(e) for e in errors + console} == {300}
+    out = _report(page_errors=errors, console=console, text="w" * 6400)
+    assert len(out) <= 8000
+    assert out.endswith("[... rendered text cut to fit the report ...]")
+    assert "[... report cut to fit ...]" not in out
+    listed = [ln for ln in out.splitlines() if ln.startswith("  - ") and "more" not in ln]
+    assert len(listed) >= 8
+    for ln in listed:
+        assert len(ln) == 4 + 300 and not ln.endswith(TRUNCATION_MARK), ln[:30]
+
+
+def test_a_cut_never_ends_in_half_a_mark():
+    from vaf.core.arg_preview import TRUNCATION_MARK
+    # 1 + 61 whole marks is 489 characters; the 500 cap keeps 491, two into the next mark.
+    out = _report(console=["a" + "\n" * 500], text="Welcome")
+    [entry] = [ln for ln in out.splitlines() if ln.startswith("  - a[U+")]
+    assert entry == "  - a" + "[U+000A]" * 61 + TRUNCATION_MARK
+    # Two characters in front: the cut lands right after the next mark's "[".
+    out = _report(console=["ab" + "\n" * 500], text="Welcome")
+    [entry] = [ln for ln in out.splitlines() if ln.startswith("  - ab[U+")]
+    assert entry == "  - ab" + "[U+000A]" * 61 + TRUNCATION_MARK
+    # The nine-character tag mark too, on the title line that shares the cut: 32 whole
+    # marks are 288 characters, the 300 cap keeps 291, "[U+" of the next.
+    out = _report(title="\U000e0041" * 100, text="Welcome")
+    [title] = [ln for ln in out.splitlines() if ln.startswith("Title: ")]
+    assert title == "Title: " + "[U+E0041]" * 32 + TRUNCATION_MARK
 
 
 def test_the_head_is_never_cut_by_its_entries(monkeypatch):

@@ -499,7 +499,8 @@ def _render_via_cdp(cdp_base: str, url: str, *, wait_ms: int, max_text: int) -> 
             if not isinstance(payload, dict):
                 page_errors.append("the page could not be read (its document changed while "
                                    "it was read, or the page's own scripts gave no readable "
-                                   "answer); title and text are missing")
+                                   "answer); title and text are missing; run the check again, "
+                                   "and if it stays unreadable, look at the page's own scripts")
                 payload = {}
             # Without an isolated world the address is the browser's committed one; the
             # page's own answer never names it.

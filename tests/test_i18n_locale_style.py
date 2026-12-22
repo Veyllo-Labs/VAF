@@ -376,8 +376,11 @@ _DE_DIGRAPH_SPARED = (
 # Turkish attaches a case suffix to an abbreviation after an apostrophe, chosen by how the
 # abbreviation is read. VAF is read as a word ending in a consonant, so it takes the bare
 # vowel: VAF'a (to), VAF'ı (the object), VAF'ın (of). The buffer y belongs after a vowel only,
-# and VAF'ye / VAF'yi had crept into eight strings beside 49 correct ones.
-_TR_VAF_BUFFER_Y = re.compile(r"\bVAF'y")
+# and VAF'ye / VAF'yi had crept into eight strings beside 49 correct ones. The typographic
+# apostrophe and a stray space are the same defect.
+_TR_VAF_BUFFER_Y = re.compile(r"\bVAF\s?['\u2019]y")
+_TR_VAF_CAUGHT = ("VAF'ye", "VAF'yi", "VAF\u2019ye", "VAF 'yi", "Telegram'ı VAF'ye bağla")
+_TR_VAF_SPARED = ("VAF'a", "VAF'ı", "VAF'ın", "VAF\u2019a", "VAF yine", "VAF'ta")
 
 _LOCALE_RULES = {
     "de": (
@@ -462,6 +465,17 @@ def test_locale_typography(locale, label, pattern):
         if match:
             offenders.append(f"{path}: {ascii(match.group(0))} in {ascii(text[:60])}")
     assert not offenders, f"{locale}.json, {label}:\n" + "\n".join(offenders[:10])
+
+
+@pytest.mark.parametrize("text", _TR_VAF_CAUGHT)
+def test_the_turkish_suffix_guard_sees_every_spelling_of_the_buffer_y(text):
+    """MUTATION: back to the ASCII apostrophe only - red for the U+2019 and spaced rows."""
+    assert _TR_VAF_BUFFER_Y.search(text), f"{text!r} would pass the Turkish suffix guard"
+
+
+@pytest.mark.parametrize("text", _TR_VAF_SPARED)
+def test_the_turkish_suffix_guard_leaves_correct_suffixes_alone(text):
+    assert not _TR_VAF_BUFFER_Y.search(text), f"{text!r} is correct Turkish"
 
 
 @pytest.mark.parametrize("word", _DE_DIGRAPH_CAUGHT)

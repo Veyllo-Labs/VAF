@@ -503,11 +503,11 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                 <div className="flex items-start gap-3">
                                     <Shield className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
                                     <div>
-                                        <p className="text-sm font-semibold text-amber-900 mb-1">
+                                        <p className="text-sm font-semibold text-amber-900 dark:text-amber-200 mb-1">
                                             {t('privateTitle')}
                                         </p>
                                         <p className="text-sm text-amber-800 mb-2">
-                                            {t.rich('privateBody', { strong: (chunks) => <strong>{chunks}</strong> })}
+                                            {t('privateBody')}
                                         </p>
                                         <ol className="text-sm text-amber-700 space-y-1 mb-3">
                                             <li>1. {t.rich('privateStep1', { strong: (chunks) => <strong>{chunks}</strong> })}</li>

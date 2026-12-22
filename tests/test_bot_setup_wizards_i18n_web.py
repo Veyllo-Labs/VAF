@@ -250,16 +250,56 @@ def test_every_hint_names_the_step_the_stepper_draws():
         assert "{step}" in en["settings"]["discordWizard"][key]
 
 
+# Keys a handler reads (an error, a fallback, a value of another message) rather than the
+# render; every other key of the three namespaces has to be rendered.
+_HANDLER_ONLY = {
+    "settings.botSetup": {"startFailed", "timedOut"},
+    "settings.telegramWizard": {"instructionsPasted", "connectFailed", "addFailed", "accountId"},
+    "settings.discordWizard": {"connectFailed"},
+}
+# The step titles are bound in `stepWords` and drawn by the header from there.
+_HEADER_KEY = re.compile(r"^step[A-Z]\w*(?:Title|Subtitle)$")
+_HEADER_RENDER = ("{stepWords[STEPS[currentStep].id][0]}", "{stepWords[STEPS[currentStep].id][1]}")
+# A numbered instruction is one item of an ordered list.
+_NUMBERED = re.compile(r"(?:create|invite|verify|private)Step\d+$")
+
+
+def _render(path):
+    """The component's JSX, comments removed: what the window can draw."""
+    src = _drop_comments(_src(path))
+    return src[src.index("\n    return (\n"):]
+
+
 def test_every_key_of_the_three_namespaces_is_shown():
     """The key guard checks the other direction (a key the code names exists); this one catches
-    a step added to the catalogue that the window never renders. MUTATION: drop the
-    `privateStep4` line from the Discord window - red."""
+    a catalogue key the window never draws. A key counts only inside the render with comments
+    removed, so a key still named elsewhere (`verifyStep2` is also a paste phrase) or a line
+    commented out does not pass, and a numbered step has to sit in an `<li>`. Known limit: the
+    test reads the source, so a key inside a branch no state ever shows still counts.
+    MUTATIONS: drop the `privateStep4` line from the Discord window, drop the `verifyStep2`
+    line from the Telegram window, or comment it out - red."""
+    renders = {"settings.telegramWizard": _render(TELEGRAM), "settings.discordWizard": _render(DISCORD)}
+    renders["settings.botSetup"] = renders["settings.telegramWizard"] + renders["settings.discordWizard"]
     sources = {"settings.telegramWizard": _src(TELEGRAM), "settings.discordWizard": _src(DISCORD)}
     sources["settings.botSetup"] = sources["settings.telegramWizard"] + sources["settings.discordWizard"]
+    for namespace in ("settings.telegramWizard", "settings.discordWizard"):
+        assert all(part in renders[namespace] for part in _HEADER_RENDER), namespace
     en = _catalogue("en")
-    unused = [f"{namespace}.{key}" for namespace in NAMESPACES for key in _dig(en, namespace)
-              if f"('{key}'" not in sources[namespace]]
-    assert not unused, f"catalogue keys no window shows: {unused}"
+    unused, unrendered, unlisted = [], [], []
+    for namespace in NAMESPACES:
+        items = " ".join(re.findall(r"<li\b[^>]*>(.*?)</li>", renders[namespace], re.S))
+        for key in _dig(en, namespace):
+            name = f"{namespace}.{key}"
+            if f"('{key}'" not in sources[namespace]:
+                unused.append(name)
+            elif (key not in _HANDLER_ONLY[namespace] and not _HEADER_KEY.match(key)
+                  and f"('{key}'" not in renders[namespace]):
+                unrendered.append(name)
+            elif _NUMBERED.search(key) and f"('{key}'" not in items:
+                unlisted.append(name)
+    assert not unused, f"catalogue keys no window names: {unused}"
+    assert not unrendered, f"catalogue keys no window draws: {unrendered}"
+    assert not unlisted, f"numbered steps outside a list item: {unlisted}"
 
 
 def test_the_server_names_the_token_step_the_window_draws():
@@ -350,21 +390,35 @@ def test_a_pasted_instruction_line_is_refused_in_the_interface_language(locale):
     assert _paste(_TOKEN, phrases) is False
 
 
-@pytest.mark.parametrize("locale", ["de", "ja", "en"])
+@pytest.mark.parametrize("locale", LOCALES)
 def test_the_numbered_send_the_code_line_is_refused(locale):
-    """The verify step's second instruction, copied with whatever code it showed, is refused,
-    and only because the window passes that line: the other two phrases and the server's
-    English ones do not cover it in any of these languages. MUTATION: drop the
-    `t.markup('verifyStep2', ...)` phrase from the component - red (the static check)."""
-    pasted = _shown_line(locale, "654321")
-    assert _paste(pasted, _phrases(locale)) is True
-    assert _paste(pasted, _phrases(locale)[:2]) is False, pasted
+    """The verify step's second instruction, copied with whatever code it showed and with or
+    without its list number, is refused, and only because the window passes that line: the
+    other two phrases and the server's English ones do not cover it in any language. The
+    window passes the line with an empty code, which is the line's head only while the code
+    closes the line, so every catalogue must end the message with it. MUTATIONS: drop the
+    `t.markup('verifyStep2', ...)` phrase from the component - red (the static check); move
+    the code to the middle of the ko sentence - red."""
+    text = _catalogue(locale)["settings"]["telegramWizard"]["verifyStep2"]
+    assert re.search(r"<code>\{digits\}</code>[\s\u2026:.!\uff1a\u3002\uff01]*$", text), text
+    for pasted in (_shown_line(locale, "654321"), "2. " + _shown_line(locale, "654321")):
+        assert _paste(pasted, _phrases(locale)) is True, pasted
+        assert _paste(pasted, _phrases(locale)[:2]) is False, pasted
 
 
-def test_the_server_phrases_hold_under_any_interface_language():
-    """The server's English refusal phrases are checked whatever the reader's language.
-    MUTATION: `SERVER_PHRASES = []` - red."""
-    assert _paste("Send the code 123456", _phrases("de")) is True
+# The phrases the Telegram route refuses in a pasted token, read from its own check.
+_SERVER_PHRASES = re.findall(r'"([^"]+)" in token', (ROOT / "vaf" / "api" / "telegram_routes.py").read_text(encoding="utf-8"))
+
+
+def test_the_server_check_is_read():
+    assert len(_SERVER_PHRASES) == 3, _SERVER_PHRASES
+
+
+@pytest.mark.parametrize("phrase", _SERVER_PHRASES)
+def test_the_server_phrases_hold_under_any_interface_language(phrase):
+    """Every English phrase the server refuses is refused by the window too, whatever the
+    reader's language. MUTATION: drop any one phrase from `SERVER_PHRASES` - red."""
+    assert _paste(f"{phrase} 123456", _phrases("de")) is True
 
 
 def test_a_phrase_without_a_letter_never_refuses_a_token():

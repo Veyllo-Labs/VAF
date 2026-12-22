@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 
+from _web_source import strip_js_comments
 from test_live_view_web import _TS, _run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,11 +90,6 @@ _ALLOWED = {
 }
 
 
-def _drop_comments(src):
-    src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-    return re.sub(r"(?<=\s)//[^\n]*", "", src)
-
-
 def _spans(src, opener):
     """(start, end) of every `opener ... )` with balanced parentheses."""
     spans = []
@@ -123,7 +119,7 @@ def _is_class_list(text):
 
 def scan_copy(src):
     """Every piece of user-facing text written into a component, as the reader would see it."""
-    src = _drop_comments(src)
+    src = strip_js_comments(src)
     found = []
     # (a) JSX text in the render.
     start = src.find("\n    return (\n")
@@ -266,7 +262,7 @@ _NUMBERED = re.compile(r"(?:create|invite|verify|private)Step\d+$")
 
 def _render(path):
     """The component's JSX, comments removed: what the window can draw."""
-    src = _drop_comments(_src(path))
+    src = strip_js_comments(_src(path))
     return src[src.index("\n    return (\n"):]
 
 

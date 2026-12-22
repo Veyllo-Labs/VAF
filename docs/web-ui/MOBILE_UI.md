@@ -148,6 +148,44 @@ notice after a save sits on its first line in a box of the line's height, and it
 area is laid over the row, centred on that box, so the one-line notice stays one line tall.
 The desktop is unchanged.
 
+## The code viewer and the custom tool editor
+
+The Code Viewer (`web/components/CodeViewer.tsx`, section 7 of [WEB_UI.md](WEB_UI.md)) lives in
+the dock, so below `lg` it is the full-screen sheet above, like the spreadsheet viewer. Its
+header is one row: language badge, file name, LIVE, Saved, the Markdown Source/Preview toggle,
+Undo, Redo, Save, Download, Reload and Close. At 390 px that row left the file name 31 px for a
+`.py` file and nothing at all for a Markdown file in preview or a file with LIVE on, and the
+sheet's back chevron covered the badge. Now:
+
+- The header carries `max-lg:pl-12`, the spreadsheet viewer's rule, so the chevron sits beside
+  the first header item instead of over it.
+- The language badge is `max-md:hidden`: the extension in the name and the path in the footer
+  say the same.
+- The **Source**/**Preview**, **Save** and **Download** labels are each in a
+  `<span className="max-md:hidden">`. The icons stay, and the buttons' `title` (`Save (Ctrl+S)`,
+  `Download file`, the toggle's two titles) is their accessible name.
+- **LIVE** and **Saved** keep their words: a pulsing dot alone does not say what it means.
+  Undo, Redo, Reload and Close stay as they are, because a phone without a keyboard needs them.
+- No button carries `.touch-target`: on a touch screen six 44 px buttons would take back the
+  room this frees, so they stay 22 to 28 px wide.
+
+Measured at 390 px, the file name is now 138 px for `demo.py` (the whole name), 160 px for a
+Markdown file in preview and 100 px with LIVE on, and the header does not overflow. Below `md`
+the save state is shown by the Save icon's opacity (dimmed while nothing is unsaved) and the
+footer's "Unsaved changes".
+
+The custom tool editor (`web/components/settings/CustomToolEditor.tsx`, Settings, Tools) is
+already a full-screen sheet below `md`. Its Visibility column (`w-64`) used to stay beside the
+code and left Monaco 134 px. It now follows the two-pane pattern below: the body row is
+`max-md:flex-col`, the code column `max-md:min-h-0`, and the Visibility panel goes under the
+code with `max-md:w-full max-md:max-h-[38vh] max-md:border-l-0 max-md:border-t` (it scrolls
+inside its 38vh). Monaco is then 390 px wide, about 500 px tall at 844 px with Visibility closed
+(the default) and about 380 px with it open. The header is compact (`max-md:px-4 max-md:gap-3`,
+the title `max-md:min-w-0 max-md:truncate`, the close X `max-md:shrink-0`), so a 40-character
+tool name truncates and the X stays on the screen.
+
+Every class is `max-md:` or `max-lg:`, so the desktop is unchanged.
+
 ## Reusable patterns (copy the class strings)
 
 ### Full-screen sheet (modals / dialogs with real content)

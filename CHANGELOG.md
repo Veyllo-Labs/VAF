@@ -260,6 +260,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - `vaf run`: the help overlay (F1) fits terminals narrower than 76 columns. It used to cut
   off its right side there. Below 60 columns each command's description now sits under its
   key, and the command list keeps room to read on a 24-row terminal.
+- On a phone the Code Viewer keeps the file name readable: its header clears the sheet's back
+  button, and the language badge and the button labels fold into icons. The custom tool editor
+  puts its Visibility panel under the code instead of beside it, so the code uses the full
+  width.
 
 - Adding documents to a chat is now checked with the same ownership rule as every other
   chat action. This closes a gap no normal setup could reach: it needed a hand-made

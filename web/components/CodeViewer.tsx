@@ -270,12 +270,12 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
   return (
     <div className="flex flex-col h-full w-full bg-[#1e1e1e] text-white overflow-hidden">
       {/* ── Header ─────────────────────────────────────────────────────────── */}
-      <div className="flex items-center gap-2 px-3 py-2 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0">
+      <div className="flex items-center gap-2 px-3 py-2 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0 max-lg:pl-12">
         {/* Language icon / badge */}
         {/* Always-dark viewer shell: gray text pinned to literal hex so the folding
             dark-mode text ramp (text-gray-400/500 -> dim) cannot change it — the
             viewer must render byte-identical in light and dark. */}
-        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#3e3e3e] text-[#9ca3af] uppercase shrink-0">
+        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#3e3e3e] text-[#9ca3af] uppercase shrink-0 max-md:hidden">
           {language}
         </span>
 
@@ -309,7 +309,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
             ) : (
               <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
             )}
-            {mdPreview ? 'Source' : 'Preview'}
+            <span className="max-md:hidden">{mdPreview ? 'Source' : 'Preview'}</span>
           </button>
         )}
 
@@ -349,7 +349,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
           ) : (
             <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
           )}
-          Save
+          <span className="max-md:hidden">Save</span>
         </button>
 
         {/* Download button */}
@@ -368,7 +368,7 @@ export default function CodeViewer({ isOpen, filePath, title, initialContent, li
           title="Download file"
         >
           <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Download
+          <span className="max-md:hidden">Download</span>
         </button>
 
         {/* Refresh button */}

@@ -225,22 +225,22 @@ export default function CustomToolEditor({
         onClick={e => e.stopPropagation()}
       >
         {/* ── Header ─────────────────────────────────────────────────────── */}
-        <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 shrink-0">
-          <h2 id="custom-tool-editor-title" className="text-lg font-bold text-white">
+        <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 shrink-0 max-md:px-4 max-md:gap-3">
+          <h2 id="custom-tool-editor-title" className="text-lg font-bold text-white max-md:min-w-0 max-md:truncate">
             {isEditMode ? tTools('editorEditTitle', { name: toolName ?? '' }) : tTools('editorCreateTitle')}
           </h2>
           <button
             onClick={onClose}
-            className="p-2 text-gray-400 hover:text-white rounded-full hover:bg-white/10 transition-colors"
+            className="p-2 text-gray-400 hover:text-white rounded-full hover:bg-white/10 transition-colors max-md:shrink-0"
           >
             <X size={20} />
           </button>
         </div>
 
         {/* ── Body (name + editor + sidebar) ─────────────────────────────── */}
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex flex-1 overflow-hidden max-md:flex-col">
           {/* Left: name input + Monaco editor */}
-          <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="flex flex-1 flex-col overflow-hidden max-md:min-h-0">
             {/* Tool name (create mode only — in edit mode the name is fixed) */}
             {!isEditMode && (
               <div className="px-4 pt-3 pb-2 border-b border-white/10 shrink-0">
@@ -359,7 +359,7 @@ export default function CustomToolEditor({
           </div>
 
           {/* Right sidebar: sharing controls */}
-          <div className="w-64 border-l border-white/10 flex flex-col shrink-0 overflow-y-auto bg-[#252526]">
+          <div className="w-64 border-l border-white/10 flex flex-col shrink-0 overflow-y-auto bg-[#252526] max-md:w-full max-md:max-h-[38vh] max-md:border-l-0 max-md:border-t">
             {/* Share panel toggle */}
             <button
               className="flex items-center justify-between px-4 py-3 text-sm font-medium text-gray-300 hover:text-white hover:bg-white/5 transition-colors border-b border-white/10"

@@ -87,7 +87,15 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
     };
 
     const handleStartVerification = async () => {
-        if (looksLikePastedInstructions(botToken, [tBot('waiting'), t('waitingSendCode')])) {
+        // The instruction lines the reader may copy from the verify step, as shown: the waiting
+        // line, the line before the code, and the numbered "send the code" line without its code,
+        // so a pasted line matches whatever code it carried.
+        const shownPhrases = [
+            tBot('waiting'),
+            t('waitingSendCode'),
+            t.markup('verifyStep2', { digits: '', code: (chunks) => chunks }),
+        ];
+        if (looksLikePastedInstructions(botToken, shownPhrases)) {
             setVerificationStatus('error');
             setErrorMessage(t('instructionsPasted', { step: TOKEN_STEP, name: t('stepTokenTitle') }));
             return;

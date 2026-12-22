@@ -120,8 +120,8 @@ _LITERALS = (
     "URL Generator",
     "Privileged Gateway Intents",
     "New Application",
-    "Add Bot",
     "Reset Token",
+    "Install Link",
     "Authorization Flow",
     "Public Bot",
 )
@@ -373,9 +373,18 @@ _DE_DIGRAPH_SPARED = (
     "Adresse", "Klasse", "Prozess", "Standard", "Strategie", "Kalender",
 )
 
+# Turkish attaches a case suffix to an abbreviation after an apostrophe, chosen by how the
+# abbreviation is read. VAF is read as a word ending in a consonant, so it takes the bare
+# vowel: VAF'a (to), VAF'ı (the object), VAF'ın (of). The buffer y belongs after a vowel only,
+# and VAF'ye / VAF'yi had crept into eight strings beside 49 correct ones.
+_TR_VAF_BUFFER_Y = re.compile(r"\bVAF'y")
+
 _LOCALE_RULES = {
     "de": (
         ("umlaut or sharp s written as a digraph (ae, oe, ue, ss)", _DE_DIGRAPH),
+    ),
+    "tr": (
+        ("buffer y after VAF, which ends in a consonant (VAF'a, VAF'ı)", _TR_VAF_BUFFER_Y),
     ),
     "zh": (
         ("informal address", re.compile("您")),
@@ -428,8 +437,9 @@ _LOCALE_RULES = {
     ),
 }
 
-# German has no script of its own to gate on: every string is Latin, so every string is checked.
-_SCRIPTS = {"de": r"[A-Za-z]", "zh": _CJK, "ja": _JA, "ko": _KO, "th": _TH}
+# German and Turkish have no script of their own to gate on: every string is Latin, so every
+# string is checked.
+_SCRIPTS = {"de": r"[A-Za-z]", "tr": r"[A-Za-z]", "zh": _CJK, "ja": _JA, "ko": _KO, "th": _TH}
 
 _RULE_CASES = [(loc, label, pattern) for loc, rules in _LOCALE_RULES.items() for label, pattern in rules]
 

@@ -513,6 +513,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                                             <li>1. {t.rich('privateStep1', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
                                             <li>2. {t.rich('privateStep2', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
                                             <li>3. {t.rich('privateStep3', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
+                                            <li>4. {t.rich('privateStep4', { strong: (chunks) => <strong>{chunks}</strong> })}</li>
                                         </ol>
                                         <a
                                             href="https://discord.com/developers/applications"

@@ -10,6 +10,14 @@ or with a digit, text after an icon ternary, quoted words inside `<strong>`, a f
 `throw new Error('...')`, `setErrorMessage(...)`. The wider scan below reads every one of them,
 and its floor test proves it still does.
 
+The wider scan has four known limits, each a shape these two files do not carry: JSX text
+holding `;`, `=`, `&&` or `||` is read as code and skipped; string props other than
+`placeholder`, `title`, `aria-label` and `alt` are not read (any other `attr="..."` counts as
+code); a lower-case single word in a string literal reads as an identifier; and a template
+literal is judged after its `${...}` holes are removed, so a one-word tail such as `${n} ago`
+is that same lower-case word and is missed (`${n} minutes ago` is seen). Widening it goes with
+the next windows that adopt it.
+
 The step a hint names is computed from the `STEPS` list the stepper draws, the button a
 sentence names is the button's own label, and the paste check that refuses the verification
 text as a token reads the phrases in the interface language (web/lib/botTokenPaste.ts, run as
@@ -242,6 +250,18 @@ def test_every_hint_names_the_step_the_stepper_draws():
         assert "{step}" in en["settings"]["discordWizard"][key]
 
 
+def test_every_key_of_the_three_namespaces_is_shown():
+    """The key guard checks the other direction (a key the code names exists); this one catches
+    a step added to the catalogue that the window never renders. MUTATION: drop the
+    `privateStep4` line from the Discord window - red."""
+    sources = {"settings.telegramWizard": _src(TELEGRAM), "settings.discordWizard": _src(DISCORD)}
+    sources["settings.botSetup"] = sources["settings.telegramWizard"] + sources["settings.discordWizard"]
+    en = _catalogue("en")
+    unused = [f"{namespace}.{key}" for namespace in NAMESPACES for key in _dig(en, namespace)
+              if f"('{key}'" not in sources[namespace]]
+    assert not unused, f"catalogue keys no window shows: {unused}"
+
+
 def test_the_server_names_the_token_step_the_window_draws():
     """The Telegram routes refuse a pasted instruction text in English with a step number of
     their own; it is the one the stepper draws. MUTATION: put `step 2` back - red."""
@@ -285,21 +305,35 @@ def test_the_icon_buttons_have_a_name_in_the_interface_language():
 
 # ── the paste check ──────────────────────────────────────────────────────────────────
 
-_TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw2Q"  # the token shape, 46 characters
+# A synthetic token of the Bot API's shape: ten characters of id and colon, 35 after it.
+_TOKEN = "123456789:AAH-synthetic_token_shape_012345678"
 
 
 def _paste(text, phrases):
     return _run(PASTE, f"m.looksLikePastedInstructions({json.dumps(text)}, {json.dumps(phrases)})")
 
 
+def _shown_line(locale, code):
+    """`verifyStep2` as the reader sees it: the tags gone, the code in its place."""
+    text = _catalogue(locale)["settings"]["telegramWizard"]["verifyStep2"]
+    return re.sub(r"</?code>", "", text).replace("{digits}", code)
+
+
 def _phrases(locale):
+    """The phrases the window passes: `t.markup('verifyStep2', { digits: '' ... })` is the
+    shown line with an empty code."""
     cat = _catalogue(locale)
-    return [cat["settings"]["botSetup"]["waiting"], cat["settings"]["telegramWizard"]["waitingSendCode"]]
+    return [cat["settings"]["botSetup"]["waiting"], cat["settings"]["telegramWizard"]["waitingSendCode"],
+            _shown_line(locale, "")]
 
 
 def test_the_component_checks_the_phrases_the_reader_sees():
     src = _src(TELEGRAM)
-    assert "looksLikePastedInstructions(botToken, [tBot('waiting'), t('waitingSendCode')])" in src
+    shown = src[src.index("const shownPhrases = ["):src.index("];", src.index("const shownPhrases = ["))]
+    for phrase in ("tBot('waiting')", "t('waitingSendCode')",
+                   "t.markup('verifyStep2', { digits: '', code: (chunks) => chunks })"):
+        assert phrase in shown, phrase
+    assert "looksLikePastedInstructions(botToken, shownPhrases)" in src
     assert "Waiting for verification" not in src
 
 
@@ -316,9 +350,26 @@ def test_a_pasted_instruction_line_is_refused_in_the_interface_language(locale):
     assert _paste(_TOKEN, phrases) is False
 
 
+@pytest.mark.parametrize("locale", ["de", "ja", "en"])
+def test_the_numbered_send_the_code_line_is_refused(locale):
+    """The verify step's second instruction, copied with whatever code it showed, is refused,
+    and only because the window passes that line: the other two phrases and the server's
+    English ones do not cover it in any of these languages. MUTATION: drop the
+    `t.markup('verifyStep2', ...)` phrase from the component - red (the static check)."""
+    pasted = _shown_line(locale, "654321")
+    assert _paste(pasted, _phrases(locale)) is True
+    assert _paste(pasted, _phrases(locale)[:2]) is False, pasted
+
+
+def test_the_server_phrases_hold_under_any_interface_language():
+    """The server's English refusal phrases are checked whatever the reader's language.
+    MUTATION: `SERVER_PHRASES = []` - red."""
+    assert _paste("Send the code 123456", _phrases("de")) is True
+
+
 def test_a_phrase_without_a_letter_never_refuses_a_token():
     """MUTATION: drop the letter check - red (the empty phrase is inside every string)."""
-    assert len(_TOKEN) == 46
+    assert len(_TOKEN) == 45 and re.fullmatch(r"\d{9}:[A-Za-z0-9_-]{35}", _TOKEN)
     assert _paste(_TOKEN, ["\u2026", "", " : ", "\uff1a"]) is False
     assert _paste(_TOKEN, []) is False
     assert _paste("x" * 61, []) is True

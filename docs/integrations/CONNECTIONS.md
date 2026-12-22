@@ -268,12 +268,11 @@ After linking, the agent can use the tools `github_list_repos`, `github_get_file
 
 1. Visit [discord.com/developers/applications](https://discord.com/developers/applications)
 2. Click **"New Application"** and name it (e.g., "VAF Agent")
-3. Go to **"Bot"** in the sidebar
-4. Click **"Add Bot"**
-5. Enable **Privileged Gateway Intents**:
+3. Go to **"Bot"** in the sidebar (the application already has its bot)
+4. Enable **Privileged Gateway Intents**:
    - Message Content Intent
    - Server Members Intent (optional)
-6. Click **"Reset Token"** and copy the token
+5. Click **"Reset Token"** and copy the token
 
 ### Inviting the Bot to Your Server
 
@@ -360,7 +359,7 @@ never sent back to the browser, and **Disconnect** removes it together with the 
    - Create a bot with [BotFather](https://t.me/BotFather) (`/newbot`)
    - Paste your bot token
    - Verify: send the 6-digit code to your bot in a Telegram DM
-   - **Whitelist**: Add your own Telegram (username or account). Enter only your own number or username.
+   - **Whitelist**: add the Telegram account you just verified with. Only add your own account, never someone else's.
 4. Turn the connection **on**; the bridge runs in the same process as the Web server and starts automatically on VAF restart when enabled.
    The bot is one per installation, so only an admin sets it up and starts or stops it: the wizard's routes (`start-verification`, `verification-status`, `whitelist-add`) and `POST /api/telegram/start` and `/stop`, and the same routes for Discord, refuse anybody else. The card shows another user "An admin sets up the Telegram bot for this installation." instead of a Connect button while there is no bot, and whether their own account is paired once there is (`GET /api/telegram/status` carries `paired`). An account that is not paired gets **Pair my Telegram**: a one-time code for the running bot, sent as `/start <code>` or through the t.me link the card shows, which pairs the sender with that account and turns its switch on (see [TELEGRAM_INTEGRATION.md](TELEGRAM_INTEGRATION.md#user-whitelist)). Another user's switch, and their Disconnect button, changes only their own entry in `connection_enabled_by_scope`, and the bot answers them only while it is on; the bot keeps running for everybody else. The card reads "Connected" only while the bot runs (`bridge_running`), the account is paired on it, and the switch is on as the page shows it, a change not saved yet included.
 

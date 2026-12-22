@@ -1640,6 +1640,12 @@ class HelpScreen(ModalScreen[None]):
 
     BINDINGS = [Binding("escape", "close_help", "close")]
 
+    # Below 60 columns the description column beside the 27-cell key column
+    # drops under 25 cells: long descriptions turn into strips of three or four
+    # lines, and below 48 columns words split. Textual sets the class on mount
+    # and on every resize, and the CSS stacks each row under `-stacked`.
+    HORIZONTAL_BREAKPOINTS = [(0, "-stacked"), (60, "-columns")]
+
     # Keys are the app's own; the command half is DERIVED, so the help can
     # never list a word the dispatcher does not have (or omit one it does).
     KEY_ROWS = [
@@ -1669,7 +1675,10 @@ class HelpScreen(ModalScreen[None]):
         A single Static wraps at the box edge and continues at column ZERO, so
         a long description reappeared underneath the key column and read like
         another command. Giving the description its own column makes the wrap
-        land under itself.
+        land under itself. Below 60 columns the same two widgets stack, the
+        description indented under its key, because a narrower description
+        column wraps long descriptions into thin strips and, further down,
+        splits words.
         """
         with Horizontal(classes="help-row"):
             yield Static(f"[$text]{key}[/]", classes="help-key")

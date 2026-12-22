@@ -456,12 +456,15 @@ class VafApp(App):
     #voice-box { border: round $error; width: 46; }
     .modal-title { margin-bottom: 1; }
     .modal-title-mid { margin-top: 1; margin-bottom: 1; }
-    #help-box { width: 76; }
+    #help-box { width: 76; max-width: 100%; }
     .modal-body { margin-bottom: 1; }
     .settings-row { margin-bottom: 0; padding: 0 0; }
     .help-row { height: auto; }
     .help-key { width: 27; }
     .help-desc { width: 1fr; }
+    HelpScreen.-stacked .help-row { layout: vertical; }
+    HelpScreen.-stacked .help-key { width: 1fr; }
+    HelpScreen.-stacked .help-desc { width: 1fr; padding-left: 2; }
     #voice-bars { margin-bottom: 1; }
     #settings-list {
         background: $surface; height: auto; max-height: 22; margin-bottom: 1;

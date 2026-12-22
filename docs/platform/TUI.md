@@ -472,6 +472,9 @@ and routinely outlives the turn that produced it. That stop is quiet; only
 Ctrl+P (palette), Ctrl+S (sessions), F1 (help) and Ctrl+Q (quit) reach the same
 places. Every overlay walks with arrow keys, activates with enter or space, and
 closes with esc.
+The help overlay is 76 columns wide and narrows with the terminal. Below 60 columns
+each description moves under its key, indented, because a narrower description column
+wraps long descriptions into thin strips and, further down, splits words.
 
 The prompt carries the affordances the classic one had, from the same code:
 

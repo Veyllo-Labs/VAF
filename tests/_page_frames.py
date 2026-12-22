@@ -136,12 +136,14 @@ def _code_text(src: str) -> str:
 _READ = re.compile(r"(?<![\w$.])data\s*(?:\?\.\s*|\.\s*)([A-Za-z_$][\w$]*)"
                    r"|(?<![\w$.])data\s*(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\]")
 # A read whose field cannot be named: a computed index, a spread, a destructuring, and an alias
-# of the frame (`const d = data`, `d = data`), whose reads `d.x` the scan would not follow.
+# of the frame (`const d = data`, `d = data`), whose reads `d.x` the scan would not follow. The
+# alias's lookahead holds its own whitespace, so `data === x`, `data ? a : b` and `data\n.x`
+# after an `=` are no alias (a greedy space before the lookahead would backtrack past it).
 _UNREADABLE = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
                          r"|\.\.\.\s*data\b|\}\s*=\s*data\b"
-                         r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*data\s*"
-                         r"(?![\w$.?\[!])"
-                         r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*data\s*(?![\w$.?\[!=])")
+                         r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*data"
+                         r"(?!\s*[\w$.?\[!=])"
+                         r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*data(?!\s*[\w$.?\[!=])")
 
 
 def _reads_of(text: str) -> set:
@@ -161,9 +163,10 @@ def page_reads(kind: str) -> set:
     """The fields page.tsx's `<kind>` branch reads. An alias of the frame (`const d = data`) is
     refused as unreadable (``page_unreadable``). Named boundary: `(data as any).x`, `data!.x`,
     an alias through a cast or a non-null assertion (`const d = data as any`, `const d =
-    data!`), `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d =>
-    d.x)(data)`) are not seen. They can only ADD a read: the reads-only check misses it, and the
-    forward check fails safe (a declared field read only that way counts as dropped)."""
+    data!`: neither is refused, and their reads are not seen), `Object.keys(data)` and a
+    helper the frame is handed to (`pick(data)`, `(d => d.x)(data)`) are not seen. They can
+    only ADD a read: the reads-only check misses it, and the forward check fails safe (a
+    declared field read only that way counts as dropped)."""
     return _reads_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
 
 
@@ -225,7 +228,7 @@ def _stored_keys(scope: ast.AST, name: str, where: str, problems: list) -> set:
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.target, ast.Name) and node.target.id == name:
                 problems.append(f"{where}: line {node.lineno} changes {name} in place "
-                                f"({ast.unparse(node)})")
+                                f"({ast.unparse(node)}); store each key as {name}[\"<key>\"]")
             continue
         for target in targets:
             for sub in ast.walk(target):
@@ -235,7 +238,8 @@ def _stored_keys(scope: ast.AST, name: str, where: str, problems: list) -> set:
                         keys.add(sub.slice.value)
                     else:
                         problems.append(f"{where}: line {node.lineno} stores a computed key "
-                                        f"({ast.unparse(node)})")
+                                        f"({ast.unparse(node)}); store each key as "
+                                        f"{name}[\"<key>\"]")
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr in _KEY_WRITERS and isinstance(node.func.value, ast.Name)
                 and node.func.value.id == name):
@@ -317,8 +321,9 @@ def _scan(kind: str, not_producers: frozenset, files) -> tuple:
                             f"{where}: {_callee(node)}(...) names {kind} with no dict literal "
                             f"after it ({ast.unparse(node)[:120]}); build the payload as a "
                             "literal at the call, or, when the call builds no payload, name it "
-                            "with its reason in _NOT_PRODUCERS "
-                            "(tests/test_frame_payload_fields.py)")
+                            "with its reason in the not_producers the guard passes (today "
+                            "_NOT_PRODUCERS in tests/test_frame_payload_fields.py; the browser "
+                            "views' anchor in tests/test_live_view_wire_types.py passes none)")
             elif isinstance(node, ast.Dict) and _names_kind(node, kind) and id(node) not in seen:
                 seen.add(id(node))
                 where = f"{rel}:{node.lineno}"

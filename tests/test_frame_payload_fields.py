@@ -127,7 +127,9 @@ def test_the_producers_cover_the_declaration(kind: str) -> None:
 def test_the_non_producers_are_still_there() -> None:
     """A listed non-producer that no longer exists is a stale allowance."""
     _, excused = frame_producers("gate_required", _NOT_PRODUCERS)
-    assert excused == set(_NOT_PRODUCERS)
+    assert excused == set(_NOT_PRODUCERS), (
+        f"_NOT_PRODUCERS lists {sorted(set(_NOT_PRODUCERS) - excused)}, which no longer names "
+        "a gate_required frame; remove the entry from _NOT_PRODUCERS")
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
@@ -146,11 +148,12 @@ def test_the_page_reads_only_declared_fields(kind: str) -> None:
     unreadable = page_unreadable(kind)
     assert not unreadable, (
         f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
-        f"named ({unreadable}); read each field by name")
+        f"named ({unreadable}); read each field by name, and do not alias the frame")
     stray = page_reads(kind) - _declared(kind) - PAGE_EXTRAS
     assert not stray, (
         f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which no producer sends; "
-        "declare it (and build it) or drop the read")
+        "declare it (VAF_EVENT_FIELDS in vaf/core/agent_events.py, or SERVER_OWN_PAYLOAD_FIELDS "
+        "in vaf/harness/ws_protocol.py) and build it, or drop the read")
 
 
 def test_the_page_unread_allowances_are_live() -> None:
@@ -190,7 +193,9 @@ def test_the_required_fields_are_declared() -> None:
                             "browser_step_update"}, sorted(checked)
     wrong = {kind: field for kind, field in checked.items()
              if field not in ws_protocol.PAYLOAD_FIELDS[kind]}
-    assert not wrong, f"_REQUIRED_FIELD names undeclared fields: {wrong}"
+    assert not wrong, (
+        f"_REQUIRED_FIELD (vaf/harness/web_interface.py) names undeclared fields: {wrong}; name "
+        "a field the type's producers build, or declare and build the field")
 
 
 def _gate_reads() -> set:
@@ -262,8 +267,12 @@ def test_embedding_says_which_frames_are_declared() -> None:
     """The port table's closing paragraph names the declared views and events; the
     interactive browser's row names every field it sends."""
     text = EMBEDDING_DOC.read_text(encoding="utf-8")
-    assert "For six of them" not in text and "the other four views" not in text
-    assert "vaf.core.agent_events.VAF_EVENT_FIELDS" in text
+    fix = ("; docs/EMBEDDING.md's paragraph after the port table must name the declared views "
+           "and the declared events (vaf.core.agent_events.VAF_EVENT_FIELDS)")
+    assert "For six of them" not in text and "the other four views" not in text, "stale count" + fix
+    assert "vaf.core.agent_events.VAF_EVENT_FIELDS" in text, "no VAF_EVENT_FIELDS" + fix
     rows = [line for line in text.splitlines()
             if line.startswith("| `browser_interactive_state` |")]
-    assert len(rows) == 1 and re.search(r"\bresumable\b", rows[0]), rows
+    assert len(rows) == 1 and re.search(r"\bresumable\b", rows[0]), (
+        f"{rows}: docs/EMBEDDING.md needs one browser_interactive_state row that names "
+        "`resumable` (vaf/core/browser_interactive.py sends it)")

@@ -653,8 +653,22 @@ _SCAN_ROWS = [
     ("const d: any = data; console.log(d.waited);", set(), True),
     ("let d = data;", set(), True),
     ("d = data;", set(), True),
+    ("const d = data", set(), True),
+    ("const d: Record<string, any> = data;", set(), True),
+    ("var d = data, e = 1;", set(), True),
     ("const ok = data.ok; const two = data?.two;", {"ok", "two"}, False),
     ("if (x === data) {} if (y == data) {} if (z !== data) {}", set(), False),
+    # A test of the frame after an `=` is no alias, with or without a space before the operator.
+    ("const ok = data !== undefined;", set(), False),
+    ("const ok = data === undefined;", set(), False),
+    ("const ok = data == null;", set(), False),
+    ("const absent = data===null;", set(), False),
+    ("const y = data ? 1 : 2;", set(), False),
+    ("const ok = data .ok;", {"ok"}, False),
+    ("const dd = data\n  .ok;", {"ok"}, False),
+    # Named boundary (page_reads): an alias through a cast or a non-null assertion is not seen.
+    ("const d = data as any;", set(), False),
+    ("const d = data!;", set(), False),
     ("x: meta.data.x, y: metadata.y", set(), False),
 ]
 
@@ -690,7 +704,7 @@ def test_the_page_reads_only_declared_fields(kind: str) -> None:
     unreadable = page_unreadable(kind)
     assert not unreadable, (
         f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
-        f"named ({unreadable}); read each field by name")
+        f"named ({unreadable}); read each field by name, and do not alias the frame")
     stray = page_reads(kind) - set(VAF_LIVE_VIEW_FIELDS[kind]) - PAGE_EXTRAS
     assert not stray, (
         f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which the producer never "

@@ -263,8 +263,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - On a phone the Code Viewer keeps the file name readable: its header leaves room for the back
   button of the full-screen view, and the language badge and the button labels fold into icons.
   The custom tool editor puts its Visibility panel under the code instead of beside it, so the
-  code uses the full width, and on a phone held sideways the code keeps its room and the editor
-  scrolls to the panel.
+  code uses the full width, and on a phone held sideways the code keeps its room and you scroll
+  down to the panel.
 
 - Adding documents to a chat is now checked with the same ownership rule as every other
   chat action. This closes a gap no normal setup could reach: it needed a hand-made

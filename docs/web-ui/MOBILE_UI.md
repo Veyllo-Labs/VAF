@@ -180,7 +180,8 @@ footer's "Unsaved changes".
 The custom tool editor (`web/components/settings/CustomToolEditor.tsx`, Settings, Tools) is
 already a full-screen sheet below `md`. Its Visibility column (`w-64`) used to stay beside the
 code and left Monaco 134 px. It now follows the two-pane pattern below: the body row is
-`max-md:flex-col`, the code column `max-md:min-h-0`, and the Visibility panel goes under the
+`max-md:flex-col max-md:overflow-y-auto`, the code column `max-md:min-h-min` (both explained
+in the paragraph on a phone held sideways below), and the Visibility panel goes under the
 code with `max-md:w-full max-md:max-h-[38vh] max-md:border-l-0 max-md:border-t` (it scrolls
 inside its 38vh). Measured at 390x844, Monaco is then 390 x 498 px with Visibility closed (the
 default), 390 x 380 px with it open and 390 x 468 px in create mode. The header is compact

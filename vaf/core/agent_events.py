@@ -110,6 +110,9 @@ without a rename table, and VAF's is (``vaf/harness/ws_protocol.py``). Two excep
 ``turn_left_queue`` and ``coder_output`` are no wire frames at all; the web interface acts on
 the first and sends nothing for either.
 ``UI_EVENT_TYPES`` (on the facade as ``vaf.UI_EVENT_TYPES``) is that vocabulary as one set.
+The keys of the events a UI rebuilds field by field are declared too
+(``progress.VAF_LIVE_VIEW_FIELDS`` for the live views, ``VAF_EVENT_FIELDS`` for the others),
+and VAF's /ws registry derives its payload fields from them.
 
 Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
 backend worker for ``llm_*``): the sink, then the agent's listeners, then the process's, each
@@ -192,7 +195,8 @@ import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Optional
 
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 
@@ -235,7 +239,8 @@ CHANGE_SIGNALS = frozenset({"inbox_changed", "rooms_changed", "calendar_changed"
 # Named boundary: the two routing classes inside it, ``progress.VAF_LIVE_VIEW_TYPES`` and
 # ``CHANGE_SIGNALS``, stay internal. They are how VAF's own listener routes (one product
 # importer, the web interface, for the first; none for the second); the whole set is what a
-# stranger's switch needs.
+# stranger's switch needs. ``VAF_EVENT_FIELDS`` below is not on the facade either: its one
+# importer is VAF's /ws registry (vaf/harness/ws_protocol.py), and none exists outside VAF.
 UI_EVENT_TYPES = frozenset({
     # A tool card, the context panels, the files and documents a tool announces.
     "tool_update", "context_status", "context_checkpoint", "real_context_payload",
@@ -260,6 +265,28 @@ UI_EVENT_TYPES = frozenset({
     # The coder's display, for a terminal: no frame.
     "coder_output",
 }) | VAF_LIVE_VIEW_TYPES | CHANGE_SIGNALS
+
+# The `data` keys of VAF's own events, beyond the live views (``progress.VAF_LIVE_VIEW_FIELDS``),
+# that a UI rebuilds field by field. A field set is every key some producer of the type
+# builds; a producer may send fewer: the confirmation store's fallback question has `gate_id`,
+# `tool` and `reason` only, the web server's own download frames carry no `repo_id`, and
+# `command_categories` is set for a shell command only. The routing keys the web interface
+# adds (`sessionId`) are not part of a set. `gate_required` is the sink's vocabulary (`emit`),
+# not ``UI_EVENT_TYPES``: it reaches a browser through the confirmation listener, and its
+# schema is docs/OBSERVABILITY.md's. A field added here is forwarded by web/app/page.tsx in
+# the same change (tests/test_frame_payload_fields.py fails until it is); a removed or
+# renamed one is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule).
+VAF_EVENT_FIELDS: Mapping[str, frozenset] = MappingProxyType({
+    "gate_required": frozenset({
+        "always_trusts_folder", "args_preview", "args_preview_neutralized",
+        "args_preview_redacted", "args_preview_truncated", "command_categories", "cwd",
+        "gate_id", "offer_standing", "reason", "tool",
+    }),
+    "model_download_progress": frozenset({
+        "bytes_done", "bytes_total", "progress_pct", "repo_id", "speed_str",
+    }),
+    "speaker_confirm_pending": frozenset({"audioPath", "confirmId", "question", "score"}),
+})
 
 # The agent whose tool call this context is running, with what it was serving when the call
 # started (``_agent_fields``): the agent and stamp of an event published without an agent. A

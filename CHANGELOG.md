@@ -135,6 +135,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the web build fails when the page does not pass on a declared field, so such a field can no
   longer go missing silently; a field an agent sends without declaring it fails the test suite.
   Nothing visible changes (wire contract `2db31bd763ea`).
+- The confirmation dialog, the speaker question, the model download and maintenance banners
+  and the browser agent's live screenshot and step lines in the web UI now take their field
+  lists from one declaration in VAF too. The /ws snapshot and the generated
+  `web/lib/wsProtocol.ts` carry them (its field list is now `PAYLOAD_FIELDS`, with
+  `PayloadType` and `PayloadField`; `DeclaredView` keeps its name), and the test suite fails
+  when the page does not pass on a field VAF sends, so such a field can no longer go missing
+  silently. Nothing visible changes (wire contract `7dd35311ce6a`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

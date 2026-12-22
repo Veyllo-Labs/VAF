@@ -21,32 +21,27 @@ to appear in `VAF_LIVE_VIEW_TYPES`. That set is VAF's own ten views, and it is
 what the guard can check; a third party declares their own type and ships their own
 consumer, which this repo cannot see.
 
-THE FIELDS, ONE LEVEL DOWN. For the six views the page rebuilds into a state object
+THE FIELDS, ONE LEVEL DOWN. For the eight views the page rebuilds field by field
 (`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-`learn_state`) the field list is declared too, `VAF_LIVE_VIEW_FIELDS`, and the second half
-of this file pins every copy of it: the producers' literal payloads, the page branch's
-`data.<field>` reads, the page's DeclaredView state types, the terminal panels' reads, the
-bridge model's typed overlap and the two docs.
+`learn_state`, `browser_frame_update`, `browser_step_update`) the field list is declared too,
+`VAF_LIVE_VIEW_FIELDS`, and the second half of this file pins every copy of it: the producers'
+literal payloads, the page branch's `data.<field>` reads, the page's DeclaredView state types,
+the terminal panels' reads, the bridge model's typed overlap and the two docs. The page
+scanner and the generic producer scan live in tests/_page_frames.py, shared with
+tests/test_frame_payload_fields.py (the framework's other events and the server's own frames).
 """
 import ast
-import functools
 import re
 from pathlib import Path
 
 import pytest
 
+from _page_frames import (PAGE, PAGE_UNREAD, _reads_of, _trees, _unreadable_of, frame_producers,
+                          page_reads, page_unreadable)
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE = ROOT / "web" / "app" / "page.tsx"
 INTERFACE = ROOT / "vaf" / "harness" / "web_interface.py"
-
-
-@functools.lru_cache(maxsize=1)
-def _trees() -> tuple:
-    """Every module under vaf/, parsed once for the scans below."""
-    return tuple((path, ast.parse(path.read_text(encoding="utf-8")))
-                 for path in sorted((ROOT / "vaf").rglob("*.py")))
 
 
 def _produced_types() -> dict:
@@ -155,10 +150,9 @@ def test_one_relay_for_the_live_views() -> None:
     )
 
 
-# ── the declared payload fields of the six state views ──────────────────────
+# ── the declared payload fields of the live views ───────────────────────────
 #
-# `VAF_LIVE_VIEW_FIELDS` is the field list of the six views the page rebuilds into a state
-# object key by key. Every copy of that list is pinned to it below: the producers (by their
+# `VAF_LIVE_VIEW_FIELDS` is the field list of the eight views the page rebuilds key by key. Every copy of that list is pinned to it below: the producers (by their
 # literal payload), the page's rebuild (by its `data.<field>` reads), the page's state types
 # (DeclaredView, checked by the TypeScript build and by tests/test_live_view_fields_web.py),
 # the terminal panels' reads and the two docs. The generated TypeScript and the snapshot are
@@ -183,6 +177,8 @@ _DECLARED = {
     "browser_state": {"actions", "history", "maxSteps", "status", "step", "task", "url",
                       "vision"},
     "learn_state": {"batch", "batchesTotal", "docName", "docTag", "phase"},
+    "browser_frame_update": {"frame", "timestamp", "url"},
+    "browser_step_update": {"line"},
 }
 # What a page branch may read beside the declared fields: the routing stamps of the web
 # interface and the page's own marker for a replayed frame.
@@ -193,7 +189,7 @@ _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchVie
                  "browser_state": "BrowserViewState"}
 
 
-def test_the_declared_fields_are_the_six_views() -> None:
+def test_the_declared_fields_are_the_eight_views() -> None:
     """MUTATION: add "elapsed" to coder_state in vaf/core/progress.py - red."""
     import types
 
@@ -206,7 +202,7 @@ def test_the_declared_fields_are_the_six_views() -> None:
     assert {kind: set(fields) for kind, fields in VAF_LIVE_VIEW_FIELDS.items()} == _DECLARED
     assert all(isinstance(fields, frozenset) for fields in VAF_LIVE_VIEW_FIELDS.values())
     assert set(VAF_LIVE_VIEW_FIELDS) <= VAF_LIVE_VIEW_TYPES
-    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 54
+    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 58
     # Named boundary (progress.py docstring): not on the facade.
     assert not hasattr(vaf, "VAF_LIVE_VIEW_FIELDS")
     assert "VAF_LIVE_VIEW_FIELDS" not in vaf.__all__
@@ -580,6 +576,18 @@ def _learn_keys() -> set:
     return union
 
 
+def _screenshot_loop_keys(kind: str):
+    """The browser agent's screenshot loop publishes its two views as literals at the call;
+    the generic producer scan reads them, and each publish must be one."""
+    rel = "vaf/tools/browser_agent.py"
+
+    def keys() -> set:
+        sites, _ = frame_producers(kind, files={rel})
+        assert sites, f"anchor lost: {rel} publish(None, {kind!r}, {{...}})"
+        return set().union(*(site_keys for _, site_keys in sites))
+    return rel, keys
+
+
 # The producer of each declared view: the file its producer sites must be in, and the
 # function that reads the keys it builds.
 _PRODUCERS = {
@@ -589,6 +597,8 @@ _PRODUCERS = {
     "librarian_state": ("vaf/tools/librarian.py", _librarian_keys),
     "browser_state": ("vaf/tools/browser_agent.py", _browser_keys),
     "learn_state": ("vaf/tools/learn_job.py", _learn_keys),
+    "browser_frame_update": _screenshot_loop_keys("browser_frame_update"),
+    "browser_step_update": _screenshot_loop_keys("browser_step_update"),
 }
 
 
@@ -624,123 +634,6 @@ def test_every_producer_site_of_a_declared_view_is_anchored() -> None:
         assert not stray, (
             f"{kind} is produced at {stray}, outside its anchored producer {rel}; the field "
             "guard reads only the anchor, so extend _PRODUCERS for the new site")
-
-
-def _page_branch(src: str, kind: str) -> str:
-    """The text of page.tsx's `data.type === '<kind>'` branch, up to the next one."""
-    head = f"data.type === '{kind}'"
-    count = src.count(head)
-    if count != 1:
-        raise AssertionError(f"page.tsx has {count} `{head}` branches, expected exactly one")
-    start = src.index(head) + len(head)
-    end = src.find("data.type ===", start)
-    return src[start:end if end != -1 else len(src)]
-
-
-# An index into the frame that a string literal follows: `data[` or `data?.[`.
-_INDEX_OPEN = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[\s*$")
-_IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
-
-
-def _code_text(src: str) -> str:
-    """The code of TypeScript text, without what only looks like a read: `//` and `/* */`
-    comments are dropped, and so is the text of every string and template literal, so a field
-    named in a comment, a log line or a label is no read. Kept: the expressions inside a
-    template's `${...}`, which are code, and a string that is the identifier index of
-    `data['x']`, which is a read. Named boundary: a regular expression literal that holds a
-    quote, `//` or `/*` is not recognised; the branches scanned here hold none.
-
-    The stack holds one frame per open literal or template expression: ("code", depth) for
-    code (depth counts the braces opened inside a `${`), ("str", quote) and ("tmpl", None)."""
-    out, i, n = [], 0, len(src)
-    stack = [("code", 0)]
-    while i < n:
-        mode, extra = stack[-1]
-        ch = src[i]
-        if mode == "code":
-            if src.startswith("//", i):
-                end = src.find("\n", i)
-                i = n if end == -1 else end
-            elif src.startswith("/*", i):
-                end = src.find("*/", i + 2)
-                i = n if end == -1 else end + 2
-                out.append(" ")
-            elif ch in "'\"":
-                end, j = None, i + 1
-                while j < n:
-                    if src[j] == "\\":
-                        j += 2
-                        continue
-                    if src[j] == ch or src[j] == "\n":
-                        end = j
-                        break
-                    j += 1
-                end = n if end is None else end
-                body = src[i + 1:end]
-                keep = bool(_INDEX_OPEN.search("".join(out[-40:]))) and _IDENTIFIER.fullmatch(body)
-                out.append(ch + (body if keep else "") + ch)
-                i = end + 1
-            elif ch == "`":
-                stack.append(("tmpl", None))
-                out.append("`")
-                i += 1
-            elif ch == "{" and len(stack) > 1:
-                stack[-1] = ("code", extra + 1)
-                out.append(ch)
-                i += 1
-            elif ch == "}" and len(stack) > 1:
-                if extra == 0:
-                    stack.pop()          # back into the template's text
-                else:
-                    stack[-1] = ("code", extra - 1)
-                out.append(ch)
-                i += 1
-            else:
-                out.append(ch)
-                i += 1
-        else:  # template text: dropped, except the expressions inside it
-            if ch == "\\":
-                i += 2
-            elif ch == "`":
-                stack.pop()
-                out.append("`")
-                i += 1
-            elif src.startswith("${", i):
-                stack.append(("code", 0))
-                out.append("${")
-                i += 2
-            else:
-                i += 1
-    return "".join(out)
-
-
-# `data.x`, `data?.x`, `data['x']` and `data?.['x']`: every spelling of one field read.
-_READ = re.compile(r"(?<![\w$.])data\s*(?:\?\.\s*|\.\s*)([A-Za-z_$][\w$]*)"
-                   r"|(?<![\w$.])data\s*(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\]")
-# A read whose field cannot be named: a computed index, a spread, a destructuring.
-_UNREADABLE = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
-                         r"|\.\.\.\s*data\b|\}\s*=\s*data\b")
-
-
-def _reads_of(text: str) -> set:
-    return {match.group(1) or match.group(3) for match in _READ.finditer(_code_text(text))}
-
-
-def _unreadable_of(text: str) -> list:
-    return [match.group(0) for match in _UNREADABLE.finditer(_code_text(text))]
-
-
-def _page_reads(kind: str) -> set:
-    """The fields page.tsx's `<kind>` branch reads. Named boundary: `(data as any).x`,
-    `data!.x`, `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d =>
-    d.x)(data)`) are not seen. They can only ADD a read the reads-only check misses; a
-    declared field the rebuild leaves out still fails the TypeScript build, because the state
-    types are DeclaredView."""
-    return _reads_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
-
-
-def _page_unreadable(kind: str) -> list:
-    return _unreadable_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
 
 
 # The page scan's rows: a snippet, the fields it reads, whether it holds an unnamed read.
@@ -780,7 +673,7 @@ def test_the_page_forwards_every_declared_field(kind: str) -> None:
     line of the coder_state branch - red; keep it as `phases: prev.coder?.phases ?? [], //
     data.phases` or with `_s: 'data.phases'` beside it - red; add "elapsed" to the
     declaration and to coder.py's payload but not to the page - red."""
-    missing = set(VAF_LIVE_VIEW_FIELDS[kind]) - _page_reads(kind)
+    missing = set(VAF_LIVE_VIEW_FIELDS[kind]) - PAGE_UNREAD.get(kind, frozenset()) - page_reads(kind)
     assert not missing, (
         f"web/app/page.tsx's {kind} branch does not read {sorted(missing)}: the field-by-field "
         "rebuild drops them, and the window never sees them")
@@ -790,11 +683,11 @@ def test_the_page_forwards_every_declared_field(kind: str) -> None:
 def test_the_page_reads_only_declared_fields(kind: str) -> None:
     """MUTATIONS: add data.elapsedMs, data?.elapsedMs or data['elapsedMs'] to the
     research_state branch - red; read data[key] there - red."""
-    unreadable = _page_unreadable(kind)
+    unreadable = page_unreadable(kind)
     assert not unreadable, (
         f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
         f"named ({unreadable}); read each field by name")
-    stray = _page_reads(kind) - set(VAF_LIVE_VIEW_FIELDS[kind]) - _PAGE_EXTRAS
+    stray = page_reads(kind) - set(VAF_LIVE_VIEW_FIELDS[kind]) - _PAGE_EXTRAS
     assert not stray, (
         f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which the producer never "
         "sends; declare it in VAF_LIVE_VIEW_FIELDS (and build it) or drop the read")
@@ -824,15 +717,17 @@ def test_the_state_types_are_declared_views() -> None:
 def test_the_bridge_model_overlap_is_pinned() -> None:
     """A declared field that the sub-agent bridge model also types is a loaded gun: a value of
     another type there is a ValidationError that swallows the run's whole bridge stream
-    (vaf/core/progress.py, "WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN"). The one overlap
-    today, `browser_state.status`, is a string on both sides. MUTATION: add
-    `step: Optional[str] = None` to SubAgentStreamUpdate - red."""
+    (vaf/core/progress.py, "WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN"). The two overlaps
+    today are strings on both sides: `browser_state.status`, and `browser_step_update.line`,
+    which the browser agent's sub-agent child sends over the bridge as a log record's message.
+    MUTATIONS: add `step: Optional[str] = None` or `frame: Optional[str] = None` to
+    SubAgentStreamUpdate - red."""
     from vaf.harness.web_server import SubAgentStreamUpdate
 
     typed = set(SubAgentStreamUpdate.model_fields) - {"type"}
     overlap = {(kind, field) for kind, fields in VAF_LIVE_VIEW_FIELDS.items()
                for field in fields if field in typed}
-    assert overlap == {("browser_state", "status")}, (
+    assert overlap == {("browser_state", "status"), ("browser_step_update", "line")}, (
         f"declared live-view fields that SubAgentStreamUpdate also types: {sorted(overlap)}. "
         "Read the progress.py docstring on the bridge's typed fields before adding one: a "
         "value of another type there drops every event of the run on the bridge lane.")

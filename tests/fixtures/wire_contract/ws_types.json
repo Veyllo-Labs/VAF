@@ -127,8 +127,13 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes and payload_fields (the declared payload fields of the live views a page rebuilds field by field) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes and payload_fields (the declared payload fields of the frames a page rebuilds field by field) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
+  "browser_frame_update": [
+   "frame",
+   "timestamp",
+   "url"
+  ],
   "browser_state": [
    "actions",
    "history",
@@ -138,6 +143,9 @@
    "task",
    "url",
    "vision"
+  ],
+  "browser_step_update": [
+   "line"
   ],
   "coder_state": [
    "activity",
@@ -165,6 +173,19 @@
    "title",
    "wordsTarget"
   ],
+  "gate_required": [
+   "always_trusts_folder",
+   "args_preview",
+   "args_preview_neutralized",
+   "args_preview_redacted",
+   "args_preview_truncated",
+   "command_categories",
+   "cwd",
+   "gate_id",
+   "offer_standing",
+   "reason",
+   "tool"
+  ],
   "learn_state": [
    "batch",
    "batchesTotal",
@@ -186,6 +207,22 @@
    "totalFolders",
    "totalSize"
   ],
+  "maintenance_progress": [
+   "active",
+   "done",
+   "error",
+   "kind",
+   "pct",
+   "phase",
+   "total"
+  ],
+  "model_download_progress": [
+   "bytes_done",
+   "bytes_total",
+   "progress_pct",
+   "repo_id",
+   "speed_str"
+  ],
   "research_state": [
    "loop",
    "sections",
@@ -194,6 +231,12 @@
    "stage",
    "topic",
    "wordsTarget"
+  ],
+  "speaker_confirm_pending": [
+   "audioPath",
+   "confirmId",
+   "question",
+   "score"
   ]
  },
  "protocol_version": 1,

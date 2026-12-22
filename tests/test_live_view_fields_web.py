@@ -3,8 +3,9 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """`DeclaredView` from the generated web/lib/wsProtocol.ts, checked by the app's own TypeScript.
 
-The web UI writes the state types of its live views as `DeclaredView<'<type>', {...}>` against
-the payload fields the framework declares (vaf/core/progress.py, `VAF_LIVE_VIEW_FIELDS`). That
+The web UI writes the state types of the frames it rebuilds field by field as
+`DeclaredView<'<type>', {...}>` against the declared payload fields (vaf/harness/ws_protocol.py,
+`PAYLOAD_FIELDS`: the framework's live views and events and the server's own frames). That
 helper is what turns a field the page does not forward into a build error instead of a field
 that silently never reaches the window. This test proves the helper refuses each failure shape
 and accepts the exact type: a scratch .ts per case beside a copy of the generated file, one
@@ -13,7 +14,7 @@ or web/node_modules/typescript (the pattern of tests/test_step_line_web.py).
 
 MUTATIONS, each turns the named case red:
 - drop the `never` half of DeclaredView in the generated file -> the `extra` cases;
-- drop the `{ [K in LiveViewField<T>]: unknown }` half -> the `missing` and `optional` cases.
+- drop the `{ [K in PayloadField<T>]: unknown }` half -> the `missing` and `optional` cases.
 """
 import json
 import shutil

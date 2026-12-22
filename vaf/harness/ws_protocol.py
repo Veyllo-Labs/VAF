@@ -28,12 +28,17 @@ The table, in one place:
   live step line. A line is a step line when its ``source`` CONTAINS one of the words. The
   words are no type and no field, so they are not part of the snapshot's digest; they reach
   the page through the generated TypeScript, which is compared byte for byte.
-* ``PAYLOAD_FIELDS``: the payload fields of the six live views a page rebuilds field by field
-  (``coder_state``, ``research_state``, ``document_state``, ``librarian_state``,
-  ``browser_state``, ``learn_state``). It IS the framework's ``VAF_LIVE_VIEW_FIELDS``
-  (vaf/core/progress.py), not a copy: the producers are the framework's tools. Generated into
-  the TypeScript, where the web UI's state types are checked against it, and recorded in the
-  snapshot, so a removed field is a break by the version rule and is reported as one.
+* ``PAYLOAD_FIELDS``: the payload fields of the frames a page rebuilds field by field, the
+  read-only union of three declarations, each value the source's own set, not a copy: the
+  framework's live views (``VAF_LIVE_VIEW_FIELDS``, vaf/core/progress.py: ``coder_state``,
+  ``research_state``, ``document_state``, ``librarian_state``, ``browser_state``,
+  ``learn_state``, ``browser_frame_update``, ``browser_step_update``), the framework's events
+  (``VAF_EVENT_FIELDS``, vaf/core/agent_events.py: ``gate_required``,
+  ``model_download_progress``, ``speaker_confirm_pending``), whose producers are the
+  framework's own, and the frames the server builds itself (``SERVER_OWN_PAYLOAD_FIELDS``:
+  ``maintenance_progress``). Generated into the TypeScript, where the web UI's state types are
+  checked against it, and recorded in the snapshot, so a removed field is a break by the
+  version rule and is reported as one.
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -47,20 +52,22 @@ measures, the test ties them. web/lib/wsProtocol.ts is generated from this modul
 (``scripts/wire_contract.py --write``); the protocol doc is the "Message Types" section of
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
-Named boundaries: the payload fields of a type are declared only for the six live views a page
-rebuilds field by field (``PAYLOAD_FIELDS``) and, as speaker words, for ``new_log``; every
-other type's fields are described in the doc; the frames whose ``reason`` is
-already a token (``learn_denied``, ``regenerate_refused``, ``sidebar_documents_denied``,
-``document_preview_busy``, ``tts_state``, and ``voice_turn_end``/``voice_call_started``,
-which refuse nothing) keep that token and carry no ``code``, because a second name for the
-same answer would add nothing a client can decide on; the ``error`` of a
-``mcp_server_test_result`` the server built from a connection test it carried out is that
-test's result, not a refusal; a type is registered once, not per direction of a reply.
+Named boundaries: the payload fields of a type are declared only for the frames a page rebuilds
+field by field whose producers build literal payloads (``PAYLOAD_FIELDS``) and, as speaker
+words, for ``new_log``; every other type's fields are described in the doc; the frames whose
+``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
+``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
+``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry
+no ``code``, because a second name for the same answer would add nothing a client can decide
+on; the ``error`` of a ``mcp_server_test_result`` the server built from a connection test it
+carried out is that test's result, not a refusal; a type is registered once, not per
+direction of a reply.
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the
-generated TypeScript. Stdlib, the ``vaf`` facade and ``vaf.core.progress`` (stdlib-only at
-import) only, so the generator's child can import it without the web server.
+generated TypeScript. Stdlib, the ``vaf`` facade, ``vaf.core.progress`` (stdlib-only at
+import) and ``vaf.core.agent_events`` (which the facade already imports) only, so the
+generator's child can import it without the web server.
 
 The step-list words are harness, not framework, for the same reason: the framework's speaker is
 free text (``vaf.core.narration``), its terminal printer and the terminal app show every
@@ -70,9 +77,11 @@ gets every line with its speaker and decides for itself (docs/EMBEDDING.md, ``ne
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from vaf import UI_EVENT_TYPES
+from vaf.core.agent_events import VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS
 
 PROTOCOL_VERSION = 1
@@ -148,6 +157,14 @@ SERVER_OWN_TYPES = frozenset({
     "workflow_updated",
 })
 
+# The payload fields of the frames the server builds itself that a page rebuilds field by
+# field: exactly the keys the server's own producers build. A field added here is forwarded by
+# web/app/page.tsx in the same change (tests/test_frame_payload_fields.py fails until it is).
+SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
+    "maintenance_progress": frozenset({"active", "done", "error", "kind", "pct", "phase",
+                                       "total"}),
+})
+
 SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES
 
 # The speakers of a `new_log` line the web UI shows in the chat's live step line: a line is a
@@ -161,10 +178,13 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
     "Agent", "Info", "Router", "Step", "System", "Whare Wananga",
 )
 
-# The payload fields of the live views a page rebuilds field by field: the framework's own
-# declaration, the same object. Generated into web/lib/wsProtocol.ts (`LIVE_VIEW_FIELDS`,
-# `DeclaredView`) and recorded in the snapshot's `payload_fields`.
-PAYLOAD_FIELDS = VAF_LIVE_VIEW_FIELDS
+# The payload fields of the frames a page rebuilds field by field: the framework's live views
+# and events and the server's own frames, each value its declaration's own set (the three key
+# sets are disjoint). Generated into web/lib/wsProtocol.ts (`PAYLOAD_FIELDS`, `DeclaredView`)
+# and recorded in the snapshot's `payload_fields`.
+PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
+    **VAF_LIVE_VIEW_FIELDS, **VAF_EVENT_FIELDS, **SERVER_OWN_PAYLOAD_FIELDS,
+})
 
 # The `code` of an error frame and of an answer frame with an `error` text, and what it means.
 # A client decides by the code.

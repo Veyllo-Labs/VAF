@@ -33,9 +33,9 @@ THE WIRE IS THE CONTRACT AND IT IS TAKEN APART FIELD BY FIELD ON THE OTHER SIDE.
 added, renamed or not forwarded is not an error anywhere; it is absent. That has already
 happened twice in this repo, to ``diffs`` and to ``activity``. So this module builds no
 payload, renames no key, injects no field and normalises no value. It decides only WHETHER
-to send. What it does declare is the field list of the six state views,
-``VAF_LIVE_VIEW_FIELDS``: the producers, the page's rebuild and the page's state types are
-pinned to it (tests/test_live_view_wire_types.py, and the ``DeclaredView`` types the web UI
+to send. What it does declare is the field list of the live views a page rebuilds field by
+field, ``VAF_LIVE_VIEW_FIELDS``: the producers, the page's rebuild and the page's state types
+are pinned to it (tests/test_live_view_wire_types.py, and the ``DeclaredView`` types the web UI
 writes from the generated web/lib/wsProtocol.ts), so a field one side adds and the other
 does not forward fails a test and the web build instead of going missing.
 
@@ -135,17 +135,16 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 })
 
 
-# The payload fields of the six live views the web UI rebuilds into a state object, key by
-# key: exactly the top-level keys each producer builds, no more and no fewer. The routing
-# fields the web interface stamps on (`sessionId`, `roomId`) are not part of it. A field
-# added here must be forwarded by web/app/page.tsx in the same change: the page's state types
-# are written as `DeclaredView` against this list (generated into web/lib/wsProtocol.ts by
+# The payload fields of the live views the web UI rebuilds field by field: exactly the
+# top-level keys each producer builds, no more and no fewer. The routing fields the web
+# interface stamps on (`sessionId`, `roomId`) are not part of it. A field added here must be
+# forwarded by web/app/page.tsx in the same change: the page's state types are written as
+# `DeclaredView` against this list (generated into web/lib/wsProtocol.ts by
 # scripts/wire_contract.py), so the web build fails until the page carries it, and
 # tests/test_live_view_wire_types.py fails without a build. A removed or renamed field is a
-# break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The other four
-# live views (`subagent_update`, `browser_frame_update`, `browser_step_update`,
-# `browser_interactive_state`) declare no fields yet: they are not rebuilt into one state
-# object, and `subagent_update` has several producers that each send a different subset.
+# break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The other two live
+# views (`subagent_update`, `browser_interactive_state`) declare no fields yet, because their
+# producers pass built or copied dicts that a guard cannot read field by field.
 VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "coder_state": frozenset({
         "activity", "diffs", "fileTree", "git", "guards", "linterOk", "loop", "phases",
@@ -168,6 +167,8 @@ VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "learn_state": frozenset({
         "batch", "batchesTotal", "docName", "docTag", "phase",
     }),
+    "browser_frame_update": frozenset({"frame", "timestamp", "url"}),
+    "browser_step_update": frozenset({"line"}),
 })
 
 

@@ -3471,7 +3471,9 @@ function VAFDashboardContent() {
     const [downloadToast, setDownloadToast] = useState<{ show: boolean; message: string; success: boolean; notice?: boolean }>({ show: false, message: '', success: false });
     // Machine-level maintenance job (memory re-embed today; generic by `kind`).
     // No sessionId on these frames: the job is machine-wide, every client shows it.
-    const [maintenanceStatus, setMaintenanceStatus] = useState<{
+    // The fields are the server's declaration (vaf/harness/ws_protocol.py), so a field the
+    // handler below does not carry fails the build.
+    type MaintenanceStatus = DeclaredView<'maintenance_progress', {
         active: boolean;
         kind: string;
         done: number;
@@ -3479,7 +3481,8 @@ function VAFDashboardContent() {
         pct: number;
         phase: string;
         error: string;
-    } | null>(null);
+    }>;
+    const [maintenanceStatus, setMaintenanceStatus] = useState<MaintenanceStatus | null>(null);
     const [apiModels, setApiModels] = useState<Record<string, string[]>>({});
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [settingsInitialTab, setSettingsInitialTab] = useState<string | null>(null);
@@ -6149,7 +6152,8 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'speaker_confirm_pending') {
-                    // Every field forwarded explicitly (unforwarded = silently dropped)
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     setPendingSpeakerConfirms(prev => [...prev.filter(p => p.confirmId !== data.confirmId), {
                         confirmId: data.confirmId,
                         question: data.question || '',
@@ -6161,8 +6165,9 @@ function VAFDashboardContent() {
                     setPendingSpeakerConfirms(prev => prev.filter(p => p.confirmId !== data.confirmId));
                 }
                 else if (data.type === 'gate_required') {
-                    // Field by field on purpose, and ALL of them: a field left out here is
-                    // silently dropped, which is how the redaction notes never reached the dialog.
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS), and
+                    // tests/test_frame_payload_fields.py fails when one is not read here: a field
+                    // left out once was how the redaction notes never reached the dialog.
                     setGateRequest({
                         // The answer names the question it answers: the server ignores one
                         // without the id, so a stale dialog cannot approve a later command.
@@ -7883,9 +7888,10 @@ function VAFDashboardContent() {
                     if (!data.success) setTimeout(() => setDownloadModelStatus({ status: 'idle' }), 5000);
                 }
                 else if (data.type === 'maintenance_progress') {
-                    // Field-by-field on purpose (an unforwarded field is silently dropped).
+                    // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
                     const active = data.active === true;
-                    const next = {
+                    const next: MaintenanceStatus = {
                         active,
                         kind: String(data.kind ?? ''),
                         done: typeof data.done === 'number' ? data.done : 0,

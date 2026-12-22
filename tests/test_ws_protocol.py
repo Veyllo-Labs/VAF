@@ -251,12 +251,18 @@ def test_own_and_port_types_are_disjoint():
 
 
 def test_payload_fields_are_the_frameworks():
-    """The registry's declared payload fields ARE the framework's declaration, the same object,
-    and name only types the server sends. MUTATION: set PAYLOAD_FIELDS =
-    dict(VAF_LIVE_VIEW_FIELDS) - red."""
+    """The registry's declared payload fields are the union of the framework's live views and
+    events and the server's own frames, each value its declaration's own set, and name only
+    types the server sends. MUTATION: copy a value with frozenset(...) in the union - red."""
+    from vaf.core.agent_events import VAF_EVENT_FIELDS
     from vaf.core.progress import VAF_LIVE_VIEW_FIELDS
 
-    assert ws_protocol.PAYLOAD_FIELDS is VAF_LIVE_VIEW_FIELDS
+    sources = (VAF_LIVE_VIEW_FIELDS, VAF_EVENT_FIELDS, ws_protocol.SERVER_OWN_PAYLOAD_FIELDS)
+    assert sorted(ws_protocol.PAYLOAD_FIELDS) == sorted(k for source in sources for k in source)
+    for source in sources:
+        for kind, fields in source.items():
+            assert ws_protocol.PAYLOAD_FIELDS[kind] is fields, kind
+    assert set(ws_protocol.SERVER_OWN_PAYLOAD_FIELDS) <= SERVER_OWN_TYPES
     assert set(ws_protocol.PAYLOAD_FIELDS) <= SERVER_TYPES
 
 

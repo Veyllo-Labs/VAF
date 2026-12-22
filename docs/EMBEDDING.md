@@ -3370,7 +3370,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `browser_state` | `task`, `url`, `status`, `step`, `maxSteps`, `vision`, `actions`, `history` | with every screenshot of a browser run |
 | `browser_frame_update` | `frame` (a JPEG, base64), `url`, `timestamp` | a screenshot of the browser agent, about every 1.5 seconds |
 | `browser_step_update` | `line` | a log line of the browser agent's step |
-| `browser_interactive_state` | `status`, `reason`, `saving`, `streamPath`, `viewerConnected` | the hand-driven browser window's lease changed |
+| `browser_interactive_state` | `status`, `reason`, `saving`, `streamPath`, `viewerConnected`, `resumable` | the hand-driven browser window's lease changed |
 | `clear_last_assistant` | `round`: the generation round taken back, or None for the newest message | the agent takes back what it streamed for a round (a reply of nothing, or nothing but reasoning, which it retries): drop that round's text. Never during a thinking pass or a scheduled automation, and VAF's web interface sends none stamped `background`. Published by any agent; VAF's chat runner also sends one with `round` None when a stop replaces a reply, or when a model loaded for the turn replaces its loading note |
 | `agent_message_update` | `role`, `content`, and `round` and `answer` when known | VAF's chat runner: the text of a turn so far. With `round`, the text of that generation round alone, sent again whole when the round closes and, after the turn, with `answer` (True for a round that answered); without `round`, a message of one piece (a delegation note, a draft's turn end, a stop, a refusal) or the summary of sub-agent results the runner writes into the chat, its fallback and its failure notice. VAF's terminal (`vaf run`, the terminal app): the reply so far as one piece, without `round`, once per streamed chunk, and a delegation's acknowledgement |
 | `agent_message_append` | `role`, `content`, and `kind` when given | a message of its own that does not continue a reply: from VAF's chat runner the card of a timer that woke the agent (`role` `user`, `kind` `timer`); an automation's result (`kind` `automation`), a thinking pass's question (`kind` `thinking`) and its reminder (`kind` `nudge`), each for the chat it was stored in, after it was stored |
@@ -3400,14 +3400,21 @@ VAF's web interface adds routing (`sessionId`, `roomId`, on `tool_update` a `tim
 and a `turnId`, and on `agent_message_update`, `agent_message_append` and
 `message_complete` the `turnId` of the event's stamp) and nothing else, so the frame your
 browser would get is these fields under this type. The ten live views
-(`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows. For six of them
+(`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows. For eight of them
 (`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-`learn_state`) the top-level fields in the table are declared
-(`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set) and
+`learn_state`, `browser_frame_update`, `browser_step_update`) the top-level fields in the
+table are declared (`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the
+type set), and so are those of three other events, `speaker_confirm_pending`,
+`model_download_progress` and the sink's `gate_required`
+(`vaf.core.agent_events.VAF_EVENT_FIELDS`, internal too). Each declared set is every key some
+producer of the type builds; a producer may send fewer (the confirmation store's fallback
+question has only `gate_id`, `tool` and `reason`, and on `/ws` the download frames VAF's web
+server sends for a download it started itself have no `repo_id`). The declared fields are
 versioned with the `/ws` protocol: a field removed or renamed is a break. What sits inside
 those fields is described in
 [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change
-with the view; the other four views' `data` is whatever that view shows. The session view
+with the view. The other two views, `subagent_update` and `browser_interactive_state`, are
+not declared yet: their `data` is whatever that view shows. The session view
 commands (the ten rows from `workflow_start` on) are masked like every event, in the
 process that publishes them: a password the person typed in the chat arrives as
 `[redacted]` in a workflow line, in an attachment's extracted text (`content`) and in an

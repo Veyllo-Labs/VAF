@@ -336,14 +336,17 @@ name the snapshot's digest.
   `CLIENT_FRAME_TYPES`, `SERVER_FRAME_TYPES` and `WS_ERROR_CODES`, each list with its union type
   (`ClientFrameType`, `ServerFrameType`, `WsErrorCode`), and `STEP_LIST_SOURCE_WORDS`, the
   speakers of a `new_log` line the chat's live step line shows, in the registry's order. It also
-  carries the declared payload fields of the six live views the page rebuilds field by field
-  (`LIVE_VIEW_FIELDS`, with `LiveViewType`, `LiveViewField` and `DeclaredView`), from
-  `PAYLOAD_FIELDS`, which is the framework's `VAF_LIVE_VIEW_FIELDS` in `vaf/core/progress.py`.
-  The five view types of the Sub-Agent window (`web/components/SubAgentWindow.tsx`) and the
-  page's learn state are written as `DeclaredView<'<type>', {...}>`, so a field declared there
+  carries the declared payload fields of the frames the page rebuilds field by field
+  (`PAYLOAD_FIELDS`, with `PayloadType`, `PayloadField` and `DeclaredView`), from the registry's
+  `PAYLOAD_FIELDS`, the union of three declarations: the framework's live views
+  (`VAF_LIVE_VIEW_FIELDS` in `vaf/core/progress.py`), the framework's events
+  (`VAF_EVENT_FIELDS` in `vaf/core/agent_events.py`) and the server's own frames
+  (`SERVER_OWN_PAYLOAD_FIELDS` in `vaf/harness/ws_protocol.py`). The five view types of the
+  Sub-Agent window (`web/components/SubAgentWindow.tsx`), the page's learn state and its
+  maintenance banner are written as `DeclaredView<'<type>', {...}>`, so a field declared there
   that the page does not forward, makes optional or does not know fails `npm run build`, and
-  `tests/test_live_view_wire_types.py` fails without a build (the producers' payloads and the
-  page branch's reads are pinned to the same list). The page reads `WS_PROTOCOL_VERSION` and
+  `tests/test_live_view_wire_types.py` and `tests/test_frame_payload_fields.py` fail without a
+  build (the producers' payloads and the page branch's reads are pinned to the same list). The page reads `WS_PROTOCOL_VERSION` and
   compares error codes through `WsErrorCode`; it reads the step-list words through
   `web/lib/stepLine.ts` (`isStepListSource` for the `new_log` handler's step check,
   `stepLineParts` for the speaker label and the text of the live step line), so no speaker list
@@ -480,18 +483,24 @@ name the snapshot's digest.
   `failed` (for `access_denied`, `admin_required` and `busy` the text repeats the code), and
   shows `error` as sent for a code it does not know or none. The skill editor's security
   override is offered for `code: "blocked"` alone.
-- **Named boundary:** the payload fields are declared in the registry only for the six live
-  views the page rebuilds field by field (`coder_state`, `research_state`, `document_state`,
-  `librarian_state`, `browser_state`, `learn_state`; `PAYLOAD_FIELDS` = `VAF_LIVE_VIEW_FIELDS`)
-  and recorded in the snapshot's `payload_fields`. Every other type's fields are described
-  here, not declared.
+- **Named boundary:** the payload fields are declared in the registry only for the frames the
+  page rebuilds field by field whose producers build literal payloads: the live views
+  `coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
+  `learn_state`, `browser_frame_update` and `browser_step_update` (`VAF_LIVE_VIEW_FIELDS`), the
+  events `gate_required`, `model_download_progress` and `speaker_confirm_pending`
+  (`VAF_EVENT_FIELDS`), and the server's `maintenance_progress` (`SERVER_OWN_PAYLOAD_FIELDS`),
+  recorded in the snapshot's `payload_fields`. Every other type's fields are described here,
+  not declared: their producers pass built or copied dicts (a `data` parameter, `dict(payload)`,
+  a `**` spread, a send wrapper) whose keys a guard cannot read, or nest shapes of their own.
 - **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
   `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
   `vaf.UI_EVENT_TYPES`, and one that is no frame is named in `NOT_ON_THE_WIRE`, today
   `turn_left_queue` and the coder's terminal display `coder_output`), give it a line below, run `scripts/wire_contract.py --write` (the
   fixtures and the TypeScript) and add the `CHANGELOG.md` line with the printed digest. A live
-  view's field set is declared in `VAF_LIVE_VIEW_FIELDS` (`vaf/core/progress.py`); a new
-  field goes there and is forwarded by `page.tsx` in the same change.
+  view's field set is declared in `VAF_LIVE_VIEW_FIELDS` (`vaf/core/progress.py`), a declared
+  event's in `VAF_EVENT_FIELDS` (`vaf/core/agent_events.py`) and a declared server frame's in
+  `SERVER_OWN_PAYLOAD_FIELDS` (`vaf/harness/ws_protocol.py`); a new field goes there and is
+  forwarded by `page.tsx` in the same change.
 
 ### Client → Server
 
@@ -1196,6 +1205,8 @@ name the snapshot's digest.
 - `research_state`: live state from the research agent, enables the paper-style research view in the SubAgent window. Payload: `{ topic, stage, sections: [{title, status: "planned"|"searching"|"writing"|"done"|"error", words, targetWords}], sectionsHtml: [..], sources: [{url, title, domain}], wordsTarget, loop }`. Published on the agent event port (`StatePublisher`) from the research loop (plan ready, per-section transitions, the word count of the section being written, retries, finalize, and a final `Stopped` stage for a run that ended early); throttled by `StatePublisher` to one post per 0.4s plus a duplicate check, with `force` (every stage and section-status change) bypassing the clock only. The window renders: a paper-like document viewer where the report grows section by section (the newest section types out client-side, then swaps to the rendered HTML), a sidebar with outline progress (per-section word bars), clickable source citations and the activity feed, plus a status bar (stage, sections done/total, words, sources, loop). Coder, browser and research agents use the wide dock window (max 1400px), derived from the presence of custom data (coder/research state or a browser frame) so the width never flips mid-run; other sub-agents keep the classic width. For these custom-view agents the window stays CLOSED until their first custom data arrives - the generic window never flashes first; agents without a custom view open the classic narrow window immediately at task start.
 - `document_state`: live state from the document agent, enables the paper-style document view in the SubAgent window. Payload: `{ title, format: "docx"|"pdf"|"md"|"txt", docType, stage: "Planning"|"Writing"|"Writing <i>/<n>"|"Done", sections: [{title, status: "planned"|"writing"|"done", words, targetWords}], sectionsHtml: [..], placeholders: [{name, value, source: "chat"|"memory"|"open"}], wordsTarget, savePath, loop }`. `savePath` is set when the document is saved; `loop` is always 0 today. Published on the agent event port (`StatePublisher("document_state")` in `vaf/tools/document_agent.py`, the whole `_doc_state` dict) at the plan, per section and at the end; throttled to one post per 0.4s plus a duplicate check, `force` bypassing the clock only.
 - `librarian_state`: read-only state from the librarian, enables the explorer view in the SubAgent window. Payload: `{ root: "~", stage: "scanning"|"done", readOnly: true, totalSize, totalFiles, totalFolders, entries: [{name, type, sizeBytes, items}], topFolders: [{name, sizeBytes}], drives: [{name, kind: "disk"|"home"|"cloud", usedBytes, totalBytes, connected}], search: {query, hits} | null, activity: [{cls, text}], currentFolder: {path, name, fileCount, folderCount, totalSize, types: [{type, count}], entries: [{name, type, isDir, sizeBytes, items, modified, match}]} | null }`. Built by `_build_librarian_state` in `vaf/tools/librarian.py`, which adds `stage` in `_emit_librarian_state`; sent at the start of a task (`scanning`) and at its end (`done`), with no throttle.
+- `browser_frame_update`: the browser agent's screenshot, about every 1.5 seconds. Payload: `{ frame, url, timestamp }`: `frame` is a JPEG as base64, `url` the page's address, `timestamp` an ISO time the page does not read. Published by the screenshot loop in `vaf/tools/browser_agent.py`; a frame without its `frame` is not sent.
+- `browser_step_update`: one log line of the browser agent's step for the Sub-Agent console. Payload: `{ line }`, the text of a log record of the run. Published by the same screenshot loop, which drains the run's step log; a frame without its `line` is not sent.
 - `browser_state`: the browser agent's dock state, beside the screenshot (`browser_frame_update`). Payload: `{ task, url, status: "running", step, maxSteps, vision: "aus"|"auto"|"aktiv", actions: [{verb: "nav"|"click"|"type"|"read"|"scroll", text, status: "active"|"done"}], history: [<visited URLs, at most 20>] }`. Built by `_build_browser_state` in `vaf/tools/browser_agent.py` from the browser-use history (the last 30 steps) and published with every screenshot of the run.
 - **The live views are events on the port.** `coder_state`, `subagent_update`, `research_state`, `document_state`, `librarian_state`, `learn_state`, `browser_state`, `browser_frame_update`, `browser_step_update` and `browser_interactive_state` (`progress.VAF_LIVE_VIEW_TYPES`) are published with `agent_events.publish` (by `StatePublisher`, the browser agent's screenshot loop and the interactive browser), so every listener hears them. VAF's web listener (`_deliver_live_view` in `vaf/harness/web_interface.py`) sends `{type, ...state}` to the chat with `_push_session_update`, byte for byte as the views always went. In a sub-agent child it relays the same payload, stamped with `sessionId` and with the child's `VAF_ROOM_ID` (or, inside the server under a workflow step's child flag, the event's own room) as `roomId` when the state carries none, to `/api/subagent/stream` (`vaf.core.parent_relay.relay`, off-thread, timeout 1.5 s, never through an environment proxy). A view with neither a chat nor a room goes nowhere: locally it reaches a room only when the event's room proves a tenant (`room_audience`), and never every connection; from a child it is not posted at all. The endpoint routes a room-stamped post to the room's proven tenant; a room it cannot prove (deleted, unreadable) loses its stamp, and a post that has no `sessionId` either is dropped, for every type, never broadcast. Both ends read the address the same way (`parent_relay.address`): a `sessionId` or `roomId` of spaces is no address, a post that came with such a stamp and nothing usable is dropped, and only a post that names neither keeps the global lane. Like every port event, a live view is masked for its observers: a password typed in the chat that the coder writes into a file shows as `[redacted]` in the live editor, while the file on disk keeps the real value. A `browser_frame_update` without its `frame` or a `browser_step_update` without its `line` is not sent.
 - **Coder live code feed:** while the model streams a `write_file` call, the coder publishes the partial file content as a minimal `subagent_update` carrying only `file` + `code` (all other window state keeps its previous values). Time-throttled by `StatePublisher("subagent_update", min_interval=0.35)`, content tail-capped at 6 KB at the call site; a **forced** post with the full content fires when `write_file` dispatches, bypassing the clock. This is what makes the editor pane type live instead of showing "Waiting for code". The same feed also mirrors a file the agent *reads* (so reads are visible in the editor during orientation/verify) and is cleared after an `edit_file` so the editor falls through to that file's `diffs`. Telemetry: `live_code_emitted` events in `logs/debug/coding_agent/<run>/events.jsonl`.

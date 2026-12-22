@@ -669,6 +669,10 @@ _SCAN_ROWS = [
     # Named boundary (page_reads): an alias through a cast or a non-null assertion is not seen.
     ("const d = data as any;", set(), False),
     ("const d = data!;", set(), False),
+    # Named boundary too: an alias ended by a line break, and one with a fallback.
+    ("const d = data\nconsole.log(d.waited)", set(), False),
+    ("let d = data\nd.x = 1", set(), False),
+    ("const d = data ?? {};", set(), False),
     ("x: meta.data.x, y: metadata.y", set(), False),
 ]
 

@@ -163,10 +163,16 @@ def page_reads(kind: str) -> set:
     """The fields page.tsx's `<kind>` branch reads. An alias of the frame (`const d = data`) is
     refused as unreadable (``page_unreadable``). Named boundary: `(data as any).x`, `data!.x`,
     an alias through a cast or a non-null assertion (`const d = data as any`, `const d =
-    data!`: neither is refused, and their reads are not seen), `Object.keys(data)` and a
-    helper the frame is handed to (`pick(data)`, `(d => d.x)(data)`) are not seen. They can
-    only ADD a read: the reads-only check misses it, and the forward check fails safe (a
-    declared field read only that way counts as dropped)."""
+    data!`), an alias ended by a line break instead of a semicolon (`const d = data` with
+    `d.x` on the next line: the alias check takes the next line's first character for part of
+    the expression) and an alias with a fallback (`const d = data ?? {}`): none of these is
+    refused, and their reads are not seen. Measured on web/app/page.tsx: of its 1573 `const`,
+    `let` and `var` lines, 1248 end in a semicolon and the other 325 continue the expression on
+    the next line (an open bracket or operator at the end, or an operator at the start of the
+    next line), none is ended by a line break, and no `= data` ends a line or meets a `??`.
+    `Object.keys(data)` and a helper the frame is handed to (`pick(data)`, `(d => d.x)(data)`)
+    are not seen either. All of them can only ADD a read: the reads-only check misses it, and
+    the forward check fails safe (a declared field read only that way counts as dropped)."""
     return _reads_of(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
 
 

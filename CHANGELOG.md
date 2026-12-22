@@ -297,14 +297,20 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   error. The close, sync and disconnect buttons are named for screen readers, and the
   last-sync time is easier to read.
 - The skill and workflow editors now show all of their text in the interface language,
-  including field hints, placeholders, error messages and the security-scan override, apart
-  from the visibility picker in the skill editor, which follows with the custom tool editor.
+  including field hints, placeholders, error messages and the security-scan override.
   Their close buttons, the remove button of each trigger phrase and the remove button of each
   step are named for screen readers. The note on a shipped skill now says that saving
   replaces the shipped version, and the ID errors say which characters an ID may contain. On
   a phone the footer of both editors grows instead of cutting off the shipped-skill note or
   pushing the save button off the screen, and the workflow editor's Import and Export show
   only their icons there, so the close button stays in view.
+- The visibility choice in the skill and custom tool editors, and the custom tool editor
+  itself, now show all of their text in the interface language; only the starting code of a
+  new tool stays in English. The admin choice reads "Admins only" in both editors, because
+  every admin account sees such a skill or tool. The name error says which characters a tool
+  name may contain, and the close buttons of the editor and of the user list are named for
+  screen readers. In the light theme, the visibility choices in the custom tool editor's side
+  panel are now readable.
 - The coder no longer counts a page check (`render_check`) as passed because the page's
   text, title or console output contains the words "Page errors: none"; only the check's
   own line counts. A page whose content cannot be read reliably now says so instead of

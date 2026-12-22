@@ -495,7 +495,9 @@ _DASH_FREE_FILES = ("vaf/core/system_prompt.py", "requirements.txt", "requiremen
                     "web/components/connections/DiscordSetupWizard.tsx",
                     "web/components/connections/CloudSetupWizard.tsx",
                     "web/components/settings/SkillsEditor.tsx",
-                    "web/components/settings/WorkflowCreator.tsx")
+                    "web/components/settings/WorkflowCreator.tsx",
+                    "web/components/settings/UserVisibilityPicker.tsx",
+                    "web/components/settings/CustomToolEditor.tsx")
 _BANNED_TYPOGRAPHY = {"—": "em dash", "–": "en dash",
                       "―": "horizontal bar", "�": "replacement character"}
 

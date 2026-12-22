@@ -13,7 +13,8 @@ exports is the same data as before (the stored `Step N` fallback stays English, 
 stay `step_N_output`).
 
 `UserVisibilityPicker.tsx`, drawn inside the skill editor, is its own file shared with the
-custom tool editor and is not covered here; it is stubbed out of the render.
+custom tool editor and is covered with it in tests/test_visibility_picker_tool_editor_i18n_web.py;
+it is stubbed out of the render here.
 
 The node parts (the ICU probe and the server render) are skipped without node or
 web/node_modules/typescript.

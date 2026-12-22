@@ -530,13 +530,13 @@ def values_left_in_english(values: dict, english: dict, words: set[str], same_va
 # Two node scripts for the i18n tests that render a window or format its catalogue with the
 # web's own packages (TypeScript, React, use-intl), run as `node -e <script> <web dir> ...`.
 # They live here once, so every test that renders with a catalogue transpiles and translates
-# the same way (the Cloud setup window, the tool cards, the skill and workflow editors). A test
-# that uses them skips without node or web/node_modules/typescript. Named boundary: 18 test
-# files still transpile a module in node with a hand-copied loader of their own. Sixteen do not
-# use these scripts at all (three of them render with React, without a catalogue, the rest run
-# a plain module); the Cloud and tool card tests use them for their renders and keep a second,
-# plain-module loader for one helper each (`agoPhrase`, the tool card text helpers). They are
-# not converted here.
+# the same way (the Cloud setup window, the tool cards, the skill and workflow editors, the
+# visibility picker and the custom tool editor). A test that uses them skips without node or
+# web/node_modules/typescript. Named boundary: 18 test files still transpile a module in node
+# with a hand-copied loader of their own. Sixteen do not use these scripts at all (three of
+# them render with React, without a catalogue, the rest run a plain module); the Cloud and tool
+# card tests use them for their renders and keep a second, plain-module loader for one helper
+# each (`agoPhrase`, the tool card text helpers). They are not converted here.
 
 # Defines `path`, `fs`, `W` (the web directory, argv[1]), `req` (require from web/), `ts`,
 # `React`, `intl` (use-intl), `renderToStaticMarkup`, `load(rel, stubs)` (transpile a web

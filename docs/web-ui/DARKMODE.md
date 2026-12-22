@@ -188,3 +188,9 @@ These deliberately keep their light appearance:
 4. Raw hex / inline styles / JS palettes / canvas / SVG do not flip - theme them
    explicitly (read `useThemeStore`, or point at a CSS variable such as
    `hsl(var(--background))`).
+5. A shared control drawn on a surface that stays dark in both themes (vs-dark
+   chrome) is told so by its host, because the ink it inherits belongs to the theme:
+   near-black in light mode, unreadable on that surface. `UserVisibilityPicker` takes
+   `surface="dark"` in the custom tool editor's `#252526` sidebar and then sets
+   `text-gray-200` and `border-white/10` on its rows, stock values that do not fold; its
+   default mode, and its popup on its own theme-following panel, keep their classes.

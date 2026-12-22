@@ -6,8 +6,8 @@
  *
  * The value is the manifest's own three-state shape, unchanged:
  *   ['*']        everyone
- *   []           admin only
- *   [scope, ...] those users (plus admin)
+ *   []           admins only (the admin view, scope None, lists every entry)
+ *   [scope, ...] those users (plus the admins)
  *
  * The three states are mutually exclusive by construction here, because they are mutually
  * exclusive in the data: offering "everyone" and a per-user list at the same time would leave
@@ -25,6 +25,7 @@
 'use client';
 
 import { ChevronRight, Search, Users, X } from 'lucide-react';
+import { useTranslations } from 'next-intl';
 import { useEffect, useMemo, useState } from 'react';
 
 export interface VisibilityUser {
@@ -44,8 +45,12 @@ export interface UserVisibilityPickerProps {
    *  neutral gray theme with no brand accent on active states (docs/web-ui/DARKMODE.md), so the
    *  dark half is the same light neutral the toggles use. */
   accent?: string;
-  /** Wording for the "admin only" row - the editors phrase ownership differently. */
-  adminOnlyLabel?: string;
+  /** The host's background. `'theme'` (the default) follows the light and dark theme, like the
+   *  skill editor's white card. `'dark'` is a panel that stays dark in both themes (the custom
+   *  tool editor's vs-dark sidebar): the rows inherit the theme's ink, which in the light theme
+   *  is near-black and unreadable there, so this mode sets a light ink that does not fold and
+   *  white hairlines. The popup is drawn on its own theme-following panel in both modes. */
+  surface?: 'theme' | 'dark';
 }
 
 export default function UserVisibilityPicker({
@@ -53,8 +58,11 @@ export default function UserVisibilityPicker({
   onChange,
   users = [],
   accent = 'accent-emerald-600 dark:accent-[#d9d9d9]',
-  adminOnlyLabel = 'Only me (admin)',
+  surface = 'theme',
 }: UserVisibilityPickerProps) {
+  const tPicker = useTranslations('modals.visibilityPicker');
+  const tCommon = useTranslations('common');
+  const onDark = surface === 'dark';
   const isAllUsers = value.includes('*');
   const isAdminOnly = value.length === 0;
   const namedCount = value.filter(v => v !== '*').length;
@@ -116,7 +124,7 @@ export default function UserVisibilityPicker({
 
   return (
     <>
-      <div className="space-y-2">
+      <div className={onDark ? 'space-y-2 text-gray-200' : 'space-y-2'}>
         <label className="flex items-center gap-2 cursor-pointer select-none">
           <input
             type="checkbox"
@@ -124,7 +132,7 @@ export default function UserVisibilityPicker({
             onChange={e => onChange(e.target.checked ? ['*'] : [])}
             className={accent}
           />
-          <span className="text-sm">Everyone</span>
+          <span className="text-sm">{tPicker('everyone')}</span>
         </label>
 
         <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -134,21 +142,23 @@ export default function UserVisibilityPicker({
             onChange={e => { if (e.target.checked) onChange([]); }}
             className={accent}
           />
-          <span className="text-sm">{adminOnlyLabel}</span>
+          <span className="text-sm">{tPicker('adminsOnly')}</span>
         </label>
 
         <button
           type="button"
           onClick={openPicker}
           disabled={isAllUsers}
-          title={isAllUsers ? 'Turn off "Everyone" to pick individual users' : undefined}
-          className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-black/10 dark:border-white/10 text-sm hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          title={isAllUsers ? tPicker('pickDisabledHint', { option: tPicker('everyone') }) : undefined}
+          className={onDark
+            ? 'w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-white/10 text-sm hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors'
+            : 'w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-black/10 dark:border-white/10 text-sm hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors'}
         >
           <span className="flex items-center gap-2">
-            <Users size={14} /> Specific users
+            <Users size={14} /> {tPicker('specificUsers')}
           </span>
           <span className="flex items-center gap-1 text-xs opacity-70">
-            {namedCount > 0 ? `${namedCount} selected` : 'none selected'}
+            {namedCount === 0 ? tPicker('noneSelected') : tPicker('selectedCount', { count: namedCount })}
             <ChevronRight size={13} />
           </span>
         </button>
@@ -161,10 +171,10 @@ export default function UserVisibilityPicker({
         >
           <div className="w-[26rem] max-w-full rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#252526] shadow-2xl flex flex-col max-h-[80vh]">
             <div className="flex items-center justify-between px-4 py-3 border-b border-black/10 dark:border-white/10">
-              <h3 className="text-sm font-semibold">Who may see this?</h3>
+              <h3 className="text-sm font-semibold">{tPicker('dialogTitle')}</h3>
               <div className="flex items-center gap-3">
-                <span className="text-xs opacity-70">{draft.length} of {users.length}</span>
-                <button type="button" onClick={() => setOpen(false)} className="opacity-60 hover:opacity-100">
+                <span className="text-xs opacity-70">{tPicker('selectedOfTotal', { selected: draft.length, total: users.length })}</span>
+                <button type="button" onClick={() => setOpen(false)} aria-label={tCommon('close')} className="opacity-60 hover:opacity-100">
                   <X size={16} />
                 </button>
               </div>
@@ -177,7 +187,7 @@ export default function UserVisibilityPicker({
                   autoFocus
                   value={query}
                   onChange={e => setQuery(e.target.value)}
-                  placeholder="Search users..."
+                  placeholder={tPicker('searchPlaceholder')}
                   className="w-full h-9 pl-9 pr-3 rounded-md border border-black/10 dark:border-white/10 bg-transparent text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 />
               </div>
@@ -186,21 +196,21 @@ export default function UserVisibilityPicker({
             <div className="px-4 pb-2 overflow-y-auto">
               {shown.picked.length > 0 && (
                 <>
-                  <p className="text-[10px] uppercase tracking-wider opacity-50 mt-1 mb-1">Selected</p>
+                  <p className="text-[10px] uppercase tracking-wider opacity-50 mt-1 mb-1">{tPicker('selectedHeading')}</p>
                   {shown.picked.map(row)}
                 </>
               )}
               {shown.rest.length > 0 && (
                 <>
                   {shown.picked.length > 0 && (
-                    <p className="text-[10px] uppercase tracking-wider opacity-50 mt-3 mb-1">Others</p>
+                    <p className="text-[10px] uppercase tracking-wider opacity-50 mt-3 mb-1">{tPicker('othersHeading')}</p>
                   )}
                   {shown.rest.map(row)}
                 </>
               )}
               {shown.total === 0 && (
                 <p className="text-xs opacity-60 py-4 text-center">
-                  {users.length === 0 ? 'No other users yet.' : 'No match.'}
+                  {users.length === 0 ? tPicker('noUsers') : tPicker('noMatch')}
                 </p>
               )}
             </div>
@@ -212,7 +222,7 @@ export default function UserVisibilityPicker({
                 disabled={draft.length === 0}
                 className="text-xs opacity-60 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed"
               >
-                Clear selection
+                {tPicker('clearSelection')}
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -220,14 +230,14 @@ export default function UserVisibilityPicker({
                   onClick={() => setOpen(false)}
                   className="px-3 py-1.5 rounded-md border border-black/10 dark:border-white/10 text-sm hover:bg-black/5 dark:hover:bg-white/5"
                 >
-                  Cancel
+                  {tCommon('cancel')}
                 </button>
                 <button
                   type="button"
                   onClick={commit}
                   className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
                 >
-                  Done
+                  {tPicker('done')}
                 </button>
               </div>
             </div>

@@ -2755,7 +2755,20 @@
       "bundleMore": "他{count}個",
       "customBundle": "独自の{name}",
       "editorCreateTitle": "カスタムツールを作成",
-      "editorEditTitle": "ツールを編集: {name}"
+      "editorEditTitle": "ツールを編集: {name}",
+      "editor": {
+        "toolName": "ツール名",
+        "toolNameHint": "（aからzまでの小文字、数字、_。例：my_tool）",
+        "nameInvalid": "名前に使えるのはaからzまでの小文字、数字、_だけで、先頭は英字にしてください。例：my_tool",
+        "bundle": "グループ",
+        "bundleHint": "任意の名前を入力するか、候補から選んでください。作成したツールは常に専用のグループに入り、VAFに付属のグループには入りません。",
+        "bundlePlaceholder": "なし（「{group}」に表示）",
+        "visibility": "公開範囲",
+        "deleteConfirm": "<tool>{name}</tool>を削除しますか？この操作は元に戻せません。",
+        "delete": "削除",
+        "deleting": "削除しています…",
+        "deleteTool": "ツールを削除"
+      }
     },
     "mcp": {
       "title": "MCPサーバー",
@@ -2911,6 +2924,23 @@
         "delete": "削除",
         "deleteSkill": "スキルを削除"
       }
+    },
+    "visibilityPicker": {
+      "everyone": "全員",
+      "adminsOnly": "管理者のみ",
+      "pickDisabledHint": "ユーザーを個別に選ぶには「{option}」をオフにしてください。",
+      "specificUsers": "特定のユーザー",
+      "selectedCount": "{count}人を選択中",
+      "noneSelected": "未選択",
+      "dialogTitle": "表示と使用を許可するユーザー",
+      "selectedOfTotal": "{total}人中{selected}人",
+      "searchPlaceholder": "ユーザー名で検索…",
+      "selectedHeading": "選択済み",
+      "othersHeading": "その他",
+      "noUsers": "ユーザーアカウントはまだありません",
+      "noMatch": "検索に該当するアカウントはありません",
+      "clearSelection": "選択を解除",
+      "done": "完了"
     },
     "trustedSources": {
       "title": "信頼できる情報源",

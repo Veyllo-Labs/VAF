@@ -2755,7 +2755,20 @@
       "bundleMore": "ve {count} tane daha",
       "customBundle": "Özel {name}",
       "editorCreateTitle": "Özel araç oluştur",
-      "editorEditTitle": "Aracı düzenle: {name}"
+      "editorEditTitle": "Aracı düzenle: {name}",
+      "editor": {
+        "toolName": "Araç adı",
+        "toolNameHint": "(a ile z arasındaki küçük harfler, rakamlar ve _, örneğin my_tool)",
+        "nameInvalid": "Ad yalnızca a ile z arasındaki küçük harfleri, rakamları ve _ karakterini içerebilir ve bir harfle başlamalıdır, örneğin my_tool.",
+        "bundle": "Grup",
+        "bundleHint": "Herhangi bir ad yaz ya da önerilenlerden birini seç. Araçların her zaman kendi grubunu alır, VAF ile gelen bir grubu asla almaz.",
+        "bundlePlaceholder": "Yok (“{group}” altında listelenir)",
+        "visibility": "Görünürlük",
+        "deleteConfirm": "<tool>{name}</tool> silinsin mi? Bu işlem geri alınamaz.",
+        "delete": "Sil",
+        "deleting": "Siliniyor…",
+        "deleteTool": "Aracı sil"
+      }
     },
     "mcp": {
       "title": "MCP sunucuları",
@@ -2911,6 +2924,23 @@
         "delete": "Sil",
         "deleteSkill": "Beceriyi sil"
       }
+    },
+    "visibilityPicker": {
+      "everyone": "Herkes",
+      "adminsOnly": "Yalnızca yöneticiler",
+      "pickDisabledHint": "Kullanıcıları tek tek seçmek için “{option}” seçeneğini kapat",
+      "specificUsers": "Belirli kullanıcılar",
+      "selectedCount": "{count} seçili",
+      "noneSelected": "Hiçbiri seçili değil",
+      "dialogTitle": "Bunu kimler görebilir ve kullanabilir?",
+      "selectedOfTotal": "{total} içinden {selected}",
+      "searchPlaceholder": "Kullanıcı adına göre ara…",
+      "selectedHeading": "Seçilenler",
+      "othersHeading": "Diğerleri",
+      "noUsers": "Henüz kullanıcı hesabı yok.",
+      "noMatch": "Aramanla eşleşen hesap yok.",
+      "clearSelection": "Seçimi temizle",
+      "done": "Bitti"
     },
     "trustedSources": {
       "title": "Güvenilir kaynaklar",

@@ -2755,7 +2755,20 @@
       "bundleMore": "และอีก {count} รายการ",
       "customBundle": "{name} ของคุณเอง",
       "editorCreateTitle": "สร้างเครื่องมือแบบกำหนดเอง",
-      "editorEditTitle": "แก้ไขเครื่องมือ: {name}"
+      "editorEditTitle": "แก้ไขเครื่องมือ: {name}",
+      "editor": {
+        "toolName": "ชื่อเครื่องมือ",
+        "toolNameHint": "(ตัวพิมพ์เล็ก a ถึง z ตัวเลข และ _ เช่น my_tool)",
+        "nameInvalid": "ชื่อใช้ได้เฉพาะตัวพิมพ์เล็ก a ถึง z ตัวเลข และ _ และต้องขึ้นต้นด้วยตัวอักษร เช่น my_tool",
+        "bundle": "กลุ่ม",
+        "bundleHint": "พิมพ์ชื่ออะไรก็ได้หรือเลือกจากชื่อที่แนะนำ เครื่องมือของคุณจะได้กลุ่มของตัวเองเสมอ ไม่ใช่กลุ่มที่มากับ VAF",
+        "bundlePlaceholder": "ไม่มี (แสดงใต้ “{group}”)",
+        "visibility": "การมองเห็น",
+        "deleteConfirm": "ลบ <tool>{name}</tool> ไหม การดำเนินการนี้ย้อนกลับไม่ได้",
+        "delete": "ลบ",
+        "deleting": "กำลังลบ…",
+        "deleteTool": "ลบเครื่องมือ"
+      }
     },
     "mcp": {
       "title": "เซิร์ฟเวอร์ MCP",
@@ -2911,6 +2924,23 @@
         "delete": "ลบ",
         "deleteSkill": "ลบทักษะ"
       }
+    },
+    "visibilityPicker": {
+      "everyone": "ทุกคน",
+      "adminsOnly": "เฉพาะผู้ดูแลระบบ",
+      "pickDisabledHint": "ปิด “{option}” เพื่อเลือกผู้ใช้ทีละคน",
+      "specificUsers": "ผู้ใช้ที่ระบุ",
+      "selectedCount": "เลือกแล้ว {count} คน",
+      "noneSelected": "ยังไม่ได้เลือก",
+      "dialogTitle": "ใครดูและใช้สิ่งนี้ได้บ้าง",
+      "selectedOfTotal": "{selected} จาก {total}",
+      "searchPlaceholder": "ค้นหาตามชื่อผู้ใช้…",
+      "selectedHeading": "ที่เลือกแล้ว",
+      "othersHeading": "ผู้ใช้อื่น",
+      "noUsers": "ยังไม่มีบัญชีผู้ใช้",
+      "noMatch": "ไม่มีบัญชีที่ตรงกับคำค้นหา",
+      "clearSelection": "ล้างการเลือก",
+      "done": "เสร็จสิ้น"
     },
     "trustedSources": {
       "title": "แหล่งข้อมูลที่เชื่อถือได้",

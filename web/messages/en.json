@@ -2755,7 +2755,20 @@
       "bundleMore": "and {count} more",
       "customBundle": "Custom {name}",
       "editorCreateTitle": "Create Custom Tool",
-      "editorEditTitle": "Edit Tool: {name}"
+      "editorEditTitle": "Edit Tool: {name}",
+      "editor": {
+        "toolName": "Tool name",
+        "toolNameHint": "(lowercase letters a to z, digits and _, for example my_tool)",
+        "nameInvalid": "The name may contain only lowercase letters a to z, digits and _, and must start with a letter, for example my_tool.",
+        "bundle": "Bundle",
+        "bundleHint": "Type any name or pick a suggested one. Your tools always get a bundle of their own, never one that ships with VAF.",
+        "bundlePlaceholder": "None (listed under “{group}”)",
+        "visibility": "Visibility",
+        "deleteConfirm": "Delete <tool>{name}</tool>? This cannot be undone.",
+        "delete": "Delete",
+        "deleting": "Deleting…",
+        "deleteTool": "Delete tool"
+      }
     },
     "mcp": {
       "title": "MCP Servers",
@@ -2911,6 +2924,23 @@
         "delete": "Delete",
         "deleteSkill": "Delete skill"
       }
+    },
+    "visibilityPicker": {
+      "everyone": "Everyone",
+      "adminsOnly": "Admins only",
+      "pickDisabledHint": "Turn off “{option}” to choose individual users",
+      "specificUsers": "Specific users",
+      "selectedCount": "{count} selected",
+      "noneSelected": "None selected",
+      "dialogTitle": "Who may see and use this?",
+      "selectedOfTotal": "{selected} of {total}",
+      "searchPlaceholder": "Search by user name…",
+      "selectedHeading": "Selected",
+      "othersHeading": "Others",
+      "noUsers": "No user accounts yet.",
+      "noMatch": "No account matches your search.",
+      "clearSelection": "Clear selection",
+      "done": "Done"
     },
     "trustedSources": {
       "title": "Trusted Sources",

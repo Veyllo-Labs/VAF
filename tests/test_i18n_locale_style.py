@@ -175,7 +175,8 @@ _DASHES = {"\u2014": "em dash", "\u2015": "horizontal bar", "\u2013": "en dash",
 _DASH_SWEPT_NAMESPACES = [
     (locale, namespace)
     for namespace in ("onboarding", "settings.botSetup", "settings.telegramWizard", "settings.discordWizard",
-                      "settings.cloudWizard", "modals.skills", "modals.workflows")
+                      "settings.cloudWizard", "modals.skills", "modals.workflows", "modals.tools",
+                      "modals.visibilityPicker")
     for locale in ("de", "en")
 ]
 
@@ -766,11 +767,11 @@ _HARDCODED_COPY_DEBT = {
     "web/components/memory/MemoryDetailPanel.tsx": 14,
     "web/components/memory/MemoryGraph.tsx": 8,
     "web/components/memory/RagQueryPanel.tsx": 9,
-    "web/components/settings/CustomToolEditor.tsx": 5,
+    "web/components/settings/CustomToolEditor.tsx": 0,
     "web/components/settings/McpServerEditor.tsx": 1,
     "web/components/settings/SkillsEditor.tsx": 0,
     "web/components/settings/TTSSettings.tsx": 10,
-    "web/components/settings/UserVisibilityPicker.tsx": 4,
+    "web/components/settings/UserVisibilityPicker.tsx": 0,
     "web/components/settings/WorkflowCreator.tsx": 0,
     "web/components/workflows/VAFWorkflowRuntime.tsx": 4,
 }

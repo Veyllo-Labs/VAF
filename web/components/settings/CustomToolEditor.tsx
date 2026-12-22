@@ -15,7 +15,7 @@
  * The component is intentionally self-contained:
  *   - It renders inside a full-screen overlay (z-[80]) so it stacks above the
  *     Tools modal (z-[60]) and the CodeViewer (z-[70]).
- *   - It does NOT handle WS communication itself — it calls onSave() /
+ *   - It does NOT handle WS communication itself: it calls onSave() /
  *     onDelete() callbacks and lets the parent (SettingsModal) drive the WS.
  *
  * Permissions flow:
@@ -101,6 +101,8 @@ function writeCategory(source: string, rawKey: string): string {
 }
 
 // ─── Default template injected in create mode ────────────────────────────────
+// Deliberate: the template stays English in every interface language. It is Python source
+// the author edits, and its `description` is read by the model like every tool description.
 
 const TOOL_TEMPLATE = `from vaf.tools.base import BaseTool
 
@@ -109,13 +111,13 @@ class MyCustomTool(BaseTool):
     name        = "my_custom_tool"   # snake_case, must match the file name
     description = "Describe what this tool does for the agent."
 
-    # Declarative contract — set these on every tool
+    # Declarative contract: set these on every tool
     permission_level  = "read"   # "read" | "write" | "dangerous" | "system"
     side_effect_class = "none"   # "none" | "reversible" | "irreversible"
     channel_restrictions = ()    # ("channel",) blocks the tool on every chat channel
     category    = "general"      # bundle it appears under; yours always land in "Custom …"
 
-    # Optional: 1–3 concrete examples shown to the agent (provider-agnostic)
+    # Optional: 1 to 3 concrete examples shown to the agent (provider-agnostic)
     input_examples = [
         {"input": "example value"},
     ]
@@ -172,6 +174,7 @@ export default function CustomToolEditor({
   const [history, setHistory] = useState({ canUndo: false, canRedo: false });
   const tc = useTranslations('common');
   const tTools = useTranslations('modals.tools');
+  const tEditor = useTranslations('modals.tools.editor');
   const shortcuts = useEditShortcuts(tc('ctrlKey'));
   // Undo / Redo trigger Monaco's own commands, so a click does exactly what Ctrl+Z and
   // Ctrl+Y do inside the editor; focus goes back so the next keystroke lands in the code.
@@ -195,7 +198,7 @@ export default function CustomToolEditor({
   // ── Derived validation ───────────────────────────────────────────────────
   const nameError =
     name.length > 0 && !isValidToolName(name)
-      ? 'Must be lowercase snake_case (e.g. my_tool)'
+      ? tEditor('nameInvalid')
       : null;
   const canSave = isValidToolName(name) && code.trim().length > 0 && !isSaving;
 
@@ -231,6 +234,7 @@ export default function CustomToolEditor({
           </h2>
           <button
             onClick={onClose}
+            aria-label={tc('close')}
             className="p-2 text-gray-400 hover:text-white rounded-full hover:bg-white/10 transition-colors max-md:shrink-0"
           >
             <X size={20} />
@@ -241,12 +245,11 @@ export default function CustomToolEditor({
         <div className="flex flex-1 overflow-hidden max-md:flex-col max-md:overflow-y-auto">
           {/* Left: name input + Monaco editor */}
           <div className="flex flex-1 flex-col overflow-hidden max-md:min-h-min">
-            {/* Tool name (create mode only — in edit mode the name is fixed) */}
+            {/* Tool name (create mode only: in edit mode the name is fixed) */}
             {!isEditMode && (
               <div className="px-4 pt-3 pb-2 border-b border-white/10 shrink-0">
                 <label className="block text-xs text-gray-400 mb-1">
-                  Tool name&nbsp;
-                  <span className="text-gray-500">(snake_case, e.g. my_tool)</span>
+                  {tEditor('toolName')}<span className="text-gray-500 ml-1">{tEditor('toolNameHint')}</span>
                 </label>
                 <input
                   ref={nameInputRef}
@@ -276,11 +279,7 @@ export default function CustomToolEditor({
                 about the tool. */}
             <div className="px-4 pt-3 pb-2 border-b border-white/10 shrink-0">
               <label className="block text-xs text-gray-400 mb-1">
-                Bundle&nbsp;
-                <span className="text-gray-500">
-                  (type any name, existing ones are suggested; yours are always
-                  listed under &quot;Custom …&quot;, never inside a built-in bundle)
-                </span>
+                {tEditor('bundle')}<span className="text-gray-500 ml-1">{tEditor('bundleHint')}</span>
               </label>
               <input
                 type="text"
@@ -290,7 +289,7 @@ export default function CustomToolEditor({
                   code,
                   e.target.value.toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''),
                 ))}
-                placeholder="none (listed under Custom tools)"
+                placeholder={tEditor('bundlePlaceholder', { group: tTools('groups.custom') })}
                 className="w-full bg-[#2d2d2d] text-white text-sm px-3 py-2 rounded-lg border
                   border-white/20 focus:outline-none focus:ring-1 focus:ring-blue-500
                   transition-colors font-mono"
@@ -368,7 +367,7 @@ export default function CustomToolEditor({
               onClick={() => setShowSharePanel(p => !p)}
             >
               <span className="flex items-center gap-2">
-                <Users size={15} /> Visibility
+                <Users size={15} /> {tEditor('visibility')}
               </span>
               {showSharePanel ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
             </button>
@@ -376,13 +375,14 @@ export default function CustomToolEditor({
             {showSharePanel && (
               <div className="px-4 py-3">
                 {/* Same picker the skill editor uses - the per-user list moved into a popup so
-                    this sidebar keeps its width with any number of accounts. */}
+                    this sidebar keeps its width with any number of accounts. The sidebar is
+                    vs-dark chrome in both themes, so the picker is told it sits on a dark surface. */}
                 <UserVisibilityPicker
                   value={sharedWith}
                   onChange={setSharedWith}
                   users={users}
                   accent="accent-blue-500 dark:accent-[#d9d9d9]"
-                  adminOnlyLabel="Admin only"
+                  surface="dark"
                 />
               </div>
             )}
@@ -396,7 +396,7 @@ export default function CustomToolEditor({
                 {showDeleteConfirm ? (
                   <div className="space-y-2">
                     <p className="text-xs text-red-400">
-                      Delete <strong>{toolName}</strong>? This cannot be undone.
+                      {tEditor.rich('deleteConfirm', { name: toolName ?? '', tool: (chunks) => <strong>{chunks}</strong> })}
                     </p>
                     <div className="flex gap-2">
                       <button
@@ -404,13 +404,13 @@ export default function CustomToolEditor({
                         disabled={isSaving}
                         className="flex-1 py-1.5 text-xs rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 transition-colors"
                       >
-                        {isSaving ? 'Deleting…' : 'Confirm'}
+                        {isSaving ? tEditor('deleting') : tEditor('delete')}
                       </button>
                       <button
                         onClick={() => setShowDeleteConfirm(false)}
                         className="flex-1 py-1.5 text-xs rounded-lg bg-white/10 hover:bg-white/20 text-gray-300 transition-colors"
                       >
-                        Cancel
+                        {tc('cancel')}
                       </button>
                     </div>
                   </div>
@@ -419,7 +419,7 @@ export default function CustomToolEditor({
                     onClick={() => setShowDeleteConfirm(true)}
                     className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs rounded-lg text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors"
                   >
-                    <Trash2 size={13} /> Delete tool
+                    <Trash2 size={13} /> {tEditor('deleteTool')}
                   </button>
                 )}
               </div>
@@ -445,7 +445,7 @@ export default function CustomToolEditor({
               onClick={onClose}
               className="px-4 py-2 text-sm text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
             >
-              Cancel
+              {tc('cancel')}
             </button>
             <button
               onClick={handleSave}
@@ -453,8 +453,8 @@ export default function CustomToolEditor({
               className="flex items-center gap-2 px-5 py-2 text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               {isSaving
-                ? <><Loader2 size={14} className="animate-spin" /> Saving…</>
-                : <><Save size={14} /> {isEditMode ? 'Save changes' : 'Create tool'}</>
+                ? <><Loader2 size={14} className="animate-spin" /> {tc('saving')}</>
+                : <><Save size={14} /> {isEditMode ? tc('saveChanges') : tTools('editorCreateTitle')}</>
               }
             </button>
           </div>

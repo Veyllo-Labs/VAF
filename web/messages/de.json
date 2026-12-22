@@ -2755,7 +2755,20 @@
       "bundleMore": "und {count} weitere",
       "customBundle": "Eigene {name}",
       "editorCreateTitle": "Eigenes Tool erstellen",
-      "editorEditTitle": "Tool bearbeiten: {name}"
+      "editorEditTitle": "Tool bearbeiten: {name}",
+      "editor": {
+        "toolName": "Tool-Name",
+        "toolNameHint": "(Kleinbuchstaben von a bis z, Ziffern und _, zum Beispiel my_tool)",
+        "nameInvalid": "Der Name darf nur Kleinbuchstaben von a bis z, Ziffern und _ enthalten und muss mit einem Buchstaben beginnen, zum Beispiel my_tool.",
+        "bundle": "Gruppe",
+        "bundleHint": "Gib einen beliebigen Namen ein oder wähle einen Vorschlag. Deine Tools bekommen immer eine eigene Gruppe, nie eine, die VAF mitbringt.",
+        "bundlePlaceholder": "Keine (erscheint unter „{group}“)",
+        "visibility": "Sichtbarkeit",
+        "deleteConfirm": "<tool>{name}</tool> löschen? Das lässt sich nicht rückgängig machen.",
+        "delete": "Löschen",
+        "deleting": "Wird gelöscht…",
+        "deleteTool": "Tool löschen"
+      }
     },
     "mcp": {
       "title": "MCP-Server",
@@ -2911,6 +2924,23 @@
         "delete": "Löschen",
         "deleteSkill": "Skill löschen"
       }
+    },
+    "visibilityPicker": {
+      "everyone": "Alle",
+      "adminsOnly": "Nur Admins",
+      "pickDisabledHint": "Schalte „{option}“ aus, um einzelne Benutzer auszuwählen",
+      "specificUsers": "Bestimmte Benutzer",
+      "selectedCount": "{count} ausgewählt",
+      "noneSelected": "Niemand ausgewählt",
+      "dialogTitle": "Wer darf das sehen und nutzen?",
+      "selectedOfTotal": "{selected} von {total}",
+      "searchPlaceholder": "Nach Benutzername suchen…",
+      "selectedHeading": "Ausgewählt",
+      "othersHeading": "Weitere",
+      "noUsers": "Noch keine Benutzerkonten.",
+      "noMatch": "Kein Konto passt zu deiner Suche.",
+      "clearSelection": "Auswahl aufheben",
+      "done": "Fertig"
     },
     "trustedSources": {
       "title": "Vertrauenswürdige Quellen",

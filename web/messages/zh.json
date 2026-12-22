@@ -2755,7 +2755,20 @@
       "bundleMore": "还有 {count} 个",
       "customBundle": "自定义 {name}",
       "editorCreateTitle": "创建自定义工具",
-      "editorEditTitle": "编辑工具：{name}"
+      "editorEditTitle": "编辑工具：{name}",
+      "editor": {
+        "toolName": "工具名称",
+        "toolNameHint": "（小写字母 a 到 z、数字和 _，例如 my_tool）",
+        "nameInvalid": "名称只能包含小写字母 a 到 z、数字和 _，并且必须以字母开头，例如 my_tool。",
+        "bundle": "分组",
+        "bundleHint": "可以输入任意名称，也可以选择建议的名称。你的工具总会有自己的分组，不会放进 VAF 自带的分组。",
+        "bundlePlaceholder": "无（列在“{group}”下）",
+        "visibility": "可见范围",
+        "deleteConfirm": "删除 <tool>{name}</tool>？此操作无法撤销。",
+        "delete": "删除",
+        "deleting": "正在删除…",
+        "deleteTool": "删除工具"
+      }
     },
     "mcp": {
       "title": "MCP 服务器",
@@ -2911,6 +2924,23 @@
         "delete": "删除",
         "deleteSkill": "删除技能"
       }
+    },
+    "visibilityPicker": {
+      "everyone": "所有人",
+      "adminsOnly": "仅管理员",
+      "pickDisabledHint": "关闭“{option}”后即可逐个选择用户",
+      "specificUsers": "指定用户",
+      "selectedCount": "已选 {count} 个",
+      "noneSelected": "未选择",
+      "dialogTitle": "谁可以查看和使用？",
+      "selectedOfTotal": "{selected} / {total}",
+      "searchPlaceholder": "按用户名搜索…",
+      "selectedHeading": "已选",
+      "othersHeading": "其他",
+      "noUsers": "还没有用户账号。",
+      "noMatch": "没有与搜索匹配的账号。",
+      "clearSelection": "清除选择",
+      "done": "完成"
     },
     "trustedSources": {
       "title": "可信来源",

@@ -2513,7 +2513,7 @@
       "secureTitle": "安全",
       "secureDesc": "サインイン用のトークンは、システムのキーリングか暗号化されたストレージに保管されます。",
       "uploadTitle": "同期時にアップロード",
-      "uploadDesc": "「VAF Sync」フォルダー内のファイルは、アカウントの「{button}」を選んだときにアップロードされます。管理者がバックグラウンド同期をオンにしている場合は、定期的にもアップロードされます。",
+      "uploadDesc": "「VAF Sync」フォルダー内のファイルは、「{button}」を選んだときにアップロードされます。",
       "signInHeading": "{provider}でサインイン",
       "browserOpened": "ブラウザーのウィンドウが開きました。そこでサインインしてVAFにファイルへのアクセスを許可し、一覧を更新してください。",
       "signedInRefresh": "サインインしたので一覧を更新",
@@ -2550,7 +2550,8 @@
       "connectFailed": "接続できませんでした。アドレス、ユーザー名、アプリパスワードを確認してください。",
       "icloudFailed": "iCloud Driveを利用できません。iCloud DriveがオンになっているmacOSが必要です。",
       "removeFailed": "アカウントの連携を解除できませんでした。",
-      "syncFailed": "同期できませんでした。もう一度お試しください。"
+      "syncFailed": "同期できませんでした。もう一度お試しください。",
+      "syncPartial": "一部のファイルを同期できませんでした。"
     },
     "calendar": {
       "calendarUsesEmailAccount": "カレンダーはメールアカウント（Gmail、Outlook）を使います。「メール」で連携すると使えるようになります。",

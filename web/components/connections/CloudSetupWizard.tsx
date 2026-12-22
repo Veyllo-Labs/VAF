@@ -297,6 +297,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
     };
 
     const handleRemoveAccount = async (accountId: string) => {
+        setError('');
         try {
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}`), {
                 method: 'DELETE', credentials: 'include',
@@ -314,14 +315,22 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
 
     const handleTriggerSync = async (accountId: string) => {
         setSyncLoading(accountId);
+        setError('');
         try {
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/sync`), {
                 method: 'POST', credentials: 'include',
             });
             const body = await res.json().catch(() => null);
-            // The route answers 200 with `ok: false` (and its own `error` when the run threw) for
-            // a sync that failed; that is a refusal too, and the line keeps the last good time.
+            // The route answers 200 with `ok: false` for a sync that failed. With its own `error`
+            // the run threw and saved no time, so that is a refusal and the line keeps the last
+            // good time. Without one some files failed while the run's time was saved, so the
+            // accounts are reloaded and the banner says so.
             const failed = res.ok && body?.ok === false;
+            if (failed && !body?.error) {
+                setError(t('syncPartial'));
+                await fetchAccounts();
+                return;
+            }
             const refusal = refusalText(res.ok && !failed, failed ? { detail: body?.error } : body, t('syncFailed'));
             if (refusal) setError(refusal);
             else await fetchAccounts();

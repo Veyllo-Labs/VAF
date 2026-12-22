@@ -71,7 +71,7 @@ def test_no_english_copy_is_left_in_the_window():
 
 # Keys a handler reads (the error banner's sentences) rather than the render.
 _HANDLER_ONLY = {"startFailed", "noSignInUrl", "fieldsRequired", "connectFailed", "icloudFailed",
-                 "removeFailed", "syncFailed"}
+                 "removeFailed", "syncFailed", "syncPartial"}
 _HEADER_KEY = re.compile(r"^step[A-Z]\w*(?:Title|Subtitle)$")
 _HEADER_RENDER = ("{stepWords[STEPS[currentStep].id][0]}", "{stepWords[STEPS[currentStep].id][1]}")
 
@@ -87,9 +87,9 @@ def test_every_key_of_the_namespace_is_shown():
         assert f"t('{key}')" in strip_js_comments(src), key
 
 
-def test_the_namespace_has_its_43_new_keys_in_every_language():
+def test_the_namespace_has_its_44_new_keys_in_every_language():
     en = _keys("en")
-    assert len(en) == 6 + 43, len(en)
+    assert len(en) == 6 + 44, len(en)
     for locale in LOCALES:
         keys = _keys(locale)
         assert list(keys) == list(en), locale
@@ -127,13 +127,23 @@ def test_the_copy_claims_no_download_direction():
 
 
 def test_the_copy_says_when_files_are_uploaded():
-    """The background sync runs only when an admin sets `cloud_sync_enabled` (default off), so
-    the upload line names the sync button, by its own label, and the admin's switch. MUTATION:
-    pass the button word as a literal - red."""
+    """Files in the VAF Sync folder go up when the sync button is chosen, and the line names that
+    button by its own label. It names no schedule: the background worker (`cloud_sync_enabled`,
+    off by default) syncs `cloud_sync/<provider>`, while the window's sync and the agent's
+    `cloud_storage` tool use `cloud_sync/<account_id>`, so a scheduled run never sees the folder
+    the window describes. The day the worker reads the account's folder this test turns red, and
+    the line may name the schedule again. MUTATIONS: pass the button word as a literal, or write
+    the schedule back into en - red."""
     assert "t('uploadDesc', { button: t('syncNow') })" in _src()
     for locale in LOCALES:
         assert "{button}" in _keys(locale)["uploadDesc"], locale
-    assert "administrator" in _keys("en")["uploadDesc"]
+    assert not re.search(r"(?i)schedul|administrator|background|automatic", _keys("en")["uploadDesc"])
+    worker = (ROOT / "vaf" / "cloud" / "sync_worker.py").read_text(encoding="utf-8")
+    routes = (ROOT / "vaf" / "api" / "cloud_routes.py").read_text(encoding="utf-8")
+    tool = (ROOT / "vaf" / "tools" / "cloud_storage.py").read_text(encoding="utf-8")
+    assert 'base = Platform.data_dir() / "users" / username / "cloud_sync" / provider' in worker
+    for src in (routes, tool):
+        assert 'base = Platform.data_dir() / "users" / username / "cloud_sync" / account_id' in src
 
 
 def test_the_icloud_text_names_the_one_folder_vaf_uses():
@@ -174,20 +184,38 @@ def test_no_browser_exception_reaches_the_banner():
     assert "setError(t('startFailed'))" in src
 
 
-def test_a_sync_that_failed_is_shown_and_keeps_the_last_good_time():
-    """The sync route answers 200 with `{"ok": false, "error": ...}` when the run failed
-    (vaf/api/cloud_routes.py). The window reads that as a refusal, shows the server's `error`
-    sentence (else the translated fallback) and does not reload the accounts, so the line keeps
-    the time of the last sync that worked. MUTATION: treat `res.ok` alone as success again - red."""
+def test_a_failed_sync_is_shown_and_the_line_follows_what_the_server_saved():
+    """The sync route answers 200 with `ok: false` in two shapes (vaf/api/cloud_routes.py). With
+    its own `error` the run threw before `last_synced_at` was saved: the window shows that
+    sentence (else the translated fallback) as a refusal and does not reload, so the line keeps
+    the last good time. Without `error` some files failed after the run's time was saved: the
+    window says so (`syncPartial`) and reloads the accounts, so the line shows that time.
+    MUTATIONS: treat `res.ok` alone as success again, or skip the reload of a partial sync - red."""
     routes = (ROOT / "vaf" / "api" / "cloud_routes.py").read_text(encoding="utf-8")
-    assert '"ok": False,\n            "error": describe_error(exc),' in routes
-    assert '"ok": result.errors == 0,' in routes
+    threw = routes.index('"error": describe_error(exc),')
+    saved = routes.index('acc["last_synced_at"] = time.time()')
+    partial = routes.index('"ok": result.errors == 0,')
+    assert threw < saved < partial, "the route no longer saves the time between the two shapes"
+    assert '"error"' not in routes[saved:partial + 400]
     src = strip_js_comments(_src())
     handler = src[src.index("const handleTriggerSync"):src.index("const handleSaveAdminOAuth")]
     assert "const failed = res.ok && body?.ok === false;" in handler
+    assert ("if (failed && !body?.error) {\n                setError(t('syncPartial'));\n"
+            "                await fetchAccounts();\n                return;\n            }") in handler
     assert ("refusalText(res.ok && !failed, failed ? { detail: body?.error } : body, t('syncFailed'))"
             in handler)
     assert "if (refusal) setError(refusal);\n            else await fetchAccounts();" in handler
+
+
+def test_a_new_sync_or_disconnect_clears_the_old_banner():
+    """A banner from an earlier failure stayed beside the next run's "Last sync: now". Both
+    account actions clear it as they start. MUTATION: drop either `setError('')` - red."""
+    src = strip_js_comments(_src())
+    for start, end in (("const handleTriggerSync", "const handleSaveAdminOAuth"),
+                       ("const handleRemoveAccount", "const handleTriggerSync")):
+        handler = src[src.index(start):src.index(end)]
+        head = handler[:handler.index("try {")]
+        assert "setError('');" in head, start
 
 
 # ── names ───────────────────────────────────────────────────────────────────────────

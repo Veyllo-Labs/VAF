@@ -2513,7 +2513,7 @@
       "secureTitle": "Sicher",
       "secureDesc": "Anmelde-Tokens liegen im Schlüsselbund des Systems oder in verschlüsseltem Speicher.",
       "uploadTitle": "Hochladen beim Abgleich",
-      "uploadDesc": "Dateien im Ordner „VAF Sync“ werden hochgeladen, wenn du beim Konto „{button}“ wählst, oder regelmäßig, wenn ein Administrator den Abgleich im Hintergrund eingeschaltet hat.",
+      "uploadDesc": "Dateien im Ordner „VAF Sync“ werden hochgeladen, wenn du „{button}“ wählst.",
       "signInHeading": "Mit {provider} anmelden",
       "browserOpened": "Ein Browserfenster hat sich geöffnet. Melde dich dort an, erlaube VAF den Zugriff auf deine Dateien und aktualisiere dann die Liste.",
       "signedInRefresh": "Angemeldet, Liste aktualisieren",
@@ -2550,7 +2550,8 @@
       "connectFailed": "Verbindung fehlgeschlagen. Prüf die Adresse, den Benutzernamen und das App-Passwort.",
       "icloudFailed": "iCloud Drive ist nicht verfügbar. Dafür brauchst du macOS mit eingeschaltetem iCloud Drive.",
       "removeFailed": "Das Konto konnte nicht getrennt werden.",
-      "syncFailed": "Der Abgleich hat nicht geklappt. Versuch es noch einmal."
+      "syncFailed": "Der Abgleich hat nicht geklappt. Versuch es noch einmal.",
+      "syncPartial": "Einige Dateien konnten nicht abgeglichen werden."
     },
     "calendar": {
       "calendarUsesEmailAccount": "Kalender nutzt dein E-Mail-Konto (Gmail/Outlook). Verbinde unter E-Mail, dann ist der Kalender verfügbar.",

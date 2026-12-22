@@ -2513,7 +2513,7 @@
       "secureTitle": "Güvenli",
       "secureDesc": "Oturum açma belirteçleri sistem anahtarlığında veya şifreli depolamada tutulur.",
       "uploadTitle": "Eşitlemede yükleme",
-      "uploadDesc": "“VAF Sync” klasöründeki dosyalar, hesaptaki “{button}” düğmesine bastığında yüklenir; bir yönetici arka planda eşitlemeyi açtıysa düzenli aralıklarla da yüklenir.",
+      "uploadDesc": "“VAF Sync” klasöründeki dosyalar, “{button}” düğmesine bastığında yüklenir.",
       "signInHeading": "{provider} ile oturum aç",
       "browserOpened": "Bir tarayıcı penceresi açıldı. Orada oturum aç, VAF'ın dosyalarına erişmesine izin ver ve ardından listeyi yenile.",
       "signedInRefresh": "Oturum açtım: listeyi yenile",
@@ -2550,7 +2550,8 @@
       "connectFailed": "Bağlanılamadı. Adresi, kullanıcı adını ve uygulama parolasını kontrol et.",
       "icloudFailed": "iCloud Drive kullanılamıyor. iCloud Drive açık olan bir macOS gerekiyor.",
       "removeFailed": "Hesabın bağlantısı kesilemedi.",
-      "syncFailed": "Eşitleme yapılamadı. Yeniden dene."
+      "syncFailed": "Eşitleme yapılamadı. Yeniden dene.",
+      "syncPartial": "Bazı dosyalar eşitlenemedi."
     },
     "calendar": {
       "calendarUsesEmailAccount": "Takvim, e-posta hesabını kullanır (Gmail/Outlook). E-posta altında bağlan, sonra takvim kullanılabilir olur.",

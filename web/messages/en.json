@@ -2513,7 +2513,7 @@
       "secureTitle": "Secure",
       "secureDesc": "Sign-in tokens are kept in the system keyring or in encrypted storage.",
       "uploadTitle": "Upload on sync",
-      "uploadDesc": "Files in the “VAF Sync” folder are uploaded when you choose “{button}” for the account, or on a schedule if an administrator has turned on background sync.",
+      "uploadDesc": "Files in the “VAF Sync” folder are uploaded when you choose “{button}”.",
       "signInHeading": "Sign in with {provider}",
       "browserOpened": "A browser window opened. Sign in there and allow VAF to access your files, then refresh the list.",
       "signedInRefresh": "I have signed in: refresh the list",
@@ -2550,7 +2550,8 @@
       "connectFailed": "Could not connect. Check the address, the username and the app password.",
       "icloudFailed": "iCloud Drive is not available. It needs macOS with iCloud Drive turned on.",
       "removeFailed": "Could not disconnect the account.",
-      "syncFailed": "Could not sync. Try again."
+      "syncFailed": "Could not sync. Try again.",
+      "syncPartial": "Some files could not be synced."
     },
     "calendar": {
       "calendarUsesEmailAccount": "Calendar uses your email account (Gmail/Outlook). Connect under Email, then calendar is available.",

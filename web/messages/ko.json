@@ -2513,7 +2513,7 @@
       "secureTitle": "안전",
       "secureDesc": "로그인 토큰은 시스템 키링이나 암호화된 저장소에 보관돼요.",
       "uploadTitle": "동기화할 때 업로드",
-      "uploadDesc": "‘VAF Sync’ 폴더의 파일은 계정의 ‘{button}’ 버튼을 누르면 업로드돼요. 관리자가 백그라운드 동기화를 켰다면 정해진 간격으로도 업로드돼요.",
+      "uploadDesc": "‘VAF Sync’ 폴더의 파일은 ‘{button}’ 버튼을 누르면 업로드돼요.",
       "signInHeading": "{provider}(으)로 로그인",
       "browserOpened": "브라우저 창이 열렸어요. 거기서 로그인하고 VAF가 파일에 접근하도록 허용한 뒤 목록을 새로 고쳐 주세요.",
       "signedInRefresh": "로그인 완료: 목록 새로 고침",
@@ -2550,7 +2550,8 @@
       "connectFailed": "연결하지 못했어요. 주소, 사용자 이름, 앱 비밀번호를 확인해 주세요.",
       "icloudFailed": "iCloud Drive를 사용할 수 없어요. iCloud Drive를 켠 macOS가 필요해요.",
       "removeFailed": "계정 연결을 해제하지 못했어요.",
-      "syncFailed": "동기화하지 못했어요. 다시 시도해 주세요."
+      "syncFailed": "동기화하지 못했어요. 다시 시도해 주세요.",
+      "syncPartial": "일부 파일을 동기화하지 못했어요."
     },
     "calendar": {
       "calendarUsesEmailAccount": "캘린더는 메일 계정(Gmail, Outlook)을 써요. 메일에서 연결하면 캘린더를 쓸 수 있어요.",

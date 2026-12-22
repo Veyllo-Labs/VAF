@@ -2503,7 +2503,7 @@
     },
     "cloudWizard": {
       "stepIntroTitle": "云存储",
-      "stepIntroSubtitle": "把文件上传到你的云",
+      "stepIntroSubtitle": "把文件上传到你的云存储",
       "stepConnectTitle": "连接",
       "stepConnectSubtitle": "登录或输入凭据",
       "stepCompleteTitle": "完成",
@@ -2513,7 +2513,7 @@
       "secureTitle": "安全",
       "secureDesc": "登录令牌保存在系统密钥环或加密存储中。",
       "uploadTitle": "同步时上传",
-      "uploadDesc": "“VAF Sync”文件夹中的文件会在你为账户选择“{button}”时上传；如果管理员开启了后台同步，也会定期上传。",
+      "uploadDesc": "“VAF Sync”文件夹中的文件会在你选择“{button}”时上传。",
       "signInHeading": "使用 {provider} 登录",
       "browserOpened": "浏览器窗口已打开。请在那里登录并允许 VAF 访问你的文件，然后刷新列表。",
       "signedInRefresh": "我已登录：刷新列表",
@@ -2550,7 +2550,8 @@
       "connectFailed": "无法连接。请检查地址、用户名和应用密码。",
       "icloudFailed": "iCloud Drive 不可用。需要开启了 iCloud Drive 的 macOS。",
       "removeFailed": "无法断开该账户。",
-      "syncFailed": "同步失败，请再试一次。"
+      "syncFailed": "同步失败，请再试一次。",
+      "syncPartial": "部分文件未能同步。"
     },
     "calendar": {
       "calendarUsesEmailAccount": "日历使用你的邮箱账户（Gmail/Outlook）。请先在“邮件”中连接，之后即可使用日历。",

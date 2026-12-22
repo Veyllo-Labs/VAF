@@ -274,13 +274,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The Cloud storage setup window now shows all of its text in the interface language,
   including the sign-in steps, the Nextcloud and iCloud forms, its error messages and the
   time of the last sync, and it no longer promises that files come back from the cloud on
-  their own: it says files in the VAF Sync folder are uploaded when you sync the account (or
-  on a schedule an administrator turned on), which is what it does, and that iCloud Drive is
-  used only in that folder. The Nextcloud hint gives the menu path in the interface language,
-  the Dropbox form no longer asks for a "Client ID", a refused request no longer puts a
-  browser error text in the banner, and a sync that failed is now reported instead of
-  passing silently. The close, sync and disconnect buttons are named for screen
-  readers, and the last-sync time is easier to read.
+  their own: it says files in the VAF Sync folder are uploaded when you sync the account,
+  which is what it does, and that iCloud Drive is used only in that folder. The Nextcloud
+  hint gives the menu path in the interface language, the Dropbox form no longer asks for a
+  "Client ID", and a refused request no longer puts a browser error text in the banner. A
+  sync that failed is now reported instead of passing silently, a sync where only some files
+  failed says so and still shows its time, and the next sync or disconnect clears an old
+  error. The close, sync and disconnect buttons are named for screen readers, and the
+  last-sync time is easier to read.
 - The coder no longer counts a page check (`render_check`) as passed because the page's
   text, title or console output contains the words "Page errors: none"; only the check's
   own line counts. A page whose content cannot be read reliably now says so instead of

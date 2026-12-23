@@ -42,9 +42,10 @@ The table, in one place:
   ``workflow_run_state``, ``workflow_error``, the four waiting places ``chat_wait``,
   ``stt_wait``, ``voice_call_wait`` and ``document_preview_wait``, ``history_update``, and the
   four room frames ``room_transcript``, ``room_invite_candidates``, ``room_invitation`` and
-  ``room_task_history``). Generated into the TypeScript, where the web UI's state types are checked against it and the frame type of
-  its /ws listeners (``ServerFrame``) is built from it, and recorded in the snapshot, so a
-  removed field is a break by the version rule and is reported as one.
+  ``room_task_history``). Generated into the TypeScript, where the web UI's state types are
+  checked against it and the frame type of its /ws listeners (``ServerFrame``) is built from
+  it, and recorded in the snapshot, so a removed field is a break by the version rule and is
+  reported as one.
 * ``PAYLOAD_SHAPES``, ``PAYLOAD_NESTED`` and ``SHAPE_NESTED``: the declared nested objects of
   those frames. A shape is the field set of one object, by shape name (``chat_wait_place``,
   the place of a queued chat turn; ``history_message``, one element of a chat's transcript,

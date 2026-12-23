@@ -19,7 +19,10 @@ room's store is replaced by the sessions, queue and device state a test hands it
 projection (`_build` with `_line`) runs on lines of every form. The seeded draws generate rooms
 and Veyllo App sessions and check every frame against the declaration
 (`payload_violations` in tests/_page_frames.py); `_line` is drawn against the expression it
-replaced.
+replaced. The draws carry a fixed seed and a small count; `VAF_ROOM_FRAMES_FUZZ_LINES`,
+`VAF_ROOM_FRAMES_FUZZ_ROOMS` and `VAF_ROOM_FRAMES_FUZZ_SESSIONS` run larger counts outside the
+suite (names of this file's own: tests/test_room_residuals.py's `VAF_ROOM_FUZZ_*` count other
+draws).
 """
 import asyncio
 import json
@@ -40,8 +43,10 @@ THIRD = "scope-third"
 # The keys whose value is a time: written `<t>` unless it is empty or zero.
 _TIME_KEYS = frozenset({"ts", "createdAt", "lease", "readAt", "mintedAt", "expiresAt",
                         "decidedAt", "deadline", "started", "silentFor"})
-# A handle, a ticket, a frame id or a session id: hex of 12 and more, a uuid, a ticket.
-_ID = re.compile(r"t-[0-9a-f]{24}|p-[0-9a-f]{10}(?![0-9a-z])|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# A handle, a ticket, a frame id or a session id: a ticket, a derived peer handle, a uuid, hex
+# of 12 and more.
+_ID = re.compile(r"t-[0-9a-f]{24}|p-[0-9a-f]{10}(?![0-9a-z])"
+                 r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
                  r"|(?<![0-9a-z])[0-9a-f]{12,}(?![0-9a-z])")
 
 
@@ -706,9 +711,9 @@ _VALUES = (None, "", 0, 0.0, False, "x", 1.5, [], {})
 
 
 def test_the_line_builder_equals_the_old_expression() -> None:
-    """2000 seeded draws (seed 756; `VAF_ROOM_FUZZ_LINES` runs more): `_line` gives the JSON of
-    the expression it replaced, key order included, for every party, kind and text and each
-    optional key absent or drawn from None, "", 0, 0.0, False, a text, a number, [] and {}.
+    """2000 seeded draws (seed 756; `VAF_ROOM_FRAMES_FUZZ_LINES` runs more): `_line` gives the
+    JSON of the expression it replaced, key order included, for every party, kind and text and
+    each optional key absent or drawn from None, "", 0, 0.0, False, a text, a number, [] and {}.
     MUTATIONS: `if seconds:` in `_line` - red; store `msg` before `pending` - red."""
     import os
     import random
@@ -717,7 +722,7 @@ def test_the_line_builder_equals_the_old_expression() -> None:
     labels = {PERSON: "You", VAF_AGENT: "Mia Lisa", APP_AGENT: "Veyllo App"}
     parties = (PERSON, VAF_AGENT, APP_AGENT, "")
     rng = random.Random(756)
-    for index in range(int(os.environ.get("VAF_ROOM_FUZZ_LINES", "2000"))):
+    for index in range(int(os.environ.get("VAF_ROOM_FRAMES_FUZZ_LINES", "2000"))):
         args = (rng.choice(("chat:1", "l-x", "")), rng.choice(parties), rng.choice(parties),
                 rng.choice(("", "hello", "Grüße")), rng.choice((0.0, 1.0e9, 1.5)))
         kind = rng.choice((None, "say", "note"))
@@ -806,8 +811,8 @@ def _check(kind, frame, seen, where):
 
 
 def test_every_drawn_room_frame_has_its_shape(base, monkeypatch) -> None:
-    """12 seeded rooms (seed 756; `VAF_ROOM_FUZZ_ROOMS` runs more), seen by their host (the
-    transcript) and by an invitee (the door): every frame lies within the declaration
+    """12 seeded rooms (seed 756; `VAF_ROOM_FRAMES_FUZZ_ROOMS` runs more), seen by their host
+    (the transcript) and by an invitee (the door): every frame lies within the declaration
     (`payload_violations`) and every object carries the keys its shape always has. MUTATION:
     `"x": 1` in the member view's task literal - red (the AST guard names the same line)."""
     import os
@@ -816,7 +821,7 @@ def test_every_drawn_room_frame_has_its_shape(base, monkeypatch) -> None:
     from vaf.core.session import _room_rows
     rng = random.Random(756)
     seen: dict = {}
-    count = int(os.environ.get("VAF_ROOM_FUZZ_ROOMS", "12"))
+    count = int(os.environ.get("VAF_ROOM_FRAMES_FUZZ_ROOMS", "12"))
     for index in range(count):
         room_id = _draw_room(rng, base, index)
         for scope in (HOST, GUEST):
@@ -883,8 +888,8 @@ def _draw_app(rng):
 
 
 def test_every_drawn_app_room_frame_has_its_shape(monkeypatch) -> None:
-    """30 seeded pairs of Veyllo App room sessions (seed 756; `VAF_ROOM_FUZZ_ROUNDS` runs
-    more), busy or not, with or without a device: the frame `open_app_room` sends lies within
+    """30 seeded pairs of Veyllo App room sessions (seed 756; `VAF_ROOM_FRAMES_FUZZ_SESSIONS`
+    runs more), busy or not, with or without a device: the frame `open_app_room` sends lies within
     the declaration and every object carries the keys its shape always has."""
     import os
     import random
@@ -892,7 +897,7 @@ def test_every_drawn_app_room_frame_has_its_shape(monkeypatch) -> None:
     from vaf.core.app_link import room as app_room
     rng = random.Random(756)
     seen: dict = {}
-    for index in range(int(os.environ.get("VAF_ROOM_FUZZ_ROUNDS", "30"))):
+    for index in range(int(os.environ.get("VAF_ROOM_FRAMES_FUZZ_SESSIONS", "30"))):
         sessions, pending, cards = _draw_app(rng)
         states = {f"l-{n}": rng.choice((("delivered", ""), ("waiting", ""),
                                         ("not_delivered", "removed"),

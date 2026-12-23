@@ -1734,12 +1734,17 @@ def test_the_room_shapes_are_built_within_their_fields(shape: str) -> None:
 
 
 def _stores(func: ast.AST, name: str) -> list:
-    """Every statement of `func` that binds `name`, as source text."""
+    """Every statement of `func` that binds `name`, as source text: an assignment (plain,
+    annotated, augmented), a `for` or comprehension target, a `with ... as` target and a
+    walrus."""
     found = []
     for node in ast.walk(func):
         targets = (node.targets if isinstance(node, ast.Assign)
                    else [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign,
-                                                           ast.For, ast.comprehension))
+                                                           ast.For, ast.comprehension,
+                                                           ast.NamedExpr))
+                   else [node.optional_vars] if isinstance(node, ast.withitem)
+                   and node.optional_vars is not None
                    else [])
         for target in targets:
             if any(isinstance(sub, ast.Name) and sub.id == name
@@ -1793,10 +1798,35 @@ def test_the_app_view_is_the_room_view_builder() -> None:
     `_app_view` is bound once in `websocket_endpoint`, to `await asyncio.to_thread(
     app_room.view, user_scope_id)`, and only read after; `app_room` is bound there only by
     `from vaf.core.app_link import room as app_room`; the frame is exactly
-    `{"type": "room_transcript", **_app_view}`. MUTATIONS: `_app_view = dict(...)` before the
-    spread - red; `{"type": "room_transcript", **_app_view, "x": 1}` - red; rebind
-    `app_room` - red; `_app_view["room"]["x"] = 1` - red."""
+    `{"type": "room_transcript", **_app_view}`. The scan credits a `**_app_view` spread
+    anywhere in web_server.py with `view`'s keys, so the whole module is walked: the name is
+    bound nowhere else (no binding of any form, no parameter) and spread nowhere else.
+    MUTATIONS: `_app_view = dict(...)` before the spread - red; `{"type": "room_transcript",
+    **_app_view, "x": 1}` - red; rebind `app_room` - red; `_app_view["room"]["x"] = 1` - red;
+    a module-level `def _probe(secret)` that binds `_app_view` to its own literal and returns
+    `{"type": "room_transcript", **_app_view}` - red; `with open(p) as _app_view:` or a
+    walrus `(_app_view := ...)` in `websocket_endpoint` - red."""
     endpoint = _function(WEB_SERVER, "websocket_endpoint")
+    module = _tree(WEB_SERVER)
+    inside = {id(node) for node in ast.walk(endpoint)}
+    # Every binding of the name in the module, of any form, and every spread of it.
+    bindings = [node for node in ast.walk(module)
+                if (isinstance(node, ast.Name) and node.id == "_app_view"
+                    and not isinstance(node.ctx, ast.Load))
+                or (isinstance(node, ast.arg) and node.arg == "_app_view")
+                or (isinstance(node, ast.ExceptHandler) and node.name == "_app_view")
+                or (isinstance(node, (ast.Global, ast.Nonlocal)) and "_app_view" in node.names)]
+    assert len(bindings) == 1 and id(bindings[0]) in inside, (
+        f"{WEB_SERVER} binds _app_view {len(bindings)} times "
+        f"({[getattr(node, 'lineno', 0) for node in bindings]}), expected once, in "
+        "websocket_endpoint: the scan reads every spread of the name as view's result")
+    module_spreads = [node for node in ast.walk(module) if isinstance(node, ast.Dict)
+                      and any(key is None and isinstance(value, ast.Name)
+                              and value.id == "_app_view"
+                              for key, value in zip(node.keys, node.values))]
+    assert len(module_spreads) == 1 and id(module_spreads[0]) in inside, (
+        f"{WEB_SERVER} spreads _app_view at lines "
+        f"{[node.lineno for node in module_spreads]}, expected once, in websocket_endpoint")
     bound = [ast.unparse(node) for node in _stores(endpoint, "_app_view")]
     assert bound == ["_app_view = await asyncio.to_thread(app_room.view, user_scope_id)"], bound
     parents = {child: parent for parent in ast.walk(endpoint)

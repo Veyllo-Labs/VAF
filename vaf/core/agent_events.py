@@ -125,7 +125,9 @@ listener is logged at DEBUG on ``vaf.core.agent_events`` and skipped; the next l
 the turn go on. A ``BaseException`` (a KeyboardInterrupt) is not caught. A listener must not
 block and must not publish from inside a delivery (that recurses); an asyncio UI hands the
 event to its loop with ``loop.call_soon_threadsafe``. Adding or removing a listener from
-inside a delivery applies from the next event.
+inside a delivery applies from the next event. A publisher's ``delivering`` callback runs once,
+right before the first listener gets the event; one that raises is logged like a listener and
+costs nobody the event.
 
 Credentials: every delivery, the sink's included, hides the chat's credentials
 (``forget_secrets.hide``): a value the person typed in a credential phrase as ``[redacted]``
@@ -511,8 +513,11 @@ def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple,
         try:
             event = AgentEvent(event_type, _copy(data), *stamp)
             if delivering is not None:
-                delivering()
-                delivering = None
+                begins, delivering = delivering, None
+                try:
+                    begins()
+                except Exception:
+                    _log.debug("delivering callback failed on %s", event_type, exc_info=True)
             listener(event)
         except Exception:
             _log.debug("event listener %r failed on %s", listener, event_type, exc_info=True)

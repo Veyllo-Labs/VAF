@@ -965,6 +965,9 @@ Four things to know, stated plainly:
   `run()`, no `CoreAgent.chat_step`, no turn a worker took from the queue), `stop_session`
   only drops the chat's queued turns, and the next `run()` starts normally. A stop that
   arrives as the reply ends may find nothing left to stop; the next `run()` is unaffected.
+- **A Ctrl+C is yours.** An embedded agent installs no signal handler, so a Ctrl+C while
+  `run()` is going in your main thread leaves `run()` as a `KeyboardInterrupt`. Catch it and
+  go on: the next `run()` works, and VAF's task queue keeps answering your other threads.
 - **A browser UI over VAF's own web server is the other lane.** VAF's web server serves the
   web interface itself, from a folder of built files (a pip install carries VAF's own, built;
   a source checkout builds it), and `vaf server ui set <folder>` makes
@@ -3117,6 +3120,11 @@ def answer(user_scope, prompt, show_place):
 - **One slot per queue per thread.** A thread that asks for a second slot of a queue
   it holds gets `RuntimeError`: with one slot it would wait on itself forever.
   Slots of different queues nest.
+- **A Ctrl+C in your main thread** leaves the queue's lock free, so your other threads go
+  on using the queue; a waiter it hits leaves the line. Named boundary: one that lands in the
+  moment a slot is being handed over (between the grant and the first line of your `with`
+  block, or as the block ends) can leave that slot taken for good; the queue's `running` in
+  `vaf.queue_metrics()` then never falls back to 0.
 - **One queue per name.** `vaf.resource_queue(name, ...)` creates the queue on first
   use and hands the same one out after. A second call with other numbers (`slots`,
   `max_waiting`, `max_waiting_per_key`, `listed`, `one_key_at_a_time`, and `admit`,

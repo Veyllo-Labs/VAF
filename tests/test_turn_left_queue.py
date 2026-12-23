@@ -193,7 +193,7 @@ def _asks_the_queue(tq, seen):
 def test_the_event_comes_before_the_release_and_outside_the_lock(tq, monkeypatch, way, busy):
     """The chat is still taken when a listener hears that its turn left, so the next turn of
     the chat cannot start before the listener has cleared this one; and the listener may ask
-    the queue. MUTATIONS: release before the publish - red; publish under `_cv` in
+    the queue. MUTATIONS: release before the publish - red; publish under `_mutex` in
     `stop_chat` - red."""
     seen = []
     monkeypatch.setattr(agent_events, "_listeners", (_asks_the_queue(tq, seen),))
@@ -291,7 +291,7 @@ def test_an_interrupt_before_a_listener_heard_it_is_made_good(tq, ends):
     An interrupt there reached no listener, so the event is published again; only on the
     lines that hand it to the listener does it count as told, and it is never told twice.
     MEASURED with a timer signal: 14,156 of 27,499 interrupts lost the event when everything
-    inside `publish` counted as told, 189 of 25,411 now. MUTATION: count an event as told
+    inside `publish` counted as told, 189 of 25,411 now. MUTATIONS: count an event as told
     before its delivery begins (call `delivering` first in `publish`) - red."""
     step, unheard = 0, 0
     while True:
@@ -306,7 +306,73 @@ def test_an_interrupt_before_a_listener_heard_it_is_made_good(tq, ends):
         unheard += not ends
         if not hit:
             break
-    assert step > 80 and unheard <= 2, f"{unheard} of {step} lines lose the event"
+    print(f"{unheard} of {step} lines lose the event")
+    assert step > 80 and unheard <= 1, f"{unheard} of {step} lines lose the event"
+
+
+def test_an_interrupt_before_the_mark_loses_no_dropped_turn(tq, ends, monkeypatch):
+    """The interrupt comes before the announcement could ask whether the turn was told. A turn a
+    stop dropped is on no worker's record, so no later call would tell it: the same call does.
+    MUTATION: make good only an event whose mark this call had set (`again` behind
+    `if mine`) - red."""
+    lock, entered = tq._mutex, []
+
+    class _Interrupted:
+        def __enter__(self):
+            entered.append(True)
+            if len(entered) == 1:
+                raise KeyboardInterrupt
+            return lock.__enter__()
+
+        def __exit__(self, *exc):
+            return lock.__exit__(*exc)
+    task = AgentTask(session_id=CHAT, input_text="a turn")
+    monkeypatch.setattr(tq, "_mutex", _Interrupted())
+    with pytest.raises(KeyboardInterrupt):
+        tq._announce_left([task], dropped=True)
+    assert len(entered) == 2 and _told(ends) == [(CHAT, task.turn_id, True)]
+
+
+def test_an_interrupted_second_end_tells_no_turn_again(tq, ends):
+    """The runner ends a turn twice (`try: task_done(task) except: task_done()`), and the turn
+    was told the first time. An interrupt on any line of the second end leaves it told once:
+    the mark belongs to the call that set it. MEASURED BEFORE: 4 of 42 lines told it twice.
+    MUTATION: take the mark back whoever set it - red."""
+    step = 0
+    while True:
+        step += 1
+        ends.clear()
+        task = _taken(tq)
+        tq.task_done(task=task, worker_id="w1")
+        hit = _interrupted_at(lambda: tq.task_done(task=task, worker_id="w1"), step)
+        assert tq.get(timeout=0, worker_id="w1") is None and not tq.is_busy()
+        assert _told(ends) == [(CHAT, task.turn_id, False)], step
+        if not hit:
+            break
+    assert step > 20, "anchor lost: the second end runs almost no line of the queue"
+
+
+def test_a_failing_delivering_callback_costs_nobody_the_event(monkeypatch):
+    """`publish(delivering=...)` calls it once, before the first listener, and every listener
+    hears the event also when it raises; a KeyboardInterrupt from it goes through. MEASURED
+    BEFORE: it was called for each listener and none of them heard the event. MUTATION: call
+    it inside the listener's own `try` - red."""
+    order = []
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    for name in ("one", "two"):
+        agent_events.add_event_listener(lambda e, name=name: order.append((name, e.type)))
+
+    def _fails(error):
+        order.append("delivering")
+        raise error
+    agent_events.publish(None, "session_unread", {}, session_id=CHAT,
+                         delivering=lambda: _fails(RuntimeError("no")))
+    assert order == ["delivering", ("one", "session_unread"), ("two", "session_unread")]
+    order.clear()
+    with pytest.raises(KeyboardInterrupt):
+        agent_events.publish(None, "session_unread", {}, session_id=CHAT,
+                             delivering=lambda: _fails(KeyboardInterrupt()))
+    assert order == ["delivering"]
 
 
 def _during_the_announcement(tq, monkeypatch, turn, act):

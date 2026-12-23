@@ -421,7 +421,10 @@ class ResourceQueue:
     whenever a caller could be let in, and again on every poll tick of a waiter, so room
     that frees outside the queue (memory) is noticed; only the head of the fair order is
     let in. An exception in it counts as no room, so waiters then time out busy. Its truthy
-    answer is what a `Lease` keeps as ``admitted``."""
+    answer is what a `Lease` keeps as ``admitted``.
+
+    A Ctrl+C in the main thread never leaves the lock held. Named boundary: one that lands
+    between the grant and the ``with`` body, or as the body ends, can leave the slot taken."""
 
     def __init__(self, name: str, *, slots: Optional[int] = 1, max_waiting: int = 12,
                  max_waiting_per_key: Optional[int] = None,
@@ -440,7 +443,11 @@ class ResourceQueue:
         self._clock = clock
         # Set by the registry (resource_queue): whether queue_metrics() reports it.
         self.listed = True
-        self._cond = threading.Condition()
+        # One lock under two names: enter `_mutex`, wait and notify on `_cond`. A Ctrl+C can end
+        # `Condition.__exit__`, Python code, before it releases, and the lock stays held; the
+        # bare RLock is entered and left in C.
+        self._mutex = threading.RLock()
+        self._cond = threading.Condition(self._mutex)
         self._order = FairOrder()
         self._running = 0
         # What ``admit`` answered for the caller let in last (see _has_room).
@@ -571,7 +578,7 @@ class ResourceQueue:
         return False
 
     def _release(self, granted_at: float, share: Tuple[str, Any]) -> None:
-        with self._cond:
+        with self._mutex:
             now = self._clock()
             self._running -= 1
             left = self._running_shares.get(share, 0) - 1
@@ -588,7 +595,7 @@ class ResourceQueue:
         """What a new caller with this key (and group) would face right now."""
         self._check_group(group)
         key = _canonical_key(key)
-        with self._cond:
+        with self._mutex:
             if self._has_room() and not self._order and self._fits((key, group)):
                 return WaitInfo(self.name, 0, None, 0.0)
             probe = object()
@@ -643,7 +650,7 @@ class ResourceQueue:
             # A lease: the object holds the slot, so no thread's set records it.
             held = set()
         share = (key, group)
-        with self._cond:
+        with self._mutex:
             ticket, now = self._enter(key, share)
             if ticket is None:
                 held.add(id(self))
@@ -651,7 +658,7 @@ class ResourceQueue:
         last_position: Optional[int] = None
         try:
             while True:
-                with self._cond:
+                with self._mutex:
                     if ticket.granted:
                         break
                     now = self._clock()
@@ -664,12 +671,12 @@ class ResourceQueue:
                     last_position = position
                     _call_quietly(on_wait, info)
                 if cancelled is not None and _ask_quietly(cancelled):
-                    with self._cond:
+                    with self._mutex:
                         if not ticket.granted:
                             raise self._refuse("cancelled", position,
                                                self._clock() - ticket.enqueued)
                     break
-                with self._cond:
+                with self._mutex:
                     self._tick(ticket)
                     if not ticket.granted:
                         step = poll_s
@@ -679,13 +686,13 @@ class ResourceQueue:
         except BaseException:
             # The one place a waiter leaves: a refusal (timeout, cancelled) or anything
             # unexpected takes the ticket out, and the ones behind it move up.
-            with self._cond:
+            with self._mutex:
                 granted = self._leave(ticket)
             if granted:
                 # Granted in the instant this thread failed: hand the slot on.
                 self._release(ticket.granted_at, ticket.share)
             raise
-        with self._cond:
+        with self._mutex:
             self._waits.append((ticket.granted_at, max(0.0, ticket.granted_at - ticket.enqueued)))
             waited = ticket.granted_at - ticket.enqueued
         held.add(id(self))
@@ -700,7 +707,7 @@ class ResourceQueue:
 
     def metrics(self) -> Dict[str, Any]:
         """Counts and durations over the last METRICS_WINDOW_S seconds; no key anywhere."""
-        with self._cond:
+        with self._mutex:
             now = self._clock()
             cutoff = now - METRICS_WINDOW_S
             waits = [v for t, v in self._waits if t >= cutoff]

@@ -56,7 +56,11 @@ Named boundaries: the queue never refuses and has no cap per person (a dropped c
 is worse than a wait, and the round robin already bounds one person's cost to another at one
 turn per round per band); channel turns get the fair order but no waiting message (that would
 be an extra outbound message on someone's messenger); thinking and automation runs, the
-voice call reply, sub-agents and the coder do not wait here (see ``fair_queue``).
+voice call reply, sub-agents and the coder do not wait here (see ``fair_queue``). A Ctrl+C in
+the main thread leaves the queue's lock free, with two residues: one that lands inside the wait
+of ``get`` can surface as ``RuntimeError`` ("cannot release un-acquired lock") instead of
+``KeyboardInterrupt``, and one between ``turn_running``'s count and its ``try`` leaves the chat
+counted as running, so a later Stop arms the flag for an idle chat.
 """
 import contextlib
 import itertools
@@ -171,7 +175,12 @@ class TaskQueue:
             with cls._lock:
                 if cls._instance is None:
                     cls._instance = super(TaskQueue, cls).__new__(cls)
-                    cls._instance._cv = threading.Condition()
+                    # One lock under two names: enter `_mutex`, wait and notify on `_cv`.
+                    # `Condition.__enter__` and `__exit__` are Python code, so a Ctrl+C on
+                    # entry to `__exit__` would leave the lock held for good, and every other
+                    # thread waiting for it; the bare RLock is entered and left in C.
+                    cls._instance._mutex = threading.RLock()
+                    cls._instance._cv = threading.Condition(cls._instance._mutex)
                     # (lane, priority) -> the fair order of that band. The lane is the task
                     # class under weighted_fair and _LEGACY_LANE under legacy.
                     cls._instance._orders = {}
@@ -226,17 +235,17 @@ class TaskQueue:
         """Arm the stop flag of a session, unconditionally: the low-level arm. It does not ask
         whether the chat runs, so a flag armed for an idle chat waits for that chat's next
         turn. The Stop button goes through ``stop_chat``, which arms only a running chat."""
-        with self._cv:
+        with self._mutex:
             self._stop_requests.add(session_id)
 
     def should_stop(self, session_id: str) -> bool:
         """Check if a session has requested stop."""
-        with self._cv:
+        with self._mutex:
             return session_id in self._stop_requests
 
     def clear_stop(self, session_id: str):
         """Clear the stop request for a session (called after stopping)."""
-        with self._cv:
+        with self._mutex:
             self._stop_requests.discard(session_id)
 
     def stop_chat(self, session_id: str) -> Tuple[int, bool]:
@@ -251,7 +260,7 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return 0, False
-        with self._cv:
+        with self._mutex:
             taken, deliveries = self._drop_queued_locked(sid, None)
             armed = self._running_locked(sid)
             if armed:
@@ -273,12 +282,12 @@ class TaskQueue:
         if not sid:
             yield
             return
-        with self._cv:
+        with self._mutex:
             self._turns[sid] = self._turns.get(sid, 0) + 1
         try:
             yield
         finally:
-            with self._cv:
+            with self._mutex:
                 left = self._turns.get(sid, 0) - 1
                 if left > 0:
                     self._turns[sid] = left
@@ -288,19 +297,19 @@ class TaskQueue:
 
     def _running_locked(self, session_id) -> bool:
         """Whether something of this chat runs: a worker's task or a drain claim
-        (``_session_inflight``) or a turn declared with ``turn_running``. Caller holds _cv."""
+        (``_session_inflight``) or a turn declared with ``turn_running``. Caller holds _mutex."""
         return session_id in self._session_inflight or self._turns.get(session_id, 0) > 0
 
     def _disarm_if_idle_locked(self, session_id) -> None:
         """Take the chat's stop request away unless something of it still runs: called after
-        every transition that can leave a chat idle, in the same hold. Caller holds _cv."""
+        every transition that can leave a chat idle, in the same hold. Caller holds _mutex."""
         if session_id in self._stop_requests and not self._running_locked(session_id):
             self._stop_requests.discard(session_id)
 
     def set_workers(self, workers: int) -> None:
         """How many workers take tasks from this queue (the runner's effective count): the
         ETA divides the places ahead by it, and the health row shows it as the slots."""
-        with self._cv:
+        with self._mutex:
             self._workers = max(1, int(workers or 1))
 
     def drop_queued_tasks_for_session(self, session_id: str, *,
@@ -313,7 +322,7 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return 0
-        with self._cv:
+        with self._mutex:
             taken, deliveries = self._drop_queued_locked(sid, where)
         try:
             self._announce_left(taken, dropped=True)
@@ -370,7 +379,7 @@ class TaskQueue:
 
     @staticmethod
     def _leaves_now_locked(task: AgentTask) -> bool:
-        """Mark this task as out of the queue; whether it was still in it. Caller holds _cv."""
+        """Mark this task as out of the queue; whether it was still in it. Caller holds _mutex."""
         if getattr(task, "left_queue", False):
             return False
         task.ended_by = threading.get_ident()
@@ -381,7 +390,7 @@ class TaskQueue:
         """Whether the caller ends this task: it takes it out of the queue now, or finishes
         what an interrupt cut short (its own earlier end of the task, or one of a thread that
         is gone). While another live thread is ending it, that one frees the chat once its
-        event is out. Caller holds _cv."""
+        event is out. Caller holds _mutex."""
         if task is None:
             return False
         if self._leaves_now_locked(task):
@@ -406,10 +415,12 @@ class TaskQueue:
         with agent_events.producing(None):
             for task in tasks:
                 handed: List[bool] = []
+                mine = False
                 try:
-                    with self._cv:
+                    with self._mutex:
                         if getattr(task, "announced", False):
                             continue
+                        mine = True
                         task.announced = True
                     if not task.session_id or is_system_command(task):
                         continue            # nobody's turn: nothing to tell
@@ -422,7 +433,10 @@ class TaskQueue:
                 except BaseException as exc:
                     interrupted = exc
                     if not handed:
-                        task.announced = False
+                        # Only this call's own mark: one set by an earlier end stays, or that
+                        # turn would be told twice. The second pass skips a told task itself.
+                        if mine:
+                            task.announced = False
                         again.append(task)
         if again:
             self._announce_left(again, dropped=dropped)
@@ -465,7 +479,7 @@ class TaskQueue:
             task_class=task_class,
         )
         deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
-        with self._cv:
+        with self._mutex:
             task.queued_at = self._clock()
             lane = _LEGACY_LANE if self._legacy_mode else task_class
             band = (lane, int(priority))
@@ -497,7 +511,7 @@ class TaskQueue:
         task: Optional[AgentTask] = None
         deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
         self._end_previous(worker_key)
-        with self._cv:
+        with self._mutex:
             while True:
                 task = self._pop_next_task_locked()
                 if task is not None:
@@ -537,7 +551,7 @@ class TaskQueue:
 
         A task stays on the workers' record until its chat is free and its end announced, so an
         interrupt on the way leaves it to the next call."""
-        with self._cv:
+        with self._mutex:
             ended = self._dead_workers_tasks_locked()
             previous = self._inflight_by_worker.get(worker_key)
             if previous is not None:
@@ -558,7 +572,7 @@ class TaskQueue:
         try:
             self._announce_left(tasks, dropped=False)
         finally:
-            with self._cv:
+            with self._mutex:
                 for session_id, holder in holds:
                     if self._session_inflight.get(session_id) is holder:
                         del self._session_inflight[session_id]
@@ -579,7 +593,7 @@ class TaskQueue:
         Only before any worker takes a task: it frees every chat in flight, also one a live
         worker still runs, and the stop requests of those chats end with it.
         """
-        with self._cv:
+        with self._mutex:
             held = list(self._session_inflight.items())
             ended = list(self._inflight_by_worker.values())
             for task in ended:
@@ -613,7 +627,7 @@ class TaskQueue:
         """
         if not session_id:
             return True  # no session to protect — don't block the drain
-        with self._cv:
+        with self._mutex:
             if session_id in self._session_inflight:
                 return False
             self._session_inflight[session_id] = _DrainClaim()
@@ -624,7 +638,7 @@ class TaskQueue:
         the claim/skip contract guarantees this never releases a lock a worker holds."""
         if not session_id:
             return
-        with self._cv:
+        with self._mutex:
             # Only a claim: a reset may have taken this one away, and the chat may be a
             # worker's by now.
             if isinstance(self._session_inflight.get(session_id), _DrainClaim):
@@ -644,7 +658,7 @@ class TaskQueue:
         """
         now = time.time()
         out: List[Dict[str, Any]] = []
-        with self._cv:
+        with self._mutex:
             for worker_key, since in self._inflight_since.items():
                 age = now - since
                 if age < threshold_s:
@@ -668,18 +682,18 @@ class TaskQueue:
         its chat may be another worker's by now, unless the first was interrupted before it
         freed the chat."""
         worker_key = worker_id or str(threading.get_ident())
-        with self._cv:
+        with self._mutex:
             resolved = task or self._inflight_by_worker.get(worker_key)
             mine = self._may_end_locked(resolved)
         if mine:
             self._announce_and_release([resolved], [(resolved.session_id, resolved)])
 
     def get_queue_size(self) -> int:
-        with self._cv:
+        with self._mutex:
             return sum(len(order) for order in self._orders.values())
 
     def is_busy(self) -> bool:
-        with self._cv:
+        with self._mutex:
             return bool(self._inflight_by_worker)
 
     @staticmethod
@@ -711,12 +725,12 @@ class TaskQueue:
         return _canonical_key(cls._task_scope(task))
 
     def _iter_queued(self):
-        """Yield every queued AgentTask (caller must hold self._cv)."""
+        """Yield every queued AgentTask (caller must hold self._mutex)."""
         for order in self._orders.values():
             yield from order.items()
 
     def _iter_all_tasks(self):
-        """Yield every in-flight and queued AgentTask (caller must hold self._cv)."""
+        """Yield every in-flight and queued AgentTask (caller must hold self._mutex)."""
         for task in self._inflight_by_worker.values():
             if task is not None:
                 yield task
@@ -731,7 +745,7 @@ class TaskQueue:
             return set()
         from vaf.core.trust import _scope_key
         key = _scope_key(user_scope_id)
-        with self._cv:
+        with self._mutex:
             out = set()
             for task in self._iter_all_tasks():
                 scope = self._task_scope(task)
@@ -750,7 +764,7 @@ class TaskQueue:
         user's thinking run."""
         if not target_key:
             return False
-        with self._cv:
+        with self._mutex:
             for task in self._iter_all_tasks():
                 s = self._task_scope(task)
                 if s is None:
@@ -777,7 +791,7 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return False
-        with self._cv:
+        with self._mutex:
             if sid in self._session_inflight:
                 return True
             return bool(self._queued_by_session.get(sid))
@@ -789,7 +803,7 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return []
-        with self._cv:
+        with self._mutex:
             tasks = [t for t in self._iter_all_tasks() if str(t.session_id) == sid]
         return sorted(tasks, key=lambda t: float(t.created_at or 0))
 
@@ -799,7 +813,7 @@ class TaskQueue:
         or one ``where(task)`` accepts. ``in_flight=True`` counts a turn a worker has taken
         too (a turn that is about to run or runs). A ``where`` that raises accepts nothing."""
         sid = str(session_id or "")
-        with self._cv:
+        with self._mutex:
             if where is None and not in_flight:
                 return bool(self._queued_by_session.get(sid))
             tasks = self._iter_all_tasks() if in_flight else self._iter_queued()
@@ -816,7 +830,7 @@ class TaskQueue:
             return False
 
     def get_queue_stats(self) -> Dict[str, Any]:
-        with self._cv:
+        with self._mutex:
             now = time.time()
             queued = list(self._iter_queued())
 
@@ -857,7 +871,7 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return None
-        with self._cv:
+        with self._mutex:
             queued = self._queued_by_session.get(sid)
             if not queued:
                 return None
@@ -870,7 +884,7 @@ class TaskQueue:
         """The numbers of the health row, in the shape of ResourceQueue.metrics(): counts and
         durations over the last METRICS_WINDOW_S seconds, never a key or a session. It never
         refuses, so every refusal count is zero."""
-        with self._cv:
+        with self._mutex:
             now = self._clock()
             cutoff = now - METRICS_WINDOW_S
             waits = [v for t, v in self._waits if t >= cutoff]
@@ -1103,7 +1117,7 @@ class TaskQueue:
     def _dead_workers_tasks_locked(self) -> List[AgentTask]:
         """The tasks of workers whose thread is gone, for the caller to end
         (``_end_previous``): their chats would stay in flight for good, tasks queued but never
-        dequeued. Caller holds _cv."""
+        dequeued. Caller holds _mutex."""
         # Default worker keys are thread identifiers (stringified ints).
         # Only auto-clean numeric keys; custom keys are left untouched.
         numeric = [key for key in self._inflight_by_worker if str(key).isdigit()]

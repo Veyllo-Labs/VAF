@@ -175,6 +175,8 @@ class _Store:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._lock = threading.Lock()
+        # Waits and notifies only; every method enters `_lock` itself, which a Ctrl+C cannot
+        # leave held (`Condition.__exit__` is Python code and can end before it releases).
         self._cond = threading.Condition(self._lock)
         self._clock = clock
         self._entries: "OrderedDict[tuple, _Entry]" = OrderedDict()
@@ -336,7 +338,7 @@ class _Store:
     def wait_turn(self, timeout: float) -> bool:
         """Wait for a read turn after `turn` answered ``wait``: True when one was got."""
         end = time.monotonic() + timeout
-        with self._cond:
+        with self._lock:
             while True:
                 if self._take_waited():
                     return True
@@ -347,7 +349,7 @@ class _Store:
                 self._cond.wait(left)
 
     def release_turn(self) -> None:
-        with self._cond:
+        with self._lock:
             self.running -= 1
             self._cond.notify_all()
 
@@ -359,7 +361,7 @@ class _Store:
                keep_key: Optional[tuple] = None) -> None:
         """The leader's result: kept by the rules above (under ``keep_key`` when the bytes
         read were another revision), handed to the waiters, and the key free again."""
-        with self._cond:
+        with self._lock:
             try:
                 where = keep_key or key
                 if calculation.state == "calculated" and data is not None:
@@ -380,7 +382,7 @@ class _Store:
         """A joined request's result (the waiter count drops), or ``busy`` past
         ``timeout``."""
         end = time.monotonic() + timeout
-        with self._cond:
+        with self._lock:
             try:
                 while not flight.done:
                     left = end - time.monotonic()

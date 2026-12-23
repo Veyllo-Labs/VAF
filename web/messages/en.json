@@ -2558,7 +2558,7 @@
       "searchPlaceholder": "Search file names in your accounts…",
       "clearSearch": "Clear",
       "syncedFiles": "{count, plural, one {# file synced} other {# files synced}}",
-      "labelPlaceholder": "Label, for example Private or Work",
+      "labelPlaceholder": "Label",
       "emptyHeading": "Cloud accounts",
       "emptyBody": "Add an account to browse its files here.",
       "pickHeading": "Choose an account",

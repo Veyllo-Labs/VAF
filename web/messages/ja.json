@@ -2558,7 +2558,7 @@
       "searchPlaceholder": "アカウント内のファイル名を検索…",
       "clearSearch": "クリア",
       "syncedFiles": "{count, plural, other {同期済みのファイル#個}}",
-      "labelPlaceholder": "ラベル（例：個人、仕事）",
+      "labelPlaceholder": "ラベル",
       "emptyHeading": "クラウドアカウント",
       "emptyBody": "アカウントを追加すると、ここでファイルを参照できます",
       "pickHeading": "アカウントを選択",

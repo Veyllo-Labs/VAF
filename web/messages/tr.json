@@ -2558,7 +2558,7 @@
       "searchPlaceholder": "Hesaplarında dosya adı ara…",
       "clearSearch": "Temizle",
       "syncedFiles": "{count, plural, one {# dosya eşitlendi} other {# dosya eşitlendi}}",
-      "labelPlaceholder": "Etiket, örneğin Kişisel veya İş",
+      "labelPlaceholder": "Etiket",
       "emptyHeading": "Bulut hesapları",
       "emptyBody": "Dosyalarını burada görmek için bir hesap ekle.",
       "pickHeading": "Bir hesap seç",
@@ -2573,7 +2573,7 @@
       "rootTitle": "{provider} içindeki en üst klasör",
       "browseFailed": "Klasör açılamadı. Yeniden dene.",
       "searchFailed": "Arama yapılamadı. Yeniden dene.",
-      "disconnectConfirm": "{name} hesabının bağlantısı kesilsin mi? Bilgisayardaki “VAF Sync” klasöründeki dosyalar VAF'ta kalır."
+      "disconnectConfirm": "{name} hesabının bağlantısı kesilsin mi? Yerel “VAF Sync” klasöründeki dosyalar VAF'ta kalır."
     },
     "calendar": {
       "calendarUsesEmailAccount": "Takvim, e-posta hesabını kullanır (Gmail/Outlook). E-posta altında bağlan, sonra takvim kullanılabilir olur.",

@@ -2558,7 +2558,7 @@
       "searchPlaceholder": "계정에서 파일 이름 검색…",
       "clearSearch": "지우기",
       "syncedFiles": "{count, plural, other {동기화된 파일 #개}}",
-      "labelPlaceholder": "라벨(예: 개인, 업무)",
+      "labelPlaceholder": "라벨",
       "emptyHeading": "클라우드 계정",
       "emptyBody": "계정을 추가하면 여기에서 파일을 둘러볼 수 있어요",
       "pickHeading": "계정 선택",

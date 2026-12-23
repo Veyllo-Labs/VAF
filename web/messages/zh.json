@@ -2558,7 +2558,7 @@
       "searchPlaceholder": "在你的账户中搜索文件名…",
       "clearSearch": "清除",
       "syncedFiles": "{count, plural, other {已同步 # 个文件}}",
-      "labelPlaceholder": "标签，例如个人或工作",
+      "labelPlaceholder": "标签",
       "emptyHeading": "云账户",
       "emptyBody": "添加一个账户后，即可在这里浏览它的文件。",
       "pickHeading": "选择账户",

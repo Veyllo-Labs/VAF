@@ -2558,7 +2558,7 @@
       "searchPlaceholder": "Dateinamen in deinen Konten suchen…",
       "clearSearch": "Leeren",
       "syncedFiles": "{count, plural, one {# Datei abgeglichen} other {# Dateien abgeglichen}}",
-      "labelPlaceholder": "Bezeichnung, zum Beispiel Privat oder Arbeit",
+      "labelPlaceholder": "Bezeichnung",
       "emptyHeading": "Cloud-Konten",
       "emptyBody": "Füge ein Konto hinzu, um hier seine Dateien zu sehen.",
       "pickHeading": "Konto auswählen",

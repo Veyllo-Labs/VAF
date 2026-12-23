@@ -21,6 +21,7 @@ are skipped without node or web/node_modules/typescript.
 """
 import functools
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -76,8 +77,9 @@ def _needs_node():
 
 
 def _node(script, *args, stdin=None):
+    """Runs with TZ=UTC, so a file date is the same day on every machine."""
     _needs_node()
-    res = subprocess.run(["node", "-e", script, str(WEB), *args], input=stdin,
+    res = subprocess.run(["node", "-e", script, str(WEB), *args], input=stdin, env=dict(os.environ, TZ="UTC"),
                          capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert res.returncode == 0, res.stderr
     return json.loads(res.stdout)
@@ -202,6 +204,26 @@ def test_the_copy_claims_nothing_the_code_does_not_do():
     assert "<RefreshCw className=\"w-4 h-4\" />}{tWizard('syncNow')}\n" in src
 
 
+def test_the_header_title_leaves_room_for_the_search_and_the_close_button_on_a_phone():
+    """At 390 px the title block kept its full width, so the search button was drawn over the
+    close button once an account existed. Below `md` the block takes at most half of the header
+    (its title and subtitle truncate); the desktop classes are unchanged. MUTATION: drop
+    `max-md:max-w-[50%]` - red."""
+    src = _src()
+    assert '<div className="flex items-center gap-3 min-w-0 max-md:max-w-[50%]">' in src
+    assert "max-md:text-lg truncate\">{tWizard('stepIntroTitle')}</h3>" in src
+    assert "max-md:text-xs truncate\">{t('subtitle')}</p>" in src
+
+
+def test_the_label_hint_fits_the_label_field():
+    """The label field sits beside the sync and disconnect buttons, about 95 px wide at 12 px
+    type, so its placeholder is one word; a sentence was cut mid-word in four languages.
+    MUTATION: write "Label, for example Private or Work" back into en - red."""
+    for locale in LOCALES:
+        hint = _keys(locale)["labelPlaceholder"]
+        assert len(hint) <= 12 and " " not in hint, (locale, hint)
+
+
 def test_the_folder_name_survives_in_every_language():
     """MUTATION: write "VAF-Sync" in ja `disconnectConfirm` - red."""
     for locale in LOCALES:
@@ -312,9 +334,11 @@ const out = {
   emptyFolder: draw(C, props, Object.assign({3: [null, 'a1']}, list)),
   banner: draw(C, props, Object.assign({2: ['', 'BANNER'], 3: [null, 'a1']}, list)),
   typing: draw(C, props, query),
-  searching: draw(C, props, Object.assign({11: [false, true]}, query)),
+  typingInFolder: draw(C, props, Object.assign({3: [null, 'a1'], 4: [[], [folder, file]]}, query)),
+  searching: draw(C, props, Object.assign({11: [false, true], 13: [run0, {query: 'report', refused: 1, of: 2}]}, query)),
   results: draw(C, props, Object.assign({10: [[], hits], 13: [run0, {query: 'report', refused: 1, of: 2}]}, query)),
-  noMatch: draw(C, props, Object.assign({13: [run0, {query: 'report', refused: 0, of: 2}]}, query)),
+  // The field already holds a new query; the pane answers for the one that was searched.
+  noMatch: draw(C, props, Object.assign({13: [run0, {query: 'report', refused: 0, of: 2}]}, list, {9: ['', 'repor']})),
   allRefused: draw(C, props, Object.assign({13: [run0, {query: 'report', refused: 2, of: 2}]}, query)),
   fileDate: new Date(1766000000 * 1000).toLocaleDateString(locale),
 };
@@ -329,6 +353,10 @@ process.stdout.write(JSON.stringify(out));
 
 def _render(locale):
     return _node(_RENDER_SCRIPT, locale)
+
+
+# The opening tag of the strip over the search results.
+_SEARCH_STRIP = '<div class="shrink-0 px-4 py-3 border-b border-gray-200 bg-gray-50/80">'
 
 
 def _text(markup):
@@ -405,8 +433,22 @@ def test_the_dashboard_renders_in_the_interface_language(locale):
         assert _flat(shown["noMatch"]) not in _flat(_text(out[state])), (locale, state)
     assert _flat(found_two["searchPartial"]) in _flat(_text(out["allRefused"]))
     assert _flat(shown["searchPartial"]) in _flat(_text(out["results"]))
+    # While a search runs, the last run's refusals are not shown under "Searching".
+    assert _flat(shown["searchPartial"]) not in _flat(_text(out["searching"])), locale
     assert _flat(common["noResults"]) in _flat(_text(out["noMatch"]))
     assert _flat(shown["noMatch"]) in _flat(_text(out["noMatch"]))
+    assert _flat(keys["noMatch"].replace("{query}", "repor")) not in _flat(_text(out["noMatch"])), locale
+    # A typed query opens no search: the account choice or the folder stays, and no empty
+    # strip is drawn in any state.
+    assert _flat(keys["pickHeading"]) in _flat(_text(out["typing"]))
+    assert "plan.pdf" in out["typingInFolder"] and _flat(keys["folder"]) in _flat(_text(out["typingInFolder"]))
+    for state in ("typing", "typingInFolder"):
+        assert _SEARCH_STRIP not in out[state], (locale, state)
+    for name, markup in states.items():
+        assert not re.search(r"<p[^>]*></p>", markup), (locale, name)
+        assert not re.search(_SEARCH_STRIP + r"</div>", markup), (locale, name)
+    # The name of an account can always be read whole.
+    assert 'title="alice@mail.test"' in out["pick"]
     assert "BANNER" in out["banner"]
     # Dates and sizes in the interface locale.
     assert out["fileDate"] in _text(out["browse"]) and out["fileDate"] in _text(out["results"])
@@ -450,7 +492,8 @@ _ACT_SCRIPT = NODE_RENDER_PRELUDE + NODE_STATE_STUB + r"""
 const locale = 'de';
 const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
 """ + _STUBS + r"""
-const [scenario, answers, confirmAnswer] = JSON.parse(fs.readFileSync(0, 'utf8'));
+const [scenario, answers, confirmAnswer, unnamed] = JSON.parse(fs.readFileSync(0, 'utf8'));
+if (unnamed) accounts.forEach((a) => { delete a.display_name; });
 const effects = [], sets = [], requests = [], confirms = [], handlers = {};
 reactStub.useEffect = (fn) => { effects.push(fn); };
 const baseUseState = reactStub.useState;
@@ -503,8 +546,9 @@ _A1 = "/api/cloud/accounts/a1"
 _A2 = "/api/cloud/accounts/a2"
 
 
-def _act(scenario, answers, confirm=True):
-    return _node(_ACT_SCRIPT, stdin=json.dumps([scenario, answers, confirm]))
+def _act(scenario, answers, confirm=True, unnamed=False):
+    """`unnamed`: the accounts carry no display name, only their id."""
+    return _node(_ACT_SCRIPT, stdin=json.dumps([scenario, answers, confirm, unnamed]))
 
 
 def _de(key, namespace=NAMESPACE):
@@ -524,6 +568,16 @@ def test_the_accounts_list_waits_for_its_first_answer():
     assert first["sets"][-1] == [1, False]
     again = _act("openAgain", {_ACCOUNTS: [200, {"accounts": []}]})
     assert [1, True] not in again["sets"] and again["sets"][-1] == [1, False]
+    assert [0, []] in again["sets"]
+
+
+def test_an_answer_with_no_account_list_keeps_the_list_shown():
+    """A proxy's page, an answer without `accounts` or a dropped connection is no proof that
+    every account is gone, so the list shown stays instead of the empty state. MUTATION: clear
+    the list on an unreadable answer again - red."""
+    for answer in ([200, "<html>"], [200, {}], [502, "<html>"], "network"):
+        out = _act("openAgain", {_ACCOUNTS: answer})
+        assert not [value for at, value in out["sets"] if at == 0], (answer, out["sets"])
 
 
 def test_a_refused_browse_shows_the_server_sentence_or_the_fallback():
@@ -531,10 +585,14 @@ def test_a_refused_browse_shows_the_server_sentence_or_the_fallback():
     for answer, banner in (([401, {"detail": "Credentials not found."}], "Credentials not found."),
                            ([422, {"detail": [{"msg": "bad"}]}], _de("browseFailed")),
                            ([502, "<html>"], _de("browseFailed")),
+                           ([200, "<html>"], _de("browseFailed")),
+                           ([200, {}], _de("browseFailed")),
                            ("network", _de("browseFailed"))):
         out = _act("browse", {f"{_A1}/browse": answer, f"{_A1}/status": [200, {"total_files": 1}]})
         assert _banners(out) == ["", banner], (answer, out["sets"])
         assert [4, []] in out["sets"]
+    empty = _act("browse", {f"{_A1}/browse": [200, {"items": []}], f"{_A1}/status": [200, {"total_files": 1}]})
+    assert _banners(empty) == [""] and [4, []] in empty["sets"] and [6, "root"] in empty["sets"]
 
 
 def test_a_search_says_which_accounts_it_could_not_search():
@@ -551,9 +609,17 @@ def test_a_search_says_which_accounts_it_could_not_search():
     none = _act("search", {f"{_A1}/search": refused, f"{_A2}/search": [502, "<html>"]})
     assert [13, {"query": "report", "refused": 2, "of": 2}] in none["sets"]
     assert _banners(none) == ["", _de("searchFailed")]
-    lost = _act("search", {f"{_A1}/search": "network", f"{_A2}/search": ok})
+    # Each account answers on its own: a dropped request or a body with no item list counts
+    # that account alone.
+    for failed in ("network", [200, "<html>"], [200, {"detail": "x"}]):
+        one = _act("search", {f"{_A1}/search": failed, f"{_A2}/search": ok})
+        assert [13, {"query": "report", "refused": 1, "of": 2}] in one["sets"], (failed, one["sets"])
+        assert _banners(one) == [""] and any(at == 10 and len(value) == 1 for at, value in one["sets"])
+    lost = _act("search", {f"{_A1}/search": "network", f"{_A2}/search": [200, "<html>"]})
     assert [13, {"query": "report", "refused": 2, "of": 2}] in lost["sets"]
     assert _banners(lost) == ["", _de("searchFailed")]
+    empty = _act("search", {f"{_A1}/search": [200, {"items": []}], f"{_A2}/search": [200, {"items": []}]})
+    assert [13, {"query": "report", "refused": 0, "of": 2}] in empty["sets"] and _banners(empty) == [""]
 
 
 def test_a_sync_answer_is_shown_and_the_list_follows_what_the_server_saved():
@@ -590,3 +656,5 @@ def test_a_refused_disconnect_is_shown_and_keeps_the_account():
     assert _banners(done) == [""] and _ACCOUNTS in done["requests"] and [3, None] in done["sets"]
     cancelled = _act("remove", {delete: [200, {"ok": True}]}, confirm=False)
     assert cancelled["requests"] == [] and cancelled["sets"] == []
+    unnamed = _act("remove", {delete: [200, {"ok": True}]}, confirm=False, unnamed=True)
+    assert unnamed["confirms"] == [_de("disconnectConfirm").replace("{name}", "a1")]

@@ -101,11 +101,11 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
     const fetchAccounts = async () => {
         try {
             const res = await fetch(api('api/cloud/accounts'), { credentials: 'include' });
-            if (res.ok) {
-                const data = await res.json().catch(() => null);
-                setAccounts(data?.accounts || []);
-            }
-        } catch { setAccounts([]); }
+            const data = res.ok ? await res.json().catch(() => null) : null;
+            // Only an answer that holds a list replaces the one shown: a proxy's page or a
+            // dropped connection is no proof that every account is gone.
+            if (Array.isArray(data?.accounts)) setAccounts(data.accounts);
+        } catch { /* the list shown stays */ }
     };
 
     const fetchAccountStatus = async (accountId: string) => {
@@ -128,12 +128,13 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         try {
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/browse?folder_id=${encodeURIComponent(folderId)}`), { credentials: 'include' });
             const data = await res.json().catch(() => null);
-            const refusal = refusalText(res.ok, data, t('browseFailed'));
+            // A 200 whose body holds no item list (a proxy's page) is no empty folder.
+            const refusal = refusalText(res.ok && Array.isArray(data?.items), data, t('browseFailed'));
             if (refusal) {
                 setError(refusal);
                 setBrowseItems([]);
             } else {
-                setBrowseItems((data?.items || []) as BrowseItem[]);
+                setBrowseItems(data.items as BrowseItem[]);
                 setCurrentFolderId(folderId);
             }
         } catch {
@@ -218,24 +219,19 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         setSearchLoading(true);
         setError('');
         try {
-            const urls = accounts.map((a) =>
-                api(`api/cloud/accounts/${encodeURIComponent(a.account_id)}/search?q=${encodeURIComponent(q)}`)
-            );
-            const responses = await Promise.all(
-                urls.map((url) => fetch(url, { credentials: 'include' }))
-            );
+            // Each account answers on its own: a refusal, a dropped request or a body with no
+            // item list marks that account alone as not searched (null).
+            const answers = await Promise.all(accounts.map(async (acc) => {
+                try {
+                    const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(acc.account_id)}/search?q=${encodeURIComponent(q)}`), { credentials: 'include' });
+                    const data = res.ok ? await res.json().catch(() => null) : null;
+                    return Array.isArray(data?.items) ? (data.items as BrowseItem[]) : null;
+                } catch { return null; }
+            }));
             const results: SearchResultItem[] = [];
-            let refused = 0;
-            for (let i = 0; i < responses.length; i++) {
-                const res = responses[i];
+            answers.forEach((items, i) => {
                 const acc = accounts[i];
-                if (!res.ok) {
-                    refused += 1;
-                    continue;
-                }
-                const data = await res.json().catch(() => null);
-                const items = (data?.items || []) as BrowseItem[];
-                for (const it of items) {
+                for (const it of items || []) {
                     results.push({
                         ...it,
                         account_id: acc.account_id,
@@ -243,14 +239,11 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                         account_display_name: acc.display_name || acc.account_id,
                     });
                 }
-            }
+            });
+            const refused = answers.filter((items) => items === null).length;
             setSearchResults(results);
-            setSearchRun({ query: q, refused, of: responses.length });
-            if (refused === responses.length) setError(t('searchFailed'));
-        } catch {
-            setError(t('searchFailed'));
-            setSearchResults([]);
-            setSearchRun({ query: q, refused: accounts.length, of: accounts.length });
+            setSearchRun({ query: q, refused, of: answers.length });
+            if (refused === answers.length) setError(t('searchFailed'));
         } finally {
             setSearchLoading(false);
         }
@@ -305,6 +298,9 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         ? PROVIDER_META[selectedAccount.provider]?.name || selectedAccount.provider
         : '';
     const searchAnswered = searchRun.of > searchRun.refused;
+    // The search pane opens when a search runs, not while a query is typed: until then the
+    // folder or the account choice stays in view.
+    const searchShown = searchLoading || searchRun.of > 0;
 
     if (!isOpen) return null;
 
@@ -312,7 +308,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 max-md:p-0" onClick={onClose}>
             <div className={cn('relative bg-white w-full max-w-[95vw] h-[90vh] rounded-2xl shadow-2xl border border-gray-200 flex flex-col overflow-hidden max-md:max-w-none max-md:h-[100dvh] max-md:rounded-none max-md:border-0')} onClick={e => e.stopPropagation()}>
                 <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-gray-200 shrink-0 max-md:px-4 max-md:py-3">
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 max-md:max-w-[50%]">
                         <div className="w-10 h-10 rounded-xl bg-gray-900 dark:bg-[#2e2e2e] flex items-center justify-center shrink-0 max-md:w-10 max-md:h-10 max-md:rounded-xl max-md:shadow-none">
                             <Cloud className="w-5 h-5 text-white max-md:w-5 max-md:h-5" />
                         </div>
@@ -343,7 +339,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                             >
                                 {searchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
                             </button>
-                            {(searchQuery || searchResults.length > 0) && (
+                            {(searchQuery || searchShown) && (
                                 <button type="button" onClick={clearSearch} className="text-xs text-gray-500 hover:text-gray-700 shrink-0">{t('clearSearch')}</button>
                             )}
                         </div>
@@ -391,7 +387,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                                 <div className="cursor-pointer" onClick={() => setSelectedAccountId(prev => prev === id ? null : id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setSelectedAccountId(prev => prev === id ? null : id)}>
                                                                     <div className="flex items-start justify-between gap-2">
                                                                         <div className="min-w-0 flex-1">
-                                                                            <span className="font-medium text-gray-900 text-sm truncate block">{a.display_name || a.account_id}</span>
+                                                                            <span className="font-medium text-gray-900 text-sm truncate block" title={a.display_name || a.account_id}>{a.display_name || a.account_id}</span>
                                                                             {a.total_files != null && <span className="text-xs text-gray-500">{t('syncedFiles', { count: a.total_files })}</span>}
                                                                             <div className="mt-1.5">
                                                                                 <input
@@ -448,7 +444,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                 <p className="text-sm text-gray-500 mt-1">{t('emptyBody')}</p>
                             </div>
                         )}
-                        {accounts.length > 0 && !selectedAccountId && !searchQuery && searchResults.length === 0 && (
+                        {accounts.length > 0 && !selectedAccountId && !searchShown && (
                             <div className="flex flex-col items-center justify-center flex-1 text-center max-w-sm mx-auto p-8 max-md:p-4">
                                 <div className="w-14 h-14 rounded-2xl bg-gray-100 flex items-center justify-center mb-3"><FolderOpen className="w-7 h-7 text-gray-400" /></div>
                                 <p className="text-gray-600 font-medium">{t('pickHeading')}</p>
@@ -456,12 +452,14 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                 <p className="text-sm text-gray-500 mt-1">{tWizard('uploadDesc', { button: tWizard('syncNow') })}</p>
                             </div>
                         )}
-                        {accounts.length > 0 && (searchQuery || searchResults.length > 0 || searchLoading) && (
+                        {accounts.length > 0 && searchShown && (
                             <div className="flex flex-col flex-1 overflow-hidden">
                                 <div className="shrink-0 px-4 py-3 border-b border-gray-200 bg-gray-50/80">
-                                    <p className="text-sm text-gray-600">
-                                        {searchLoading ? t('searching') : searchResults.length > 0 ? t('searchFound', { count: searchResults.length }) : searchAnswered ? tCommon('noResults') : null}
-                                    </p>
+                                    {(searchLoading || searchResults.length > 0 || searchAnswered) && (
+                                        <p className="text-sm text-gray-600">
+                                            {searchLoading ? t('searching') : searchResults.length > 0 ? t('searchFound', { count: searchResults.length }) : tCommon('noResults')}
+                                        </p>
+                                    )}
                                     {!searchLoading && searchRun.refused > 0 && (
                                         <p className="text-xs text-gray-500">{t('searchPartial', { count: searchRun.refused })}</p>
                                     )}
@@ -516,7 +514,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                 </div>
                             </div>
                         )}
-                        {accounts.length > 0 && selectedAccountId && !searchQuery && searchResults.length === 0 && (
+                        {accounts.length > 0 && selectedAccountId && !searchShown && (
                             <>
                                 <div className="shrink-0 flex items-center justify-between gap-4 px-4 py-3 border-b border-gray-200 bg-gray-50/80">
                                     <div className="flex items-center gap-2 min-w-0 flex-1 overflow-x-auto">

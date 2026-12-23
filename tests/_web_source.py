@@ -289,11 +289,11 @@ _JSX_TEXT = re.compile(r"(?<=[>}])([^<>{}]+)(?=[<{])")
 # What JSX text never holds and code does where the lookbehind above meets it: a comparison
 # (`p.id === a.provider`), a condition (`0 && n.length`, `opt || Cloud`), the `?` of a ternary
 # after a comparison's `>` (`items.length > 0 ? t('found', ...)`: a question mark with a space
-# on each side, which English and German prose never write; measured over every web .tsx, all
-# 328 readings that hold one are code), the attribute run after a `{...}` attribute
-# (`className=`), and a callback body that starts with a declaration or its `return (`. Each
-# alternative is the one that holds a code shape of the files that adopt the scan; prose is never
-# dropped for a word it shares with code. The text is whitespace-collapsed first, so prose after
+# on each side, which English and German prose never write; when it was added, `scan_copy` over
+# every .tsx under web/ dropped 127 readings in 29 files for it, every one code), the attribute run
+# after a `{...}` attribute (`className=`), and a callback body that starts with a declaration
+# or its `return (`. Each alternative is the one that holds a code shape of the files that adopt
+# the scan; prose is never dropped for a word it shares with code. The text is whitespace-collapsed first, so prose after
 # an inline element (`<b>Ready</b>? Click`, read as "? Click") is still read.
 _CODE_SHAPE = re.compile(
     r"[=!]==|&&|\|\||\s\?\s|[\w-]+=\s*(?:[\"'{`]|$)|^[\s;]*(?:const|let|var)\s+(?:[\w$]+\s*=|[{\[])"

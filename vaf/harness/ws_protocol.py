@@ -65,6 +65,17 @@ The table, in one place:
   payload, the chat (``sessionId``) and the room (``roomId``) it belongs to. Recorded in the
   snapshot (``routing_keys``), so a removed one is a break, and generated into the
   TypeScript as an optional key of every frame type.
+* ``PAYLOAD_FIELD_TYPES``, ``PAYLOAD_SHAPE_TYPES`` and ``VALUE_TYPE_NAMES``: the value type of
+  every declared field, the source the field sets and the nestings above are derived from. A
+  frame's types are the read-only union of the framework's (``VAF_LIVE_VIEW_FIELD_TYPES``,
+  ``VAF_EVENT_FIELD_TYPES``) and the server's own (``SERVER_OWN_PAYLOAD_FIELD_TYPES``), a shape's
+  are ``PAYLOAD_SHAPE_TYPES``. A plain field's value type is a string of the grammar written at
+  ``VALUE_TYPE_NAMES`` (``str``, ``int``, ``float``, ``bool``, ``list``, ``dict``, ``null``, a
+  quoted literal, and ``json`` for a value passed on as stored), a nested field's is its shape
+  reference. Recorded in the snapshot (``payload_value_types``, ``shape_value_types``), so a
+  removed or changed value type is a break, and generated into the TypeScript
+  (``PayloadValueTypes``, ``ShapeValueTypes``), where a /ws listener's frame type gives every
+  plain declared field its value type.
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -113,11 +124,16 @@ metadata, the rounds laid out, the created files attached), and this one project
 one; a second surface that projects this element moves the projection into vaf/core beside
 ``Message``. A framework live view's nested shapes, once declared, sit beside
 ``VAF_LIVE_VIEW_FIELDS`` in vaf/core, and ``PAYLOAD_SHAPES`` becomes a union of the two, as
-``PAYLOAD_FIELDS`` is. The value types of a field (text, number) are not declared: a keyed type
-already turns a stray or a dropped read into an error, the class these declarations catch; the
-generated frame types carry every value as ``WireValue``, so a read of a field a declared frame
-does not carry fails to compile and a value stays the reader's to check. The frames whose
-``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
+``PAYLOAD_FIELDS`` is. The value types are declared, so a read of a declared number as text fails
+to compile. These stay ``WireValue``: the routing keys (typed ``string``, the page's routing code
+gave 18 compile errors, on keys whose presence depends on the lane), every field of an
+undeclared frame, a ``list``'s elements and a ``dict``'s keys until their shape is declared (the
+live views' objects first), and a ``json`` value. Passed on uncoerced, as their source holds
+them, and named beside their tables: values of the model's document plan, of the configuration,
+of a stored message and its metadata, of a room's manifest and of its members' own files; the
+producer's own default decides their type. Every declared field may be absent from a frame: a
+masking failure sends an empty payload, and the sub-agent bridge drops a null value. The
+frames whose ``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
 ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
 ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry no
 ``code``, because a second name for the same answer would add nothing a client can decide on;
@@ -139,12 +155,13 @@ gets every line with its speaker and decides for itself (docs/EMBEDDING.md, ``ne
 from __future__ import annotations
 
 import json
+import re
 from types import MappingProxyType
 from typing import Any, Dict, Mapping, Optional, Tuple
 
 from vaf import UI_EVENT_TYPES
-from vaf.core.agent_events import VAF_EVENT_FIELDS
-from vaf.core.progress import VAF_LIVE_VIEW_FIELDS
+from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS
+from vaf.core.progress import VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS
 
 PROTOCOL_VERSION = 1
 
@@ -219,132 +236,193 @@ SERVER_OWN_TYPES = frozenset({
     "workflow_updated",
 })
 
+# The value types of a declared field, the /ws grammar. A value type is a string of
+# alternatives joined by `|`: `str`, `int` (a number, never a bool), `float` (a number; admits an
+# int), `bool`, `list` (a list whose elements have no declared shape), `dict` (an object without
+# a declared shape), `null`, a quoted literal (`'running'`, of `[A-Za-z0-9_-]`) for a closed set
+# of strings, and `json`, a value passed on as stored, any JSON, only on its own. Canonical form:
+# the literals first and sorted, then the names in this tuple's order, `null` last, no duplicate
+# and never `int|float`. A nested field's value type is its shape reference instead: the shape's
+# name, an object of the shape or null, or the name followed by `[]`, a list of objects of the
+# shape; no shape is named after one of these names. scripts/wire_contract.py refuses any other
+# form and renders each into TypeScript (`str` string, `int` and `float` number, `bool` boolean,
+# `null` null, a literal itself, `list` WireValue[], `dict` and `json` WireValue).
+VALUE_TYPE_NAMES: Tuple[str, ...] = ("str", "int", "float", "bool", "list", "dict", "json", "null")
+
+_SHAPE_NAME = re.compile(r"[a-z][a-z_0-9]*")
+
+
+def _is_reference(token: str) -> bool:
+    """Whether a value type is a shape reference (`<shape>` or `<shape>[]`) rather than a value
+    type of the grammar: a name of the shape rule that is none of ``VALUE_TYPE_NAMES``."""
+    name = token[:-2] if token.endswith("[]") else token
+    return _SHAPE_NAME.fullmatch(name) is not None and name not in VALUE_TYPE_NAMES
+
+
+def _fields(types: Mapping[str, Mapping[str, str]]) -> Mapping[str, frozenset]:
+    """The field names of a typed table: owner -> frozenset of its fields."""
+    return MappingProxyType({owner: frozenset(fields) for owner, fields in types.items()})
+
+
+def _nesting(types: Mapping[str, Mapping[str, str]]) -> Mapping[str, Mapping[str, str]]:
+    """The nested fields of a typed table: owner -> field -> shape reference, for every owner
+    that has one."""
+    return MappingProxyType({
+        owner: MappingProxyType({field: token for field, token in fields.items()
+                                 if _is_reference(token)})
+        for owner, fields in types.items()
+        if any(_is_reference(token) for token in fields.values())
+    })
+
+
 # The payload fields of the frames the server builds itself that a page rebuilds field by
-# field: exactly the keys the server's own producers build, without the routing stamp the
-# server writes into some of them itself (`sessionId` of `workflow_run_state`, `chat_wait`,
-# `document_preview_wait` and `history_update`, `roomId` of the four room frames), which no
-# set holds (ROUTING_KEYS). A field
-# added here is forwarded by its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx
-# for `voice_call_wait`) in the same change (tests/test_frame_payload_fields.py fails until it
-# is). The four waiting places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`,
-# `waited_ms`, built by `_wait_place` in web_server.py) and add their own keys after it.
-SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
-    "maintenance_progress": frozenset({"active", "done", "error", "kind", "pct", "phase",
-                                       "total"}),
-    "workflow_run_state": frozenset({"state", "workflowId"}),
-    "workflow_error": frozenset({"code", "error"}),
-    "chat_wait": frozenset({"eta_ms", "more", "position", "waited_ms"}),
-    "stt_wait": frozenset({"eta_ms", "position", "waited_ms"}),
-    "voice_call_wait": frozenset({"eta_ms", "position", "resource", "waited_ms"}),
-    "document_preview_wait": frozenset({"eta_ms", "name", "position", "waited_ms"}),
-    "history_update": frozenset({"autoLoad", "chatWait", "currentStatus", "isActive", "live",
-                                 "messages"}),
-    # The room as a member sees it, the door of an invitee and the Veyllo App room, with the
-    # write it answers (`ack`, the write's `client_id`) when it answers one.
-    "room_transcript": frozenset({"ack", "messages", "room"}),
-    "room_invite_candidates": frozenset({"accounts", "directory"}),
-    "room_invitation": frozenset({"invitation"}),
-    "room_task_history": frozenset({"tasks"}),
+# field, each with its value type: exactly the keys the server's own producers build, without
+# the routing stamp the server writes into some of them itself (`sessionId` of
+# `workflow_run_state`, `chat_wait`, `document_preview_wait` and `history_update`, `roomId` of
+# the four room frames), which no set holds (ROUTING_KEYS). A field added here is forwarded by
+# its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx for `voice_call_wait`) in
+# the same change (tests/test_frame_payload_fields.py fails until it is). The four waiting
+# places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`, `waited_ms`, built by
+# `_wait_place` in web_server.py) and add their own keys after it; `eta_ms` is null until the
+# queue can estimate.
+SERVER_OWN_PAYLOAD_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    kind: MappingProxyType(types) for kind, types in {
+        "maintenance_progress": {"active": "bool", "done": "int", "error": "str", "kind": "str",
+                                 "pct": "float", "phase": "str", "total": "int"},
+        "workflow_run_state": {"state": "str", "workflowId": "str"},
+        "workflow_error": {"code": "str", "error": "str"},
+        "chat_wait": {"eta_ms": "int|null", "more": "bool", "position": "int",
+                      "waited_ms": "int"},
+        "stt_wait": {"eta_ms": "int|null", "position": "int", "waited_ms": "int"},
+        "voice_call_wait": {"eta_ms": "int|null", "position": "int", "resource": "str",
+                            "waited_ms": "int"},
+        "document_preview_wait": {"eta_ms": "int|null", "name": "str", "position": "int",
+                                  "waited_ms": "int"},
+        "history_update": {"autoLoad": "bool", "chatWait": "chat_wait_place",
+                           "currentStatus": "str", "isActive": "bool", "live": "bool",
+                           "messages": "history_message[]"},
+        # The room as a member sees it, the door of an invitee and the Veyllo App room, with the
+        # write it answers (`ack`, the write's `client_id`) when it answers one.
+        "room_transcript": {"ack": "str", "messages": "room_line[]", "room": "room_view"},
+        "room_invite_candidates": {"accounts": "room_invite_account[]", "directory": "bool"},
+        "room_invitation": {"invitation": "room_invitation_brief"},
+        "room_task_history": {"tasks": "room_task_record[]"},
+    }.items()
 })
+SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = _fields(SERVER_OWN_PAYLOAD_FIELD_TYPES)
 
-# The fields of a declared nested object, by shape name. A shape is an object whose keys are
-# at most these. A shape name follows the type names' rule (`[a-z][a-z_0-9]*`), a field the
-# fields' rule. A nested field (PAYLOAD_NESTED, SHAPE_NESTED) holds a shape reference: the
-# shape's name, an object of the shape or null, or the name followed by `[]`, a list of
-# objects of the shape.
-PAYLOAD_SHAPES: Mapping[str, frozenset] = MappingProxyType({
-    # The place of a chat's first queued turn as a reload or a chat switch shows it: no
-    # `waited_ms`, and `more` beyond the counted places (`_session_chat_wait`).
-    "chat_wait_place": frozenset({"eta_ms", "more", "position"}),
-    # One element of a chat's transcript (`_history_projection` in web_server.py): a stored
-    # message (`_stored_entry`), a round of a turn stored per round (`_round_entry`) or a
-    # message the store does not hold yet (`_prompt_entry`). `files` is attached to an answer
-    # afterwards (`_attach_created_files`), and the live record stamps a prompt's `turnId`
-    # (`LiveViewLedger.set_prompt`). Every key but `role`, `content` and `timestamp` is set
-    # only when it applies.
-    "history_message": frozenset({"content", "files", "images", "kind", "role", "round",
-                                  "roundAnswer", "timestamp", "toolId", "toolName",
-                                  "toolStatus", "turnId"}),
-    # A user message's image as the chat shows it (`_projected_image`).
-    "history_image": frozenset({"name", "url"}),
-    # A file the chat announced, as the chip on its answer (`_file_chip`); `purpose` and
-    # `toolId` only when the file has them.
-    "history_file": frozenset({"name", "path", "purpose", "toolId"}),
-    # The room object of `room_transcript`: the member view (`_send_room_transcript`), the door
-    # (`_room_door_payload`, with `invited`) and the Veyllo App room (`view` in
-    # vaf/core/app_link/room.py, with `appRoom`). `roomId` is the room's own id, data and no
-    # stamp (ROUTING_KEYS).
-    "room_view": frozenset({"agentMode", "agentPeer", "agentWorkers", "appRoom", "canInvite",
-                            "canManage", "closed", "createdAt", "id", "invitations", "invited",
-                            "me", "members", "members_list", "mission", "readPositions",
-                            "role", "roomId", "roomKind", "shared", "tasks", "title", "topic",
-                            "typing", "votes"}),
-    # One member, as the three room views list them; the door and the Veyllo App room only
-    # name, label and role (and the app room the kind).
-    "room_member": frozenset({"can", "card", "kind", "label", "lease", "partner",
-                              "partnerLabel", "peer", "protected", "role", "stale"}),
-    # The invitation an invitee's door shows (`_room_door_payload`).
-    "room_invited": frozenset({"by", "expiresAt", "invitationId"}),
-    # Who is composing (`derive_room_presence`, and the Veyllo App room's turn).
-    "room_typing": frozenset({"kind", "label", "peer"}),
-    # A read receipt (`derive_room_presence`).
-    "room_read_position": frozenset({"label", "peer", "readAt", "readTo"}),
-    # One worker card of the viewer's agent (`_worker_card_entry`).
-    "room_worker": frozenset({"done", "started", "status", "task", "total", "type"}),
-    # One task of the live board (the member view).
-    "room_task": frozenset({"assignee", "id", "progress", "quiet", "reports", "requester",
-                            "result", "silentFor", "status", "title", "ts"}),
-    # One open vote (the member view), with its ballots.
-    "room_vote": frozenset({"askedBy", "ballots", "closed", "deadline", "everyoneVoted", "id",
-                            "mine", "options", "question", "tally", "voted", "waitingFor"}),
-    "room_ballot": frozenset({"choice", "label"}),
-    # One invitation the room handed out (`_room_invitations`).
-    "room_invitation_entry": frozenset({"acceptedAs", "decidedAt", "display", "expiresAt",
-                                        "id", "invitedBy", "kind", "mintedAt", "status"}),
-    # The Veyllo App room's state (`view` in vaf/core/app_link/room.py).
-    "app_room_state": frozenset({"agentName", "canWrite", "connected", "devices", "handle",
-                                 "reason", "sessions"}),
-    # One line of a room: an agent room's line (the member view) or a line of the Veyllo App
-    # room (`_line` in vaf/core/app_link/room.py, `resent` written by its `_build`). Every key
-    # but `id`, `peer`, `label`, `role`, `kind`, `text`, `ts` and `to` is set only where it
-    # applies.
-    "room_line": frozenset({"code", "device", "files", "id", "kind", "label", "lamport", "msg",
-                            "peer", "pending", "reason", "reply_to", "resend_of", "resent",
-                            "role", "seconds", "state", "text", "to", "toLabel", "ts",
-                            "verdict"}),
-    # One account a member could invite (`_room_invite_candidates`).
-    "room_invite_account": frozenset({"expiresAt", "online", "state", "username"}),
-    # The briefing of one agent invitation (the `room_invitation` frame).
-    "room_invitation_brief": frozenset({"briefing", "display", "expiresAt", "id", "role"}),
-    # One task of a room's whole record (the `room_task_history` frame).
-    "room_task_record": frozenset({"assignee", "id", "reports", "requester", "result",
-                                   "started", "status", "title", "ts"}),
+# The fields of a declared nested object, by shape name, each with its value type. A shape is
+# an object whose keys are at most these. A shape name follows the type names' rule
+# (`[a-z][a-z_0-9]*`), a field the fields' rule. A nested field holds a shape reference (its
+# value type, above). Passed on as their source holds them, uncoerced: a transcript element's
+# `content`, `timestamp`, `kind`, `toolName`, `toolId` and `toolStatus` and an image's `name`
+# (the stored message and its metadata), the room's `createdAt` (its manifest), a member's
+# `label` (its own file) and a Veyllo App line's `seconds` (the stored task result); and as
+# `json`, the values a room passes on as its store or its folds hold them (the module
+# docstring names them).
+PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    shape: MappingProxyType(types) for shape, types in {
+        # The place of a chat's first queued turn as a reload or a chat switch shows it: no
+        # `waited_ms`, and `more` beyond the counted places (`_session_chat_wait`).
+        "chat_wait_place": {"eta_ms": "int|null", "more": "bool", "position": "int"},
+        # One element of a chat's transcript (`_history_projection` in web_server.py): a stored
+        # message (`_stored_entry`), a round of a turn stored per round (`_round_entry`) or a
+        # message the store does not hold yet (`_prompt_entry`). `files` is attached to an
+        # answer afterwards (`_attach_created_files`), and the live record stamps a prompt's
+        # `turnId` (`LiveViewLedger.set_prompt`). Every key but `role`, `content` and
+        # `timestamp` is set only when it applies.
+        "history_message": {"content": "str", "files": "history_file[]",
+                            "images": "history_image[]", "kind": "str", "role": "str",
+                            "round": "int", "roundAnswer": "bool", "timestamp": "str",
+                            "toolId": "str", "toolName": "str", "toolStatus": "str",
+                            "turnId": "str"},
+        # A user message's image as the chat shows it (`_projected_image`).
+        "history_image": {"name": "str", "url": "str"},
+        # A file the chat announced, as the chip on its answer (`_file_chip`); `purpose` and
+        # `toolId` only when the file has them.
+        "history_file": {"name": "str", "path": "str", "purpose": "str", "toolId": "str"},
+        # The room object of `room_transcript`: the member view (`_send_room_transcript`), the
+        # door (`_room_door_payload`, with `invited`) and the Veyllo App room (`view` in
+        # vaf/core/app_link/room.py, with `appRoom`). `roomId` is the room's own id, data and no
+        # stamp (ROUTING_KEYS). `role` and `me` are null in the view that answers the closing of
+        # a room, which has left the viewer's room rows.
+        "room_view": {"agentMode": "str", "agentPeer": "str", "agentWorkers": "room_worker[]",
+                      "appRoom": "app_room_state", "canInvite": "bool", "canManage": "bool",
+                      "closed": "bool", "createdAt": "float", "id": "str",
+                      "invitations": "room_invitation_entry[]", "invited": "room_invited",
+                      "me": "str|null", "members": "int", "members_list": "room_member[]",
+                      "mission": "str", "readPositions": "room_read_position[]",
+                      "role": "str|null", "roomId": "str", "roomKind": "str", "shared": "bool",
+                      "tasks": "room_task[]", "title": "str", "topic": "str",
+                      "typing": "room_typing[]", "votes": "room_vote[]"},
+        # One member, as the three room views list them; the door and the Veyllo App room only
+        # name, label and role (and the app room the kind).
+        "room_member": {"can": "json", "card": "json", "kind": "str", "label": "str",
+                        "lease": "float", "partner": "str", "partnerLabel": "str",
+                        "peer": "str", "protected": "bool", "role": "str", "stale": "bool"},
+        # The invitation an invitee's door shows (`_room_door_payload`).
+        "room_invited": {"by": "str", "expiresAt": "float", "invitationId": "str"},
+        # Who is composing (`derive_room_presence`, and the Veyllo App room's turn).
+        "room_typing": {"kind": "str", "label": "str", "peer": "str"},
+        # A read receipt (`derive_room_presence`).
+        "room_read_position": {"label": "str", "peer": "str", "readAt": "float",
+                               "readTo": "int"},
+        # One worker card of the viewer's agent (`_worker_card_entry`); `done` and `total` are
+        # null until the worker counts its steps.
+        "room_worker": {"done": "int|null", "started": "str", "status": "str", "task": "str",
+                        "total": "int|null", "type": "str"},
+        # One task of the live board (the member view).
+        "room_task": {"assignee": "str", "id": "str", "progress": "json", "quiet": "bool",
+                      "reports": "int", "requester": "str", "result": "str",
+                      "silentFor": "float", "status": "str", "title": "str", "ts": "float"},
+        # One open vote (the member view), with its ballots.
+        "room_vote": {"askedBy": "str", "ballots": "room_ballot[]", "closed": "bool",
+                      "deadline": "float", "everyoneVoted": "bool", "id": "str", "mine": "str",
+                      "options": "json", "question": "str", "tally": "json", "voted": "int",
+                      "waitingFor": "json"},
+        "room_ballot": {"choice": "str", "label": "str"},
+        # One invitation the room handed out (`_room_invitations`); `decidedAt` is null until
+        # it is decided.
+        "room_invitation_entry": {"acceptedAs": "str", "decidedAt": "float|null",
+                                  "display": "str", "expiresAt": "float", "id": "str",
+                                  "invitedBy": "str", "kind": "str", "mintedAt": "float",
+                                  "status": "str"},
+        # The Veyllo App room's state (`view` in vaf/core/app_link/room.py).
+        "app_room_state": {"agentName": "str", "canWrite": "bool", "connected": "bool",
+                           "devices": "int", "handle": "str", "reason": "str",
+                           "sessions": "json"},
+        # One line of a room: an agent room's line (the member view) or a line of the Veyllo App
+        # room (`_line` in vaf/core/app_link/room.py, `resent` written by its `_build`). Every
+        # key but `id`, `peer`, `label`, `role`, `kind`, `text`, `ts` and `to` is set only where
+        # it applies.
+        "room_line": {"code": "str", "device": "str", "files": "json", "id": "str",
+                      "kind": "str", "label": "str", "lamport": "int", "msg": "str",
+                      "peer": "str", "pending": "bool", "reason": "str", "reply_to": "str",
+                      "resend_of": "str", "resent": "bool", "role": "str", "seconds": "int",
+                      "state": "str", "text": "str", "to": "json", "toLabel": "str",
+                      "ts": "float", "verdict": "str"},
+        # One account a member could invite (`_room_invite_candidates`).
+        "room_invite_account": {"expiresAt": "float", "online": "bool", "state": "str",
+                                "username": "str"},
+        # The briefing of one agent invitation (the `room_invitation` frame).
+        "room_invitation_brief": {"briefing": "str", "display": "str", "expiresAt": "float",
+                                  "id": "str", "role": "str"},
+        # One task of a room's whole record (the `room_task_history` frame).
+        "room_task_record": {"assignee": "str", "id": "str", "reports": "int",
+                             "requester": "str", "result": "str", "started": "float",
+                             "status": "str", "title": "str", "ts": "float"},
+    }.items()
 })
+PAYLOAD_SHAPES: Mapping[str, frozenset] = _fields(PAYLOAD_SHAPE_TYPES)
 
-# The nested fields of a declared frame: type -> field -> shape reference. The field is one of
-# the type's declared fields (PAYLOAD_FIELDS), the reference names one of PAYLOAD_SHAPES.
-PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
-    "history_update": MappingProxyType({"chatWait": "chat_wait_place",
-                                        "messages": "history_message[]"}),
-    "room_transcript": MappingProxyType({"messages": "room_line[]", "room": "room_view"}),
-    "room_invite_candidates": MappingProxyType({"accounts": "room_invite_account[]"}),
-    "room_invitation": MappingProxyType({"invitation": "room_invitation_brief"}),
-    "room_task_history": MappingProxyType({"tasks": "room_task_record[]"}),
-})
+# The nested fields of a declared frame: type -> field -> shape reference, derived from the
+# typed tables (a field whose value type is a shape reference). The field is one of the type's
+# declared fields (PAYLOAD_FIELDS), the reference names one of PAYLOAD_SHAPES.
+PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = _nesting(SERVER_OWN_PAYLOAD_FIELD_TYPES)
 
 # The nested fields of a declared shape: shape -> field -> shape reference, read like
 # PAYLOAD_NESTED. The field is one of the shape's fields (PAYLOAD_SHAPES).
-SHAPE_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
-    "history_message": MappingProxyType({"files": "history_file[]",
-                                         "images": "history_image[]"}),
-    "room_view": MappingProxyType({"agentWorkers": "room_worker[]", "appRoom": "app_room_state",
-                                   "invitations": "room_invitation_entry[]",
-                                   "invited": "room_invited", "members_list": "room_member[]",
-                                   "readPositions": "room_read_position[]",
-                                   "tasks": "room_task[]", "typing": "room_typing[]",
-                                   "votes": "room_vote[]"}),
-    "room_vote": MappingProxyType({"ballots": "room_ballot[]"}),
-})
+SHAPE_NESTED: Mapping[str, Mapping[str, str]] = _nesting(PAYLOAD_SHAPE_TYPES)
 
 # The routing stamps the web interface and the server write into a frame beside its payload:
 # the chat (`sessionId`) and the room (`roomId`) it belongs to. Any frame may carry them, and
@@ -375,6 +453,14 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
 # `payload_fields`.
 PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     **VAF_LIVE_VIEW_FIELDS, **VAF_EVENT_FIELDS, **SERVER_OWN_PAYLOAD_FIELDS,
+})
+
+# The same frames with each field's value type, each value its declaration's own map. Generated
+# into web/lib/wsProtocol.ts (`PayloadValueTypes`, its plain fields; a nested field is typed by
+# its shape) and recorded in the snapshot's `payload_value_types`, so a removed or changed value
+# type is a break.
+PAYLOAD_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    **VAF_LIVE_VIEW_FIELD_TYPES, **VAF_EVENT_FIELD_TYPES, **SERVER_OWN_PAYLOAD_FIELD_TYPES,
 })
 
 # The `code` of an error frame and of an answer frame with an `error` text, and what it means.

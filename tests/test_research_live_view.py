@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from _value_types import assert_conforms
+
 ROOT = Path(__file__).resolve().parents[1]
 _FILES = ("vaf/tools/research_agent.py", "vaf/tools/librarian.py")
 _NAMES = {"Live", "ResearchTUI", "_StaticHeader", "AnimatedHeader", "ThemeManager",
@@ -129,7 +131,11 @@ def rig(tmp_path, monkeypatch):
         return contextvars.copy_context().run(go)
 
     def frames():
-        return [e.data for e in heard if e.type == "research_state"]
+        # Every frame keeps the value types `research_state` declares (tests/_value_types.py).
+        found = [e.data for e in heard if e.type == "research_state"]
+        for frame in found:
+            assert_conforms(frame, "research_state")
+        return found
 
     def narration():
         return [(e.data["entry"]["source"], e.data["entry"]["message"])

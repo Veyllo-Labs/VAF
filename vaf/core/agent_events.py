@@ -112,7 +112,8 @@ the first and sends nothing for either.
 ``UI_EVENT_TYPES`` (on the facade as ``vaf.UI_EVENT_TYPES``) is that vocabulary as one set.
 The keys of the events a UI rebuilds field by field are declared too
 (``progress.VAF_LIVE_VIEW_FIELDS`` for the live views, ``VAF_EVENT_FIELDS`` for the others),
-and VAF's /ws registry derives its payload fields from them.
+each with its value type (``progress.VAF_LIVE_VIEW_FIELD_TYPES``, ``VAF_EVENT_FIELD_TYPES``),
+and VAF's /ws registry derives its payload fields and their value types from them.
 
 Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
 backend worker for ``llm_*``): the sink, then the agent's listeners, then the process's, each
@@ -239,8 +240,9 @@ CHANGE_SIGNALS = frozenset({"inbox_changed", "rooms_changed", "calendar_changed"
 # Named boundary: the two routing classes inside it, ``progress.VAF_LIVE_VIEW_TYPES`` and
 # ``CHANGE_SIGNALS``, stay internal. They are how VAF's own listener routes (one product
 # importer, the web interface, for the first; none for the second); the whole set is what a
-# stranger's switch needs. ``VAF_EVENT_FIELDS`` below is not on the facade either: its one
-# importer is VAF's /ws registry (vaf/harness/ws_protocol.py), and none exists outside VAF.
+# stranger's switch needs. ``VAF_EVENT_FIELDS`` below is not on the facade either, nor the
+# value types it is derived from (``VAF_EVENT_FIELD_TYPES``): their one importer is VAF's /ws
+# registry (vaf/harness/ws_protocol.py), and none exists outside VAF.
 UI_EVENT_TYPES = frozenset({
     # A tool card, the context panels, the files and documents a tool announces.
     "tool_update", "context_status", "context_checkpoint", "real_context_payload",
@@ -267,35 +269,54 @@ UI_EVENT_TYPES = frozenset({
 }) | VAF_LIVE_VIEW_TYPES | CHANGE_SIGNALS
 
 # The `data` keys of VAF's own events, beyond the live views (``progress.VAF_LIVE_VIEW_FIELDS``),
-# that a UI rebuilds field by field. A field set is every key some producer of the type
-# builds; a producer may send fewer: the confirmation store's fallback question has `gate_id`,
-# `tool` and `reason` only, the web server's own download frames carry no `repo_id`, a
-# download's end on the port carries only `success` and, for a GGUF, `models` (`error` and
-# `code` come from the web server's own answer to `download_model`), and
-# `command_categories` is set for a shell command only. The routing keys the web interface
-# adds (`sessionId`) are not part of a set. `gate_required` is the sink's vocabulary (`emit`),
-# not ``UI_EVENT_TYPES``: it reaches a browser through the confirmation listener, and its
-# schema is docs/OBSERVABILITY.md's. A field added here is forwarded by web/app/page.tsx in
-# the same change (tests/test_frame_payload_fields.py fails until it is); a removed or
-# renamed one is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule).
+# that a UI rebuilds field by field, each with its value type. A field set is every key some
+# producer of the type builds; a producer may send fewer: the confirmation store's fallback
+# question has `gate_id`, `tool` and `reason` only, the web server's own download frames carry
+# no `repo_id`, a download's end on the port carries only `success` and, for a GGUF, `models`
+# (`error` and `code` come from the web server's own answer to `download_model`, null when the
+# download succeeded), and `command_categories` is set for a shell command only. The routing
+# keys the web interface adds (`sessionId`) are not part of a set. `gate_required` is the sink's
+# vocabulary (`emit`), not ``UI_EVENT_TYPES``: it reaches a browser through the confirmation
+# listener, and its schema is docs/OBSERVABILITY.md's. A field added here is forwarded by
+# web/app/page.tsx in the same change (tests/test_frame_payload_fields.py fails until it is); a
+# removed or renamed one is a break of the /ws protocol (vaf/harness/ws_protocol.py, the
+# version rule), and so is a changed value type. The value is the field's value type in the
+# /ws grammar (vaf/harness/ws_protocol.py, `VALUE_TYPE_NAMES`); `workflow_update.status` is a
+# closed set of literals, the four step states every producer of the frame sends.
+VAF_EVENT_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    kind: MappingProxyType(types) for kind, types in {
+        "gate_required": {
+            "always_trusts_folder": "bool", "args_preview": "str",
+            "args_preview_neutralized": "int", "args_preview_redacted": "int",
+            "args_preview_truncated": "bool", "command_categories": "list", "cwd": "str",
+            "gate_id": "str", "offer_standing": "bool", "reason": "str", "tool": "str",
+        },
+        "model_download_progress": {
+            "bytes_done": "int", "bytes_total": "int", "progress_pct": "float",
+            "repo_id": "str", "speed_str": "str",
+        },
+        "model_download_done": {
+            "code": "str|null", "error": "str|null", "models": "list", "success": "bool",
+        },
+        "speaker_confirm_pending": {
+            "audioPath": "str", "confirmId": "str", "question": "str", "score": "float|null",
+        },
+        # The Workflow Runtime panel's frames: `execute_workflow`, `create_agent_workflow` and
+        # `vaf workflow run` publish them, most through a wrapper that only adds the chat
+        # (tests/test_frame_payload_fields.py pins that it passes `data` on unchanged).
+        "workflow_start": {"name": "str", "steps": "list", "workflowId": "str"},
+        "workflow_update": {
+            "progress": "int", "status": "'failed'|'running'|'skipped'|'success'",
+            "stepId": "str",
+        },
+        "workflow_output_stream": {"line": "str", "workflowId": "str"},
+        "workflow_done": {"error": "str", "success": "bool", "workflowId": "str"},
+    }.items()
+})
+
+# The field names alone, derived from the typed table so no name is written twice.
 VAF_EVENT_FIELDS: Mapping[str, frozenset] = MappingProxyType({
-    "gate_required": frozenset({
-        "always_trusts_folder", "args_preview", "args_preview_neutralized",
-        "args_preview_redacted", "args_preview_truncated", "command_categories", "cwd",
-        "gate_id", "offer_standing", "reason", "tool",
-    }),
-    "model_download_progress": frozenset({
-        "bytes_done", "bytes_total", "progress_pct", "repo_id", "speed_str",
-    }),
-    "model_download_done": frozenset({"code", "error", "models", "success"}),
-    "speaker_confirm_pending": frozenset({"audioPath", "confirmId", "question", "score"}),
-    # The Workflow Runtime panel's frames: `execute_workflow`, `create_agent_workflow` and
-    # `vaf workflow run` publish them, most through a wrapper that only adds the chat
-    # (tests/test_frame_payload_fields.py pins that it passes `data` on unchanged).
-    "workflow_start": frozenset({"name", "steps", "workflowId"}),
-    "workflow_update": frozenset({"progress", "status", "stepId"}),
-    "workflow_output_stream": frozenset({"line", "workflowId"}),
-    "workflow_done": frozenset({"error", "success", "workflowId"}),
+    kind: frozenset(types) for kind, types in VAF_EVENT_FIELD_TYPES.items()
 })
 
 # The agent whose tool call this context is running, with what it was serving when the call

@@ -622,6 +622,29 @@ WEB = "vaf/harness/web_server.py"
 _LEASE_METHODS = frozenset({"_payload", "_agent_payload", "_start_locked", "start", "stop"})
 # The keys only a lease state has; `status`, `reason` and `saving` are common words.
 _LEASE_ONLY_KEYS = frozenset({"streamPath", "viewerConnected", "resumable"})
+PROGRESS = "vaf/core/progress.py"
+
+
+def _declared_lease_types(tree: ast.Module) -> set:
+    """The ids of the nodes of the one dict that declares the lease state's value types (the
+    `browser_interactive_state` entry of `VAF_LIVE_VIEW_FIELD_TYPES` in vaf/core/progress.py):
+    a declaration of the fields, never a state."""
+    found = []
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign) else [node.target]
+                   if isinstance(node, ast.AnnAssign) else [])
+        if not any(isinstance(t, ast.Name) and t.id == "VAF_LIVE_VIEW_FIELD_TYPES"
+                   for t in targets):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Dict):
+                found += [value for key, value in zip(sub.keys, sub.values)
+                          if isinstance(key, ast.Constant)
+                          and key.value == "browser_interactive_state"
+                          and isinstance(value, ast.Dict)]
+    assert len(found) == 1, (f"anchor lost: {PROGRESS} declares the lease state's value types "
+                             f"{len(found)} times")
+    return set(map(id, ast.walk(found[0])))
 
 
 def _class_method(tree: ast.Module, cls: str, name: str, anchor: str) -> ast.AST:
@@ -698,7 +721,8 @@ def _interactive_keys() -> set:
     frame is named only by the lease manager's one port publish and the web server's two direct
     replies, each a `{"type", "sessionId", **_bi_result}`; (c) `_emit` hands its argument to
     the port as it is; (d) every `_emit` argument and every return of the lease methods is a
-    lease value; (e) no other code under vaf/ builds a key only a lease state has; (f) only the
+    lease value; (e) no other code under vaf/ builds a key only a lease state has (the
+    declaration of its value types in vaf/core/progress.py is no state); (f) only the
     two methods that mint a ticket pass `stream_path`, and each call of them names the grant it
     mints from (`lease=` on an `active` state, the stream of a watch state), because without one
     they read the current holder's; (g) `_bi_result` is the lease manager's verdict, as the
@@ -712,7 +736,8 @@ def _interactive_keys() -> set:
     type-checked. MUTATIONS: `return self._payload("active")` at the other_user refusal - red
     (f); `lease=None` there, or `self._agent_payload(None)` - red (f); a literal state with
     `"owner": scope` back at the other_user refusal - red (d); a literal state in
-    vaf/core/browser_pool.py - red (e); `state["x"] = 1` in the builder - red; decorate
+    vaf/core/browser_pool.py, or one beside the declaration in vaf/core/progress.py - red (e);
+    `state["x"] = 1` in the builder - red; decorate
     `lease_state` - red; `payload["saving"] = True` in `stop` - red (d);
     `self._emit(dict(payload), sid)` - red (d); `{**payload, "x": 1}` in `_emit`'s publish -
     red (b); `dict(payload, x=1)` there, or `payload` rebound before it - red (c); a third
@@ -774,7 +799,8 @@ def _interactive_keys() -> set:
     hand, ticket = [], []
     for path, other in _trees():
         rel = path.relative_to(ROOT).as_posix()
-        inside = set(map(id, ast.walk(builder))) if rel == BI else set()
+        inside = (set(map(id, ast.walk(builder))) if rel == BI
+                  else _declared_lease_types(other) if rel == PROGRESS else set())
         for node in ast.walk(other):
             if id(node) in inside:
                 continue

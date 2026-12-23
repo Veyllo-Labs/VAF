@@ -4,7 +4,8 @@
 """The declared payload fields of the frames beyond the live views, pinned across every copy.
 
 web/app/page.tsx rebuilds a frame key by key from `data`, typed by the generated `ServerFrame`,
-whose values are untyped: the type refuses a stray read, but a field a producer adds and the
+whose values have their declared types (tests/test_payload_value_types.py): the type refuses a
+stray read and a value read as another type, but a field a producer adds and the
 rebuild does not copy is no error anywhere, it is absent. That is how the confirmation
 dialog's redaction notes once never reached the dialog. The live views are pinned in
 tests/test_live_view_wire_types.py; this file pins the other frames whose producers build

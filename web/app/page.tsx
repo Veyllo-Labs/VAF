@@ -318,7 +318,8 @@ type RoomView = DeclaredShape<'room_view', {
     id: string; roomId: string; title: string; roomKind?: string;
     /** Set for the Veyllo App room (roomKind 'veyllo_app'). */
     appRoom?: AppRoomState | null;
-    role?: string; closed?: boolean; members?: number; me?: string;
+    /** Null in the view that answers the closing of a room, which has left the viewer's rows. */
+    role?: string | null; closed?: boolean; members?: number; me?: string | null;
     canManage?: boolean;
     /** Whether the viewer may bring another ACCOUNT in - the room's rule (host or
      *  leader), answered by the server so the panel never offers a tab the room
@@ -3576,7 +3577,7 @@ function VAFDashboardContent() {
     // Speaker confirmation ("was that your voice?"): web fallback card when no
     // main messenger is configured. nameOpen/name are local UI state for the
     // "no, that's <name>" answer.
-    type PendingSpeakerConfirm = { confirmId: string; question: string; audioPath: string; score?: number; nameOpen?: boolean; name?: string };
+    type PendingSpeakerConfirm = { confirmId: string; question: string; audioPath: string; score?: number | null; nameOpen?: boolean; name?: string };
     const [pendingSpeakerConfirms, setPendingSpeakerConfirms] = useState<PendingSpeakerConfirm[]>([]);
     const [tools, setTools] = useState<Array<{
         name: string;
@@ -6209,7 +6210,7 @@ function VAFDashboardContent() {
                     // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
                     // tests/test_frame_payload_fields.py fails when one is not read here.
                     setPendingSpeakerConfirms(prev => [...prev.filter(p => p.confirmId !== data.confirmId), {
-                        confirmId: data.confirmId,
+                        confirmId: data.confirmId ?? '',
                         question: data.question || '',
                         audioPath: data.audioPath || '',
                         score: data.score,
@@ -6226,7 +6227,7 @@ function VAFDashboardContent() {
                         // The answer names the question it answers: the server ignores one
                         // without the id, so a stale dialog cannot approve a later command.
                         gate_id: String(data.gate_id || ''), sessionId: String(data.sessionId || ''),
-                        tool: data.tool, cwd: data.cwd || '', reason: data.reason || '',
+                        tool: data.tool ?? '', cwd: data.cwd || '', reason: data.reason || '',
                         args_preview: data.args_preview || '',
                         args_preview_truncated: !!data.args_preview_truncated,
                         args_preview_neutralized: Number(data.args_preview_neutralized) || 0,
@@ -6923,7 +6924,7 @@ function VAFDashboardContent() {
                     // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
                     // tests/test_frame_payload_fields.py fails when one is not read here.
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
-                    updateStepStatus(data.stepId, data.status, data.progress, undefined);
+                    updateStepStatus(data.stepId ?? '', data.status ?? 'running', data.progress, undefined);
                 }
                 else if (data.type === 'workflow_done') {
                     // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
@@ -7974,7 +7975,7 @@ function VAFDashboardContent() {
                     if (Array.isArray(data.models)) setAvailableModels(data.models);
                     const downloadRefusal = data.success ? '' : refusalText(tRefusal, data.code, data.error);
                     setDownloadModelStatus(data.success ? { status: 'done' } : { status: 'error', message: downloadRefusal });
-                    setDownloadToast({ show: true, message: data.success ? tMain('modelDownloaded') : downloadRefusal, success: data.success });
+                    setDownloadToast({ show: true, message: data.success ? tMain('modelDownloaded') : downloadRefusal, success: data.success ?? false });
                     setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
                     if (data.success) setTimeout(() => setDownloadModelStatus({ status: 'idle' }), 3000);
                     if (!data.success) setTimeout(() => setDownloadModelStatus({ status: 'idle' }), 5000);

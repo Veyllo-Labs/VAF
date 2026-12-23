@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from _value_types import assert_conforms
 from fake_clock import only_on_thread
 import vaf.core.browser_interactive as bi
 
@@ -233,8 +234,19 @@ def test_every_lease_state_keeps_its_bytes(mgr, monkeypatch):
     one is emitted to. MUTATIONS: swap `reason` and `saving` in the builder's literal - red;
     coerce `saving=bool(saving)` in the builder - red (the `save=1` stop row); drop
     `viewer_connected=` from `_payload` - red (the error rows); emit the superseded state to
-    the new session - red."""
-    assert _lease_state_log(mgr, monkeypatch) == _LEASE_STATE_BYTES
+    the new session - red. Every state keeps the value types `browser_interactive_state`
+    declares (tests/_value_types.py), except the two rows of the `save=1` stop: `start` types
+    `save` as a bool, every caller hands one, and the stop reports what it was handed. The
+    types are read before the bytes are compared. MUTATION: `viewer_connected=int(...)` in
+    `_payload` - red (the value types)."""
+    log = _lease_state_log(mgr, monkeypatch)
+    handed = [line for line in log if '"saving": 1,' in line]
+    assert len(handed) == 2 and all("stopped" in line for line in handed), handed
+    for line in log:
+        if line not in handed:
+            assert_conforms(json.loads(line.split(" ", 2)[-1] if line.startswith("emit ")
+                                       else line.split(" ", 1)[1]), "browser_interactive_state")
+    assert log == _LEASE_STATE_BYTES
 
 
 # Captured before the states had one builder; the order of the keys is the wire's.

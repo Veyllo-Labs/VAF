@@ -18,6 +18,7 @@ import pytest
 
 import vaf.core.speaker_confirm as sc
 import vaf.core.speaker_id as sid
+from _value_types import assert_conforms
 
 
 @pytest.fixture(autouse=True)
@@ -139,6 +140,26 @@ def _request(monkeypatch, scope="scope-a", messenger_ok=False):
         scope, "admin", b"\x00" * 400,
         {"label": "unsure", "score": 0.57}, session_id="s1")
     return rec, sent, emitted
+
+
+def test_the_web_card_keeps_its_value_types(monkeypatch):
+    """The card the web UI gets (`speaker_confirm_pending`), built from a real pending record,
+    keeps the value types its fields declare (tests/_value_types.py), and so does a record
+    without a score: `score` is a number or null. MUTATION: `"score": str(rec.get("score"))` in
+    `_emit_web_card` - red."""
+    import vaf.core.agent_events as agent_events
+    import vaf.core.messaging_connections as mc
+    monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **k: (False, None))
+    cards = []
+    monkeypatch.setattr(agent_events, "announce_to_account",
+                        lambda scope, kind, data=None: cards.append((kind, data)))
+    rec = sc.maybe_request_confirmation("scope-a", "admin", b"\x00" * 400,
+                                        {"label": "unsure", "score": 0.57}, session_id="s1")
+    assert rec is not None and [kind for kind, _ in cards] == ["speaker_confirm_pending"]
+    sc._emit_web_card({**rec, "score": None}, "Was that you?")
+    assert len(cards) == 2 and cards[1][1]["score"] is None
+    for kind, data in cards:
+        assert_conforms(data, kind)
 
 
 def test_request_and_resolve_yes_never_touches_owner_profile(monkeypatch, tmp_path):

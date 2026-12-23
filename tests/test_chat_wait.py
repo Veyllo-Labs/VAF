@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from _value_types import assert_conforms
 from vaf.core.task_queue import TaskQueue
 from server_app import shared_app
 
@@ -85,7 +86,8 @@ def _send(ws, frame):
 
 def _until(ws, kind, timeout=10.0):
     """Frames up to and including the first of `kind` (a thread, so a missing frame is a
-    red test and not a hang)."""
+    red test and not a hang), each read against its declared value types
+    (tests/_value_types.py: a waiting place's `eta_ms` is null until the queue can estimate)."""
     seen = []
 
     def read():
@@ -102,6 +104,8 @@ def _until(ws, kind, timeout=10.0):
     reader.start()
     reader.join(timeout)
     assert seen and seen[-1].get("type") == kind, f"no {kind}: {[m.get('type') for m in seen]}"
+    for msg in seen:
+        assert_conforms(msg)
     return seen
 
 
@@ -407,6 +411,8 @@ def test_the_wait_frames_keep_their_bytes(monkeypatch, lane, sid, info, expected
                 send=functools.partial(server._send_chat_wait, sid), throttle_s=0.0)
         on_wait(WaitInfo(*info))
         assert _wait_for(lambda: len(got) >= 1, timeout=5.0)
+        for frame in got:
+            assert_conforms(frame)
         assert [json.dumps(frame) for frame in got] == [expected]
     finally:
         loop.call_soon_threadsafe(loop.stop)
@@ -437,7 +443,9 @@ def test_the_place_on_a_reload_keeps_its_bytes(monkeypatch, sid, info, expected)
             return None if info is None else WaitInfo(*info)
 
     monkeypatch.setattr(tq_mod, "TaskQueue", _Queue)
-    assert json.dumps(server._session_chat_wait(sid)) == expected
+    place = server._session_chat_wait(sid)
+    assert_conforms({"chatWait": place}, "history_update")
+    assert json.dumps(place) == expected
 
 
 _HISTORY_BYTES = (
@@ -464,6 +472,7 @@ def test_history_update_keeps_its_bytes(monkeypatch, auto_load, tail):
     monkeypatch.setattr(server, "_chat_owner", lambda loaded: "owner")
     monkeypatch.setattr(server.manager, "live_view", _LiveView())
     frame = server._live_history_update(object(), "s1", auto_load=auto_load)
+    assert_conforms(frame)
     assert json.dumps(frame) == _HISTORY_BYTES + tail
 
 

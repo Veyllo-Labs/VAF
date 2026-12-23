@@ -17,8 +17,9 @@ The agent room's view, its door and the candidates are built through the produce
 calls; the task record and the Veyllo App room go through the real /ws handler. The Veyllo App
 room's store is replaced by the sessions, queue and device state a test hands it, so its
 projection (`_build` with `_line`) runs on lines of every form. The seeded draws generate rooms
-and Veyllo App sessions and check every frame against the declaration
-(`payload_violations` in tests/_page_frames.py); `_line` is drawn against the expression it
+and Veyllo App sessions and check every frame against the declaration (`payload_violations` in
+tests/_page_frames.py); every frame pinned or drawn here is also read against its declared value
+types (`assert_conforms` in tests/_value_types.py); `_line` is drawn against the expression it
 replaced. The draws carry a fixed seed and a small count; `VAF_ROOM_FRAMES_FUZZ_LINES`,
 `VAF_ROOM_FRAMES_FUZZ_ROOMS` and `VAF_ROOM_FRAMES_FUZZ_SESSIONS` run larger counts outside the
 suite (names of this file's own: tests/test_room_residuals.py's `VAF_ROOM_FUZZ_*` count other
@@ -34,6 +35,7 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.core.a2a.store as store_mod
+from _value_types import assert_conforms
 from vaf.core.a2a.room import Room, derive_peer_id, participant_key
 
 HOST = "scope-host"
@@ -61,7 +63,9 @@ def _times(value, key=None):
 
 
 def normal(frame) -> str:
-    """The frame as the JSON text it was sent as, times and ids replaced (module docstring)."""
+    """The frame as the JSON text it was sent as, times and ids replaced (module docstring).
+    Every value is read against its declared value type first (tests/_value_types.py)."""
+    assert_conforms(frame)
     text = json.dumps(_times(frame))
     seen: dict = {}
     return _ID.sub(lambda m: seen.setdefault(m.group(0), f"<id{len(seen) + 1}>"), text)
@@ -791,13 +795,20 @@ def _draw_room(rng, base, index):
     return room_id
 
 
-def _check(kind, frame, seen, where):
+# The value a Veyllo App line passes on as its session stores it (vaf/harness/ws_protocol.py,
+# PAYLOAD_SHAPE_TYPES), which the app room's draw fills with a float on purpose: the task
+# result's `seconds`, an int wherever VAF writes it.
+_DRAWN_STORED = frozenset({("room_line", "seconds")})
+
+
+def _check(kind, frame, seen, where, stored=frozenset()):
     import _page_frames as pf
     from vaf.harness.ws_protocol import PAYLOAD_NESTED, SHAPE_NESTED
     from test_frame_payload_fields import _ALWAYS
 
     violations = pf.payload_violations(kind, frame, seen)
     assert not violations, f"{where}: {violations}"
+    assert_conforms(frame, kind, stored)
 
     def _always(obj, nested):
         for field, ref in (nested or {}).items():
@@ -907,7 +918,7 @@ def test_every_drawn_app_room_frame_has_its_shape(monkeypatch) -> None:
             patch_app_room(patch, sessions, pending, busy=rng.random() < 0.5,
                            devices=rng.choice((0, 1, 2)), cards=cards, states=states)
             frame = {"type": "room_transcript", **app_room.view("scope-app")}
-        _check("room_transcript", frame, seen, f"app session {index}")
+        _check("room_transcript", frame, seen, f"app session {index}", _DRAWN_STORED)
     assert {"room_view", "room_line", "room_member", "room_typing",
             "app_room_state"} <= set(seen), sorted(seen)
     # Every optional key of a line is reached.

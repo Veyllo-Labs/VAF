@@ -197,23 +197,27 @@ remove or change a route, a request or response model or a message type on purpo
    unregistered type with an error and never dispatches it. Raise `PROTOCOL_VERSION` only for a
    break (a type or a field a client reads removed or renamed, a field whose meaning changed).
    A new field of a declared frame the page rebuilds field by field goes into its declaration
-   (`VAF_LIVE_VIEW_FIELDS` in `vaf/core/progress.py` for a live view, `VAF_EVENT_FIELDS` in
-   `vaf/core/agent_events.py` for a framework event, `SERVER_OWN_PAYLOAD_FIELDS` in
-   `vaf/harness/ws_protocol.py` for a server frame) and is forwarded by `web/app/page.tsx` in
-   the same change; `tests/test_live_view_wire_types.py` or `tests/test_frame_payload_fields.py`
+   with its value type (`VAF_LIVE_VIEW_FIELD_TYPES` in `vaf/core/progress.py` for a live view,
+   `VAF_EVENT_FIELD_TYPES` in `vaf/core/agent_events.py` for a framework event,
+   `SERVER_OWN_PAYLOAD_FIELD_TYPES` in `vaf/harness/ws_protocol.py` for a server frame; the
+   grammar is in the protocol doc, "Value types") and is forwarded by `web/app/page.tsx` in the
+   same change; `tests/test_live_view_wire_types.py` or `tests/test_frame_payload_fields.py`
    fails until it is. A field of a declared nested object goes into its shape
-   (`PAYLOAD_SHAPES` in `vaf/harness/ws_protocol.py`; `PAYLOAD_NESTED` names the frame field
-   that holds it) and is read by the page as `data.<field>?.<key>` (the generated frame type
-   gives a nested field its shape or null). A nested field that holds a list of objects is
-   written `"<shape>[]"` in `PAYLOAD_NESTED`, and a field of a shape that holds an object or a
-   list goes into `SHAPE_NESTED` the same way. A field of a room shape (the room view, a line,
+   (`PAYLOAD_SHAPE_TYPES` in `vaf/harness/ws_protocol.py`), and the frame field that holds it
+   is typed by the shape's name, from which `PAYLOAD_NESTED` is derived; the page reads it as
+   `data.<field>?.<key>` (the generated frame type gives a nested field its shape or null). A
+   nested field that holds a list of objects is typed `"<shape>[]"`, and a field of a shape that
+   holds an object or a list is typed by its shape the same way (`SHAPE_NESTED`). TS2322 or
+   TS2339 on a declared value (a number read as text) means the page reads another type than
+   VAF declares: fix the value type where the field is declared, or widen the page's own type;
+   never cast. A field of a room shape (the room view, a line,
    a member, a vote and the rest) is declared in its shape and named in the page's
    `DeclaredShape<'<shape>', {...}>` type (`RoomView`, `RoomMessage` and the others in
    `web/app/page.tsx`), because the page stores those objects whole. The page's listeners type
    their frames from the registry, so the web build names what is missing. TS2339
    ("Property 'x' does not exist on type ...") on a frame means the field is not declared for
    that type: declare it as above and run step 2. TS2339 on type `ShapeObject<"<shape>">` means
-   the key is not in that shape's field set: add it to the shape in `PAYLOAD_SHAPES`, build it
+   the key is not in that shape's field set: add it to the shape in `PAYLOAD_SHAPE_TYPES`, build it
    in the shape's builder (the guard's failure names it) and, for a history message, read it in
    `historyMessage` (`web/components/chat/liveView.ts`). In `web/app/page.tsx` the type is
    printed expanded, starting `{ type: "<kind>"; }`, and in the voice listeners as
@@ -233,7 +237,8 @@ remove or change a route, a request or response model or a message type on purpo
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
    the handler dispatches on, a message the server no longer sends, an error code, a declared
    payload field, a declared nested field or shape nesting, a nested field whose container
-   changed, or a routing key, and when the protocol version changed), a 12-character digest and
+   changed, a routing key, or a removed or changed value type of a declared field, and when the
+   protocol version changed), a 12-character digest and
    the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of each
    change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the

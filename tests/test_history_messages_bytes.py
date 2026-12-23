@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 
+from _value_types import assert_conforms
 from vaf.core.session import CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Message, Session
 
 SID = "web-chat-0001"
@@ -87,16 +88,24 @@ _PLAIN_FILE = {"path": "/home/user/out/plain.txt"}
 _QUEUED_IMAGES = [{"path": "/w/p.png", "name": "p.png"}]
 
 
+def _elements(entries: list) -> list:
+    """Transcript elements, read against their declared value types as the `messages` of a
+    `history_update` (tests/_value_types.py), and handed back."""
+    assert_conforms({"messages": entries}, "history_update")
+    return entries
+
+
 def render(server, prompt_entry) -> dict:
-    """Every pinned case, as the JSON text it sends. `prompt_entry(content, timestamp,
-    images=None)` builds the typed prompt the live record keeps."""
+    """Every pinned case, as the JSON text it sends, each read against its declared value types
+    first. `prompt_entry(content, timestamp, images=None)` builds the typed prompt the live
+    record keeps."""
     from vaf.harness.live_view import LiveViewLedger
 
-    out = {"projection": json.dumps(server._history_projection(_session(), SID))}
+    out = {"projection": json.dumps(_elements(server._history_projection(_session(), SID)))}
     with mock.patch("vaf.core.thinking_mode.pop_user_reply_for_session",
                     lambda sid: {"reply": "  yes please ", "at": "2026-03-01T13:00:00"}):
-        out["thinking"] = json.dumps(server._history_projection(_session("thinking_abc"),
-                                                                "thinking_abc"))
+        out["thinking"] = json.dumps(_elements(server._history_projection(
+            _session("thinking_abc"), "thinking_abc")))
     for auto_load in (False, True):
         ledger = LiveViewLedger(owner_of=lambda sid: SCOPE)
         ledger.set_prompt(SID, "t1", prompt_entry("look", "2026-03-01T10:00:00"), owner=SCOPE)
@@ -106,6 +115,7 @@ def render(server, prompt_entry) -> dict:
         with mock.patch.object(server.manager, "live_view", ledger), \
                 mock.patch.object(server, "_session_activity", lambda sid: dict(activity)):
             frame = server._live_history_update(_session(), SID, auto_load=auto_load)
+        assert_conforms(frame)
         out[f"live{'_auto' if auto_load else ''}"] = json.dumps(frame)
     # A thinking chat opened while a turn is queued: its reply goes before the prompts.
     ledger = LiveViewLedger(owner_of=lambda sid: SCOPE)
@@ -116,14 +126,15 @@ def render(server, prompt_entry) -> dict:
                 "isActive": True, "currentStatus": "working", "chatWait": None}), \
             mock.patch("vaf.core.thinking_mode.pop_user_reply_for_session",
                        lambda sid: {"reply": "yes", "at": "2026-03-01T13:00:00"}):
-        out["thinking_live"] = json.dumps(server._live_history_update(
-            _session("thinking_abc"), "thinking_abc"))
-    out["prompt"] = json.dumps(prompt_entry("plain", "2026-03-01T15:00:00"))
-    out["prompt_images"] = json.dumps(prompt_entry("with pictures", "2026-03-01T15:00:01",
-                                                   _QUEUED_IMAGES + [{"data": "QUJD"}, 7]))
+        frame = server._live_history_update(_session("thinking_abc"), "thinking_abc")
+        assert_conforms(frame)
+        out["thinking_live"] = json.dumps(frame)
+    out["prompt"] = json.dumps(_elements([prompt_entry("plain", "2026-03-01T15:00:00")])[0])
+    out["prompt_images"] = json.dumps(_elements([prompt_entry(
+        "with pictures", "2026-03-01T15:00:01", _QUEUED_IMAGES + [{"data": "QUJD"}, 7])])[0])
     for name, f in (("chip_full", _FULL_FILE), ("chip_plain", _PLAIN_FILE)):
         entry = [{"role": "assistant", "content": "a", "timestamp": "2026-03-01T09:00:00"}]
-        out[name] = json.dumps(server._attach_created_files(entry, [f])[0]["files"])
+        out[name] = json.dumps(_elements(server._attach_created_files(entry, [f]))[0]["files"])
     return out
 
 
@@ -408,11 +419,21 @@ def project(server, loaded, sid: str, reply) -> list:
         return server._history_projection(loaded, sid)
 
 
+# The fields the projection passes on as the stored message holds them (vaf/harness/ws_protocol.py,
+# PAYLOAD_SHAPE_TYPES), which the draw fills with other types on purpose: a stored message's
+# `content` and `timestamp` (None) and its `tool_call_id` (an int).
+_DRAWN_STORED = frozenset({("history_message", "content"), ("history_message", "timestamp"),
+                           ("history_message", "toolId")})
+
+
 def test_every_drawn_element_has_its_shape(server) -> None:
     """200 seeded draws: every element's keys lie within `history_message`, every image's
     within `history_image`, every file's within `history_file`, and every element carries
-    `role`, `content` and `timestamp`. MUTATION: `entry["x"] = 1` in `_stored_entry` - red
-    (the AST guard reports the same mutation by its line)."""
+    `role`, `content` and `timestamp`, and every value keeps its declared value type
+    (tests/_value_types.py), but for the stored values the draw makes of other types
+    (`_DRAWN_STORED`). MUTATIONS: `entry["x"] = 1` in `_stored_entry` - red (the AST
+    guard reports the same mutation by its line); declare `history_message.round` as `str` -
+    red."""
     from vaf.harness.ws_protocol import PAYLOAD_SHAPES
 
     message, image, chip = (PAYLOAD_SHAPES[name] for name in
@@ -427,4 +448,5 @@ def test_every_drawn_element_has_its_shape(server) -> None:
             assert {"role", "content", "timestamp"} <= set(entry), where
             assert all(set(i) <= image for i in entry.get("images", [])), where
             assert all(set(f) <= chip for f in entry.get("files", [])), where
+            assert_conforms({"messages": [entry]}, "history_update", stored=_DRAWN_STORED)
     assert elements > 1000, f"the draw made only {elements} elements"

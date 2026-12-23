@@ -1,0 +1,110 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""Whether a real frame keeps the value types its declaration names (vaf/harness/ws_protocol.py,
+`PAYLOAD_FIELD_TYPES` and `PAYLOAD_SHAPE_TYPES`, the grammar at `VALUE_TYPE_NAMES`).
+
+The byte tests of the declared frames call `assert_conforms` on the frames they already
+capture, so every value a producer really sends is read against its value type: `admits`
+decides one value, `conformance_problems` walks a frame through its shape references. A bool
+is no number here, as in the grammar (`int`, `float`), because a bool is an int in Python and a
+number never is one in JSON. Keys a frame does not declare are left to `payload_violations`
+(tests/_page_frames.py); this module reads only the declared ones.
+
+A field passed on as its source holds it (the declaration names them beside its tables) is read
+like every other, except where a draw feeds that source values of other types on purpose: such a
+caller names the `(owner, field)` pairs it leaves out (`stored`).
+"""
+from typing import Any, Iterable, List, Optional
+
+_BASIC = {
+    "str": lambda v: isinstance(v, str),
+    "int": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "float": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "bool": lambda v: isinstance(v, bool),
+    # A tuple is sent as a JSON array.
+    "list": lambda v: isinstance(v, (list, tuple)),
+    "dict": lambda v: isinstance(v, dict),
+    "json": lambda v: True,
+    "null": lambda v: v is None,
+}
+
+
+def admits(token: str, value: Any) -> bool:
+    """Whether `value` is one of the alternatives of the value type `token` (no shape
+    reference: `conformance_problems` follows those). An unknown alternative admits nothing."""
+    for part in token.split("|"):
+        if part.startswith("'") and part.endswith("'") and len(part) > 2:
+            if value == part[1:-1]:
+                return True
+        elif part in _BASIC and _BASIC[part](value):
+            return True
+    return False
+
+
+def _reference(token: str) -> Optional[str]:
+    from vaf.harness.ws_protocol import PAYLOAD_SHAPE_TYPES
+
+    name = token[:-2] if token.endswith("[]") else token
+    return name if name in PAYLOAD_SHAPE_TYPES else None
+
+
+def _walk(path: str, obj: Any, owner: str, types, out: List[str], frame: bool,
+          stored: frozenset) -> None:
+    from vaf.harness.ws_protocol import PAYLOAD_SHAPE_TYPES, ROUTING_KEYS
+
+    if not isinstance(obj, dict):
+        out.append(f"{path}: {type(obj).__name__}, no object")
+        return
+    for field, value in obj.items():
+        if frame and (field == "type" or field in ROUTING_KEYS):
+            continue
+        token = types.get(field)
+        if token is None or (owner, field) in stored:
+            continue
+        shape = _reference(token)
+        if shape is None:
+            if not admits(token, value):
+                out.append(f"{path}.{field}: {value!r} ({type(value).__name__}) is no {token}")
+        elif token.endswith("[]"):
+            if not isinstance(value, list):
+                out.append(f"{path}.{field}: {type(value).__name__}, no list of {shape}")
+                continue
+            for index, item in enumerate(value):
+                _walk(f"{path}.{field}[{index}]", item, shape, PAYLOAD_SHAPE_TYPES[shape], out,
+                      False, stored)
+        elif value is not None:
+            _walk(f"{path}.{field}", value, shape, PAYLOAD_SHAPE_TYPES[shape], out, False,
+                  stored)
+
+
+def conformance_problems(frame: Any, kind: Optional[str] = None,
+                         stored: Iterable = ()) -> List[str]:
+    """Every declared value of `frame` its value type does not admit, as `path: what`. `kind`
+    defaults to the frame's own `type`; a frame of a type without declared fields has none. A
+    port event's `data` carries no type: name its `kind`. `stored`: the `(owner, field)` pairs
+    left out (module docstring); each must be a declared field."""
+    from vaf.harness.ws_protocol import PAYLOAD_FIELD_TYPES, PAYLOAD_SHAPE_TYPES
+
+    stored = frozenset(stored)
+    for owner, field in stored:
+        assert field in {**PAYLOAD_FIELD_TYPES, **PAYLOAD_SHAPE_TYPES}.get(owner, {}), (
+            f"{owner}.{field} is left out of the value check but declares no such field")
+
+    if kind is None:
+        kind = frame.get("type") if isinstance(frame, dict) else None
+    types = PAYLOAD_FIELD_TYPES.get(kind) if isinstance(kind, str) else None
+    if types is None:
+        return []
+    out: List[str] = []
+    _walk(kind, frame, kind, types, out, True, stored)
+    return out
+
+
+def assert_conforms(frame: Any, kind: Optional[str] = None, stored: Iterable = ()) -> None:
+    """`conformance_problems`, as an assertion that names every value off its type."""
+    problems = conformance_problems(frame, kind, stored)
+    assert not problems, (
+        f"values off their declared type (vaf/harness/ws_protocol.py, PAYLOAD_FIELD_TYPES): "
+        f"{problems}; fix the producer, or the value type where the field is declared, and "
+        "run scripts/wire_contract.py --write")

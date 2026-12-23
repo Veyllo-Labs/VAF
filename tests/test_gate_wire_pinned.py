@@ -27,6 +27,7 @@ from unittest.mock import patch
 
 import pytest
 
+from _value_types import assert_conforms
 from conftest import bind_chat_stages
 from vaf.core.agent import Agent
 from vaf.tools.base import BaseTool
@@ -164,6 +165,10 @@ def _settle(frames, count, timeout=5.0):
 
 
 def _gate_frames(frames):
+    """The dialog's frames, each read against its declared value types first
+    (tests/_value_types.py)."""
+    for _sid, f in frames:
+        assert_conforms(json.loads(f))
     return [(sid, f) for sid, f in frames
             if json.loads(f).get("type") in ("gate_required", "gate_decision")]
 

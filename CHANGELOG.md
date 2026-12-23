@@ -191,6 +191,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   types and VAF's fields differ, and the generated `web/lib/wsProtocol.ts` carries the room
   shapes for your own UI, with `DeclaredShape` for a state that keeps one of them whole.
   Nothing visible changes (wire contract `1e560097daa6`).
+- The web UI now knows the type of every value VAF declares in the messages it receives over
+  its connection to VAF: using a declared number as text, or a status VAF never sends, fails
+  the web build. The generated `web/lib/wsProtocol.ts` carries these value types for your own
+  UI (`PayloadValueTypes` and `ShapeValueTypes`), the /ws snapshot records them, and a removed
+  or changed one is reported as a break. Nothing visible changes
+  (wire contract `cd3400eb1e1d`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

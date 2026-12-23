@@ -6,9 +6,9 @@
 // The /ws protocol's version, the message types on both sides, the error codes, the
 // declared payload fields of the frames a page rebuilds field by field, the routing
 // stamps, the declared nested objects and the type of one object of a shape
-// (ShapeObject) with the helper for a state that stores one (DeclaredShape), the frame
-// type a /ws listener receives
-// (ServerFrame) and the speakers of a step line.
+// (ShapeObject) with the helper for a state that stores one (DeclaredShape), the value
+// type of every plain declared field (PayloadValueTypes, ShapeValueTypes), the frame
+// type a /ws listener receives (ServerFrame) and the speakers of a step line.
 // The protocol and its version rule: docs/web-ui/WEBUI_WEBSOCKET_FLOW.md, "Message Types".
 
 export const WS_PROTOCOL_VERSION = 1 as const;
@@ -768,25 +768,411 @@ export type DeclaredShape<
         & { [K in Exclude<ShapeField<N>, keyof S>]: never },
 > = S;
 
-// A frame as a /ws listener receives it. The registry declares names, not value types, so
-// every value is a WireValue: a read of a field a declared frame does not carry fails to
-// compile, and checking a value stays the reader's. A declared field may be absent.
+// A frame as a /ws listener receives it. Every plain declared field has its value type
+// (vaf/harness/ws_protocol.py, the `*_FIELD_TYPES` tables). A routing key, a field of an
+// undeclared frame, the elements of a list and an object without a declared shape, and a
+// value passed on as stored stay WireValue. A declared field may be absent.
 export type WireValue = any;
+// The value type of every plain declared field: payload type -> field, and shape -> field.
+export type PayloadValueTypes = {
+    browser_frame_update: {
+        frame: string;
+        timestamp: string;
+        url: string;
+    };
+    browser_interactive_state: {
+        reason: string;
+        resumable: boolean;
+        saving: boolean;
+        status: string;
+        streamPath: string;
+        viewerConnected: boolean;
+    };
+    browser_state: {
+        actions: WireValue[];
+        history: WireValue[];
+        maxSteps: number;
+        status: string;
+        step: number;
+        task: string;
+        url: string;
+        vision: string;
+    };
+    browser_step_update: {
+        line: string;
+    };
+    chat_wait: {
+        eta_ms: number | null;
+        more: boolean;
+        position: number;
+        waited_ms: number;
+    };
+    coder_state: {
+        activity: string;
+        diffs: WireValue;
+        fileTree: WireValue[];
+        git: WireValue;
+        guards: WireValue[];
+        linterOk: boolean;
+        loop: number;
+        phases: WireValue[];
+        projectName: string;
+        projectPath: string;
+        taskProgress: string;
+        tasks: WireValue[];
+    };
+    document_preview_wait: {
+        eta_ms: number | null;
+        name: string;
+        position: number;
+        waited_ms: number;
+    };
+    document_state: {
+        docType: string;
+        format: string;
+        loop: number;
+        placeholders: WireValue[];
+        savePath: string;
+        sections: WireValue[];
+        sectionsHtml: WireValue[];
+        stage: string;
+        title: string;
+        wordsTarget: number;
+    };
+    gate_required: {
+        always_trusts_folder: boolean;
+        args_preview: string;
+        args_preview_neutralized: number;
+        args_preview_redacted: number;
+        args_preview_truncated: boolean;
+        command_categories: WireValue[];
+        cwd: string;
+        gate_id: string;
+        offer_standing: boolean;
+        reason: string;
+        tool: string;
+    };
+    history_update: {
+        autoLoad: boolean;
+        currentStatus: string;
+        isActive: boolean;
+        live: boolean;
+    };
+    learn_state: {
+        batch: number;
+        batchesTotal: number;
+        docName: string;
+        docTag: string;
+        phase: string;
+    };
+    librarian_state: {
+        activity: WireValue[];
+        currentFolder: WireValue | null;
+        drives: WireValue[];
+        entries: WireValue[];
+        readOnly: boolean;
+        root: string;
+        search: WireValue | null;
+        stage: string;
+        topFolders: WireValue[];
+        totalFiles: number;
+        totalFolders: number;
+        totalSize: number;
+    };
+    maintenance_progress: {
+        active: boolean;
+        done: number;
+        error: string;
+        kind: string;
+        pct: number;
+        phase: string;
+        total: number;
+    };
+    model_download_done: {
+        code: string | null;
+        error: string | null;
+        models: WireValue[];
+        success: boolean;
+    };
+    model_download_progress: {
+        bytes_done: number;
+        bytes_total: number;
+        progress_pct: number;
+        repo_id: string;
+        speed_str: string;
+    };
+    research_state: {
+        loop: number;
+        sections: WireValue[];
+        sectionsHtml: WireValue[];
+        sources: WireValue[];
+        stage: string;
+        topic: string;
+        wordsTarget: number;
+    };
+    room_invitation: Record<never, never>;
+    room_invite_candidates: {
+        directory: boolean;
+    };
+    room_task_history: Record<never, never>;
+    room_transcript: {
+        ack: string;
+    };
+    speaker_confirm_pending: {
+        audioPath: string;
+        confirmId: string;
+        question: string;
+        score: number | null;
+    };
+    stt_wait: {
+        eta_ms: number | null;
+        position: number;
+        waited_ms: number;
+    };
+    subagent_update: {
+        agentName: string;
+        code: string;
+        file: string;
+        model: string;
+        presence: string;
+        provider: string;
+        status: string;
+        steps: WireValue[];
+        taskId: string;
+    };
+    voice_call_wait: {
+        eta_ms: number | null;
+        position: number;
+        resource: string;
+        waited_ms: number;
+    };
+    workflow_done: {
+        error: string;
+        success: boolean;
+        workflowId: string;
+    };
+    workflow_error: {
+        code: string;
+        error: string;
+    };
+    workflow_output_stream: {
+        line: string;
+        workflowId: string;
+    };
+    workflow_run_state: {
+        state: string;
+        workflowId: string;
+    };
+    workflow_start: {
+        name: string;
+        steps: WireValue[];
+        workflowId: string;
+    };
+    workflow_update: {
+        progress: number;
+        status: 'failed' | 'running' | 'skipped' | 'success';
+        stepId: string;
+    };
+};
+export type ShapeValueTypes = {
+    app_room_state: {
+        agentName: string;
+        canWrite: boolean;
+        connected: boolean;
+        devices: number;
+        handle: string;
+        reason: string;
+        sessions: WireValue;
+    };
+    chat_wait_place: {
+        eta_ms: number | null;
+        more: boolean;
+        position: number;
+    };
+    history_file: {
+        name: string;
+        path: string;
+        purpose: string;
+        toolId: string;
+    };
+    history_image: {
+        name: string;
+        url: string;
+    };
+    history_message: {
+        content: string;
+        kind: string;
+        role: string;
+        round: number;
+        roundAnswer: boolean;
+        timestamp: string;
+        toolId: string;
+        toolName: string;
+        toolStatus: string;
+        turnId: string;
+    };
+    room_ballot: {
+        choice: string;
+        label: string;
+    };
+    room_invitation_brief: {
+        briefing: string;
+        display: string;
+        expiresAt: number;
+        id: string;
+        role: string;
+    };
+    room_invitation_entry: {
+        acceptedAs: string;
+        decidedAt: number | null;
+        display: string;
+        expiresAt: number;
+        id: string;
+        invitedBy: string;
+        kind: string;
+        mintedAt: number;
+        status: string;
+    };
+    room_invite_account: {
+        expiresAt: number;
+        online: boolean;
+        state: string;
+        username: string;
+    };
+    room_invited: {
+        by: string;
+        expiresAt: number;
+        invitationId: string;
+    };
+    room_line: {
+        code: string;
+        device: string;
+        files: WireValue;
+        id: string;
+        kind: string;
+        label: string;
+        lamport: number;
+        msg: string;
+        peer: string;
+        pending: boolean;
+        reason: string;
+        reply_to: string;
+        resend_of: string;
+        resent: boolean;
+        role: string;
+        seconds: number;
+        state: string;
+        text: string;
+        to: WireValue;
+        toLabel: string;
+        ts: number;
+        verdict: string;
+    };
+    room_member: {
+        can: WireValue;
+        card: WireValue;
+        kind: string;
+        label: string;
+        lease: number;
+        partner: string;
+        partnerLabel: string;
+        peer: string;
+        protected: boolean;
+        role: string;
+        stale: boolean;
+    };
+    room_read_position: {
+        label: string;
+        peer: string;
+        readAt: number;
+        readTo: number;
+    };
+    room_task: {
+        assignee: string;
+        id: string;
+        progress: WireValue;
+        quiet: boolean;
+        reports: number;
+        requester: string;
+        result: string;
+        silentFor: number;
+        status: string;
+        title: string;
+        ts: number;
+    };
+    room_task_record: {
+        assignee: string;
+        id: string;
+        reports: number;
+        requester: string;
+        result: string;
+        started: number;
+        status: string;
+        title: string;
+        ts: number;
+    };
+    room_typing: {
+        kind: string;
+        label: string;
+        peer: string;
+    };
+    room_view: {
+        agentMode: string;
+        agentPeer: string;
+        canInvite: boolean;
+        canManage: boolean;
+        closed: boolean;
+        createdAt: number;
+        id: string;
+        me: string | null;
+        members: number;
+        mission: string;
+        role: string | null;
+        roomId: string;
+        roomKind: string;
+        shared: boolean;
+        title: string;
+        topic: string;
+    };
+    room_vote: {
+        askedBy: string;
+        closed: boolean;
+        deadline: number;
+        everyoneVoted: boolean;
+        id: string;
+        mine: string;
+        options: WireValue;
+        question: string;
+        tally: WireValue;
+        voted: number;
+        waitingFor: WireValue;
+    };
+    room_worker: {
+        done: number | null;
+        started: string;
+        status: string;
+        task: string;
+        total: number | null;
+        type: string;
+    };
+};
 // The value a shape reference types: an object of the shape or null, or a list of them.
 type ShapeValue<R> = R extends `${infer S}[]`
     ? (S extends PayloadShape ? ShapeObject<S>[] : never)
     : R extends PayloadShape ? ShapeObject<R> | null : never;
 type ShapeNested<S extends PayloadShape> = S extends keyof typeof SHAPE_NESTED ? typeof SHAPE_NESTED[S] : Record<never, never>;
-// One object of a shape: a plain field is a WireValue, a nested field may be absent, so a
-// read into it is written with ?. and a read of a key the shape lacks fails to compile.
+// One object of a shape: a plain field has its value type, a nested field may be absent, so
+// a read into it is written with ?. and a read of a key the shape lacks fails to compile.
 export type ShapeObject<S extends PayloadShape> =
-    { [K in Exclude<typeof PAYLOAD_SHAPES[S][number], keyof ShapeNested<S>>]: WireValue }
+    { [K in Exclude<typeof PAYLOAD_SHAPES[S][number], keyof ShapeNested<S>>]: K extends keyof ShapeValueTypes[S] ? ShapeValueTypes[S][K] : never }
     & { [K in keyof ShapeNested<S>]?: ShapeValue<ShapeNested<S>[K]> };
 type NestedShape<T extends PayloadType, K> = T extends keyof typeof PAYLOAD_NESTED
     ? K extends keyof typeof PAYLOAD_NESTED[T] ? typeof PAYLOAD_NESTED[T][K] : never
     : never;
 export type PayloadValue<T extends PayloadType, K extends PayloadField<T>> =
-    [NestedShape<T, K>] extends [never] ? WireValue : ShapeValue<NestedShape<T, K>>;
+    [NestedShape<T, K>] extends [never]
+        ? (K extends keyof PayloadValueTypes[T] ? PayloadValueTypes[T][K] : never)
+        : ShapeValue<NestedShape<T, K>>;
 export type PayloadFrame<T extends PayloadType> = { type: T }
     & { [K in RoutingKey]?: WireValue }
     & { [K in PayloadField<T>]?: PayloadValue<T, K> };

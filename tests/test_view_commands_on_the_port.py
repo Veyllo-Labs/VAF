@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.harness.web_interface as web_interface
+from _value_types import assert_conforms
 from test_agent_events_web_sink import ALICE, BOB, CHAT_A, _agent, _take, web  # noqa: F401 (fixture)
 from vaf.core import agent_events
 from vaf.harness.web_server import SubAgentStreamUpdate, WorkflowUpdate
@@ -286,6 +287,10 @@ def test_each_view_site_sends_the_old_frame(web, world, monkeypatch, site, room)
     with agent_events.producing(_agent()):
         result = run_new()
     after = _take(web)
+    # Every frame a socket got keeps its declared value types (tests/_value_types.py): the
+    # Workflow Runtime panel's step status is one of the four the page knows.
+    for raw in after["a"]:
+        assert_conforms(json.loads(raw))
     for payload in old_frames(result):
         web._push_session_update(CHAT_A, payload)
     before = _take(web)
@@ -491,6 +496,8 @@ def test_the_workflow_runner_publishes_the_panel_frames(workflow_cli, success):
     result = SimpleNamespace(paused=False, success=success, error=None if success else "kaputt",
                              final_output="fertig", outputs={})
     published = workflow_cli.run(result)
+    for event_type, data, _kw in published:
+        assert_conforms(data, event_type)
     chat = {"session_id": "web-chat-w"}
     assert published == [
         ("workflow_start", {"workflowId": "w1", "name": "Tagesbericht",

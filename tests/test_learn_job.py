@@ -26,6 +26,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import vaf.tools.learn_job as lj
+from _value_types import assert_conforms
 from vaf.core.learn_ledger import LearnLedger
 from vaf.tools.learn_job import LearnJobSpec, _learn_batches
 
@@ -302,7 +303,8 @@ _FORBIDDEN_FRAME_KEYS = {"progress", "status", "name", "line", "steps", "file", 
 
 def test_learn_state_frames_carry_safe_keys_only(pdf, rig, monkeypatch):
     """SubAgentStreamUpdate types `progress` as Optional[int] and the bridge
-    swallows ValidationErrors - one bad frame kills the run's whole stream."""
+    swallows ValidationErrors - one bad frame kills the run's whole stream. Every frame keeps
+    the value types `learn_state` declares (tests/_value_types.py)."""
     frames = []
     monkeypatch.setenv("VAF_TASK_ID", "t1")
     monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
@@ -320,6 +322,7 @@ def test_learn_state_frames_carry_safe_keys_only(pdf, rig, monkeypatch):
             f"frame carries a SubAgentStreamUpdate-typed key: {f}"
         for k, v in f.items():
             assert isinstance(v, (int, str)), f"non int/str frame value {k}={v!r}"
+        assert_conforms(f, "learn_state")
     assert frames[-1]["phase"] == "done"
 
 

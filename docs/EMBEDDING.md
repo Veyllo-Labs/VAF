@@ -3428,8 +3428,15 @@ above, and the sink's `gate_required`, whose fields are in the event table of
 producer of the type builds; a producer may send fewer (the confirmation store's fallback
 question has only `gate_id`, `tool` and `reason`, on `/ws` the download frames VAF's web
 server sends for a download it started itself have no `repo_id`, and a download's end on the
-port has no `error` or `code`). Every declared field, of a view or an event, is versioned with
-the `/ws` protocol: a field removed or renamed is a break.
+port has no `error` or `code`). Every declared field, of a view or an event, has a declared
+value type too (the internal `vaf.core.progress.VAF_LIVE_VIEW_FIELD_TYPES` and
+`vaf.core.agent_events.VAF_EVENT_FIELD_TYPES`, from which the name sets are derived; the grammar
+is in [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#version-registry-and-errors)):
+`int` is a number and never a bool, `float` a number, `list` and `dict` a list and an object whose
+inside is described with the view, and `workflow_update`'s `status` one of `failed`, `running`,
+`skipped` and `success`. Every declared field, of a view or an event, is versioned with the
+`/ws` protocol: a field removed or renamed is a break, and so is a changed value type. A field
+may still be absent from an event, whatever its type.
 
 The session view commands (the ten rows from `workflow_start` on) are masked like every
 event, in the process that publishes them: a password the person typed in the chat arrives as

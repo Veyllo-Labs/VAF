@@ -74,7 +74,9 @@ handler for a type it does not know. The export is one lazy ``__getattr__`` bran
 day an embedder ships a view of their own.
 The field declaration is not on the facade either, for the same measured reason: its one
 importer is VAF's own /ws registry (``vaf.harness.ws_protocol``, from which the web UI's
-TypeScript is generated), and no importer outside VAF exists.
+TypeScript is generated), and no importer outside VAF exists. The same holds for the value
+types beside it (``VAF_LIVE_VIEW_FIELD_TYPES``): the names are derived from them, and the
+registry is their one importer too.
 
 THE SECOND HALF OF THIS MODULE ANSWERS A DIFFERENT QUESTION AND TAKES A DIFFERENT ROAD.
 ``set_run_progress`` / ``read_run_progress`` carry "how far along is this run" - two
@@ -109,6 +111,7 @@ from typing import Mapping, Optional
 
 __all__ = [
     "VAF_LIVE_VIEW_TYPES",
+    "VAF_LIVE_VIEW_FIELD_TYPES",
     "VAF_LIVE_VIEW_FIELDS",
     "resolve_ui_session_id",
     "StatePublisher",
@@ -135,55 +138,79 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 })
 
 
-# The payload fields of the live views the web UI rebuilds field by field: exactly the
-# top-level keys each producer builds, no more and no fewer. The routing fields the web
-# interface stamps on (`sessionId`, `roomId`) are not part of it. A field added here must be
-# forwarded by web/app/page.tsx in the same change: tests/test_live_view_wire_types.py fails
-# until the page branch reads it, and for the views whose page state type is a `DeclaredView`
-# against this list (generated into web/lib/wsProtocol.ts by scripts/wire_contract.py: the
-# five Sub-Agent window views and `learn_state`) the web build fails too. A removed or renamed
-# field is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule).
+# The payload fields of the live views the web UI rebuilds field by field, each with its value
+# type: exactly the top-level keys each producer builds, no more and no fewer. The routing
+# fields the web interface stamps on (`sessionId`, `roomId`) are not part of it. A field added
+# here must be forwarded by web/app/page.tsx in the same change: tests/test_live_view_wire_types.py
+# fails until the page branch reads it, and for the views whose page state type is a
+# `DeclaredView` against this list (generated into web/lib/wsProtocol.ts by
+# scripts/wire_contract.py: the five Sub-Agent window views and `learn_state`) the web build
+# fails too. A removed or renamed field is a break of the /ws protocol
+# (vaf/harness/ws_protocol.py, the version rule), and so is a changed value type: a client
+# reads the value as the type says.
+# The value is the field's value type in the /ws grammar (vaf/harness/ws_protocol.py,
+# `VALUE_TYPE_NAMES`): `str`, `int`, `float`, `bool`, `list`, `dict`, `null` and their unions,
+# `json` for a value passed on as stored, a quoted literal for a closed set. A `list`'s elements
+# and a `dict`'s keys have no declared shape yet. Passed on uncoerced, as their source holds
+# them: `document_state`'s `docType`, `format` and `title` (the model's document plan, each with
+# a string default) and `subagent_update`'s `model` and `provider` (the configuration).
 # `browser_interactive_state` is built by `lease_state` (vaf/core/browser_interactive.py),
 # whose result the lease manager both publishes and returns; the web server's direct reply
 # spreads that return, which tests/test_live_view_wire_types.py proves. The page's interactive
 # state is no `DeclaredView`: it is derived from the frame (`active` from `status`, `streamUrl`
 # from `streamPath`), and the generated `ServerFrame` types the branch's reads.
+VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    kind: MappingProxyType(types) for kind, types in {
+        "coder_state": {
+            "activity": "str", "diffs": "dict", "fileTree": "list", "git": "dict",
+            "guards": "list", "linterOk": "bool", "loop": "int", "phases": "list",
+            "projectName": "str", "projectPath": "str", "taskProgress": "str", "tasks": "list",
+        },
+        "research_state": {
+            "loop": "int", "sections": "list", "sectionsHtml": "list", "sources": "list",
+            "stage": "str", "topic": "str", "wordsTarget": "int",
+        },
+        "document_state": {
+            "docType": "str", "format": "str", "loop": "int", "placeholders": "list",
+            "savePath": "str", "sections": "list", "sectionsHtml": "list", "stage": "str",
+            "title": "str", "wordsTarget": "int",
+        },
+        "librarian_state": {
+            "activity": "list", "currentFolder": "dict|null", "drives": "list",
+            "entries": "list", "readOnly": "bool", "root": "str", "search": "dict|null",
+            "stage": "str", "topFolders": "list", "totalFiles": "int", "totalFolders": "int",
+            "totalSize": "int",
+        },
+        "browser_state": {
+            "actions": "list", "history": "list", "maxSteps": "int", "status": "str",
+            "step": "int", "task": "str", "url": "str", "vision": "str",
+        },
+        "learn_state": {
+            "batch": "int", "batchesTotal": "int", "docName": "str", "docTag": "str",
+            "phase": "str",
+        },
+        "browser_frame_update": {"frame": "str", "timestamp": "str", "url": "str"},
+        "browser_step_update": {"line": "str"},
+        # Two feeds under one type: the coder's live editor (`file`, `code`) and a Sub-Agent
+        # window's status line (the chat runner, the spawn in the parent, the research agent's
+        # progress and `vaf subagent run`).
+        "subagent_update": {
+            "agentName": "str", "code": "str", "file": "str", "model": "str",
+            "presence": "str", "provider": "str", "status": "str", "steps": "list",
+            "taskId": "str",
+        },
+        # The hand-driven browser window's lease. `viewerConnected` rides on `active`,
+        # `agent_active` and `error`, `resumable` on a run's end (`stopped`/`agent_done`).
+        "browser_interactive_state": {
+            "reason": "str", "resumable": "bool", "saving": "bool", "status": "str",
+            "streamPath": "str", "viewerConnected": "bool",
+        },
+    }.items()
+})
+
+# The field names alone, derived from the typed table so no name is written twice.
 VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
-    "coder_state": frozenset({
-        "activity", "diffs", "fileTree", "git", "guards", "linterOk", "loop", "phases",
-        "projectName", "projectPath", "taskProgress", "tasks",
-    }),
-    "research_state": frozenset({
-        "loop", "sections", "sectionsHtml", "sources", "stage", "topic", "wordsTarget",
-    }),
-    "document_state": frozenset({
-        "docType", "format", "loop", "placeholders", "savePath", "sections", "sectionsHtml",
-        "stage", "title", "wordsTarget",
-    }),
-    "librarian_state": frozenset({
-        "activity", "currentFolder", "drives", "entries", "readOnly", "root", "search",
-        "stage", "topFolders", "totalFiles", "totalFolders", "totalSize",
-    }),
-    "browser_state": frozenset({
-        "actions", "history", "maxSteps", "status", "step", "task", "url", "vision",
-    }),
-    "learn_state": frozenset({
-        "batch", "batchesTotal", "docName", "docTag", "phase",
-    }),
-    "browser_frame_update": frozenset({"frame", "timestamp", "url"}),
-    "browser_step_update": frozenset({"line"}),
-    # Two feeds under one type: the coder's live editor (`file`, `code`) and a Sub-Agent
-    # window's status line (the chat runner, the spawn in the parent, the research agent's
-    # progress and `vaf subagent run`).
-    "subagent_update": frozenset({
-        "agentName", "code", "file", "model", "presence", "provider", "status", "steps",
-        "taskId",
-    }),
-    # The hand-driven browser window's lease. `viewerConnected` rides on `active`,
-    # `agent_active` and `error`, `resumable` on a run's end (`stopped`/`agent_done`).
-    "browser_interactive_state": frozenset({
-        "reason", "resumable", "saving", "status", "streamPath", "viewerConnected",
-    }),
+    kind: frozenset(types) for kind, types in VAF_LIVE_VIEW_FIELD_TYPES.items()
 })
 
 

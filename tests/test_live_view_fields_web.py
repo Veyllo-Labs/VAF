@@ -14,9 +14,10 @@ program with the app's strict settings, the diagnostics counted per case. Skippe
 or web/node_modules/typescript (the pattern of tests/test_step_line_web.py).
 
 Every /ws listener types its frame as `ServerFrame`: a declared type's member has exactly its
-declared fields and the routing keys, each optional and untyped (`WireValue`), a declared nested
-field its shape or null (`<shape>`) or a list of its shape (`<shape>[]`), and every other
-registered type is open. Inside a shape a plain field is a `WireValue` and a nested field is
+declared fields and the routing keys, each optional, a plain field typed by its declared value
+type (`PayloadValueTypes`) and a routing key a `WireValue`, a declared nested field its shape or
+null (`<shape>`) or a list of its shape (`<shape>[]`), and every other registered type is open.
+Inside a shape a plain field has its value type (`ShapeValueTypes`) and a nested field is
 optional. The `frame_*` cases prove it accepts the reads the page makes and refuses a stray read,
 through an alias too, a stray nested key, an unguarded nested read and a head for a type the
 registry does not know; the `frame_message*` cases do the same for the list of a chat's
@@ -38,7 +39,15 @@ MUTATIONS, each turns the named case red:
   an optional `url` is no `string`), measured with `npx tsc --noEmit -p web`;
 - drop the missing-key half of DeclaredShape (`{ [K in Exclude<ShapeField<N>, keyof S>]: never }`)
   -> `shape_missing`;
-- drop its `never` half for a stray key -> `shape_extra`.
+- drop its `never` half for a stray key -> `shape_extra`;
+- render every value type as `WireValue` -> the four `value_*` error cases and
+  `value_shape_wrong`;
+- drop the `| null` of a value type -> `value_null`;
+- render a literal union as `string` -> `value_literal`.
+
+The `value_*` cases prove a declared value is read as its type: a number read as text or with a
+text method, a value that may be null read as a plain number and a status VAF never sends each
+fail to compile (TS2322, TS2339, TS2322, TS2367), and a read on an undeclared frame stays open.
 
 `DeclaredShape<'<shape>', {...}>` types an object the page stores whole (the room view and its
 parts): exactly the shape's fields, each optional or not as the page needs. The `shape_*` cases
@@ -162,6 +171,43 @@ def _frame_cases() -> dict:
     return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
 
 
+def _value_cases() -> dict:
+    """Case name -> (TypeScript source, the diagnostic codes it must give)."""
+    exact = (
+        "if (data.type === 'coder_state') {\n"
+        "    const loop: number | undefined = data.loop;\n"
+        "    const activity: string | undefined = data.activity;\n"
+        "    const ok: boolean | undefined = data.linterOk;\n"
+        "    const tasks: unknown[] | undefined = data.tasks;\n"
+        "    show([loop, activity, ok, tasks]);\n"
+        "}\n"
+        "if (data.type === 'chat_wait') { const eta: number | null | undefined = data.eta_ms; "
+        "show(eta); }\n"
+        "if (data.type === 'workflow_update') {\n"
+        "    const s: 'failed' | 'running' | 'skipped' | 'success' | undefined = data.status;\n"
+        "    show(s);\n"
+        "}\n"
+        "if (data.type === 'history_update') { const more: boolean | undefined = "
+        "data.chatWait?.more; show(more); }\n")
+    cases = {
+        "value_exact": (exact, []),
+        "value_wrong_method": ("if (data.type === 'coder_state') "
+                               "{ show(data.loop?.toUpperCase()); }\n", [2339]),
+        "value_wrong_assign": ("if (data.type === 'coder_state') "
+                               "{ const s: string | undefined = data.loop; show(s); }\n", [2322]),
+        "value_null": ("if (data.type === 'chat_wait') "
+                       "{ const e: number | undefined = data.eta_ms; show(e); }\n", [2322]),
+        "value_literal": ("if (data.type === 'workflow_update') "
+                          "{ show(data.status === 'completed'); }\n", [2367]),
+        "value_shape_wrong": ("if (data.type === 'history_update') { (data.messages ?? [])"
+                              ".map(m => { const r: string | undefined = m.round; show(r); }); }\n",
+                              [2322]),
+        "undeclared_open": ("if (data.type === 'error') "
+                            "{ const x: number = data.message; show(x.toFixed()); }\n", []),
+    }
+    return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
+
+
 def _view_type(invited: str) -> str:
     """A state type of the whole room object, its two object fields typed by declared shapes."""
     from vaf.harness.ws_protocol import PAYLOAD_SHAPES, SHAPE_NESTED
@@ -215,6 +261,7 @@ def diagnostics(tmp_path_factory) -> dict:
     sources = dict(_cases())
     sources.update({name: source for name, (source, _codes) in _frame_cases().items()})
     sources.update({name: source for name, (source, _codes) in _shape_cases().items()})
+    sources.update({name: source for name, (source, _codes) in _value_cases().items()})
     for name, source in sources.items():
         path = folder / f"{name}.ts"
         path.write_bytes(source.encode("utf-8"))
@@ -267,4 +314,14 @@ def test_the_shape_type_accepts_and_refuses(diagnostics, name) -> None:
     each give one TS2344, and a received room view assigned into a state whose `invited` does
     not allow null one TS2322."""
     expected = _shape_cases()[name][1]
+    assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
+
+
+@pytest.mark.parametrize("name", sorted(_value_cases()))
+def test_the_value_types_accept_and_refuse(diagnostics, name) -> None:
+    """`value_exact` and `undeclared_open` compile; a declared number read as text (TS2322) or
+    with a text method (TS2339), a value that may be null read as a plain number (TS2322), a
+    status the literal union does not hold (TS2367) and a shape's number read as text (TS2322)
+    each give exactly that one diagnostic."""
+    expected = _value_cases()[name][1]
     assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]

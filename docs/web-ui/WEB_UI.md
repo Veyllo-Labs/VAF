@@ -1259,8 +1259,10 @@ the generated `ServerFrame`, checked when the UI is built, not at runtime. For a
 declared payload fields, reading a field VAF does not send or a key a declared nested object does
 not have fails the build, also for an element of a declared list (a message of a chat's history,
 and its images and files); a registered type without declared fields stays open to any read.
-Handling a message type VAF never sends fails the build for every type. Values stay untyped
-(`WireValue`).
+Handling a message type VAF never sends fails the build for every type. The values of declared
+fields are typed too, so reading a declared number as text, or comparing a status with a value
+VAF never sends, fails the build; a routing stamp, a field of an undeclared message and a value
+VAF passes on as it is stored stay open (`WireValue`).
 
 ## Configuration
 

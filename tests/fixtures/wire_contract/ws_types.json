@@ -127,7 +127,7 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects) and routing_keys (the stamps that route a frame to its chat or room) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room) and payload_value_types and shape_value_types (the value type of every plain declared field) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",
@@ -550,6 +550,206 @@
    "type"
   ]
  },
+ "payload_value_types": {
+  "browser_frame_update": {
+   "frame": "str",
+   "timestamp": "str",
+   "url": "str"
+  },
+  "browser_interactive_state": {
+   "reason": "str",
+   "resumable": "bool",
+   "saving": "bool",
+   "status": "str",
+   "streamPath": "str",
+   "viewerConnected": "bool"
+  },
+  "browser_state": {
+   "actions": "list",
+   "history": "list",
+   "maxSteps": "int",
+   "status": "str",
+   "step": "int",
+   "task": "str",
+   "url": "str",
+   "vision": "str"
+  },
+  "browser_step_update": {
+   "line": "str"
+  },
+  "chat_wait": {
+   "eta_ms": "int|null",
+   "more": "bool",
+   "position": "int",
+   "waited_ms": "int"
+  },
+  "coder_state": {
+   "activity": "str",
+   "diffs": "dict",
+   "fileTree": "list",
+   "git": "dict",
+   "guards": "list",
+   "linterOk": "bool",
+   "loop": "int",
+   "phases": "list",
+   "projectName": "str",
+   "projectPath": "str",
+   "taskProgress": "str",
+   "tasks": "list"
+  },
+  "document_preview_wait": {
+   "eta_ms": "int|null",
+   "name": "str",
+   "position": "int",
+   "waited_ms": "int"
+  },
+  "document_state": {
+   "docType": "str",
+   "format": "str",
+   "loop": "int",
+   "placeholders": "list",
+   "savePath": "str",
+   "sections": "list",
+   "sectionsHtml": "list",
+   "stage": "str",
+   "title": "str",
+   "wordsTarget": "int"
+  },
+  "gate_required": {
+   "always_trusts_folder": "bool",
+   "args_preview": "str",
+   "args_preview_neutralized": "int",
+   "args_preview_redacted": "int",
+   "args_preview_truncated": "bool",
+   "command_categories": "list",
+   "cwd": "str",
+   "gate_id": "str",
+   "offer_standing": "bool",
+   "reason": "str",
+   "tool": "str"
+  },
+  "history_update": {
+   "autoLoad": "bool",
+   "currentStatus": "str",
+   "isActive": "bool",
+   "live": "bool"
+  },
+  "learn_state": {
+   "batch": "int",
+   "batchesTotal": "int",
+   "docName": "str",
+   "docTag": "str",
+   "phase": "str"
+  },
+  "librarian_state": {
+   "activity": "list",
+   "currentFolder": "dict|null",
+   "drives": "list",
+   "entries": "list",
+   "readOnly": "bool",
+   "root": "str",
+   "search": "dict|null",
+   "stage": "str",
+   "topFolders": "list",
+   "totalFiles": "int",
+   "totalFolders": "int",
+   "totalSize": "int"
+  },
+  "maintenance_progress": {
+   "active": "bool",
+   "done": "int",
+   "error": "str",
+   "kind": "str",
+   "pct": "float",
+   "phase": "str",
+   "total": "int"
+  },
+  "model_download_done": {
+   "code": "str|null",
+   "error": "str|null",
+   "models": "list",
+   "success": "bool"
+  },
+  "model_download_progress": {
+   "bytes_done": "int",
+   "bytes_total": "int",
+   "progress_pct": "float",
+   "repo_id": "str",
+   "speed_str": "str"
+  },
+  "research_state": {
+   "loop": "int",
+   "sections": "list",
+   "sectionsHtml": "list",
+   "sources": "list",
+   "stage": "str",
+   "topic": "str",
+   "wordsTarget": "int"
+  },
+  "room_invitation": {},
+  "room_invite_candidates": {
+   "directory": "bool"
+  },
+  "room_task_history": {},
+  "room_transcript": {
+   "ack": "str"
+  },
+  "speaker_confirm_pending": {
+   "audioPath": "str",
+   "confirmId": "str",
+   "question": "str",
+   "score": "float|null"
+  },
+  "stt_wait": {
+   "eta_ms": "int|null",
+   "position": "int",
+   "waited_ms": "int"
+  },
+  "subagent_update": {
+   "agentName": "str",
+   "code": "str",
+   "file": "str",
+   "model": "str",
+   "presence": "str",
+   "provider": "str",
+   "status": "str",
+   "steps": "list",
+   "taskId": "str"
+  },
+  "voice_call_wait": {
+   "eta_ms": "int|null",
+   "position": "int",
+   "resource": "str",
+   "waited_ms": "int"
+  },
+  "workflow_done": {
+   "error": "str",
+   "success": "bool",
+   "workflowId": "str"
+  },
+  "workflow_error": {
+   "code": "str",
+   "error": "str"
+  },
+  "workflow_output_stream": {
+   "line": "str",
+   "workflowId": "str"
+  },
+  "workflow_run_state": {
+   "state": "str",
+   "workflowId": "str"
+  },
+  "workflow_start": {
+   "name": "str",
+   "steps": "list",
+   "workflowId": "str"
+  },
+  "workflow_update": {
+   "progress": "int",
+   "status": "'failed'|'running'|'skipped'|'success'",
+   "stepId": "str"
+  }
+ },
  "protocol_version": 1,
  "routing_keys": [
   "roomId",
@@ -866,6 +1066,188 @@
   },
   "room_vote": {
    "ballots": "room_ballot[]"
+  }
+ },
+ "shape_value_types": {
+  "app_room_state": {
+   "agentName": "str",
+   "canWrite": "bool",
+   "connected": "bool",
+   "devices": "int",
+   "handle": "str",
+   "reason": "str",
+   "sessions": "json"
+  },
+  "chat_wait_place": {
+   "eta_ms": "int|null",
+   "more": "bool",
+   "position": "int"
+  },
+  "history_file": {
+   "name": "str",
+   "path": "str",
+   "purpose": "str",
+   "toolId": "str"
+  },
+  "history_image": {
+   "name": "str",
+   "url": "str"
+  },
+  "history_message": {
+   "content": "str",
+   "kind": "str",
+   "role": "str",
+   "round": "int",
+   "roundAnswer": "bool",
+   "timestamp": "str",
+   "toolId": "str",
+   "toolName": "str",
+   "toolStatus": "str",
+   "turnId": "str"
+  },
+  "room_ballot": {
+   "choice": "str",
+   "label": "str"
+  },
+  "room_invitation_brief": {
+   "briefing": "str",
+   "display": "str",
+   "expiresAt": "float",
+   "id": "str",
+   "role": "str"
+  },
+  "room_invitation_entry": {
+   "acceptedAs": "str",
+   "decidedAt": "float|null",
+   "display": "str",
+   "expiresAt": "float",
+   "id": "str",
+   "invitedBy": "str",
+   "kind": "str",
+   "mintedAt": "float",
+   "status": "str"
+  },
+  "room_invite_account": {
+   "expiresAt": "float",
+   "online": "bool",
+   "state": "str",
+   "username": "str"
+  },
+  "room_invited": {
+   "by": "str",
+   "expiresAt": "float",
+   "invitationId": "str"
+  },
+  "room_line": {
+   "code": "str",
+   "device": "str",
+   "files": "json",
+   "id": "str",
+   "kind": "str",
+   "label": "str",
+   "lamport": "int",
+   "msg": "str",
+   "peer": "str",
+   "pending": "bool",
+   "reason": "str",
+   "reply_to": "str",
+   "resend_of": "str",
+   "resent": "bool",
+   "role": "str",
+   "seconds": "int",
+   "state": "str",
+   "text": "str",
+   "to": "json",
+   "toLabel": "str",
+   "ts": "float",
+   "verdict": "str"
+  },
+  "room_member": {
+   "can": "json",
+   "card": "json",
+   "kind": "str",
+   "label": "str",
+   "lease": "float",
+   "partner": "str",
+   "partnerLabel": "str",
+   "peer": "str",
+   "protected": "bool",
+   "role": "str",
+   "stale": "bool"
+  },
+  "room_read_position": {
+   "label": "str",
+   "peer": "str",
+   "readAt": "float",
+   "readTo": "int"
+  },
+  "room_task": {
+   "assignee": "str",
+   "id": "str",
+   "progress": "json",
+   "quiet": "bool",
+   "reports": "int",
+   "requester": "str",
+   "result": "str",
+   "silentFor": "float",
+   "status": "str",
+   "title": "str",
+   "ts": "float"
+  },
+  "room_task_record": {
+   "assignee": "str",
+   "id": "str",
+   "reports": "int",
+   "requester": "str",
+   "result": "str",
+   "started": "float",
+   "status": "str",
+   "title": "str",
+   "ts": "float"
+  },
+  "room_typing": {
+   "kind": "str",
+   "label": "str",
+   "peer": "str"
+  },
+  "room_view": {
+   "agentMode": "str",
+   "agentPeer": "str",
+   "canInvite": "bool",
+   "canManage": "bool",
+   "closed": "bool",
+   "createdAt": "float",
+   "id": "str",
+   "me": "str|null",
+   "members": "int",
+   "mission": "str",
+   "role": "str|null",
+   "roomId": "str",
+   "roomKind": "str",
+   "shared": "bool",
+   "title": "str",
+   "topic": "str"
+  },
+  "room_vote": {
+   "askedBy": "str",
+   "closed": "bool",
+   "deadline": "float",
+   "everyoneVoted": "bool",
+   "id": "str",
+   "mine": "str",
+   "options": "json",
+   "question": "str",
+   "tally": "json",
+   "voted": "int",
+   "waitingFor": "json"
+  },
+  "room_worker": {
+   "done": "int|null",
+   "started": "str",
+   "status": "str",
+   "task": "str",
+   "total": "int|null",
+   "type": "str"
   }
  },
  "websocket_paths": [

@@ -843,11 +843,12 @@ def test_the_snapshot_carries_the_declared_fields(built):
                   "    : R extends PayloadShape ? ShapeObject<R> | null : never;\n",
                   "export type ShapeObject<S extends PayloadShape> =\n"
                   "    { [K in Exclude<typeof PAYLOAD_SHAPES[S][number], keyof ShapeNested<S>>]: "
-                  "WireValue }\n"
+                  "K extends keyof ShapeValueTypes[S] ? ShapeValueTypes[S][K] : never }\n"
                   "    & { [K in keyof ShapeNested<S>]?: ShapeValue<ShapeNested<S>[K]> };\n",
                   "export type PayloadValue<T extends PayloadType, K extends PayloadField<T>> =\n"
-                  "    [NestedShape<T, K>] extends [never] ? WireValue : "
-                  "ShapeValue<NestedShape<T, K>>;\n"):
+                  "    [NestedShape<T, K>] extends [never]\n"
+                  "        ? (K extends keyof PayloadValueTypes[T] ? PayloadValueTypes[T][K] : never)\n"
+                  "        : ShapeValue<NestedShape<T, K>>;\n"):
         assert f"\n{block}" in text, block
     for line in ("export type WireValue = any;",
                  "export type ShapeObject<S extends PayloadShape> =",
@@ -992,7 +993,14 @@ _NESTING_REGISTRY = {"protocol_version": 1, "client_types": ["chat"],
                      "payload_nested": {"history_update": {"chatWait": "chat_wait_place",
                                                            "messages": "history_message[]"}},
                      "shape_nested": {"history_message": {"files": "history_file[]"}},
-                     "routing_keys": ["roomId", "sessionId"]}
+                     "routing_keys": ["roomId", "sessionId"],
+                     "payload_value_types": {"history_update": {}},
+                     "shape_value_types": {"chat_wait_place": {"eta_ms": "int|null",
+                                                               "more": "bool", "position": "int"},
+                                           "history_message": {"role": "str"},
+                                           "history_file": {"path": "str"}},
+                     "value_type_names": ["str", "int", "float", "bool", "list", "dict", "json",
+                                          "null"]}
 
 
 @pytest.mark.parametrize("change,match", [
@@ -1120,3 +1128,163 @@ def test_the_acceptance_text_names_every_step():
         assert needle in wire.HOW_TO_ACCEPT, needle
     wire.HOW_TO_ACCEPT.encode("ascii")
     wire.WS_LEGEND.encode("ascii")
+
+
+def test_the_snapshot_carries_the_value_types(built):
+    """The value type of every plain declared field is in ws_types.json (so a change of it
+    changes the digest) and in the TypeScript, one owner per block and one field per line,
+    sorted, each rendered from its token; a nested field has none there (its shape reference is
+    its type). MUTATIONS: hand-edit `loop` of coder_state to `str` in ws_types.json - red;
+    render the fields of a block unsorted and write the file alike - red; drop
+    `value_type_names` from the child's dump - red."""
+    from vaf.harness.ws_protocol import (PAYLOAD_FIELD_TYPES, PAYLOAD_NESTED,
+                                         PAYLOAD_SHAPE_TYPES, SHAPE_NESTED, VALUE_TYPE_NAMES)
+    payload = {kind: {field: token for field, token in sorted(types.items())
+                      if field not in PAYLOAD_NESTED.get(kind, {})}
+               for kind, types in sorted(PAYLOAD_FIELD_TYPES.items())}
+    shapes = {shape: {field: token for field, token in sorted(types.items())
+                      if field not in SHAPE_NESTED.get(shape, {})}
+              for shape, types in sorted(PAYLOAD_SHAPE_TYPES.items())}
+    assert payload["coder_state"]["loop"] == "int" and "chatWait" not in payload["history_update"]
+    for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
+        assert source["payload_value_types"] == payload
+        assert source["shape_value_types"] == shapes
+    assert built[wire.REGISTRY]["value_type_names"] == list(VALUE_TYPE_NAMES)
+    assert list(wire.VALUE_TYPE_TS) == list(VALUE_TYPE_NAMES), (
+        "scripts/wire_contract.py renders another grammar than vaf/harness/ws_protocol.py "
+        "declares (VALUE_TYPE_TS against VALUE_TYPE_NAMES)")
+    generated = TS_FILE.read_text(encoding="ascii")
+    for name, table in (("PayloadValueTypes", payload), ("ShapeValueTypes", shapes)):
+        block = f"export type {name} = {{\n"
+        for owner, types in table.items():
+            if not types:
+                block += f"    {owner}: Record<never, never>;\n"
+                continue
+            block += f"    {owner}: {{\n" + "".join(
+                f"        {field}: {wire.value_type_ts(owner, field, token)};\n"
+                for field, token in types.items()) + "    };\n"
+        block += "};\n"
+        assert f"\n{block}" in generated, f"the {name} block is not rendered as the registry declares"
+    order = [generated.index(head) for head in (
+        "export type WireValue = any;", "export type PayloadValueTypes",
+        "export type ShapeValueTypes", "export type ShapeObject<")]
+    assert order == sorted(order)
+    # The literal union is rendered as literals, a null alternative as null.
+    assert "        status: 'failed' | 'running' | 'skipped' | 'success';\n" in generated
+    assert "        eta_ms: number | null;\n" in generated
+
+
+def test_a_changed_value_type_is_breaking():
+    """A client reads a value as its declared type says, so a removed value type and a changed
+    one (a narrowing included) are breaks; an added one is listed. MUTATIONS: drop the
+    payload_value_types. branch from the breaking check - red; drop the shape_value_types.
+    branch - red; hand-write the legend without shape_value_types - red."""
+    ws = {"note": "n", "websocket_paths": ["/ws"], "client_to_server": ["a"],
+          "server_to_client": {"handled_by_the_web_ui": ["s"], "handled_without_a_sender": [],
+                               "sent_without_a_handler": []},
+          "protocol_version": 1, "error_codes": ["access_denied"],
+          "payload_value_types": {"chat_wait": {"eta_ms": "int|null", "position": "int"}},
+          "shape_value_types": {"chat_wait_place": {"eta_ms": "int|null", "more": "bool"}}}
+    changed = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_value_types": {"chat_wait": {"eta_ms": "int", "position": "int"}}})
+    assert changed.startswith("BREAKING: ") and (
+        "payload_value_types.chat_wait: removed eta_ms:int|null" in changed) and (
+        "payload_value_types.chat_wait: added eta_ms:int" in changed)
+    removed = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_value_types": {"chat_wait_place": {"eta_ms": "int|null"}}})
+    assert removed.startswith("BREAKING: ") and (
+        "shape_value_types.chat_wait_place: removed more:bool" in removed)
+    shape_changed = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_value_types": {"chat_wait_place": {"eta_ms": "int|null", "more": "str"}}})
+    assert shape_changed.startswith("BREAKING: ")
+    added = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_value_types": {"chat_wait": {"eta_ms": "int|null", "position": "int",
+                                                    "waited_ms": "int"}}})
+    assert not added.startswith("BREAKING") and (
+        "payload_value_types.chat_wait: added waited_ms:int" in added)
+    for name in ("payload_value_types.<type>", "shape_value_types.<shape>", "field:type"):
+        assert name in wire.WS_LEGEND, (
+            f"WS_LEGEND (scripts/wire_contract.py) does not explain {name!r}; add it to the legend")
+    for name in ("payload_value_types", "shape_value_types"):
+        assert name in wire.NOTE, f"NOTE (scripts/wire_contract.py) does not name {name}"
+
+
+@pytest.mark.parametrize("token,ts", [
+    ("str", "string"), ("int", "number"), ("float", "number"), ("bool", "boolean"),
+    ("list", "WireValue[]"), ("dict", "WireValue"), ("json", "WireValue"), ("null", "null"),
+    ("int|null", "number | null"), ("dict|null", "WireValue | null"),
+    ("'failed'|'running'", "'failed' | 'running'"), ("'a_b-1'|str|null", "'a_b-1' | string | null"),
+    ("str|int|float", None), ("list|dict", "WireValue[] | WireValue"),
+])
+def test_a_value_type_renders_as_typescript(token, ts):
+    """Each name of the grammar and each canonical union, rendered; `str|int|float` is refused
+    (never int and float together)."""
+    if ts is None:
+        with pytest.raises(wire.ExtractorError, match="float admits an int"):
+            wire.value_type_ts("o", "f", token)
+    else:
+        assert wire.value_type_ts("o", "f", token) == ts
+
+
+def _typed(**change):
+    registry = json.loads(json.dumps(_NESTING_REGISTRY))
+    for key, value in change.items():
+        registry[key] = value
+    return registry
+
+
+_PLACE = {"eta_ms": "int|null", "more": "bool", "position": "int"}
+
+
+@pytest.mark.parametrize("change,match", [
+    ({"shape_value_types": {"chat_wait_place": {"eta_ms": "int|null", "more": "bool"},
+                            "history_message": {"role": "str"}, "history_file": {"path": "str"}}},
+     "chat_wait_place.position without a value type"),
+    ({"payload_value_types": {"history_update": {"since": "int"}}}, "history_update.since, which"),
+    ({"payload_value_types": {"history_update": {"chatWait": "dict"}}}, "a nested field"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": "str",
+                                                                           "files": "list"},
+                            "history_file": {"path": "str"}}}, "a nested field"),
+    ({"payload_value_types": {"history_update": {}, "chat_wait": {"position": "int"}}},
+     "declares no fields"),
+    ({"shape_value_types": {"chat_wait_place": {**_PLACE, "eta_ms": "null|int"},
+                            "history_message": {"role": "str"}, "history_file": {"path": "str"}}},
+     "canonical form 'int|null'"),
+    ({"shape_value_types": {"chat_wait_place": {**_PLACE, "position": "int|int"},
+                            "history_message": {"role": "str"}, "history_file": {"path": "str"}}},
+     "canonical form"),
+    ({"shape_value_types": {"chat_wait_place": {**_PLACE, "position": "int|float"},
+                            "history_message": {"role": "str"}, "history_file": {"path": "str"}}},
+     "float admits an int"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": "Str"},
+                            "history_file": {"path": "str"}}}, "'Str' is none of"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": "'a b'"},
+                            "history_file": {"path": "str"}}}, "no quoted literal"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE,
+                            "history_message": {"role": "'user'|'assistant'"},
+                            "history_file": {"path": "str"}}}, "canonical form"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": "json|null"},
+                            "history_file": {"path": "str"}}}, "stands alone"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": 7},
+                            "history_file": {"path": "str"}}}, "no value type"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": ""},
+                            "history_file": {"path": "str"}}}, "no value type"),
+    ({"payload_shapes": {"chat_wait_place": ["eta_ms", "more", "position"],
+                         "history_message": ["files", "role"], "history_file": ["path"],
+                         "list": ["x"]},
+      "shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": "str"},
+                            "history_file": {"path": "str"}, "list": {"x": "str"}}},
+     "a name of the value-type grammar"),
+    ({"value_type_names": ["str", "int", "float", "bool", "list", "dict", "json", "null",
+                           "date"]}, "grammar names"),
+], ids=["missing", "undeclared", "nested_frame", "nested_shape", "owner", "order", "duplicate",
+        "int_float", "unknown", "literal_chars", "literal_order", "json_union", "not_text",
+        "empty", "shape_named_list", "grammar_drift"])
+def test_the_typescript_refuses_a_value_type_it_cannot_carry(change, match):
+    """Every plain declared field has exactly one value type in the grammar's canonical form, a
+    nested field none (its shape reference is its type), no shape is named like a grammar name,
+    and the generator renders the grammar the registry declares. The valid registry renders.
+    MUTATION: drop each check in render_ts or value_type_ts - red."""
+    wire.render_ts(_NESTING_REGISTRY)
+    with pytest.raises(wire.ExtractorError, match=match):
+        wire.render_ts(_typed(**change))

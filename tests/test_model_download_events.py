@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from _value_types import assert_conforms
 from vaf.core import agent_events
 from vaf.core import model_download_state as mds
 from vaf.core.model_download_state import MODEL_DOWNLOAD
@@ -27,12 +28,18 @@ from timing import wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
 _PROGRESS_KEYS = ["repo_id", "progress_pct", "bytes_done", "bytes_total", "speed_str"]
+# The one end event off its declared value types, a fixture's: `succeeded` returning 1 proves
+# the value goes out as returned, while the one real caller hands `local.is_file` (a bool,
+# vaf/core/backend.py).
+_FIXTURE_VALUES = ({"success": 1},)
 
 
 @pytest.fixture
 def heard(monkeypatch):
     """The download events this process's listeners hear, the other listeners left out; the
-    progress thread polls every 10 ms."""
+    progress thread polls every 10 ms. Every event heard keeps its declared value types
+    (tests/_value_types.py), checked when the test is done (a listener's raise would be logged
+    and skipped), except a fixture's value in `_FIXTURE_VALUES`."""
     events = []
     monkeypatch.setattr(agent_events, "_listeners", ())
     agent_events.add_event_listener(
@@ -41,6 +48,9 @@ def heard(monkeypatch):
     monkeypatch.setattr(mds, "start_download_progress", lambda: real(poll_seconds=0.01))
     yield events
     MODEL_DOWNLOAD.finish()
+    for event in events:
+        if event.data not in _FIXTURE_VALUES:
+            assert_conforms(event.data, event.type)
 
 
 def _wait_for(predicate, seconds=2.0):

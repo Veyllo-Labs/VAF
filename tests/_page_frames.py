@@ -5,7 +5,8 @@
 
 Two halves of one contract written in two languages: a producer under vaf/ builds a frame's
 payload, and page.tsx copies it key by key from `data`, typed by the generated `ServerFrame`
-(web/lib/wsProtocol.ts), whose values are untyped. The type refuses a stray read; a dropped read
+(web/lib/wsProtocol.ts), whose values have their declared types. The type refuses a stray read
+and a value read as another type; a dropped read
 is seen only here, so a key a producer adds and the page does not carry is no error anywhere
 else. The guards that pin both halves to the declared
 payload fields (tests/test_live_view_wire_types.py for the live views,
@@ -703,6 +704,14 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=f
     literal it copies; and a type held in a name (`{"type": _KIND}`, `kind = "<kind>";
     publish(None, kind, payload)`) is not recognised as the kind at all."""
     return _scan(kind, *_args(not_producers, files, builders, proven_spreads))[:2]
+
+
+def frame_producer_values(kind: str, not_producers=frozenset(), files=None,
+                          builders=frozenset(), proven_spreads=None) -> tuple:
+    """The value of every key the scan of `kind` read (``frame_producers``' sites, the keys
+    stored into them later and the builders their spreads follow), as `(where, file, key, value
+    node)`: what a guard of the declared value types reads a producer's expression from."""
+    return _scan(kind, *_args(not_producers, files, builders, proven_spreads))[4]
 
 
 def followed_builders(kind: str, not_producers=frozenset(), files=None,

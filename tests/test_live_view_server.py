@@ -468,96 +468,37 @@ def test_tool_update_names_its_turn(monkeypatch):
     assert sent[0]["turnId"] == "t7"
 
 
-def _turn_left_events(monkeypatch):
-    """The `turn_left_queue` events the process's listeners hear, from now on, with the
-    listeners this test did not add left out."""
+def test_a_dropped_message_is_not_replayed_while_a_later_turn_runs(world, monkeypatch):
+    """Two messages wait, a Stop drops them, and the chat's next message runs: a view that
+    opens the chat then gets that prompt alone. MEASURED BEFORE: the dropped prompts stood in
+    the replay as unanswered messages. The listener hears the real queue. MUTATION: announce
+    no dropped turn (`stop_chat`) - red."""
+    import vaf
     from vaf.core import agent_events
-    heard = []
-    monkeypatch.setattr(agent_events, "_listeners", ())
-    agent_events.add_event_listener(
-        lambda e: heard.append(e) if e.type == "turn_left_queue" else None)
-    return heard
+    from vaf.core.session import SessionManager
+    from vaf.core.task_queue import TaskQueue
+    from vaf.harness import web_interface
+    server = world
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: server.manager)
+    queue = TaskQueue()
 
-
-def test_every_exit_of_a_web_turn_tells_the_record(monkeypatch):
-    """The runner's queue wrapper publishes `turn_left_queue` for the turn's chat, once per
-    exit and synchronously before the queue's own task_done: with the task, without it
-    (several exits call it bare), and a messenger turn, which writes to its chat's record
-    like a web turn. A task without a chat publishes nothing.
-    MUTATION: no publish in the wrapper - red; forget the handed-out task - red; skip
-    messenger turns again - red; publish after the queue's task_done - red."""
-    from vaf.core import headless_runner as hr
-    from vaf.core.task_queue import AgentTask
-    heard = _turn_left_events(monkeypatch)
-
-    class _Q:
-        def __init__(self, tasks):
-            self.tasks, self.done = list(tasks), []
-
-        def get(self):
-            return self.tasks.pop(0) if self.tasks else None
-
-        def task_done(self, task=None):
-            self.done.append((task, len(heard)))
-
-    web = AgentTask(session_id="A", input_text="hi", source="web")
-    web2 = AgentTask(session_id="B", input_text="hi", source="web")
-    tg = AgentTask(session_id="telegram_1", input_text="hi", source="telegram")
-    chatless = AgentTask(session_id="", input_text="hi", source="web")
-    inner = _Q([web, web2, tg, chatless])
-    q = hr._TurnEndingQueue(inner)
-    assert q.get() is web
-    q.task_done()                       # a bare exit
-    q.get()
-    q.task_done(task=web2)              # an exit that names it
-    q.get()
-    q.task_done()                       # a messenger turn writes to its chat's record too
-    q.get()
-    q.task_done()                       # no chat, no record
-    assert [(e.session_id, e.data) for e in heard] == [
-        ("A", {"turnId": web.turn_id}), ("B", {"turnId": web2.turn_id}),
-        ("telegram_1", {"turnId": tg.turn_id})]
-    # Each event was heard before the queue's own task_done of its turn ran.
-    assert [n for _, n in inner.done] == [1, 2, 3, 3]
-
-
-def test_the_turn_end_is_stamped_from_the_task_not_the_thread(monkeypatch):
-    """The cross-channel drop and the revoked-account drop end a turn before bind_turn
-    declares it, so the runner thread still names the previous turn's account, turn and
-    room. The event's stamp is the task's chat and turn, with no account and no room.
-    MUTATION: publish through publish_declared again (stamp from the thread) - red."""
-    import contextvars
-    from vaf.core import headless_runner as hr
-    from vaf.core.log_helper import set_log_scope
-    from vaf.core.subagent_ipc import set_current_room_id, set_current_turn_id
-    from vaf.core.task_queue import AgentTask
-    heard = _turn_left_events(monkeypatch)
-
-    class _Q:
-        def __init__(self, task):
-            self.task = task
-
-        def get(self):
-            return self.task
-
-        def task_done(self, task=None):
-            pass
-
-    chat_a = AgentTask(session_id="A", input_text="hi", source="web")
-
-    def _exit_with_stale_declarations():
-        set_log_scope("ef56ab78-bbbb")          # the previous turn's account
-        set_current_turn_id("turn-of-b")
-        set_current_room_id("room-of-b")
-        q = hr._TurnEndingQueue(_Q(chat_a))
-        q.get()
-        q.task_done(task=chat_a)                # the exit names the task
-        q.get()
-        q.task_done()                           # and the bare one
-
-    contextvars.copy_context().run(_exit_with_stale_declarations)
-    assert [(e.session_id, e.user_scope_id, e.turn_id, e.room_id, e.data) for e in heard] == [
-        ("A", None, chat_a.turn_id, None, {"turnId": chat_a.turn_id})] * 2
+    def _ask(text):
+        task = queue.add(SID, text)
+        server.manager.live_view.set_prompt(SID, task.turn_id, server._prompt_entry(
+            text, "2026-01-01T10:00:00", []), owner=BOB)
+        return task
+    _ask("one dropped")
+    _ask("two dropped")
+    assert vaf.stop_session(SID)["dropped"] == 2
+    four = _ask("four")
+    assert queue.get(timeout=0, worker_id="w1") is four
+    loaded = SessionManager(storage_dir=str(server.session_mgr.storage_dir)).load(SID)
+    shown = server._live_history_update(loaded, SID)["messages"]
+    assert [m["content"] for m in shown if m.get("turnId")] == ["four"]
+    queue.task_done(worker_id="w1")
+    assert not [m for m in server._live_history_update(loaded, SID)["messages"] if m.get("turnId")]
 
 
 def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
@@ -574,40 +515,6 @@ def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
     hr.refuse_turn_without_backend(task, "no model", mgr)
     asked = [m for m in mgr.load("green123456").messages if m.role == "user"][0]
     assert asked.metadata[TURN_ID_KEY] == "t5"
-
-
-def test_a_system_command_does_not_touch_the_record(monkeypatch):
-    """A system command is no chat turn: nothing is published for it.
-    MUTATION: drop the system-command check from the wrapper - red."""
-    from vaf.core import headless_runner as hr
-    from vaf.core.task_queue import SYSTEM_COMMAND_PREFIX, SYSTEM_SESSION_ID, AgentTask
-    left = _turn_left_events(monkeypatch)
-    monkeypatch.setattr(hr, "is_system_command", lambda task: task.input_text.startswith(SYSTEM_COMMAND_PREFIX))
-
-    class _Q:
-        def get(self):
-            return AgentTask(session_id=SYSTEM_SESSION_ID, input_text=SYSTEM_COMMAND_PREFIX + "LOAD_SESSION:x",
-                             source="web")
-
-        def task_done(self, task=None):
-            pass
-    q = hr._TurnEndingQueue(_Q())
-    q.get()
-    q.task_done()
-    assert left == []
-
-
-def test_no_runner_exit_bypasses_the_queue_wrapper():
-    """Every task_done in the runner goes through `tq` (the wrapper), never around it.
-    MUTATION: call tq._queue.task_done at one exit - red."""
-    import re
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
-    cls = src[src.index("class _TurnEndingQueue"):src.index("def run_headless_agent(")]
-    rest = src.replace(cls, "")
-    calls = re.findall(r"([\w.\]\)]+)\.task_done\(", rest)
-    assert calls and set(calls) == {"tq"}, calls
-    assert "tq = _TurnEndingQueue(TaskQueue())" in src
 
 
 # ── the socket says whose it is ──────────────────────────────────────────────────

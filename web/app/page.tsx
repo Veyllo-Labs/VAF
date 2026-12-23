@@ -33,7 +33,7 @@ import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/l
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
-import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, repeatsTurnEnd, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -3452,6 +3452,8 @@ function VAFDashboardContent() {
         statusMessage: string;
         loadingMessageId: number | null;
     }>>({});
+    // The turn that ended last in each chat, by its message_complete (repeatsTurnEnd).
+    const lastEndedTurnRef = useRef<Record<string, string>>({});
     // Chat history is being fetched (load_session) and nothing is cached to show meanwhile.
     // Starts TRUE: on a fresh load the newest chat is auto-loaded from the first session_list,
     // past handleSessionSwitch, so until its history_update the message area is a chat on its
@@ -5821,7 +5823,7 @@ function VAFDashboardContent() {
                     // Exception: events that intentionally target other sessions must pass
                     // through so the UI can react (show an unread badge, append proactive
                     // automation results, etc.) instead of being silently dropped.
-                    // message_complete / generation_stopped / the attachment index family are
+                    // message_complete / generation_stopped / turn_left_queue / the attachment index family are
                     // whitelisted because their handlers do per-session BOOKKEEPING first and
                     // gate every visible mutation on the active session themselves. Dropping
                     // them here is what froze sessionLoadingStates at "generating" forever:
@@ -5834,6 +5836,7 @@ function VAFDashboardContent() {
                         data.type === 'agent_message_append' ||
                         data.type === 'message_complete' ||
                         data.type === 'generation_stopped' ||
+                        data.type === 'turn_left_queue' ||
                         data.type === 'attachment_indexing' ||
                         data.type === 'attachment_indexed' ||
                         data.type === 'attachment_index_error' ||
@@ -6601,9 +6604,17 @@ function VAFDashboardContent() {
                             loadingMessageId: null
                         };
                     }
+                    // A second, empty end of the turn that ended last in this chat (the server
+                    // corrected its answer by calling a tool): the bookkeeping runs, but it is
+                    // no new reply, so it makes no sound, no reaction and no unread mark.
+                    const repeatedEnd = repeatsTurnEnd(
+                        data.sessionId ? lastEndedTurnRef.current[data.sessionId] : undefined, data.turnId, data.content);
+                    if (data.sessionId && typeof data.turnId === 'string' && data.turnId) {
+                        lastEndedTurnRef.current[data.sessionId] = data.turnId;
+                    }
                     const activeSessionId = currentSessionIdRef.current;
                     const completeIsActiveSession = !data.sessionId || data.sessionId === activeSessionId;
-                    if (!completeIsActiveSession) {
+                    if (!completeIsActiveSession && !repeatedEnd) {
                         // A chat the user is not looking at finished its turn: mark it
                         // unread so the sidebar says so, and change nothing on screen.
                         setUnreadSessions(prev => new Set(prev).add(data.sessionId));
@@ -6630,8 +6641,9 @@ function VAFDashboardContent() {
                             const finalContent = String(data.content ?? '')
                                 || (messagesRef.current.filter(m => m.role === 'assistant').pop()?.content ?? '');
                             const lastCh = parseThinkBlocks(finalContent).answer.trim().slice(-1);
-                            if (!data.replay && lastCh === '?') fireAgentReaction('permission', 3000);
-                            else if (!data.replay && lastCh === '!') fireAgentReaction('exclaim', 3000);
+                            const reacts = !data.replay && !repeatedEnd;
+                            if (reacts && lastCh === '?') fireAgentReaction('permission', 3000);
+                            else if (reacts && lastCh === '!') fireAgentReaction('exclaim', 3000);
                         } catch { /* cosmetic only */ }
                         // The turn is over, so its answer exists: everything still waiting
                         // for THIS turn can be placed now. Chips waiting for another turn
@@ -6665,7 +6677,7 @@ function VAFDashboardContent() {
                     // Active session only - this event now crosses the session filter for
                     // bookkeeping, and a background chat finishing must not ding this one.
                     // Use same-origin relative URL so it works through HTTPS proxy (no mixed content)
-                    if (completeIsActiveSession && !data.replay) try {
+                    if (completeIsActiveSession && !data.replay && !repeatedEnd) try {
                         const soundUrl = '/sounds/tts01.mp3';
                         const audio = new Audio(soundUrl);
                         audio.volume = 0.6;
@@ -6687,6 +6699,29 @@ function VAFDashboardContent() {
                                 type: 'speak',
                                 text: data.content
                             }));
+                        }
+                    }
+                }
+                else if (data.type === 'turn_left_queue') {
+                    // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
+                    // tests/test_frame_payload_fields.py fails when one is not read here, except the
+                    // fields named in PAGE_UNREAD (tests/_page_frames.py).
+                    // `dropped`: a Stop (another client's too) took a waiting turn out of the line,
+                    // so it will never run and no other frame says so. This chat waits for nothing
+                    // any more: its place, its loader and its stop button go, and nothing else
+                    // happens, because nothing was answered. False is a turn that ran:
+                    // message_complete ended it already, and by now the next message may be sent.
+                    if (data.dropped === true && data.sessionId) {
+                        clearChatWait(data.sessionId);
+                        sessionLoadingStates.current[data.sessionId] = {
+                            loading: false,
+                            isGenerating: false,
+                            statusMessage: '',
+                            loadingMessageId: null
+                        };
+                        if (data.sessionId === currentSessionIdRef.current) {
+                            setLoading(false);
+                            setIsGenerating(false);
                         }
                     }
                 }
@@ -6734,6 +6769,7 @@ function VAFDashboardContent() {
                     // A chat that left the list (deleted) keeps no "generating" flag: nothing
                     // would ever end it, and it would hold a protocol reload.
                     dropUnlisted(sessionLoadingStates.current, data.sessions as Session[], activeSessionId);
+                    dropUnlisted(lastEndedTurnRef.current, data.sessions as Session[], activeSessionId);
 
                     // A room that has left the list is a room nobody can still take
                     // part in - closed, or left. Keeping its view open would leave the

@@ -245,9 +245,10 @@ def test_a_running_chats_transcript_is_drawn_with_its_replay():
 QUIET_GUARDS = [
     # message_complete of a turn that ended but is not stored yet: no sound, no read-out,
     # no reaction
-    "if (completeIsActiveSession && !data.replay) try {",
+    "if (completeIsActiveSession && !data.replay && !repeatedEnd) try {",
     "if (completeIsActiveSession && !data.replay && configRef.current.tts_auto_speak",
-    "if (!data.replay && lastCh === '?') fireAgentReaction('permission', 3000);",
+    "const reacts = !data.replay && !repeatedEnd;",
+    "if (reacts && lastCh === '?') fireAgentReaction('permission', 3000);",
     # tool_update: no hold timer, no reaction, no cursor
     "if (data.replay || elapsed >= TOOL_ANIM_MIN_MS) release();",
     "if (!data.replay && (subType === 'end' || subType === 'error')) {",
@@ -647,6 +648,150 @@ def test_an_unconfirmed_artifact_edit_counts_for_a_bounded_time():
     })()""")
     assert out == {"W": 30000, "fresh": True, "expired": False, "confirmed": False,
                    "clockBack": False}
+
+
+# ── a turn that was dropped, and a turn that ends twice ────────────────────────────────────
+
+CALL = ROOT / "web" / "components" / "VoiceCallLayer.tsx"
+
+
+def test_only_an_empty_second_end_repeats():
+    """The pure rule. MUTATION: call every empty end a repeated one (a draft, a failed turn) -
+    red; call a second end with text repeated - red."""
+    rows = [("t1", "t1", "", True), ("t1", "t1", "  \n", True), ("t1", "t1", None, True),
+            ("t1", "t1", "Corrected.", False), (None, "t1", "", False), ("t1", "t2", "", False),
+            ("t1", None, "", False), (None, None, "", False), ("", "", "", False)]
+    for last, turn, content, repeated in rows:
+        last_js = "undefined" if last is None else json.dumps(last)
+        out = _run(LIVE, f"m.repeatsTurnEnd({last_js}, {json.dumps(turn)}, {json.dumps(content)})")
+        assert out is repeated, (last, turn, content)
+
+
+def _run_branches(path: Path, start: str, end: str, frames, known: str):
+    """The `else if` branches of a /ws listener from `start` up to `end`, the file's own code
+    transpiled and run on `frames`. Every name the code uses that `known` (a JS object
+    expression) does not define is a function that records its call, so nothing the code does
+    to the page goes unseen. Returns, per frame, what was called, and `known`'s `state`."""
+    src = path.read_text(encoding="utf-8")
+    code = src[src.index(start):src.index(end)]
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const code = JSON.parse(process.argv[2]), frames = JSON.parse(process.argv[3]);"
+        "const js = ts.transpileModule('function handle(data: any) { if (false) {} ' + code + '}',"
+        " {compilerOptions: {target: ts.ScriptTarget.ES2019}}).outputText;"
+        "let calls = [];"
+        "const known = (" + known + ");"
+        "const env = new Proxy(known, {"
+        " has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),"
+        " get: (t, k) => k === Symbol.unscopables ? undefined : k in t ? t[k]"
+        "   : (...a) => { calls.push([k, ...a.map(x => typeof x === 'function' ? 'fn' : x)]); }});"
+        "const handle = new Function('env', 'with (env) {' + js + '; return handle; }')(env);"
+        "const out = frames.map(f => { calls = []; handle(f); return calls; });"
+        "process.stdout.write(JSON.stringify({calls: out, state: known.state}));"
+    )
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    res = subprocess.run(["node", "-e", script, str(_TS), json.dumps(code), json.dumps(frames)],
+                         capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout)
+
+
+# What the page's two branches read; everything else they touch is recorded.
+_PAGE_KNOWN = """(() => {
+  const state = {loading: {current: {"A": {isGenerating: true}, "B": {isGenerating: true}}},
+                 ended: {current: {}}, sounds: 0};
+  return {state, sessionLoadingStates: state.loading, lastEndedTurnRef: state.ended,
+    currentSessionIdRef: {current: "A"}, console,
+    messagesRef: {current: [{role: "assistant", content: "Shall I go on?"}]},
+    parseThinkBlocks: (t) => ({answer: String(t)}),
+    repeatsTurnEnd: (last, turn, content) => typeof turn === 'string' && turn !== ''
+      && turn === last && !String(content ?? '').trim(),
+    completionSoundsRef: {current: new Set()},
+    Audio: class { constructor() { state.sounds += 1; } addEventListener() {}
+                   play() { return Promise.resolve(); } },
+    configRef: {current: {tts_auto_speak: true, speech_tts_enabled: true}},
+    playingMessageIdRef: {current: null}, loadingMessageIdRef: {current: null},
+    wsSocketRef: {current: {send: (t) => { state.sent = [...(state.sent || []), t]; }}}};
+})()"""
+_PAGE_BRANCHES = ("else if (data.type === 'message_complete') {",
+                  "else if (data.type === 'session_delete_result') {")
+
+
+def _page_frames_run(frames):
+    return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _PAGE_KNOWN)
+
+
+def test_a_dropped_turn_clears_what_waited_and_nothing_else():
+    """The page's own branch: a dropped turn of the open chat clears its place, its kept state,
+    the loader and the stop button; one of another chat clears that chat's place and state; no
+    bubble, sound, speech, reaction or unread mark for either. A turn that ran (`dropped`
+    false) changes nothing: the person may have sent the next message by then. MUTATIONS:
+    clear on `dropped` false - red; add a `setMessages` or `setUnreadSessions` - red; drop
+    `setIsGenerating` - red."""
+    out = _page_frames_run([
+        {"type": "turn_left_queue", "sessionId": "A", "turnId": "t1", "dropped": False},
+        {"type": "turn_left_queue", "sessionId": "B", "turnId": "t2", "dropped": True},
+        {"type": "turn_left_queue", "sessionId": "A", "turnId": "t3", "dropped": True}])
+    ran, other, here = out["calls"]
+    assert ran == []
+    assert other == [["clearChatWait", "B"]]
+    assert here == [["clearChatWait", "A"], ["setLoading", False], ["setIsGenerating", False]]
+    quiet = {"loading": False, "isGenerating": False, "statusMessage": "",
+             "loadingMessageId": None}
+    assert out["state"]["loading"]["current"] == {"A": quiet, "B": quiet}
+    assert out["state"]["sounds"] == 0 and "sent" not in out["state"]
+
+
+def test_a_repeated_empty_end_is_no_new_reply():
+    """The page's own branch: the answer's end sounds and reacts, the empty end of its
+    correction pass does its bookkeeping only; a first empty end sounds as before; for a chat
+    that is not open the answer marks it unread and the repeated end does not. MUTATIONS: sound
+    on every end - red; mark unread on every end - red; treat a first empty end as repeated -
+    red."""
+    def _end(sid, turn, content):
+        return {"type": "message_complete", "sessionId": sid, "turnId": turn, "content": content}
+    out = _page_frames_run([_end("A", "t1", "Shall I go on?"), _end("A", "t1", "")])
+    first, repeated = [[c[0] for c in calls] for calls in out["calls"]]
+    assert "fireAgentReaction" in first and "fireAgentReaction" not in repeated
+    assert out["state"]["sounds"] == 1 and len(out["state"]["sent"]) == 1
+    for name in ("clearChatWait", "setLoading", "setIsGenerating", "setMessages"):
+        assert name in repeated, f"the repeated end no longer does {name}"
+    assert _page_frames_run([_end("A", "t2", "")])["state"]["sounds"] == 1
+    away = _page_frames_run([_end("B", "t3", "Done."), _end("B", "t3", "")])
+    marked = [any(c[0] == "setUnreadSessions" for c in calls) for calls in away["calls"]]
+    assert marked == [True, False] and away["state"]["sounds"] == 0
+
+
+def test_the_page_uses_the_rule_and_lets_the_frame_through():
+    """The branch above runs with a stand-in for the imported rule, so the import is pinned
+    here, and the master filter lets the frame of a chat just left reach its bookkeeping.
+    MUTATION: drop the type from `crossSessionAllowed` - red."""
+    src = _page()
+    imports = _between(src, "import { historyMessage,", "from '@/components/chat/liveView'")
+    assert " repeatsTurnEnd," in imports
+    allowed = _between(src, "const crossSessionAllowed = (", ");")
+    assert "data.type === 'turn_left_queue' ||" in allowed
+
+
+def test_a_live_call_forgets_a_dropped_task_and_says_nothing():
+    """The call's own branch: a dropped turn of the call's chat clears the delegated task and
+    speaks nothing; one of another chat, or a turn that ran, changes nothing. MUTATIONS: drop
+    the branch - red; call `speakServerText` in it - red; drop the chat check - red."""
+    known = """(() => {
+      const state = {mainTask: "book a table"};
+      return {state, callSessionRef: {current: "A"}, useVoiceCallStore: {getState: () => ({
+        mainTask: state.mainTask, set: (v) => Object.assign(state, v)})}};
+    })()"""
+    branch = ("else if (data.type === 'turn_left_queue') {",
+              "else if (data.type === 'agent_message_append' && data.role !== 'user') {")
+
+    def _frame(sid, dropped):
+        return {"type": "turn_left_queue", "sessionId": sid, "turnId": "t1", "dropped": dropped}
+    kept = _run_branches(CALL, *branch, [_frame("B", True), _frame("A", False)], known)
+    assert kept == {"calls": [[], []], "state": {"mainTask": "book a table"}}
+    gone = _run_branches(CALL, *branch, [_frame("A", True)], known)
+    assert gone == {"calls": [[]], "state": {"mainTask": ""}}
 
 
 def test_a_deleted_chat_keeps_no_running_flag():

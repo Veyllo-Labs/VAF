@@ -889,7 +889,10 @@ def _assert_the_browser_is_told(heard, sid, message=_LOCKED_OR_DAMAGED):
     assert [(x["source"], x["level"], x["message"]) for x in lines] == [
         ("System", "error", message)], lines
     assert ends == [{"content": ""}], ends
-    assert [e.type for e in heard] == ["new_log", "message_complete"], heard
+    told = [e.type for e in heard]
+    # In a lane the queue then says that the turn left it.
+    assert told in (["new_log", "message_complete"],
+                    ["new_log", "message_complete", "turn_left_queue"]), heard
 
 
 def _a_task_into_a_damaged_chat(lane, wake, sid):

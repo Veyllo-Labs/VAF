@@ -101,15 +101,18 @@ def test_leaving_the_queue_keeps_the_queued_turns_prompt():
     assert [p["content"] for p in led.snapshot("A", active=True)["prompts"]] == ["queued"]
 
 
-def test_stop_drops_the_queued_prompts_and_keeps_the_stopped_turn():
+def test_a_dropped_turn_takes_its_prompt_and_keeps_the_running_turn():
+    """A Stop: the queue announces each waiting turn it dropped, and the stopped turn itself
+    stays on record until it leaves (it may still be stored). MUTATION: clear the whole turn
+    group for any turn that left - red."""
     led = LiveViewLedger()
     led.set_prompt("A", "t1", {"role": "user", "content": "q1"})
     led.set_prompt("A", "t2", {"role": "user", "content": "q2"})
     led.record("A", _msg("x", turn="t1"))
-    led.record("A", {"type": "generation_stopped"})
+    led.turn_left_queue("A", "t2")
     snap = led.snapshot("A", active=True)
     assert [p["content"] for p in snap["prompts"]] == ["q1"]
-    assert _types(snap) == ["agent_message_update", "generation_stopped"]
+    assert _types(snap) == ["agent_message_update"]
 
 
 def test_a_second_completion_of_one_turn_never_takes_another_turns_prompt():
@@ -694,20 +697,6 @@ def test_a_superseded_turn_never_comes_back():
     snap = led.snapshot("A", active=True)
     assert [e["content"] for e in snap["events"]] == ["m2"]
     assert [p["content"] for p in snap["prompts"]] == ["second"]
-
-
-def test_a_late_stop_of_a_departed_turn_keeps_the_queued_prompt():
-    """T1 left, T2 runs, T3 is queued: a late generation_stopped for T1 changes nothing.
-    MUTATION: check the departed turn after the prompt drop - red."""
-    led = LiveViewLedger()
-    led.record("A", _msg("a1", turn="t1"))
-    led.turn_left_queue("A", "t1")
-    led.record("A", _msg("a2", turn="t2"))
-    led.set_prompt("A", "t3", {"role": "user", "content": "queued"})
-    led.record("A", {"type": "generation_stopped", "turnId": "t1"})
-    snap = led.snapshot("A", active=True)
-    assert [p["content"] for p in snap["prompts"]] == ["queued"]
-    assert _types(snap) == ["agent_message_update"]
 
 
 def test_the_end_of_a_departed_turn_is_not_recorded():

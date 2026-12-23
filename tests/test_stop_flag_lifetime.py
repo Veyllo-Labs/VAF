@@ -25,6 +25,8 @@ MUTATIONS, each turns the named tests red:
   test_a_stop_armed_during_a_failed_load_does_not_reach_the_next_message;
 - no `except _StopGenerationRequested` in the correction guard ->
   test_a_stop_in_the_correction_pass_ends_with_the_notice;
+- the correction's end only when it streamed, no end after another exception, or a second one ->
+  test_the_correction_pass_ends_exactly_once;
 - no `_turn_running_self` on `chat_step` and no `run()` registration ->
   test_a_stop_pressed_while_run_is_going_still_stops;
 - no `run()` registration -> test_a_stop_while_the_first_run_builds_the_engine_is_kept;
@@ -301,6 +303,85 @@ def test_a_stop_in_the_correction_pass_ends_with_the_notice(world, monkeypatch, 
     assert replies == ["Bau mir eine Seite", "Zweite Frage"]
     assert not any(STOP_MARKER in c for c in completes)
     assert not tq.should_stop(OWNER_SESSION)
+
+
+def _tool_only(stream, tq):
+    pass
+
+
+def _text(stream, tq):
+    stream("Ich starte")
+    stream(" jetzt.")
+
+
+def _stop_in_the_stream(stream, tq):
+    stream("Ich starte")
+    tq.request_stop(OWNER_SESSION)
+    stream(" jetzt")
+    raise AssertionError("the correction stream did not stop")
+
+
+def _stop_inside_the_engine(stream, tq):
+    tq.request_stop(OWNER_SESSION)          # the engine's own check: it returns, no text
+
+
+def _failure(stream, tq):
+    raise RuntimeError("the model went away")
+
+
+def _failure_after_text(stream, tq):
+    stream("Ich starte")
+    raise RuntimeError("the model went away")
+
+
+@pytest.mark.parametrize("correct, end", [
+    (_tool_only, ""), (_text, "Ich starte jetzt."),
+    (_stop_in_the_stream, "Ich starte\n\n" + STOP_NOTICE), (_stop_inside_the_engine, ""),
+    (_failure, ""), (_failure_after_text, "Ich starte")])
+def test_the_correction_pass_ends_exactly_once(world, monkeypatch, tq, correct, end):
+    """The answer claims a helper runs although none does, so the runner lets the agent correct
+    it in a second pass of the same turn. That pass's frames say the turn runs again, so it
+    ends with exactly one `message_complete` of its own, whatever happens in it, before the
+    turn leaves the queue; the answer itself is delivered once and the next message runs.
+    MEASURED BEFORE THE FIX: no end when it only called a tool, was stopped inside the engine
+    or raised. MUTATION: send the end only `if _corr_parts` - red; drop the inner
+    `except Exception` - red; send the end twice - red."""
+    import vaf.core.headless_runner as hr
+    heard = _heard(monkeypatch)
+    agent = world.make()
+    calls = _recording(agent, monkeypatch)
+    recorded = agent.chat_step
+
+    def _chat_step(*args, **kwargs):
+        if str(kwargs.get("user_input") or "").startswith("[SYSTEM CORRECTION]"):
+            calls.append("correction")
+            return correct(kwargs["stream_callback"], tq)
+        return recorded(*args, **kwargs)
+    monkeypatch.setattr(agent, "chat_step", _chat_step)
+    replies = []
+    monkeypatch.setattr(hr, "_deliver_channel_reply",
+                        lambda task, final_text, **kw: replies.append(task.input_text))
+    claim = "The coding agent is running now."
+    answers = iter([claim, "Gern."])
+    provider = _Provider()
+    provider.round = lambda request: next(answers)
+    first = _add(tq, "Bau mir eine Seite")
+    _add(tq, "Zweite Frage")
+    _run_loop(monkeypatch, agent, [], None, provider, queue=tq)
+    assert calls == ["Bau mir eine Seite", "correction", "Zweite Frage"]
+    told = [(e.type, str(e.data.get("content", "")).strip()) for e in heard
+            if e.turn_id == first.turn_id and e.type in ("message_complete", "turn_left_queue")]
+    assert told == [("message_complete", claim), ("message_complete", end),
+                    ("turn_left_queue", "")]
+    assert replies == ["Bau mir eine Seite", "Zweite Frage"]
+    stored = [m for m in _stored_messages() if m.role == "assistant" and m.content == claim]
+    assert len(stored) == 1, "the answer was not stored exactly once"
+    assert not tq.should_stop(OWNER_SESSION)
+
+
+def _stored_messages():
+    from vaf.core.session import SessionManager
+    return SessionManager().load(OWNER_SESSION, restore_state=False, repoint=False).messages
 
 
 # ── the facade ──────────────────────────────────────────────────────────────────────────────

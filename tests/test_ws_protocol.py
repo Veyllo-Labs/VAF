@@ -243,10 +243,10 @@ def test_own_and_port_types_are_disjoint():
     """A port event is the framework's: the registry derives it, never declares it again.
     MUTATION: add "tool_update" to SERVER_OWN_TYPES - red."""
     assert not SERVER_OWN_TYPES & vaf.UI_EVENT_TYPES, sorted(SERVER_OWN_TYPES & vaf.UI_EVENT_TYPES)
-    assert NOT_ON_THE_WIRE == frozenset({"turn_left_queue", "coder_output"})
+    assert NOT_ON_THE_WIRE == frozenset({"coder_output"})
     assert PORT_FRAME_TYPES == vaf.UI_EVENT_TYPES - NOT_ON_THE_WIRE
     assert SERVER_TYPES == PORT_FRAME_TYPES | SERVER_OWN_TYPES
-    assert "turn_left_queue" not in SERVER_TYPES and "coder_output" not in SERVER_TYPES
+    assert "turn_left_queue" in PORT_FRAME_TYPES and "coder_output" not in SERVER_TYPES
     assert ws_protocol.PROTOCOL_VERSION == 1
 
 

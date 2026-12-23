@@ -112,7 +112,11 @@ auto-loaded chat (`autoLoad: true`) and sends `load_session` or `new_session` fo
 shows. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
 there, since a stop also drops the messages queued for the chat, a browser's included,
 and it treats `generation_stopped` as the acknowledgement it is, not the turn's end: the
-stopped turn's own `message_complete` still follows. It matches an `access_denied` to its
+stopped turn's own `message_complete` still follows. It names each message it sends
+(`client_id` on `chat`), learns the turn the message became from `chat_queued`, and ends the
+message with that turn's `message_complete` or `turn_left_queue`, whichever comes first;
+another turn's end ends none of its messages. From a server older than `chat_queued` it takes
+each `message_complete` for the end of its oldest message. It matches an `access_denied` to its
 request by `command` (the oldest outstanding request of that type), and falls back to the
 oldest-request order only for a frame without one, from a server older than that field.
 **Which refusal a client sees:** the handler closes with `4001`/`4003` BEFORE it accepts,
@@ -198,7 +202,8 @@ Key rules:
   `session_unread`, and `agent_message_append`. These pass the
   cross-session filter so the UI can refresh lists, show an unread badge, or surface a
   proactive message instead of silently dropping it. Also whitelisted are the
-  **terminal/bookkeeping events** `message_complete`, `generation_stopped` and the
+  **terminal/bookkeeping events** `message_complete`, `generation_stopped`,
+  `turn_left_queue` and the
   attachment index family (`attachment_indexing` / `attachment_indexed` /
   `attachment_index_error` / `attachment_index_cancelled`, and `sidebar_documents_denied`,
   which ends the indexing a refused attachment had started): their handlers write
@@ -214,7 +219,11 @@ Key rules:
   therefore delivered to the session's subscribers AND to the owner's other
   connections - `TERMINAL_SESSION_EVENTS` and `session_event_coroutine` in
   `vaf/harness/web_interface.py`, the one decision both the in-process push and the
-  `/api/subagent/stream` fallback take. The live stream itself (`agent_message_update`,
+  `/api/subagent/stream` fallback take. `turn_left_queue` goes the other way: to the
+  chat's subscribers and nobody else, also while a room's worker runs in the chat
+  (`CHAT_ONLY_EVENTS`, the same two lanes), because one Stop can drop thousands of turns and
+  the owner lane loads the chat's file per frame. A browser that shows another chat learns
+  the state from `history_update.isActive` when it opens this one. The live stream itself (`agent_message_update`,
   `tool_update`, ...) stays per subscription: that is display isolation, and a chat
   the user is not looking at must not paint into the one they are.
 - **A chat the browser left is still recorded, and replayed when it is opened again.**
@@ -232,15 +241,14 @@ Key rules:
     an untagged stream starts a new entry after any other turn event), `clear_last_assistant`,
     `tool_update` (a start and an end per `toolId`; the event carries `turnId` like every
     other turn event), `file_created` (per path and turn) and the turn's end
-    (`message_complete` or `generation_stopped`, kept and replayed: a turn that ended but is
+    (`message_complete`, kept and replayed: a turn that ended but is
     not stored yet is drawn as ended, quietly). The group lives until the turn LEAVES THE
-    QUEUE: every `task_done` of a chat turn (web and messenger alike, never a system command)
-    goes through the runner's queue wrapper
-    (`_TurnEndingQueue` in `headless_runner.py`), which first publishes a `turn_left_queue`
-    event (`{"turnId"}`, for the turn's chat, synchronously on the runner's thread); the web
+    QUEUE: the task queue publishes a `turn_left_queue` event (`{"turnId", "dropped"}`, for the
+    turn's chat) exactly once for every chat turn (web and messenger alike, never a system
+    command) that leaves it, synchronously and before the chat's next turn can start; the web
     interface's listener calls `WebInterfaceManager.turn_left_queue(session, turn)` for it and
-    sends no frame. That happens on the normal end (after the save) and on every other exit (a revoked account, a failed load, a refused, dropped or
-    stopped turn); only then do that turn's entries and prompt go, never those of the turn
+    then sends the frame. That happens on the normal end (after the save) and on every other exit (a revoked account, a failed load, a refused or
+    stopped turn, a turn a Stop dropped while it waited, a worker that died); only then do that turn's entries and prompt go, never those of the turn
     queued after it (an image upload it announced meanwhile stays). A stream event names the
     turn that runs now: a turn that left the queue never becomes current again (an async coder
     announces its files with its own, earlier turn id while the next turn runs, the drain its
@@ -249,7 +257,8 @@ Key rules:
     automations and wakes record none). Only the running turn's prompt is kept alive by the
     turn's events. Next to it, the prompt of each queued or running web turn,
     by turn id (`set_prompt` after `tq.add`, as typed, without the editor block; the
-    regenerate re-ask too), at most 20 per chat. `generation_stopped` drops the queued ones;
+    regenerate re-ask too), at most 20 per chat; the prompt of a turn a Stop dropped leaves
+    with its `turn_left_queue`;
     the runner also stores the turn id on the person's message (`metadata["turn_id"]`), so a
     view built between the save and `turn_left_queue` recognises the stored copy by its turn,
     never by its text (`_unstored_prompts`);
@@ -605,7 +614,8 @@ name the snapshot's digest.
   `browser_interactive_state` (`VAF_LIVE_VIEW_FIELDS`; the last one's server reply spreads
   its builder's result, below), the events `gate_required`, `model_download_progress`,
   `model_download_done`, `speaker_confirm_pending`, `workflow_start`, `workflow_update`,
-  `workflow_output_stream` and `workflow_done` (`VAF_EVENT_FIELDS`), and the server's
+  `workflow_output_stream`, `workflow_done` and `turn_left_queue` (`VAF_EVENT_FIELDS`), and the
+  server's `chat_queued`,
   `maintenance_progress`, `workflow_run_state`, `workflow_error`, `chat_wait`, `stt_wait`,
   `voice_call_wait`, `document_preview_wait`, `history_update` and the four room frames
   `room_transcript`, `room_invite_candidates`, `room_invitation` and `room_task_history`
@@ -615,7 +625,8 @@ name the snapshot's digest.
   `SERVER_OWN_SHAPE_TYPES` for the shapes), recorded in `payload_value_types` and
   `shape_value_types`. Each declared type is handled in exactly one /ws listener, where the guard
   reads it: `page.tsx`, except `voice_call_wait`, which the live call's own listener in
-  `VoiceCallLayer.tsx` reads. The workflow frames' producers publish through wrappers that take
+  `VoiceCallLayer.tsx` reads, `turn_left_queue`, which both read, and `chat_queued`, which the
+  attached terminal alone reads. The workflow frames' producers publish through wrappers that take
   `(event_type, data)` and add only the chat; the guard (`tests/test_frame_payload_fields.py`) pins
   each as passing `data` on unchanged and reads the literals at their calls. The four waiting frames
   share one place builder, `_wait_place` in `web_server.py` (`position`, `eta_ms`, `waited_ms` of a
@@ -656,7 +667,7 @@ name the snapshot's digest.
 - **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
   `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
   `vaf.UI_EVENT_TYPES`, and one that is no frame is named in `NOT_ON_THE_WIRE`, today
-  `turn_left_queue` and the coder's terminal display `coder_output`), give it a line below, run `scripts/wire_contract.py --write` (the
+  the coder's terminal display `coder_output`), give it a line below, run `scripts/wire_contract.py --write` (the
   fixtures and the TypeScript) and add the `CHANGELOG.md` line with the printed digest. A live
   view's fields are declared with their value types in `VAF_LIVE_VIEW_FIELD_TYPES`
   (`vaf/core/progress.py`), a declared event's in `VAF_EVENT_FIELD_TYPES`
@@ -680,7 +691,7 @@ name the snapshot's digest.
 
 ### Client → Server
 
-- `chat`: user input (must include `sessionId`). Optional: `sidebarDocuments` (`Array<{ name, data, mimeType? }>`, same format as `set_sidebar_documents`); `editorDocument` (`{ name, content }`, plain text of Document Editor when open); `editorSelections` (`Array<{ start, end, text }>`, marked ranges in the editor for `replace_editor_selection`); `codeViewerFile` (`{ name, path, content }`, full text of the file currently open in the Code Viewer, sent automatically on every chat message while the Code Viewer is open - content is NOT stored in the message history); `files` (`Array<{ name, data (base64 data-URI), mimeType }>`, used for **vision/image input** - files with `mimeType` starting with `image/` bypass Librarian text extraction and are passed directly to the LLM as multimodal content blocks via `task.metadata["images"]`; non-image files are extracted as text as before). If present, the backend stores sidebar docs in `session.runtime_state["sidebar_documents"]`, editor doc in `session.runtime_state["editor_document"]`, refreshes the attachment index for that session/scope, prepends the editor doc to the user turn as `--- CURRENT DOCUMENT (Editor): ... ---`, stores `codeViewerFile` in `session.runtime_state["code_viewer_file"]` (the headless runner then injects it into `effective_input` as a numbered-line block per turn and clears it afterwards - keeping it out of persisted message history), and stores editor selections in `session.runtime_state["editor_selections"]` for the selection-based tool path. For native DOCX sessions, `editorDocument.content` is flattened from the native DOCX model instead of browser HTML.
+- `chat`: user input (must include `sessionId`). Answered with `chat_queued` on the sending connection. Optional: `client_id` (a UUID the client chose for the message, given back in that answer; not stored); `sidebarDocuments` (`Array<{ name, data, mimeType? }>`, same format as `set_sidebar_documents`); `editorDocument` (`{ name, content }`, plain text of Document Editor when open); `editorSelections` (`Array<{ start, end, text }>`, marked ranges in the editor for `replace_editor_selection`); `codeViewerFile` (`{ name, path, content }`, full text of the file currently open in the Code Viewer, sent automatically on every chat message while the Code Viewer is open - content is NOT stored in the message history); `files` (`Array<{ name, data (base64 data-URI), mimeType }>`, used for **vision/image input** - files with `mimeType` starting with `image/` bypass Librarian text extraction and are passed directly to the LLM as multimodal content blocks via `task.metadata["images"]`; non-image files are extracted as text as before). If present, the backend stores sidebar docs in `session.runtime_state["sidebar_documents"]`, editor doc in `session.runtime_state["editor_document"]`, refreshes the attachment index for that session/scope, prepends the editor doc to the user turn as `--- CURRENT DOCUMENT (Editor): ... ---`, stores `codeViewerFile` in `session.runtime_state["code_viewer_file"]` (the headless runner then injects it into `effective_input` as a numbered-line block per turn and clears it afterwards - keeping it out of persisted message history), and stores editor selections in `session.runtime_state["editor_selections"]` for the selection-based tool path. For native DOCX sessions, `editorDocument.content` is flattened from the native DOCX model instead of browser HTML.
 - `set_sidebar_documents`: set documents shown in the Document Viewer (attachments panel) for the current session. Payload: `{ sessionId?, documents: Array<{ name, data (base64/data-URL), mimeType? }> }`. Backend stores extracted text in `session.runtime_state["sidebar_documents"]`, rebuilds the session-scoped attachment index, and injects attachment **top-k snippets** into the next user turn (with an explicit "document context active" header). Send `documents: []` to clear (this also clears session attachment index entries).
 - `get_sessions`, `new_session`, `load_session`, `delete_session`. For `load_session`, the server also enqueues `__CMD__:LOAD_SESSION:{id}` so the headless runner immediately loads that session’s context (history and runtime state); the agent stays in sync when the user only switches sessions without sending a message. `new_session` creates and stores the new chat in the server and enqueues `__CMD__:NEW_SESSION`, which a runner worker answers with nothing: every task binds its own chat before it runs, and a reset there used to empty the history while the worker still claimed the chat it served last, so that chat's next message ran without its history. `load_session`, `delete_session`, `rename_session`, and `hide_session` each verify session ownership before acting and reply with `Access denied` (without closing the socket) if the caller does not own the session and is not admin. `delete_session` and `hide_session` additionally take `archive` (keep a copy) and `confirmed`. **`confirmed` is not advisory:** it says a person read the delete dialog, and without it the server decides for itself whether the chat may go unasked - `is_untouched` in `vaf/core/session.py`, read from the record, because the browser's sidebar row carries a message count that no chat turn refreshes. A chat that holds anything is not deleted; the server answers `session_delete_result` with `needsConfirm: true` and the browser opens the dialog. A record that cannot be read counts as not untouched, so an unreadable file is asked about rather than removed silently.
 - `rename_session` (`{ id, newName }`): renames a chat the caller owns (`Access denied`
@@ -1352,6 +1363,20 @@ name the snapshot's digest.
   merge of an active chat a round entry matches only a cached bubble of the same round with
   the same text. A message without `rounds` projects as it always did.
   The frontend does not clear document-panel attachment state for that session, so per-session attachment documents persist across repeated switches. Tool messages now include `toolName`, `toolId`, and `toolStatus` (either from `metadata.*` or from top-level keys `name`/`tool_call_id`; status defaults to `"completed"` if content is present). The frontend extracts these fields when parsing server messages to ensure tool cards display correctly after reload.
+- `chat_queued`: the answer to `chat`, on the sending connection only. Payload: `{ sessionId,
+  turnId, client_id }`: the turn the message became (the `turnId` every frame of that turn
+  carries) and the `client_id` the `chat` frame named, `""` when it named none or something
+  that is no UUID. Sent before any frame of that turn. A refused `chat` gets an `error`
+  instead, and `regenerate_last_reply` gets no such answer. The page does not read it; the
+  attached terminal counts its messages by it.
+- `turn_left_queue`: a turn left the task queue. Payload: `{ sessionId, turnId, dropped }`, to
+  the connections showing that chat only (`CHAT_ONLY_EVENTS`), exactly once per chat turn that
+  was queued. `dropped: true`: a Stop, of any client, took the turn out of the line before it
+  ran, and no other frame says so. `page.tsx` clears that chat's place, its loader and its
+  stop button, and does nothing else (no bubble, no sound, no speech, no unread mark), and
+  the live call (`VoiceCallLayer.tsx`) stops waiting for the task delegated to it.
+  `dropped: false`: a turn that ran; its `message_complete` came first, so the page ignores
+  it, and a client that still waits for that turn stops.
 - `chat_wait`: a web chat turn (or a regenerate) waits in the TaskQueue. Payload: `{ sessionId,
   position, more, eta_ms, waited_ms }`; `eta_ms` is null until three turns ran in the last 15
   minutes, `position: 0` when a worker takes it. One chat reports one place (its first queued
@@ -1364,7 +1389,7 @@ name the snapshot's digest.
   is queued. `page.tsx` forwards `sessionId`, `position`, `more` and `eta_ms` field by field
   and shows the place in the loading bubble's status line (`waited_ms` stays on the wire, and
   the page does not show it); it clears on position 0, `agent_message_update`,
-  `message_complete`, `generation_stopped` and every `history_update` (which brings `chatWait`).
+  `message_complete`, `generation_stopped`, a dropped `turn_left_queue` and every `history_update` (which brings `chatWait`).
 - `agent_message_update`: streaming assistant text (full content so far). Carries `turnId` (see below). An assistant's `content` carries VAF's own file link (`[link=file:///path]/path[/link]`, which a reply repeats from the coding agent's result) as its path: `WebInterface` passes it through `own_links_as_labels`, which keeps every other character (see "VAF's own file link in a reply" in [WEB_UI.md](WEB_UI.md)). A credential of the chat is shown as `[redacted]` (a value the person typed in a credential phrase, `forget_secrets.hold_typed`) or as its name `[VAF_SECRET_<NAME>]` (a value the agent stored): both are known before the turn's first token, so nothing already shown changes. While a value is being streamed, its start is held back (`forget_secrets.open_tail`, applied by `forget_secrets.settled_length` in the runner's throttled emit, its sub-agent drain and the terminal's stream; a start longer than 256 characters is found by its first 256) until the rest arrives and the whole value is replaced, and a held plain word that ends the text waits for the next character, which shows whether it is that word or the start of a longer one; what an update already showed is never taken back, and a round's close sends everything. `agent_message_append` and `message_complete` hide the same values (one helper, `_chat_text`). The Veyllo App's reply stream (`app_link.bridge`) is a second listener of the same events and sends the account's own devices the same masked text as increments (see [VEYLLO_APP.md](../integrations/VEYLLO_APP.md) for its `done`).
   - **The turn on the event port.** The headless runner does not call this interface for a chat turn's display: it publishes `agent_message_update`, `agent_message_append`, `message_complete`, `stats` and `model_state` as events of the turn's agent (`agent_events.publish`, each with the turn's chat named explicitly; the three machine frames, `stats` at an agent's start and after RELOAD_CONFIG and `model_state`, with neither chat nor account), and the engine publishes `clear_last_assistant`. The web interface's listener (`_deliver_agent_event`) turns each into the frame below with the manager method the runner used to call and the same arguments, so every frame is byte for byte what it was; the `turnId` is the publishing thread's, which is the stamp's. A frame whose text the masking withheld is not sent, except `message_complete`, which always closes the turn (with empty `content`). The runner's sub-agent drain publishes the same way: its summary stream (`agent_message_update` without `round`), its final message and deterministic fallback (`agent_message_update` + `message_complete`) and the notice when the summary failed, each for the chat the summary turn was bound to. The stored copy and the messenger send stay direct calls of the drain, before and after: a listener that raises cannot stop the delivery (`publish` never raises), and a slow one delays it, because listeners run synchronously on the drain's thread (Rule 4.3). While the summary streams, a text that ends in the first characters of a credential of the chat holds them back until the next chunk (`forget_secrets.settled_length`, as the chat lane does); the final message sends everything. The terminal publishes its turn the same way (`_process_agent_message` in `vaf/cli/cmd/run.py`: `vaf run`, `vaf run --web` and the terminal app): `status_update` (`thinking`, then `idle` at the end or on a failure), `agent_message_update` without `round` per streamed chunk (holding back the start of a credential of the chat until the next chunk, `forget_secrets.settled_length`, the rule of the runner's two streams, cut on the reply as streamed, which only grows, and never on the browser's copy, which gets shorter when VAF's own file link closes; the rest is sent once the stream is over, and when `chat_step` raises the held tail is not shown: the turn closes with `idle` and an empty `message_complete` as before) and for a delegation's acknowledgement, `message_complete` and `stats`, each for the turn's chat; the frames are the ones its direct calls sent, except: `stats` now carries the runner's figures (`percent` 0 to 100 instead of a fraction, the percentage in API mode too); the classic lane (`--classic`) publishes `stats` only while its agent serves a chat, which it never opens, so today it sends none, where it sent an unserializable backend to every connection; and a turn without a chat (its session could not be opened) sends its state and its end to nobody, where the direct calls sent them to every connection. An automation's result and a thinking pass's question and reminder are `agent_message_append` events (`kind` `automation`, `thinking`, `nudge`) published after the message was stored, for the chat it was stored in; the automation asks the attached UI which chat the account has open (`agent_events.chat_in_view`, answered by this interface's `_chat_in_view`: among the account's connections whose chat the account owns, by `_session_owner_scope`, the one subscribed last, `connection_subscribed`), else the newest web chat the account owns (`SessionManager.newest_web_chat`, the same owner rule, `is_owned_web_chat`; the thinking lane's fallback reads it too, and the chat a thinking question, its reminder and its re-ask are anchored to is checked against the same rule under the chat's lock before anything is written or published for it). Named boundary: the terminal's session list still calls this interface directly; the log lines of the runner and the terminal are narration events (`new_log`, below).
   - **With `round`** (the chat lane, every update of a turn): `content` is the full text so far of that generation round alone, never of the turn. The runner (`_ChatTurnStream` in `headless_runner.py`) switches rounds on the agent's `round_start`, which it hears as a listener of the turn's agent, added before `chat_step` and removed in the turn's `finally` (the agent's sink slot stays free); it sends each closed round once more unthrottled when the next one starts, and after the turn every round with text once more with `answer` (bool: the round passed the final-answer path, from `last_turn.rounds`). The browser places the update by its round (`components/chat/turnRounds.ts`, `placeRoundUpdate`): the round's bubble in the current turn (after the last user message, same `turnId`, never a `kind` message) is updated in place even when tool cards stand after it, otherwise a new bubble goes in front of the first bubble of a later round, or at the end. No prefix is cut off. So a re-run's reasoning is a thinking block of its own, and text written before a tool call stays above that call's card.
@@ -1590,7 +1615,8 @@ name the snapshot's digest.
   text. Of the answer frames' codes, the page reads `busy` on `stt_error`, compared through
   `WsErrorCode`.
 - `generation_stopped` (`{ sessionId, subagentsKept }`): answers `stop_generation` on the
-  asking socket. The page ends the chat's loading state and its queue line.
+  asking socket. The page ends the chat's loading state and its queue line. The other
+  connections of the chat hear of the waiting turns it dropped by `turn_left_queue`.
 - `sidebar_documents_restored` (`{ contents, sessionId }`, each entry without its `data`):
   the attachment list stored for a chat, sent with the connect-time auto-load and with
   `load_session` when the chat has one. The page restores it only into an empty Document

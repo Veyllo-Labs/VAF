@@ -24,6 +24,19 @@ The queue also holds each chat's stop flag. ``stop_chat`` (the Stop button, thro
 while something of the chat runs; the flag ends when the chat goes idle, so a stop that found
 nothing running never reaches the chat's next turn.
 
+The queue announces the end of every chat turn that was added to it, exactly once: one
+``turn_left_queue`` event on the event port (``vaf.core.agent_events``, ``{"turnId",
+"dropped"}``, stamped with the turn's chat and turn and no account), whichever way the turn
+leaves. ``dropped`` is True for a turn taken out before a worker took it (a stop,
+``drop_queued_tasks_for_session``, a reset of the queued ones): it will never run. It is False
+for every turn a worker had: ``task_done``, a ``task_done`` that was missed (the worker's next
+``get`` ends the task), a worker whose thread died. The event is published by the queue and
+not by the loop that drains it, so every loop has it, VAF's runner, the terminal lanes and an
+embedder's own; synchronously, never under the queue's lock, and for a turn a worker had
+BEFORE its chat is released, so the chat's next turn cannot start before a listener has
+cleared what it kept of this one. A session command and a task without a chat are no chat
+turns and are not announced.
+
 A turn queued with ``on_wait`` hears its place (:class:`vaf.core.fair_queue.WaitInfo`,
 resource ``chat``) whenever it changes, and position 0 when a worker takes it after a wait.
 The place is the place in line: it ignores whether the turn's own chat is still busy, so a
@@ -53,8 +66,9 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Hashable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Hashable, Iterable, List, Optional, Tuple
 
+from vaf.core import agent_events
 from vaf.core.fair_queue import (
     METRICS_WINDOW_S,
     _MAX_SAMPLES,
@@ -97,6 +111,9 @@ class AgentTask:
     # When the task entered the queue, on the queue's monotonic clock (the wait samples
     # and the waited time of a place report run from here; created_at is wall time).
     queued_at: float = 0.0
+    # The task is out of the queue (written under the queue's lock, once): its end is announced
+    # by whoever sets this, and a second `task_done` of it announces and releases nothing.
+    left_queue: bool = False
 
     def __post_init__(self):
         if not self.created_at:
@@ -223,12 +240,15 @@ class TaskQueue:
         if not sid:
             return 0, False
         with self._cv:
-            removed, deliveries = self._drop_queued_locked(sid, None)
+            taken, deliveries = self._drop_queued_locked(sid, None)
             armed = self._running_locked(sid)
             if armed:
                 self._stop_requests.add(sid)
-        self._deliver(deliveries)
-        return removed, armed
+        try:
+            self._announce_left(taken, dropped=True)
+        finally:
+            self._deliver(deliveries)
+        return len(taken), armed
 
     @contextlib.contextmanager
     def turn_running(self, session_id: Optional[str]):
@@ -282,16 +302,20 @@ class TaskQueue:
         if not sid:
             return 0
         with self._cv:
-            removed, deliveries = self._drop_queued_locked(sid, where)
-        self._deliver(deliveries)
-        return removed
+            taken, deliveries = self._drop_queued_locked(sid, where)
+        try:
+            self._announce_left(taken, dropped=True)
+        finally:
+            self._deliver(deliveries)
+        return len(taken)
 
     def _drop_queued_locked(self, sid: str, where: Optional[Callable[[AgentTask], bool]]
-                            ) -> Tuple[int, List[Tuple[_Watch, int, WaitInfo]]]:
+                            ) -> Tuple[List[AgentTask], List[Tuple[_Watch, int, WaitInfo]]]:
         """The body of ``drop_queued_tasks_for_session`` under a hold the caller already has:
-        the number removed and the place reports to deliver once the lock is released."""
+        the removed tasks, oldest first, to announce (``_announce_left``), and the place
+        reports to deliver, both once the lock is released."""
         if not self._queued_by_session.get(sid):
-            return 0, []
+            return [], []
 
         def _drop(task: AgentTask) -> bool:
             if str(task.session_id) != sid:
@@ -310,24 +334,64 @@ class TaskQueue:
             taken += order.remove_where(_drop)
             if not order:
                 del self._orders[band]
-        removed = len(taken)
         gone = {id(t) for t in taken}
-        kept = deque(t for t in self._queued_by_session.get(sid, ()) if id(t) not in gone)
+        # In arrival order: the bands above were walked one after another.
+        arrived = self._queued_by_session.get(sid, ())
+        taken = [t for t in arrived if id(t) in gone and self._leaves_now_locked(t)]
+        kept = deque(t for t in arrived if id(t) not in gone)
         if kept:
             self._queued_by_session[sid] = kept
         else:
             self._queued_by_session.pop(sid, None)
-        # The dropped turns will never run: their watchers leave without a word.
+        # The dropped turns will never run: their watchers hear no place any more, and the
+        # caller announces each turn's end (`_announce_left`).
         watchers = deque(w for w in self._watch.get(sid, ()) if id(w.task) not in gone)
         if watchers:
             self._watch[sid] = watchers
         else:
             self._watch.pop(sid, None)
             self._shown.discard(sid)
-        if removed:
+        if taken:
             deliveries = self._recompute_locked(touched=(sid,) if watchers else ())
             self._cv.notify_all()
-        return removed, deliveries
+        return taken, deliveries
+
+    @staticmethod
+    def _leaves_now_locked(task: Optional[AgentTask]) -> bool:
+        """Mark this task as out of the queue; whether it was still in it. Caller holds _cv."""
+        if task is None or getattr(task, "left_queue", False):
+            return False
+        task.left_queue = True
+        return True
+
+    def _announce_left(self, tasks: Iterable[AgentTask], *, dropped: bool) -> None:
+        """Publish ``turn_left_queue`` for each of these tasks that is a chat turn (module
+        docstring). Never called under the queue's lock: a listener may ask the queue.
+
+        Stamped from the task alone, never from the calling thread's declarations: a turn can
+        end before the thread declared it, while it still names the previous turn's account,
+        turn and room. And as the event of no agent, also inside a tool call (a tool that
+        stops another chat): that agent did not produce it. What a listener raises is logged
+        and skipped by the port; a KeyboardInterrupt ends the announcing of this task only and
+        is raised once the others are told."""
+        interrupted: Optional[BaseException] = None
+        with agent_events.producing(None):
+            for task in tasks:
+                session_id = getattr(task, "session_id", None)
+                if not session_id or is_system_command(task):
+                    continue
+                turn_id = getattr(task, "turn_id", None)
+                try:
+                    agent_events.publish(
+                        None, "turn_left_queue", {"turnId": turn_id, "dropped": dropped},
+                        session_id=str(session_id), user_scope_id=None, tool_call_id=None,
+                        turn_id=turn_id)
+                except Exception:
+                    pass
+                except BaseException as exc:
+                    interrupted = exc
+        if interrupted is not None:
+            raise interrupted
 
     def add(
         self,
@@ -396,29 +460,8 @@ class TaskQueue:
         deadline = time.time() + max(0.0, float(timeout))
         task: Optional[AgentTask] = None
         deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
+        self._end_previous(worker_key)
         with self._cv:
-            # A worker holds at most one task: asking for the next one means the
-            # previous is over, whether or not task_done() was reached. That is a
-            # CONTRACT on worker_key - one consumer per key, never two threads
-            # sharing an explicit worker_id, or this frees a session the other one
-            # is still turning. Releasing here is what
-            # _cleanup_stale_inflight_locked() below cannot do -
-            # that reaper only handles NUMERIC keys of DEAD threads, so a named
-            # worker_id, or a long-lived thread like the CLI's main loop, never
-            # self-heals. Without this, one missed task_done() parks every later
-            # task for that session forever (_pop_next_task_locked skips in-flight
-            # sessions), and the caller then dereferences the None it gets back.
-            # Released once: kept on record, the worker's next get() would release that
-            # chat again, by then perhaps another worker's task or the drain's claim.
-            previous = self._inflight_by_worker.pop(worker_key, None)
-            self._inflight_since.pop(worker_key, None)
-            if previous is not None:
-                self._session_inflight.discard(previous.session_id)
-                self._disarm_if_idle_locked(previous.session_id)
-                if self.active_task is previous:
-                    self.active_task = None
-            self._end_service_locked(worker_key)
-            self._cleanup_stale_inflight_locked()
             while True:
                 task = self._pop_next_task_locked()
                 if task is not None:
@@ -443,6 +486,55 @@ class TaskQueue:
         self._deliver(deliveries)
         return task
 
+    def _end_previous(self, worker_key: str) -> None:
+        """End what this worker left behind before it takes its next task: its own previous task
+        when nobody called ``task_done`` for it, and the tasks of workers whose thread died.
+
+        A worker holds at most one task: asking for the next one means the previous is over,
+        whether or not task_done() was reached. That is a CONTRACT on worker_key - one consumer
+        per key, never two threads sharing an explicit worker_id, or this frees a session the
+        other one is still turning. Releasing here is what the reaping of dead workers cannot
+        do: that handles only NUMERIC keys of DEAD threads, so a named worker_id, or a
+        long-lived thread like the CLI's main loop, never self-heals. Without this, one missed
+        task_done() parks every later task for that session forever (_pop_next_task_locked
+        skips in-flight sessions), and the caller then dereferences the None it gets back.
+
+        Taken off the workers' record in the first hold, so each task is ended once: kept on
+        record, the worker's next get() would release that chat again, by then perhaps another
+        worker's task or the drain's claim. The chat itself stays in flight until its end is
+        announced."""
+        with self._cv:
+            ended = self._take_dead_workers_tasks_locked()
+            previous = self._inflight_by_worker.pop(worker_key, None)
+            self._inflight_since.pop(worker_key, None)
+            self._end_service_locked(worker_key)
+            if previous is not None:
+                ended.append(previous)
+            # One that left already was announced and freed by the `task_done` that ended it.
+            ended = [task for task in ended if self._leaves_now_locked(task)]
+        if ended:
+            self._announce_and_release(ended, [task.session_id for task in ended])
+
+    def _announce_and_release(self, tasks: List[AgentTask], sessions: Iterable[str]) -> None:
+        """Announce the end of these tasks, then take them off the workers' record and free
+        ``sessions``, in this order whatever a listener does: the chat's next turn must not
+        start before the event of this one was delivered, and an interrupted delivery must not
+        leave the chat in flight."""
+        try:
+            self._announce_left(tasks, dropped=False)
+        finally:
+            with self._cv:
+                gone = {id(task) for task in tasks}
+                for key in [k for k, t in self._inflight_by_worker.items() if id(t) in gone]:
+                    self._inflight_by_worker.pop(key, None)
+                    self._inflight_since.pop(key, None)
+                    self._end_service_locked(key)
+                for session_id in sessions:
+                    self._session_inflight.discard(session_id)
+                    self._disarm_if_idle_locked(session_id)
+                self.active_task = next(iter(self._inflight_by_worker.values()), None)
+                self._cv.notify_all()
+
     def reset_runtime_state(self, include_queued: bool = False) -> None:
         """
         Reset runtime-only queue state (in-flight locks and active task pointers).
@@ -451,21 +543,25 @@ class TaskQueue:
         worker still runs, and the stop requests of those chats end with it.
         """
         with self._cv:
-            self.active_task = None
             released = list(self._session_inflight)
-            self._session_inflight.clear()
-            for sid in released:
-                self._disarm_if_idle_locked(sid)
+            ended = [t for t in self._inflight_by_worker.values() if self._leaves_now_locked(t)]
             self._inflight_by_worker.clear()
             self._inflight_since.clear()
             self._service_start.clear()
+            dropped: List[AgentTask] = []
             if include_queued:
+                dropped = [t for queued in self._queued_by_session.values() for t in queued
+                           if self._leaves_now_locked(t)]
+                dropped.sort(key=lambda t: t.queued_at)
                 self._orders.clear()
                 self._queued_by_session.clear()
-                # The cleared tasks will never run: their watchers leave without a word.
+                # The cleared tasks will never run: their watchers hear no place any more.
                 self._watch.clear()
                 self._shown.clear()
-            self._cv.notify_all()
+        try:
+            self._announce_left(dropped, dropped=True)
+        finally:
+            self._announce_and_release(ended, released)
 
     def try_claim_session(self, session_id: str) -> bool:
         """Claim a session for OUT-OF-QUEUE work (the headless runner's result drain).
@@ -525,20 +621,17 @@ class TaskQueue:
         return out
 
     def task_done(self, task: Optional[AgentTask] = None, worker_id: Optional[str] = None):
-        """Mark a task as done and release session in-flight lock. A stop request of the
-        task's chat that nobody consumed ends here too, unless the chat still runs: left
-        standing, it would stop the chat's next turn."""
+        """The task is over (``task``, else the one this worker holds): its end is announced
+        (``turn_left_queue``), then its chat is free for the next one. A stop request of the
+        chat that nobody consumed ends here too, unless the chat still runs: left standing, it
+        would stop the chat's next turn. A second call for the same task does nothing: its chat
+        may be another worker's by now."""
         worker_key = worker_id or str(threading.get_ident())
         with self._cv:
             resolved = task or self._inflight_by_worker.get(worker_key)
-            if resolved is not None:
-                self._session_inflight.discard(resolved.session_id)
-                self._disarm_if_idle_locked(resolved.session_id)
-            self._inflight_by_worker.pop(worker_key, None)
-            self._inflight_since.pop(worker_key, None)
-            self._end_service_locked(worker_key)
-            self.active_task = next(iter(self._inflight_by_worker.values()), None)
-            self._cv.notify_all()
+            fresh = self._leaves_now_locked(resolved)
+        if fresh:
+            self._announce_and_release([resolved], [resolved.session_id])
 
     def get_queue_size(self) -> int:
         with self._cv:
@@ -966,29 +1059,26 @@ class TaskQueue:
             now = self._clock()
             self._services.append((now, max(0.0, now - since)))
 
-    def _cleanup_stale_inflight_locked(self) -> None:
-        """
-        Remove stale in-flight reservations when worker threads are gone.
-        Prevents permanent session lock where tasks are queued but never dequeued.
-        """
+    def _take_dead_workers_tasks_locked(self) -> List[AgentTask]:
+        """Take the tasks of workers whose thread is gone off the workers' record, for the
+        caller to end (``_end_previous``): their chats would stay in flight for good, tasks
+        queued but never dequeued. Caller holds _cv."""
+        # Default worker keys are thread identifiers (stringified ints).
+        # Only auto-clean numeric keys; custom keys are left untouched.
+        numeric = [key for key in self._inflight_by_worker if str(key).isdigit()]
+        if not numeric:
+            return []
         alive_thread_ids = {str(t.ident) for t in threading.enumerate() if t.ident is not None}
-        stale_keys = []
-        for key in list(self._inflight_by_worker.keys()):
-            # Default worker keys are thread identifiers (stringified ints).
-            # Only auto-clean numeric keys; custom keys are left untouched.
-            if str(key).isdigit() and str(key) not in alive_thread_ids:
-                stale_keys.append(key)
-        if not stale_keys:
-            return
-        for key in stale_keys:
+        taken: List[AgentTask] = []
+        for key in numeric:
+            if str(key) in alive_thread_ids:
+                continue
             task = self._inflight_by_worker.pop(key, None)
+            self._inflight_since.pop(key, None)
             self._service_start.pop(key, None)
             if task is not None:
-                self._session_inflight.discard(task.session_id)
-                self._disarm_if_idle_locked(task.session_id)
-        if self.active_task is not None and self.active_task.session_id not in self._session_inflight:
-            self.active_task = next(iter(self._inflight_by_worker.values()), None)
-        self._cv.notify_all()
+                taken.append(task)
+        return taken
 
 
 # The kinds of wake turn a consumer knows how to announce. A wake turn is a task no person

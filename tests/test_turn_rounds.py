@@ -411,7 +411,14 @@ class _Queue:
         self.stop = stop or (lambda: False)
 
     def get(self):
-        return self.tasks.pop(0) if self.tasks else None
+        self.taken = self.tasks.pop(0) if self.tasks else None
+        return self.taken
+
+    def task_done(self, task=None):
+        """The real queue ends the turn, so its `turn_left_queue` is heard where the runner
+        ends it."""
+        from vaf.core.task_queue import TaskQueue
+        TaskQueue().task_done(task or self.taken)
 
     def should_stop(self, session_id):
         return bool(self.stop())

@@ -487,34 +487,32 @@ def test_the_runner_publishes_these_shapes():
     stream, its final message and fallback (two each) and the failure notice (two). The
     turn's end of a chat that did not load is `narrate_failed_turn`'s (its line and that end
     in tests/test_narration_port.py, their order in the runner in
-    tests/test_session_switch_context_state.py). The
-    queue's `turn_left_queue` is covered in tests/test_live_view_server.py, the correction
-    pass's stop notice (an update and a final message) in tests/test_stop_flag_lifetime.py."""
+    tests/test_session_switch_context_state.py). `turn_left_queue` is the queue's own to
+    publish (tests/test_turn_left_queue.py); the correction pass's one end and its text are
+    covered in tests/test_stop_flag_lifetime.py."""
     shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())
     assert shapes == Counter({
-        ("agent_message_update", ("role", "content")): 13,
+        ("agent_message_update", ("role", "content")): 12,
         ("agent_message_update", None): 1,
         ("agent_message_append", ("role", "content", "kind")): 1,
-        ("message_complete", ("content",)): 11,
+        ("message_complete", ("content",)): 10,
         ("clear_last_assistant", ("round",)): 2,
         ("stats", ("stats",)): 4,
         ("model_state", ("loaded", "persistent", "provider")): 1,
         ("subagent_update", _WINDOW_KEYS): 4,
         ("subagent_output", _OUTPUT_KEYS): 4,
-        ("turn_left_queue", ("turnId",)): 1,
     })
 
 
 def test_every_runner_publish_names_its_chat():
     """No turn frame of the runner takes the agent's default chat: after a failed load the
     agent names none, and the agent of the next turn may serve another. The three machine
-    frames name no account either, so no account of an earlier turn is stamped on them. Four
-    chat frames name their chat and no account, for the same reason: the turn's end (two exits
-    end a turn before it is bound) and the three Sub-Agent window lines the loop sends between
-    turns. MUTATION: remove `session_id=` from one publish, or `user_scope_id=None` from a
-    chatless one or from the turn's end - red."""
+    frames name no account either, so no account of an earlier turn is stamped on them. Three
+    chat frames name their chat and no account, for the same reason: the Sub-Agent window
+    lines the loop sends between turns. MUTATION: remove `session_id=` from one publish, or
+    `user_scope_id=None` from a chatless one - red."""
     sites = _runner_publishes()
-    assert len(sites) == 42
+    assert len(sites) == 39
     chatless, chat_without_account = [], []
     for event_type, _keys, call in sites:
         kwargs = {k.arg: k.value for k in call.keywords}
@@ -528,7 +526,7 @@ def test_every_runner_publish_names_its_chat():
               and kwargs["user_scope_id"].value is None):
             chat_without_account.append(event_type)
     assert sorted(chatless) == ["model_state", "stats", "stats"]
-    assert sorted(chat_without_account) == ["subagent_update"] * 3 + ["turn_left_queue"]
+    assert sorted(chat_without_account) == ["subagent_update"] * 3
 
 
 # ── the round stream ────────────────────────────────────────────────────────────

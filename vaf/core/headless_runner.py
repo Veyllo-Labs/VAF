@@ -10,6 +10,7 @@ import gc
 import re
 import logging
 import uuid
+import contextvars
 from typing import Any, Callable, NamedTuple, Optional
 
 # CRITICAL: hide the GPU from PyTorch BEFORE any torch import: PyTorch pre-allocates GPU
@@ -27,7 +28,7 @@ from vaf.core.identity_binding import (Identity, identity_from_metadata,
 from vaf.core.task_queue import WAKE_KINDS, TaskQueue, is_system_command
 from vaf.core.turn_binding import (TurnBinding, TurnRefused, bind_turn, end_turn,
                                    room_turn_marker)
-from vaf.core.subagent_ipc import take_result_notification
+from vaf.core.subagent_ipc import set_current_turn_id, take_result_notification
 from vaf.core.completion import (drop_redacted_blocks, split_control_head, split_think_blocks,
                                  strip_think_blocks, strip_tool_call_tails)
 from vaf.core.session import (ASKED_AT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session, TurnStatus,
@@ -1798,50 +1799,22 @@ def worker_status():
     return {"started": len(threads), "alive": sum(1 for t in threads if t.is_alive())}
 
 
-class _TurnEndingQueue:
-    """The task queue as the runner loop uses it, plus one duty: every way a chat turn leaves the
-    queue is published as a `turn_left_queue` event (`{"turnId"}`, for the turn's chat),
-    whichever exit calls `task_done` (the normal end, a revoked account, a failed load, a
-    refused or dropped turn), synchronously and before the queue's own `task_done`. VAF's web
-    interface hears it and clears the turn from the chat's live record
-    (`vaf/harness/live_view.py`). Before this, only the normal end did, and the other exits left
-    the prompt on record, where a later turn of the chat showed it as an unanswered message.
+def _close_unrun_turn(task, message: str) -> None:
+    """Close a chat turn that ends without an answer and without an exit of its own that closes
+    it: one line saying why and the turn's end (`narrate_failed_turn`), so its chat stops
+    waiting. For the exits before the turn is bound and for an error outside the chat's own
+    handler. Both events name the task's chat and turn and no account: the runner thread may
+    still declare the previous turn's, so they are published as no agent's, in a context of
+    their own that declares this task's turn. A session command and a compaction showed no turn
+    and get none. Never raises."""
+    if is_system_command(task) or (getattr(task, "metadata", None) or {}).get("compaction") is True:
+        return
 
-    It remembers the task `get` handed out, because several exits call `task_done()` without
-    naming it. Everything else is the queue's own."""
-
-    def __init__(self, queue):
-        self._queue = queue
-        self._task = None
-
-    def __getattr__(self, name):
-        return getattr(self._queue, name)
-
-    def get(self, *args, **kwargs):
-        task = self._queue.get(*args, **kwargs)
-        self._task = task
-        return task
-
-    def task_done(self, *args, **kwargs):
-        task = kwargs.get("task") or (args[0] if args else None) or self._task
-        try:
-            # Every chat turn, web and messenger alike: both write to the chat's record. A task
-            # without a chat has no record to clear.
-            session_id = getattr(task, "session_id", None) if task is not None else None
-            if session_id and not is_system_command(task):
-                # Stamped from the task alone, never from the thread's declarations: two exits
-                # (a cross-channel drop, a revoked account) end the turn before bind_turn has
-                # declared it, so the thread still names the previous turn's account, turn
-                # and room. The event names the chat and the turn and no account.
-                turn_id = getattr(task, "turn_id", None)
-                agent_events.publish(
-                    None, "turn_left_queue", {"turnId": turn_id}, session_id=session_id,
-                    user_scope_id=None, tool_call_id=None, turn_id=turn_id)
-        except Exception:
-            pass
-        if task is self._task:
-            self._task = None
-        return self._queue.task_done(*args, **kwargs)
+    def _close() -> None:
+        set_current_turn_id(getattr(task, "turn_id", None))
+        with agent_events.producing(None):
+            narrate_failed_turn(task.session_id, message)
+    contextvars.copy_context().run(_close)
 
 
 def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
@@ -1997,14 +1970,14 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
     # Task Queue — wrapped in try/except so daemon thread crashes are captured
     try:
         _lifecycle("Creating TaskQueue singleton")
-        tq = _TurnEndingQueue(TaskQueue())
+        tq = TaskQueue()
         _lifecycle("TaskQueue OK, resetting runtime state")
         # Self-heal: after worker restarts, clear stale in-flight runtime locks so
         # queued tasks cannot remain blocked behind orphaned session locks. Worker 1 only:
         # it starts before any loop takes a task, while workers 2..N start after it, once
         # their agents are built, when worker 1 may already run a turn; their reset freed
         # that chat (a second turn of it could start) and took its armed stop away. A dead
-        # worker's task needs no reset: get() reaps it (`_cleanup_stale_inflight_locked`).
+        # worker's task needs no reset: get() reaps it (`_end_previous`).
         # Named boundary: worker 1 restarted while workers 2..N still run
         # (web_server._ensure_headless_agent_runner) resets their chats too.
         if worker_id == 1:
@@ -2197,6 +2170,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
     _loop_iteration_count = 0
     while True:
         try:
+            # The queue task this pass took, for the handler at the end of the pass: never an
+            # earlier pass's, so an error of the drain or a sweep ends no turn.
+            taken = None
             _loop_iteration_count += 1
             if _loop_iteration_count <= 3:
                 _lifecycle(f"Main loop iteration {_loop_iteration_count}")
@@ -2222,6 +2198,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         pass
             # check for tasks
             task = tq.get()
+            taken = task
             if task:
                 try:
                     if is_debug_logging_enabled():
@@ -2262,6 +2239,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             "headless",
                             f"[ROUTING_BLOCK] Dropping cross-channel task from web to {task.session_id}",
                         )
+                        _close_unrun_turn(task, "This message was not answered: this chat belongs "
+                                                "to a messenger and takes messages only there.")
                         try:
                             tq.task_done(task=task)
                         except Exception:
@@ -2284,6 +2263,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                 except TurnRefused:
                     append_domain_log("headless", f"[REVOKED] Dropping a queued task of an account "
                                                   f"without access for {task.session_id}")
+                    _close_unrun_turn(task, "This message was not answered: the account no longer "
+                                            "has access.")
                     try:
                         tq.task_done(task=task)
                     except Exception:
@@ -3450,41 +3431,38 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                           agent_events.publish(agent, "agent_message_update", {
                                               "role": "assistant", "content": _t},
                                               session_id=task.session_id)
-                                  agent.chat_step(
-                                      user_input=_correction,
-                                      stream_callback=_corr_stream,
-                                      skip_input=True,   # already added above
-                                      disable_workflows=True,
-                                      disable_tools=False,
-                                  )
-                                  if _corr_parts:
+                                  # Once this second chat_step has started it ends its turn
+                                  # with exactly one end, whatever happens in it: its tool
+                                  # steps and its text said that the turn runs again.
+                                  try:
+                                      agent.chat_step(
+                                          user_input=_correction,
+                                          stream_callback=_corr_stream,
+                                          skip_input=True,   # already added above
+                                          disable_workflows=True,
+                                          disable_tools=False,
+                                      )
+                                      # Empty when it only called a tool, or was stopped inside
+                                      # the engine before it wrote anything.
                                       _corr_final = "".join(_corr_parts)
+                                  except _StopGenerationRequested:
+                                      # A stop during the correction ends the correction with
+                                      # the stop notice, after what it streamed. It is not
+                                      # raised on to the turn's stop handler: the main answer is
+                                      # already shown, and its delivery to a messenger, the
+                                      # draft editor and the compaction below still run.
+                                      tq.clear_stop(task.session_id)
+                                      _corr_final = ("".join(_corr_parts).strip()
+                                                     + "\n\n*[Generation stopped]*").strip()
+                                  except Exception as _corr_err:
+                                      print(f"[Headless] Hallucination correction failed: {_corr_err}")
+                                      _corr_final = "".join(_corr_parts)
+                                  if _corr_final:
                                       agent_events.publish(agent, "agent_message_update", {
                                           "role": "assistant", "content": _corr_final},
                                           session_id=task.session_id)
-                                      agent_events.publish(agent, "message_complete", {
-                                          "content": _corr_final}, session_id=task.session_id)
-                        except _StopGenerationRequested:
-                            # A stop during the correction ends the correction with the stop
-                            # notice, after what it streamed. It is not raised on to the
-                            # turn's stop handler: the main answer is already shown, and its
-                            # delivery to a messenger, the draft editor and the compaction
-                            # below still run.
-                            try:
-                                tq.clear_stop(task.session_id)
-                            except Exception:
-                                pass
-                            try:
-                                _corr_partial = "".join(_corr_parts).strip()
-                                _corr_stopped = ((_corr_partial + "\n\n*[Generation stopped]*")
-                                                 if _corr_partial else "*[Generation stopped]*")
-                                agent_events.publish(agent, "agent_message_update", {
-                                    "role": "assistant", "content": _corr_stopped},
-                                    session_id=task.session_id)
-                                agent_events.publish(agent, "message_complete", {
-                                    "content": _corr_stopped}, session_id=task.session_id)
-                            except Exception:
-                                pass
+                                  agent_events.publish(agent, "message_complete", {
+                                      "content": _corr_final}, session_id=task.session_id)
                         except Exception as _hg_err:
                             print(f"[Headless] Hallucination guard error: {_hg_err}")
                     # ── End hallucination guard ───────────────────────────────────────
@@ -3955,7 +3933,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                 except Exception:
                     pass
                 # The turn leaves the queue: what it showed is stored now (or never will be),
-                # so its live record goes (_TurnEndingQueue tells it, on this exit and all others).
+                # so its live record goes (the queue announces it, on this exit and all others).
                 tq.task_done()
             else:
                 # Background maintenance runs only on primary worker to avoid duplicates.
@@ -4705,6 +4683,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
 
         except Exception as e:
             print(f"[Headless] Loop error: {e}")
+            # A chat turn that got here never reached an exit of its own: its chat would wait
+            # for an end, and stay in flight until this worker asked for the next task.
+            if taken is not None and not getattr(taken, "left_queue", False):
+                _close_unrun_turn(taken, f"This message was not answered, an error ended it: {e}")
+                tq.task_done(task=taken)
             time.sleep(1)
         finally:
             # Every exit path of every lane, the early `continue`s included, ends with the

@@ -26,6 +26,8 @@ import vaf.harness.web_interface as web_interface
 import vaf.harness.web_server as web_server
 from vaf.core import agent_events
 
+from _value_types import assert_conforms
+
 CHAT_A = "web-chat-a"
 CHAT_B = "web-chat-b"
 ALICE = "ab12cd34-0000-4000-8000-00000000000a"
@@ -169,7 +171,7 @@ def test_the_sink_maps_exactly_the_framework_vocabulary(monkeypatch):
     """The listener maps `vaf.UI_EVENT_TYPES` and nothing else: the seventeen UI and signal
     types, a delivered sub-agent result's output block, the narration line, the ten live views,
     the seven of the chat turn, the ten session view commands, the two of a model download and
-    the runner's turn leaving the queue. The set is the framework's, imported: web_interface.py
+    a turn leaving the task queue. The set is the framework's, imported: web_interface.py
     holds no list of event names of its own beside its routing classes.
     MUTATION: put the literal union back in web_interface.py and filter by it without
     `tool_update` - red; remove one type from `_VIEW_COMMAND_FRAMES`, or send context_status
@@ -249,7 +251,7 @@ def test_the_sink_maps_exactly_the_framework_vocabulary(monkeypatch):
         ["type", "sessionId", "filePath", "title", "openMode"]]
 
 
-# ── the machine's model downloads, and a turn leaving the runner's queue ───────────
+# ── the machine's model downloads, and a turn leaving the task queue ───────────────
 
 _DOWNLOAD_EVENTS = (
     ("model_download_progress", {"repo_id": "org/repo", "progress_pct": 12.5,
@@ -286,17 +288,61 @@ def test_download_frames_are_byte_identical(web):
         assert after == before, (event_type, before, after)
 
 
-def test_a_turn_leaving_the_queue_clears_the_record_and_sends_nothing(web, monkeypatch):
-    """`turn_left_queue` is no frame: the listener hands the chat and the turn to the
-    manager's live record and no socket receives anything. Without a chat it does nothing.
-    MUTATION: let the listener `push_update` the event, or drop the turn id - red."""
+def test_a_turn_leaving_the_queue_reaches_its_chats_connections_only(web, monkeypatch):
+    """`turn_left_queue`, from the real queue: the listener first clears the turn from the
+    chat's live record, then every connection subscribed to that chat gets the frame, and none
+    on another chat, also not one of the same account. Without a chat it does nothing; an
+    event whose data the masking withheld clears the record and sends no frame. MUTATIONS:
+    put the type back into NOT_ON_THE_WIRE's branch (send nothing) - red; send it with
+    `push_update` - red; send it to the owner too (TERMINAL_SESSION_EVENTS) - red; drop the
+    turn id - red."""
+    from vaf.core.task_queue import TaskQueue
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    queue = TaskQueue()
+    second = _Sock()
+    web.active_connections.append(second)
+    web.subscribe_to_session(second, CHAT_A)
+    web.set_connection_user(second, BOB)        # an administrator who watches Alice's chat
+    web.socks["watcher"] = second
     left = []
     monkeypatch.setattr(web, "turn_left_queue", lambda sid, tid: left.append((sid, tid)))
-    agent_events.publish_declared("turn_left_queue", {"turnId": "t9"}, session_id=CHAT_A)
-    agent_events.publish_declared("turn_left_queue", {"turnId": None}, session_id=CHAT_B)
-    agent_events.publish_declared("turn_left_queue", {"turnId": "t1"}, session_id=None)
-    assert left == [(CHAT_A, "t9"), (CHAT_B, None)]
+    ran, dropped = queue.add(CHAT_A, "one"), queue.add(CHAT_A, "two")
+    queue.get(timeout=0, worker_id="w1")
+    queue.stop_chat(CHAT_A)
+    queue.task_done(worker_id="w1")
+    assert left == [(CHAT_A, dropped.turn_id), (CHAT_A, ran.turn_id)]
+    frames = [{"type": "turn_left_queue", "turnId": task.turn_id, "dropped": gone,
+               "sessionId": CHAT_A} for task, gone in ((dropped, True), (ran, False))]
+    sent = _take(web)
+    assert [json.loads(raw) for raw in sent["a"]] == frames
+    for frame in frames:
+        assert_conforms(frame)
+    assert sent["watcher"] == sent["a"] and sent["b"] == [] and sent["a2"] == []
+    agent_events.publish_declared("turn_left_queue", {"turnId": "t1", "dropped": True},
+                                  session_id=None)
+    web_interface._deliver_agent_event(_event("turn_left_queue", {}))
+    assert left[2:] == [(CHAT_A, None)]
     assert _take(web) == {name: [] for name in web.socks}
+
+
+@pytest.mark.parametrize("lane", ("the loop", "a posted frame"))
+def test_a_rooms_worker_does_not_widen_it(web, monkeypatch, lane):
+    """While a room's worker runs in the chat, the chat's frames go to every screen of the
+    chat's owner (`room_route_for_session`). This one stays with the chat's own connections,
+    pushed on the server's loop or posted by a process without one. MUTATION: drop
+    CHAT_ONLY_EVENTS from either lane - red for it."""
+    monkeypatch.setattr(web, "room_route_for_session", lambda sid: (ROOM_PROVEN, ALICE))
+    frame = {"type": "turn_left_queue", "turnId": "t1", "dropped": True}
+    if lane == "the loop":
+        web._push_session_update(CHAT_A, dict(frame))
+    else:
+        monkeypatch.setattr(web_server, "manager", web)
+        asyncio.run_coroutine_threadsafe(web_server.receive_subagent_stream(
+            web_server.SubAgentStreamUpdate(**frame, sessionId=CHAT_A), {}),
+            web._server_loop).result(5)
+    sent = _take(web)
+    assert [json.loads(raw) for raw in sent["a"]] == [{**frame, "sessionId": CHAT_A}]
+    assert sent["b"] == [] and sent["a2"] == []
 
 
 def test_the_coders_output_sends_nothing(web):

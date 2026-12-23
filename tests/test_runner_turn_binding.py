@@ -421,13 +421,14 @@ class _Web:
 
 
 def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, queue=None, idle=None,
-              **runner):
+              fails=False, **runner):
     """The real `run_headless_agent`, worker 1 unless `runner` names another (`worker_id`,
     `total_workers`, `on_ready`), until two idle passes are over. `web` records
     what reaches the web interface through its listener of the event port (the turn's frames
     and the drain's, and the turn leaving the queue). `queue` runs the loop over that queue
     (a real `TaskQueue`, its tasks added beforehand) instead of `tasks` and `on_empty`; it is
-    idle when nothing is queued and nothing is in flight, or when `idle()` says so."""
+    idle when nothing is queued and nothing is in flight, or when `idle()` says so. `fails`:
+    the loop is to end on its own error path (its handler has run by then)."""
     import time as _time
 
     import vaf.core.headless_runner as hr
@@ -469,7 +470,7 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, queue=Non
     monkeypatch.setattr(hr, "time", SimpleNamespace(time=_time.time, sleep=_sleep))
     with pytest.raises(_LoopStop):
         hr.run_headless_agent(**{"worker_id": 1, "total_workers": 1, **runner})
-    assert not state["error"], f"the loop raised: {logs[-5:]}"
+    assert state["error"] is fails, f"the loop raised: {logs[-5:]}"
     return SimpleNamespace(web=web, logs=logs)
 
 

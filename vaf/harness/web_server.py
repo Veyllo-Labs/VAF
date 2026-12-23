@@ -26,7 +26,7 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.harness.web_interface import get_web_interface
+from vaf.harness.web_interface import CHAT_ONLY_EVENTS, get_web_interface
 from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
@@ -3248,7 +3248,8 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
             # A room-ordered task that DID run under a session still routes to
             # the room watcher: the IPC task record carries the ordering room.
             # No room task: the session lane stays exactly what it was.
-            route = manager.room_route_for_session(session_id)
+            route = (None if data.get("type") in CHAT_ONLY_EVENTS
+                     else manager.room_route_for_session(session_id))
             if route:
                 data["roomId"] = route[0]
                 manager.record_live(session_id, data)
@@ -7929,6 +7930,16 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                                       turn_id=getattr(_task, "turn_id", None))
                             except Exception as _nfe:
                                 log("WebServer", f"announce_file (image upload) failed: {_nfe}")
+                        # The sender learns which turn its message became, so it can tell that
+                        # turn's end from another's. The first await after the message was
+                        # queued: what a worker sends for this turn is handed to this loop, so it
+                        # goes out behind this frame.
+                        from vaf.core.app_link.room import _client_line_id
+                        await websocket.send_json({
+                            "type": "chat_queued", "sessionId": str(session_id),
+                            "turnId": _task.turn_id,
+                            "client_id": _client_line_id(cmd.get("client_id")),
+                        })
                         try:
                             if is_debug_logging_enabled():
                                 from datetime import datetime as _dt

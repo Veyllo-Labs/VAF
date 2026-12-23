@@ -13,11 +13,12 @@ literal payloads:
 
 - the framework's events, `vaf.core.agent_events.VAF_EVENT_FIELDS`: `gate_required` (the sink's
   vocabulary, built by the tool dispatch and the confirmation store), and the port's
-  `model_download_progress`, `model_download_done`, `speaker_confirm_pending` and the Workflow
+  `model_download_progress`, `model_download_done`, `speaker_confirm_pending`, the Workflow
   Runtime panel's `workflow_start`, `workflow_update`, `workflow_output_stream` and
-  `workflow_done`;
+  `workflow_done`, and the task queue's `turn_left_queue`;
 - the server's own frames, `vaf.harness.ws_protocol.SERVER_OWN_PAYLOAD_FIELDS`:
-  `maintenance_progress`, `workflow_run_state`, `workflow_error`, the four waiting places
+  `chat_queued`, which the attached terminal alone reads, `maintenance_progress`,
+  `workflow_run_state`, `workflow_error`, the four waiting places
   `chat_wait`, `stt_wait`, `voice_call_wait` and `document_preview_wait`, and
   `history_update`;
 - the nested objects, `PAYLOAD_SHAPES`, `PAYLOAD_NESTED` and `SHAPE_NESTED` beside them:
@@ -56,13 +57,15 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD, _bound_builder,
+from _page_frames import (ALSO_READ, PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD,
+                          TERMINAL_ONLY, _bound_builder,
                           _branch_of, _code_text, _function_text, _module_def, _name_reads,
                           _nested_reads_of, _nested_unreadable_of, _own_returns, _trees,
                           followed_builders, name_bindings,
                           frame_producers, function_reads, function_unreadable, nested_sources,
                           page_nested_reads, page_nested_unreadable, page_reads,
-                          page_unreadable, producer_callees, reader, shape_builder_keys,
+                          page_unreadable, producer_callees, reader, second_reader,
+                          shape_builder_keys,
                           shape_builder_literals, shape_builder_sources, shape_literals,
                           shape_values)
 from test_live_view_wire_types import (_VIEW_ALWAYS, _VIEW_NESTED, _VIEW_SHAPE_NESTED,
@@ -97,8 +100,10 @@ _EVENTS = {
     "workflow_update": {"progress", "status", "stepId"},
     "workflow_output_stream": {"line", "workflowId"},
     "workflow_done": {"error", "success", "workflowId"},
+    "turn_left_queue": {"dropped", "turnId"},
 }
 _SERVER_OWN = {
+    "chat_queued": {"client_id", "turnId"},
     "maintenance_progress": {"active", "done", "error", "kind", "pct", "phase", "total"},
     "workflow_run_state": {"state", "workflowId"},
     "workflow_error": {"code", "error"},
@@ -113,6 +118,8 @@ _SERVER_OWN = {
     "room_task_history": {"tasks"},
 }
 _DECLARED = {**_EVENTS, **_SERVER_OWN}
+# The declared types a page listener reads.
+_PAGE_READ = sorted(set(_DECLARED) - TERMINAL_ONLY)
 ROOM_PY = "vaf/core/app_link/room.py"
 # The nested objects of the server's own frames, literal for the same reason: shape -> fields,
 # type -> field -> shape reference, and shape -> field -> shape reference. The live views' are
@@ -1324,7 +1331,7 @@ def _reader_rel(kind: str) -> str:
     return reader(kind).relative_to(ROOT).as_posix()
 
 
-@pytest.mark.parametrize("kind", sorted(_DECLARED))
+@pytest.mark.parametrize("kind", _PAGE_READ)
 def test_the_page_reads_every_declared_field(kind: str) -> None:
     """MUTATIONS: delete the `args_preview_redacted:` line of the gate branch - red; delete
     the `etaMs:` read of the stt_wait branch - red; remove waited_ms from PAGE_UNREAD for
@@ -1337,7 +1344,7 @@ def test_the_page_reads_every_declared_field(kind: str) -> None:
         "(tests/_page_frames.py)")
 
 
-@pytest.mark.parametrize("kind", sorted(_DECLARED))
+@pytest.mark.parametrize("kind", _PAGE_READ)
 def test_the_page_reads_only_declared_fields(kind: str) -> None:
     """MUTATIONS: read data.waited in the maintenance branch - red; read data.waited in the
     chat_wait branch - red; a second `else if (data.type === 'history_update') {` branch -
@@ -1494,9 +1501,23 @@ def test_each_declared_frame_has_one_reader(kind: str) -> None:
     branch = re.compile(re.escape(f"data.type === '{kind}'") + r"\s*\)\s*\{")
     holders = sorted(rel for rel in _socket_consumers()
                      if branch.search((ROOT / rel).read_text(encoding="utf-8")))
-    assert holders == [_reader_rel(kind)], (
-        f"{kind} is handled in {holders}, expected only in {_reader_rel(kind)}; handle the "
-        "frame in one listener, or name its file in READERS (tests/_page_frames.py)")
+    expected = [] if kind in TERMINAL_ONLY else sorted(
+        [_reader_rel(kind), *(path.relative_to(ROOT).as_posix()
+                              for name, path in ALSO_READ.items() if name == kind)])
+    assert holders == expected, (
+        f"{kind} is handled in {holders}, expected in {expected}; handle the "
+        "frame in one listener, or name its file in READERS, a second one in ALSO_READ "
+        "(tests/_page_frames.py)")
+
+
+@pytest.mark.parametrize("kind", sorted(ALSO_READ))
+def test_a_second_reader_reads_only_declared_fields(kind: str) -> None:
+    """MUTATION: read data.drop in the live call's turn_left_queue branch - red."""
+    reads, unreadable = second_reader(kind)
+    assert not unreadable, unreadable
+    assert reads & _declared(kind), f"anchor lost: {ALSO_READ[kind]} reads nothing of {kind}"
+    stray = reads - _declared(kind) - PAGE_EXTRAS
+    assert not stray, f"{ALSO_READ[kind]}'s {kind} branch reads {sorted(stray)}"
 
 
 def test_the_page_unread_allowances_are_live() -> None:
@@ -1612,6 +1633,8 @@ _DOC_ROWS = {
     "workflow_update": (EMBEDDING_DOC, "| `workflow_update` |"),
     "workflow_output_stream": (EMBEDDING_DOC, "| `workflow_output_stream` |"),
     "workflow_done": (EMBEDDING_DOC, "| `workflow_done` |"),
+    "turn_left_queue": (EMBEDDING_DOC, "| `turn_left_queue` |"),
+    "chat_queued": (FLOW_DOC, "- `chat_queued`:"),
     "maintenance_progress": (FLOW_DOC, "- `maintenance_progress`:"),
     "workflow_run_state": (FLOW_DOC, "- `workflow_run_state`:"),
     "workflow_error": (FLOW_DOC, "- `workflow_error`:"),
@@ -1729,7 +1752,7 @@ def test_embedding_says_which_frames_are_declared() -> None:
     assert "For all ten of them" in paragraph, "the paragraph does not say all ten views" + fix
     assert "`browser_interactive_state`" in paragraph, (
         "the paragraph does not name the interactive browser's view" + fix)
-    assert "Eight other events" in text, "the declared events are not counted as eight" + fix
+    assert "Nine other events" in text, "the declared events are not counted as nine" + fix
     rows = [line for line in text.splitlines()
             if line.startswith("| `browser_interactive_state` |")]
     assert len(rows) == 1 and re.search(r"\bresumable\b", rows[0]), (

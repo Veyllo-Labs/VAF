@@ -673,7 +673,12 @@ stops the next turn (`tests/test_stop_flag_lifetime.py`). A stop that arrives as
 (after its last check) may find nothing left to stop; it dies with the turn and the next turn
 is unaffected. The queue runner's correction pass (the re-ask after an answer that claimed a
 sub-agent runs) handles a stop in its stream itself: it ends with `*[Generation stopped]*`
-after what it streamed, and the main answer is still delivered.
+after what it streamed, and the main answer is still delivered. That second pass runs after
+the answer's own end, so it always sends exactly one end (`message_complete`) of its own: with
+what it streamed, or empty when it only called a tool, was stopped before it wrote anything or
+raised. A turn that ends before `chat_step` (a web message for a messenger's chat, an account
+without access, an error outside the turn's own handler) ends the same way, with one line
+saying why (`_close_unrun_turn`).
 The emergency loop breaker (ten tool calls in under five seconds) commits a note that names
 no internals. The empty retry's hard limit streams "Model Not Responding" and returns it
 uncommitted; an API provider that keeps answering empty never reaches it (measured: it ends

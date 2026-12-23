@@ -9,8 +9,8 @@ The table, in one place:
 * ``CLIENT_TYPES``: what ``websocket_endpoint`` in vaf/harness/web_server.py dispatches on.
 * ``SERVER_TYPES``: what the server and VAF's modules send to a browser, made of the port's
   vocabulary (``vaf.UI_EVENT_TYPES`` minus ``NOT_ON_THE_WIRE``, the agent events the web
-  listener turns into frames; the two port-only members are ``turn_left_queue`` and
-  ``coder_output``) and ``SERVER_OWN_TYPES`` (the frames the server builds itself: answers,
+  listener turns into frames; the one port-only member is ``coder_output``) and
+  ``SERVER_OWN_TYPES`` (the frames the server builds itself: answers,
   lists, the voice and speech lanes, the greeting).
 * ``ERROR_CODES``: the ``code`` of every ``{"type": "error"}`` frame, beside its ``message``
   text, and of every answer frame the server builds with an ``error`` text (``skill_error``,
@@ -35,10 +35,11 @@ The table, in one place:
   ``librarian_state``, ``browser_state``, ``learn_state``, ``browser_frame_update``,
   ``browser_step_update``, ``subagent_update``, ``browser_interactive_state``), the
   framework's events (``VAF_EVENT_FIELDS``, vaf/core/agent_events.py: ``gate_required``,
-  ``model_download_progress``, ``model_download_done``, ``speaker_confirm_pending`` and the
+  ``model_download_progress``, ``model_download_done``, ``speaker_confirm_pending``, the
   Workflow Runtime panel's ``workflow_start``, ``workflow_update``, ``workflow_output_stream``,
-  ``workflow_done``), whose producers are the framework's own, and the frames the server
-  builds itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``,
+  ``workflow_done``, and the task queue's ``turn_left_queue``), whose producers are the
+  framework's own, and the frames the server
+  builds itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``chat_queued``, ``maintenance_progress``,
   ``workflow_run_state``, ``workflow_error``, the four waiting places ``chat_wait``,
   ``stt_wait``, ``voice_call_wait`` and ``document_preview_wait``, ``history_update``, and the
   four room frames ``room_transcript``, ``room_invite_candidates``, ``room_invitation`` and
@@ -223,10 +224,9 @@ CLIENT_TYPES = frozenset({
     "voice_call_speak", "voice_call_start", "voice_call_turn",
 })
 
-# The port's members that are no frame: on `turn_left_queue` the web listener clears the chat's
-# live record, and `coder_output` is the coder's display for a terminal (the browser's Sub-Agent
-# window has `coder_state`). For neither is anything sent.
-NOT_ON_THE_WIRE = frozenset({"turn_left_queue", "coder_output"})
+# The port's member that is no frame: `coder_output` is the coder's display for a terminal (the
+# browser's Sub-Agent window has `coder_state`), and nothing is sent for it.
+NOT_ON_THE_WIRE = frozenset({"coder_output"})
 PORT_FRAME_TYPES = UI_EVENT_TYPES - NOT_ON_THE_WIRE
 
 # The frames the server and VAF's modules build themselves, outside the port's vocabulary.
@@ -234,7 +234,7 @@ SERVER_OWN_TYPES = frozenset({
     "api_models_list", "artifact_update", "attachment_index_cancelled",
     "attachment_index_error", "attachment_indexed", "attachment_indexing", "auth_state",
     "automation_notes_list", "automation_todos_list", "automations_list",
-    "autosuggest_result", "chat_wait", "config_saved", "config_update",
+    "autosuggest_result", "chat_queued", "chat_wait", "config_saved", "config_update",
     "contact_reply_result", "create_automation_note_result", "create_automation_result",
     "create_automation_todo_result", "custom_tool_created", "custom_tool_deleted",
     "custom_tool_error", "custom_tool_permissions_updated", "custom_tool_source",
@@ -306,9 +306,11 @@ def _nesting(types: Mapping[str, Mapping[str, str]]) -> Mapping[str, Mapping[str
 # The payload fields of the frames the server builds itself that a page rebuilds field by
 # field, each with its value type: exactly the keys the server's own producers build, without
 # the routing stamp the server writes into some of them itself (`sessionId` of
-# `workflow_run_state`, `chat_wait`, `document_preview_wait` and `history_update`, `roomId` of
+# `workflow_run_state`, `chat_queued`, `chat_wait`, `document_preview_wait` and
+# `history_update`, `roomId` of
 # the four room frames), which no set holds (ROUTING_KEYS). A field added here is forwarded by
-# its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx for `voice_call_wait`) in
+# its reader (web/app/page.tsx, web/components/VoiceCallLayer.tsx for `voice_call_wait`, or
+# vaf/cli/tui_app/service_bridge.py for `chat_queued`) in
 # the same change (tests/test_frame_payload_fields.py fails until it is). The four waiting
 # places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`, `waited_ms`, built by
 # `_wait_place` in web_server.py) and add their own keys after it; `eta_ms` is null until the
@@ -319,6 +321,9 @@ SERVER_OWN_PAYLOAD_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyTy
                                  "pct": "float", "phase": "str", "total": "int"},
         "workflow_run_state": {"state": "str", "workflowId": "str"},
         "workflow_error": {"code": "str", "error": "str"},
+        # The answer to `chat`, on the sending connection: the turn the message became, and the
+        # `client_id` the frame carried ("" when it carried none).
+        "chat_queued": {"client_id": "str", "turnId": "str"},
         "chat_wait": {"eta_ms": "int|null", "more": "bool", "position": "int",
                       "waited_ms": "int"},
         "stt_wait": {"eta_ms": "int|null", "position": "int", "waited_ms": "int"},
@@ -485,7 +490,8 @@ SHAPE_NESTED: Mapping[str, Mapping[str, str]] = _nesting(PAYLOAD_SHAPE_TYPES)
 # no declared payload field set or shape holds one (tests/test_frame_payload_fields.py),
 # except `room_view.roomId`, the room object's own id, which is data and no stamp. The
 # per-type stamps of docs/EMBEDDING.md (`turnId`, `timestamp`) sit on types whose fields are
-# not declared. Generated into web/lib/wsProtocol.ts (ROUTING_KEYS, an optional key of every
+# not declared; `turnId` of `turn_left_queue` and `chat_queued` is their payload.
+# Generated into web/lib/wsProtocol.ts (ROUTING_KEYS, an optional key of every
 # frame type) and recorded in the snapshot's `routing_keys`.
 ROUTING_KEYS = frozenset({"roomId", "sessionId"})
 

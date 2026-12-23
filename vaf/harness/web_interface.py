@@ -24,6 +24,13 @@ LOG_PUSH_THROTTLE_SEC = 0.35
 # unread mark and the per-chat loader state - and a person who switched chats
 # mid-turn has, by definition, no subscription left to receive it on.
 TERMINAL_SESSION_EVENTS = frozenset({"message_complete"})
+# Session-scoped events that reach the connections subscribed to their chat and nobody else,
+# also while a room's worker runs in the chat (`room_route_for_session` sends every other frame
+# of such a chat to all screens of its owner). `turn_left_queue`: the queue's bookkeeping of one
+# chat. It is not in the set above either: that lane loads the chat's file per frame on the
+# server's loop, and one Stop can drop thousands of turns. A client that shows another chat
+# learns the state from `history_update.isActive` when it opens this one.
+CHAT_ONLY_EVENTS = frozenset({"turn_left_queue"})
 from fastapi import WebSocket
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
@@ -485,8 +492,8 @@ class WebInterfaceManager:
         self.live_view.scrub(session_id, env or {})
 
     def turn_left_queue(self, session_id: Optional[str], turn_id: Optional[str]) -> None:
-        """The runner is done with this turn (right before `task_done`): its live record goes,
-        because the stored transcript has it now. Never raises."""
+        """The turn left the queue: its live record goes, because the stored transcript has it
+        now, or it was dropped and never will be. Never raises."""
         try:
             self.live_view.turn_left_queue(session_id, turn_id)
         except Exception as exc:
@@ -869,7 +876,8 @@ class WebInterfaceManager:
                 return
             # No live marker: delegated workers run AFTER the turn that ordered
             # them. The task record is the durable source for the same routing.
-            route = self.room_route_for_session(session_id)
+            route = (None if data.get('type') in CHAT_ONLY_EVENTS
+                     else self.room_route_for_session(session_id))
             if route:
                 data['roomId'] = route[0]
                 self.record_live(session_id, data)
@@ -1102,8 +1110,8 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # standalone bubble, the retraction, the turn's end, the context figures, the local
 # model's state and the terminal's turn state, the drain's summary included, VAF's
 # narration lines for a chat's step list (`new_log`, vaf/core/narration.py), the machine's model
-# downloads, and the runner's word that a chat turn left the queue, which clears the chat's
-# live record and sends no frame (`turn_left_queue`, vaf/core/headless_runner.py). The type and
+# downloads, and the task queue's word that a chat turn left it, which also clears the chat's
+# live record (`turn_left_queue`, vaf/core/task_queue.py). The type and
 # field names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
 # nothing else, and the set it maps is the framework's (`vaf.UI_EVENT_TYPES`), not a copy
 # kept here. Every frame made here is routed by the event's stamp: a room turn is the
@@ -1355,8 +1363,8 @@ def _deliver_agent_event(event) -> None:
     raises."""
     event_type = getattr(event, "type", None)
     # The framework's vocabulary, every type `publish` carries for a UI (`vaf.UI_EVENT_TYPES`):
-    # this listener maps all of them and nothing else. `turn_left_queue` and `coder_output` are
-    # among them and send no frame (the first clears the chat's live record).
+    # this listener maps all of them and nothing else. `coder_output` is among them and sends no
+    # frame.
     if not isinstance(event_type, str) or event_type not in UI_EVENT_TYPES:
         return
     token = _LISTENER_ROUTE.set((getattr(event, "room_id", None) or None,
@@ -1445,10 +1453,13 @@ def _deliver_frame(event_type: str, event) -> None:
             # The machine's model and its downloads: every connection, as they always went.
             web.push_update({"type": event_type, **data})
         elif event_type == "turn_left_queue":
-            # The runner is done with this turn: its live record goes, because the stored
-            # transcript has it now. Nothing is sent: no browser shows this event.
+            # The live record first: a view that opens the chat from here on is built without
+            # this turn. Then the chat's viewers hear it (`CHAT_ONLY_EVENTS`): a turn that was
+            # dropped while it waited has no other word, and a client counts its messages by it.
             if event.session_id:
                 web.turn_left_queue(event.session_id, data.get("turnId"))
+                if "dropped" in data:
+                    web._push_session_update(event.session_id, {"type": event_type, **data})
         elif event_type == "status_update":
             # A turn state belongs to one chat (the terminal names its turn's): without a
             # chat it would reach every connection, so it is not sent.

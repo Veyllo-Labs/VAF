@@ -745,6 +745,15 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 if (useVoiceCallStore.getState().mainTask) useVoiceCallStore.getState().set({ mainTask: '' });
                 speakServerText(String(data.content || ''));
             }
+            else if (data.type === 'turn_left_queue') {
+                // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS).
+                // A Stop took a waiting turn of the call's chat out of the line: the task
+                // delegated to it never runs, so nothing waits for it any more, and nothing is
+                // spoken. `dropped` false is a turn that ended, which message_complete told.
+                if (data.dropped !== true) return;
+                if (!callSessionRef.current || String(data.sessionId || '') !== callSessionRef.current) return;
+                if (useVoiceCallStore.getState().mainTask) useVoiceCallStore.getState().set({ mainTask: '' });
+            }
             else if (data.type === 'agent_message_append' && data.role !== 'user') {
                 // Proactive / automation / reminder messages appended to the session
                 // (no live turn to attach to) are spoken too, so the agent reacts to

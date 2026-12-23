@@ -144,6 +144,6 @@ def test_the_browser_marks_a_finished_background_chat_unread():
     the backend now delivers the event."""
     src = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
     i = src.index("else if (data.type === 'message_complete')")
-    block = src[i:i + 1500]
+    block = src[i:src.index("else if (data.type ===", i + 1)]
     assert "setUnreadSessions(prev => new Set(prev).add(data.sessionId))" in block, (
         "message_complete for a chat that is not open no longer marks it unread")

@@ -21,8 +21,8 @@ re-run of the whole stream.
 Rules, each against its failure mode:
 
 - Groups. The TURN group (streamed text, tool cards, created files and the end of the running
-  turn) lives until the turn LEAVES THE QUEUE (`turn_left_queue`, called on every
-  `task_done` of a chat turn, web and messenger alike, by the runner's queue wrapper), not
+  turn) lives until the turn LEAVES THE QUEUE (`turn_left_queue`, called for every chat turn
+  that leaves it, web and messenger alike, the ones a Stop dropped included), not
   until its `message_complete`: the runner sends `message_complete` first and saves the chat
   afterwards, so a turn dropped at `message_complete` would be in neither the record nor the
   stored transcript for that window. Its `message_complete` is kept and replayed, so a turn
@@ -367,7 +367,7 @@ class LiveViewLedger:
         # tool step, file or end would stand in the replay of the turns after it. A late file
         # is not lost by this: its announcement stores it on the session (record_created_file),
         # and the transcript shows it on its answer.
-        if etype in _TURN_EVENTS or etype in ("message_complete", "generation_stopped"):
+        if etype in _TURN_EVENTS or etype == "message_complete":
             if str(event.get("turnId") or "") in chat.departed:
                 return
         if etype in _TURN_STREAM:
@@ -378,13 +378,8 @@ class LiveViewLedger:
             if current is not None:
                 current["_expires"] = now + TURN_TTL
 
-        if etype in ("message_complete", "generation_stopped"):
+        if etype == "message_complete":
             # The end of the turn is part of its picture until the turn leaves the queue.
-            if etype == "generation_stopped":
-                # Stop drops what was still queued; the stopped turn itself stays until it
-                # leaves the queue (it may still be stored).
-                for tid in [t for t in chat.prompts if t != chat.turn_id]:
-                    chat.prompts.pop(tid, None)
             # Nothing of a turn on record: no entry.
             if not chat.entries and not chat.prompts:
                 return
@@ -593,8 +588,8 @@ class LiveViewLedger:
             self._bound(chat)
 
     def turn_left_queue(self, session_id: Optional[str], turn_id: Optional[str]) -> None:
-        """The turn is out of the queue (the runner's queue wrapper calls this on every
-        `task_done` of a chat turn): what
+        """The turn is out of the queue (the queue announces every chat turn that leaves it,
+        `vaf/core/task_queue.py`): what
         it showed is in the stored transcript now, or will never be. Its events and its prompt
         go; the prompts of turns still queued stay. An empty or missing turn id clears the whole
         turn group and is never remembered as departed (a departed "" would drop every later

@@ -2555,7 +2555,9 @@ started there would end with no turn arriving, so the tool refuses the start
 until your loop declares that it runs wake turns
 (`vaf.core.task_queue.declare_wake_runner("<name>")`), then drains the queue
 (`vaf.core.task_queue.TaskQueue().get(...)`, `wake_kind(task.metadata)` says
-what woke you).
+what woke you) and calls `task_done(task)` after each turn. The queue then announces the
+turn's end to every event listener (`turn_left_queue`, in the events section) and frees its
+chat for the next one; a turn your loop never reports done ends with your next `get`.
 
 **Credentials for those commands** come from the person's own store, never
 from the model: `host_bash` and `python_exec` hand a command exactly the
@@ -3386,7 +3388,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
 | `model_download_progress` | `repo_id`, `progress_pct`, `bytes_done`, `bytes_total`, `speed_str` | VAF's download of a local model (a GGUF, or a model for its vLLM engine) is running: twice a second while bytes arrive. No chat and no account: the machine's, like `model_state` |
 | `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download. VAF's own `/ws` answer to a `download_model` command always adds `error` and `code` (both null when the download succeeded); the port event never carries them | that download ended, also when it failed or was cancelled; no chat and no account. After the download's last progress event: when a listener still holds that one, the end follows on a thread of its own once it is delivered, or after 60 seconds at most, so a listener that never returns cannot hold the end back (then that progress event reaches the listeners behind it after the end) |
-| `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). Its stamp names that chat and the turn (`turn_id`), never an account or a room. No web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
+| `turn_left_queue` | `turnId`, `dropped` | a turn of the chat of `session_id` left VAF's task queue, whichever way: published by the queue itself (`vaf.core.task_queue.TaskQueue`), exactly once per chat turn that was queued, so it arrives whoever drains the queue, VAF's chat runner, its terminal or a loop of your own. `dropped` is True for a turn taken out before a worker took it (`vaf.stop_session`, a removed app device): it will never run and no other event says so. It is False for a turn that ran (its end, a refusal, a failed load, a stop, a loop that never called `task_done`); it then comes before the chat's next turn can start. Its stamp names that chat and the turn (`turn_id`), never an account or a room. VAF's web interface clears that turn from the chat's live record and sends the frame to the connections showing the chat |
 | `coder_output` | `runId` (one per run) and `kind` with its fields: `start` (`task`), `line` (`line`: what the coder says, without its reasoning), `action` (`action`), `loop` (`loop`), `task` (`task`), `file` (`name`, `status`, `size`), `file_status` (`name`, and `status` and `size` when they changed), `preview` (`file`, `language`, `code`, `firstLine`: the last 25 lines of the code being written, at most 6000 characters, and the number of the first of them), `tasks` (`tasks`: the plan as rows of `title` and `status`, `running` for the task being worked on; sent whenever the rows changed), `response` (a model response starts), `stream_end`, `partial` (`text`: the line the model is typing) and `end` | what the coding agent shows while it runs, one event per step, with or without a chat; `start` comes first and `end` last, on every way the run ends. VAF's terminal paints its panel from it. No web socket frame: VAF's web interface sends nothing for it (its Sub-Agent window shows `coder_state`) |
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 | `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
@@ -3425,11 +3427,11 @@ key that may newly be missing is a break too.
 `streamPath`; `viewerConnected` comes with the `active`, `agent_active` and `error` states,
 and `resumable` with the `stopped` state a run's end sends (`reason` `agent_done`).
 
-Eight other events have declared fields too (`vaf.core.agent_events.VAF_EVENT_FIELDS`,
+Nine other events have declared fields too (`vaf.core.agent_events.VAF_EVENT_FIELDS`,
 internal as well): `speaker_confirm_pending`, `model_download_progress`,
-`model_download_done` and the four Workflow Runtime events (`workflow_start`,
-`workflow_update`, `workflow_output_stream`, `workflow_done`), whose fields are in the table
-above, and the sink's `gate_required`, whose fields are in the event table of
+`model_download_done`, the four Workflow Runtime events (`workflow_start`,
+`workflow_update`, `workflow_output_stream`, `workflow_done`) and `turn_left_queue`, whose
+fields are in the table above, and the sink's `gate_required`, whose fields are in the event table of
 [OBSERVABILITY.md](OBSERVABILITY.md#event-types). Each declared set is every key some
 producer of the type builds; a producer may send fewer (the confirmation store's fallback
 question has only `gate_id`, `tool` and `reason`, on `/ws` the download frames VAF's web
@@ -3607,7 +3609,10 @@ serves them; in any other process the signal reaches your listeners and no brows
 own turn hosts (the runner its chats run in, `vaf.core.headless_runner`, its terminal, and
 its automation and thinking lanes), not by the agent, so an agent you run yourself publishes
 none of them, and the facade has no call to publish them yourself;
-`clear_last_assistant` is the agent's own and arrives from any agent. Likewise
+`clear_last_assistant` is the agent's own and arrives from any agent, and `turn_left_queue`
+is the task queue's own and arrives for every chat turn queued on it. Named boundary: a turn
+that was never queued has no `turn_left_queue` either. `Agent.run()` and a bare
+`CoreAgent.chat_step` stand behind no queue, and their end is the call returning. Likewise
 `subagent_output`, the Sub-Agent window's status lines and the summary of a finished
 sub-agent come from that runner, which delivers sub-agent results to their chats; the
 facade has no call to deliver a result yourself. VAF's narration is on this stream
@@ -3892,7 +3897,9 @@ vaf.stop_session(session_id)    # your Stop button for one chat
   `load_session_context`; an agent on no chat has nothing to stop by id), drops the chat's
   queued follow-ups, answers a waiting confirmation "cancel" and -
   unless you pass `include_subagents=False` while sub-agents run - ends the sub-agent
-  processes and reports their tasks cancelled. Returns what it did; never raises. A stop
+  processes and reports their tasks cancelled. Returns what it did; never raises. A listener
+  (`vaf.add_event_listener`) hears `turn_left_queue` with `dropped` True for each follow-up it
+  dropped, oldest first, so a screen can stop waiting for them. A stop
   while nothing of the chat runs (no `run()`, no `CoreAgent.chat_step`, no turn a worker
   took from the queue) only drops its queued turns, and the next `run()` starts normally. A
   stop that arrives as the reply ends may find nothing left to stop; the next `run()` is

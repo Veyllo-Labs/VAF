@@ -42,6 +42,13 @@ PAGE = ROOT / "web" / "app" / "page.tsx"
 # The types whose branch sits in another /ws listener than the page's: the live call's own
 # listener reads its waiting place.
 READERS = {"voice_call_wait": ROOT / "web" / "components" / "VoiceCallLayer.tsx"}
+# The types a second listener handles too: the live call forgets the task delegated to a turn
+# that was dropped, beside the page, which clears the chat's loader. Its reads are pinned like
+# the first reader's.
+ALSO_READ = {"turn_left_queue": ROOT / "web" / "components" / "VoiceCallLayer.tsx"}
+# The types no page reads: the answer to a `chat` frame is the attached terminal's, which tells
+# its own messages apart by it; the page sends no `client_id` and counts nothing.
+TERMINAL_ONLY = frozenset({"chat_queued"})
 
 
 def reader(kind: str) -> Path:
@@ -274,6 +281,13 @@ def page_unreadable(kind: str) -> list:
     return _unreadable_of(_branch_of(kind))
 
 
+def second_reader(kind: str) -> tuple:
+    """`(reads, unreadable)` of the `<kind>` branch in its second listener (``ALSO_READ``)."""
+    path = ALSO_READ[kind]
+    branch = _page_branch(path.read_text(encoding="utf-8"), kind, path.name)
+    return _reads_of(branch), _unreadable_of(branch)
+
+
 def _nested(field: str, bounded: bool = True) -> str:
     """`data.<field>`, `data?.<field>`, `data['<field>']` and `data?.['<field>']`: the start of
     a read into a nested object. `bounded` asks that no identifier or dot comes before `data`;
@@ -342,6 +356,9 @@ PAGE_UNREAD = {
     "workflow_done": frozenset({"error", "workflowId"}),
     # The same routing reason: one run per page, the frame routed by chat.
     "workflow_output_stream": frozenset({"workflowId"}),
+    # The page clears what a dropped turn left waiting in its chat, whichever turn it was: a
+    # Stop takes every waiting turn of the chat.
+    "turn_left_queue": frozenset({"turnId"}),
     # The waiting texts show the place and the estimate; nothing in web/ or vaf/cli shows how
     # long the request already waited. The field stays on the wire: a removal is a /ws break.
     "chat_wait": frozenset({"waited_ms"}),

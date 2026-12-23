@@ -155,6 +155,10 @@
   "browser_step_update": [
    "line"
   ],
+  "chat_queued": [
+   "client_id",
+   "turnId"
+  ],
   "chat_wait": [
    "eta_ms",
    "more",
@@ -302,6 +306,10 @@
    "status",
    "steps",
    "taskId"
+  ],
+  "turn_left_queue": [
+   "dropped",
+   "turnId"
   ],
   "voice_call_wait": [
    "eta_ms",
@@ -714,6 +722,10 @@
   "browser_step_update": {
    "line": "str"
   },
+  "chat_queued": {
+   "client_id": "str",
+   "turnId": "str"
+  },
   "chat_wait": {
    "eta_ms": "int|null",
    "more": "bool",
@@ -836,6 +848,10 @@
    "provider": "str|null",
    "status": "str",
    "taskId": "str"
+  },
+  "turn_left_queue": {
+   "dropped": "bool",
+   "turnId": "str"
   },
   "voice_call_wait": {
    "eta_ms": "int|null",
@@ -994,6 +1010,7 @@
    "trusted_sources_list",
    "tts_audio",
    "tts_state",
+   "turn_left_queue",
    "update_automation_result",
    "update_automation_todo_result",
    "voice_call_error",
@@ -1033,6 +1050,7 @@
    "browser_state",
    "browser_step_update",
    "calendar_changed",
+   "chat_queued",
    "chat_wait",
    "clear_last_assistant",
    "coder_state",
@@ -1138,6 +1156,7 @@
    "trusted_sources_list",
    "tts_audio",
    "tts_state",
+   "turn_left_queue",
    "update_automation_result",
    "update_automation_todo_result",
    "voice_call_ended",
@@ -1158,6 +1177,7 @@
    "workflows_list"
   ],
   "sent_without_a_handler": [
+   "chat_queued",
    "contact_reply_result",
    "skill_source",
    "speaker_enroll_aborted",

@@ -104,6 +104,19 @@ export function entryActivity(serverActive: boolean, kept: { isGenerating?: bool
     return { active: serverActive || hadLocalGenerating, hadLocalGenerating };
 }
 
+/**
+ * Whether a `message_complete` only repeats the end of a turn that has ended already: it names
+ * the chat's last ended turn and carries no text. The server's correction pass sends one when
+ * it ran after the answer and only called a tool. Such an end does its bookkeeping (nothing of
+ * the turn runs any more) but is no new reply: no sound, no reaction, no unread mark. An empty
+ * end of a turn that has not ended yet (a draft, a failed turn) is a first end and stays one,
+ * and so does an end that names no turn.
+ */
+export function repeatsTurnEnd(lastEnded: string | undefined, turnId: unknown, content: unknown): boolean {
+    return typeof turnId === 'string' && turnId !== '' && turnId === lastEnded
+        && !String(content ?? '').trim();
+}
+
 /** An artifact edit waiting for its save: the chat it was made in, and what it saves. */
 export type PendingArtifactSave = { chatId: string | null; file: string; code: string };
 

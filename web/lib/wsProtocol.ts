@@ -144,6 +144,7 @@ export const SERVER_FRAME_TYPES = [
     'browser_state',
     'browser_step_update',
     'calendar_changed',
+    'chat_queued',
     'chat_wait',
     'clear_last_assistant',
     'coder_state',
@@ -249,6 +250,7 @@ export const SERVER_FRAME_TYPES = [
     'trusted_sources_list',
     'tts_audio',
     'tts_state',
+    'turn_left_queue',
     'update_automation_result',
     'update_automation_todo_result',
     'voice_call_ended',
@@ -322,6 +324,10 @@ export const PAYLOAD_FIELDS = {
     ],
     browser_step_update: [
         'line',
+    ],
+    chat_queued: [
+        'client_id',
+        'turnId',
     ],
     chat_wait: [
         'eta_ms',
@@ -470,6 +476,10 @@ export const PAYLOAD_FIELDS = {
         'status',
         'steps',
         'taskId',
+    ],
+    turn_left_queue: [
+        'dropped',
+        'turnId',
     ],
     voice_call_wait: [
         'eta_ms',
@@ -946,6 +956,10 @@ export type PayloadValueTypes = {
     browser_step_update: {
         line: string;
     };
+    chat_queued: {
+        client_id: string;
+        turnId: string;
+    };
     chat_wait: {
         eta_ms: number | null;
         more: boolean;
@@ -1068,6 +1082,10 @@ export type PayloadValueTypes = {
         provider: string | null;
         status: string;
         taskId: string;
+    };
+    turn_left_queue: {
+        dropped: boolean;
+        turnId: string;
     };
     voice_call_wait: {
         eta_ms: number | null;

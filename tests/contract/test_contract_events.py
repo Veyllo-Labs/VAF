@@ -426,6 +426,26 @@ def test_another_accounts_change_is_not_the_agents(agent):
         ("account-b", None)]
 
 
+# ── a stop tells what it dropped ───────────────────────────────────────────────
+
+def test_a_stop_announces_every_turn_it_dropped(heard):
+    """`vaf.stop_session` on a chat with waiting turns: a listener hears one `turn_left_queue`
+    per dropped turn, oldest first, with `dropped` True and the turn's own stamp, and the
+    return value still counts them. The queue is VAF's documented one for a loop of your own.
+    MUTATION: no publish in `TaskQueue.stop_chat` - red."""
+    from vaf.core.task_queue import TaskQueue
+    turns = [TaskQueue().add("chat-with-a-line", f"message {n}").turn_id for n in range(3)]
+    answer = vaf.stop_session("chat-with-a-line")
+    assert answer["dropped"] == 3 and set(answer) == {"dropped", "killed", "subagents_kept",
+                                                      "gate_cancelled"}
+    ends = [e for e in heard if e.type == "turn_left_queue"]
+    assert [(e.session_id, e.turn_id, e.user_scope_id, e.data) for e in ends] == [
+        ("chat-with-a-line", turn, None, {"turnId": turn, "dropped": True}) for turn in turns]
+    assert "turn_left_queue" in vaf.UI_EVENT_TYPES
+    vaf.stop_session("chat-with-a-line")
+    assert len([e for e in heard if e.type == "turn_left_queue"]) == 3
+
+
 # ── the vocabulary as one set ──────────────────────────────────────────────────
 
 # The rows of the table in docs/EMBEDDING.md, "What arrives.": a promise, so spelled out.

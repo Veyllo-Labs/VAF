@@ -606,6 +606,19 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - When the documents of a chat cannot be saved because its file cannot be read, the web
   interface now says so instead of saying nothing, and the message box no longer stays blocked
   as if the documents were still being read in.
+- When a chat is stopped while messages still wait in line, every open window of that chat now
+  learns it: the terminal attached to the VAF service (`vaf run --attach`) says that its waiting
+  message was dropped, and other browser tabs no longer keep showing that VAF is working. A
+  live call no longer waits for a task that was dropped this way. In the attached terminal,
+  another person's or tab's reply that ends first no longer counts as the end of your message.
+  A reply that VAF corrects by starting a tool also ends properly now, so the next reply can be
+  stopped (wire contract `ebece1bcbe92`).
+- A message that VAF drops without an answer (the account lost its access, the chat belongs to
+  a messenger, or an unexpected error before the reply started) now says so in its chat instead
+  of leaving the chat waiting.
+- Applications built on VAF: an event listener now hears `turn_left_queue` for every chat turn
+  that leaves VAF's task queue, whoever drains it, also for the turns `vaf.stop_session`
+  dropped. The new field `dropped` tells the two apart.
 
 ### Security
 

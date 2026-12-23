@@ -79,11 +79,14 @@ Two vocabularies, one delivery:
   ``progress_pct``, ``bytes_done``, ``bytes_total``, ``speed_str``) twice a second from the
   download's progress thread, and one ``model_download_done`` (``success``, plus ``models``
   for a GGUF) at its end.
-* The same ``publish``, with no agent, carries VAF's runner's ``turn_left_queue``
-  (``turnId``), published for a chat turn's chat on every way the turn leaves the queue,
-  before the queue's own ``task_done``: VAF's web interface then clears the turn from the
-  chat's live record. Its stamp is the task's chat and turn and no account or room, whatever
-  the runner thread declared last: two exits end a turn before the thread declares it.
+* The same ``publish``, with no agent, carries the task queue's ``turn_left_queue``
+  (``turnId`` and ``dropped``), exactly once for every chat turn that was queued, on every way
+  it leaves the queue (``vaf.core.task_queue``, the one publisher): ``dropped`` is True for a
+  turn taken out before a worker took it, which will never run, else False. For a turn that ran
+  it comes before its chat is released, so before the chat's next turn starts. VAF's web
+  interface clears the turn from the chat's live record and tells the chat's viewers. Its stamp
+  is the task's chat and turn and no account or room, whatever the publishing thread declared
+  last: a turn can end before the thread declares it.
 * The same ``publish`` carries VAF's narration (``vaf.core.narration``): ``new_log``
   (``entry``: ``timestamp``, ``message``, ``level``, ``source``), one line of what VAF says
   it is doing (the router, the context, the runner's steps, a tool's progress). It is
@@ -106,9 +109,8 @@ and payload fields, minus what the web interface adds for routing (``sessionId``
 on ``tool_update`` its ``timestamp`` and ``turnId``, and on ``agent_message_update``,
 ``agent_message_append`` and ``message_complete`` the ``turnId`` of the publishing thread,
 which is the stamp's). One vocabulary, so a registry of the wire can be derived from this one
-without a rename table, and VAF's is (``vaf/harness/ws_protocol.py``). Two exceptions:
-``turn_left_queue`` and ``coder_output`` are no wire frames at all; the web interface acts on
-the first and sends nothing for either.
+without a rename table, and VAF's is (``vaf/harness/ws_protocol.py``). One exception:
+``coder_output`` is no wire frame, the web interface sends nothing for it.
 ``UI_EVENT_TYPES`` (on the facade as ``vaf.UI_EVENT_TYPES``) is that vocabulary as one set.
 The keys of the events a UI rebuilds field by field are declared too
 (``progress.VAF_LIVE_VIEW_FIELDS`` for the live views, ``VAF_EVENT_FIELDS`` for the others),
@@ -233,10 +235,9 @@ CHANGE_SIGNALS = frozenset({"inbox_changed", "rooms_changed", "calendar_changed"
 
 # Every type ``publish`` carries for a UI, as the sections above name them: what a listener's
 # switch has to know, so a stranger's UI does not copy the list out of the prose. The sink's
-# vocabulary (``emit``) is not in it. ``turn_left_queue`` and ``coder_output`` are the members
-# that are no wire frame (the web interface sends nothing for them). Not a closed gate:
-# ``publish`` stays open, and an application's own ``StatePublisher`` type outside this set is
-# legal.
+# vocabulary (``emit``) is not in it. ``coder_output`` is the one member that is no wire frame
+# (the web interface sends nothing for it). Not a closed gate: ``publish`` stays open, and an
+# application's own ``StatePublisher`` type outside this set is legal.
 # Named boundary: the two routing classes inside it, ``progress.VAF_LIVE_VIEW_TYPES`` and
 # ``CHANGE_SIGNALS``, stay internal. They are how VAF's own listener routes (one product
 # importer, the web interface, for the first; none for the second); the whole set is what a
@@ -262,7 +263,7 @@ UI_EVENT_TYPES = frozenset({
     "cursor_animation", "subagent_output_stream",
     # The machine's local model downloads.
     "model_download_progress", "model_download_done",
-    # The runner is done with a chat turn: no frame.
+    # A chat turn left the task queue: it is over, or was dropped before it ran.
     "turn_left_queue",
     # The coder's display, for a terminal: no frame.
     "coder_output",
@@ -311,6 +312,8 @@ VAF_EVENT_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
         },
         "workflow_output_stream": {"line": "str", "workflowId": "str"},
         "workflow_done": {"error": "str", "success": "bool", "workflowId": "str"},
+        # The task queue's word that a chat turn left it (vaf/core/task_queue.py).
+        "turn_left_queue": {"dropped": "bool", "turnId": "str"},
     }.items()
 })
 

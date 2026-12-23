@@ -1,0 +1,305 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""What a terminal does itself, whoever runs the agent.
+
+Voice input, `repair`, `undo`, `export`, the sub-agent tasks line and the narration listener
+work on this machine's microphone, containers, folders and stores and never ask the agent, so
+they are the same code whether the agent runs in this process (`AgentBridge`, agent_bridge.py)
+or in the VAF service this terminal is attached to (`ServiceBridge`, service_bridge.py). Both
+bridges inherit `LocalCommands`; a member defined here is defined in neither of them. A bridge
+brings `events`, `session` and the two hooks at the end of the class.
+
+Named boundary: not on the public facade. The work itself is the core's (`SpeechManager.listen`,
+`repair_service_stack`, `Snapshot`, `SessionManager.export`, the sub-agent queue); this module is
+only its presentation in the full-screen app, and its two callers are VAF's own bridges.
+
+Import-light: no textual, no agent; what a command needs is imported when it runs.
+"""
+import logging
+import threading
+
+logger = logging.getLogger(__name__)
+
+
+def emit_optional(events, name: str, *args) -> None:
+    """An event a recorder or an older events object may not have; never raises."""
+    fn = getattr(events, name, None)
+    if callable(fn):
+        try:
+            fn(*args)
+        except Exception:
+            logger.debug("event %s failed", name, exc_info=True)
+
+
+def check_microphone(ui, config=None) -> None:
+    """The microphone check of a start, in the plain terminal: the audio library writes to the
+    terminal directly, which would damage the full-screen app, and "pyaudio is not installed"
+    is readable here. With speech input off nothing is imported. `config`: anything with
+    `get(key, default)`; without it, the stored configuration. Warns, never blocks a start."""
+    if config is None:
+        from vaf.core.config import Config as config
+    if not (config.get("speech_stt_enabled", False) or config.get("stt_enabled", False)):
+        return
+    try:
+        ui.event("Speech", "Checking STT microphone...", style="dim")
+        from vaf.core.speech import get_speech_manager
+        sm = get_speech_manager()
+        # ensure_stt_capture, not a bare stt_mic read: with the docker
+        # engine the constructor skips mic init, and the bare read called
+        # every docker-stack machine "no microphone detected".
+        if sm.ensure_stt_capture():
+            ui.event("Speech", "STT microphone ready", style="success")
+        else:
+            import importlib.util as _ilu
+            if _ilu.find_spec("pyaudio") is None:
+                ui.warning(
+                    'STT enabled but pyaudio is not installed - mic capture '
+                    'needs the optional speech extra: pip install pyaudio '
+                    '(or pip install "vaf[speech]")')
+            else:
+                ui.warning("STT enabled but no microphone detected")
+    except Exception as exc:
+        ui.warning(f"STT check failed: {exc}")
+
+
+class LocalCommands:
+    """The bridge members that need no agent (module docstring)."""
+
+    # One voice capture at a time; the Event is its cooperative cancel.
+    _listen_stop = None
+    # Single-flight for `repair`: a second run would fight the first one for
+    # the same containers, and compose is only idempotent one caller at a time.
+    _repair_running = False
+
+    def _emit(self, name: str, *args) -> None:
+        """Optional event: a lane whose events object predates it stays quiet
+        rather than raising into a command."""
+        emit_optional(self.events, name, *args)
+
+    def on_console_event(self, event) -> None:
+        """A listener of the event port (`vaf.add_event_listener`, added by `run_tui`): the
+        Router/Context/Memory narration, one `new_log` line as an event note, and the coder's
+        `coder_output`, whose lines and finished files are `Coder` notes (the coder's panel
+        does not draw under the app). Every other event type is not this one's; never
+        raises."""
+        try:
+            kind = getattr(event, "type", None)
+            if kind == "coder_output":
+                from vaf.cli.agent_panels import coder_line
+                text = coder_line(event.data)
+                if text:
+                    self.events.event_note("Coder", text, "dim")
+                return
+            if kind != "new_log":
+                return
+            entry = event.data.get("entry")
+            if not isinstance(entry, dict):
+                return
+            self.events.event_note(str(entry.get("source", "")), str(entry.get("message", "")),
+                                   str(entry.get("level", "info")))
+        except Exception:
+            pass
+
+    # ── voice ───────────────────────────────────────────────────────────────────────
+    def listen_voice(self) -> None:
+        """`l`/`listen`: capture one utterance and send it as a turn.
+
+        Its own daemon thread, not the agent lane: the classic contract is
+        "listening works any time", and the capture blocks for up to
+        timeout+utterance - parked on the serialized lane it would wait behind
+        a running turn, and parked on the UI thread it would freeze the app.
+        The captured text is then sent like any typed message, so a turn that
+        is already running still goes first.
+
+        Presentation is the caller's: `on_state` feeds the overlay through the
+        event adapter (data, not painting - the reason the framework grew the
+        callback), and `voice_done` closes it. Cancel is cooperative:
+        `cancel_listen()` trips an Event that `should_stop` reads once per
+        chunk. One capture at a time; a second press is told so.
+        """
+        if self._listen_stop is not None:
+            self.events.event_note("Voice", "already listening", "warning")
+            return
+        stop = threading.Event()
+        self._listen_stop = stop
+
+        def _capture():
+            try:
+                from vaf.core.speech import get_speech_manager
+                sm = get_speech_manager()
+                if not sm.is_stt_enabled():
+                    self._emit("voice_done", None,
+                               "Speech input is disabled - Settings › Voice")
+                    return
+                sm.stop()          # never record the agent's own voice
+                text = sm.listen(
+                    timeout=5,
+                    on_state=lambda phase, energy=0.0, threshold=0.0:
+                        self._emit("voice_level", phase, energy, threshold),
+                    should_stop=stop.is_set,
+                )
+                if stop.is_set():
+                    self._emit("voice_done", None, "cancelled")
+                    return
+                # The transcript goes back to the APP, which routes it through
+                # the same send path a typed message takes - so the turn gets
+                # its "You" bubble and its history entry, and the
+                # review-before-send preference has one place to act. A direct
+                # _run_turn from here streamed an answer into a transcript
+                # with no visible question.
+                self._emit("voice_done", text or None,
+                           "" if text else "no speech detected")
+            except Exception as exc:
+                self._emit("voice_done", None, f"speech error: {exc}")
+            finally:
+                self._listen_stop = None
+
+        threading.Thread(target=_capture, daemon=True,
+                         name="vaf-tui-listen").start()
+
+    def cancel_listen(self) -> None:
+        stop = self._listen_stop
+        if stop is not None:
+            stop.set()
+
+    # ── commands ────────────────────────────────────────────────────────────────────
+    def repair_stack(self) -> None:
+        """`repair`: check the Docker services and put a broken one back.
+
+        Its own thread, not the lane: starting a container engine can take
+        minutes, and the lane is what every chat turn waits on. Each step is
+        narrated as it finishes, because a run this long with a single line at
+        the end is indistinguishable from a hang.
+        """
+        if self._repair_running:
+            self.events.event_note("Repair", "a repair is already running", "warning")
+            return
+        self._repair_running = True
+
+        def _run():
+            try:
+                from vaf.cli.cmd.repair import format_status, format_step
+                from vaf.core.service_health import repair_service_stack
+
+                self.events.system_note("checking the Docker services...")
+                result = repair_service_stack(
+                    progress=lambda step: self.events.system_note(format_step(step)))
+                for line in format_status(result.get("status_after") or {}):
+                    self.events.system_note(line)
+                degraded = result.get("degraded") or []
+                if result.get("ok") and not degraded:
+                    self.events.event_note("Repair", "the service stack is healthy", "success")
+                elif result.get("ok"):
+                    self.events.event_note(
+                        "Repair", "the core stack is up, still to look at: "
+                        + ", ".join(degraded), "warning")
+                else:
+                    self.events.event_note(
+                        "Repair", "some services still need attention", "warning")
+            except Exception as exc:
+                self.events.event_note("Repair", f"failed: {exc}", "error")
+            finally:
+                self._repair_running = False
+
+        threading.Thread(target=_run, daemon=True, name="vaf-tui-repair").start()
+
+    def undo_last_change(self) -> None:
+        """`undo`: roll back the last snapshot of the folder this terminal runs in. Not on
+        the UI thread - constructing a Snapshot touches disk and shells out to git."""
+        def _run():
+            from vaf.core.snapshot import Snapshot
+            if Snapshot().undo():
+                self.events.system_note("rolled back to the last snapshot")
+            else:
+                self.events.event_note("Undo", "no snapshot available", "warning")
+        self._run_local(_run)
+
+    def export_session(self, path: str) -> None:
+        """`/export <file>`: the conversation as markdown (or json by
+        extension), written where the user said.
+
+        Never on the UI thread; which conversation it is comes from the bridge
+        (`_export_source`). Failure is an Export note, never a crash-log path: a typo'd directory
+        is an answer, not an incident. The classic contract otherwise:
+        the path verbatim (expanduser only), markdown by default, success
+        says "Exported to: <path>".
+        """
+        def _run():
+            from pathlib import Path
+            try:
+                fmt = "json" if str(path).lower().endswith(".json") else "markdown"
+                manager, session, clause = self._export_source()
+                content = manager.export(session, format=fmt)
+                target = Path(str(path)).expanduser()
+                target.write_text(content, encoding="utf-8")
+                self.events.system_note(f"Exported to: {target}{clause}")
+            except Exception as exc:
+                self.events.event_note("Export", f"failed: {exc}", "error")
+        self._run_local(_run)
+
+    # ── the sub-agent tasks line ────────────────────────────────────────────────────
+    def tasks_snapshot(self) -> list:
+        """(marker, label, id8, elapsed, progress) rows for the TasksLine - session-scoped
+        accessors only (Rule 4.4), unlike the classic toolbar's global paused read.
+
+        `progress` is "done/total" or "" - never a percentage, and never "0/0". A child
+        that reports no counts, and one that has not planned yet, both render as nothing:
+        an empty column is honest, a 0% bar that never moves is not.
+        """
+        entries = []
+        try:
+            from datetime import datetime
+
+            from vaf import session_context
+            from vaf.core.subagent_ipc import get_ipc
+            ipc = get_ipc()
+            # SCOPED, not a permanent stamp: this runs on whatever thread
+            # polls (the app's tasks thread live, the caller's thread in
+            # tests), and a stamp that outlives the read leaks the session
+            # onto a foreign thread - it killed the env fallback for every
+            # later reader on that thread. session_context restores even the
+            # "never told" state, which a save-and-restore from out here
+            # cannot (told-None and never-told answer differently).
+            with session_context(str(self.session.id)):
+                return self._tasks_snapshot_rows(ipc, datetime)
+        except Exception:
+            pass
+        return entries
+
+    def _tasks_snapshot_rows(self, ipc, datetime) -> list:
+        entries = []
+        try:
+            from vaf.core.subagent_ipc import get_current_session_id
+            for task in ipc.get_active_tasks_for_current_session():
+                elapsed = self._elapsed(datetime.fromisoformat(task.created_at))
+                agent_type = task.agent_type
+                done, total = task.progress_done, task.progress_total
+                progress = f"{done}/{total}" if total else ""
+                if agent_type.startswith("workflow:"):
+                    entries.append(("[>>]", agent_type.split(":", 1)[1],
+                                    task.task_id[:8], elapsed, progress))
+                else:
+                    entries.append(("[>]", agent_type, task.task_id[:8], elapsed, progress))
+            for wf in ipc.get_paused_workflows_for_session(get_current_session_id()):
+                elapsed = self._elapsed(datetime.fromisoformat(wf.created_at))
+                entries.append(("[||]", wf.workflow_name,
+                                wf.waiting_for_task_id[:8], elapsed, ""))
+        except Exception:
+            pass
+        return entries
+
+    @staticmethod
+    def _elapsed(start) -> str:
+        from datetime import datetime
+        secs = int((datetime.now() - start).total_seconds())
+        return f"{secs}s" if secs < 60 else f"{secs // 60}m {secs % 60}s"
+
+    # ── what each bridge brings ─────────────────────────────────────────────────────
+    def _run_local(self, fn) -> None:
+        """Run `fn` off the UI thread, one after another; an exception becomes a note."""
+        raise NotImplementedError
+
+    def _export_source(self):
+        """(session manager, the chat to write, a clause for the "Exported to" note or "")."""
+        raise NotImplementedError

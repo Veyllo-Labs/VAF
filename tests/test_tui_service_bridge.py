@@ -45,7 +45,7 @@ def boot(monkeypatch):
     from vaf.cli.tui_app import service_bridge as sb
     from vaf.harness import ws_client
 
-    state = SimpleNamespace(ended=0, minted=0, door=0, service=FakeService(
+    state = SimpleNamespace(ended=0, minted=0, door=0, mic=[], service=FakeService(
         {CHAT: [{"role": "user", "content": "first question", "timestamp": "2026-12-01T09:15:00"},
                 {"role": "assistant", "content": "first answer", "timestamp": "2026-12-01T09:16:00"},
                 {"role": "tool", "content": "tool output"}]}))
@@ -62,6 +62,9 @@ def boot(monkeypatch):
         state.minted += 1
         return "tok", _end
     monkeypatch.setattr(sb, "mint_token", _mint)
+    # The start's microphone check, with what had happened by then: no test opens a device.
+    monkeypatch.setattr(sb, "check_microphone",
+                        lambda ui: state.mic.append((state.door, state.minted)))
     monkeypatch.setattr(ws_client.ServiceSocket, "connect",
                         classmethod(lambda cls, token, **k: state.service))
     bridges = []
@@ -378,22 +381,33 @@ def test_an_untouched_chat_it_created_is_left_to_the_service_to_remove(boot):
     assert bridge.session.id == CHAT
 
 
-# ── what has no wire equivalent yet ────────────────────────────────────────────────
+# ── what this terminal does not do ─────────────────────────────────────────────────
 
 _IMPLEMENTED = {
-    "agent", "answer_gate", "begin_stopping", "busy", "cancel_listen", "delete_session",
-    "describe_session", "drain_tick", "farewell", "history", "load_session", "new_session",
-    "on_console_event", "queue_tick", "refresh_context", "rename_session",
-    "request_session_list", "request_transcript_replay", "session", "shutdown",
-    "stop_turn", "submit_turn", "tasks_snapshot", "unavailable",
+    "agent", "answer_gate", "begin_stopping", "busy", "cancel_listen", "clear_conversation",
+    "delete_session", "describe_session", "drain_tick", "export_session", "farewell",
+    "history", "listen_voice", "load_session", "new_session", "on_console_event",
+    "queue_tick", "refresh_context", "rename_session", "repair_stack",
+    "request_session_list", "request_transcript_replay", "session", "show_tools", "shutdown",
+    "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
 }
+_MODEL = ("Not from this terminal yet. Switch the provider or the model in the browser: "
+          "Settings, AI & Model.")
+_ENGINE = ("Not from this terminal yet. Switch the engine or the local model in the browser: "
+           "Settings, AI & Model.")
+_CONTEXT = ("Not from this terminal yet. The bar at the bottom right shows how full the "
+            "context is.")
+_RESTORE = ("Not from this terminal yet. The whole chat is stored; `/export <file>` writes "
+            "it.")
+_HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
+# The member, a call of it, and the sentence it answers.
 _UNPORTED = {
-    "apply_provider_change": ("openai", "gpt"), "apply_engine": ("vllm",),
-    "apply_local_model": ("model.gguf",), "engine_state": (), "list_local_models": (),
-    "clear_conversation": (), "undo_last_change": (), "restore_context": (),
-    "show_context": (), "export_session": ("out.md",), "repair_stack": (),
-    "listen_voice": (), "stop_speech": (),
+    "apply_provider_change": (("openai", "gpt"), _MODEL), "apply_engine": (("vllm",), _ENGINE),
+    "apply_local_model": (("model.gguf",), _ENGINE), "engine_state": ((), _ENGINE),
+    "list_local_models": ((), _ENGINE), "restore_context": ((), _RESTORE),
+    "show_context": ((), _CONTEXT), "stop_speech": ((), _HALT),
 }
+_REFUSED_WORDS = {"model": _MODEL, "context": _CONTEXT, "restore": _RESTORE, "halt": _HALT}
 
 
 def _members_the_app_calls():
@@ -407,8 +421,8 @@ def _members_the_app_calls():
 
 
 def test_every_member_the_app_calls_is_classified():
-    """A member the app starts to call must be decided here: implemented over the wire or
-    answering the note."""
+    """A member the app starts to call must be decided here: implemented, or answering its
+    sentence."""
     unknown = _members_the_app_calls() - _IMPLEMENTED - set(_UNPORTED) - {"on_sink_event"}
     assert unknown == set(), f"classify these bridge members: {sorted(unknown)}"
 
@@ -420,18 +434,19 @@ _RAISES = {"engine_state", "list_local_models"}
 
 
 @pytest.mark.parametrize("member", sorted(_UNPORTED))
-def test_unported_members_answer_the_note(boot, member):
-    """MUTATION: let one member raise, or do nothing silently - red."""
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE, AttachedUnavailable
+def test_unported_members_answer_their_sentence(boot, member):
+    """MUTATION: let one member raise, or do nothing silently; swap two sentences - red."""
+    from vaf.cli.tui_app.service_bridge import AttachedUnavailable
     bridge, events = boot.run(CHAT)
     sent_before = list(boot.service.sent)
+    args, sentence = _UNPORTED[member]
     if member in _RAISES:
         with pytest.raises(AttachedUnavailable) as caught:
-            getattr(bridge, member)(*_UNPORTED[member])
-        assert str(caught.value) == ATTACH_NOTE
+            getattr(bridge, member)(*args)
+        assert str(caught.value) == sentence
     else:
-        getattr(bridge, member)(*_UNPORTED[member])
-    assert events.of("system_note") == [(ATTACH_NOTE,)]
+        getattr(bridge, member)(*args)
+    assert events.of("system_note") == [(sentence,)]
     assert boot.service.sent == sent_before
 
 
@@ -502,22 +517,19 @@ def _notes(app):
     return [str(getattr(w, "_text", "") or w.render()) for w in app.query(SystemNote)]
 
 
-def test_tools_and_settings_write_with_no_agent(attached_app):
-    """The tool list says the note; a setting the running agent holds as a snapshot says it is
-    saved and when it applies, not that it is unavailable. MUTATION: remove the None check in
-    `action_tools` (the tool screen opens for no agent) or in the settings write - red."""
-    from vaf.cli.tui_app.screens import SettingsScreen, ToolsScreen
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE, SNAPSHOT_SAVED_NOTE
+def test_settings_write_with_no_agent(attached_app):
+    """A setting the running agent holds as a snapshot says it is saved and when it applies,
+    not that it is unavailable. MUTATION: remove the None check in the settings write - red."""
+    from vaf.cli.tui_app.screens import SettingsScreen
+    from vaf.cli.tui_app.service_bridge import SNAPSHOT_SAVED_NOTE
     app = attached_app.app
 
     async def drive(pilot):
-        app.action_tools()
         await pilot.pause()
-        assert not isinstance(app.screen, ToolsScreen)
         SettingsScreen._sync_live_agent(SimpleNamespace(app=app, _AGENT_SNAPSHOT_KEYS=(
             "persist_server",)), "persist_server", True)
-        assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app)) == 1
-                             and sum(SNAPSHOT_SAVED_NOTE in n for n in _notes(app)) == 1)
+        assert await _settle(
+            pilot, lambda: sum(SNAPSHOT_SAVED_NOTE in n for n in _notes(app)) == 1)
     _run(app, drive)
 
 
@@ -539,44 +551,30 @@ def test_attached_app_skips_the_drain_queue_and_wake_runner(attached_app, monkey
     assert attached_app.declared == [] and ticks == []
 
 
-def test_clear_keeps_the_transcript_and_says_why(attached_app):
-    from vaf.cli.commands import parse
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
-    from vaf.cli.tui_app.widgets import UserMessage
-    app = attached_app.app
-
-    async def drive(pilot):
-        assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 1)
-        app.run_command(parse("/clear"))
-        assert await _settle(pilot, lambda: any(ATTACH_NOTE in n for n in _notes(app)))
-        assert len(app.query(UserMessage)) == 1
-    _run(app, drive)
-
-
 def test_unavailable_commands_answer_before_any_question(attached_app):
-    """Every command attached cannot do says so first: no confirmation question that promises
-    an action, no picker, no tool list, no voice overlay, no "queued" line, nothing sent. The
-    commands that ask first are classified: each is unavailable or works attached. MUTATION:
-    drop the check in `run_command` (`/repair` and `/undo` ask first) - red."""
+    """Every command attached cannot do says its own sentence first: no confirmation question
+    that promises an action, no picker, no "queued" line, nothing sent. The commands that ask
+    first are classified: each is refused or works attached (`undo` is refused only while a
+    reply runs: test_tui_local_commands). MUTATION: swap two sentences; refuse `repair` - red."""
     from vaf.cli.commands import COMMANDS, parse
     from vaf.cli.tui_app.screens import ConfirmScreen
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE, ServiceBridge
+    from vaf.cli.tui_app.service_bridge import ServiceBridge
     app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
-    unavailable = ServiceBridge.unavailable_commands
+    assert ServiceBridge.unavailable_commands == _REFUSED_WORDS
     asking = {c.word for c in COMMANDS if c.confirm}
-    assert asking - unavailable == {"restart"}, "classify the commands that ask first"
-    assert unavailable <= {c.word for c in COMMANDS}
+    assert asking - set(_REFUSED_WORDS) == {"clear", "repair", "restart", "undo"}, (
+        "classify the commands that ask first")
+    assert set(_REFUSED_WORDS) <= {c.word for c in COMMANDS}
 
     async def drive(pilot):
         await pilot.pause()
         bridge.submit_turn("keep me busy")             # a "queued" line would come now
         base = app.screen
         sent = len(service.sent)
-        for word in sorted(unavailable):
-            before = sum(ATTACH_NOTE in n for n in _notes(app))
+        for word, sentence in _REFUSED_WORDS.items():
             app.run_command(parse(f"/{word}"))
-            assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app))
-                                 == before + 1), word
+            assert await _settle(pilot, lambda: sum(sentence in n for n in _notes(app))
+                                 == 1), word
             assert app.screen is base and not isinstance(app.screen, ConfirmScreen), word
         assert not any("queued" in n for n in _notes(app))
         assert len(service.sent) == sent
@@ -609,11 +607,10 @@ def test_a_message_that_cannot_go_out_is_not_shown_as_sent(attached_app):
 
 
 def test_the_engine_menus_show_the_reason_and_promise_nothing(attached_app, monkeypatch):
-    """No toast promising progress, no `after`, and the Settings engine menu shows the note
+    """No toast promising progress, no `after`, and the Settings engine menu shows the reason
     rather than "try again". MUTATION: drop the attached check in `switch_engine` /
     `choose_local_engine`; catch only Exception in `_load_engine_state` - red."""
     from vaf.cli.tui_app import screens
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
     app = attached_app.app
     toasts, after = [], []
     monkeypatch.setattr(type(app), "notify", lambda self, message, **k: toasts.append(message))
@@ -625,8 +622,8 @@ def test_the_engine_menus_show_the_reason_and_promise_nothing(attached_app, monk
         screens.choose_local_engine(app, "vllm", after=lambda: after.append(1))
         holder = SimpleNamespace(app=app, _engine_state=None)
         screens.SettingsScreen._load_engine_state(holder)
-        assert holder._engine_state == ATTACH_NOTE
-        assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app)) == 3)
+        assert holder._engine_state == _ENGINE
+        assert await _settle(pilot, lambda: sum(_ENGINE in n for n in _notes(app)) == 3)
     _run(app, drive)
     assert toasts == [] and after == []
 
@@ -634,27 +631,13 @@ def test_the_engine_menus_show_the_reason_and_promise_nothing(attached_app, monk
 def test_the_model_picker_does_not_open(attached_app):
     """It would ask for an API key for a switch that cannot follow."""
     from vaf.cli.tui_app.screens import ModelScreen
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
     app = attached_app.app
 
     async def drive(pilot):
         await pilot.pause()
         app.action_model(True)
-        assert await _settle(pilot, lambda: any(ATTACH_NOTE in n for n in _notes(app)))
+        assert await _settle(pilot, lambda: any(_MODEL in n for n in _notes(app)))
         assert not isinstance(app.screen, ModelScreen)
-    _run(app, drive)
-
-
-def test_the_voice_key_says_the_note_and_closes_its_overlay(attached_app):
-    from vaf.cli.tui_app.screens import VoiceScreen
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
-    app = attached_app.app
-
-    async def drive(pilot):
-        await pilot.pause()
-        app.action_voice()
-        assert await _settle(pilot, lambda: not isinstance(app.screen, VoiceScreen)
-                             and any(ATTACH_NOTE in n for n in _notes(app)))
     _run(app, drive)
 
 
@@ -1299,24 +1282,6 @@ def test_a_message_not_sent_never_replaces_what_was_typed_since(attached_app):
         assert box.text == "typed since"
         assert not any(BACK_IN_BOX in n for n in _notes(app))
     _run(app, drive)
-
-
-def test_the_voice_key_opens_no_overlay(attached_app, monkeypatch):
-    """MUTATION: drop the check in `action_voice` (the overlay flashes) - red."""
-    from vaf.cli.tui_app.screens import VoiceScreen
-    app = attached_app.app
-    pushed = []
-    real_push = type(app).push_screen
-    monkeypatch.setattr(type(app), "push_screen",
-                        lambda self, screen, *a, **k: (pushed.append(screen),
-                                                       real_push(self, screen, *a, **k))[1])
-
-    async def drive(pilot):
-        await pilot.pause()
-        app.action_voice()
-        await pilot.pause()
-    _run(app, drive)
-    assert not any(isinstance(s, VoiceScreen) for s in pushed)
 
 
 def test_the_saved_setting_is_said_where_the_person_looks(attached_app, monkeypatch):

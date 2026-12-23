@@ -115,8 +115,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   that lives 12 hours, works only on this machine, is listed as "Terminal app" under
   Settings, Account, and ends when the terminal quits or its window closes. Settings writes
   the configuration file the service shares; a setting the running service already loaded
-  applies when the service restarts. The model and engine switches, voice input, the tool
-  list and a few commands are not available in this mode yet and say so.
+  applies when the service restarts. The model and engine switches and a few commands are not
+  available in this mode yet and say so.
 - The terminal app attached to the VAF service (`vaf run --attach`) can stop the reply being
   written: press `esc` or type `/interrupt`. As with Stop in the web interface, sub-agents keep
   running and messages still waiting behind the reply are dropped too. Plain `vaf run` says that a
@@ -322,6 +322,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Five commands that named another account's chat used to be refused without a word: stop, a
   confirmation answer, starting and stopping the interactive browser, and cancelling a
   document's learning. They now answer `access_denied`, and still change nothing in that chat.
+- The terminal app attached to the VAF service (`vaf run --attach`) now takes voice input,
+  repairs the Docker services, undoes the last snapshot, exports the chat, lists the tools and
+  shows running sub-agents. `clear` starts a new chat there. What it cannot do yet says where
+  to do it instead.
 
 ### Fixed
 

@@ -84,7 +84,9 @@ Either way there is no second turn implementation:
   catalog is dark by contract (pinned by a test): the agent's mark and several
   accents are white, so a light background would make them invisible. `widgets.py` holds transcript and chrome widgets; `screens.py` the
   overlays; `agent_bridge.py` the single agent lane; `service_bridge.py` the same bridge
-  contract over the service's `/ws` (`vaf run --attach`); `app.py` the assembly and
+  contract over the service's `/ws` (`vaf run --attach`); `local_commands.py` what a terminal
+  does itself whoever runs the agent (voice input, `repair`, `undo`, `export`, the sub-agent
+  tasks line, the narration listener), which both bridges inherit; `app.py` the assembly and
   `run_tui` entry point. Textual is imported lazily inside the `vaf run`
   dispatch, so every other command keeps the slim import graph.
 - **Turns** run through the imported classic function `_process_agent_message`
@@ -392,6 +394,38 @@ queued by the service, as in the browser. Settings opens and writes the configur
 the service shares; a setting the running service already loaded applies when the service
 restarts, and the one the running agent holds as a snapshot (`persist_server`) says so.
 
+**What the terminal does itself.** Some commands never need the agent, so the attached
+terminal runs them in its own process, with the same code as in process (`LocalCommands`,
+`vaf/cli/tui_app/local_commands.py`), on this machine's own microphone, folder, containers and
+stores:
+
+- Voice input (`l`, `listen`) records and transcribes here; the text is then sent like a
+  typed message, or lands in the input box with "review before send" on. When the connection
+  ended meanwhile, the text goes into the input box like a typed message that cannot be sent.
+  The microphone is checked at the start, between the password door and the sign-in, while
+  the terminal is still plain (only with speech input on).
+- `repair` checks and repairs the Docker services, also after the connection ended.
+- `undo` rolls back the last snapshot of the folder the terminal was started in. While a
+  reply is being written it says "A reply is being written; undo once it has ended (esc stops
+  it)." instead, before its question and again after it, since the reply may be writing there.
+- `export <file>` writes the chat on screen as the service stored it. An exchange is stored
+  when its turn ends, so the note adds "The reply being written is not in it yet." while one
+  runs.
+- The sub-agent tasks line reads the queue the service writes, for the chat on screen only.
+  Reading changes nothing in it: the service delivers the results.
+
+What these report on the way (a microphone that does not open, for example) is narration of
+this process, so `run_tui` adds the bridge as listener of the event port here too. The
+service's narration arrives as `new_log` frames from another process, and no line shows twice.
+
+`tools` and Settings, "Show All Tools" ask the service for its list (`get_tools`) and show it
+with the rows, groups and audiences of the in-process list (`describe_entries` in
+`vaf/cli/tool_catalog.py`). `clear` asks, then opens a new chat, because an empty context is
+what a new chat has: the note says so, and the chat before stays in the sessions panel (one
+nobody wrote in is removed, as always when it is left). A reply still running goes on in the
+old chat. Until the service has opened the new chat nothing on screen changes, so a switch it
+does not answer leaves everything as it was.
+
 **Stopping the reply.** esc on the main screen and `/interrupt` send the service's
 `stop_generation` for the chat on screen, and only while a turn runs there: one this terminal
 sent, or one it sees streaming there from a browser. With nothing running, `/interrupt` says
@@ -432,12 +466,21 @@ opened again. The state of a turn is
 read from the frames' types and ids and from what the terminal sent itself, never from the
 reply's text, so a reply that quotes a stop notice changes nothing.
 
-**Named boundaries** (later parts of this lane): `model` and the engine and local-model
-switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
-`repair`, `tools`, voice input and `halt` have no wire equivalent yet and each answers "Not
-available while attached to the VAF service yet. `vaf run` without --attach runs it in this
-terminal." before anything else, a confirmation question included
-(`ServiceBridge.unavailable_commands`). The sub-agent tasks line stays empty. When the
+**Named boundaries** (later parts of this lane): four commands do not run here yet. Each
+answers its own sentence before anything else, a picker or a confirmation question included
+(`ServiceBridge.command_refusal`):
+
+| Command | What it says |
+|---|---|
+| `model`, and AI Provider and API Model in Settings | Not from this terminal yet. Switch the provider or the model in the browser: Settings, AI & Model. |
+| `context` | Not from this terminal yet. The bar at the bottom right shows how full the context is. |
+| `restore` | Not from this terminal yet. The whole chat is stored; `/export <file>` writes it. |
+| `halt` | Nothing speaks in this terminal while it is attached to the VAF service. |
+
+The engine and local-model rows of Settings say "Not from this terminal yet. Switch the engine
+or the local model in the browser: Settings, AI & Model.". `repair` does not see a backup or a
+repair started in the browser: the lock that keeps two container jobs apart is per process
+(`vaf/core/container_jobs.py`), as for `vaf repair`. When the
 connection ends, the app says so, the top bar reads "disconnected", and nothing reconnects: a
 typed message is not shown as sent and goes back into the input box (also when the connection
 ends between that check and the send), and every later command answers with that note. From

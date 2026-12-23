@@ -248,6 +248,47 @@ def test_describe_tools_hides_internals_and_marks_coder_only():
     assert any(r.name == "codesearch" and r.coder_only for r in rows)
 
 
+def test_entries_and_tools_describe_alike():
+    """The rows of a tool list that came as entries (a terminal attached to the service) are
+    the rows of the same tools in process: order, groups, cut text, audiences, hidden and
+    coder-only ones. MUTATION: drop the hidden list or the audience in `describe_entries` -
+    red."""
+    import json
+    from types import SimpleNamespace
+
+    from vaf.cli.tool_catalog import describe_entries, describe_tools
+    from vaf.core.tool_contract import tool_list_entry
+
+    def _tool(description, category):
+        return type("AnyTool", (), {"description": description, "category": category})()
+
+    tools = {"webfetch": _tool("Read a page", "web"), "update_intent": _tool("internal", "general"),
+             "web_search": _tool("Search " * 40, "web"),
+             "coding_agent": _tool("Writes code", "code"), "bash": _tool("Runs", "code"),
+             "librarian_agent": _tool("Reads papers", "files"),
+             "custom": _tool("", "no such bundle")}
+    entries = json.loads(json.dumps([tool_list_entry(n, t) for n, t in tools.items()]))
+    rows = describe_entries(entries)
+    assert rows == describe_tools(SimpleNamespace(tools=tools))
+    audience = {r.name: r.audience for r in rows}
+    assert "update_intent" not in audience and audience["codesearch"] == "Coder Sub-Agent"
+    assert audience["coding_agent"] == audience["librarian_agent"] == "Sub-Agent Delegator"
+    assert audience["web_search"] == audience["webfetch"] == "Main Agent (Research)"
+    assert audience["bash"] == audience["custom"] == "Main Agent"
+
+
+def test_the_audience_names_are_real_tools():
+    """The rows' audience goes by the tool's name: a renamed tool would fall back to the main
+    agent's. MUTATION: rename a key of `_AUDIENCE` - red."""
+    from vaf.cli.tool_catalog import _AUDIENCE
+    from vaf.tools.coder import CodingAgentTool
+    from vaf.tools.librarian import LibrarianTool
+    from vaf.tools.search import WebSearchTool
+    from vaf.tools.webfetch import WebFetchTool
+    assert set(_AUDIENCE) == {CodingAgentTool.name, LibrarianTool.name,
+                              WebSearchTool.name, WebFetchTool.name}
+
+
 def test_describe_tools_truncates_long_descriptions():
     from types import SimpleNamespace
 

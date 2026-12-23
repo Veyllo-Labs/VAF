@@ -189,12 +189,12 @@ class ConfirmScreen(ModalScreen[bool]):
 
 def _attached_refusal(app) -> bool:
     """Attached to the service (`vaf run --attach`): an engine or provider switch has nothing
-    to act on here. The bridge says so once, and no toast promises progress, no install
-    question is asked and no `after` runs."""
-    bridge = app._bridge
-    if not getattr(bridge, "attached", False):
+    to act on here. It is said once, and no toast promises progress, no install question is
+    asked and no `after` runs."""
+    if not getattr(app._bridge, "attached", False):
         return False
-    bridge.unavailable()
+    from vaf.cli.tui_app.service_bridge import ENGINE_NOTE
+    app.add_system_note(ENGINE_NOTE)
     return True
 
 

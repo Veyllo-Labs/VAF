@@ -109,7 +109,8 @@ the terminal's door (`sessions.mint_terminal_token`, 12 hours) and carries the `
 claim, so a copy presented from another address is refused. It refuses a first frame that is
 not `auth_state` with `authenticated: true` and its own `protocolVersion`, ignores the
 auto-loaded chat (`autoLoad: true`) and sends `load_session` or `new_session` for the chat it
-shows. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
+shows. It sends `get_tools` for its tool list and shows the `tools_list` that answers it, not
+the one every connection gets first. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
 there, since a stop also drops the messages queued for the chat, a browser's included,
 and it treats `generation_stopped` as the acknowledgement it is, not the turn's end: the
 stopped turn's own `message_complete` still follows. It names each message it sends

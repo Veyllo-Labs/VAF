@@ -231,6 +231,7 @@ class TuiEvents:
     def transcript_replay(self, entries, fresh): self._ui(self._app_call, "replay_transcript", entries, fresh)
     def voice_level(self, phase, energy, threshold): self._ui(self._app_call, "voice_level", phase, energy, threshold)
     def voice_done(self, text, note):        self._ui(self._app_call, "voice_done", text, note)
+    def tool_rows(self, rows):               self._ui(self._app_call, "show_tools", rows)
 
     def _app_call(self, name, *args) -> None:
         getattr(self._app, name)(*args)
@@ -886,10 +887,9 @@ class VafApp(App):
         self.push_screen(SettingsScreen())
 
     def action_model(self, focus_model: bool = False) -> None:
-        if "model" in getattr(self._bridge, "unavailable_commands", ()):
+        if self._refused("model"):
             # Attached: no switch can follow the pick, so the picker does not ask for one
             # (nor for an API key).
-            self._bridge.unavailable()
             return
         self.push_screen(ModelScreen(focus_model), self._model_chosen)
 
@@ -960,10 +960,6 @@ class VafApp(App):
         CAPTURE through the bridge, not only the view."""
         if isinstance(self.screen, VoiceScreen):
             return                      # one capture at a time; esc cancels
-        if "listen" in getattr(self._bridge, "unavailable_commands", ()):
-            # Attached: no capture runs here, so the overlay does not open.
-            self._bridge.unavailable()
-            return
 
         def _closed(_result) -> None:
             self._bridge.cancel_listen()
@@ -1189,6 +1185,15 @@ class VafApp(App):
         if parsed.command is not None:
             self.run_command(parsed)
 
+    def _refused(self, word: str) -> bool:
+        """Whether the bridge cannot do this command now; its reason is said. Attached to the
+        service only: the in-process bridge refuses none."""
+        refusal = getattr(self._bridge, "command_refusal", None)
+        reason = refusal(word) if callable(refusal) else ""
+        if reason:
+            self.add_system_note(reason)
+        return bool(reason)
+
     def run_command(self, parsed) -> None:
         """Execute one parsed command, asking first when it says to."""
         cmd = parsed.command
@@ -1196,16 +1201,21 @@ class VafApp(App):
         if handler is None:                       # registry grew a word we forgot
             self.add_event_note("Command", f"/{cmd.word} is not wired here", "warning")
             return
-        if cmd.word in getattr(self._bridge, "unavailable_commands", ()):
-            # Attached: the note comes first, before a "queued" line or a confirmation
-            # question that would promise something that does not happen.
-            self._bridge.unavailable()
+        if self._refused(cmd.word):
+            # The reason comes before a "queued" line or a confirmation question that would
+            # promise something that does not happen.
             return
-        if cmd.lane == "agent" and self._bridge.busy:
+        if (cmd.lane == "agent" and self._bridge.busy
+                and not getattr(self._bridge, "attached", False)):
+            # Attached, no command waits for a turn: the service runs the agent.
             self.add_system_note(f"/{cmd.word}: queued, runs after the current turn")
         if cmd.confirm:
-            self.push_screen(ConfirmScreen(cmd.confirm),
-                             lambda yes: handler(parsed.args) if yes else None)
+            def _answered(yes) -> None:
+                # Asked again: a reply may have started while the question was open.
+                if yes and not self._refused(cmd.word):
+                    handler(parsed.args)
+
+            self.push_screen(ConfirmScreen(cmd.confirm), _answered)
         else:
             handler(parsed.args)
 
@@ -1366,6 +1376,11 @@ class VafApp(App):
         self._bridge.export_session(args[0])
 
     def _cmd_clear(self, args) -> None:
+        if getattr(self._bridge, "attached", False):
+            # A new chat, painted when the service has opened it. Nothing is emptied here: a
+            # switch that is refused would leave an empty screen over an unchanged chat.
+            self._bridge.clear_conversation()
+            return
         # The transcript goes NOW (the user asked for it); the agent-side reset
         # is queued on the lane and confirms itself when it lands.
         self.transcript.clear()
@@ -1383,14 +1398,10 @@ class VafApp(App):
         self._bridge.clear_conversation()
 
     def action_tools(self) -> None:
-        agent = self._bridge.agent
-        if agent is None:
-            # Attached: the agent and its tools are the service's.
-            from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
-            self.add_system_note(ATTACH_NOTE)
-            return
-        from vaf.cli.tool_catalog import describe_tools
-        self.push_screen(ToolsScreen(describe_tools(agent)))
+        self._bridge.show_tools()
+
+    def show_tools(self, rows) -> None:
+        self.push_screen(ToolsScreen(rows))
 
     def _request_restart(self) -> None:
         """Exec only AFTER the screen is released - see run_tui's finally."""
@@ -1489,10 +1500,11 @@ def run_tui(message: str = None, theme: str = None, session_id: str = None,
     printer off the screen it owns.
 
     `attach` (`vaf run --attach`): no agent in this process. The bridge is a client of the
-    running service's `/ws` (`service_bridge.boot_service_bridge`), the narration arrives as
-    its `new_log` frames, so no listener of this process's event port is added, and the
-    signals that end a terminal end the app through its teardown
-    (`service_bridge.exit_on_signals`)."""
+    running service's `/ws` (`service_bridge.boot_service_bridge`), and the signals that end a
+    terminal end the app through its teardown (`service_bridge.exit_on_signals`). The service's
+    narration arrives as `new_log` frames of its own process; the listener of this process's
+    event port hears what the terminal does itself (a microphone that does not open), so no
+    line appears twice."""
     if attach:
         from vaf.cli.tui_app.service_bridge import exit_on_signals
         with exit_on_signals() as guard:
@@ -1532,9 +1544,8 @@ def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
         if guard is not None:
             guard.app = app
         events.bind(app)
-        if not attach:
-            add_event_listener(bridge.on_console_event)
-            listening = True
+        add_event_listener(bridge.on_console_event)
+        listening = True
         UI.set_app_mode(True)
         if guard is None or not guard.signalled:
             app.run()

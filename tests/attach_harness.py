@@ -9,7 +9,7 @@ vaf/harness/web_server.py does for the frames a test sends: `new_session` with a
 an empty `history_update` of a new chat, `load_session` with the chat's `history_update` (its
 waiting messages with their turns, and whether any is left; or `access_denied`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
 became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
-dropped (or `access_denied`). A refusal names the client type it answers (`command`), as the
+dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`). A refusal names the client type it answers (`command`), as the
 server does; `legacy=True` plays a service started before that field, before `chat_queued` and
 before the `turn_left_queue` frame: it sends none of the three. A test pushes any other frame
 with `push`, which names a turn frame's turn as the server does (`turnId`): the chat's oldest
@@ -47,6 +47,9 @@ class FakeService:
         self.closed = threading.Event()
         self.send_fails = False
         self.titles: Dict[str, str] = {}
+        # The answer to `get_tools`: `tool_list_entry` dicts, and an error when set.
+        self.tools: List[Dict[str, Any]] = []
+        self.tools_error = ""
         # Called with every frame sent, after the service's answer was queued: a test plays
         # the reader thread finishing something while `send` has not returned yet.
         self.on_send = None
@@ -164,6 +167,9 @@ class FakeService:
                 self.push({"type": "generation_stopped", "sessionId": sid,
                            "subagentsKept": self.subagents_kept})
                 self.drop_waiting(sid)
+        elif kind == "get_tools":
+            self.push({"type": "tools_list", "tools": list(self.tools),
+                       **({"error": self.tools_error} if self.tools_error else {})})
         elif kind == "get_sessions":
             self.push({"type": "session_list", "sessions": self.rows()})
         if self.on_send is not None:

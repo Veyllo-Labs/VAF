@@ -8,7 +8,9 @@ service, that is a second agent and a second model beside the service's, writing
 stores as if it were alone. This bridge owns no agent: the service runs the turn, and the
 bridge speaks the service's versioned `/ws` (`vaf/harness/ws_client.py`) and turns its frames
 into the same `TuiEvents` calls the app already answers. The app's bridge contract stays as it
-is; what has no wire equivalent yet answers with one note (`ATTACH_NOTE`) and changes nothing.
+is; what needs no agent (voice input, `repair`, `undo`, `export`, the sub-agent tasks line) is
+`LocalCommands`' (local_commands.py), the same code as in process, and what this terminal cannot
+do yet names the other way, or the reason, and changes nothing.
 
 WHAT RUNS WHERE. The service runs the agent, the task queue, the sub-agent drain (Rule 4.3:
 it delivers the results, never this process), the wake turns, the Docker stack, the at-rest
@@ -38,10 +40,17 @@ terminal lane's own turns) is fed the same way under a key of its own. `clear_la
 starts a bubble of its own below.
 
 NAMED BOUNDARIES (part 1 of the attach lane):
-- The provider, model and engine switches, `clear`, `undo`, `restore`, `context`, `export`,
-  `repair`, voice input, the tool list and the sub-agent tasks line have no wire equivalent
-  here yet: each answers `ATTACH_NOTE` (`unavailable_commands`, before any confirmation).
-  Settings writes the configuration file the service shares.
+- The provider, model and engine switches, `restore` and `context` act on the service's agent
+  and have no way there from here yet, and `halt` has nothing to stop: each answers its own
+  sentence (`command_refusal`, before any confirmation). Settings writes the configuration
+  file the service shares.
+- `clear` opens a new chat; in process it empties the agent's context and keeps the chat.
+- `undo` acts in the folder this terminal was started in, not in the service's, and waits for
+  the end of a reply, which may be writing there.
+- `export` writes what the service has stored; it stores an exchange when its turn ends, so a
+  reply being written is not in the file, and the note says so.
+- `repair` does not see a backup or a repair started in the browser: that lock
+  (vaf/core/container_jobs.py) is per process, as for `vaf repair`.
 - The connection is not re-opened when it ends: the app says so and every later command
   answers with that note.
 - A turn a browser starts in the same chat streams here without the person's message above
@@ -112,10 +121,26 @@ from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from vaf.cli.tui_app.local_commands import (
+    LocalCommands, check_microphone, emit_optional as _optional)
+
 logger = logging.getLogger(__name__)
 
-ATTACH_NOTE = ("Not available while attached to the VAF service yet. `vaf run` without "
-               "--attach runs it in this terminal.")
+# What this terminal does not do while attached, each with the other way or the reason.
+MODEL_NOTE = ("Not from this terminal yet. Switch the provider or the model in the browser: "
+              "Settings, AI & Model.")
+ENGINE_NOTE = ("Not from this terminal yet. Switch the engine or the local model in the "
+               "browser: Settings, AI & Model.")
+CONTEXT_NOTE = ("Not from this terminal yet. The bar at the bottom right shows how full the "
+                "context is.")
+RESTORE_NOTE = ("Not from this terminal yet. The whole chat is stored; `/export <file>` "
+                "writes it.")
+HALT_NOTE = "Nothing speaks in this terminal while it is attached to the VAF service."
+UNDO_BUSY_NOTE = "A reply is being written; undo once it has ended (esc stops it)."
+CLEARED_NOTE = "Started a new chat with an empty context."
+CLEARED_KEPT_NOTE = " The one before stays in the sessions panel (ctrl+s)."
+EXPORT_RUNNING_CLAUSE = " · The reply being written is not in it yet."
+TOOLS_FAILED_NOTE = "The VAF service could not list its tools."
 CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run --attach` "
                "again to reconnect.")
 GATE_GONE_NOTE = "That question is no longer open."
@@ -157,8 +182,8 @@ THINK_CLOSE = "</think>"
 
 class AttachedUnavailable(RuntimeError):
     """A query the attached terminal cannot answer (the local engine's state, the local model
-    files): raised after the bridge said `ATTACH_NOTE`, so a menu that renders the answer shows
-    the reason instead of an empty list."""
+    files): raised after the bridge said `ENGINE_NOTE`, and carrying it, so a menu that renders
+    the answer shows the reason instead of an empty list."""
 
 
 # ── the reasoning split ─────────────────────────────────────────────────────────────
@@ -316,16 +341,6 @@ class StreamFeed:
 _NOTHING = object()
 
 
-def _optional(events, name: str, *args) -> None:
-    """An event a recorder or an older events object may not have; never raises."""
-    fn = getattr(events, name, None)
-    if callable(fn):
-        try:
-            fn(*args)
-        except Exception:
-            logger.debug("event %s failed", name, exc_info=True)
-
-
 # ── the chat list in the panel's shape ─────────────────────────────────────────────
 
 def panel_rows(sessions) -> List[Dict[str, Any]]:
@@ -385,10 +400,21 @@ def _remember(kept: "OrderedDict", key, value=None) -> None:
         kept.popitem(last=False)
 
 
-class ServiceBridge:
+def _says(note: str, *, raises: bool = False):
+    """A bridge member this terminal does not have while attached: it says why, and a query,
+    which its caller renders, raises the same sentence."""
+    def member(self, *_a, **_k):
+        self.events.system_note(note)
+        if raises:
+            raise AttachedUnavailable(note)
+    return member
+
+
+class ServiceBridge(LocalCommands):
     """The app's bridge contract over the service's `/ws`. `socket` sends frames
     (`send(type, **fields)`), reads them (`recv(timeout)`, None once the connection ended)
-    and closes (`ServiceSocket`); `end_token` ends this terminal's token, once."""
+    and closes (`ServiceSocket`); `end_token` ends this terminal's token, once. What needs no
+    agent is `LocalCommands`' (local_commands.py)."""
 
     attached = True
     agent = None
@@ -423,6 +449,10 @@ class ServiceBridge:
         self._shown_gate_id = ""
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
+        # The service also sends its tool list on its own, at the connect: only one asked for
+        # opens the overlay.
+        self._tools_wanted = False
+        self._local_lock = threading.Lock()
         # The chat switches the service has not answered, in the order they were sent. The
         # service handles one connection's frames in order, so the answers come in that order,
         # also the late answer of a switch whose wait ran out (`expired`). A switch is matched
@@ -554,6 +584,9 @@ class ServiceBridge:
         if kind == "chat_queued":
             self._on_chat_queued(frame)     # for any chat: the person may have left it since
             return
+        if kind == "tools_list":
+            self._on_tools(frame)           # names no chat
+            return
         sid = str(frame.get("sessionId") or "")
         if sid != str(self.session.id):
             # A chat no longer on screen: its ends count, nothing is drawn.
@@ -585,6 +618,7 @@ class ServiceBridge:
             # on its way: that one's answer follows and decides the chat on screen.
             return
         previous = self.session
+        left_empty = str(previous.id) in self._husks
         messages = [m for m in (frame.get("messages") or []) if isinstance(m, dict)]
         name = next((r["name"] for r in self._rows if r.get("id") == sid), "") or ""
         self.session = SimpleNamespace(id=sid, name=name, messages=messages)
@@ -613,6 +647,9 @@ class ServiceBridge:
             # The service did open it, after the note that it had not: it is the chat the
             # service now sends, so it is the one shown, said out loud.
             self.events.system_note(f"{_chat_label(name, sid)} opened after all")
+        if request["cleared"]:
+            # A chat nobody wrote in is removed when it is left: it does not stay.
+            self.events.system_note(CLEARED_NOTE + ("" if left_empty else CLEARED_KEPT_NOTE))
 
     def _forget_view(self, sid: str) -> None:
         with self._lock:
@@ -1244,26 +1281,32 @@ class ServiceBridge:
                 self._drop_ask(ask)
                 self._retire(request)
 
-    def new_session(self) -> None:
-        request = self._begin_switch("new", None)
+    def new_session(self, *, cleared: bool = False) -> None:
+        request = self._begin_switch("new", None, cleared=cleared)
         if request is not None and not self._send("new_session"):
             self._retire(request)
+
+    def clear_conversation(self) -> None:
+        """`clear`: an empty context is a new chat, and the one on screen stays with the
+        service. Nothing changes until the new one is open."""
+        self.new_session(cleared=True)
 
     def _active_switch(self) -> Optional[Dict[str, Any]]:
         with self._state_lock:
             return next((r for r in self._switches if not r["expired"]), None)
 
-    def _new_switch(self, mode: str, wanted: Optional[str], *,
-                    timer: bool = True) -> Dict[str, Any]:
+    def _new_switch(self, mode: str, wanted: Optional[str], *, timer: bool = True,
+                    cleared: bool = False) -> Dict[str, Any]:
         """A switch request, recorded before its frame goes out. `known`: every chat this
         terminal knows of now (the list, the chat on screen, the chats loads wait for), none
-        of which can be the answer to a new chat."""
+        of which can be the answer to a new chat. `cleared`: `clear` asked for it, which is
+        said once the chat is on screen."""
         with self._state_lock:
             known = {str(r.get("id")) for r in self._rows}
             known.add(str(self.session.id))
             known |= {str(r["wanted"]) for r in self._switches if r["mode"] == "load"}
             request = {"mode": mode, "wanted": wanted, "known": known, "expired": False,
-                       "timer": None}
+                       "timer": None, "cleared": cleared}
             self._switches.append(request)
         if timer:
             # The service answers nothing for a chat it cannot load: the wait ends with a note.
@@ -1274,7 +1317,8 @@ class ServiceBridge:
             waiter.start()
         return request
 
-    def _begin_switch(self, mode: str, wanted: Optional[str]) -> Optional[Dict[str, Any]]:
+    def _begin_switch(self, mode: str, wanted: Optional[str], *,
+                      cleared: bool = False) -> Optional[Dict[str, Any]]:
         """One switch at a time for the person: a second one while one is open is refused."""
         if self._closed:
             self.events.system_note(CLOSED_NOTE)
@@ -1283,7 +1327,7 @@ class ServiceBridge:
             self.events.event_note("Session", "still opening the chat picked before; try "
                                               "again in a moment", "warning")
             return None
-        return self._new_switch(mode, wanted)
+        return self._new_switch(mode, wanted, cleared=cleared)
 
     @staticmethod
     def _cancel_timer(request: Dict[str, Any]) -> None:
@@ -1406,8 +1450,42 @@ class ServiceBridge:
     def begin_stopping(self) -> None:
         self._stopping.set()
 
-    def cancel_listen(self) -> None:
-        """Nothing listens in this process: closing the voice overlay cancels nothing."""
+    def show_tools(self) -> None:
+        """`tools`: the service's tools, asked for and shown when they arrive (`_on_tools`)."""
+        self._tools_wanted = True
+        if not self._send("get_tools"):
+            self._tools_wanted = False
+
+    def _on_tools(self, frame) -> None:
+        if not self._tools_wanted:
+            return
+        self._tools_wanted = False
+        tools = frame.get("tools")
+        if frame.get("error") or not tools:
+            self.events.system_note(TOOLS_FAILED_NOTE)
+            return
+        from vaf.cli.tool_catalog import describe_entries
+        _optional(self.events, "tool_rows", describe_entries(tools))
+
+    # What `LocalCommands` asks of a bridge.
+    def _run_local(self, fn) -> None:
+        def _run():
+            with self._local_lock:
+                try:
+                    fn()
+                except Exception as exc:
+                    self.events.event_note("Error", f"the command failed: {exc}", "error")
+
+        threading.Thread(target=_run, daemon=True, name="vaf-attach-local").start()
+
+    def _export_source(self):
+        """The chat the person sees, read from the store: this bridge keeps only what the
+        frames showed. Read without taking it over (`restore_state`, `repoint`)."""
+        from vaf.core.session import SessionManager
+        sid = self._shown_id
+        clause = EXPORT_RUNNING_CLAUSE if self._turn_running_in(sid) else ""
+        manager = SessionManager()
+        return manager, manager.load(sid, restore_state=False, repoint=False), clause
 
     # The in-process lane's timers and seams, which the service owns here.
     def drain_tick(self) -> None:
@@ -1419,56 +1497,33 @@ class ServiceBridge:
     def refresh_context(self) -> None:
         """The gauge follows the service's `context_status` frames."""
 
-    def tasks_snapshot(self) -> list:
-        return []
-
-    def on_console_event(self, event) -> None:
-        """No listener of this process's event port: narration arrives as `new_log`."""
-
     def on_sink_event(self, evt) -> None:
         """No agent here, no sink."""
 
-    # ── what has no wire equivalent yet ─────────────────────────────────────────────
-    # The commands the app answers with the note before anything else, a confirmation
-    # question included: each would reach a member below, or a screen (the model picker,
-    # the tool list, voice input) whose answer has nothing to act on.
-    unavailable_commands = frozenset({
-        "model", "tools", "context", "clear", "undo", "restore", "export", "listen",
-        "halt", "repair"})
+    # ── what this terminal does not do ──────────────────────────────────────────────
+    unavailable_commands = {"model": MODEL_NOTE, "context": CONTEXT_NOTE,
+                            "restore": RESTORE_NOTE, "halt": HALT_NOTE}
 
-    def _unavailable(self, *_a, **_k) -> None:
-        self.events.system_note(ATTACH_NOTE)
+    def command_refusal(self, word: str) -> str:
+        """Why the command `word` cannot run now, or "": asked by the app before anything
+        else, a confirmation question or a picker included."""
+        if word == "undo" and self.turn_running:
+            return UNDO_BUSY_NOTE       # the reply may be writing the same files
+        return self.unavailable_commands.get(word, "")
 
-    unavailable = _unavailable
-
-    apply_provider_change = _unavailable
-    apply_engine = _unavailable
-    apply_local_model = _unavailable
-    clear_conversation = _unavailable
-    undo_last_change = _unavailable
-    restore_context = _unavailable
-    show_context = _unavailable
-    export_session = _unavailable
-    repair_stack = _unavailable
+    apply_provider_change = _says(MODEL_NOTE)
+    apply_engine = _says(ENGINE_NOTE)
+    apply_local_model = _says(ENGINE_NOTE)
+    engine_state = _says(ENGINE_NOTE, raises=True)
+    list_local_models = _says(ENGINE_NOTE, raises=True)
+    show_context = _says(CONTEXT_NOTE)
+    restore_context = _says(RESTORE_NOTE)
 
     def stop_speech(self, *, announce: bool = True) -> None:
         """No speech plays in this process; the quiet stop every submit makes is no
         command."""
         if announce:
-            self._unavailable()
-
-    def listen_voice(self) -> None:
-        self._unavailable()
-        # The overlay the app opened for the capture closes again.
-        _optional(self.events, "voice_done", None, "cancelled")
-
-    def engine_state(self, model=None) -> dict:
-        self._unavailable()
-        raise AttachedUnavailable(ATTACH_NOTE)
-
-    def list_local_models(self):
-        self._unavailable()
-        raise AttachedUnavailable(ATTACH_NOTE)
+            self.events.system_note(HALT_NOTE)
 
     # ── the way out ─────────────────────────────────────────────────────────────────
     def _remove_if_untouched(self, session_id: str) -> None:
@@ -1803,9 +1858,9 @@ def _signalled(guard) -> None:
 def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
                         guard=None) -> ServiceBridge:
     """The attach lane's boot, in the plain terminal: the door, the token, the connection, the
-    chat. Each refusal prints one sentence and ends with exit 1; the token ends on every way
-    out after its mint. Everything the in-process boot does besides (module docstring, WHAT
-    RUNS WHERE) is the service's.
+    chat; and the microphone check, while the terminal is still plain. Each refusal prints one
+    sentence and ends with exit 1; the token ends on every way out after its mint. Everything
+    the in-process boot does besides (module docstring, WHAT RUNS WHERE) is the service's.
 
     With `guard` (`exit_on_signals`): a signal before the mint ends the start at once (nothing
     is owned yet); from the mint on (`guard.owning`) it is only recorded, and the boot stops
@@ -1826,6 +1881,9 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
     if not opened:
         UI.info("Authentication failed.")
         raise AttachFailed()
+
+    # Before anything is owned: a Ctrl+C here ends a start that has nothing to end.
+    check_microphone(UI)
 
     if guard is not None:
         guard.owning = True

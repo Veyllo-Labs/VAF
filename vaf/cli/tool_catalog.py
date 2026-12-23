@@ -11,12 +11,14 @@ CLAUDE.md's Rule 2 forbids outright, because the copies drift silently and the
 drift is invisible in a diff.
 
 So the data lives here and the renderers stay dumb: the classic menu prints a
-Rich table, the terminal app fills an overlay, both from `describe_tools()`.
+Rich table, the terminal app fills an overlay, both from `describe_tools()`. A
+terminal attached to the VAF service holds no tool objects; it fills the same
+overlay from the service's `tools_list` with `describe_entries()`.
 
 Import-light on purpose (no textual, no Rich, no agent import).
 """
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Iterable, List, Tuple
 
 # Internal plumbing the model calls but a human list should not advertise.
 TOOLS_HIDDEN_FROM_CLI = frozenset({"update_intent"})
@@ -48,18 +50,23 @@ class ToolRow:
     category: str = "general"
 
 
-def _audience(tool) -> str:
-    kind = str(type(tool))
-    if "CodingAgent" in kind or "Librarian" in kind:
-        return _DELEGATOR
-    if "WebSearch" in kind or "WebFetch" in kind:
-        return _RESEARCH
-    return _MAIN
+# Who a tool is for, by its name: a list from another process has no class to ask.
+_AUDIENCE = {"coding_agent": _DELEGATOR, "librarian_agent": _DELEGATOR,
+             "web_search": _RESEARCH, "webfetch": _RESEARCH}
 
 
 def describe_tools(agent) -> List[ToolRow]:
+    """The rows of `describe_entries` for the tools an agent of this process holds."""
+    from vaf.core.tool_contract import tool_list_entry
+
+    return describe_entries(tool_list_entry(name, tool, default_description="")
+                            for name, tool in getattr(agent, "tools", {}).items())
+
+
+def describe_entries(entries: Iterable[dict]) -> List[ToolRow]:
     """Every tool a human should see, grouped by bundle, bundles in display
-    order and tools alphabetical inside each.
+    order and tools alphabetical inside each. `entries`: `tool_list_entry` dicts, from this
+    process's agent or from the service's `tools_list`.
 
     Plain alphabetical order was actively hostile at this size: over 117 names
     the five WhatsApp tools spanned 84 positions and the four Telegram tools
@@ -69,20 +76,21 @@ def describe_tools(agent) -> List[ToolRow]:
     Returns data, never prints - the classic menu's own version blocked on
     `console.input()` at the end, which no full-screen lane can call.
     """
-    from vaf.core.tool_contract import TOOL_CATEGORIES, tool_category
+    from vaf.core.tool_contract import TOOL_CATEGORIES
 
     order = {key: index for index, key in enumerate(TOOL_CATEGORIES)}
     unknown_at = len(order)          # a bundle the framework does not know goes last
 
     rows: List[ToolRow] = []
-    for name, tool in getattr(agent, "tools", {}).items():
+    for entry in entries:
+        name = str(entry["name"])
         if name in TOOLS_HIDDEN_FROM_CLI:
             continue
-        text = str(getattr(tool, "description", "") or "")
+        text = str(entry.get("description") or "")
         if len(text) > DESCRIPTION_CHARS:
             text = text[:DESCRIPTION_CHARS] + "..."
-        rows.append(ToolRow(name=name, description=text, audience=_audience(tool),
-                            category=tool_category(name, tool)))
+        rows.append(ToolRow(name=name, description=text, audience=_AUDIENCE.get(name, _MAIN),
+                            category=str(entry.get("category") or "general")))
 
     listed = {r.name for r in rows}
     for name, text, category in CODER_SUBAGENT_TOOLS:

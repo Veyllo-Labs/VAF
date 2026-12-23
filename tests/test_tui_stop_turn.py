@@ -488,6 +488,48 @@ def test_a_turn_that_left_without_an_end_is_closed(boot):
     assert not bridge.turn_running
 
 
+def test_an_idle_state_before_the_departure_leaves_no_open_bubble(boot):
+    """A turn streams, its state says `idle`, and it leaves the queue without its
+    `message_complete` (a terminal process that dies between the two): the bubble is closed
+    all the same, so the next turn's text is shown. MUTATION: close only a turn seen
+    running - red."""
+    bridge, events = boot.run(CHAT)
+    _running(boot, bridge, events)
+    turn = boot.service.take(CHAT)
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "Hello"})
+    boot.service.push({"type": "status_update", "sessionId": CHAT, "status": "idle"})
+    boot.service.left(CHAT, turn)
+    boot.service.end(CHAT)
+    _handled(boot.service, events)
+    assert len(events.of("agent_message_done")) == 1 and not bridge.busy
+    bridge.submit_turn("again")
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "Bye"})
+    _handled(boot.service, events)
+    assert events.of("agent_chunk") == [("Hello",), ("Bye",)]
+
+
+@pytest.mark.parametrize("code", ("invalid_command", "failed"))
+def test_a_message_the_service_could_not_take_ends(boot, code):
+    """An error other than a refusal that answers a `chat`: that message never becomes a turn,
+    so nothing else would end it. The one sent before it, which was answered, stays. MUTATION:
+    end a message only on `access_denied` - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("taken")
+    _handled(boot.service, events)
+    boot.service.silent.add("chat")
+    bridge.submit_turn("not taken")
+    boot.service.push({"type": "error", "code": code, "message": "Not taken", "command": "chat"})
+    _handled(boot.service, events)
+    assert ("Not taken",) in events.of("system_note")
+    assert list(bridge._unfinished[CHAT].values()) == boot.service.turns[CHAT]
+    boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "Done"})
+    _handled(boot.service, events)
+    assert not bridge.busy
+
+
 def test_an_end_that_overtakes_the_answer_still_ends_its_message(boot):
     """The turn's end is handled before the answer that names the message. MUTATION: forget
     the ended turns - red."""

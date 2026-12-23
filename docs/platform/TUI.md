@@ -425,8 +425,10 @@ ends with its own turn: with that turn's `message_complete`, or with `turn_left_
 the service sends for every turn that leaves its queue, also one that was dropped before it ran
 or that left without an answer. The end of a browser's turn or of a sub-agent's summary ends
 none of this terminal's messages. When a Stop pressed elsewhere drops a waiting message, the
-bar goes back to "ready" without an esc and the terminal says once "This chat was stopped
-elsewhere; your waiting message was dropped.", below the closed bubble. The state of a turn is
+bar goes back to "ready" without an esc and the terminal says once "Waiting messages were
+dropped by a stop elsewhere; send them again if needed.", below the closed bubble. The service
+stores a message only with its answer, so a dropped one is gone from the chat once it is
+opened again. The state of a turn is
 read from the frames' types and ids and from what the terminal sent itself, never from the
 reply's text, so a reply that quotes a stop notice changes nothing.
 

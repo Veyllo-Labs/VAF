@@ -614,7 +614,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   In a live call the agent says when the task it took on was dropped. In the attached terminal,
   another person's or tab's reply that ends first no longer counts as the end of your message.
   A reply that VAF corrects by starting a tool also ends properly now, so the next reply can be
-  stopped (wire contract `5e4db35ba293`).
+  stopped (wire contract `d67c68dbc0da`).
 - A message that VAF drops without an answer (the account lost its access, the chat belongs to
   a messenger, or an unexpected error) now says so in its chat instead of leaving the chat
   waiting.

@@ -135,8 +135,8 @@ STOP_CHAT_CHANGED_NOTE = "Another chat opened before the stop went out; nothing 
 STOPPED_NOTE = "Stopped."
 STOPPED_DROPPED_NOTE = " Your messages sent after it were dropped too."
 STOPPED_KEPT_NOTE = " Its sub-agents keep running."
-DROPPED_ELSEWHERE_NOTE = ("This chat was stopped elsewhere; your waiting message was "
-                          "dropped.")
+DROPPED_ELSEWHERE_NOTE = ("Waiting messages were dropped by a stop elsewhere; send them again if "
+                          "needed.")
 IN_PROCESS_STOP_NOTE = ("A reply in this terminal cannot be stopped yet; it ends on its own. "
                         "With vaf run --attach, esc stops it.")
 
@@ -695,6 +695,12 @@ class ServiceBridge:
                 if entry is not None:
                     self._asks.remove(entry)
             self._stop_ended(entry["target"] if entry is not None else str(self.session.id))
+        elif command == "chat":
+            # The service could not take a message: the oldest one it had not answered.
+            with self._state_lock:
+                entry = next((a for a in self._asks if a["kind"] == "chat"), None)
+            if entry is not None:
+                self._message_refused(entry)
         self.events.system_note(str(frame.get("message") or "the VAF service answered an "
                                                              "error"))
 
@@ -771,11 +777,7 @@ class ServiceBridge:
             self.events.event_note("Session", f"cannot delete {target[:12]}: this account "
                                               "may not delete it", "warning")
         elif kind == "chat":
-            # A refused message never runs, so it never ends either: it ends here.
-            self._end_message(target, entry["client_id"])
-            if target == str(self.session.id):
-                self._settle_stop(target)
-                self._show_presence()
+            self._message_refused(entry)
             self.events.event_note("Session", "the VAF service refused that message for "
                                               "this account", "error")
         elif kind == "stop":
@@ -813,6 +815,14 @@ class ServiceBridge:
             self._asks[:] = [a for a in self._asks
                              if not (a["kind"] == "chat" and a["client_id"] == client)]
         return True
+
+    def _message_refused(self, entry: Dict[str, Any]) -> None:
+        """The service did not take this message (its request in `_asks`): it never runs, so no
+        frame ends it. It ends here."""
+        self._end_message(entry["target"], entry["client_id"])
+        if entry["target"] == str(self.session.id):
+            self._settle_stop(entry["target"])
+            self._show_presence()
 
     def _end_turn(self, sid: str, turn: Optional[str], *, dropped: bool = False,
                   left: bool = False) -> bool:
@@ -877,8 +887,11 @@ class ServiceBridge:
         ended = self._end_turn(sid, turn, dropped=dropped, left=True)
         with self._lock:
             seen = self._running_seen.get(sid)
-            closes = (not dropped and sid in self._running_seen
-                      and (seen is None or turn is None or seen == turn))
+            # Also a bubble still open with no turn seen running: a turn state (`idle`) ended
+            # it and its `message_complete` never came.
+            closes = not dropped and (
+                self._feed.any_bubble if sid not in self._running_seen
+                else seen is None or turn is None or seen == turn)
             if closes:
                 self._running_seen.pop(sid, None)
         if closes:

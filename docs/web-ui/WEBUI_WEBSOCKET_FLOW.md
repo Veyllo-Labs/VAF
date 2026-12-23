@@ -1751,7 +1751,9 @@ If `agent_message_update` appears in WS frames but UI is empty:
 If only `stats` or `new_log` arrives:
 - The agent likely failed before streaming.
 - Check the timeline for "An unexpected error ended this turn" and the service log for
-  `Error during chat step`, which names the chat and the error.
+  `Error during chat step`, which names the chat and the error. `crash_<date>.log` holds the
+  same error with its trace (`chat turn failed, chat <id>`), also where the service log does not
+  exist (VAF started from the Windows shortcut).
 
 ### 3b) A reply followed by "Model health: no tool ran ..."
 

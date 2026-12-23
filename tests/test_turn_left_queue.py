@@ -13,6 +13,7 @@ Four parts: the ways out with their order, locks and stamp; the runner's exits t
 `message_complete`; the seeded fuzz over all the ways out at once; and the server's answer to
 a `chat` frame, which names the turn a client then waits for. Each test names its mutation.
 """
+import contextlib
 import contextvars
 import json
 import os
@@ -551,6 +552,46 @@ def test_an_error_outside_the_turns_own_handler_closes_it(world, monkeypatch, tq
     assert line.startswith("An unexpected error ended this turn.") and "send" in line
     assert "/home/user" not in line and "denied" not in line
     assert not tq.is_busy()
+
+
+@pytest.mark.parametrize("exit_", ["the turn raised", "the chat did not load",
+                                   "outside the turn's own handler"])
+def test_the_error_of_a_failed_turn_is_kept_on_disk(world, monkeypatch, tmp_path, tq, exit_):
+    """The sentences for these three exits say that the details are in VAF's log. VAF started
+    from the Windows shortcut has no console: both streams end in `os.devnull` and nothing
+    redirects them, and the debug logs can be off. The crash log then still holds the chat and
+    the trace, once, and the person still reads no part of it. MUTATION: drop one of the three
+    `_keep_turn_error` calls - red for that exit."""
+    import vaf.core.headless_runner as hr
+    from vaf.core.config import Config
+    logs = tmp_path / "service-logs"
+    monkeypatch.setenv("VAF_LOG_DIR", str(logs))
+    real_get = Config.get
+    monkeypatch.setattr(Config, "get", lambda key, default=None: (
+        False if key == "debug_logs_enabled" else real_get(key, default)))
+    heard = _heard(monkeypatch)
+    agent = world.make()
+
+    def _raises(*a, **k):
+        raise PermissionError(13, "Permission denied", "/home/user/.vaf/data/x.db")
+    if exit_ == "the turn raised":
+        monkeypatch.setattr(agent, "chat_step", _raises)
+    elif exit_ == "the chat did not load":
+        monkeypatch.setattr(agent, "load_session_context", _raises)
+    else:
+        monkeypatch.setattr(hr, "_apply_channel_history_window", _raises)
+    task = _add(tq, "Eine Frage")
+    with (open(os.devnull, "w", encoding="utf-8") as nowhere,
+          contextlib.redirect_stdout(nowhere), contextlib.redirect_stderr(nowhere)):
+        _run_loop(monkeypatch, agent, [], None, _Provider("Gern."), queue=tq,
+                  fails=exit_ == "outside the turn's own handler")
+    [line] = [e.data["entry"]["message"] for e in _lines(heard, task)]
+    assert line.endswith("the details are in VAF's log.") and "/home/user" not in line
+    [crash] = logs.glob("crash_*.log")
+    kept = crash.read_text(encoding="utf-8")
+    assert kept.count(f"chat turn failed, chat {OWNER_SESSION}") == 1
+    assert "Traceback (most recent call last)" in kept and "in _raises" in kept
+    assert "/home/user/.vaf/data/x.db" in kept
 
 
 def test_a_task_of_a_live_call_ends_under_its_own_turn(world, monkeypatch, tq):

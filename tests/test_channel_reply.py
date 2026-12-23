@@ -63,7 +63,7 @@ def test_no_address_no_text_no_send(sent):
 @pytest.mark.parametrize("channel", sorted(META))
 def test_the_turn_error_reply_goes_through_it(sent, channel):
     task = SimpleNamespace(source=channel, metadata=dict(META[channel]), session_id="s1")
-    hr._send_turn_error_reply(task, RuntimeError("boom"), contact=None)
+    hr._send_turn_error_reply(task, contact=None)
     assert [s[0] for s in sent] == [channel]
 
 

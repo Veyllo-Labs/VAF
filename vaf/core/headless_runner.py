@@ -39,7 +39,7 @@ from vaf.core import agent_events
 from vaf.core.narration import narrate, narrate_failed_turn
 from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
-from vaf.core.log_helper import append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
+from vaf.core.log_helper import append_crash_log, append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
 from vaf.core.config import Config, subagent_provider_override
 from pathlib import Path
 
@@ -338,17 +338,17 @@ def _deliver_email_reply(task, meta: dict, final_text: str) -> None:
 _CONTACT_TURN_FAILED_EN = "Sorry, I can't reply right now. Please try again a little later."
 
 
-def _turn_error_text(meta: dict, error, contact=None) -> str:
-    """What a messenger receives when a chat turn failed: it raised (`error` is the exception)
-    or it handed a backend failure back as its text (`error` is that text, see
-    `completion.is_error_reply`).
+def _turn_error_text(meta: dict, contact=None) -> str:
+    """What a messenger receives when a chat turn failed: always a sentence, never the error's
+    text, which is internal (file paths, store and session ids, a provider's raw answer).
 
-    The owner's own chat gets the error itself: it is theirs to read and act on. A contact's
-    (Front Office) turn gets a fixed sentence and never the exception text, which is internal
-    (file paths, store and session ids, a provider's raw answer) while the reader is a third
-    party. The sentence follows the language on the contact's record, else English: the
-    owner's language says nothing about the person writing in, the same rule the Front Office
-    prompt gives the model."""
+    The account's own chat gets the line the web chat shows: the details are in VAF's log
+    (`_keep_turn_error`), and nobody can act on an internal error in a messenger. A provider's
+    failure does not come this way: `chat_step` hands it back as text and the account's own
+    chat is sent it (`_channel_reply_text`). A contact's (Front Office) turn gets a sentence of
+    its own, in the language on the contact's record, else English: the owner's language says
+    nothing about the person writing in, the same rule the Front Office prompt gives the
+    model."""
     if (meta or {}).get("from_contact"):
         lang = contact.get("preferred_language") if isinstance(contact, dict) else None
         try:
@@ -357,8 +357,7 @@ def _turn_error_text(meta: dict, error, contact=None) -> str:
         except Exception:
             text = ""
         return text or _CONTACT_TURN_FAILED_EN
-    err_msg = str(error).replace("\n", " ")[:400]
-    return f"Sorry, something went wrong: {err_msg}"
+    return _UNEXPECTED_ERROR_LINE
 
 
 def _drop_pending_voice_reply(source, meta: dict) -> None:
@@ -376,7 +375,7 @@ def _drop_pending_voice_reply(source, meta: dict) -> None:
         pass
 
 
-def _send_turn_error_reply(task, error, contact=None) -> None:
+def _send_turn_error_reply(task, contact=None) -> None:
     """Answer a failed turn on the messenger it came from (Telegram, Discord, WhatsApp), so
     nobody waits for a reply that will not come; the text is `_turn_error_text`'s. `contact`
     is the record the runner pinned for THIS turn (`agent._front_office_contact`). Mail
@@ -385,7 +384,7 @@ def _send_turn_error_reply(task, error, contact=None) -> None:
     try:
         source = getattr(task, "source", None)
         meta = (task.metadata or {}) if getattr(task, "metadata", None) else {}
-        text = _turn_error_text(meta, error, contact)
+        text = _turn_error_text(meta, contact)
         _drop_pending_voice_reply(source, meta)
         if source in CHAT_CHANNELS:
             from vaf.core.channel_reply import reply_to_chat
@@ -406,6 +405,15 @@ _UNEXPECTED_ERROR_LINE = ("An unexpected error ended this turn. If its answer is
                           "message again; the details are in VAF's log.")
 
 
+def _keep_turn_error(session_id, error: BaseException) -> None:
+    """Write the error that ended a chat turn, with its trace, to the crash log
+    (`crash_<date>.log`): every sentence a person reads for it points to VAF's log. The printed
+    copy reaches a file only where stdout does; VAF started from the Windows shortcut
+    (`pythonw.exe`) has none and prints into nothing. Never raises."""
+    append_crash_log(f"chat turn failed, chat {session_id}",
+                     "".join(traceback.format_exception(error)))
+
+
 def answer_failed_load(task, error, contact=None) -> None:
     """Close a chat turn whose chat could not be loaded, the way a turn that raised is closed.
 
@@ -413,12 +421,13 @@ def answer_failed_load(task, error, contact=None) -> None:
     (`Agent.load_session_context` fails closed): no history to answer from, and no chat
     to store the exchange in. Storing it anyway could replace a chat file that did not
     load because it could not be read, which is still recoverable. The web UI gets a plain
-    line in the chat's timeline (the error itself is in the log, the caller prints it) and its
+    line in the chat's timeline (the error itself is in the log, `_keep_turn_error`) and its
     turn closed; a messenger gets the usual failure
     reply (`_send_turn_error_reply`, the fixed sentence for a contact, in the language on
     `contact`, the record the turn was bound with, which is resolved before the load).
     The turn's close is an event of no agent (the agent holds no chat to stamp it with), so the
     process's listeners hear it. Never raises."""
+    _keep_turn_error(task.session_id, error)
     try:
         narrate_failed_turn(task.session_id,
                             "This message was not answered: the chat could not be opened. It is "
@@ -426,7 +435,7 @@ def answer_failed_load(task, error, contact=None) -> None:
                             "backup; the details are in VAF's log.")
     except Exception:
         pass
-    _send_turn_error_reply(task, error, contact=contact)
+    _send_turn_error_reply(task, contact=contact)
 
 
 def drain_failure_notice(session_id, error) -> None:
@@ -491,13 +500,13 @@ def _deliver_channel_reply(task, final_text: str, *, session_mgr=None, contact=N
                 from vaf.core.session import take_off_turn_failure
                 answer = take_off_turn_failure(final_text, turn.failure)
                 if answer is None:
-                    _send_turn_error_reply(task, str(final_text or ""), contact=contact)
+                    _send_turn_error_reply(task, contact=contact)
                     return
                 final_text = answer
             visible = _prepare_channel_outbound(final_text)
             if (turn.failed or _reply_failure(final_text) or is_error_reply(visible)
                     or is_stop_note(visible)):
-                _send_turn_error_reply(task, final_text, contact=contact)
+                _send_turn_error_reply(task, contact=contact)
                 return
         # The engine's record of the turn's failure, for the owner's own chats only: a
         # contact's text never carries it (taken off above, or the turn got the sentence).
@@ -1809,16 +1818,18 @@ def worker_status():
     return {"started": len(threads), "alive": sum(1 for t in threads if t.is_alive())}
 
 
-def _close_unrun_turn(task, message: str) -> None:
+def _close_unrun_turn(task, message: str, error: Optional[BaseException] = None) -> None:
     """Close a chat turn that ends without an answer and without an exit of its own that closes
     it: one line saying why and the turn's end (`narrate_failed_turn`), so its chat stops
     waiting. For the exits before the turn is bound and for an error outside the chat's own
     handler. Both events name the task's chat and turn and no account: the runner thread may
     still declare the previous turn's, so they are published as no agent's, in a context of
     their own that declares this task's turn. A session command and a compaction showed no turn
-    and get none. Never raises."""
+    and get none. `error` is what ended the turn, kept in the crash log. Never raises."""
     if is_system_command(task) or (getattr(task, "metadata", None) or {}).get("compaction") is True:
         return
+    if error is not None:
+        _keep_turn_error(task.session_id, error)
 
     def _close() -> None:
         set_current_turn_id(getattr(task, "turn_id", None))
@@ -3916,8 +3927,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         pass
                     print(f"[Headless] Error during chat step for session {task.session_id}: {e}")
                     traceback.print_exc()
+                    _keep_turn_error(task.session_id, e)
                     # One line for the chat and the terminal; the error and its stack trace are
-                    # in the service log once, from the two lines above.
+                    # in the logs only, from the three lines above.
                     narrate("System", _UNEXPECTED_ERROR_LINE, "error",
                             session_id=task.session_id)
                     try:
@@ -3930,11 +3942,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                              session_id=task.session_id)
                     except Exception:
                         pass
-                    # A messenger turn answers its failure there too. A contact's turn gets
-                    # a fixed sentence, never the exception text; the contact is the one
+                    # A messenger turn answers its failure there too, with a sentence and never
+                    # the exception text; the contact, who gets one of its own, is the one
                     # pinned for THIS turn (still set: end_turn clears it once the task ends).
                     _send_turn_error_reply(
-                        task, e, contact=getattr(agent, "_front_office_contact", None))
+                        task, contact=getattr(agent, "_front_office_contact", None))
                 _close_app_reply(task)
                 try:
                     if is_debug_logging_enabled():
@@ -4697,7 +4709,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
             # A chat turn that got here never reached an exit of its own: its chat would wait
             # for an end, and stay in flight until this worker asked for the next task.
             if taken is not None and not getattr(taken, "left_queue", False):
-                _close_unrun_turn(taken, _UNEXPECTED_ERROR_LINE)
+                _close_unrun_turn(taken, _UNEXPECTED_ERROR_LINE, error=e)
                 try:
                     tq.task_done(task=taken)
                 except Exception as _done_err:

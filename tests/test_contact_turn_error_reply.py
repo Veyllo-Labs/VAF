@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""A failed turn answers on the messenger it came from, and a contact never reads the error.
+"""A failed turn answers on the messenger it came from, and nobody reads the exception there.
 
 The queue runner's outer handler used to send "Sorry, something went wrong: <str(e)>" back on
 Telegram, Discord and WhatsApp for every task, a Front Office contact's included. The
-exception text is internal (file paths, store and session ids, a provider's raw answer) and a
-contact is a third party. A contact's turn now gets a fixed sentence from the vocabulary book,
-in the language of their record, while the owner's own chat keeps the error itself."""
+exception text is internal (file paths, store and session ids) and nothing a person can act on
+in a messenger. A contact's turn gets a fixed sentence from the vocabulary book, in the language
+of their record; the account's own chat gets the line the web chat shows. A provider's failure
+is no exception here: `chat_step` hands it back as text, which the own chat is still sent."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,31 +56,38 @@ def _task(channel, *, from_contact):
 @pytest.mark.parametrize("channel", sorted(_CHANNEL_META))
 def test_a_contact_gets_the_fixed_sentence_and_no_error_text(sent, channel):
     """MUTATION: drop the `from_contact` branch in `_turn_error_text` (every task gets the
-    detailed error) and each of the three channels sends the path and the id - red."""
-    hr._send_turn_error_reply(_task(channel, from_contact=True), _ERROR, contact=None)
+    account's own line, which names VAF's log) - red."""
+    hr._send_turn_error_reply(_task(channel, from_contact=True), contact=None)
     assert len(sent) == 1 and sent[0][0] == channel
     text = sent[0][1]
     assert text == "Sorry, I can't reply right now. Please try again a little later."
-    for bit in _SECRET_BITS + ("something went wrong",):
-        assert bit not in text
+    assert "VAF" not in text
 
 
+@pytest.mark.parametrize("from_contact", [False, True])
 @pytest.mark.parametrize("channel", sorted(_CHANNEL_META))
-def test_the_owner_still_reads_the_error(sent, channel):
-    hr._send_turn_error_reply(_task(channel, from_contact=False), _ERROR, contact=None)
-    assert sent == [(channel, "Sorry, something went wrong: " + str(_ERROR).replace("\n", " "))]
+def test_no_messenger_is_sent_the_exceptions_text(sent, channel, from_contact):
+    """A turn whose chat did not load, the real exit with the real exception: the account's own
+    chat reads the neutral line of the web chat, a contact their sentence, and no part of the
+    error leaves. MUTATION: append `str(error)` to the reply - red."""
+    task = _task(channel, from_contact=from_contact)
+    hr.answer_failed_load(task, _ERROR)
+    expected = hr._CONTACT_TURN_FAILED_EN if from_contact else hr._UNEXPECTED_ERROR_LINE
+    assert sent == [(channel, expected)]
+    for bit in _SECRET_BITS + ("database is locked", "something went wrong"):
+        assert bit not in sent[0][1]
 
 
 def test_the_sentence_follows_the_contacts_language():
     """The record's language decides; without one the sentence is English, not the owner's
     language. MUTATION: pass no language to `vocab.pick` and the German contact reads English."""
     meta = {"from_contact": True}
-    de = hr._turn_error_text(meta, _ERROR, {"preferred_language": "de"})
+    de = hr._turn_error_text(meta, {"preferred_language": "de"})
     # The polite form: the reader may be a stranger. MUTATION: the du/infinitive wording - red.
     assert de == "Entschuldigung, ich kann gerade nicht antworten. Bitte versuchen Sie es später noch einmal."
-    assert hr._turn_error_text(meta, _ERROR, {"preferred_language": "en-GB"}).startswith("Sorry, I can't")
-    assert hr._turn_error_text(meta, _ERROR, {}).startswith("Sorry, I can't")
-    assert hr._turn_error_text(meta, _ERROR, None).startswith("Sorry, I can't")
+    assert hr._turn_error_text(meta, {"preferred_language": "en-GB"}).startswith("Sorry, I can't")
+    assert hr._turn_error_text(meta, {}).startswith("Sorry, I can't")
+    assert hr._turn_error_text(meta, None).startswith("Sorry, I can't")
 
 
 def test_every_ui_language_has_the_sentence():
@@ -94,14 +102,14 @@ def test_every_ui_language_has_the_sentence():
 
 
 def test_the_runner_answers_a_failed_turn_through_the_one_helper():
-    """The outer handler calls the helper with the contact pinned for THIS turn, and the
-    detailed sentence exists once, inside the helper. MUTATION: put the old inline
+    """The outer handler calls the helper with the contact pinned for THIS turn, and hands it
+    no error to send. MUTATION: put the old inline
     `err_text = f"Sorry, something went wrong: {err_msg}"` block back in the handler - red."""
     src = (ROOT / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
-    assert src.count("Sorry, something went wrong") == 1
+    assert "Sorry, something went wrong" not in src
     # The turn's own stop handler is the last one: the correction pass handles its stop earlier.
     handler = src.rsplit("except _StopGenerationRequested:", 1)[1].split("finally:", 1)[0]
-    assert ('_send_turn_error_reply(\n                        task, e, '
+    assert ('_send_turn_error_reply(\n                        task, '
             'contact=getattr(agent, "_front_office_contact", None))') in handler
     for send in ("send_telegram_reply(", "send_discord_reply(", "send_whatsapp_reply("):
         assert send not in handler, send
@@ -227,7 +235,8 @@ def test_a_failed_turn_after_a_voice_note_is_not_read_out(delivered):
 
 @pytest.mark.parametrize("channel", sorted(_CHANNEL_META) + ["email"])
 def test_the_owner_and_a_real_answer_go_out_as_they_are(delivered, channel):
-    """The owner's own chat reads the failure in full; a contact's real answer is sent."""
+    """The owner's own chat reads a provider's failure in full, which is the turn's text and no
+    exception; a contact's real answer is sent."""
     hr._deliver_channel_reply(_delivery_task(channel, from_contact=False), _FAILED_TURNS[0])
     hr._deliver_channel_reply(_delivery_task(channel, from_contact=True), "Bis morgen, Bob.")
     assert delivered == [(channel, _FAILED_TURNS[0]), (channel, "Bis morgen, Bob.")]

@@ -420,7 +420,7 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
     # The error line is narration on the event port (`new_log`).
     monkeypatch.setattr(agent_events, "_listeners", agent_events._listeners + (_narration,))
     monkeypatch.setattr(hr, "_send_turn_error_reply",
-                        lambda task, error, contact=None: seen.append(("reply", task.session_id)))
+                        lambda task, contact=None: seen.append(("reply", task.session_id)))
     task = SimpleNamespace(session_id=CONTACT_SESSION, source="whatsapp", input_text="Hallo",
                            metadata={"from_contact": True})
 

@@ -621,6 +621,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   a messenger, or an unexpected error) now says so in its chat instead of leaving the chat
   waiting. When a reply fails, the chat says so in a plain sentence; the technical text of the
   error is in the log.
+- When a chat turn ends with an unexpected error, its details are now always written to
+  `crash_<date>.log`, also when VAF was started from the Windows shortcut, where they were lost.
+- Your own Telegram, Discord and WhatsApp chats get a plain sentence for such an error instead
+  of its internal text. A model provider's error is still sent as it is.
 - A message sent in the web interface while VAF was still finishing the reply before it keeps
   its loading dots and its Stop button until its own reply is done.
 - Applications built on VAF: an event listener now hears `turn_left_queue` for every chat turn

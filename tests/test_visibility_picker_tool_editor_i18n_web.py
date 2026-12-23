@@ -485,8 +485,9 @@ def _classes(markup):
 
 def test_the_picker_keeps_its_classes_and_sets_a_light_ink_on_a_dark_surface():
     """In its default mode the picker draws every class it drew before (and `text-left` on the
-    button's two spans), so the skill editor does not change; the popup is the same in both modes. On the dark surface the rows carry a light
-    ink that the theme does not fold (`text-gray-50..300`, `text-white`) and white hairlines.
+    button's two spans), so the skill editor keeps its classes; the popup is the same in both
+    modes. On the dark surface the rows carry a light ink that the theme does not fold
+    (`text-gray-50..300`, `text-white`) and white hairlines.
     MUTATIONS: make the dark branch's ink `text-gray-900`, add a class to the popup panel, or drop
     `text-left` from the count - red."""
     out = _render("en")

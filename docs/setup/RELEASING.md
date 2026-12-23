@@ -287,13 +287,18 @@ waiting for a stable `X.Y.Z`.
   replaced - a broken upload burns that version number for good. Rehearse the
   full build+upload round-trip against TestPyPI first: run the manual
   `publish-testpypi.yml` workflow (its trusted publisher lives on
-  test.pypi.org with environment `testpypi`), then verify, best on a machine
-  without Node.js: `pip install --pre -i https://test.pypi.org/simple/
-  --extra-index-url https://pypi.org/simple/ "vaf[server]==<version>"` - pin the
-  rehearsed version: unpinned, pip may resolve `vaf` from real PyPI once the
-  project exists there. Then `vaf server ui show` must say
-  `built (shipped with the package)`, and after `vaf start`,
-  `http://localhost:8001/login` shows the sign-in page.
+  test.pypi.org with environment `testpypi`), then verify on a clean machine or
+  VM without Node.js, not one that already runs VAF (its port 8001 is taken):
+  `pip install --pre -i https://test.pypi.org/simple/ --extra-index-url
+  https://pypi.org/simple/ "vaf[server]==<version>"` - pin the rehearsed version:
+  unpinned, pip may resolve `vaf` from real PyPI once the project exists there.
+  Then `vaf server ui show` must say `built (shipped with the package)`, and
+  after `vaf start`, `http://localhost:8001/login` shows the sign-in page (or, on
+  a fresh install, the first-account setup). This rehearsal is the only real
+  check that `vaf start` runs with the server extra alone (the imports and the
+  app were checked with every other package blocked, a live start was not): if
+  it needs more, fix the Install section of [EMBEDDING.md](../EMBEDDING.md#install)
+  before the release.
 - **The build tools come by hash.** `publish-pypi` and `publish-testpypi.yml` install pip
   from `.github/requirements/pip.lock` and build, twine, setuptools and wheel from
   `.github/requirements/publish.lock`, both with `--require-hashes --force-reinstall`

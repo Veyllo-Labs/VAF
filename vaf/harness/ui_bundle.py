@@ -16,16 +16,16 @@ Which folder (:func:`current_bundle`): ``web_ui_dir`` when it names a usable fol
 server ui set``), else VAF's own. VAF's own depends on the layout VAF runs from, never on which
 folder happens to exist (:func:`own_bundle_dir`): a source tree (``vaf/version.py`` and
 ``requirements.txt`` at its root, ``vaf.core.update_check.is_source_tree``, and the web sources
-``web/package.json`` that ``web/out`` is built from) serves ``web/out``; a pip install serves ``vaf/web_ui`` inside the package (:data:`PACKAGED_BUNDLE_DIR`), which the
-release stages into the wheel (``scripts/stage_web_ui.py``) and which is never built. So a
-staged ``vaf/web_ui`` in a checkout is never served, and a pip install never reads
-``site-packages/web/out``, a folder every installed distribution shares. Asked on every request
-and checked once per value (a refused one again after a few seconds), so a change applies at
-the next page load without a restart. A folder is refused when it is not absolute, has no
-``index.html`` inside it, lies in VAF's state (any row, the ones the agent may read included) or
-in the projects folder, or is or CONTAINS a state root, the projects folder, the home directory
-or the checkout (in a pip install: the installation folder; everything in the folder is served,
-see below).
+``web/package.json`` that ``web/out`` is built from) serves ``web/out``; a pip install serves
+``vaf/web_ui`` inside the package (:data:`PACKAGED_BUNDLE_DIR`), which the release stages into
+the wheel (``scripts/stage_web_ui.py``) and which is never built. So a staged ``vaf/web_ui`` in
+a checkout is never served, and a pip install never reads ``site-packages/web/out``, a folder
+every installed distribution shares. Asked on every request and checked once per value (a
+refused one again after a few seconds), so a change applies at the next page load without a
+restart. A folder is refused when it is not absolute, has no ``index.html`` inside it, lies in
+VAF's state (any row, the ones the agent may read included) or in the projects folder, or is or
+CONTAINS a state root, the projects folder, the home directory or the checkout (in a pip
+install: the installation folder; everything in the folder is served, see below).
 
 There is no server process of the web interface any more, so there is no port record either:
 ``~/.vaf/web_port``, which that process wrote, is left unused by older installs.
@@ -36,8 +36,8 @@ to one build per process; a page that finds it unbuilt while nothing builds it s
 one), and pages answer 503 with the startup splash until it is there. A pip install has no
 ``web/`` to build from: a package without the folder (a wheel built from a checkout without
 staging) answers 503 with what to install instead, logs that once per process, and nothing is
-built. A custom folder is
-never built. The 503 pages name folders, the build log and commands only to this machine.
+built. A custom folder is never built. The 503 pages name folders, the build log and commands
+only to this machine.
 
 What a request gets (:func:`resolve`): ``/`` is ``index.html``; a path ending in ``/`` is
 redirected (308) to the path without it; else the exact file, else ``<path>.html``, else

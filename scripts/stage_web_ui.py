@@ -24,11 +24,16 @@ package: ``vaf/web_ui``, which ``vaf.harness.ui_bundle.PACKAGED_BUNDLE_DIR`` ser
 Relative paths are taken from the repository root. Standard library only (the release runs it
 with the runner's own Python before anything is installed).
 
-The target is replaced whole, so two checks stand before that: it may not be, contain or lie
-inside the export, nor be or contain the web folder or the repository; and a target that
-exists must be empty or an earlier staging (it holds the notices file). A wrong ``--target`` is
-refused, never emptied. The copy is made into a new folder next to the target and renamed into
-place only once it is complete, so a failed copy leaves the earlier staging as it was.
+The target is replaced whole. It is resolved once, first, and every check and every step
+uses only that resolved path: ``<folder>/<missing>/..`` names ``<folder>`` only once
+``<missing>`` exists, so a check of the path as typed would pass where the removal hits
+``<folder>``. Two checks stand before anything changes: the target may not be, contain or lie
+inside the export, nor be or contain the web folder or the repository; and a target that exists
+must be empty or an earlier staging (it holds the notices file). A wrong ``--target`` is
+refused, never emptied. The copy is made into a new folder that is always a sibling of the
+resolved target; the earlier staging is moved into it, the copy renamed into place, and the
+earlier staging put back when that rename fails. So a failed run leaves the earlier staging as
+it was.
 
 Why the notices: once the wheel carries the minified npm code, VAF distributes a copy of it,
 and MIT, ISC, BSD and Apache-2.0 ask for their notice in every copy. NAMED BOUNDARY: the file
@@ -64,10 +69,20 @@ _LICENCE_PREFIXES = ("LICEN", "COPYING", "NOTICE", "THIRD")
 _BUILD_FIRST = "build the web interface first (cd web && npm ci && npm run build)"
 _REBUILD_HINT = ("stage it with scripts/stage_web_ui.py before python -m build, and keep the "
                  "web_ui/**/* entry in [tool.setuptools.package-data] of pyproject.toml")
+# The final rename, a name of its own so a test can make it fail.
+_rename = os.replace
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
 
 
 class StageError(Exception):
     """A refusal: the message names the path."""
+
+
+class NothingBuilt(StageError):
+    """--check-dist found neither a wheel nor an sdist."""
 
 
 def _from_root(value: str) -> Path:
@@ -117,8 +132,9 @@ def _dependency_refusal(web: Path):
                      and entry.get("optional") is not True and not (web / key).is_dir())
     if missing:
         named = ", ".join(missing[:3]) + (", ..." if len(missing) > 3 else "")
-        return (f"{len(missing)} production packages of the lockfile are not installed in "
-                f"{web} ({named}): run npm ci in {web} again")
+        verb = "is" if len(missing) == 1 else "are"
+        return (f"{_count(len(missing), 'production package', 'production packages')} of the "
+                f"lockfile {verb} not installed in {web} ({named}): run npm ci in {web} again")
     return None
 
 
@@ -201,6 +217,9 @@ def notices_text(web: Path, version: str) -> tuple:
 
 def stage(source: Path, target: Path, web: Path) -> tuple:
     """Replace ``target`` with a copy of ``source`` plus the notices: (files, packages)."""
+    if target.is_symlink():
+        raise StageError(f"{target} is a symbolic link: name the folder itself")
+    target = target.resolve()
     why = _refusal(source) or _target_refusal(target, source, web) or _dependency_refusal(web)
     if why is not None:
         raise StageError(why)
@@ -214,9 +233,16 @@ def stage(source: Path, target: Path, web: Path) -> tuple:
         built = fresh / "web_ui"
         shutil.copytree(source, built, copy_function=shutil.copy2)
         (built / NOTICES_NAME).write_bytes(notices.encode("utf-8"))
+        earlier = None
         if target.exists():
-            shutil.rmtree(target)
-        os.replace(built, target)
+            earlier = fresh / "earlier"
+            os.replace(target, earlier)
+        try:
+            _rename(built, target)
+        except OSError:
+            if earlier is not None:
+                os.replace(earlier, target)
+            raise
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
     return len(staged_files(target)), packages
@@ -257,6 +283,9 @@ def check_dist(dist: Path, target: Path) -> list:
                         "(npm ci)")
     wheels = sorted(dist.glob("*.whl"))
     sdists = sorted(dist.glob("*.tar.gz"))
+    if not wheels and not sdists:
+        raise NothingBuilt(f"{dist} holds no wheel and no sdist: nothing was built there; run "
+                           "python -m build (after staging) first")
     if len(wheels) != 1 or len(sdists) != 1:
         return problems + [f"{dist} holds {len(wheels)} wheels and {len(sdists)} sdists, "
                            "not one of each"]
@@ -290,7 +319,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     target = _from_root(args.target)
     if args.check_dist:
-        problems = check_dist(_from_root(args.check_dist), target)
+        try:
+            problems = check_dist(_from_root(args.check_dist), target)
+        except NothingBuilt as e:
+            print(str(e), file=sys.stderr)
+            return 1
         for line in problems:
             print(line, file=sys.stderr)
         if problems:
@@ -304,7 +337,8 @@ def main(argv=None) -> int:
     except (StageError, OSError, ValueError) as e:
         print(f"Not staged: {e}", file=sys.stderr)
         return 1
-    print(f"Staged {files} files into {target}; the notices list {packages} packages.")
+    print(f"Staged {_count(files, 'file', 'files')} into {target.resolve()}; the notices list "
+          f"{_count(packages, 'package', 'packages')}.")
     return 0
 
 

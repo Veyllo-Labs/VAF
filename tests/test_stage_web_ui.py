@@ -10,6 +10,7 @@ from a COPY inside a scratch repository: the script removes its target whole, an
 its refusals must never be able to point it at this checkout, not even under a mutation that
 breaks a refusal. Synthetic folders only.
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -184,22 +185,36 @@ def test_a_target_that_is_not_a_staging_is_refused_and_kept(repo, which):
     assert (other / "keep.txt").is_file() and (repo / "plain.txt").is_file()
 
 
-def _dist(base: Path, target: Path, *, drop_wheel=(), drop_sdist=(), extra_wheel=()):
-    """A wheel and an sdist carrying the staged folder, less or more what is named."""
+NOTICES = "THIRD_PARTY_NOTICES.txt"
+
+
+def _dist(base: Path, target: Path, *, drop_wheel=(), drop_sdist=(), extra_wheel=(),
+          wheel_notices=None, sdist_notices=None):
+    """A wheel and an sdist carrying the staged folder, less or more what is named, each with
+    the staged notices or the bytes given for it."""
     dist = base / "dist"
     dist.mkdir()
     staged = sorted(_files(target))
     with zipfile.ZipFile(dist / "vaf-0.0.0-py3-none-any.whl", "w") as wheel:
         wheel.writestr("vaf/__init__.py", "")
         for name in staged:
-            if name not in drop_wheel:
+            if name in drop_wheel:
+                continue
+            if name == NOTICES and wheel_notices is not None:
+                wheel.writestr(f"vaf/web_ui/{name}", wheel_notices)
+            else:
                 wheel.write(target / name, f"vaf/web_ui/{name}")
         for name in extra_wheel:
             wheel.writestr(f"vaf/web_ui/{name}", "x")
     with tarfile.open(dist / "vaf-0.0.0.tar.gz", "w:gz") as sdist:
         for name in staged:
-            if name not in drop_sdist:
-                sdist.add(target / name, f"vaf-0.0.0/vaf/web_ui/{name}")
+            if name in drop_sdist:
+                continue
+            source = target / name
+            if name == NOTICES and sdist_notices is not None:
+                source = base / "other-notices.txt"
+                source.write_bytes(sdist_notices)
+            sdist.add(source, f"vaf-0.0.0/vaf/web_ui/{name}")
     return dist
 
 
@@ -268,7 +283,7 @@ def test_notices_without_the_installed_packages_are_refused(repo, damage):
     if damage == "no-node-modules":
         shutil.rmtree(web / "node_modules")
     elif damage == "required-missing":
-        shutil.rmtree(web / "node_modules" / "zeta")
+        shutil.rmtree(web / "node_modules" / "@scope" / "alpha")
     else:
         (web / "package-lock.json").write_text(
             json.dumps({"packages": {"": {"name": "vaf-web"}}}), encoding="utf-8")
@@ -276,7 +291,8 @@ def test_notices_without_the_installed_packages_are_refused(repo, damage):
     assert r.returncode == 1, r.stdout
     assert "npm ci" in r.stderr, r.stderr
     if damage == "required-missing":
-        assert "node_modules/zeta" in r.stderr and "absent" not in r.stderr
+        assert "node_modules/@scope/alpha" in r.stderr and "absent" not in r.stderr
+        assert "1 production package of the lockfile is not installed" in r.stderr
     assert not (repo / "vaf" / "web_ui").exists()
 
 
@@ -324,10 +340,80 @@ def test_check_dist_says_once_when_the_whole_folder_is_missing(repo, staged):
     assert "web_ui/**/*" in r.stderr
 
 
-def test_check_dist_refuses_notices_that_list_no_package_or_differ(repo, staged):
-    """MUTATION: check the notices by name only - red."""
+def test_check_dist_refuses_staged_notices_that_list_no_package(repo, staged):
     dist = _dist(repo, staged)
-    (staged / "THIRD_PARTY_NOTICES.txt").write_text("Third-party notices\n", encoding="utf-8")
+    (staged / NOTICES).write_text("Third-party notices\n", encoding="utf-8")
     r = _run(repo, "--check-dist", dist)
+    assert r.returncode == 1 and "lists no package" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("archive", ["wheel", "sdist"])
+def test_check_dist_compares_the_notices_of_each_archive(repo, staged, archive):
+    """Each archive alone with other notices than the staged ones is named, and only that one.
+    MUTATIONS: drop the wheel's comparison; drop the sdist's - that case red."""
+    other = {f"{archive}_notices": b"Third-party notices\n\n==== other@1.0.0 (MIT) ====\n"}
+    r = _run(repo, "--check-dist", _dist(repo, staged, **other))
     assert r.returncode == 1
-    assert "lists no package" in r.stderr and "another THIRD_PARTY_NOTICES.txt" in r.stderr
+    named = [line for line in r.stderr.splitlines() if f"another {NOTICES}" in line]
+    assert len(named) == 1 and named[0].startswith(f"the {archive} "), r.stderr
+
+
+def test_check_dist_says_when_nothing_was_built(repo, staged):
+    (repo / "dist").mkdir()
+    r = _run(repo, "--check-dist", repo / "dist")
+    assert r.returncode == 1 and "nothing was built" in r.stderr, r.stderr
+    assert "web_ui/**/*" not in r.stderr
+
+
+def test_the_staging_folder_of_a_killed_run_is_never_committed():
+    """A run killed mid-copy leaves its .web_ui-* folder next to the target. MUTATION: remove
+    the .gitignore line - red."""
+    lines = (ROOT / ".gitignore").read_bytes().decode("utf-8").splitlines()
+    assert "/vaf/.web_ui-*/" in [line.strip() for line in lines]
+
+
+def test_a_target_through_a_missing_folder_and_back_is_refused(repo):
+    """``<folder>/missing/..`` names <folder> only once ``missing`` exists, so the target is
+    resolved before every check: a folder that is no staging is refused and left as it was,
+    and ``missing`` is not created. MUTATION: drop the resolve line - red (the folder is
+    emptied)."""
+    _web(repo)
+    folder = repo / "notes"
+    folder.mkdir()
+    (folder / "keep.txt").write_text("mine", encoding="utf-8")
+    r = _stage(repo, f"{folder}{os.sep}missing{os.sep}..")
+    assert r.returncode == 1 and "no earlier staging" in r.stderr, r.stderr
+    assert _files(folder) == {"keep.txt"} and not (folder / "missing").exists()
+
+
+def test_a_target_that_leaves_and_comes_back_replaces_the_staging(repo):
+    _web(repo)
+    assert _run(repo).returncode == 0
+    target = repo / "vaf" / "web_ui"
+    (target / "stale.txt").write_text("old", encoding="utf-8")
+    r = _stage(repo, os.path.join("vaf", "web_ui", "..", "web_ui"))
+    assert r.returncode == 0, r.stderr
+    assert (target / "index.html").is_file() and not (target / "stale.txt").exists()
+    assert sorted(p.name for p in (repo / "vaf").iterdir()) == ["version.py", "web_ui"]
+
+
+def test_a_failed_final_rename_puts_the_earlier_staging_back(repo, monkeypatch):
+    """The earlier staging is moved aside, not removed, until the new copy is in place.
+    MUTATION: drop the restore - red."""
+    web = _web(repo)
+    assert _run(repo).returncode == 0
+    target = repo / "vaf" / "web_ui"
+    before = {name: (target / name).read_bytes() for name in _files(target)}
+    spec = importlib.util.spec_from_file_location("stage_web_ui_copy",
+                                                  repo / "scripts" / SCRIPT.name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def _fail(src, dst):
+        raise OSError("the rename failed")
+
+    monkeypatch.setattr(module, "_rename", _fail)
+    with pytest.raises(OSError):
+        module.stage(web / "out", target, web)
+    assert {name: (target / name).read_bytes() for name in _files(target)} == before
+    assert sorted(p.name for p in (repo / "vaf").iterdir()) == ["version.py", "web_ui"]

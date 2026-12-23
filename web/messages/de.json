@@ -2553,6 +2553,28 @@
       "syncFailed": "Der Abgleich hat nicht geklappt. Versuch es noch einmal.",
       "syncPartial": "Einige Dateien konnten nicht abgeglichen werden."
     },
+    "cloudDashboard": {
+      "subtitle": "Die Dateien in deinen Cloud-Konten ansehen",
+      "searchPlaceholder": "Dateinamen in deinen Konten suchen…",
+      "clearSearch": "Leeren",
+      "syncedFiles": "{count, plural, one {# Datei abgeglichen} other {# Dateien abgeglichen}}",
+      "labelPlaceholder": "Bezeichnung, zum Beispiel Privat oder Arbeit",
+      "emptyHeading": "Cloud-Konten",
+      "emptyBody": "Füge ein Konto hinzu, um hier seine Dateien zu sehen.",
+      "pickHeading": "Konto auswählen",
+      "pickBody": "Wähle ein Konto, um seine Dateien in der Cloud zu sehen.",
+      "searching": "Suche läuft…",
+      "searchFound": "{count, plural, one {# Ergebnis} other {# Ergebnisse}}",
+      "searchPartial": "{count, plural, one {# Konto konnte nicht durchsucht werden.} other {# Konten konnten nicht durchsucht werden.}}",
+      "noMatch": "Kein Dateiname passt zu „{query}“.",
+      "open": "Öffnen",
+      "folder": "Ordner",
+      "folderEmpty": "Dieser Ordner ist leer.",
+      "rootTitle": "Oberster Ordner von {provider}",
+      "browseFailed": "Der Ordner ließ sich nicht öffnen. Versuch es noch einmal.",
+      "searchFailed": "Die Suche hat nicht geklappt. Versuch es noch einmal.",
+      "disconnectConfirm": "{name} trennen? Die Dateien im lokalen Ordner „VAF Sync“ bleiben in VAF erhalten."
+    },
     "calendar": {
       "calendarUsesEmailAccount": "Kalender nutzt dein E-Mail-Konto (Gmail/Outlook). Verbinde unter E-Mail, dann ist der Kalender verfügbar.",
       "calendarConnectedViaGmail": "Verbunden über Gmail",

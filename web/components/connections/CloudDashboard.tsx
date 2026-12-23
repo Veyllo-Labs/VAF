@@ -4,12 +4,17 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useEffect, useRef } from 'react';
+import { useLocale, useTranslations } from 'next-intl';
 import { X, Cloud, Loader2, UserPlus, RefreshCw, FolderOpen, HardDrive, FolderSync, File, ChevronRight, Home, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { refusalText, syncRefusal } from '@/lib/apiRefusal';
+import { agoPhrase } from '@/lib/retryAfter';
 
 /** Use relative /api/ so Next.js rewrites to backend; cookies are sent (same-origin). */
 const api = (path: string) => path.startsWith('/') ? path : `/${path}`;
 
+// Deliberate: the provider names are product names, the same in every language, so they stay
+// literal; the root button shows one and its tooltip names it as the provider's top folder.
 const PROVIDER_META: Record<string, { name: string; icon: React.ElementType; color: string }> = {
     google_drive: { name: 'Google Drive', icon: Cloud, color: 'bg-yellow-500' },
     onedrive: { name: 'OneDrive', icon: Cloud, color: 'bg-blue-500' },
@@ -59,7 +64,21 @@ interface BreadcrumbItem {
     name: string;
 }
 
+/** `bytes` as B, KB or MB with one decimal in the interface locale ("1,5 KB" in German). The
+ * unit symbols are the same in every language; no grouping, so English reads as before. */
+function formatSize(bytes: number | undefined, locale: string): string {
+    if (!bytes) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    const number = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
+    if (bytes < 1024 * 1024) return `${number.format(bytes / 1024)} KB`;
+    return `${number.format(bytes / (1024 * 1024))} MB`;
+}
+
 export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refreshTrigger = 0 }: CloudDashboardProps) {
+    const t = useTranslations('settings.cloudDashboard');
+    const tWizard = useTranslations('settings.cloudWizard');
+    const tCommon = useTranslations('common');
+    const locale = useLocale();
     const [accounts, setAccounts] = useState<CloudAccount[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -73,14 +92,18 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
     const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
     const [searchLoading, setSearchLoading] = useState(false);
     const [labelDrafts, setLabelDrafts] = useState<Record<string, string>>({});
+    // The last search that ran: its query, how many accounts it asked and how many refused.
+    // "No results" needs an account that answered; a refused one is said, never counted as
+    // having no match, and typing alone runs no search.
+    const [searchRun, setSearchRun] = useState({ query: '', refused: 0, of: 0 });
     const pendingFolderRef = useRef<{ id: string; name: string } | null>(null);
 
     const fetchAccounts = async () => {
         try {
             const res = await fetch(api('api/cloud/accounts'), { credentials: 'include' });
             if (res.ok) {
-                const data = await res.json();
-                setAccounts(data.accounts || []);
+                const data = await res.json().catch(() => null);
+                setAccounts(data?.accounts || []);
             }
         } catch { setAccounts([]); }
     };
@@ -88,8 +111,8 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
     const fetchAccountStatus = async (accountId: string) => {
         try {
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/status`), { credentials: 'include' });
-            if (res.ok) {
-                const data = await res.json();
+            const data = res.ok ? await res.json().catch(() => null) : null;
+            if (data) {
                 setAccounts(prev => prev.map(a =>
                     a.account_id === accountId
                         ? { ...a, ...data, total_files: data.total_files, conflicts: data.conflicts, pending_uploads: data.pending_uploads, pending_downloads: data.pending_downloads }
@@ -101,26 +124,32 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
 
     const fetchBrowse = async (accountId: string, folderId: string) => {
         setBrowseLoading(true);
+        setError('');
         try {
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/browse?folder_id=${encodeURIComponent(folderId)}`), { credentials: 'include' });
-            if (res.ok) {
-                const data = await res.json();
-                const items = (data.items || []) as BrowseItem[];
-                setBrowseItems(items);
-                setCurrentFolderId(folderId);
-            } else {
-                const err = await res.json().catch(() => ({}));
-                setError(err.detail || 'Browse failed');
+            const data = await res.json().catch(() => null);
+            const refusal = refusalText(res.ok, data, t('browseFailed'));
+            if (refusal) {
+                setError(refusal);
                 setBrowseItems([]);
+            } else {
+                setBrowseItems((data?.items || []) as BrowseItem[]);
+                setCurrentFolderId(folderId);
             }
         } catch {
             setBrowseItems([]);
-            setError('Browse request failed');
+            setError(t('browseFailed'));
         }
         finally { setBrowseLoading(false); }
     };
 
-    useEffect(() => { if (isOpen) fetchAccounts(); }, [isOpen, refreshTrigger]);
+    useEffect(() => {
+        if (!isOpen) return;
+        // The spinner, not "no accounts", until the first list arrives; a refresh of a list
+        // already shown keeps it in place.
+        if (accounts.length === 0) setLoading(true);
+        fetchAccounts().finally(() => setLoading(false));
+    }, [isOpen, refreshTrigger]);
     useEffect(() => {
         if (isOpen && selectedAccountId) {
             const pending = pendingFolderRef.current;
@@ -147,14 +176,15 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         setError('');
         try {
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/sync`), { method: 'POST', credentials: 'include' });
-            if (res.ok) {
+            // A 200 can still carry `ok: false`; syncRefusal says what to show and whether the
+            // route saved a sync time to reload.
+            const answer = syncRefusal(res.ok, await res.json().catch(() => null), tWizard('syncFailed'), tWizard('syncPartial'));
+            if (answer.text) setError(answer.text);
+            if (answer.reload) {
                 await fetchAccounts();
                 if (selectedAccountId === accountId) fetchAccountStatus(accountId);
-            } else {
-                const err = await res.json().catch(() => ({}));
-                setError(err.detail || 'Sync failed');
             }
-        } catch { setError('Sync request failed'); }
+        } catch { setError(tWizard('syncFailed')); }
         finally { setSyncLoading(null); }
     };
 
@@ -182,6 +212,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         const q = searchQuery.trim();
         if (!q || accounts.length === 0) {
             setSearchResults([]);
+            setSearchRun({ query: '', refused: 0, of: 0 });
             return;
         }
         setSearchLoading(true);
@@ -194,12 +225,16 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                 urls.map((url) => fetch(url, { credentials: 'include' }))
             );
             const results: SearchResultItem[] = [];
+            let refused = 0;
             for (let i = 0; i < responses.length; i++) {
                 const res = responses[i];
                 const acc = accounts[i];
-                if (!res.ok) continue;
-                const data = await res.json().catch(() => ({ items: [] }));
-                const items = (data.items || []) as BrowseItem[];
+                if (!res.ok) {
+                    refused += 1;
+                    continue;
+                }
+                const data = await res.json().catch(() => null);
+                const items = (data?.items || []) as BrowseItem[];
                 for (const it of items) {
                     results.push({
                         ...it,
@@ -210,9 +245,12 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                 }
             }
             setSearchResults(results);
+            setSearchRun({ query: q, refused, of: responses.length });
+            if (refused === responses.length) setError(t('searchFailed'));
         } catch {
-            setError('Search failed');
+            setError(t('searchFailed'));
             setSearchResults([]);
+            setSearchRun({ query: q, refused: accounts.length, of: accounts.length });
         } finally {
             setSearchLoading(false);
         }
@@ -221,6 +259,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
     const clearSearch = () => {
         setSearchQuery('');
         setSearchResults([]);
+        setSearchRun({ query: '', refused: 0, of: 0 });
     };
 
     const handlePatchLabel = async (accountId: string, label: string) => {
@@ -237,29 +276,21 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         } catch { /* ignore */ }
     };
 
-    const handleRemoveAccount = async (accountId: string) => {
-        if (!confirm('Remove this cloud account? Sync data will be kept locally.')) return;
+    const handleRemoveAccount = async (account: CloudAccount) => {
+        // The browser draws this question's buttons in its own language.
+        if (!confirm(t('disconnectConfirm', { name: account.display_name || account.account_id }))) return;
+        const accountId = account.account_id;
+        setError('');
         try {
-            await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}`), { method: 'DELETE', credentials: 'include' });
+            const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}`), { method: 'DELETE', credentials: 'include' });
+            const refusal = refusalText(res.ok, await res.json().catch(() => null), tWizard('removeFailed'));
+            if (refusal) {
+                setError(refusal);
+                return;
+            }
             await fetchAccounts();
             if (selectedAccountId === accountId) setSelectedAccountId(null);
-        } catch { setError('Failed to remove account'); }
-    };
-
-    const formatAgo = (ts?: number | null) => {
-        if (!ts) return 'Never';
-        const diff = Math.floor(Date.now() / 1000 - ts);
-        if (diff < 60) return 'Just now';
-        if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-        if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-        return new Date(ts * 1000).toLocaleDateString();
-    };
-
-    const formatSize = (bytes?: number) => {
-        if (!bytes) return '';
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+        } catch { setError(tWizard('removeFailed')); }
     };
 
     const accountsByProvider = accounts.reduce<Record<string, CloudAccount[]>>((acc, a) => {
@@ -268,6 +299,12 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
         acc[p].push(a);
         return acc;
     }, {});
+
+    const selectedAccount = accounts.find((a) => a.account_id === selectedAccountId);
+    const selectedProviderName = selectedAccount
+        ? PROVIDER_META[selectedAccount.provider]?.name || selectedAccount.provider
+        : '';
+    const searchAnswered = searchRun.of > searchRun.refused;
 
     if (!isOpen) return null;
 
@@ -280,8 +317,8 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                             <Cloud className="w-5 h-5 text-white max-md:w-5 max-md:h-5" />
                         </div>
                         <div className="min-w-0">
-                            <h3 className="text-lg font-semibold text-gray-900 max-md:text-lg truncate">Cloud Storage</h3>
-                            <p className="text-xs text-gray-500 max-md:text-xs truncate">Browse your cloud storage</p>
+                            <h3 className="text-lg font-semibold text-gray-900 max-md:text-lg truncate">{tWizard('stepIntroTitle')}</h3>
+                            <p className="text-xs text-gray-500 max-md:text-xs truncate">{t('subtitle')}</p>
                         </div>
                     </div>
                     {accounts.length > 0 && (
@@ -290,7 +327,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400 pointer-events-none" />
                                 <input
                                     type="text"
-                                    placeholder="Search all clouds..."
+                                    placeholder={t('searchPlaceholder')}
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
                                     onKeyDown={(e) => e.key === 'Enter' && handleSearchAll()}
@@ -301,16 +338,17 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                 type="button"
                                 onClick={handleSearchAll}
                                 disabled={searchLoading || !searchQuery.trim()}
+                                aria-label={tCommon('search')}
                                 className="shrink-0 px-3 py-2 rounded-lg bg-gray-900 text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
                             >
                                 {searchLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
                             </button>
                             {(searchQuery || searchResults.length > 0) && (
-                                <button type="button" onClick={clearSearch} className="text-xs text-gray-500 hover:text-gray-700 shrink-0">Clear</button>
+                                <button type="button" onClick={clearSearch} className="text-xs text-gray-500 hover:text-gray-700 shrink-0">{t('clearSearch')}</button>
                             )}
                         </div>
                     )}
-                    <button type="button" onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg transition-colors shrink-0">
+                    <button type="button" onClick={onClose} aria-label={tCommon('close')} title={tCommon('close')} className="p-2 hover:bg-gray-100 rounded-lg transition-colors shrink-0">
                         <X className="w-5 h-5 text-gray-500" />
                     </button>
                 </div>
@@ -326,9 +364,9 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                 <div className="flex items-center justify-center py-8"><Loader2 className="w-6 h-6 animate-spin text-gray-400" /></div>
                             ) : accounts.length === 0 ? (
                                 <div className="flex flex-col items-center justify-center py-8 text-center">
-                                    <p className="text-sm text-gray-600">No cloud accounts yet</p>
+                                    <p className="text-sm text-gray-600">{tWizard('noAccounts')}</p>
                                     <button type="button" onClick={() => onOpenAddWizard()} className="mt-4 w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-gray-900 text-white text-sm font-medium hover:bg-gray-800 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none">
-                                        <UserPlus className="w-4 h-4" /> Add account
+                                        <UserPlus className="w-4 h-4" /> {tWizard('addAccount')}
                                     </button>
                                 </div>
                             ) : (
@@ -354,11 +392,11 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                                     <div className="flex items-start justify-between gap-2">
                                                                         <div className="min-w-0 flex-1">
                                                                             <span className="font-medium text-gray-900 text-sm truncate block">{a.display_name || a.account_id}</span>
-                                                                            <span className="text-xs text-gray-500">{(a.total_files ?? 0)} files synced</span>
+                                                                            {a.total_files != null && <span className="text-xs text-gray-500">{t('syncedFiles', { count: a.total_files })}</span>}
                                                                             <div className="mt-1.5">
                                                                                 <input
                                                                                     type="text"
-                                                                                    placeholder="Label (Privat, Arbeit...)"
+                                                                                    placeholder={t('labelPlaceholder')}
                                                                                     value={labelDrafts[id] ?? a.label ?? ''}
                                                                                     onChange={(e) => { e.stopPropagation(); setLabelDrafts(prev => ({ ...prev, [id]: e.target.value })); }}
                                                                                     onBlur={(e) => {
@@ -374,13 +412,17 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                                         </div>
                                                                         <div className="flex items-center gap-1 shrink-0">
                                                                             <button onClick={(e) => { e.stopPropagation(); handleSyncAccount(id); }} disabled={syncLoading === id}
-                                                                                className="text-xs text-gray-600 hover:text-gray-900 disabled:opacity-50 px-1.5 py-1 rounded hover:bg-gray-200" title="Sync now">
+                                                                                className="text-xs text-gray-600 hover:text-gray-900 disabled:opacity-50 px-1.5 py-1 rounded hover:bg-gray-200" aria-label={tWizard('syncNow')} title={tWizard('syncNow')}>
                                                                                 {syncLoading === id ? <Loader2 className="w-3.5 h-3.5 animate-spin inline" /> : <RefreshCw className="w-3.5 h-3.5 inline" />}
                                                                             </button>
-                                                                            <button onClick={(e) => { e.stopPropagation(); handleRemoveAccount(id); }} className="text-xs text-red-600 hover:text-red-700 px-1.5 py-1 rounded hover:bg-red-50">Remove</button>
+                                                                            <button onClick={(e) => { e.stopPropagation(); handleRemoveAccount(a); }} className="text-xs text-red-600 hover:text-red-700 px-1.5 py-1 rounded hover:bg-red-50">{tWizard('disconnect')}</button>
                                                                         </div>
                                                                     </div>
-                                                                    {a.last_synced_at != null && <p className="text-xs text-gray-500 mt-1">Last synced: {formatAgo(a.last_synced_at)}</p>}
+                                                                    <p className="text-xs text-gray-500 mt-1">
+                                                                        {a.last_synced_at
+                                                                            ? tWizard('lastSync', { when: agoPhrase(a.last_synced_at, Date.now(), locale) })
+                                                                            : tWizard('neverSynced')}
+                                                                    </p>
                                                                 </div>
                                                             </li>
                                                         );
@@ -390,7 +432,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                         );
                                     })}
                                     <button type="button" onClick={() => onOpenAddWizard()} className="mt-3 w-full py-2.5 rounded-xl border-2 border-dashed border-gray-200 text-sm font-medium text-gray-600 hover:border-gray-300 hover:bg-white inline-flex items-center justify-center gap-2">
-                                        <UserPlus className="w-4 h-4" /> Add another account
+                                        <UserPlus className="w-4 h-4" /> {tWizard('addAnother')}
                                     </button>
                                 </>
                             )}
@@ -402,32 +444,38 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                         {accounts.length === 0 && !loading && (
                             <div className="flex flex-col items-center justify-center flex-1 text-center max-w-sm mx-auto p-8 max-md:p-4">
                                 <div className="w-14 h-14 rounded-2xl bg-gray-100 flex items-center justify-center mb-3"><Cloud className="w-7 h-7 text-gray-400" /></div>
-                                <p className="text-gray-600 font-medium">Cloud accounts</p>
-                                <p className="text-sm text-gray-500 mt-1">Add an account in the sidebar to sync files.</p>
+                                <p className="text-gray-600 font-medium">{t('emptyHeading')}</p>
+                                <p className="text-sm text-gray-500 mt-1">{t('emptyBody')}</p>
                             </div>
                         )}
                         {accounts.length > 0 && !selectedAccountId && !searchQuery && searchResults.length === 0 && (
                             <div className="flex flex-col items-center justify-center flex-1 text-center max-w-sm mx-auto p-8 max-md:p-4">
                                 <div className="w-14 h-14 rounded-2xl bg-gray-100 flex items-center justify-center mb-3"><FolderOpen className="w-7 h-7 text-gray-400" /></div>
-                                <p className="text-gray-600 font-medium">Select an account</p>
-                                <p className="text-sm text-gray-500 mt-1">Choose an account in the sidebar to view synced files.</p>
+                                <p className="text-gray-600 font-medium">{t('pickHeading')}</p>
+                                <p className="text-sm text-gray-500 mt-1">{t('pickBody')}</p>
+                                <p className="text-sm text-gray-500 mt-1">{tWizard('uploadDesc', { button: tWizard('syncNow') })}</p>
                             </div>
                         )}
                         {accounts.length > 0 && (searchQuery || searchResults.length > 0 || searchLoading) && (
                             <div className="flex flex-col flex-1 overflow-hidden">
                                 <div className="shrink-0 px-4 py-3 border-b border-gray-200 bg-gray-50/80">
                                     <p className="text-sm text-gray-600">
-                                        {searchLoading ? 'Searching all clouds...' : searchResults.length > 0 ? `Found ${searchResults.length} result(s) across all clouds` : 'No results'}
+                                        {searchLoading ? t('searching') : searchResults.length > 0 ? t('searchFound', { count: searchResults.length }) : searchAnswered ? tCommon('noResults') : null}
                                     </p>
+                                    {!searchLoading && searchRun.refused > 0 && (
+                                        <p className="text-xs text-gray-500">{t('searchPartial', { count: searchRun.refused })}</p>
+                                    )}
                                 </div>
                                 <div className="flex-1 overflow-y-auto p-4">
                                     {searchLoading ? (
                                         <div className="flex justify-center py-12"><Loader2 className="w-8 h-8 animate-spin text-gray-400" /></div>
                                     ) : searchResults.length === 0 ? (
-                                        <div className="flex flex-col items-center justify-center py-16 text-center">
-                                            <Search className="w-16 h-16 text-gray-200 mb-4" />
-                                            <p className="text-sm text-gray-600">No files matching &quot;{searchQuery}&quot;</p>
-                                        </div>
+                                        searchAnswered && (
+                                            <div className="flex flex-col items-center justify-center py-16 text-center">
+                                                <Search className="w-16 h-16 text-gray-200 mb-4" />
+                                                <p className="text-sm text-gray-600">{t('noMatch', { query: searchRun.query })}</p>
+                                            </div>
+                                        )
                                     ) : (
                                         <div className="grid gap-1">
                                             {searchResults.map((item) => (
@@ -445,7 +493,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                         <p className="text-sm font-medium text-gray-900 truncate">{item.name}</p>
                                                         <p className="text-xs text-gray-500">
                                                             {item.account_label ? `${item.account_label} • ` : ''}{item.account_display_name || item.account_id}
-                                                            {!item.is_folder && ` • ${formatSize(item.size)} • ${item.modified_time ? new Date(item.modified_time * 1000).toLocaleDateString() : ''}`}
+                                                            {!item.is_folder && ` • ${formatSize(item.size, locale)} • ${item.modified_time ? new Date(item.modified_time * 1000).toLocaleDateString(locale) : ''}`}
                                                         </p>
                                                     </div>
                                                     {item.is_folder && (
@@ -458,7 +506,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                             }}
                                                             className="text-xs px-2 py-1 rounded bg-gray-200 hover:bg-gray-300 text-gray-700"
                                                         >
-                                                            Open
+                                                            {t('open')}
                                                         </button>
                                                     )}
                                                 </div>
@@ -472,9 +520,9 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                             <>
                                 <div className="shrink-0 flex items-center justify-between gap-4 px-4 py-3 border-b border-gray-200 bg-gray-50/80">
                                     <div className="flex items-center gap-2 min-w-0 flex-1 overflow-x-auto">
-                                        <button type="button" onClick={handleGoToRoot} className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-gray-200 text-sm font-medium text-gray-700 shrink-0" title="My Drive">
+                                        <button type="button" onClick={handleGoToRoot} className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-gray-200 text-sm font-medium text-gray-700 shrink-0" aria-label={t('rootTitle', { provider: selectedProviderName })} title={t('rootTitle', { provider: selectedProviderName })}>
                                             <Home className="w-4 h-4 text-gray-500" />
-                                            <span className="hidden sm:inline">My Drive</span>
+                                            <span className="hidden sm:inline">{selectedProviderName}</span>
                                         </button>
                                         {breadcrumb.map((b, i) => (
                                             <span key={b.id} className="flex items-center gap-1 shrink-0">
@@ -486,9 +534,9 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                         ))}
                                     </div>
                                     <button type="button" onClick={() => handleSyncAccount(selectedAccountId)} disabled={syncLoading !== null}
+                                        title={tWizard('uploadDesc', { button: tWizard('syncNow') })}
                                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium text-gray-700 bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50 shrink-0">
-                                        {syncLoading === selectedAccountId ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-                                        Sync VAF Sync
+                                        {syncLoading === selectedAccountId ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}{tWizard('syncNow')}
                                     </button>
                                 </div>
                                 <div className="flex-1 overflow-y-auto p-4">
@@ -497,7 +545,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                     ) : browseItems.length === 0 ? (
                                         <div className="flex flex-col items-center justify-center py-16 text-center">
                                             <FolderOpen className="w-16 h-16 text-gray-200 mb-4" />
-                                            <p className="text-sm text-gray-600">This folder is empty</p>
+                                            <p className="text-sm text-gray-600">{t('folderEmpty')}</p>
                                         </div>
                                     ) : (
                                         <div className="grid gap-1">
@@ -523,7 +571,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                         <div className="min-w-0 flex-1">
                                                             <p className="text-sm font-medium text-gray-900 truncate">{item.name}</p>
                                                             <p className="text-xs text-gray-500">
-                                                                {item.is_folder ? 'Folder' : `${formatSize(item.size)} • ${item.modified_time ? new Date(item.modified_time * 1000).toLocaleDateString() : ''}`}
+                                                                {item.is_folder ? t('folder') : `${formatSize(item.size, locale)} • ${item.modified_time ? new Date(item.modified_time * 1000).toLocaleDateString(locale) : ''}`}
                                                             </p>
                                                         </div>
                                                     </button>

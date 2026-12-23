@@ -325,6 +325,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   name may contain, and the close buttons of the editor and of the user list are named for
   screen readers. In the light theme, the visibility choices in the custom tool editor's side
   panel are now readable.
+- The Cloud dashboard now shows all of its text in the interface language, including the
+  time of the last sync, file sizes and dates. It also says when a sync failed or only some
+  files could be synced, when an account could not be searched (instead of showing "No
+  results"), and when an account could not be disconnected, and it says that Sync now
+  uploads the VAF Sync folder. The file count of an account appears once it is known instead
+  of reading 0, the root folder button names the provider instead of "My Drive", and the
+  window no longer shows "no accounts" for a moment while the list loads. The close, search
+  and sync buttons are named for screen readers.
 - The coder no longer counts a page check (`render_check`) as passed because the page's
   text, title or console output contains the words "Page errors: none"; only the check's
   own line counts. A page whose content cannot be read reliably now says so instead of

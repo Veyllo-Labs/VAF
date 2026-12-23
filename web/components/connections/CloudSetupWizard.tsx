@@ -14,7 +14,7 @@ import {
 import { cn } from '@/lib/utils';
 import { displayOAuthValue, BUILTIN_GOOGLE_CLIENT_ID } from '@/lib/oauth_defaults';
 import { reserveAuthTab } from '@/lib/authTab';
-import { refusalText } from '@/lib/apiRefusal';
+import { refusalText, syncRefusal } from '@/lib/apiRefusal';
 import { agoPhrase } from '@/lib/retryAfter';
 import { SetupStepper } from '@/components/connections/SetupWizardShell';
 
@@ -320,20 +320,11 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
             const res = await fetch(api(`api/cloud/accounts/${encodeURIComponent(accountId)}/sync`), {
                 method: 'POST', credentials: 'include',
             });
-            const body = await res.json().catch(() => null);
-            // The route answers 200 with `ok: false` for a sync that failed. With its own `error`
-            // the run threw and saved no time, so that is a refusal and the line keeps the last
-            // good time. Without one some files failed while the run's time was saved, so the
-            // accounts are reloaded and the banner says so.
-            const failed = res.ok && body?.ok === false;
-            if (failed && !body?.error) {
-                setError(t('syncPartial'));
-                await fetchAccounts();
-                return;
-            }
-            const refusal = refusalText(res.ok && !failed, failed ? { detail: body?.error } : body, t('syncFailed'));
-            if (refusal) setError(refusal);
-            else await fetchAccounts();
+            // A 200 can still carry `ok: false`; syncRefusal says what to show and whether the
+            // route saved a sync time to reload.
+            const answer = syncRefusal(res.ok, await res.json().catch(() => null), t('syncFailed'), t('syncPartial'));
+            if (answer.text) setError(answer.text);
+            if (answer.reload) await fetchAccounts();
         } catch { setError(t('syncFailed')); }
         finally { setSyncLoading(null); }
     };

@@ -2553,6 +2553,28 @@
       "syncFailed": "동기화하지 못했어요. 다시 시도해 주세요.",
       "syncPartial": "일부 파일을 동기화하지 못했어요."
     },
+    "cloudDashboard": {
+      "subtitle": "클라우드 계정의 파일 둘러보기",
+      "searchPlaceholder": "계정에서 파일 이름 검색…",
+      "clearSearch": "지우기",
+      "syncedFiles": "{count, plural, other {동기화된 파일 #개}}",
+      "labelPlaceholder": "라벨(예: 개인, 업무)",
+      "emptyHeading": "클라우드 계정",
+      "emptyBody": "계정을 추가하면 여기에서 파일을 둘러볼 수 있어요",
+      "pickHeading": "계정 선택",
+      "pickBody": "계정을 선택하면 클라우드에 있는 파일을 둘러볼 수 있어요",
+      "searching": "검색하는 중…",
+      "searchFound": "{count, plural, other {결과 #개}}",
+      "searchPartial": "{count, plural, other {계정 #개를 검색하지 못했어요.}}",
+      "noMatch": "‘{query}’에 맞는 파일 이름이 없어요",
+      "open": "열기",
+      "folder": "폴더",
+      "folderEmpty": "이 폴더는 비어 있어요",
+      "rootTitle": "{provider}의 최상위 폴더",
+      "browseFailed": "폴더를 열지 못했어요. 다시 시도해 주세요.",
+      "searchFailed": "검색을 실행하지 못했어요. 다시 시도해 주세요.",
+      "disconnectConfirm": "{name} 계정의 연결을 해제할까요? 로컬 ‘VAF Sync’ 폴더의 파일은 VAF에 남아요."
+    },
     "calendar": {
       "calendarUsesEmailAccount": "캘린더는 메일 계정(Gmail, Outlook)을 써요. 메일에서 연결하면 캘린더를 쓸 수 있어요.",
       "calendarConnectedViaGmail": "Gmail로 연결됨",

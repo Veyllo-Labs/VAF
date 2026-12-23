@@ -2553,6 +2553,28 @@
       "syncFailed": "同期できませんでした。もう一度お試しください。",
       "syncPartial": "一部のファイルを同期できませんでした。"
     },
+    "cloudDashboard": {
+      "subtitle": "クラウドアカウント内のファイルを参照",
+      "searchPlaceholder": "アカウント内のファイル名を検索…",
+      "clearSearch": "クリア",
+      "syncedFiles": "{count, plural, other {同期済みのファイル#個}}",
+      "labelPlaceholder": "ラベル（例：個人、仕事）",
+      "emptyHeading": "クラウドアカウント",
+      "emptyBody": "アカウントを追加すると、ここでファイルを参照できます",
+      "pickHeading": "アカウントを選択",
+      "pickBody": "アカウントを選ぶと、クラウド上のファイルを参照できます",
+      "searching": "検索しています…",
+      "searchFound": "{count, plural, other {#件の結果}}",
+      "searchPartial": "{count, plural, other {アカウント#件を検索できませんでした。}}",
+      "noMatch": "「{query}」に一致するファイル名はありません",
+      "open": "開く",
+      "folder": "フォルダー",
+      "folderEmpty": "このフォルダーは空です",
+      "rootTitle": "{provider}の最上位フォルダー",
+      "browseFailed": "フォルダーを開けませんでした。もう一度お試しください。",
+      "searchFailed": "検索を実行できませんでした。もう一度お試しください。",
+      "disconnectConfirm": "{name}の連携を解除しますか？ローカルの「VAF Sync」フォルダー内のファイルはVAFに残ります。"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "カレンダーはメールアカウント（Gmail、Outlook）を使います。「メール」で連携すると使えるようになります。",
       "calendarConnectedViaGmail": "Gmailで連携済み",

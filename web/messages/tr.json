@@ -2553,6 +2553,28 @@
       "syncFailed": "Eşitleme yapılamadı. Yeniden dene.",
       "syncPartial": "Bazı dosyalar eşitlenemedi."
     },
+    "cloudDashboard": {
+      "subtitle": "Bulut hesaplarındaki dosyalara göz at",
+      "searchPlaceholder": "Hesaplarında dosya adı ara…",
+      "clearSearch": "Temizle",
+      "syncedFiles": "{count, plural, one {# dosya eşitlendi} other {# dosya eşitlendi}}",
+      "labelPlaceholder": "Etiket, örneğin Kişisel veya İş",
+      "emptyHeading": "Bulut hesapları",
+      "emptyBody": "Dosyalarını burada görmek için bir hesap ekle.",
+      "pickHeading": "Bir hesap seç",
+      "pickBody": "Buluttaki dosyalarını görmek için bir hesap seç.",
+      "searching": "Aranıyor…",
+      "searchFound": "{count, plural, one {# sonuç} other {# sonuç}}",
+      "searchPartial": "{count, plural, one {# hesapta arama yapılamadı.} other {# hesapta arama yapılamadı.}}",
+      "noMatch": "“{query}” ile eşleşen dosya adı yok.",
+      "open": "Aç",
+      "folder": "Klasör",
+      "folderEmpty": "Bu klasör boş.",
+      "rootTitle": "{provider} içindeki en üst klasör",
+      "browseFailed": "Klasör açılamadı. Yeniden dene.",
+      "searchFailed": "Arama yapılamadı. Yeniden dene.",
+      "disconnectConfirm": "{name} hesabının bağlantısı kesilsin mi? Bilgisayardaki “VAF Sync” klasöründeki dosyalar VAF'ta kalır."
+    },
     "calendar": {
       "calendarUsesEmailAccount": "Takvim, e-posta hesabını kullanır (Gmail/Outlook). E-posta altında bağlan, sonra takvim kullanılabilir olur.",
       "calendarConnectedViaGmail": "Gmail üzerinden bağlı",

@@ -2553,6 +2553,28 @@
       "syncFailed": "ซิงค์ไม่ได้ ลองอีกครั้ง",
       "syncPartial": "ซิงค์บางไฟล์ไม่ได้"
     },
+    "cloudDashboard": {
+      "subtitle": "ดูไฟล์ในบัญชีคลาวด์ของคุณ",
+      "searchPlaceholder": "ค้นหาชื่อไฟล์ในบัญชีของคุณ…",
+      "clearSearch": "ล้าง",
+      "syncedFiles": "{count, plural, other {ซิงค์ไฟล์แล้ว # รายการ}}",
+      "labelPlaceholder": "ป้ายกำกับ เช่น ส่วนตัวหรืองาน",
+      "emptyHeading": "บัญชีคลาวด์",
+      "emptyBody": "เพิ่มบัญชีเพื่อดูไฟล์ของบัญชีนั้นที่นี่",
+      "pickHeading": "เลือกบัญชี",
+      "pickBody": "เลือกบัญชีเพื่อดูไฟล์ของบัญชีนั้นบนคลาวด์",
+      "searching": "กำลังค้นหา…",
+      "searchFound": "{count, plural, other {ผลลัพธ์ # รายการ}}",
+      "searchPartial": "{count, plural, other {ค้นหาในบัญชี # บัญชีไม่ได้}}",
+      "noMatch": "ไม่มีชื่อไฟล์ที่ตรงกับ “{query}”",
+      "open": "เปิด",
+      "folder": "โฟลเดอร์",
+      "folderEmpty": "โฟลเดอร์นี้ว่างเปล่า",
+      "rootTitle": "โฟลเดอร์บนสุดของ {provider}",
+      "browseFailed": "เปิดโฟลเดอร์ไม่ได้ ลองอีกครั้ง",
+      "searchFailed": "ค้นหาไม่ได้ ลองอีกครั้ง",
+      "disconnectConfirm": "ตัดการเชื่อมต่อ {name} ไหม ไฟล์ในโฟลเดอร์ “VAF Sync” บนเครื่องจะยังอยู่ใน VAF"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "ปฏิทินใช้บัญชีอีเมลของคุณ (Gmail หรือ Outlook) เชื่อมต่อในหน้าอีเมลแล้วจะใช้ปฏิทินได้",
       "calendarConnectedViaGmail": "เชื่อมต่อผ่าน Gmail แล้ว",

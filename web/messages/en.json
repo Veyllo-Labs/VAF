@@ -2553,6 +2553,28 @@
       "syncFailed": "Could not sync. Try again.",
       "syncPartial": "Some files could not be synced."
     },
+    "cloudDashboard": {
+      "subtitle": "Browse the files in your cloud accounts",
+      "searchPlaceholder": "Search file names in your accounts…",
+      "clearSearch": "Clear",
+      "syncedFiles": "{count, plural, one {# file synced} other {# files synced}}",
+      "labelPlaceholder": "Label, for example Private or Work",
+      "emptyHeading": "Cloud accounts",
+      "emptyBody": "Add an account to browse its files here.",
+      "pickHeading": "Choose an account",
+      "pickBody": "Choose an account to browse its files in the cloud.",
+      "searching": "Searching…",
+      "searchFound": "{count, plural, one {# result} other {# results}}",
+      "searchPartial": "{count, plural, one {# account could not be searched.} other {# accounts could not be searched.}}",
+      "noMatch": "No file name matches “{query}”.",
+      "open": "Open",
+      "folder": "Folder",
+      "folderEmpty": "This folder is empty.",
+      "rootTitle": "Top folder of {provider}",
+      "browseFailed": "Could not open the folder. Try again.",
+      "searchFailed": "The search could not run. Try again.",
+      "disconnectConfirm": "Disconnect {name}? The files in its local “VAF Sync” folder stay in VAF."
+    },
     "calendar": {
       "calendarUsesEmailAccount": "Calendar uses your email account (Gmail/Outlook). Connect under Email, then calendar is available.",
       "calendarConnectedViaGmail": "Connected via Gmail",

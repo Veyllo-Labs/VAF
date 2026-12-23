@@ -494,6 +494,7 @@ _DASH_FREE_FILES = ("vaf/core/system_prompt.py", "requirements.txt", "requiremen
                     "web/components/connections/TelegramSetupWizard.tsx",
                     "web/components/connections/DiscordSetupWizard.tsx",
                     "web/components/connections/CloudSetupWizard.tsx",
+                    "web/components/connections/CloudDashboard.tsx",
                     "web/components/settings/SkillsEditor.tsx",
                     "web/components/settings/WorkflowCreator.tsx",
                     "web/components/settings/UserVisibilityPicker.tsx",

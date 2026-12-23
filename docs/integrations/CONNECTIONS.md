@@ -39,7 +39,7 @@ VAF has a calendar of its own (the calendar window in the sidebar footer; design
 | Microsoft OneDrive | Available | Browse and sync files via Microsoft Graph; OAuth2 |
 | Apple iCloud | Coming Soon | Access iCloud Drive files on macOS. Only for the computer owner's account (the local admin, by name and scope): the iCloud Drive of a Mac belongs to the OS user that runs VAF, so any other account is refused. Only files inside the `VAF Sync` folder; a file id outside it, or a link that leads out of it, is refused. |
 | Dropbox | Coming Soon | Sync and access Dropbox files |
-| Nextcloud | Available | Connect a self-hosted Nextcloud via WebDAV with an app password (Settings, Cloud setup). VAF fetches the URL itself, so it is checked when it is saved and on every request (`vaf/network/egress.py`): a server on the LAN is fine while `egress_allow_private_hosts` is on, one on this machine or at the cloud metadata service is refused. A Nextcloud on the same computer is entered with its LAN address, not `localhost`. |
+| Nextcloud | Available | Connect a self-hosted Nextcloud via WebDAV with an app password (Settings, Cloud setup). Connecting works; **Sync now** and the Cloud Dashboard's browse and search refuse a Nextcloud account today (see [VAF Sync folder](#vaf-sync-folder)). VAF fetches the URL itself, so it is checked when it is saved and on every request (`vaf/network/egress.py`): a server on the LAN is fine while `egress_allow_private_hosts` is on, one on this machine or at the cloud metadata service is refused. A Nextcloud on the same computer is entered with its LAN address, not `localhost`. |
 
 ### MCP services
 
@@ -1030,10 +1030,10 @@ Single-user (no login or local admin) continues to use the legacy `email_config`
 ### Setup
 
 1. Go to **Settings → Connections** and open the Cloud section.
-2. Click **Add account** and choose **Google Drive** or **OneDrive**.
+2. Click **Add an account** and choose **Google Drive** or **OneDrive**.
 3. **Google Drive**: Sign in with Google. If OAuth is not configured, an admin must set Client ID and Secret first (see below).
 4. **OneDrive**: Sign in with Microsoft.
-5. After connection, open the **Cloud Dashboard** (gear icon) to browse your drive and trigger sync.
+5. After connection, open the **Cloud Dashboard** (gear icon) to browse the files in the cloud and search their names, and choose **Sync now** to upload the VAF Sync folder.
 
 ### OAuth setup (admin, once per instance)
 
@@ -1070,6 +1070,7 @@ For **Google Drive**, create an OAuth 2.0 Client (Web application) in [Google Cl
 - Optional sync keeps this folder in sync with a local directory.
 - Known limitation: the cloud-to-local direction does not work at the moment, for two reasons. The providers name remote files with a leading `/`, and the sync engine refuses such a rooted path instead of stripping it; and the local sync folder lies inside VAF's own data, where VAF's safe open (`open_for_write`) refuses the write. Each such download fails and is logged while the rest of the sync goes on. A remote path that would leave the sync folder is refused the same way. Reach files in the cloud with the `search`, `read` and `download` actions instead.
 - Known limitation: the background sync (`cloud_sync_enabled`) syncs a different local folder than **Sync now**. The worker reads `cloud_sync/<provider>`, while **Sync now** and the agent's `cloud_storage` tool use `cloud_sync/<account_id>`, so with background sync on, files in VAF Sync are still uploaded only by **Sync now**.
+- Known limitation: a Nextcloud account is refused by **Sync now** and by the Cloud Dashboard's browse and search. Those routes (`vaf/api/cloud_routes.py`) ask for OAuth credentials, and a Nextcloud account holds an app password (WebDAV), so the sync shows the route's refusal and the dashboard reports the account as one that could not be searched.
 - The agent can browse the **entire** drive; sync is optional for specific use cases.
 
 ### Credential storage

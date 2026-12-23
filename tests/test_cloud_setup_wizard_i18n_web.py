@@ -196,8 +196,11 @@ def test_a_failed_sync_is_shown_and_the_line_follows_what_the_server_saved():
     its own `error` the run threw before `last_synced_at` was saved (files it handled before the
     failure may already be uploaded): the window shows that sentence (else the translated
     fallback) as a refusal and does not reload, so the line keeps the last good time. Without `error` some files failed after the run's time was saved: the
-    window says so (`syncPartial`) and reloads the accounts, so the line shows that time.
-    MUTATIONS: treat `res.ok` alone as success again, or skip the reload of a partial sync - red."""
+    window says so (`syncPartial`) and reloads the accounts, so the line shows that time. The
+    window reads the answer through `syncRefusal` (web/lib/apiRefusal.ts), shared with the Cloud
+    dashboard; its every case is held to the window's former inline reading in
+    tests/test_cloud_dashboard_i18n_web.py. MUTATIONS: pass the partial sentence as the failure
+    one, or drop the reload - red."""
     routes = (ROOT / "vaf" / "api" / "cloud_routes.py").read_text(encoding="utf-8")
     threw = routes.index('"error": describe_error(exc),')
     saved = routes.index('acc["last_synced_at"] = time.time()')
@@ -206,12 +209,10 @@ def test_a_failed_sync_is_shown_and_the_line_follows_what_the_server_saved():
     assert '"error"' not in routes[saved:partial + 400]
     src = strip_js_comments(_src())
     handler = src[src.index("const handleTriggerSync"):src.index("const handleSaveAdminOAuth")]
-    assert "const failed = res.ok && body?.ok === false;" in handler
-    assert ("if (failed && !body?.error) {\n                setError(t('syncPartial'));\n"
-            "                await fetchAccounts();\n                return;\n            }") in handler
-    assert ("refusalText(res.ok && !failed, failed ? { detail: body?.error } : body, t('syncFailed'))"
-            in handler)
-    assert "if (refusal) setError(refusal);\n            else await fetchAccounts();" in handler
+    assert ("const answer = syncRefusal(res.ok, await res.json().catch(() => null), t('syncFailed'), "
+            "t('syncPartial'));") in handler
+    assert "if (answer.text) setError(answer.text);\n            if (answer.reload) await fetchAccounts();" in handler
+    assert "body?.ok" not in src
 
 
 def test_a_new_sync_or_disconnect_clears_the_old_banner():

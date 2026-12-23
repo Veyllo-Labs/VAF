@@ -2553,6 +2553,28 @@
       "syncFailed": "同步失败，请再试一次。",
       "syncPartial": "部分文件未能同步。"
     },
+    "cloudDashboard": {
+      "subtitle": "浏览你的云账户中的文件",
+      "searchPlaceholder": "在你的账户中搜索文件名…",
+      "clearSearch": "清除",
+      "syncedFiles": "{count, plural, other {已同步 # 个文件}}",
+      "labelPlaceholder": "标签，例如个人或工作",
+      "emptyHeading": "云账户",
+      "emptyBody": "添加一个账户后，即可在这里浏览它的文件。",
+      "pickHeading": "选择账户",
+      "pickBody": "选择一个账户，即可浏览它在云端的文件。",
+      "searching": "正在搜索…",
+      "searchFound": "{count, plural, other {# 个结果}}",
+      "searchPartial": "{count, plural, other {有 # 个账户无法搜索。}}",
+      "noMatch": "没有与“{query}”匹配的文件名。",
+      "open": "打开",
+      "folder": "文件夹",
+      "folderEmpty": "此文件夹为空。",
+      "rootTitle": "{provider} 的顶层文件夹",
+      "browseFailed": "无法打开该文件夹，请再试一次。",
+      "searchFailed": "无法完成搜索，请再试一次。",
+      "disconnectConfirm": "要断开 {name} 吗？本地“VAF Sync”文件夹中的文件会保留在 VAF 中。"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "日历使用你的邮箱账户（Gmail/Outlook）。请先在“邮件”中连接，之后即可使用日历。",
       "calendarConnectedViaGmail": "已通过 Gmail 连接",

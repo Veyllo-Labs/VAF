@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from vaf.core.arg_preview import SECRET_ASSIGNMENT as _SECRET_QS_RE
+from vaf.core.arg_preview import SECRET_ASSIGNMENT as _SECRET_QS_RE, redact
 from vaf.core.platform import Platform
 
 # ── Access-log secret redaction ───────────────────────────────────────────────
@@ -280,13 +280,29 @@ def append_usage_log(message: str) -> None:
         pass
 
 
+# The most characters one crash entry keeps. An exception can carry whatever failed (a whole
+# response body), and one entry must not fill the disk: the first three quarters hold the
+# trace, the last quarter the end of the message.
+_CRASH_ENTRY_MAX = 64_000
+
+
+def _cut_middle(text: str, limit: int, total: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = limit * 3 // 4
+    return (f"{text[:head]}\n[... the middle of {total} characters is left out ...]\n"
+            f"{text[head - limit:]}")
+
+
 def append_crash_log(label: str, text: str) -> Optional[Path]:
     """Append one '--- <timestamp> (<label>) ---' block to crash_YYYY-MM-DD.log.
 
     THE writer for the dated crash log; call sites must not hand-roll the
     open/mkdir/format themselves (a guard test pins this - two lanes already
-    had byte-similar copies before this existed). NOT gated on
-    debug_logs_enabled: crash evidence a settings switch can turn off is not
+    had byte-similar copies before this existed). Credentials written in a form the
+    approval dialog knows (``arg_preview.redact``: ``api_key=``, a Bearer header, a URL's
+    password, ...) are masked, and an entry keeps at most _CRASH_ENTRY_MAX
+    characters. NOT gated on debug_logs_enabled: crash evidence a settings switch can turn off is not
     evidence - same polarity as append_usage_log above, and the same standing
     exception docs/DEBUGGING.md already documents for crash_*.log. Returns the
     path so a UI lane can tell the user where the traceback went, or None if
@@ -294,9 +310,14 @@ def append_crash_log(label: str, text: str) -> Optional[Path]:
     second crash).
     """
     try:
+        # Cut once before the masking too: its patterns take seconds on 20 MB.
+        total = len(text)
+        text = redact(_cut_middle(text, 16 * _CRASH_ENTRY_MAX, total))[0]
+        text = _cut_middle(text, _CRASH_ENTRY_MAX, total)
         path = get_dated_log_path("crash", "log")
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
+        # A name from the file system can hold a lone surrogate, which UTF-8 cannot write.
+        with open(path, "a", encoding="utf-8", errors="backslashreplace") as f:
             f.write(f"\n--- {datetime.now().isoformat()} ({label}) ---\n")
             f.write(text if text.endswith("\n") else text + "\n")
         return path

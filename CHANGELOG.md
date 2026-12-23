@@ -624,6 +624,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   error is in the log.
 - When a chat turn ends with an unexpected error, its details are now always written to
   `crash_<date>.log`, also when VAF was started from the Windows shortcut, where they were lost.
+  Passwords and keys in a known form are masked in that file, and one entry holds at most 64,000
+  characters.
 - Your own Telegram, Discord and WhatsApp chats get a plain sentence for such an error instead
   of its internal text. A model provider's error is still sent as it is.
 - A message sent in the web interface while VAF was still finishing the reply before it keeps

@@ -573,6 +573,55 @@ def test_the_error_of_a_failed_turn_is_kept_on_disk(world, monkeypatch, tmp_path
     assert "/home/user/.vaf/data/x.db" in kept
 
 
+def _crash_logs(monkeypatch, tmp_path):
+    monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
+    return lambda: "".join(p.read_text(encoding="utf-8")
+                           for p in (tmp_path / "logs").glob("crash_*.log"))
+
+
+@pytest.mark.parametrize("queued", ["a session command", "a compaction"])
+def test_an_error_nobody_is_told_of_is_no_failed_chat_turn(tq, monkeypatch, tmp_path, queued):
+    """A session command and a compaction are no person's turn: nobody reads that the details
+    are in the log, and the log names no failed chat turn for them; the same call for a chat
+    turn does. MUTATION: keep the error before asking what the task is - red."""
+    import vaf.core.headless_runner as hr
+    kept = _crash_logs(monkeypatch, tmp_path)
+    error = RuntimeError("no")
+    task = (enqueue_system_command("RELOAD_CONFIG") if queued == "a session command"
+            else tq.add(CHAT, "__COMPACTION__", metadata={"compaction": True}))
+    hr._close_unrun_turn(task, "a line", error=error)
+    assert kept() == ""
+    hr._close_unrun_turn(AgentTask(session_id=CHAT, input_text="a turn"), "a line", error=error)
+    assert kept().count(f"chat turn failed, chat {CHAT}") == 1
+
+
+def test_a_kept_error_hides_the_chats_credentials(monkeypatch, tmp_path):
+    """Five credentials in one exception's text: a value the chat has forgotten and one the
+    person typed into it, which no form gives away, a key in a URL, a Bearer key, and a bot token
+    in a URL's path. The first four are masked and the trace stays. NAMED BOUNDARY: the bot
+    token's form is in no table of VAF's, so it stays unless the chat knows the value.
+    MUTATION: write the trace as it is - red."""
+    import vaf.core.headless_runner as hr
+    from vaf.core import forget_secrets
+    monkeypatch.setattr(forget_secrets, "_by_session", {})
+    monkeypatch.setattr(forget_secrets, "_held_by_session", {})
+    kept = _crash_logs(monkeypatch, tmp_path)
+    chat, bot = "chat-with-secrets", "bot123456789:AA" + "Example" * 5
+    forget_secrets.remember(chat, {"VAF_SECRET_FTP_PASS": "Wq3-forgotten-Zz"})
+    assert forget_secrets.hold_typed(chat, "mein Passwort ist Hh5typedVv9")
+    try:
+        raise ConnectionError(
+            f"login Wq3-forgotten-Zz / Hh5typedVv9 at https://x.example/v1?api_key=Zz8qqLm2Xy "
+            f"with Bearer tok-1234567890abcdef, https://api.example.org/{bot}/send")
+    except ConnectionError as error:
+        hr._keep_turn_error(chat, error)
+    text = kept()
+    for secret in ("Wq3-forgotten-Zz", "Hh5typedVv9", "Zz8qqLm2Xy", "tok-1234567890abcdef"):
+        assert secret not in text, secret
+    assert "[VAF_SECRET_FTP_PASS]" in text and "api_key=[redacted]" in text
+    assert "in test_a_kept_error_hides_the_chats_credentials" in text and bot in text
+
+
 def test_a_task_of_a_live_call_ends_under_its_own_turn(world, monkeypatch, tq):
     """The call waits for the turn its reply named (the queued task's): the real runner's
     `message_complete` and the queue's departure both carry that id. MUTATION: bind the queued

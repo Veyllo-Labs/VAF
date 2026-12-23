@@ -409,9 +409,12 @@ def _keep_turn_error(session_id, error: BaseException) -> None:
     """Write the error that ended a chat turn, with its trace, to the crash log
     (`crash_<date>.log`): every sentence a person reads for it points to VAF's log. The printed
     copy reaches a file only where stdout does; VAF started from the Windows shortcut
-    (`pythonw.exe`) has none and prints into nothing. Never raises."""
+    (`pythonw.exe`) has none and prints into nothing. The chat's credentials, the forgotten
+    and the typed ones, are hidden as in every event of the chat; the writer masks the known
+    forms of others. Never raises."""
+    from vaf.core.forget_secrets import hide
     append_crash_log(f"chat turn failed, chat {session_id}",
-                     "".join(traceback.format_exception(error)))
+                     hide("".join(traceback.format_exception(error)), session_id))
 
 
 def answer_failed_load(task, error, contact=None) -> None:

@@ -15,7 +15,6 @@ delegation is pinned here too.
 Hermetic: subprocess.run is monkeypatched; no Docker, no containers.
 """
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -48,7 +47,6 @@ class _Result:
 
 
 def _hermetic(monkeypatch, fake_run):
-    monkeypatch.chdir(Path(__file__).resolve().parents[1])  # repo root: compose file exists
     monkeypatch.setattr(stack, "_ensure_macos_brew_path", lambda: None)
     monkeypatch.setattr(stack, "is_docker_daemon_running", lambda: True)
     monkeypatch.setattr(stack, "resolve_docker_exe", lambda: "docker")

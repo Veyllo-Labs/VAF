@@ -2,6 +2,10 @@
 
 VAF uses **one** Docker Compose file for auxiliary services: **`docker-compose.memory.yml`** (in the project root).
 
+VAF uses only the file of its own installation, the source checkout it runs from. A file of that name in the folder you start VAF in is never used, because a compose file decides which containers run and what of the machine they can read. Changes you make to the file in VAF's checkout count as before.
+
+A pip install carries no compose file, so VAF manages no stack there. To have VAF start the services of its own source checkout, install it from there with `pip install -e .`. Starting them by hand beside a pip install gives VAF its database; leave out `--env-file` in the commands below when `~/.vaf/compose.env` does not exist, because only a stack start by VAF writes that file. Without it Redis runs without the password VAF sends and the browser without its stream credential, so the cache and the live browser view stay unavailable (see the note on the secrets below).
+
 ## Service Overview
 
 | Service | Container | Port(s) | Description |
@@ -452,7 +456,7 @@ When a runtime is present (or has just been set up), the installer manages the s
 
 ### When VAF Starts (`vaf tray` or `vaf run`)
 
-When you start VAF (Desktop shortcut, `vaf tray`, or the terminal app `vaf run`), it brings up the Docker stack if Docker is available. The lifecycle lives in one place, `vaf/core/service_stack.py`: engine bootstrap (macOS starts Docker Desktop or Colima, Windows starts Rancher/Docker Desktop), then a two-phase compose up - core registry-image services first (postgres, redis, stt, gotenberg), the locally built ones (tts, vaf-browser) best-effort afterwards, so a failed local build can never take the database down with it. Under the `api` inference profile both phases leave the speech containers out. `vaf run` starts the stack in the background so booting the model never waits on a compose up.
+When you start VAF (Desktop shortcut, `vaf tray`, or the terminal app `vaf run`), it brings up the Docker stack if Docker is available. The lifecycle lives in one place, `vaf/core/service_stack.py`: engine bootstrap (macOS starts Docker Desktop or Colima, Windows starts Rancher/Docker Desktop), then a two-phase compose up - core registry-image services first (postgres, redis, stt, gotenberg), the locally built ones (tts, vaf-browser) best-effort afterwards, so a failed local build can never take the database down with it. Every step uses the compose file of the checkout the running code belongs to (`find_stack_root`), whatever folder VAF was started in. Under the `api` inference profile both phases leave the speech containers out. `vaf run` starts the stack in the background so booting the model never waits on a compose up.
 
 Note that quitting the TRAY stops the stack (containers and data survive for a fast restart) - and the terminal app starts it as well (see below).
 
@@ -464,7 +468,7 @@ Note that quitting the TRAY stops the stack (containers and data survive for a f
 - tts and stt run behind docker-init (`init: true`), like vaf-browser. As PID 1, `sleep` and the Flask server had no SIGTERM handler, the kernel applies no default action to PID 1, and every stop waited out the grace and ended in SIGKILL (exit 137); stt has a handler only once its server runs, so a quit during its model load did the same. The rule is pinned for every service: one without `init: true` must be listed in `tests/test_stack_quit_during_start.py` with the reason its own PID 1 handles SIGTERM (postgres and redis exec their server, gotenberg ships tini).
 - The quit waits for this stop, bounded inside its 25 s force exit; a `compose stop` still running at the bound carries on as its own process. NAMED BOUNDARY: nothing else is handed to a process that outlives the quit on purpose - a stop running after VAF exits would race a new instance starting the stack right after.
 
-Why the terminal app starts it too: a terminal-only session after a tray quit used to run against a dead memory database. Without a compose file (a pip install ships none) or without Docker, the start is skipped and the memory tools name the unreachable database instead of pretending the memory is empty.
+Why the terminal app starts it too: a terminal-only session after a tray quit used to run against a dead memory database. Without a compose file of its own (a pip install ships none, and one in the current folder does not count) or without Docker, the start is skipped and the memory tools name the unreachable database instead of pretending the memory is empty.
 
 ### If Docker Wasn't Running During Install
 
@@ -584,8 +588,9 @@ as it finishes:
    the last one is started automatically (macOS Docker Desktop or Colima, Windows
    Rancher or Docker Desktop, never restarting a runtime that is already running);
    it then waits up to 120 seconds for readiness.
-2. **Compose file.** None found means a pip install, which manages no stack. That is
-   reported honestly, not as a failure to fix.
+2. **Compose file.** The one of the running installation; the step names its folder.
+   None means a pip install, which manages no stack. That is reported honestly, not as
+   a failure to fix, and a compose file in the current folder is not used instead.
 3. **The host's forwarding switch**, before any container is touched. With
    `net.ipv4.ip_forward = 0` the run switches it on (`sysctl -w`) and writes
    `/etc/sysctl.d/99-vaf-docker-ip-forward.conf` so the next `sysctl --system` keeps it

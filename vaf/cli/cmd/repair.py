@@ -14,6 +14,7 @@ import typer
 from vaf.cli.ui import UI
 from vaf.core.service_health import (DOWN, collect_service_status, repair_service_stack,
                                      stack_problems)
+from vaf.core.service_stack import NO_STACK_HERE
 
 # The one state-to-colour map for the terminal views (`vaf repair`, `vaf top`): only
 # `error` is red, and a word missing here is drawn dim.
@@ -51,7 +52,7 @@ def format_status(status: Dict[str, Any]) -> List[str]:
     if host_forwarding_off(status):
         lines.append(f"Host: IP forwarding OFF - {(status.get('host') or {}).get('reason') or ''}")
     if not status.get("stack_root"):
-        lines.append("Compose file: none found (this install manages no containers)")
+        lines.append(NO_STACK_HERE)
     for svc in status.get("services", []):
         mark = "ok" if svc.get("state") == "ok" else str(svc.get("state") or "?")
         lines.append(f"  {str(svc.get('name') or ''):16} {mark:8} {svc.get('reason') or ''}")
@@ -78,7 +79,7 @@ def print_status(status: Dict[str, Any]) -> None:
         UI.print("[bold]Host:[/bold] [red]IP forwarding off[/red]")
         UI.print(f"  {(status.get('host') or {}).get('reason') or ''}", style="dim")
     if not status.get("stack_root"):
-        UI.print("No compose file found: this install manages no containers.", style="dim")
+        UI.print(NO_STACK_HERE, style="dim")
     for svc in status.get("services", []):
         state = str(svc.get("state") or "unknown")
         style = STATE_STYLE.get(state, "dim")

@@ -120,7 +120,8 @@ def _start_service_stack() -> None:
     else:
         # A pip install ships no compose file. If a database is configured
         # elsewhere this still works, so try before complaining.
-        UI.info("No Docker compose file found - trying the configured database directly.")
+        UI.info("This installation carries no Docker compose file - "
+                "trying the configured database directly.")
 
 
 def _database_unreachable_note() -> None:

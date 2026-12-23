@@ -251,13 +251,15 @@ def _apply_locked(wanted: str, prune: bool, stack: bool) -> Dict:
             out.update({"stopped": result["stopped"], "removed": result["removed"],
                         "errors": ([server_error] if server_error else []) + result["errors"]})
         else:
-            out["started"] = bool(service_stack.ensure_service_stack())
             # Without a compose file (a pip install) there is no stack to start, which is
-            # no failure; with one, a start that did not come up leaves the switch
+            # no failure. Asked first: the start would launch the container engine and wait
+            # minutes for it. With one, a start that did not come up leaves the switch
             # incomplete: the speech containers stay down until a repair or the next launch.
-            if not out["started"] and service_stack.find_stack_root() is not None:
-                out["errors"].append("The service stack did not start; `vaf repair` names "
-                                     "why and starts it.")
+            if service_stack.find_stack_root() is not None:
+                out["started"] = bool(service_stack.ensure_service_stack())
+                if not out["started"]:
+                    out["errors"].append("The service stack did not start; `vaf repair` names "
+                                         "why and starts it.")
     out["conflicts"] = conflicts()
     return out
 

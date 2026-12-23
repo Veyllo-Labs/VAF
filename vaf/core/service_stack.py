@@ -25,9 +25,10 @@ Behavior is the tray's, verbatim where it matters:
   CLI has no compose plugin (Homebrew docker + Colima).
 - Stop uses `stop`, not `down`: containers and data survive for a fast
   restart.
-- No compose file found (a pip install has none - the file ships with the
-  repo checkout) -> honest no-op, callers can tell because the root
-  resolves to None.
+- The compose file is the one of the checkout this code runs from, never one
+  in the current folder. A pip install has none (the file ships with the repo
+  checkout) -> honest no-op, callers can tell because the root resolves to
+  None.
 
 Every public function takes an optional `log` callable for the caller's
 own voice (the tray logs, a boot phase prints); without one, lines go to
@@ -47,6 +48,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 COMPOSE_FILENAME = "docker-compose.memory.yml"
+# What the surfaces say where find_stack_root() answers None. It names the installation,
+# not a search: the person may be standing in a folder that holds such a file.
+NO_STACK_HERE = "This installation carries no compose file, so there is no stack to manage here."
 COMPOSE_ENV_FILENAME = "compose.env"
 
 
@@ -647,12 +651,14 @@ def _warn_about_default_db_password(log=None) -> bool:
 def find_stack_root() -> Optional[Path]:
     """The directory holding the compose file, or None.
 
-    Checked: the current working directory, then the repo root (two levels
-    above this file). A pip install carries no compose file - None IS the
-    honest answer there, and every caller treats it as "nothing to start"."""
-    cwd_file = Path.cwd() / COMPOSE_FILENAME
-    if cwd_file.exists():
-        return Path.cwd()
+    Only the checkout this code runs from (two levels above this file): a compose
+    file decides which containers run and what of the machine they see, and the one
+    beside the running code is as trusted as that code. The current folder must not
+    count, not even as a fallback: it can be a cloned repository, whose file would
+    then be started with VAF's secrets passed to it.
+
+    A pip install carries no compose file - None IS the honest answer there, and
+    every caller treats it as "nothing to start"."""
     repo_root = Path(__file__).resolve().parents[2]
     if (repo_root / COMPOSE_FILENAME).exists():
         return repo_root
@@ -801,7 +807,11 @@ def ensure_service_stack(log: Optional[Callable[[str], None]] = None) -> bool:
     """Bring the service stack up (idempotent). Returns True when the CORE
     stack came up (or already ran); False when the engine never became ready,
     no compose file exists, compose failed, or a stop cancelled the start
-    (cancel_start: every phase checks it before it begins)."""
+    (cancel_start: every phase checks it before it begins).
+
+    The engine comes before the compose file on purpose: on a pip install the tray's call
+    is what starts it, and the sandbox environments need it there too. A caller that waits
+    for the answer and wants only the stack asks find_stack_root() first."""
     # A fresh start of this process is not cancelled by an earlier stop.
     _start_cancelled.clear()
     _start_interrupted.clear()
@@ -959,7 +969,7 @@ def stop_service_stack(log: Optional[Callable[[str], None]] = None,
     try:
         project_root = find_stack_root()
         if project_root is None:
-            _say(log, f"{COMPOSE_FILENAME} not found, skipping Docker stop")
+            _say(log, NO_STACK_HERE)
             return False
         cancel_start()
         _say(log, f"Stopping Docker stack at {project_root}")

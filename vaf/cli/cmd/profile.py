@@ -115,7 +115,8 @@ def profile_cmd(
     elif result["started"]:
         UI.success("The stack runs with the speech containers.")
     elif not result["errors"]:
-        UI.info("No service stack here (no compose file), so there is nothing to start.")
+        from vaf.core.service_stack import NO_STACK_HERE
+        UI.info(NO_STACK_HERE)
     for problem in result["errors"]:
         UI.warning(problem)
     for sentence in result["conflicts"]:

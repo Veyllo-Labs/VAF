@@ -661,6 +661,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- VAF starts, stops and removes its Docker services only with the compose file of its own
+  installation. Before, a compose file in the folder VAF was started in was used instead, so a
+  project folder could decide which containers ran and what they could read. If you installed
+  VAF with pip and started it inside VAF's own source checkout, install it from there with
+  `pip install -e .` to keep the automatic start.
 - A signed-in account that sent its first message into a new chat with a document, a
   selection, the browser or an image open, opened a document into a new chat, or got a first
   Telegram message from the agent, could be locked out of that chat: while the message waited,

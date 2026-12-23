@@ -55,6 +55,7 @@ from urllib.parse import urlparse
 
 from vaf.core import inference_profile
 from vaf.core.service_stack import (
+    NO_STACK_HERE,
     SERVICES,
     ServiceSpec,
     attempt_docker_daemon_start,
@@ -835,9 +836,9 @@ def repair_service_stack(
     root = find_stack_root()
     if root is None:
         add("stack_root", "check", True,
-            "No compose file was found, so there is no stack to manage here. This is "
-            "normal for a pip install; the containers are managed wherever the "
-            "compose file lives.")
+            NO_STACK_HERE + " This is normal for a pip install. VAF does not use a compose "
+            "file from the current folder. To have VAF start the services of its own source "
+            "checkout, install it from there with `pip install -e .`.")
         return finish()
     add("stack_root", "check", True, f"Using the compose file in {root}.")
 

@@ -44,7 +44,6 @@ class _Result:
 
 @pytest.fixture
 def hermetic(monkeypatch):
-    monkeypatch.chdir(REPO)
     monkeypatch.setattr(stack, "_ensure_macos_brew_path", lambda: None)
     monkeypatch.setattr(stack, "is_docker_daemon_running", lambda: True)
     monkeypatch.setattr(stack, "resolve_docker_exe", lambda: "docker")

@@ -1164,7 +1164,10 @@ What an embedded agent can and cannot do on the host - the short version of
   compose stack the desktop/server product manages; without it, memory tools
   fail soft with an error string. Managing it is supported rather than left to
   you: `vaf.core.service_stack` (`SERVICES`, `ensure_service_stack`,
-  `stop_service_stack`) starts and stops the stack, and
+  `stop_service_stack`) starts and stops the stack of the source checkout VAF runs
+  from, never a compose file in the current folder; a pip install carries none, so
+  `ensure_service_stack` answers False there, after starting the container engine where
+  it can (the sandbox environments need it too).
   `vaf.core.service_health` (`collect_service_status`, `repair_service_stack`)
   answers what state each container is in and repairs a broken one, with every
   probe injectable so an embedder can test against it without Docker. The

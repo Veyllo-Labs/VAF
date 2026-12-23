@@ -11,7 +11,6 @@ guard is taken out.
 """
 import subprocess
 import types
-from pathlib import Path
 
 import pytest
 
@@ -226,7 +225,6 @@ def test_the_stack_start_leaves_the_speech_containers_out_under_the_api_profile(
     """MUTATION: start CORE_SERVICES / OPTIONAL_SERVICES again - red."""
     from vaf.core import environment_image
     monkeypatch.setattr(ss, "ensure_service_stack", ss._real_ensure_service_stack)
-    monkeypatch.chdir(Path(__file__).resolve().parents[1])
     monkeypatch.setattr(ss, "_ensure_macos_brew_path", lambda: None)
     monkeypatch.setattr(ss, "is_docker_daemon_running", lambda: True)
     monkeypatch.setattr(ss, "resolve_docker_exe", lambda: "docker")

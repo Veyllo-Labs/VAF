@@ -300,6 +300,14 @@ export const PAYLOAD_FIELDS = {
         'timestamp',
         'url',
     ],
+    browser_interactive_state: [
+        'reason',
+        'resumable',
+        'saving',
+        'status',
+        'streamPath',
+        'viewerConnected',
+    ],
     browser_state: [
         'actions',
         'history',

@@ -3409,15 +3409,15 @@ and a `turnId`, and on `agent_message_update`, `agent_message_append` and
 browser would get is these fields under this type.
 
 The ten live views (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows.
-For nine of them (`coder_state`, `research_state`, `document_state`, `librarian_state`,
+For all ten of them (`coder_state`, `research_state`, `document_state`, `librarian_state`,
 `browser_state`, `learn_state`, `browser_frame_update`, `browser_step_update`,
-`subagent_update`) the top-level fields in the table are declared
+`subagent_update`, `browser_interactive_state`) the top-level fields in the table are declared
 (`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set). What sits
 inside those fields is described in
 [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change
-with the view. The tenth, `browser_interactive_state`, is not declared yet: its payload is
-also the lease manager's answer to a start or a stop, so its `data` is whatever that view
-shows.
+with the view. `browser_interactive_state` always carries `status`, `reason`, `saving` and
+`streamPath`; `viewerConnected` comes with the `active`, `agent_active` and `error` states,
+and `resumable` with the `stopped` state a run's end sends (`reason` `agent_done`).
 
 Eight other events have declared fields too (`vaf.core.agent_events.VAF_EVENT_FIELDS`,
 internal as well): `speaker_confirm_pending`, `model_download_progress`,

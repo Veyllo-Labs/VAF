@@ -362,10 +362,13 @@ def _names_kind(node: ast.Dict, kind: str) -> bool:
 class _Reading:
     """What one scan collects while it reads literals: its problems, the pinned builders it may
     follow (`(file, name)`), the ones it did follow, the value of every key it read (`(where,
-    file, key, value node)`) and the builders being read right now (the cycle guard)."""
+    file, key, value node)`), the builders being read right now (the cycle guard), and the
+    proven spreads of `not_producers` (`(file, "**<name>")`) it met, in `excused`."""
 
-    def __init__(self, builders: frozenset) -> None:
+    def __init__(self, builders: frozenset, not_producers: frozenset = frozenset()) -> None:
         self.builders = builders
+        self.not_producers = not_producers
+        self.excused: set = set()
         self.problems: list = []
         self.followed: set = set()
         self.values: list = []
@@ -509,6 +512,10 @@ def _literal_keys(node: ast.Dict, where: str, reading: _Reading, rel: str = "",
             if name is not None and (rel, name) in reading.builders:
                 keys |= _builder_keys(rel, tree, parents, name, f"{rel}:{value.lineno}", reading)
                 continue
+            if isinstance(value, ast.Name) and (rel, f"**{value.id}") in reading.not_producers:
+                # A spread the guard's own anchor proves: it adds no key here.
+                reading.excused.add((rel, f"**{value.id}"))
+                continue
             reading.problems.append(
                 f"{rel}:{value.lineno}: a ** spread in the payload ({ast.unparse(value)}); its "
                 "keys cannot be read. Write each key into the literal, or spread a builder the "
@@ -609,7 +616,12 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=f
     name(...)`, or `**var` where `var` is bound in the same function by exactly one `var =
     name(...)` and never rebound, stored into or changed in place. The builder's keys are the
     union of its returns, each of which must be a dict literal, read by the same rules (its
-    own spreads are followed again, a cycle is refused).
+    own spreads are followed again, a cycle is refused). A spread of a plain name is excused
+    when `(file, "**<name>")` is in `not_producers`: it adds no key, the site's own keys are
+    still read, and the pair is reported in `excused` like a callee. The `**` prefix never
+    collides with a callee, which is an identifier or a dotted expression, and the anchor that
+    passes the pair proves what the name holds (tests/test_live_view_wire_types.py, the
+    lease manager's verdict in the web server's direct reply).
 
     Raises AssertionError, naming the file and line, when a key cannot be read: a key that is
     no string literal, a `**` spread of anything else, a builder that returns something other
@@ -756,7 +768,7 @@ def _scan(kind: str, not_producers: frozenset, files, builders: frozenset) -> tu
     values)`: the trees are parsed once, so the answer cannot change within a run. A scan that
     raises is not cached and raises again."""
     sites, excused, callees, seen = [], set(), set(), set()
-    reading = _Reading(builders)
+    reading = _Reading(builders, not_producers)
     problems = reading.problems
     for path, tree in _trees():
         rel = path.relative_to(ROOT).as_posix()
@@ -789,8 +801,8 @@ def _scan(kind: str, not_producers: frozenset, files, builders: frozenset) -> tu
                             f"after it ({ast.unparse(node)[:120]}); build the payload as a "
                             "literal at the call, or, when the call builds no payload, name it "
                             "with its reason in the not_producers the guard passes (today "
-                            "_NOT_PRODUCERS in tests/test_frame_payload_fields.py; the browser "
-                            "views' anchor in tests/test_live_view_wire_types.py passes none)")
+                            "_NOT_PRODUCERS in tests/test_frame_payload_fields.py, and the "
+                            "anchors in tests/test_live_view_wire_types.py)")
             elif isinstance(node, ast.Dict) and _names_kind(node, kind) and id(node) not in seen:
                 seen.add(id(node))
                 where = f"{rel}:{node.lineno}"
@@ -807,5 +819,6 @@ def _scan(kind: str, not_producers: frozenset, files, builders: frozenset) -> tu
                                         "the scan does not follow; bind it to a plain name")
                 sites.append((where, keys))
     assert not problems, "\n".join(problems)
+    excused |= reading.excused
     return (tuple((where, frozenset(keys)) for where, keys in sites), frozenset(excused),
             frozenset(callees), frozenset(reading.followed), tuple(reading.values))

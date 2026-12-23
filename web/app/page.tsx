@@ -7329,6 +7329,9 @@ function VAFDashboardContent() {
                     }));
                 }
                 else if (data.type === 'browser_interactive_state') {
+                    // The fields are declared in vaf/core/progress.py (VAF_LIVE_VIEW_FIELDS)
+                    // and every state is built by lease_state (vaf/core/browser_interactive.py).
+                    //
                     // Interactive browser lease status. active carries the stream path the
                     // iframe loads; busy/error are kept as a surfaced refusal; every other
                     // status (stopped, agent takeover) clears the interactive view so the

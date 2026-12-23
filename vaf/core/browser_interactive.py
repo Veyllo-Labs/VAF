@@ -65,6 +65,41 @@ from vaf.core.log_helper import append_domain_log
 
 
 # ---------------------------------------------------------------------------
+# The lease state: the one payload of `browser_interactive_state`
+# ---------------------------------------------------------------------------
+
+def lease_state(status: str, reason: str = "", *, saving: object = False,
+                stream_path: str = "", viewer_connected: Optional[bool] = None,
+                resumable: Optional[bool] = None) -> dict:
+    """The lease state the hand-driven browser window gets, the one builder of the
+    `browser_interactive_state` payload. Its fields are declared in
+    `vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, and tests/test_live_view_wire_types.py pins
+    that every state the manager emits or returns, and the web server's direct reply, is
+    built here.
+
+    The key order is part of the wire: `status`, `reason`, `saving`, `streamPath`, then
+    `viewerConnected` and `resumable` when given (the stream's states carry the first, a run
+    end the second). Values are stored as given, never coerced: `stop()` reports the lease's
+    own `save_enabled`. A fresh dict per call, because `start()` and `stop()` both emit and
+    return the same state.
+
+    Only `_payload` and `_agent_payload` pass `stream_path`: the ticket in it is the
+    capability to see the browser, and those two mint it from the lease or the run's watch
+    grant. Deliberately no scope, session or owner argument, so a refusal cannot name who
+    holds the browser.
+
+    Not on the facade: every producer is inside VAF (the lease manager and the web server's
+    pool refusal), and an embedder runs no lease manager of its own (the facade has no
+    browser lane)."""
+    state = {"status": status, "reason": reason, "saving": saving, "streamPath": stream_path}
+    if viewer_connected is not None:
+        state["viewerConnected"] = viewer_connected
+    if resumable is not None:
+        state["resumable"] = resumable
+    return state
+
+
+# ---------------------------------------------------------------------------
 # Shared helpers (moved here from vaf/tools/browser_agent.py, which delegates)
 # ---------------------------------------------------------------------------
 
@@ -1293,8 +1328,7 @@ class InteractiveBrowserManager:
             holder, self._elsewhere_holder = self._elsewhere_holder, None
         if holder is None:
             return
-        self._emit({"status": "stopped", "reason": "agent_done",
-                    "saving": False, "streamPath": "", "resumable": True}, holder[1])
+        self._emit(lease_state("stopped", "agent_done", resumable=True), holder[1])
         self._arm_unclaimed_parker()
 
     def give_back_pending(self) -> bool:
@@ -2006,15 +2040,12 @@ class InteractiveBrowserManager:
         """The last counted run is over: the evicted holder's window gets the browser back
         (resumable), or the run's window is told it is free."""
         if holder is not None:
-            self._emit({"status": "stopped", "reason": "agent_done",
-                        "saving": False, "streamPath": "", "resumable": True},
-                       holder[1])
+            self._emit(lease_state("stopped", "agent_done", resumable=True), holder[1])
             # The run's parking stood down for this give-back; make sure an
             # unclaimed browser still gets parked (window closed mid-run).
             self._arm_unclaimed_parker()
         elif sid:
-            self._emit({"status": "stopped", "reason": "agent_done",
-                        "saving": False, "streamPath": "", "resumable": False}, sid)
+            self._emit(lease_state("stopped", "agent_done", resumable=False), sid)
 
     # -- lease lifecycle ---------------------------------------------------
     def start(self, user_scope_id: str, session_id: str, *, save: bool = True,
@@ -2033,7 +2064,7 @@ class InteractiveBrowserManager:
         nothing (`_scope_revoked`; checked again where the lease is installed).
         """
         if _scope_revoked(user_scope_id):
-            return dict(_REVOKED_REFUSAL)
+            return lease_state("stopped", "account_revoked")
         if self.is_agent_active():
             # The run's own window may WATCH: hand it the view-only stream
             # grant when one exists for exactly this session. Any other
@@ -2061,8 +2092,7 @@ class InteractiveBrowserManager:
             if prev and prev.user_scope_id != user_scope_id and not is_admin:
                 # Deliberately no owner details in the refusal: one user must
                 # not learn who else is on the machine from a busy signal.
-                return {"status": "busy", "reason": "other_user",
-                        "saving": False, "streamPath": ""}
+                return lease_state("busy", "other_user")
 
         if prev and prev.user_scope_id != user_scope_id:
             # Admin eviction: end the foreign lease properly (its cookies are
@@ -2101,8 +2131,7 @@ class InteractiveBrowserManager:
                     return self._payload("agent_active", reason="agent_run")
                 if kind == "unknown":
                     return self._payload("error", reason="handover_failed")
-                return {"status": "busy", "reason": "in_use",
-                        "saving": False, "streamPath": ""}
+                return lease_state("busy", "in_use")
 
             # Jar handover, before the person starts browsing. A scope CHANGE is
             # a VERIFIED profile wipe, fail-closed: the previous holder's
@@ -2132,8 +2161,7 @@ class InteractiveBrowserManager:
                     if stale:
                         self._release_unless_reclaimed(token)
                     if isinstance(e, BrowserTransferRunning):
-                        return {"status": "busy", "reason": "transfer_running",
-                                "saving": False, "streamPath": ""}
+                        return lease_state("busy", "transfer_running")
                     return self._payload("error", reason="handover_failed")
 
         # The lenient half: the jar is verifiably the new holder's now, so a
@@ -2195,8 +2223,7 @@ class InteractiveBrowserManager:
                 else:
                     if prev is not None and prev.session_id != session_id:
                         # The old window's iframe dies with its ticket; tell it why.
-                        self._emit({"status": "stopped", "reason": "superseded",
-                                    "saving": False, "streamPath": ""}, prev.session_id)
+                        self._emit(lease_state("stopped", "superseded"), prev.session_id)
                     lease = InteractiveLease(
                         user_scope_id=user_scope_id,
                         session_id=session_id,
@@ -2229,7 +2256,7 @@ class InteractiveBrowserManager:
             # own handover finds this start's scope as the owner and wipes.
             self._release_unless_reclaimed(stale_token)
             if refused_revoked:
-                return dict(_REVOKED_REFUSAL)
+                return lease_state("stopped", "account_revoked")
             return self._payload("agent_active", reason="agent_run")
         self._emit(payload, session_id)
         return payload
@@ -2240,12 +2267,10 @@ class InteractiveBrowserManager:
         with self._lock:
             lease = self._lease
             if lease is None:
-                return {"status": "stopped", "reason": reason,
-                        "saving": False, "streamPath": ""}
+                return lease_state("stopped", reason)
             if not force and requester_scope is not None \
                     and requester_scope != lease.user_scope_id:
-                return {"status": "busy", "reason": "not_owner",
-                        "saving": False, "streamPath": ""}
+                return lease_state("busy", "not_owner")
             self._lease = None
             if self._dedicated_scope is None:
                 self._xfer_scope = None
@@ -2281,8 +2306,7 @@ class InteractiveBrowserManager:
         # transfer the janitor started for this person must end first.
         self._release_after_transfers(lease_token)
 
-        payload = {"status": "stopped", "reason": reason,
-                   "saving": lease.save_enabled, "streamPath": ""}
+        payload = lease_state("stopped", reason, saving=lease.save_enabled)
         self._emit(payload, sid)
         return payload
 
@@ -2559,14 +2583,12 @@ class InteractiveBrowserManager:
         if stream is None:
             with self._lock:
                 stream = self._agent_stream
-        return {
-            "status": "agent_active",
-            "reason": "agent_run",
-            "saving": False,
-            "streamPath": (self._stream_doc_path(stream.ticket, view_only=True)
-                           if stream else ""),
-            "viewerConnected": bool(stream and stream.pixels_seen >= self.PIXELS_THRESHOLD),
-        }
+        return lease_state(
+            "agent_active", "agent_run",
+            stream_path=(self._stream_doc_path(stream.ticket, view_only=True)
+                         if stream else ""),
+            viewer_connected=bool(stream and stream.pixels_seen >= self.PIXELS_THRESHOLD),
+        )
 
     def _payload(self, status: str, *, reason: str = "",
                  lease: Optional[InteractiveLease] = None) -> dict:
@@ -2575,16 +2597,15 @@ class InteractiveBrowserManager:
                 lease = self._lease
         active = status == "active" and lease is not None
         stream = self._stream_doc_path(lease.ticket) if active else ""
-        return {
-            "status": status,
-            "reason": reason,
-            "saving": bool(lease.save_enabled) if lease else False,
-            "streamPath": stream,
+        return lease_state(
+            status, reason,
+            saving=bool(lease.save_enabled) if lease else False,
+            stream_path=stream,
             # Is a viewer socket actually attached right now? The window shows its own
             # connecting state until this turns true, which keeps the stream viewer's
             # own branded loading screen out of sight without touching its files.
-            "viewerConnected": bool(active and lease.pixels_seen >= self.PIXELS_THRESHOLD),
-        }
+            viewer_connected=bool(active and lease.pixels_seen >= self.PIXELS_THRESHOLD),
+        )
 
     def _emit(self, payload: dict, session_id: str) -> None:
         """The lease status as a ``browser_interactive_state`` event on the agent event port,
@@ -2646,10 +2667,6 @@ def _all_managers() -> List[InteractiveBrowserManager]:
         managers = list(_pool_managers.values())
     managers.append(get_interactive_manager())
     return managers
-
-
-_REVOKED_REFUSAL = {"status": "stopped", "reason": "account_revoked",
-                    "saving": False, "streamPath": ""}
 
 
 def _scope_revoked(user_scope_id) -> bool:

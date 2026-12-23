@@ -149,6 +149,187 @@ def test_stop_by_non_owner_refused_by_owner_allowed(mgr, monkeypatch):
     assert mgr.validate_ticket(ticket) is None
 
 
+# ── the bytes of every lease state ────────────────────────────────────────
+
+def _lease_state_log(mgr, monkeypatch):
+    """Drives every lease state the manager builds, in one fixed sequence, and records each
+    one as the browser gets it: `emit <session> <json>` for the port, `return <json>` for the
+    answer the web server spreads into its direct reply. Tickets are counted (`tk<n>`), so
+    the stream paths are fixed too."""
+    _no_ipc_tasks(monkeypatch)
+    counter = iter(range(1, 1000))
+    monkeypatch.setattr(bi.secrets, "token_urlsafe", lambda n=None: f"tk{next(counter)}")
+    log = []
+    mgr._emit = lambda payload, session_id: log.append(
+        f"emit {session_id} {json.dumps(dict(payload))}")
+
+    def ret(payload):
+        log.append(f"return {json.dumps(payload)}")
+
+    # A fresh lease, then the same scope from another window (the old one is told).
+    ret(mgr.start("scope-a", "sess-1"))
+    ret(mgr.start("scope-a", "sess-2"))
+    # A foreign scope is refused without owner details.
+    ret(mgr.start("scope-b", "sess-9"))
+    # The viewer's first real frame, then its socket closing.
+    ticket = mgr._lease.ticket
+    mgr.stream_connected(ticket)
+    mgr.stream_bytes(ticket, 49132)
+    mgr.stream_disconnected(ticket)
+    # A stop by another scope, by the owner, and with no lease at all.
+    ret(mgr.stop("user", requester_scope="scope-b"))
+    ret(mgr.stop("user", requester_scope="scope-a"))
+    ret(mgr.stop("user"))
+    # An agent run takes the browser over and hands it back (resumable).
+    ret(mgr.start("scope-a", "sess-1"))
+    mgr.stop_for_agent_run()
+    ret(mgr.start("scope-a", "sess-1"))                  # no watch grant yet
+    mgr.agent_stream_started("sess-1")
+    ret(mgr.start("scope-a", "sess-1"))                  # the run's own window watches
+    mgr.agent_run_ended()
+    # A run that evicted nobody tells the last window the browser is free.
+    ret(mgr.start("scope-a", "sess-5"))
+    ret(mgr.stop("user", requester_scope="scope-a"))
+    mgr.stop_for_agent_run()
+    mgr.agent_run_ended()
+    # A run on another browser evicted this lease and gives it back.
+    ret(mgr.start("scope-a", "sess-1"))
+    mgr.evict_for_run_elsewhere()
+    mgr.give_back_elsewhere()
+    # The container does not answer.
+    monkeypatch.setattr(bi, "resolve_cdp_ws_url",
+                        lambda base: (_ for _ in ()).throw(RuntimeError("down")))
+    ret(mgr.start("scope-a", "sess-1"))
+    monkeypatch.setattr(bi, "resolve_cdp_ws_url", lambda base: "ws://stub/devtools/browser/x")
+    # The cross-process record refuses: another lease, a run, an unreadable record.
+    from vaf.core.browser_jar import KIND_LEASE, KIND_RUN
+    for kind in (KIND_LEASE, KIND_RUN, "unknown"):
+        mgr._claim_shared = (lambda k: lambda *a, **kw: (None, {"kind": k}))(kind)
+        ret(mgr.start("scope-a", "sess-1"))
+    del mgr._claim_shared
+    # The jar handover refuses: a transfer still runs, or the wipe failed.
+    mgr._jar_holds = lambda scope: (False, "inst")
+    for error in (bi.BrowserTransferRunning("busy"), bi.BrowserHandoverError("wipe")):
+        def take(scope, lane, instance, error=error):
+            raise error
+        mgr._take_jar = take
+        ret(mgr.start("scope-a", "sess-1"))
+    del mgr._jar_holds, mgr._take_jar
+    # A revoked account, at the top of start() and at the lease install.
+    monkeypatch.setattr(bi, "_scope_revoked", lambda scope: True)
+    ret(mgr.start("scope-a", "sess-1"))
+    asked = iter([False, True])
+    monkeypatch.setattr(bi, "_scope_revoked", lambda scope: next(asked))
+    ret(mgr.start("scope-a", "sess-1"))
+    monkeypatch.setattr(bi, "_scope_revoked", lambda scope: False)
+    # A truthy save that is no bool: the lease state reports it as the stop sees it.
+    ret(mgr.start("scope-a", "sess-1", save=1))
+    ret(mgr.stop("user", requester_scope="scope-a"))
+    return log
+
+
+def test_every_lease_state_keeps_its_bytes(mgr, monkeypatch):
+    """Every state of the hand-driven browser's lease, byte for byte, and the session each
+    one is emitted to. MUTATIONS: swap `reason` and `saving` in the builder's literal - red;
+    coerce `saving=bool(saving)` in the builder - red (the `save=1` stop row); drop
+    `viewer_connected=` from `_payload` - red (the error rows); emit the superseded state to
+    the new session - red."""
+    assert _lease_state_log(mgr, monkeypatch) == _LEASE_STATE_BYTES
+
+
+# Captured before the states had one builder; the order of the keys is the wire's.
+_LEASE_STATE_BYTES = [
+    'emit sess-1 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk1/index.html?path=api/browser-vnc/t/tk1/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk1/index.html?path=api/browser-vnc/t/tk1/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'emit sess-1 {"status": "stopped", "reason": "superseded", "saving": false,'
+    ' "streamPath": ""}',
+    'emit sess-2 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk2/index.html?path=api/browser-vnc/t/tk2/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk2/index.html?path=api/browser-vnc/t/tk2/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "busy", "reason": "other_user", "saving": false, "streamPath": ""}',
+    'emit sess-2 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk2/index.html?path=api/browser-vnc/t/tk2/websockify&resize=remote",'
+    ' "viewerConnected": true}',
+    'emit sess-2 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk2/index.html?path=api/browser-vnc/t/tk2/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "busy", "reason": "not_owner", "saving": false, "streamPath": ""}',
+    'emit sess-2 {"status": "stopped", "reason": "user", "saving": true,'
+    ' "streamPath": ""}',
+    'return {"status": "stopped", "reason": "user", "saving": true, "streamPath": ""}',
+    'return {"status": "stopped", "reason": "user", "saving": false, "streamPath": ""}',
+    'emit sess-1 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk3/index.html?path=api/browser-vnc/t/tk3/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk3/index.html?path=api/browser-vnc/t/tk3/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'emit sess-1 {"status": "stopped", "reason": "agent_takeover", "saving": true,'
+    ' "streamPath": ""}',
+    'return {"status": "agent_active", "reason": "agent_run", "saving": false,'
+    ' "streamPath": "", "viewerConnected": false}',
+    'emit sess-1 {"status": "agent_active", "reason": "agent_run", "saving": false,'
+    ' "streamPath": "/api/browser-vnc/t/tk4/index.html?path=api/browser-vnc/t/tk4/websockify&resize=remote&view_only=1",'
+    ' "viewerConnected": false}',
+    'return {"status": "agent_active", "reason": "agent_run", "saving": false,'
+    ' "streamPath": "/api/browser-vnc/t/tk4/index.html?path=api/browser-vnc/t/tk4/websockify&resize=remote&view_only=1",'
+    ' "viewerConnected": false}',
+    'emit sess-1 {"status": "stopped", "reason": "agent_done", "saving": false,'
+    ' "streamPath": "", "resumable": true}',
+    'emit sess-5 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk5/index.html?path=api/browser-vnc/t/tk5/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk5/index.html?path=api/browser-vnc/t/tk5/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'emit sess-5 {"status": "stopped", "reason": "user", "saving": true,'
+    ' "streamPath": ""}',
+    'return {"status": "stopped", "reason": "user", "saving": true, "streamPath": ""}',
+    'emit sess-5 {"status": "stopped", "reason": "agent_done", "saving": false,'
+    ' "streamPath": "", "resumable": false}',
+    'emit sess-1 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk6/index.html?path=api/browser-vnc/t/tk6/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk6/index.html?path=api/browser-vnc/t/tk6/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'emit sess-1 {"status": "stopped", "reason": "agent_takeover", "saving": true,'
+    ' "streamPath": ""}',
+    'emit sess-1 {"status": "stopped", "reason": "agent_done", "saving": false,'
+    ' "streamPath": "", "resumable": true}',
+    'return {"status": "error", "reason": "browser_unavailable", "saving": false,'
+    ' "streamPath": "", "viewerConnected": false}',
+    'return {"status": "busy", "reason": "in_use", "saving": false, "streamPath": ""}',
+    'return {"status": "agent_active", "reason": "agent_run", "saving": false,'
+    ' "streamPath": "", "viewerConnected": false}',
+    'return {"status": "error", "reason": "handover_failed", "saving": false,'
+    ' "streamPath": "", "viewerConnected": false}',
+    'return {"status": "busy", "reason": "transfer_running", "saving": false,'
+    ' "streamPath": ""}',
+    'return {"status": "error", "reason": "handover_failed", "saving": false,'
+    ' "streamPath": "", "viewerConnected": false}',
+    'return {"status": "stopped", "reason": "account_revoked", "saving": false,'
+    ' "streamPath": ""}',
+    'return {"status": "stopped", "reason": "account_revoked", "saving": false,'
+    ' "streamPath": ""}',
+    'emit sess-1 {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk7/index.html?path=api/browser-vnc/t/tk7/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'return {"status": "active", "reason": "", "saving": true,'
+    ' "streamPath": "/api/browser-vnc/t/tk7/index.html?path=api/browser-vnc/t/tk7/websockify&resize=remote",'
+    ' "viewerConnected": false}',
+    'emit sess-1 {"status": "stopped", "reason": "user", "saving": 1, "streamPath": ""}',
+    'return {"status": "stopped", "reason": "user", "saving": 1, "streamPath": ""}',
+]
+
+
 # ── agent coordination ────────────────────────────────────────────────────
 
 def test_agent_takeover_evicts_and_blocks_until_run_ends(mgr, monkeypatch):
@@ -2771,7 +2952,7 @@ def test_the_window_names_a_running_transfer_in_every_language():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     src = (root / "vaf" / "core" / "browser_interactive.py").read_text(encoding="utf-8")
-    assert '"reason": "transfer_running"' in src
+    assert 'lease_state("busy", "transfer_running")' in src
     window = (root / "web" / "components" / "SubAgentWindow.tsx").read_text(encoding="utf-8")
     assert "interactive.reason === 'transfer_running'" in window
     assert "tMain('browserTransferRunning')" in window

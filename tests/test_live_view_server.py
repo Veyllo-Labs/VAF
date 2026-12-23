@@ -757,6 +757,76 @@ def test_her_own_chat_is_stopped_and_answered_without_an_error(world, recorders)
     assert recorders["cancel"] == ["learn-alice"]
 
 
+def _texts_until(ws, kind, timeout=10.0):
+    """The frames up to and including the first of `kind`, as the text the socket carried."""
+    seen = []
+
+    def read():
+        try:
+            while True:
+                text = ws.receive_text()
+                seen.append(text)
+                if json.loads(text).get("type") == kind:
+                    return
+        except Exception:
+            return
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    assert seen and json.loads(seen[-1]).get("type") == kind, f"no {kind}: {seen}"
+    return seen
+
+
+def test_the_browser_lease_reply_keeps_its_bytes_and_its_receiver(world, recorders,
+                                                                   monkeypatch):
+    """The server's direct reply to a browser start and stop: the frame type, the chat, then
+    the lease state the manager answered, byte for byte, to the asking connection only.
+    MUTATIONS: spread `**_bi_result` before `"sessionId"` - red; answer a full pool with
+    `lease_state("busy", "pool-exhausted")` - red; send the reply to every connection - red
+    (Bob gets one)."""
+    import vaf.core.browser_interactive as browser_interactive
+    from vaf.core.browser_pool import PoolExhausted
+
+    class _Full:
+        def start(self, *args, **kwargs):
+            raise PoolExhausted("no dedicated instance")
+
+    class _Held:
+        def stop(self, reason, requester_scope=None):
+            return browser_interactive.lease_state("busy", "not_owner")
+
+    monkeypatch.setattr(browser_interactive, "get_manager_for_scope", lambda scope: _Full())
+    monkeypatch.setattr(browser_interactive, "get_manager_for_stop",
+                        lambda scope, sid=None: _Held())
+    from starlette.testclient import TestClient
+    import jwt
+
+    def token(scope, name):
+        return jwt.encode({"sub": name, "user_scope_id": scope, "username": name,
+                           "role": "user"}, "s" * 32, algorithm="HS256")
+    client = TestClient(shared_app(), client=("127.0.0.1", 40002))
+    with client.websocket_connect(f"/ws?token={token(BOB, 'bob')}") as bob, \
+            client.websocket_connect(f"/ws?token={token(ALICE, 'alice')}") as ws:
+        _until(bob, "live_replay")
+        _until(ws, "live_replay")
+        _send(ws, {"type": "browser_interactive_start", "sessionId": ALICE_CHAT})
+        _send(ws, {"type": "browser_interactive_stop", "sessionId": ALICE_CHAT})
+        _send(ws, {"type": "get_sessions"})
+        frames = _texts_until(ws, "session_list")
+        _send(bob, {"type": "get_sessions"})
+        bobs = _texts_until(bob, "session_list")
+    replies = [text for text in frames if '"browser_interactive_state"' in text]
+    assert replies == [
+        '{"type":"browser_interactive_state","sessionId":"web-chat-0040","status":"busy",'
+        '"reason":"pool_exhausted","saving":false,"streamPath":""}',
+        '{"type":"browser_interactive_state","sessionId":"web-chat-0040","status":"busy",'
+        '"reason":"not_owner","saving":false,"streamPath":""}',
+    ]
+    assert not [text for text in bobs if "browser_interactive" in text], bobs
+    assert recorders["lease"] == []
+
+
 def test_learn_cancel_says_what_was_wrong_and_tells_nothing_about_other_tasks(world, recorders):
     """Without a taskId: invalid_command. A task of another chat, and one that does not exist,
     named for her own chat: the same access_denied, so the answer tells her nothing about Bob's

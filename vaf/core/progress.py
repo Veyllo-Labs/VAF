@@ -142,9 +142,12 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # until the page branch reads it, and for the views whose page state type is a `DeclaredView`
 # against this list (generated into web/lib/wsProtocol.ts by scripts/wire_contract.py: the
 # five Sub-Agent window views and `learn_state`) the web build fails too. A removed or renamed
-# field is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The
-# other live view, `browser_interactive_state`, declares no fields yet, because its payload is
-# also the lease manager's return value, which the web server spreads into its direct reply.
+# field is a break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule).
+# `browser_interactive_state` is built by `lease_state` (vaf/core/browser_interactive.py),
+# whose result the lease manager both publishes and returns; the web server's direct reply
+# spreads that return, which tests/test_live_view_wire_types.py proves. The page's interactive
+# state is no `DeclaredView`: it is derived from the frame (`active` from `status`, `streamUrl`
+# from `streamPath`), and the generated `ServerFrame` types the branch's reads.
 VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "coder_state": frozenset({
         "activity", "diffs", "fileTree", "git", "guards", "linterOk", "loop", "phases",
@@ -175,6 +178,11 @@ VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "subagent_update": frozenset({
         "agentName", "code", "file", "model", "presence", "provider", "status", "steps",
         "taskId",
+    }),
+    # The hand-driven browser window's lease. `viewerConnected` rides on `active`,
+    # `agent_active` and `error`, `resumable` on a run's end (`stopped`/`agent_done`).
+    "browser_interactive_state": frozenset({
+        "reason", "resumable", "saving", "status", "streamPath", "viewerConnected",
     }),
 })
 

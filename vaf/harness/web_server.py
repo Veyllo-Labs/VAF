@@ -10849,7 +10849,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _bi_admin = _is_admin(_bi_role, _bi_scope)
                     except Exception:
                         _bi_admin = False
-                    from vaf.core.browser_interactive import get_manager_for_scope
+                    from vaf.core.browser_interactive import get_manager_for_scope, lease_state
                     from vaf.core.browser_pool import PoolExhausted
 
                     # Scope-resolved: with the per-user pool on this may START
@@ -10873,8 +10873,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # Strict pool: no dedicated instance, and the shared
                             # browser is deliberately not offered. Busy is the
                             # honest answer, with its own reason for the UI.
-                            return {"status": "busy", "reason": "pool_exhausted",
-                                    "saving": False, "streamPath": ""}
+                            return lease_state("busy", "pool_exhausted")
 
                     _bi_result = await asyncio.get_running_loop().run_in_executor(
                         None, _bi_start)

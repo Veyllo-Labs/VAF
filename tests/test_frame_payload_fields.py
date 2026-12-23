@@ -153,7 +153,10 @@ _NOT_PRODUCERS = frozenset({
 # The live views whose payload reaches the port through a call the scan cannot read, a
 # `StatePublisher` built for the type or a builder's return value: each is anchored by its
 # publisher or builder in tests/test_live_view_wire_types.py (`_PRODUCERS`), which reads the
-# keys there. Only for the callee check below; a stale pair fails it.
+# keys there. Only for the callee check below; a stale pair fails it. A `(file, "**<name>")`
+# pair excuses a spread of that plain name in a site literal of that file (the scan reads the
+# site's own keys): the web server's direct reply to a browser start or stop spreads the
+# lease manager's verdict, which the interactive browser's anchor proves is a `lease_state`.
 _VIEW_ANCHORS = {
     "coder_state": {("vaf/tools/coder.py", "StatePublisher")},
     "research_state": {("vaf/tools/research_agent.py", "StatePublisher")},
@@ -162,6 +165,8 @@ _VIEW_ANCHORS = {
     "learn_state": {("vaf/tools/learn_job.py", "StatePublisher")},
     "browser_state": {("vaf/tools/browser_agent.py", "publish")},
     "subagent_update": {("vaf/tools/coder.py", "StatePublisher")},
+    "browser_interactive_state": {("vaf/core/browser_interactive.py", "publish"),
+                                  ("vaf/harness/web_server.py", "**_bi_result")},
 }
 
 # The wrappers a producer publishes through: `def <name>(event_type, data)`, which hands `data`
@@ -824,6 +829,42 @@ def test_a_builder_bound_beside_its_def_is_refused(case: str) -> None:
     assert problems, f"{case}: the builder rule accepted a module that binds _b beside its def"
 
 
+# A site literal with a spread, and what each `not_producers` makes of it: the keys read, or
+# None when the scan must refuse the spread.
+_SPREAD_SITE = 'def f(s, v):\n    send({"type": "k", "sessionId": s, **v})\n'
+_SPREAD_EXCUSES = [
+    ("**v", "m.py", _SPREAD_SITE, {"sessionId"}),
+    ("**w", "m.py", _SPREAD_SITE, None),
+    ("**v", "other.py", _SPREAD_SITE, None),
+    ("**v", "m.py", _SPREAD_SITE.replace("**v", "**v.x"), None),
+]
+
+
+@pytest.mark.parametrize("spread,file,src,keys", _SPREAD_EXCUSES,
+                         ids=["named", "other name", "other file", "attribute"])
+def test_a_proven_spread_is_excused_by_name_only(spread, file, src, keys) -> None:
+    """`(file, "**<name>")` excuses a spread of exactly that plain name in that file: it adds
+    no key, the site's own keys are still read, and the pair is reported as excused. Another
+    name, another file and an attribute are refused. MUTATIONS: drop the `isinstance(value,
+    ast.Name)` check in tests/_page_frames.py `_literal_keys` - the `**v.x` row goes red
+    (an error, ast.Attribute has no id); excuse without recording it - the first row goes
+    red."""
+    from _page_frames import _Reading, _literal_keys
+
+    tree = ast.parse(src)
+    site = next(node for node in ast.walk(tree) if isinstance(node, ast.Dict))
+    reading = _Reading(frozenset(), frozenset({(file, spread)}))
+    parents = {child: parent for parent in ast.walk(tree)
+               for child in ast.iter_child_nodes(parent)}
+    found = _literal_keys(site, "m.py:2", reading, "m.py", tree, parents)
+    if keys is None:
+        assert reading.problems and not reading.excused, (reading.problems, reading.excused)
+    else:
+        assert not reading.problems, reading.problems
+        assert found == keys
+        assert reading.excused == {(file, spread)}
+
+
 def _function(rel: str, name: str) -> ast.AST:
     defs = [node for node in _tree(rel).body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
@@ -1450,22 +1491,24 @@ def _row_names_every_field(kind: str, doc: Path, head: str, cell=None, fields=No
 
 
 def test_embedding_says_which_frames_are_declared() -> None:
-    """The port table's closing paragraph names the declared views and events, and the one view
-    left undeclared; the interactive browser's row names every field it sends.
-    MUTATION: restore "Three other events" - red."""
+    """The port table's closing paragraph names the declared views and events, all ten views
+    among them; the interactive browser's row names every field it sends.
+    MUTATIONS: restore "Three other events" - red; restore "The tenth,
+    `browser_interactive_state`, is not declared yet" - red."""
     text = EMBEDDING_DOC.read_text(encoding="utf-8")
     fix = ("; docs/EMBEDDING.md's paragraph after the port table must name the declared views "
            "and the declared events (vaf.core.agent_events.VAF_EVENT_FIELDS)")
     for stale in ("For six of them", "the other four views", "For eight of them",
-                  "The other two views", "Three other events"):
+                  "The other two views", "Three other events", "For nine of them", "The tenth",
+                  "is not declared yet"):
         assert stale not in text, f"stale count {stale!r}" + fix
     assert "vaf.core.agent_events.VAF_EVENT_FIELDS" in text, "no VAF_EVENT_FIELDS" + fix
     head = "The ten live views (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`)"
     assert text.count(head) == 1, "anchor lost: the paragraph after the port table" + fix
     paragraph = text[text.index(head):].split("\n\n", 1)[0]
-    assert "For nine of them" in paragraph, "the paragraph does not say nine views" + fix
+    assert "For all ten of them" in paragraph, "the paragraph does not say all ten views" + fix
     assert "`browser_interactive_state`" in paragraph, (
-        "the paragraph does not name the one undeclared view" + fix)
+        "the paragraph does not name the interactive browser's view" + fix)
     assert "Eight other events" in text, "the declared events are not counted as eight" + fix
     rows = [line for line in text.splitlines()
             if line.startswith("| `browser_interactive_state` |")]

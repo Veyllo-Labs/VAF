@@ -32,12 +32,13 @@ The table, in one place:
   read-only union of three declarations, each value the source's own set, not a copy: the
   framework's live views (``VAF_LIVE_VIEW_FIELDS``, vaf/core/progress.py: ``coder_state``,
   ``research_state``, ``document_state``, ``librarian_state``, ``browser_state``,
-  ``learn_state``, ``browser_frame_update``, ``browser_step_update``, ``subagent_update``), the
-  framework's events (``VAF_EVENT_FIELDS``, vaf/core/agent_events.py: ``gate_required``,
-  ``model_download_progress``, ``model_download_done``, ``speaker_confirm_pending`` and the
-  Workflow Runtime panel's ``workflow_start``, ``workflow_update``, ``workflow_output_stream``,
-  ``workflow_done``), whose producers are the framework's own, and the frames the server builds
-  itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``, ``workflow_run_state``,
+  ``learn_state``, ``browser_frame_update``, ``browser_step_update``, ``subagent_update``,
+  ``browser_interactive_state``), the framework's events (``VAF_EVENT_FIELDS``,
+  vaf/core/agent_events.py: ``gate_required``, ``model_download_progress``,
+  ``model_download_done``, ``speaker_confirm_pending`` and the Workflow Runtime panel's
+  ``workflow_start``, ``workflow_update``, ``workflow_output_stream``, ``workflow_done``),
+  whose producers are the framework's own, and the frames the server builds itself
+  (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``, ``workflow_run_state``,
   ``workflow_error``, the four waiting places ``chat_wait``, ``stt_wait``,
   ``voice_call_wait`` and ``document_preview_wait``, and ``history_update``). Generated into
   the TypeScript, where the web UI's state types are checked against it and the frame type of
@@ -74,9 +75,11 @@ docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 Named boundaries: the payload fields of a type (``PAYLOAD_FIELDS``) are declared only for the
 frames a page rebuilds field by field whose producers build literal payloads, or spread the
 result of a builder the guard follows (``_wait_place`` and ``_session_activity`` in
-web_server.py), and, as speaker words, for ``new_log``; every other type's fields are described
-in the doc. The nested objects of ``history_update`` are declared: ``chatWait``, and the
-elements of ``messages`` with their images and files, each built by one builder in
+web_server.py), or, for ``browser_interactive_state``, spread the lease manager's verdict in
+the server's direct reply, which its anchor proves is built by ``lease_state``, and, as
+speaker words, for ``new_log``; every other type's fields are described in the doc. The
+nested objects of ``history_update`` are declared: ``chatWait``, and the elements of
+``messages`` with their images and files, each built by one builder in
 web_server.py (``_stored_entry``, ``_round_entry`` and ``_prompt_entry`` for an element,
 ``_projected_image`` for an image, ``_file_chip`` for a file) that
 tests/test_frame_payload_fields.py reads. Of the nested objects only the room frames' shapes

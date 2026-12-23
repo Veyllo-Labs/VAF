@@ -172,6 +172,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (`ShapeObject<'history_message'>`, and `SHAPE_NESTED` for the lists inside a message). The
   /ws snapshot records them, and a nested field that turns from one object into a list, or back,
   counts as a breaking change there. Nothing visible changes (wire contract `80b258c4a224`).
+- The hand-driven browser window's lease messages now take their field list from the same
+  declaration in VAF, and one builder makes every one of them, so the test suite fails when the
+  web UI does not pass on a field VAF sends. The /ws snapshot and the generated
+  `web/lib/wsProtocol.ts` carry the six fields of `browser_interactive_state`. Nothing visible
+  changes (wire contract `900d1ce7212a`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

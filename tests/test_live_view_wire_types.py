@@ -21,13 +21,14 @@ to appear in `VAF_LIVE_VIEW_TYPES`. That set is VAF's own ten views, and it is
 what the guard can check; a third party declares their own type and ships their own
 consumer, which this repo cannot see.
 
-THE FIELDS, ONE LEVEL DOWN. For the nine views the page rebuilds field by field
+THE FIELDS, ONE LEVEL DOWN. For all ten views the page rebuilds field by field
 (`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-`learn_state`, `browser_frame_update`, `browser_step_update`, `subagent_update`) the field
-list is declared too,
-`VAF_LIVE_VIEW_FIELDS`, and the second half of this file pins every copy of it: the producers'
-literal payloads, the page branch's `data.<field>` reads, the page's DeclaredView state types,
-the terminal panels' reads, the bridge model's typed overlap and the two docs. The page
+`learn_state`, `browser_frame_update`, `browser_step_update`, `subagent_update`,
+`browser_interactive_state`) the field list is declared too, `VAF_LIVE_VIEW_FIELDS`, and the
+second half of this file pins every copy of it: the producers' literal payloads (for the
+interactive browser, its one builder `lease_state`), the page branch's `data.<field>` reads,
+the page's DeclaredView state types, the terminal panels' reads, the bridge model's typed
+overlap and the two docs. The page
 scanner and the generic producer scan live in tests/_page_frames.py, shared with
 tests/test_frame_payload_fields.py (the framework's other events and the server's own frames).
 """
@@ -37,8 +38,8 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _parents, _reads_of, _trees,
-                          _unreadable_of, frame_producers, page_reads, page_unreadable)
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _own_returns, _parents, _reads_of,
+                          _trees, _unreadable_of, frame_producers, page_reads, page_unreadable)
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,7 +154,7 @@ def test_one_relay_for_the_live_views() -> None:
 
 # ── the declared payload fields of the live views ───────────────────────────
 #
-# `VAF_LIVE_VIEW_FIELDS` is the field list of the nine views the page rebuilds key by key.
+# `VAF_LIVE_VIEW_FIELDS` is the field list of the ten views the page rebuilds key by key.
 # Every copy of that list is pinned to it below: the producers (by their literal payload), the
 # page's rebuild (by its `data.<field>` reads), the page's state types (DeclaredView, checked
 # by the TypeScript build and by tests/test_live_view_fields_web.py), the terminal panels'
@@ -183,6 +184,8 @@ _DECLARED = {
     "browser_step_update": {"line"},
     "subagent_update": {"agentName", "code", "file", "model", "presence", "provider", "status",
                         "steps", "taskId"},
+    "browser_interactive_state": {"reason", "resumable", "saving", "status", "streamPath",
+                                  "viewerConnected"},
 }
 # The state view of each declared type in SubAgentWindow.tsx; learn_state lives in the page.
 _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchViewState",
@@ -190,9 +193,9 @@ _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchVie
                  "browser_state": "BrowserViewState"}
 
 
-def test_the_declared_fields_are_the_nine_views() -> None:
+def test_the_declared_fields_are_the_ten_views() -> None:
     """MUTATIONS: add "elapsed" to coder_state, or to subagent_update, in vaf/core/progress.py -
-    red."""
+    red; add "ticket" to browser_interactive_state, or drop its "resumable" - red."""
     import types
 
     import vaf
@@ -204,10 +207,8 @@ def test_the_declared_fields_are_the_nine_views() -> None:
     assert {kind: set(fields) for kind, fields in VAF_LIVE_VIEW_FIELDS.items()} == _DECLARED
     assert all(isinstance(fields, frozenset) for fields in VAF_LIVE_VIEW_FIELDS.values())
     assert set(VAF_LIVE_VIEW_FIELDS) <= VAF_LIVE_VIEW_TYPES
-    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 67
-    # Named boundary (progress.py, above the declaration): its payload is also the lease
-    # manager's return value, which the web server spreads into its direct reply.
-    assert "browser_interactive_state" not in VAF_LIVE_VIEW_FIELDS
+    assert set(VAF_LIVE_VIEW_FIELDS) == VAF_LIVE_VIEW_TYPES
+    assert sum(len(fields) for fields in VAF_LIVE_VIEW_FIELDS.values()) == 73
     # Named boundary (progress.py docstring): not on the facade.
     assert not hasattr(vaf, "VAF_LIVE_VIEW_FIELDS")
     assert "VAF_LIVE_VIEW_FIELDS" not in vaf.__all__
@@ -493,19 +494,6 @@ def _ancestors(tree: ast.AST, node: ast.AST):
             yield node
 
 
-def _own_returns(func: ast.AST) -> list:
-    """The return statements of `func` itself, not of the helpers defined inside it."""
-    found, stack = [], list(ast.iter_child_nodes(func))
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            continue
-        if isinstance(node, ast.Return):
-            found.append(node)
-        stack.extend(ast.iter_child_nodes(node))
-    return found
-
-
 def _librarian_keys() -> set:
     anchor = "vaf/tools/librarian.py _build_librarian_state return {...}"
     tree = _tree_of("vaf/tools/librarian.py")
@@ -627,6 +615,233 @@ def _screenshot_loop_keys(kind: str):
     return frozenset({rel}), keys
 
 
+BI = "vaf/core/browser_interactive.py"
+WEB = "vaf/harness/web_server.py"
+# The lease manager's methods whose result is a lease state: the two that build one from the
+# lease or the run's watch grant, and the three that answer a start or a stop.
+_LEASE_METHODS = frozenset({"_payload", "_agent_payload", "_start_locked", "start", "stop"})
+# The keys only a lease state has; `status`, `reason` and `saving` are common words.
+_LEASE_ONLY_KEYS = frozenset({"streamPath", "viewerConnected", "resumable"})
+
+
+def _class_method(tree: ast.Module, cls: str, name: str, anchor: str) -> ast.AST:
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == cls]
+    assert len(classes) == 1, f"anchor lost: {anchor} ({len(classes)} classes named {cls})"
+    found = [node for node in classes[0].body
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    assert len(found) == 1, f"anchor lost: {anchor} ({len(found)} methods named {name})"
+    assert not found[0].decorator_list, (
+        f"{anchor}: {cls}.{name} is decorated; a decorator can change what it returns where "
+        "the guard does not look")
+    return found[0]
+
+
+def _enclosing_function(tree: ast.AST, node: ast.AST):
+    return next((up for up in _ancestors(tree, node)
+                 if isinstance(up, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))), None)
+
+
+def _is_lease_state_call(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "lease_state")
+
+
+def _lease_value_problem(tree: ast.AST, node: ast.AST, seen: frozenset = frozenset()):
+    """None when `node` is a lease value, else why not. A lease value is a `lease_state(...)`
+    call, a `self.<m>(...)` call of a method of `_LEASE_METHODS`, an `IfExp` of two lease
+    values, or a plain name whose every binding in its function is a lease value and that is
+    never stored into or changed in place there. Named boundary: an alias of the name
+    (`other = payload; other["k"] = ...`) is not followed, as a frame site's copy is not."""
+    at = f"line {getattr(node, 'lineno', '?')}"
+    if _is_lease_state_call(node):
+        return None
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+            and node.func.attr in _LEASE_METHODS):
+        return None
+    if isinstance(node, ast.IfExp):
+        return (_lease_value_problem(tree, node.body, seen)
+                or _lease_value_problem(tree, node.orelse, seen))
+    if not isinstance(node, ast.Name):
+        return f"{at}: {ast.unparse(node)[:80]} is no lease_state(...) call"
+    if node.id in seen:
+        return None
+    func = _enclosing_function(tree, node)
+    if func is None:
+        return f"{at}: {node.id} is no local of a function"
+    problems = []
+    for sub in ast.walk(func):
+        if isinstance(sub, ast.arg) and sub.arg == node.id:
+            problems.append(f"line {sub.lineno}: {node.id} is a parameter")
+        elif isinstance(sub, ast.Name) and sub.id == node.id and not isinstance(sub.ctx, ast.Load):
+            parent = _parent_of(tree, sub)
+            if not (isinstance(parent, ast.Assign) and parent.targets == [sub]):
+                problems.append(f"line {sub.lineno}: {ast.unparse(parent)[:80]} binds {node.id}")
+                continue
+            why = _lease_value_problem(tree, parent.value, seen | {node.id})
+            if why:
+                problems.append(why)
+        elif (isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name)
+              and sub.value.id == node.id and not isinstance(sub.ctx, ast.Load)):
+            problems.append(f"line {sub.lineno}: {ast.unparse(_parent_of(tree, sub))[:80]} "
+                            f"writes into {node.id}")
+        elif (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)
+              and sub.func.attr in _MUTATORS and isinstance(sub.func.value, ast.Name)
+              and sub.func.value.id == node.id):
+            problems.append(f"line {sub.lineno}: {ast.unparse(sub)[:80]} changes {node.id}")
+    return "; ".join(problems) or None
+
+
+def _interactive_keys() -> set:
+    """`browser_interactive_state` has one builder, `lease_state`, and every state reaches a
+    browser built by it: (a) the builder's keys, with the four every state carries; (b) the
+    frame is named only by the lease manager's one port publish and the web server's two direct
+    replies, each a `{"type", "sessionId", **_bi_result}`; (c) `_emit` hands its argument to
+    the port as it is; (d) every `_emit` argument and every return of the lease methods is a
+    lease value; (e) no other code under vaf/ builds a key only a lease state has; (f) only the
+    two methods that mint a ticket pass `stream_path`; (g) `_bi_result` is the lease manager's
+    verdict, as the start's executor function or the stop's lambda returns it. Named boundary:
+    the receiver of `.start`/`.stop` in (g) is not type-checked. MUTATIONS: a literal state with
+    `"owner": scope` back at the other_user refusal - red (d); a literal state in
+    vaf/core/browser_pool.py - red (e); `state["x"] = 1` in the builder - red; decorate
+    `lease_state` - red; `payload["saving"] = True` in `stop` - red (d);
+    `self._emit(dict(payload), sid)` - red (d); `{**payload, "x": 1}` in `_emit`'s publish -
+    red (b); `dict(payload, x=1)` there, or `payload` rebound before it - red (c); a third
+    `_bi_result = {...}` - red (g); a literal returned by `_bi_start` - red (g); `"x": 1`
+    beside `**_bi_result` - red (b); `stream_path=` in `give_back_elsewhere` - red (f)."""
+    from _page_frames import shape_builder_keys, shape_builder_literals
+
+    kind = "browser_interactive_state"
+    common = {"status", "reason", "saving", "streamPath"}
+    # (a) The builder.
+    keys, returns_none = shape_builder_keys(BI, "lease_state")
+    assert not returns_none, f"{BI} lease_state returns None"
+    for literal in shape_builder_literals(BI, "lease_state"):
+        assert literal >= common, (
+            f"{BI} lease_state returns a literal without {sorted(common - literal)}; every lease "
+            "state carries status, reason, saving and streamPath")
+    # (b) One port publish, and the two direct replies.
+    anchors = {(BI, "publish"), (WEB, "**_bi_result")}
+    sites, excused = frame_producers(kind, anchors)
+    assert excused == anchors, f"anchor lost: {sorted(anchors - excused)}"
+    assert len(sites) == 2 and all(where.rsplit(":", 1)[0] == WEB and site == {"sessionId"}
+                                   for where, site in sites), (
+        f"{kind} is built at {sites}; only the web server's two direct replies may name it, "
+        "each as {\"type\": ..., \"sessionId\": ..., **_bi_result}, and the lease manager "
+        "publishes it through _emit alone")
+    # (c) `_emit` is a pass-through.
+    tree = _tree_of(BI)
+    emit = _class_method(tree, "InteractiveBrowserManager", "_emit", f"{BI} _emit")
+    param = emit.args.args[1].arg
+    publishes = [node for node in ast.walk(emit)
+                 if isinstance(node, ast.Call) and _callee_name(node) == "publish"]
+    assert len(publishes) == 1, f"{BI} _emit: {len(publishes)} publish calls, expected one"
+    shape = ast.unparse(publishes[0])
+    assert (len(publishes[0].args) == 3
+            and shape.startswith(f"publish(None, '{kind}', dict({param}), ")
+            and [kw.arg for kw in publishes[0].keywords] == ["session_id"]), (
+        f"{BI} _emit publishes {shape}; it must hand dict({param}) on unchanged")
+    binds, later = _writes(emit, param, f"{BI} _emit")
+    assert binds == 0 and not later, f"{BI} _emit changes {param} before it publishes it"
+    # (d) Lease values only.
+    emits = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and node.func.attr == "_emit"]
+    assert len(emits) >= 9, f"anchor lost: {BI} _emit calls ({len(emits)})"
+    returns = [ret for name in sorted(_LEASE_METHODS)
+               for ret in _own_returns(_class_method(tree, "InteractiveBrowserManager", name,
+                                                     f"{BI} {name}"))]
+    bad = [why for why in (
+        [_lease_value_problem(tree, call.args[0]) if call.args else
+         f"line {call.lineno}: _emit() without a state" for call in emits]
+        + [_lease_value_problem(tree, ret.value) if ret.value is not None else
+           f"line {ret.lineno}: a bare return" for ret in returns]) if why]
+    assert not bad, (
+        f"{BI}: a lease state not built by lease_state: {bad}. Build it with lease_state(...) "
+        "and hand it on unchanged")
+    # (e) No hand-built state anywhere under vaf/, and (f) the ticket.
+    builder = next(node for node in tree.body
+                   if isinstance(node, ast.FunctionDef) and node.name == "lease_state")
+    hand, ticket = [], []
+    for path, other in _trees():
+        rel = path.relative_to(ROOT).as_posix()
+        inside = set(map(id, ast.walk(builder))) if rel == BI else set()
+        for node in ast.walk(other):
+            if id(node) in inside:
+                continue
+            found = set()
+            if isinstance(node, ast.Dict):
+                found = {key.value for key in node.keys if isinstance(key, ast.Constant)}
+            elif (isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load)
+                  and isinstance(node.slice, ast.Constant)):
+                found = {node.slice.value}
+            elif isinstance(node, ast.Call) and _callee_name(node) == "dict":
+                found = {kw.arg for kw in node.keywords}
+            if found & _LEASE_ONLY_KEYS:
+                hand.append(f"{rel}:{node.lineno}: {ast.unparse(node)[:80]}")
+            if _is_lease_state_call(node):
+                func = _enclosing_function(other, node)
+                for kw in node.keywords:
+                    if kw.arg is None or (kw.arg == "stream_path" and not (
+                            rel == BI and func is not None
+                            and func.name in ("_payload", "_agent_payload"))):
+                        ticket.append(f"{rel}:{node.lineno}: {ast.unparse(node)[:80]}")
+    assert not hand, (
+        f"a lease state built by hand: {hand}; build it with lease_state "
+        f"({BI}), the one builder of {kind}")
+    assert not ticket, (
+        f"lease_state is handed a stream path (or a ** spread) at {ticket}; only _payload and "
+        "_agent_payload mint the ticket the path carries")
+    # (g) The direct reply spreads the manager's verdict.
+    web = _tree_of(WEB)
+    replies = [node for node in ast.walk(web)
+               if isinstance(node, ast.Dict) and any(
+                   isinstance(k, ast.Constant) and k.value == "type"
+                   and isinstance(v, ast.Constant) and v.value == kind
+                   for k, v in zip(node.keys, node.values))]
+    holders = {id(_enclosing_function(web, node)) for node in replies}
+    assert len(replies) == 2 and len(holders) == 1, f"anchor lost: {WEB} the two direct replies"
+    endpoint = _enclosing_function(web, replies[0])
+    anchor = f"{WEB} {endpoint.name} _bi_result"
+    stores = [node for node in ast.walk(endpoint)
+              if isinstance(node, ast.Name) and node.id == "_bi_result"
+              and not isinstance(node.ctx, ast.Load)]
+    assert len(stores) == 2, f"{anchor}: bound {len(stores)} times, expected the start and stop"
+    for store in stores:
+        assign = _parent_of(web, store)
+        value = assign.value if isinstance(assign, ast.Assign) else None
+        call = value.value if isinstance(value, ast.Await) else None
+        ok = (isinstance(assign, ast.Assign) and assign.targets == [store]
+              and isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+              and call.func.attr == "run_in_executor" and len(call.args) == 2
+              and not call.keywords and isinstance(call.args[0], ast.Constant)
+              and call.args[0].value is None)
+        runner = call.args[1] if ok else None
+        ok = ok and ((isinstance(runner, ast.Name) and runner.id == "_bi_start")
+                     or (isinstance(runner, ast.Lambda) and isinstance(runner.body, ast.Call)
+                         and isinstance(runner.body.func, ast.Attribute)
+                         and runner.body.func.attr == "stop"))
+        assert ok, (f"{anchor}: line {store.lineno} binds it to "
+                    f"{ast.unparse(assign)[:120]}; bind it only to the lease manager's verdict, "
+                    "`await <loop>.run_in_executor(None, _bi_start)` or a lambda calling .stop()")
+    binds, later = _writes(endpoint, "_bi_result", anchor)
+    assert binds == 2 and not later, f"{anchor}: keys written into it: {sorted(later)}"
+    starts = [node for node in ast.walk(endpoint)
+              if isinstance(node, ast.FunctionDef) and node.name == "_bi_start"]
+    assert len(starts) == 1 and not starts[0].decorator_list, f"anchor lost: {anchor} _bi_start"
+    wrong = [f"line {ret.lineno}: {ast.unparse(ret)[:80]}" for ret in _own_returns(starts[0])
+             if not (_is_lease_state_call(ret.value) or (
+                 isinstance(ret.value, ast.Call) and isinstance(ret.value.func, ast.Attribute)
+                 and ret.value.func.attr == "start"))]
+    assert not wrong, f"{anchor}: _bi_start returns a state not built by lease_state: {wrong}"
+    return set(keys)
+
+
+def _callee_name(call: ast.Call) -> str:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+
+
 # The producer of each declared view: the files its producer sites must be in, and the
 # function that reads the keys it builds.
 _PRODUCERS = {
@@ -639,6 +854,7 @@ _PRODUCERS = {
     "browser_frame_update": _screenshot_loop_keys("browser_frame_update"),
     "browser_step_update": _screenshot_loop_keys("browser_step_update"),
     "subagent_update": (_SUBAGENT_UPDATE_FILES, _subagent_update_keys),
+    "browser_interactive_state": (frozenset({BI}), _interactive_keys),
 }
 
 
@@ -786,10 +1002,11 @@ def test_the_bridge_model_overlap_is_pinned() -> None:
     another type there is a ValidationError that swallows the run's whole bridge stream
     (vaf/core/progress.py, "WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN"). The two overlaps
     today are type-safe on both sides: `browser_state.status`, `browser_step_update.line`, which
-    the browser agent's sub-agent child sends over the bridge as a log record's message, and all
+    the browser agent's sub-agent child sends over the bridge as a log record's message, all
     nine fields of `subagent_update`, the model's own reason to exist: every producer that runs
     in a child (vaf/cli/cmd/subagent.py, vaf/tools/research_agent.py, vaf/tools/coder.py) sends
-    strings, and `steps` as a list. MUTATIONS: add `step: Optional[str] = None` or `frame:
+    strings, and `steps` as a list, and `browser_interactive_state.status`, a string literal at
+    every `lease_state` call (and at every call of `_payload`, which hands its own on). MUTATIONS: add `step: Optional[str] = None` or `frame:
     Optional[str] = None` to SubAgentStreamUpdate - red; add `agentType` to the
     subagent_update declaration and to a producer - red."""
     from vaf.harness.web_server import SubAgentStreamUpdate
@@ -800,10 +1017,31 @@ def test_the_bridge_model_overlap_is_pinned() -> None:
     window = {("subagent_update", field) for field in (
         "agentName", "code", "file", "model", "presence", "provider", "status", "steps",
         "taskId")}
-    assert overlap == {("browser_state", "status"), ("browser_step_update", "line")} | window, (
+    assert overlap == {("browser_state", "status"), ("browser_step_update", "line"),
+                       ("browser_interactive_state", "status")} | window, (
         f"declared live-view fields that SubAgentStreamUpdate also types: {sorted(overlap)}. "
         "Read the progress.py docstring on the bridge's typed fields before adding one: a "
         "value of another type there drops every event of the run on the bridge lane.")
+    # The interactive browser's status is a string at every build.
+    loose = []
+    for path, tree in _trees():
+        rel = path.relative_to(ROOT).as_posix()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            first = node.args[0]
+            literal = isinstance(first, ast.Constant) and isinstance(first.value, str)
+            if _is_lease_state_call(node):
+                func = _enclosing_function(tree, node)
+                handed = (rel == BI and func is not None and func.name == "_payload"
+                          and isinstance(first, ast.Name) and first.id == "status")
+                if not (literal or handed):
+                    loose.append(f"{rel}:{node.lineno}: {ast.unparse(node)[:80]}")
+            elif (rel == BI and isinstance(node.func, ast.Attribute)
+                  and node.func.attr == "_payload" and not literal):
+                loose.append(f"{rel}:{node.lineno}: {ast.unparse(node)[:80]}")
+    assert not loose, (f"a browser_interactive_state status that is no string literal: {loose}; "
+                       "SubAgentStreamUpdate types `status` as a string")
 
 
 def _data_get_keys(node: ast.AST) -> set:

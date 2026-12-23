@@ -523,8 +523,9 @@ name the snapshot's digest.
   page rebuilds field by field whose producers build literal payloads (or spread one of the
   two builders the guard follows, below): the live views
   `coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
-  `learn_state`, `browser_frame_update`, `browser_step_update` and `subagent_update`
-  (`VAF_LIVE_VIEW_FIELDS`), the events `gate_required`, `model_download_progress`,
+  `learn_state`, `browser_frame_update`, `browser_step_update`, `subagent_update` and
+  `browser_interactive_state` (`VAF_LIVE_VIEW_FIELDS`; the last one's server reply spreads
+  its builder's result, below), the events `gate_required`, `model_download_progress`,
   `model_download_done`, `speaker_confirm_pending`, `workflow_start`, `workflow_update`,
   `workflow_output_stream` and `workflow_done` (`VAF_EVENT_FIELDS`), and the server's
   `maintenance_progress`, `workflow_run_state`, `workflow_error`, `chat_wait`, `stt_wait`,
@@ -551,12 +552,14 @@ name the snapshot's digest.
   readers: the page's element rebuild (`historyMessage`) reading every declared field and no
   other, the terminal's transcript replay only declared ones. The nested shapes of the room
   frames are not declared: their writers copy or merge dicts (`dict(entry)`, `setdefault`, a
-  computed key) whose keys a guard cannot read. The one live view left undeclared is
-  `browser_interactive_state`: its payload is also the lease manager's return value of a start
-  or a stop, which the server spreads into its direct reply, so no call site holds its
-  literal. Every other type's fields are described here, not declared: their producers pass
-  built or copied dicts (a `data` parameter, `dict(payload)`, a `**` spread of anything but
-  the two followed builders) whose keys a guard cannot read, or nest shapes of their own.
+  computed key) whose keys a guard cannot read. All ten live views are declared:
+  `browser_interactive_state` is built by one builder, `lease_state`
+  (`vaf/core/browser_interactive.py`), whose result the lease manager both publishes and
+  returns from a start or a stop; the server spreads that return into its direct reply, and
+  the guard's anchor proves what the spread holds. Every other type's fields are described
+  here, not declared: their producers pass built or copied dicts (a `data` parameter,
+  `dict(payload)`, a `**` spread of anything but the two followed builders) whose keys a
+  guard cannot read, or nest shapes of their own.
 - **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
   `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
   `vaf.UI_EVENT_TYPES`, and one that is no frame is named in `NOT_ON_THE_WIRE`, today
@@ -1017,24 +1020,31 @@ name the snapshot's digest.
   conversation sees the chat list's red dot on the one that is waiting; the browser ignores
   that dot for the chat it is showing, which makes it exactly the "somewhere else" signal.
 
-- `browser_interactive_state` (`{ sessionId, status, saving, reason, streamPath }`):
-  the interactive-browser lease verdict and lifecycle. `status` is one of `active`
+- `browser_interactive_state` (`{ sessionId, status, reason, saving, streamPath, viewerConnected?, resumable? }`):
+  the interactive-browser lease verdict and lifecycle, every state built by `lease_state`
+  (`vaf/core/browser_interactive.py`) in that key order. `status` is one of `active`
   (streamPath set, the window's iframe loads it), `stopped` (with `reason`: `user`,
   `superseded` by the same user's newer window, `agent_takeover`, `agent_done`,
   `viewer_gone` after the 120s grace, `browser_restarted`, `account_revoked` when the
-  holder's account was deactivated or deleted), `busy` (a different user
-  holds the lease; deliberately without saying who), `agent_active`, or `error`
-  (`browser_unavailable`). An `agent_active` sent to the session that OWNS the run
-  carries a streamPath of its own: the run's watch-only live view (the URL carries
-  the viewer's `view_only` setting); to every other session the field stays empty -
-  the ticket is the capability. A `stopped`/`agent_done` carries `resumable: true`
-  when the run evicted that session's own interactive lease at its start; the
-  frontend then re-sends `browser_interactive_start` instead of letting the window
-  close, which is how a person's hand-opened browser survives an agent run that
-  only borrowed it. Sent as a direct reply to the requesting connection AND
-  broadcast to the owning session; declared in `VAF_LIVE_VIEW_TYPES`
-  (`vaf/core/progress.py`), so `tests/test_live_view_wire_types.py` pins the page.tsx
-  handler and the emitter to it.
+  holder's account was deactivated or deleted), `busy` (deliberately without saying who:
+  `other_user`, a different user holds the lease; `in_use`, another VAF process holds the
+  shared browser; `transfer_running`, the previous holder's files are still moving;
+  `not_owner`, a stop by someone who does not hold the lease; `pool_exhausted`, the strict
+  per-user pool has no instance left), `agent_active` (`agent_run`), or `error`
+  (`browser_unavailable`, `handover_failed` when the profile could not be handed over
+  safely). `viewerConnected` rides on `active`, `agent_active` and `error`, and turns true
+  once the stream viewer has drawn its first real frame. An `agent_active` sent to the
+  session that OWNS the run carries a streamPath of its own: the run's watch-only live view
+  (the URL carries the viewer's `view_only` setting); to every other session the field stays
+  empty - the ticket is the capability. A `stopped`/`agent_done` at a run's end carries
+  `resumable`: `true` when the run evicted that session's own interactive lease at its
+  start, `false` when it only tells the last window the browser is free; on `true` the
+  frontend re-sends `browser_interactive_start` instead of letting the window close, which
+  is how a person's hand-opened browser survives an agent run that only borrowed it. Sent
+  as a direct reply to the requesting connection AND broadcast to the owning session;
+  declared in `VAF_LIVE_VIEW_TYPES` and `VAF_LIVE_VIEW_FIELDS` (`vaf/core/progress.py`), so
+  `tests/test_live_view_wire_types.py` pins the page.tsx handler, the fields it reads and
+  the builder to it.
 
 - `room_transcript`: answers `open_room`. The frontend adopts it into the view ONLY
   when it answers the room click the person just made (a pending mark set at the

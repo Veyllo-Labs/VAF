@@ -457,6 +457,39 @@ def transcript(user_scope_id: Any, username: str = "",
     return [dict(line) for line in tail[-max(1, min(int(limit), TRANSCRIPT_LIMIT)):]]
 
 
+def _line(labels: Dict[str, str], lid: str, peer: str, to: str, text: str, ts: float,
+          kind: str = "say", *, state: Any = None, reason: Any = None, device: Any = None,
+          resend_of: Any = None, code: Any = None, seconds: Any = None, pending: Any = None,
+          msg: Any = None) -> Dict[str, Any]:
+    """One line of the room (``transcript`` names its keys), with the speaker's and the
+    addressee's names from ``labels``. An optional key is stored only when it holds a value:
+    None and "" leave it out, 0, 0.0 and False are kept (a task that timed out after 0 seconds
+    says so). Each one is stored on its own line, in the order the calls below name them, so
+    the keys of every line read off this function and keep the order they always had on the
+    wire."""
+    out = {"id": lid, "peer": peer, "label": labels.get(peer, ""), "role": "",
+           "to": {"peer": to} if to else {"room": True},
+           "toLabel": labels.get(to, "") if to else "", "kind": kind,
+           "text": text, "ts": ts}
+    if state not in (None, ""):
+        out["state"] = state
+    if reason not in (None, ""):
+        out["reason"] = reason
+    if device not in (None, ""):
+        out["device"] = device
+    if resend_of not in (None, ""):
+        out["resend_of"] = resend_of
+    if code not in (None, ""):
+        out["code"] = code
+    if seconds not in (None, ""):
+        out["seconds"] = seconds
+    if pending not in (None, ""):
+        out["pending"] = pending
+    if msg not in (None, ""):
+        out["msg"] = msg
+    return out
+
+
 def _build(scope: str, username: str, sids: Tuple[str, str],
            pending: List[Tuple[str, Any]]) -> List[Dict[str, Any]]:
     from vaf.core.completion import strip_think_blocks
@@ -471,16 +504,7 @@ def _build(scope: str, username: str, sids: Tuple[str, str],
 
     def _note(lid: str, wake: str, ts: float) -> Dict[str, Any]:
         text = WAKE_NOTES.get(wake) or CARD_NOTES[wake]
-        return _line(lid, "", "", text, ts, kind="note", code=wake)
-
-    def _line(lid: str, peer: str, to: str, text: str, ts: float, kind: str = "say",
-              **extra) -> Dict[str, Any]:
-        out = {"id": lid, "peer": peer, "label": labels.get(peer, ""), "role": "",
-               "to": {"peer": to} if to else {"room": True},
-               "toLabel": labels.get(to, "") if to else "", "kind": kind,
-               "text": text, "ts": ts}
-        out.update({k: v for k, v in extra.items() if v not in (None, "")})
-        return out
+        return _line(labels, lid, "", "", text, ts, kind="note", code=wake)
 
     for base, sid in ((0, sids[0]), (1_000_000, sids[1])):
         session = _load(sid)
@@ -499,16 +523,16 @@ def _build(scope: str, username: str, sids: Tuple[str, str],
             if kind in origin.APP_ROOM_KINDS and not ask:
                 if kind == origin.APP_ROOM_OUT_KIND:
                     state_now, reason = _delivery(scope, lid, acked, room, ts, now)
-                    line = _line(lid, PERSON, APP_AGENT, content, ts, state=state_now,
+                    line = _line(labels, lid, PERSON, APP_AGENT, content, ts, state=state_now,
                                  reason=reason, device=str(room.get("device") or ""),
                                  resend_of=str(room.get("resend_of") or ""))
                 elif kind == origin.APP_ROOM_IN_KIND:
-                    line = _line(lid, APP_AGENT, PERSON, content, ts)
+                    line = _line(labels, lid, APP_AGENT, PERSON, content, ts)
                 elif kind == origin.APP_TASK_KIND:
-                    line = _line(lid, VAF_AGENT, APP_AGENT, content, ts,
+                    line = _line(labels, lid, VAF_AGENT, APP_AGENT, content, ts,
                                  device=str(room.get("device") or ""))
                 else:
-                    line = _line(lid, APP_AGENT, VAF_AGENT, content, ts,
+                    line = _line(labels, lid, APP_AGENT, VAF_AGENT, content, ts,
                                  code=str(room.get("code") or ""),
                                  seconds=room.get("seconds"))
                 turn = str(room.get("turn_id") or "")
@@ -533,11 +557,11 @@ def _build(scope: str, username: str, sids: Tuple[str, str],
                 if wake:
                     line = _note(lid, wake, ts)
                 elif ask or kind == origin.APP_AGENT_KIND:
-                    line = _line(lid, APP_AGENT, VAF_AGENT, content, ts)
+                    line = _line(labels, lid, APP_AGENT, VAF_AGENT, content, ts)
                 else:
                     # `msg`: the line's id as the person's page sent it (the message id the
                     # turn carries), the same before and after the turn stores it.
-                    line = _line(lid, PERSON, VAF_AGENT, content, ts,
+                    line = _line(labels, lid, PERSON, VAF_AGENT, content, ts,
                                  msg=str(meta.get("channel_message_id") or ""))
                     if turn:
                         turn_anchor[turn] = (ts, seq)
@@ -546,12 +570,12 @@ def _build(scope: str, username: str, sids: Tuple[str, str],
                 if is_failed_turn(message):
                     # The answer failed: the room says so instead of showing nothing after
                     # the question.
-                    line = _line(lid, VAF_AGENT, to, "", ts, code="turn_failed")
+                    line = _line(labels, lid, VAF_AGENT, to, "", ts, code="turn_failed")
                 else:
                     text = strip_think_blocks(model_text(message) or "").strip()
                     if not text:
                         continue
-                    line = _line(lid, VAF_AGENT, to, text, ts)
+                    line = _line(labels, lid, VAF_AGENT, to, text, ts)
             if line is not None:
                 lines.append(((ts, seq, 0, 0), line))
     # The questions and requests whose turn runs or waits: the runner stores them with the
@@ -575,10 +599,10 @@ def _build(scope: str, username: str, sids: Tuple[str, str],
         if author in WAKE_NOTES:
             line = _note(f"turn:{turn}", author, ts)
         elif author == APP_AGENT:
-            line = _line(f"turn:{turn}", APP_AGENT, VAF_AGENT,
+            line = _line(labels, f"turn:{turn}", APP_AGENT, VAF_AGENT,
                          scrub_text(text, forgotten.get(sid) or {}), ts, pending=True)
         else:
-            line = _line(f"turn:{turn}", PERSON, VAF_AGENT,
+            line = _line(labels, f"turn:{turn}", PERSON, VAF_AGENT,
                          scrub_text(text, forgotten.get(sid) or {}), ts, pending=True,
                          msg=str((getattr(task, "metadata", None) or {}).get("channel_message_id")
                                  or ""))

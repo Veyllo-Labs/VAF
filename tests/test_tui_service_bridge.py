@@ -387,7 +387,8 @@ _IMPLEMENTED = {
     "agent", "answer_gate", "begin_stopping", "busy", "cancel_listen", "clear_conversation",
     "delete_session", "describe_session", "drain_tick", "export_session", "farewell",
     "history", "listen_voice", "load_session", "new_session", "on_console_event",
-    "queue_tick", "refresh_context", "rename_session", "repair_stack",
+    "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
+    "repair_stack",
     "request_session_list", "request_transcript_replay", "session", "show_tools", "shutdown",
     "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
 }
@@ -395,10 +396,10 @@ _MODEL = ("Not from this terminal yet. Switch the provider or the model in the b
           "Settings, AI & Model.")
 _ENGINE = ("Not from this terminal yet. Switch the engine or the local model in the browser: "
            "Settings, AI & Model.")
-_CONTEXT = ("Not from this terminal yet. The bar at the bottom right shows how full the "
-            "context is.")
-_RESTORE = ("Not from this terminal yet. The whole chat is stored; `/export <file>` writes "
-            "it.")
+_CONTEXT = ("Not from this terminal yet. The browser shows it: open this chat there and click "
+            "the tokens line at the message box.")
+_RESTORE = ("Not from this terminal yet. Nothing is lost: the service keeps every message of "
+            "this chat.")
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
 # The member, a call of it, and the sentence it answers.
 _UNPORTED = {

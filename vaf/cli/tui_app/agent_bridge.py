@@ -277,9 +277,9 @@ class AgentBridge(LocalCommands):
         self._submit(fn)
 
     def _export_source(self):
-        # Asked on the lane: a running turn mutates `self.session`, exactly the reason
+        # Read on the lane: a running turn mutates `self.session`, exactly the reason
         # `load_session` queues too.
-        return self.session_mgr, self.session, ""
+        return lambda: (self.session_mgr, self.session, "")
 
     @property
     def busy(self) -> bool:
@@ -462,9 +462,11 @@ class AgentBridge(LocalCommands):
         `shutdown()` is too late for this and always was: it runs from `run_tui`'s
         finally, AFTER `app.run()` returned, so no interval callback could fire past
         it anyway. What has to be stopped is the drain closure already sitting in the
-        lane's FIFO ahead of the stop sentinel.
+        lane's FIFO ahead of the stop sentinel. A running voice capture ends too: nobody is
+        left to read what it heard.
         """
         self._stopping.set()
+        self.cancel_listen()
 
     def _summarize_results(self, found_results, surface) -> None:
         """The classic summary turn, ported byte-faithfully. Source of truth:
@@ -1241,7 +1243,7 @@ class AgentBridge(LocalCommands):
         while its event loop was still alive - which is the only moment that can
         stop a queue tick, because this method runs after that loop is gone.
         """
-        self._stopping.set()
+        self.begin_stopping()
         self._heartbeat_stop.set()
         try:
             from vaf import answer_confirmation, pending_confirmation

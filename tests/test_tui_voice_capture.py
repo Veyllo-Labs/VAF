@@ -63,10 +63,13 @@ def _bridge(monkeypatch, *, enabled=True, text="hallo welt", block=None):
                     break
             if should_stop and should_stop():
                 return None
+        if text is None and on_state:
+            on_state("timeout", 0, 0)        # how `listen` ends when nobody spoke
         return text
 
     manager = SimpleNamespace(
         is_stt_enabled=lambda: enabled,
+        ensure_stt_capture=lambda: True,
         stop=lambda: None,
         listen=listen,
     )

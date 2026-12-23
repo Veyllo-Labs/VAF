@@ -5,8 +5,8 @@
 
 `FakeService` has the surface `ServiceBridge` uses of a `ServiceSocket` (`send(type,
 **fields)`, `recv(timeout)`, `close()`) and answers the way `websocket_endpoint` in
-vaf/harness/web_server.py does for the frames a test sends: `new_session` with a chat list and
-an empty `history_update` of a new chat, `load_session` with the chat's `history_update` (its
+vaf/harness/web_server.py does for the frames a test sends: `new_session` with the new chat
+stored at once, a chat list and an empty `history_update`, `load_session` with the chat's `history_update` (its
 waiting messages with their turns, and whether any is left; or `access_denied`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
 became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
 dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`). A refusal names the client type it answers (`command`), as the
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 _CLOSED = object()
@@ -50,6 +51,8 @@ class FakeService:
         # The answer to `get_tools`: `tool_list_entry` dicts, and an error when set.
         self.tools: List[Dict[str, Any]] = []
         self.tools_error = ""
+        # The files of the chats `new_session` stored, removed with the connection.
+        self._stored: list = []
         # Called with every frame sent, after the service's answer was queued: a test plays
         # the reader thread finishing something while `send` has not returned yet.
         self.on_send = None
@@ -139,6 +142,8 @@ class FakeService:
                 self.push({"type": "session_list", "sessions": self.rows()})
         elif kind == "new_session":
             self.chats[self.new_id] = []
+            from vaf.core.session import Session, SessionManager
+            self._stored.append(Path(SessionManager().save(Session(id=self.new_id))))
             self.push({"type": "session_list", "sessions": self.rows()})
             self.push({"type": "history_update", "sessionId": self.new_id, "messages": []})
         elif kind == "load_session":
@@ -189,6 +194,8 @@ class FakeService:
         if not self.closed.is_set():
             self.closed.set()
             self._inbox.put(_CLOSED)
+            for path in self._stored:
+                path.unlink(missing_ok=True)
 
     def sent_types(self) -> List[str]:
         return [f["type"] for f in self.sent]

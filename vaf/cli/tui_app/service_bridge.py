@@ -46,7 +46,9 @@ NAMED BOUNDARIES (part 1 of the attach lane):
   file the service shares.
 - `clear` opens a new chat; in process it empties the agent's context and keeps the chat.
 - `undo` acts in the folder this terminal was started in, not in the service's, and waits for
-  the end of a reply, which may be writing there.
+  the end of a reply of any chat this terminal sent one in, which may be writing there. It does
+  not see a reply started elsewhere in a chat that is not on screen, nor a sub-agent that works
+  on after its reply ended.
 - `export` writes what the service has stored; it stores an exchange when its turn ends, so a
   reply being written is not in the file, and the note says so.
 - `repair` does not see a backup or a repair started in the browser: that lock
@@ -118,11 +120,12 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.cli.tui_app.local_commands import (
-    LocalCommands, check_microphone, emit_optional as _optional)
+    LocalCommands, NothingToExport, check_microphone, emit_optional as _optional)
 
 logger = logging.getLogger(__name__)
 
@@ -131,16 +134,26 @@ MODEL_NOTE = ("Not from this terminal yet. Switch the provider or the model in t
               "Settings, AI & Model.")
 ENGINE_NOTE = ("Not from this terminal yet. Switch the engine or the local model in the "
                "browser: Settings, AI & Model.")
-CONTEXT_NOTE = ("Not from this terminal yet. The bar at the bottom right shows how full the "
-                "context is.")
-RESTORE_NOTE = ("Not from this terminal yet. The whole chat is stored; `/export <file>` "
-                "writes it.")
+CONTEXT_NOTE = ("Not from this terminal yet. The browser shows it: open this chat there and "
+                "click the tokens line at the message box.")
+RESTORE_NOTE = ("Not from this terminal yet. Nothing is lost: the service keeps every message "
+                "of this chat.")
 HALT_NOTE = "Nothing speaks in this terminal while it is attached to the VAF service."
 UNDO_BUSY_NOTE = "A reply is being written; undo once it has ended (esc stops it)."
 CLEARED_NOTE = "Started a new chat with an empty context."
 CLEARED_KEPT_NOTE = " The one before stays in the sessions panel (ctrl+s)."
+CLEARED_RUNNING_NOTE = " Its reply goes on there."
+CLEAR_QUESTION = "Open a new chat with an empty context?"
+CLEAR_KEPT_QUESTION = " This chat stays in the sessions panel (ctrl+s)."
+UNDO_CUT_OFF_NOTE = (" The connection ended while a reply was being written; it may still be "
+                     "writing there.")
+LOCAL_WAIT_NOTE = "This runs once the `undo` or `export` before it has finished."
+NOTHING_STORED_NOTE = "Nothing to export yet: no message of this chat is stored."
+NOTHING_STORED_RUNNING_NOTE = (" The service stores a message together with its reply; export "
+                               "once the reply has ended.")
 EXPORT_RUNNING_CLAUSE = " · The reply being written is not in it yet."
 TOOLS_FAILED_NOTE = "The VAF service could not list its tools."
+TOOLS_UNANSWERED_NOTE = "The VAF service did not answer with its tools. Try again."
 CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run --attach` "
                "again to reconnect.")
 GATE_GONE_NOTE = "That question is no longer open."
@@ -167,6 +180,8 @@ IN_PROCESS_STOP_NOTE = ("A reply in this terminal cannot be stopped yet; it ends
 
 # How long the boot waits for the service to open the chosen chat, in seconds.
 OPEN_TIMEOUT_S = 10.0
+# How long `tools` waits for the service's list.
+TOOLS_TIMEOUT_S = 10.0
 # How long quitting waits for the service to answer the removal of an untouched chat.
 QUIT_WAIT_S = 2.0
 # How long a start stopped by a signal waits for the new chat it already asked for, to
@@ -449,10 +464,13 @@ class ServiceBridge(LocalCommands):
         self._shown_gate_id = ""
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
-        # The service also sends its tool list on its own, at the connect: only one asked for
-        # opens the overlay.
-        self._tools_wanted = False
+        # The wait for a tool list this terminal asked for. The service also sends one on its
+        # own, at the connect: only one asked for opens the overlay.
+        self._tools_wait: Optional[threading.Timer] = None
         self._local_lock = threading.Lock()
+        # Whether the connection ended while a reply was being written: nothing says any more
+        # when that reply ends.
+        self._cut_off = False
         # The chat switches the service has not answered, in the order they were sent. The
         # service handles one connection's frames in order, so the answers come in that order,
         # also the late answer of a switch whose wait ran out (`expired`). A switch is matched
@@ -551,7 +569,9 @@ class ServiceBridge(LocalCommands):
             except Exception:
                 logger.debug("frame not shown", exc_info=True)
         self._closed = True
+        self._take_tools_wait()
         with self._lock:
+            self._cut_off = bool(self._unfinished or self._running_seen)
             for kept in (self._unfinished, self._running_seen, self._stops, self._drop_told,
                          self._drop_due):
                 kept.clear()
@@ -618,7 +638,11 @@ class ServiceBridge(LocalCommands):
             # on its way: that one's answer follows and decides the chat on screen.
             return
         previous = self.session
-        left_empty = str(previous.id) in self._husks
+        if str(previous.id) in self._husks:
+            left = ""                    # nobody wrote in it: it is removed, it does not stay
+        else:
+            left = CLEARED_KEPT_NOTE + (
+                CLEARED_RUNNING_NOTE if self._turn_running_in(str(previous.id)) else "")
         messages = [m for m in (frame.get("messages") or []) if isinstance(m, dict)]
         name = next((r["name"] for r in self._rows if r.get("id") == sid), "") or ""
         self.session = SimpleNamespace(id=sid, name=name, messages=messages)
@@ -648,8 +672,7 @@ class ServiceBridge(LocalCommands):
             # service now sends, so it is the one shown, said out loud.
             self.events.system_note(f"{_chat_label(name, sid)} opened after all")
         if request["cleared"]:
-            # A chat nobody wrote in is removed when it is left: it does not stay.
-            self.events.system_note(CLEARED_NOTE + ("" if left_empty else CLEARED_KEPT_NOTE))
+            self.events.system_note(CLEARED_NOTE + left)
 
     def _forget_view(self, sid: str) -> None:
         with self._lock:
@@ -1449,43 +1472,85 @@ class ServiceBridge(LocalCommands):
 
     def begin_stopping(self) -> None:
         self._stopping.set()
+        self.cancel_listen()
 
     def show_tools(self) -> None:
-        """`tools`: the service's tools, asked for and shown when they arrive (`_on_tools`)."""
-        self._tools_wanted = True
+        """`tools`: the service's tools, asked for and shown when they arrive (`_on_tools`);
+        one request at a time, and one that gets no answer says so."""
+        with self._state_lock:
+            if self._tools_wait is not None:
+                return
+            wait = self._tools_wait = threading.Timer(TOOLS_TIMEOUT_S, self._tools_unanswered)
+        wait.daemon = True
+        wait.name = "vaf-attach-tools"
+        wait.start()
         if not self._send("get_tools"):
-            self._tools_wanted = False
+            self._take_tools_wait()
+
+    def _take_tools_wait(self) -> bool:
+        """The request for the tool list is over; whether there was one."""
+        with self._state_lock:
+            wait, self._tools_wait = self._tools_wait, None
+        if wait is not None:
+            wait.cancel()
+        return wait is not None
+
+    def _tools_unanswered(self) -> None:
+        if self._take_tools_wait():
+            self.events.system_note(TOOLS_UNANSWERED_NOTE)
 
     def _on_tools(self, frame) -> None:
-        if not self._tools_wanted:
+        if not self._take_tools_wait():
             return
-        self._tools_wanted = False
-        tools = frame.get("tools")
-        if frame.get("error") or not tools:
+        rows = []
+        if not frame.get("error") and frame.get("tools"):
+            from vaf.cli.tool_catalog import describe_entries
+            try:
+                rows = describe_entries(frame["tools"])
+            except Exception:
+                logger.debug("a tool list that cannot be read", exc_info=True)
+        if rows:
+            _optional(self.events, "tool_rows", rows)
+        else:
             self.events.system_note(TOOLS_FAILED_NOTE)
-            return
-        from vaf.cli.tool_catalog import describe_entries
-        _optional(self.events, "tool_rows", describe_entries(tools))
 
     # What `LocalCommands` asks of a bridge.
     def _run_local(self, fn) -> None:
         def _run():
-            with self._local_lock:
-                try:
-                    fn()
-                except Exception as exc:
-                    self.events.event_note("Error", f"the command failed: {exc}", "error")
+            if not self._local_lock.acquire(blocking=False):
+                self.events.system_note(LOCAL_WAIT_NOTE)
+                self._local_lock.acquire()
+            try:
+                fn()
+            except Exception as exc:
+                self.events.event_note("Error", f"the command failed: {exc}", "error")
+            finally:
+                self._local_lock.release()
 
         threading.Thread(target=_run, daemon=True, name="vaf-attach-local").start()
 
+    def _undo_place(self) -> str:
+        return f" in {Path.cwd()}"
+
     def _export_source(self):
-        """The chat the person sees, read from the store: this bridge keeps only what the
-        frames showed. Read without taking it over (`restore_state`, `repoint`)."""
-        from vaf.core.session import SessionManager
+        """The chat the person sees when the command is given, read from the store: this
+        bridge keeps only what the frames showed. Read without taking it over
+        (`restore_state`, `repoint`)."""
         sid = self._shown_id
-        clause = EXPORT_RUNNING_CLAUSE if self._turn_running_in(sid) else ""
-        manager = SessionManager()
-        return manager, manager.load(sid, restore_state=False, repoint=False), clause
+        running = self._turn_running_in(sid)
+
+        def _read():
+            from vaf.core.session import SessionManager
+            manager = SessionManager()
+            try:
+                chat = manager.load(sid, restore_state=False, repoint=False)
+            except FileNotFoundError:
+                chat = None             # a new chat the service removed or did not store yet
+            if chat is None or not chat.messages:
+                raise NothingToExport(NOTHING_STORED_NOTE + (
+                    NOTHING_STORED_RUNNING_NOTE if running else ""))
+            return manager, chat, EXPORT_RUNNING_CLAUSE if running else ""
+        return _read
 
     # The in-process lane's timers and seams, which the service owns here.
     def drain_tick(self) -> None:
@@ -1507,9 +1572,29 @@ class ServiceBridge(LocalCommands):
     def command_refusal(self, word: str) -> str:
         """Why the command `word` cannot run now, or "": asked by the app before anything
         else, a confirmation question or a picker included."""
-        if word == "undo" and self.turn_running:
-            return UNDO_BUSY_NOTE       # the reply may be writing the same files
+        if word == "undo":
+            # A reply of any chat may be writing the same files; one left by `clear` or a
+            # switch goes on in the service.
+            with self._lock:
+                writing = [*self._unfinished, *self._running_seen]
+            if str(self.session.id) in writing:
+                return UNDO_BUSY_NOTE
+            if writing:
+                name = next((r["name"] for r in self._rows if r.get("id") == writing[0]), "")
+                return (f"A reply is being written in {_chat_label(name, writing[0])}; undo "
+                        "once it has ended (esc there stops it).")
         return self.unavailable_commands.get(word, "")
+
+    def command_question(self, word: str) -> str:
+        """What `undo` and `clear` do while attached is not what the registry's question
+        says: the folder is this terminal's own, and `clear` opens another chat."""
+        if word == "undo":
+            return (f"Undo the last snapshot{self._undo_place()}? Files there are rewritten."
+                    + (UNDO_CUT_OFF_NOTE if self._cut_off else ""))
+        if word == "clear":
+            return CLEAR_QUESTION + (
+                "" if str(self.session.id) in self._husks else CLEAR_KEPT_QUESTION)
+        return ""
 
     apply_provider_change = _says(MODEL_NOTE)
     apply_engine = _says(ENGINE_NOTE)
@@ -1539,7 +1624,8 @@ class ServiceBridge(LocalCommands):
 
     def shutdown(self) -> None:
         """Close the connection and end the token, whatever else fails."""
-        self._stopping.set()
+        self.begin_stopping()
+        self._take_tools_wait()
         with self._state_lock:
             for request in self._switches:
                 self._cancel_timer(request)

@@ -403,14 +403,24 @@ stores:
   typed message, or lands in the input box with "review before send" on. When the connection
   ended meanwhile, the text goes into the input box like a typed message that cannot be sent.
   The microphone is checked at the start, between the password door and the sign-in, while
-  the terminal is still plain (only with speech input on).
+  the terminal is still plain (only with speech input on). A machine that cannot record, also
+  in process, says what is missing before it records: a package with the install command, or
+  the microphone. Quitting ends a running recording.
 - `repair` checks and repairs the Docker services, also after the connection ended.
-- `undo` rolls back the last snapshot of the folder the terminal was started in. While a
-  reply is being written it says "A reply is being written; undo once it has ended (esc stops
-  it)." instead, before its question and again after it, since the reply may be writing there.
-- `export <file>` writes the chat on screen as the service stored it. An exchange is stored
-  when its turn ends, so the note adds "The reply being written is not in it yet." while one
-  runs.
+- `undo` rolls back the last snapshot of the folder the terminal was started in, which its
+  question and its result name: the service's folder is another one. While a reply is being
+  written it says so instead, before its question and again when it runs, since the reply may
+  be writing there. That counts the chat on screen and every chat this terminal sent a message
+  in, so a reply that `clear` left behind too, which is named with its chat. Named boundary: a
+  reply started elsewhere in a chat that is not on screen, and a sub-agent that works on after
+  its reply has ended, are not seen. When the connection ended while a reply was being written,
+  the question says that the reply may still be writing there: the service goes on without this
+  terminal, which never hears the end.
+- `export <file>` writes the chat that is on screen when the command is given, as the service
+  stored it; the note names the whole path. An exchange is stored when its turn ends, so the
+  note adds "The reply being written is not in it yet." while one runs, and a new chat says
+  "Nothing to export yet: no message of this chat is stored.". `undo` and `export` run one at a
+  time; one that has to wait says so.
 - The sub-agent tasks line reads the queue the service writes, for the chat on screen only.
   Reading changes nothing in it: the service delivers the results.
 
@@ -420,10 +430,11 @@ service's narration arrives as `new_log` frames from another process, and no lin
 
 `tools` and Settings, "Show All Tools" ask the service for its list (`get_tools`) and show it
 with the rows, groups and audiences of the in-process list (`describe_entries` in
-`vaf/cli/tool_catalog.py`). `clear` asks, then opens a new chat, because an empty context is
-what a new chat has: the note says so, and the chat before stays in the sessions panel (one
-nobody wrote in is removed, as always when it is left). A reply still running goes on in the
-old chat. Until the service has opened the new chat nothing on screen changes, so a switch it
+`vaf/cli/tool_catalog.py`); a service that does not answer within 10 seconds is said.
+`clear` opens a new chat, because an empty context is what a new chat has. Its question and its
+note say so, and that the chat before stays in the sessions panel (one nobody wrote in is
+removed, as always when it is left). A reply still running goes on in the old chat, which the
+note says too. Until the service has opened the new chat nothing on screen changes, so a switch it
 does not answer leaves everything as it was.
 
 **Stopping the reply.** esc on the main screen and `/interrupt` send the service's
@@ -473,8 +484,8 @@ answers its own sentence before anything else, a picker or a confirmation questi
 | Command | What it says |
 |---|---|
 | `model`, and AI Provider and API Model in Settings | Not from this terminal yet. Switch the provider or the model in the browser: Settings, AI & Model. |
-| `context` | Not from this terminal yet. The bar at the bottom right shows how full the context is. |
-| `restore` | Not from this terminal yet. The whole chat is stored; `/export <file>` writes it. |
+| `context` | Not from this terminal yet. The browser shows it: open this chat there and click the tokens line at the message box. |
+| `restore` | Not from this terminal yet. Nothing is lost: the service keeps every message of this chat. |
 | `halt` | Nothing speaks in this terminal while it is attached to the VAF service. |
 
 The engine and local-model rows of Settings say "Not from this terminal yet. Switch the engine

@@ -7,8 +7,8 @@ Voice input, `repair`, `undo`, `export`, the sub-agent tasks line and the narrat
 work on this machine's microphone, containers, folders and stores and never ask the agent, so
 they are the same code whether the agent runs in this process (`AgentBridge`, agent_bridge.py)
 or in the VAF service this terminal is attached to (`ServiceBridge`, service_bridge.py). Both
-bridges inherit `LocalCommands`; a member defined here is defined in neither of them. A bridge
-brings `events`, `session` and the two hooks at the end of the class.
+bridges inherit `LocalCommands`; a command defined here is defined in neither of them. A bridge
+brings `events`, `session` and the hooks at the end of the class.
 
 Named boundary: not on the public facade. The work itself is the core's (`SpeechManager.listen`,
 `repair_service_stack`, `Snapshot`, `SessionManager.export`, the sub-agent queue); this module is
@@ -32,11 +32,28 @@ def emit_optional(events, name: str, *args) -> None:
             logger.debug("event %s failed", name, exc_info=True)
 
 
+def capture_problem(manager) -> str:
+    """Why this machine cannot record now and what helps, or "". `ensure_stt_capture`, not a
+    bare `stt_mic` read: with the docker engine the constructor skips the microphone, and the
+    bare read called every docker-stack machine "no microphone"."""
+    if manager.ensure_stt_capture():
+        return ""
+    import importlib.util
+    missing = [name for name, module in (("SpeechRecognition", "speech_recognition"),
+                                         ("pyaudio", "pyaudio"))
+               if importlib.util.find_spec(module) is None]
+    if missing:
+        return (f"Voice input needs {' and '.join(missing)}, not installed here. Run "
+                '`pip install "vaf[speech]"`, then start `vaf run` again.')
+    return ("No microphone found on this machine. Connect one, or pick another under "
+            "Settings › Voice.")
+
+
 def check_microphone(ui, config=None) -> None:
     """The microphone check of a start, in the plain terminal: the audio library writes to the
-    terminal directly, which would damage the full-screen app, and "pyaudio is not installed"
-    is readable here. With speech input off nothing is imported. `config`: anything with
-    `get(key, default)`; without it, the stored configuration. Warns, never blocks a start."""
+    terminal directly, which would damage the full-screen app. With speech input off nothing is
+    imported. `config`: anything with `get(key, default)`; without it, the stored
+    configuration. Warns, never blocks a start."""
     if config is None:
         from vaf.core.config import Config as config
     if not (config.get("speech_stt_enabled", False) or config.get("stt_enabled", False)):
@@ -44,23 +61,17 @@ def check_microphone(ui, config=None) -> None:
     try:
         ui.event("Speech", "Checking STT microphone...", style="dim")
         from vaf.core.speech import get_speech_manager
-        sm = get_speech_manager()
-        # ensure_stt_capture, not a bare stt_mic read: with the docker
-        # engine the constructor skips mic init, and the bare read called
-        # every docker-stack machine "no microphone detected".
-        if sm.ensure_stt_capture():
-            ui.event("Speech", "STT microphone ready", style="success")
+        problem = capture_problem(get_speech_manager())
+        if problem:
+            ui.warning(problem)
         else:
-            import importlib.util as _ilu
-            if _ilu.find_spec("pyaudio") is None:
-                ui.warning(
-                    'STT enabled but pyaudio is not installed - mic capture '
-                    'needs the optional speech extra: pip install pyaudio '
-                    '(or pip install "vaf[speech]")')
-            else:
-                ui.warning("STT enabled but no microphone detected")
+            ui.event("Speech", "STT microphone ready", style="success")
     except Exception as exc:
         ui.warning(f"STT check failed: {exc}")
+
+
+class NothingToExport(Exception):
+    """The chat has nothing to write yet; its text is what the person is told."""
 
 
 class LocalCommands:
@@ -124,6 +135,13 @@ class LocalCommands:
         stop = threading.Event()
         self._listen_stop = stop
 
+        phase = ""
+
+        def _on_state(now, energy=0.0, threshold=0.0):
+            nonlocal phase
+            phase = now
+            self._emit("voice_level", now, energy, threshold)
+
         def _capture():
             try:
                 from vaf.core.speech import get_speech_manager
@@ -132,13 +150,12 @@ class LocalCommands:
                     self._emit("voice_done", None,
                                "Speech input is disabled - Settings › Voice")
                     return
+                problem = capture_problem(sm)
+                if problem:
+                    self._emit("voice_done", None, problem)
+                    return
                 sm.stop()          # never record the agent's own voice
-                text = sm.listen(
-                    timeout=5,
-                    on_state=lambda phase, energy=0.0, threshold=0.0:
-                        self._emit("voice_level", phase, energy, threshold),
-                    should_stop=stop.is_set,
-                )
+                text = sm.listen(timeout=5, on_state=_on_state, should_stop=stop.is_set)
                 if stop.is_set():
                     self._emit("voice_done", None, "cancelled")
                     return
@@ -148,8 +165,12 @@ class LocalCommands:
                 # review-before-send preference has one place to act. A direct
                 # _run_turn from here streamed an answer into a transcript
                 # with no visible question.
+                # Nothing heard is what the wait for speech says; any other end without a
+                # text was narrated by `listen` itself (a device error, a transcription that
+                # failed).
+                silent = text == "" or (text is None and phase == "timeout")
                 self._emit("voice_done", text or None,
-                           "" if text else "no speech detected")
+                           "no speech detected" if silent else "")
             except Exception as exc:
                 self._emit("voice_done", None, f"speech error: {exc}")
             finally:
@@ -208,32 +229,50 @@ class LocalCommands:
         """`undo`: roll back the last snapshot of the folder this terminal runs in. Not on
         the UI thread - constructing a Snapshot touches disk and shells out to git."""
         def _run():
+            # Asked again here: a reply may have started while the question was open, or
+            # while another command ran before this one.
+            refusal = self.command_refusal("undo")
+            if refusal:
+                self.events.system_note(refusal)
+                return
             from vaf.core.snapshot import Snapshot
+            where = self._undo_place()
             if Snapshot().undo():
-                self.events.system_note("rolled back to the last snapshot")
+                self.events.system_note(f"rolled back to the last snapshot{where}")
             else:
-                self.events.event_note("Undo", "no snapshot available", "warning")
+                self.events.event_note("Undo", f"no snapshot available{where}", "warning")
         self._run_local(_run)
 
     def export_session(self, path: str) -> None:
         """`/export <file>`: the conversation as markdown (or json by
         extension), written where the user said.
 
-        Never on the UI thread; which conversation it is comes from the bridge
-        (`_export_source`). Failure is an Export note, never a crash-log path: a typo'd directory
-        is an answer, not an incident. The classic contract otherwise:
-        the path verbatim (expanduser only), markdown by default, success
-        says "Exported to: <path>".
+        Written off the UI thread; which conversation it is comes from the bridge
+        (`_export_source`). Failure is an Export note, never a crash-log path: a
+        typo'd directory is an answer, not an incident. The path is taken from the
+        folder this terminal runs in (and `~`), markdown is the default, and
+        success says "Exported to: <path>" with the whole path.
         """
+        read = self._export_source()
+
         def _run():
+            import os
             from pathlib import Path
             try:
                 fmt = "json" if str(path).lower().endswith(".json") else "markdown"
-                manager, session, clause = self._export_source()
+                target = Path(os.path.abspath(Path(str(path)).expanduser()))
+                problem = (f"{target} is a folder; give a file name" if target.is_dir() else
+                           "" if target.parent.is_dir() else
+                           f"the folder {target.parent} does not exist")
+                if problem:
+                    self.events.event_note("Export", f"failed: {problem}", "error")
+                    return
+                manager, session, clause = read()
                 content = manager.export(session, format=fmt)
-                target = Path(str(path)).expanduser()
                 target.write_text(content, encoding="utf-8")
                 self.events.system_note(f"Exported to: {target}{clause}")
+            except NothingToExport as exc:
+                self.events.event_note("Export", str(exc), "warning")
             except Exception as exc:
                 self.events.event_note("Export", f"failed: {exc}", "error")
         self._run_local(_run)
@@ -295,11 +334,25 @@ class LocalCommands:
         secs = int((datetime.now() - start).total_seconds())
         return f"{secs}s" if secs < 60 else f"{secs // 60}m {secs % 60}s"
 
-    # ── what each bridge brings ─────────────────────────────────────────────────────
+    # ── what a bridge brings ────────────────────────────────────────────────────────
+    def command_refusal(self, word: str) -> str:
+        """Why the command `word` cannot run now, or ""."""
+        return ""
+
+    def command_question(self, word: str) -> str:
+        """The question to ask before `word` when it is not the registry's, or ""."""
+        return ""
+
+    def _undo_place(self) -> str:
+        """Which folder `undo` acted in, as the end of its note, or ""."""
+        return ""
+
     def _run_local(self, fn) -> None:
         """Run `fn` off the UI thread, one after another; an exception becomes a note."""
         raise NotImplementedError
 
     def _export_source(self):
-        """(session manager, the chat to write, a clause for the "Exported to" note or "")."""
+        """Asked on the UI thread, when the command is given: a function that reads (session
+        manager, the chat to write, a clause for the "Exported to" note or "") off it, and
+        raises `NothingToExport` for a chat with nothing in it."""
         raise NotImplementedError

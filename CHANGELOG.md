@@ -323,9 +323,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   confirmation answer, starting and stopping the interactive browser, and cancelling a
   document's learning. They now answer `access_denied`, and still change nothing in that chat.
 - The terminal app attached to the VAF service (`vaf run --attach`) now takes voice input,
-  repairs the Docker services, undoes the last snapshot, exports the chat, lists the tools and
-  shows running sub-agents. `clear` starts a new chat there. What it cannot do yet says where
-  to do it instead.
+  repairs the Docker services, undoes the last snapshot in the folder it was started in,
+  exports the chat, lists the tools and shows running sub-agents. `clear` starts a new chat
+  there. What it cannot do yet says so, with the way to do it in the browser where there is one.
+- Voice input in the terminal app says what is missing when it cannot record (the package and
+  its install command, or the microphone) instead of "no speech detected". `/export` names the
+  whole path of the file, and says in plain words when the folder does not exist or the path is
+  a folder. Questions and menus wrap on a terminal narrower than 64 columns.
 
 ### Fixed
 

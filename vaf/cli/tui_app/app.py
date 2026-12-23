@@ -460,7 +460,7 @@ class VafApp(App):
         background: rgba(0, 0, 0, 0.6);
     }
     .modal-box {
-        width: 64; height: auto; max-height: 30;
+        width: 64; max-width: 100%; height: auto; max-height: 30;
         padding: 1 2; background: $surface; border: round $vaf-border;
     }
     #gate-box { border: round $warning; }
@@ -1188,8 +1188,7 @@ class VafApp(App):
     def _refused(self, word: str) -> bool:
         """Whether the bridge cannot do this command now; its reason is said. Attached to the
         service only: the in-process bridge refuses none."""
-        refusal = getattr(self._bridge, "command_refusal", None)
-        reason = refusal(word) if callable(refusal) else ""
+        reason = self._bridge.command_refusal(word)
         if reason:
             self.add_system_note(reason)
         return bool(reason)
@@ -1210,12 +1209,9 @@ class VafApp(App):
             # Attached, no command waits for a turn: the service runs the agent.
             self.add_system_note(f"/{cmd.word}: queued, runs after the current turn")
         if cmd.confirm:
-            def _answered(yes) -> None:
-                # Asked again: a reply may have started while the question was open.
-                if yes and not self._refused(cmd.word):
-                    handler(parsed.args)
-
-            self.push_screen(ConfirmScreen(cmd.confirm), _answered)
+            self.push_screen(ConfirmScreen(self._bridge.command_question(cmd.word)
+                                           or cmd.confirm),
+                             lambda yes: handler(parsed.args) if yes else None)
         else:
             handler(parsed.args)
 

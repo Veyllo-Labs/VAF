@@ -3461,6 +3461,8 @@ function VAFDashboardContent() {
     // into it and whether images were lost.
     const [droppedNotice, setDroppedNotice] = useState<{ refused: boolean; restored: boolean; images: boolean } | null>(null);
     const droppedNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Whether the notice on screen says that images were lost: a later drop keeps saying it.
+    const droppedImagesRef = useRef(false);
     const restoredTextRef = useRef<string | null>(null);
     useEffect(() => () => { if (droppedNoticeTimerRef.current) clearTimeout(droppedNoticeTimerRef.current); }, []);
     // Chat history is being fetched (load_session) and nothing is cached to show meanwhile.
@@ -3700,6 +3702,7 @@ function VAFDashboardContent() {
         setSelectedSuggestionIndex(0);
         // The notice speaks of the chat being left.
         restoredTextRef.current = null;
+        droppedImagesRef.current = false;
         setDroppedNotice(null);
     };
     // Every message goes out with an id of this tab's (`client_id`); the server answers it with
@@ -3742,13 +3745,16 @@ function VAFDashboardContent() {
             setSuggestion('');
         }
         const restored = box !== null;
-        setDroppedNotice({ refused: dropped.refused, restored, images: dropped.images });
+        const images = droppedImagesRef.current || dropped.images;
+        droppedImagesRef.current = images;
+        setDroppedNotice({ refused: dropped.refused, restored, images });
         if (droppedNoticeTimerRef.current) clearTimeout(droppedNoticeTimerRef.current);
         // Text that is back in the box speaks for itself; a loss gets longer to be read.
         droppedNoticeTimerRef.current = setTimeout(() => {
             droppedNoticeTimerRef.current = null;
+            droppedImagesRef.current = false;
             setDroppedNotice(null);
-        }, restored && !dropped.images ? 8000 : 12000);
+        }, restored && !images ? 8000 : 12000);
     };
 
     // Stats state
@@ -9244,6 +9250,8 @@ function VAFDashboardContent() {
 
         // Block prompting while attachments are still being indexed for retrieval.
         if (isIndexing) return;
+        // The box is sent: what the person writes next is their own again.
+        restoredTextRef.current = null;
 
         // Compute code viewer chip metadata upfront (no content stored in message state)
         const _cvChip = codeViewerState.isOpen && codeViewerState.loadedContent ? {
@@ -12149,8 +12157,8 @@ function VAFDashboardContent() {
                                     fact: what happened, where the text is, that images are gone. */}
                                 {droppedNotice && !roomView && (
                                     <ComposerNotice widthClass={chatWidthClass} tone="quiet" marker="data-dropped-notice">
-                                        <span className="mr-1">{tMain(droppedNotice.refused ? 'messageRefused' : 'droppedMessages')}</span>
-                                        <span className="mr-1">{tMain(droppedNotice.restored ? 'droppedTextRestored' : 'droppedSendAgain')}</span>
+                                        <span>{tMain(droppedNotice.refused ? 'messageRefused' : 'droppedMessages')}</span>{' '}
+                                        <span>{tMain(droppedNotice.restored ? 'droppedTextRestored' : 'droppedSendAgain')}</span>{' '}
                                         {droppedNotice.images && <span>{tMain('droppedImagesLost')}</span>}
                                     </ComposerNotice>
                                 )}

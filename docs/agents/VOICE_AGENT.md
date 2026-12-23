@@ -300,6 +300,11 @@ speaker_ok=... text=... -> reply_len=... delegate=...`).
    turn the reply named (`delegatedTurnId`), clears the waiting task and the
    agent says that it was dropped (`voiceCall.taskDropped`), since it had said
    it would do it; a second attempt after a TTS failure says the same line.
+   When the task was dropped before the reply that names it was spoken, the
+   sentence stays due (`dropDueRef`) until nothing is read out and no voice is on
+   its way: after that reply, or after a result that took the reply's place.
+   Named boundary: a sentence already asked for and then superseded by a result
+   is not repeated.
    Another message of the chat that is dropped or ends changes nothing for the
    task: its result is spoken, and the task stays pending until its own turn
    ends. While something is read out no listen timer starts a recorder

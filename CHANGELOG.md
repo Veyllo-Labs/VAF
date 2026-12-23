@@ -611,10 +611,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (`vaf run --attach`) say that waiting messages were dropped, and no longer keep showing that
   VAF is working. In the browser tab that sent such a message its text goes back into the
   message box when the box is empty, so it is not lost; images sent with it are not put back,
-  and the web interface says so. A message the server refuses comes back the same way, and the
-  message box no longer stays blocked after it.
-  In a live call the agent says when the task it took on was dropped. In the attached terminal,
-  another person's or tab's reply that ends first no longer counts as the end of your message.
+  and the web interface goes on saying so when another waiting message is dropped after it. A
+  message the server refuses comes back the same way, and the message box no longer stays
+  blocked after it. In a live call the agent says when the task it took on was dropped, if need
+  be after a result that is read out first. In the attached terminal, another person's or tab's
+  reply that ends first no longer counts as the end of your message.
   A reply that VAF corrects by starting a tool also ends properly now, so the next reply can be
   stopped (wire contract `d67c68dbc0da`).
 - A message that VAF drops without an answer (the account lost its access, the chat belongs to

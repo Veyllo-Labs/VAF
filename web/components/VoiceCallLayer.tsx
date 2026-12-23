@@ -110,6 +110,10 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
     // reply that names a delegated task is sent once its voice is ready, and by then the task
     // can be over. Bounded, newest last.
     const leftTurnsRef = useRef<Map<string, boolean>>(new Map());
+    // The call still has to say that its task was dropped: said after what is being read out,
+    // whichever reading that is by then (a result can take the reply's place).
+    const dropDueRef = useRef(false);
+    const goOnRef = useRef<(delay: number) => void>(() => { /* set below */ });
     // Server-side semantic endpointing (opt-in, voice_call_started.server_endpoint):
     // an AudioWorklet taps the mic as 16 kHz PCM chunks so the server can PROPOSE the
     // turn end from prosody. serverEndpointRef arms the lane; endpointStopRef holds
@@ -569,7 +573,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
             discardNextRef.current = true;
             try { rec.stop(); } catch { /* noop */ }
         }
-        const resume = () => { holdLoopRef.current = false; later(listenLoop, 300); };
+        const resume = () => { holdLoopRef.current = false; goOnRef.current(300); };
         let retried = false;
         pendingTts.current = (b64) => {
             if (b64) {
@@ -594,11 +598,21 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
         try { ws.send(JSON.stringify({ type: 'voice_call_speak', text: spoken })); }
         catch { pendingTts.current = null; resume(); }
         return true;
-    }, [ws, t, later, listenLoop, playAgentAudio]);
+    }, [ws, t, playAgentAudio]);
     // The task this call handed over was dropped, or not taken up at all: the second attempt
     // says the same, never that a result is there.
     const speakTaskDropped = useCallback(
         () => speakServerText(t('taskDropped'), t('taskDropped')), [speakServerText, t]);
+    // What the call does when nothing more is to be read out: say what is still due, else
+    // listen. While something is read out, or its voice is on the way, the due sentence waits
+    // for the end of that.
+    const goOn = useCallback((delay: number) => {
+        const due = dropDueRef.current && !holdLoopRef.current && !pendingTts.current;
+        if (due) dropDueRef.current = false;
+        if (!due || !speakTaskDropped()) later(listenLoop, delay);
+    }, [speakTaskDropped, later, listenLoop]);
+    goOnRef.current = goOn;
+    const doneReading = useCallback(() => { holdLoopRef.current = false; goOn(300); }, [goOn]);
 
     // WS replies for the call
     useEffect(() => {
@@ -650,6 +664,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 // agent - that is what actually entered the session.
                 const taskTurn = typeof data.delegatedTurnId === 'string' ? data.delegatedTurnId : '';
                 const taskLeft = leftTurnsRef.current.get(taskTurn);
+                if (taskLeft === true) dropDueRef.current = true;
                 if (data.delegated) {
                     if (taskLeft === undefined) {
                         useVoiceCallStore.getState().set({ mainTask: data.delegated, mainTurnId: taskTurn });
@@ -673,12 +688,9 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                         discardNextRef.current = true;
                         try { recNow.stop(); } catch { /* noop */ }
                     }
-                    playAgentAudio(data.audio, () => {
-                        holdLoopRef.current = false;
-                        if (taskLeft !== true || !speakTaskDropped()) later(listenLoop, 300);
-                    });
-                } else if (taskLeft !== true || !speakTaskDropped()) {
-                    later(listenLoop, 600);
+                    playAgentAudio(data.audio, doneReading);
+                } else {
+                    goOn(600);
                 }
             }
             else if (data.type === 'voice_call_started') {
@@ -732,7 +744,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 });
                 if (data.audio) {
                     holdLoopRef.current = true;
-                    playAgentAudio(data.audio, () => { holdLoopRef.current = false; later(listenLoop, 300); });
+                    playAgentAudio(data.audio, doneReading);
                 } else {
                     playEarcon('busy');
                     later(listenLoop, 1500);
@@ -798,7 +810,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
         ws.addEventListener('message', handler);
         return () => ws.removeEventListener('message', handler);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [active, ws, listenLoop, playAgentAudio, speakServerText, speakTaskDropped]);
+    }, [active, ws, listenLoop, playAgentAudio, speakServerText, speakTaskDropped, goOn, doneReading]);
 
     // Call start / teardown
     useEffect(() => {
@@ -807,6 +819,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
         // A call that ended while something was read out left the loop held.
         holdLoopRef.current = false;
         pendingTts.current = null;
+        dropDueRef.current = false;
         (async () => {
             try {
                 // echoCancellation is what makes barge-in possible: the browser

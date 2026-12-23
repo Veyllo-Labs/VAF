@@ -1377,9 +1377,10 @@ name the snapshot's digest.
   turns alone. `page.tsx` clears that chat's place (a turn that still waits reports its next
   one) and says for a moment that waiting messages were dropped. The text of a message this tab
   sent goes back into an empty message box, because the server stores a message only with its
-  answer; images that went with it do not. The loader and the stop button go only when no turn
-  of the chat is seen running (`agent_message_update`, `tool_update`) and no other message of
-  this tab waits. No bubble, no sound, no unread mark. The live call (`VoiceCallLayer.tsx`)
+  answer; images that went with it do not, and the notice says so as long as it stands, also
+  when a message without images is dropped after it. The loader and the stop button go only
+  when no turn of the chat is seen running (`agent_message_update`, `tool_update`) and no
+  other message of this tab waits. No bubble, no sound, no unread mark. The live call (`VoiceCallLayer.tsx`)
   acts on the turn of the task it handed over (`voice_call_reply.delegatedTurnId`) alone: it
   stops waiting and says that the task was dropped. `dropped: false`: a turn that ran; its
   `message_complete` came first, so nothing changes on screen, and a client that still waits

@@ -340,7 +340,8 @@ def _derive_or_empty(lane: str, user_scope_id, room_id: str) -> str:
 
 
 async def _room_invite_candidates(room, user_scope_id, *, is_admin: bool) -> dict:
-    """The accounts on this machine a member could invite, NAMES ONLY.
+    """The accounts on this machine a member could invite, NAMES ONLY, as the
+    `room_invite_candidates` frame the panel reads.
 
     Not the admin's user table: that carries email, role and 2FA state and is
     rightly admin-only. This answers one question - who is there to invite - with
@@ -356,7 +357,8 @@ async def _room_invite_candidates(room, user_scope_id, *, is_admin: bool) -> dic
     except Exception:
         directory = True
     if not directory and not is_admin:
-        return {"accounts": [], "directory": False}
+        return {"type": "room_invite_candidates", "roomId": room.room_id, "accounts": [],
+                "directory": False}
     # The directory the application registered (vaf/main.py), never the auth store
     # read from here - the same rule the allowlist resolver was built on. Off the
     # loop, because the harness's resolver may run a store lookup.
@@ -381,7 +383,8 @@ async def _room_invite_candidates(room, user_scope_id, *, is_admin: bool) -> dic
 
     def _standing():
         # Where each account stands with the room: role and invitation reads fold the
-        # room's files, so this runs on the room lane's threads (`_room_lane_pool`).
+        # room's files, so this runs on the room lane's threads (`_room_lane_pool`), and
+        # so does the sort and the frame around it.
         found = []
         for entry in rows:
             username, scope, active = (entry["username"], entry["user_scope_id"],
@@ -400,11 +403,11 @@ async def _room_invite_candidates(room, user_scope_id, *, is_admin: bool) -> dic
                     expires_at = float(pending.get("expires_at") or 0.0)
             found.append({"username": str(username), "online": scope in online,
                           "state": state, "expiresAt": expires_at})
-        return found
+        found.sort(key=lambda a: (a["state"] == "member", not a["online"], a["username"].lower()))
+        return {"type": "room_invite_candidates", "roomId": room.room_id, "accounts": found,
+                "directory": directory}
 
-    out = await asyncio.get_running_loop().run_in_executor(_room_lane_pool(), _standing)
-    out.sort(key=lambda a: (a["state"] == "member", not a["online"], a["username"].lower()))
-    return {"accounts": out, "directory": directory}
+    return await asyncio.get_running_loop().run_in_executor(_room_lane_pool(), _standing)
 
 
 def _room_actor(room, user_scope_id):
@@ -443,7 +446,7 @@ def _room_invitations(room, user_scope_id) -> list:
     ][:60]
 
 
-def _room_door_payload(room, row: dict) -> dict:
+def _room_door_payload(room, row: dict, ack: str = "") -> dict:
     """The room as an INVITEE sees it: the door, not the transcript.
 
     Same message type as the transcript so the browser opens it in the same place,
@@ -453,11 +456,13 @@ def _room_door_payload(room, row: dict) -> dict:
     the card says "3 members, among them Alice" and that much the inviter chose
     to reveal by inviting.
 
+    `ack` names the write this door answers (its `client_id`), as the transcript's does.
+
     Blocking file work: built on the room lane's threads (`_room_lane_pool`).
     """
     labels = room.labels()
     members = room.members()
-    return {
+    frame = {
         "type": "room_transcript",
         "room": {
             "id": row.get("id") or f"room:{room.room_id}",
@@ -488,6 +493,9 @@ def _room_door_payload(room, row: dict) -> dict:
         },
         "messages": [],
     }
+    if ack:
+        frame["ack"] = ack
+    return frame
 
 
 async def _send_room_door(websocket, room, row: dict) -> None:
@@ -560,7 +568,7 @@ async def _send_room_transcript(websocket, room, user_scope_id: Optional[str],
         # viewer who is only invited gets the door; anybody else gets nothing.
         if _room_actor(room, user_scope_id) is None:
             if row.get("invited"):
-                return _room_door_payload(room, row), ""
+                return _room_door_payload(room, row, ack), ""
             return None, ""
         entries = room.transcript()[-ROOM_TRANSCRIPT_LIMIT:]
         members, labels, hosts = room.members(), room.labels(), room.host_peers()
@@ -647,7 +655,7 @@ async def _send_room_transcript(websocket, room, user_scope_id: Optional[str],
         except Exception:
             typing = []
             read_positions = []
-        return {
+        frame = {
             "type": "room_transcript",
             "room": {
                 "id": row.get("id") or f"room:{room.room_id}",
@@ -807,15 +815,17 @@ async def _send_room_transcript(websocket, room, user_scope_id: Optional[str],
                 # (and in `vaf a2a log`) where an audit can find it.
                 if e["kind"] != "ping"
             ],
-        }, acting
+        }
+        if ack:
+            # The write this view answers (its `client_id`): the page settles that write by
+            # it. Stored last, after the messages, where the page has always found it.
+            frame["ack"] = ack
+        return frame, acting
 
     loop = asyncio.get_running_loop()
     payload, acting = await loop.run_in_executor(_room_lane_pool(), _build)
     if payload is None:
         return
-    if ack:
-        # The write this view answers (its `client_id`): the page settles that write by it.
-        payload = {**payload, "ack": ack}
     live_keys = _ROOM_KEYS_TYPING.get(room.room_id)
     if live_keys is not None:
         for peer in set(typing_seen) - set(typing_keys):
@@ -6061,7 +6071,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             if wanted not in member_room_ids(user_scope_id):
                                 return None
                             room = Room.open(wanted)
-                            return [
+                            return {"type": "room_task_history", "roomId": wanted, "tasks": [
                                 {"id": t["id"], "title": t["title"], "status": t["status"],
                                  "assignee": t["assignee_label"],
                                  "requester": t["requester_label"],
@@ -6069,18 +6079,17 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                  "reports": t["reports"],
                                  "started": t["created_ts"], "ts": t["updated_ts"]}
                                 for t in room.tasks()
-                            ][:400]
+                            ][:400]}
 
-                        history = await asyncio.get_running_loop().run_in_executor(
+                        frame = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _history)
-                        if history is None:
+                        if frame is None:
                             await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                     except Exception as _hist_err:
                         log("API", f"room_task_history failed: {_hist_err}")
-                        history = []
-                    await websocket.send_json({"type": "room_task_history",
-                                               "roomId": wanted, "tasks": history})
+                        frame = {"type": "room_task_history", "roomId": wanted, "tasks": []}
+                    await websocket.send_json(frame)
 
                 elif type == "open_room":
                     # A room is NOT a session and must never reach the session loader:
@@ -6128,18 +6137,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     try:
                         from vaf.core.app_link import room as app_room
-                        payload = await asyncio.to_thread(app_room.view, user_scope_id)
-                        if not payload["room"]["appRoom"]["devices"]:
+                        _app_view = await asyncio.to_thread(app_room.view, user_scope_id)
+                        if not _app_view["room"]["appRoom"]["devices"]:
                             await websocket.send_json(error_frame("app_not_paired", "No Veyllo App is paired", command=type))
                             continue
-                        await websocket.send_json({"type": "room_transcript", **payload})
+                        await websocket.send_json({"type": "room_transcript", **_app_view})
                         # Read up to the newest line of what was SENT, after it went out: a
                         # line arriving meanwhile stays new. A move tells the account's screens
                         # (the row's count); the poll that follows moves nothing more. A
                         # request with "seen": false only looks (the page checking whether a
                         # line it gave up on arrived, maybe while another chat is open), and
                         # marks nothing read that the person has not seen.
-                        newest = max((float(m.get("ts") or 0) for m in payload["messages"]),
+                        newest = max((float(m.get("ts") or 0) for m in _app_view["messages"]),
                                      default=0.0)
                         if cmd.get("seen", True) is not False and await asyncio.to_thread(
                                 app_room.mark_seen, user_scope_id, newest):
@@ -6482,13 +6491,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                         if type == "room_invite_candidates":
                             _role = manager.connection_roles.get(websocket)
-                            await websocket.send_json({
-                                "type": "room_invite_candidates",
-                                "roomId": room.room_id,
-                                **(await _room_invite_candidates(
-                                    room, user_scope_id,
-                                    is_admin=is_admin_identity(_role, user_scope_id))),
-                            })
+                            await websocket.send_json(await _room_invite_candidates(
+                                room, user_scope_id,
+                                is_admin=is_admin_identity(_role, user_scope_id)))
                             continue
 
                         if type == "invite_account":

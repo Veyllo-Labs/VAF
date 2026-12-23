@@ -398,8 +398,8 @@ _ENGINE = ("Not from this terminal yet. Switch the engine or the local model in 
            "Settings, AI & Model.")
 _CONTEXT = ("Not from this terminal yet. The browser shows it: open this chat there and click "
             "the tokens line at the message box.")
-_RESTORE = ("Not from this terminal yet. Nothing is lost: the service keeps every message of "
-            "this chat.")
+_RESTORE = ("Not from this terminal yet. The service keeps every message of this chat, but once "
+            "the context was shortened, the agent goes on with the shortened one.")
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
 # The member, a call of it, and the sentence it answers.
 _UNPORTED = {

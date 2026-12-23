@@ -17,6 +17,7 @@ only its presentation in the full-screen app, and its two callers are VAF's own 
 Import-light: no textual, no agent; what a command needs is imported when it runs.
 """
 import logging
+import os
 import threading
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,15 @@ def emit_optional(events, name: str, *args) -> None:
             logger.debug("event %s failed", name, exc_info=True)
 
 
+def start_folder() -> str:
+    """The folder this terminal runs in, or "" once it was deleted: asking for it raises then,
+    and on the app's thread that would end the app."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return ""
+
+
 def capture_problem(manager) -> str:
     """Why this machine cannot record now and what helps, or "". `ensure_stt_capture`, not a
     bare `stt_mic` read: with the docker engine the constructor skips the microphone, and the
@@ -44,7 +54,7 @@ def capture_problem(manager) -> str:
                if importlib.util.find_spec(module) is None]
     if missing:
         return (f"Voice input needs {' and '.join(missing)}, not installed here. Run "
-                '`pip install "vaf[speech]"`, then start `vaf run` again.')
+                '`pip install "vaf[speech]"`, then start the terminal again.')
     return ("No microphone found on this machine. Connect one, or pick another under "
             "Settings › Voice.")
 
@@ -256,14 +266,18 @@ class LocalCommands:
         read = self._export_source()
 
         def _run():
-            import os
             from pathlib import Path
             try:
                 fmt = "json" if str(path).lower().endswith(".json") else "markdown"
-                target = Path(os.path.abspath(Path(str(path)).expanduser()))
-                problem = (f"{target} is a folder; give a file name" if target.is_dir() else
-                           "" if target.parent.is_dir() else
-                           f"the folder {target.parent} does not exist")
+                target = Path(str(path)).expanduser()
+                if not target.is_absolute() and not start_folder():
+                    problem = ("the folder this terminal was started in no longer exists; "
+                               "give a whole path")
+                else:
+                    target = Path(os.path.abspath(target))
+                    problem = (f"{target} is a folder; give a file name" if target.is_dir()
+                               else "" if target.parent.is_dir()
+                               else f"the folder {target.parent} does not exist")
                 if problem:
                     self.events.event_note("Export", f"failed: {problem}", "error")
                     return

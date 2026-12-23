@@ -329,7 +329,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Voice input in the terminal app says what is missing when it cannot record (the package and
   its install command, or the microphone) instead of "no speech detected". `/export` names the
   whole path of the file, and says in plain words when the folder does not exist or the path is
-  a folder. Questions and menus wrap on a terminal narrower than 64 columns.
+  a folder. Questions and menus wrap on a terminal narrower than 64 columns. Typing `@` no
+  longer ends the app when the folder it was started in was deleted.
 
 ### Fixed
 

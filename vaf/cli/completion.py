@@ -47,11 +47,14 @@ def quick_paths() -> dict:
         "videos": str(home / "Videos"),
         "music": str(home / "Music"),
         "home": str(home),
-        ".": str(Path.cwd()),
-        "./": str(Path.cwd()) + os.sep,
-        "..": str(Path.cwd().parent),
-        "../": str(Path.cwd().parent) + os.sep,
     }
+    try:
+        here = Path.cwd()
+    except OSError:
+        pass                    # the folder was deleted under the terminal: no such paths
+    else:
+        paths.update({".": str(here), "./": str(here) + os.sep,
+                      "..": str(here.parent), "../": str(here.parent) + os.sep})
     if sys.platform == "win32":
         for letter in "CDEFGH":
             drive = f"{letter}:"

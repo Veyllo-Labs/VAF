@@ -412,10 +412,12 @@ stores:
   written it says so instead, before its question and again when it runs, since the reply may
   be writing there. That counts the chat on screen and every chat this terminal sent a message
   in, so a reply that `clear` left behind too, which is named with its chat. Named boundary: a
-  reply started elsewhere in a chat that is not on screen, and a sub-agent that works on after
-  its reply has ended, are not seen. When the connection ended while a reply was being written,
-  the question says that the reply may still be writing there: the service goes on without this
-  terminal, which never hears the end.
+  reply started elsewhere in a chat that is not on screen, a sub-agent that works on after
+  its reply has ended, and a reply that starts while the files are being rolled back, are not
+  seen. When the connection ended while a reply was being written, or its chat was deleted
+  meanwhile (the chat list no longer has it), nothing is waited for and the question says that
+  the reply may still be writing there: the service goes on, and this terminal never hears the
+  end. Once the start folder itself was deleted, `undo` says so instead of asking.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
   note adds "The reply being written is not in it yet." while one runs, and a new chat says
@@ -434,7 +436,7 @@ with the rows, groups and audiences of the in-process list (`describe_entries` i
 `clear` opens a new chat, because an empty context is what a new chat has. Its question and its
 note say so, and that the chat before stays in the sessions panel (one nobody wrote in is
 removed, as always when it is left). A reply still running goes on in the old chat, which the
-note says too. Until the service has opened the new chat nothing on screen changes, so a switch it
+note says too. After the connection ended it says that instead of asking. Until the service has opened the new chat nothing on screen changes, so a switch it
 does not answer leaves everything as it was.
 
 **Stopping the reply.** esc on the main screen and `/interrupt` send the service's
@@ -485,7 +487,7 @@ answers its own sentence before anything else, a picker or a confirmation questi
 |---|---|
 | `model`, and AI Provider and API Model in Settings | Not from this terminal yet. Switch the provider or the model in the browser: Settings, AI & Model. |
 | `context` | Not from this terminal yet. The browser shows it: open this chat there and click the tokens line at the message box. |
-| `restore` | Not from this terminal yet. Nothing is lost: the service keeps every message of this chat. |
+| `restore` | Not from this terminal yet. The service keeps every message of this chat, but once the context was shortened, the agent goes on with the shortened one. |
 | `halt` | Nothing speaks in this terminal while it is attached to the VAF service. |
 
 The engine and local-model rows of Settings say "Not from this terminal yet. Switch the engine

@@ -307,7 +307,7 @@ def test_voice_that_cannot_record_says_what_is_missing(lane, microphone, monkeyp
     assert _until(lambda: lane.events.of("voice_done"))
     assert lane.events.of("voice_done") == [(None, {
         "package": 'Voice input needs pyaudio, not installed here. Run `pip install '
-                   '"vaf[speech]"`, then start `vaf run` again.',
+                   '"vaf[speech]"`, then start the terminal again.',
         "device": "No microphone found on this machine. Connect one, or pick another under "
                   "Settings › Voice."}[missing])]
     assert microphone.heard == 0
@@ -420,6 +420,105 @@ def test_undo_after_a_connection_lost_mid_reply_says_the_reply_may_go_on(boot): 
     assert warning in bridge.command_question("undo")
 
 
+def test_undo_does_not_wait_for_a_reply_whose_chat_was_deleted(boot, folder):  # noqa: F811
+    """A chat deleted in the browser mid-reply: the service sends its end to nobody, and the
+    chat list is all that says so. `undo` is free again, and its question says that the reply
+    may still be writing. MUTATION: keep the messages of a chat that left the list - red."""
+    bridge, _events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("a long task")
+    bridge.clear_conversation()
+    assert _until(lambda: bridge._shown_id == boot.service.new_id)
+    assert "A reply is being written" in bridge.command_refusal("undo")
+    del boot.service.chats[CHAT]
+    boot.service.push({"type": "session_list", "sessions": boot.service.rows()})
+    assert _until(lambda: bridge.command_refusal("undo") == "")
+    assert bridge.command_question("undo").endswith(
+        " A chat was deleted while its reply was being written; it may still be writing there.")
+
+
+def test_a_deleted_chat_on_screen_still_counts_until_it_is_left(boot):  # noqa: F811
+    """While it is on screen its frames still arrive, so its reply is waited for; left, no end
+    comes any more. MUTATION: drop it while on screen; look only when a list arrives - red."""
+    bridge, _events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("a long task")
+    del boot.service.chats[CHAT]
+    boot.service.push({"type": "session_list", "sessions": boot.service.rows()})
+    boot.service.push({"type": "chat_queued", "sessionId": "none", "turnId": "x"})
+    assert _until(lambda: not bridge._rows)
+    assert bridge.busy
+    bridge.new_session()
+    assert _until(lambda: bridge._shown_id == boot.service.new_id)
+    assert bridge.command_refusal("undo") == ""
+
+
+def test_a_chat_no_list_ever_showed_is_not_taken_for_deleted(boot):  # noqa: F811
+    """The list leaves out some chats (a messenger's), which are no deleted ones. MUTATION:
+    take every chat missing from the list for deleted - red."""
+    bridge, _events = boot.run(CHAT)
+    bridge._listed.clear()
+    del boot.service.chats[CHAT]
+    _start(bridge)
+    bridge.submit_turn("a long task")
+    bridge.new_session()
+    assert _until(lambda: bridge._shown_id == boot.service.new_id)
+    assert "A reply is being written" in bridge.command_refusal("undo")
+
+
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows does not delete a folder a process runs in")
+def test_a_deleted_start_folder_never_ends_the_app(attached_app, tmp_path,  # noqa: F811
+                                                   monkeypatch):
+    """The folder the terminal was started in was deleted: `undo` says so before its question,
+    `export` with a relative path too, a whole path still works, and typing `@` completes.
+    Asked for without a guard, the folder raised on the app's thread and ended the app.
+    MUTATION: ask for the folder with no guard in `start_folder` or in the completion; let
+    the export meet the system's own error - red."""
+    from vaf.cli.commands import parse
+    from vaf.cli.tui_app.widgets import CompletionPopup, EventNote, PromptBox
+    app, bridge = attached_app.app, attached_app.bridge
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.run_command(parse("/undo"))
+        assert await _settle(pilot, lambda: any(
+            "The folder this terminal was started in no longer exists; there is nothing to "
+            "undo." in n for n in _notes(app)))
+        assert not _question(app)
+        assert bridge.command_question("undo").startswith("Undo the last snapshot? ")
+        app.run_command(parse("/export chat.md"))
+        assert await _settle(pilot, lambda: any(
+            "no longer exists; give a whole path" in str(n.render())
+            for n in app.query(EventNote)))
+        await pilot.press("@")
+        assert await _settle(pilot, lambda: app.query_one(CompletionPopup).is_open)
+        await pilot.press("x", "tab")
+        await pilot.pause()
+        assert app.query_one("#promptbox", PromptBox).text.startswith("@x")
+    _run(app, drive)
+
+
+def test_clear_after_the_connection_ended_refuses_before_its_question(attached_app):  # noqa: F811
+    """MUTATION: ask first - red."""
+    from vaf.cli.commands import parse
+    from vaf.cli.tui_app.service_bridge import CLOSED_NOTE
+    app, service, bridge = attached_app.app, attached_app.service, attached_app.bridge
+
+    async def drive(pilot):
+        assert await _settle(pilot, lambda: _users(app) == 1)
+        service.close()
+        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 1)
+        app.run_command(parse("/clear"))
+        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 2)
+        assert not _question(app) and _users(app) == 1
+    _run(app, drive)
+
+
 def test_a_command_behind_another_says_so_and_keeps_its_chat(boot, stored_chat,  # noqa: F811
                                                              tmp_path):
     """An export given in one chat writes that chat, also when it had to wait and another one
@@ -473,6 +572,23 @@ def test_attached_export_writes_the_stored_chat(boot, stored_chat, tmp_path):  #
                            "yet.",) in events.of("system_note"))
     assert json.loads(as_json.read_text(encoding="utf-8"))["id"] == CHAT
     assert (stored_chat.read_bytes(), stored_chat.stat().st_mtime_ns) == before
+
+
+def test_an_export_that_waited_says_what_is_true_when_it_ran(boot, stored_chat,  # noqa: F811
+                                                              tmp_path):
+    """The reply ended while the export waited behind another command: the note does not say
+    that it is missing. MUTATION: ask whether a reply runs when the command is given - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("and now?")
+    target = tmp_path / "chat.md"
+    with bridge._local_lock:
+        bridge.export_session(str(target))
+        assert _until(lambda: any("This runs once" in n[0] for n in events.of("system_note")))
+        boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "done"})
+        assert _until(lambda: not bridge.busy)
+    assert _until(lambda: any("Exported to:" in n[0] for n in events.of("system_note")))
+    assert (f"Exported to: {target}",) in events.of("system_note")
 
 
 def test_an_export_that_cannot_write_says_why(boot, stored_chat, tmp_path,  # noqa: F811
@@ -667,6 +783,27 @@ def test_a_tool_list_that_never_comes_says_so(boot, monkeypatch):  # noqa: F811
         "source": "Router", "message": "after it", "level": "info"}})
     assert _until(lambda: ("Router", "after it", "info") in events.of("event_note"))
     assert events.of("tool_rows") == []
+
+
+def test_an_answered_tool_list_does_not_end_the_next_wait(boot):  # noqa: F811
+    """`tools` answered, then `tools` again: the first request's timer is cancelled with its
+    answer, and one that had run out by then (a cancel does not stop it any more) ends its own
+    request only. MUTATION: do not cancel the timer; let it end any request - red."""
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("get_tools")
+    _start(bridge)
+    bridge.show_tools()
+    first = bridge._tools_wait["timer"]
+    boot.service.push({"type": "tools_list", "tools": _TOOLS})
+    assert _until(lambda: len(events.of("tool_rows")) == 1)
+    assert first.finished.is_set()
+    bridge.show_tools()
+    second = bridge._tools_wait
+    first.function(*first.args)
+    assert bridge._tools_wait is second is not None
+    assert not any("did not answer" in n[0] for n in events.of("system_note"))
+    boot.service.push({"type": "tools_list", "tools": _TOOLS})
+    assert _until(lambda: len(events.of("tool_rows")) == 2)
 
 
 def test_one_tool_list_at_a_time(boot):  # noqa: F811

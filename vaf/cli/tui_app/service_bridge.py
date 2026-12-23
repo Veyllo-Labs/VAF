@@ -47,8 +47,8 @@ NAMED BOUNDARIES (part 1 of the attach lane):
 - `clear` opens a new chat; in process it empties the agent's context and keeps the chat.
 - `undo` acts in the folder this terminal was started in, not in the service's, and waits for
   the end of a reply of any chat this terminal sent one in, which may be writing there. It does
-  not see a reply started elsewhere in a chat that is not on screen, nor a sub-agent that works
-  on after its reply ended.
+  not see a reply started elsewhere in a chat that is not on screen, a sub-agent that works
+  on after its reply ended, nor a reply that starts while the files are being rolled back.
 - `export` writes what the service has stored; it stores an exchange when its turn ends, so a
   reply being written is not in the file, and the note says so.
 - `repair` does not see a backup or a repair started in the browser: that lock
@@ -120,12 +120,11 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.cli.tui_app.local_commands import (
-    LocalCommands, NothingToExport, check_microphone, emit_optional as _optional)
+    LocalCommands, NothingToExport, check_microphone, emit_optional as _optional, start_folder)
 
 logger = logging.getLogger(__name__)
 
@@ -136,8 +135,8 @@ ENGINE_NOTE = ("Not from this terminal yet. Switch the engine or the local model
                "browser: Settings, AI & Model.")
 CONTEXT_NOTE = ("Not from this terminal yet. The browser shows it: open this chat there and "
                 "click the tokens line at the message box.")
-RESTORE_NOTE = ("Not from this terminal yet. Nothing is lost: the service keeps every message "
-                "of this chat.")
+RESTORE_NOTE = ("Not from this terminal yet. The service keeps every message of this chat, but "
+                "once the context was shortened, the agent goes on with the shortened one.")
 HALT_NOTE = "Nothing speaks in this terminal while it is attached to the VAF service."
 UNDO_BUSY_NOTE = "A reply is being written; undo once it has ended (esc stops it)."
 CLEARED_NOTE = "Started a new chat with an empty context."
@@ -145,7 +144,11 @@ CLEARED_KEPT_NOTE = " The one before stays in the sessions panel (ctrl+s)."
 CLEARED_RUNNING_NOTE = " Its reply goes on there."
 CLEAR_QUESTION = "Open a new chat with an empty context?"
 CLEAR_KEPT_QUESTION = " This chat stays in the sessions panel (ctrl+s)."
+UNDO_FOLDER_GONE_NOTE = ("The folder this terminal was started in no longer exists; there is "
+                         "nothing to undo.")
 UNDO_CUT_OFF_NOTE = (" The connection ended while a reply was being written; it may still be "
+                     "writing there.")
+UNDO_DELETED_NOTE = (" A chat was deleted while its reply was being written; it may still be "
                      "writing there.")
 LOCAL_WAIT_NOTE = "This runs once the `undo` or `export` before it has finished."
 NOTHING_STORED_NOTE = "Nothing to export yet: no message of this chat is stored."
@@ -464,13 +467,15 @@ class ServiceBridge(LocalCommands):
         self._shown_gate_id = ""
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
-        # The wait for a tool list this terminal asked for. The service also sends one on its
-        # own, at the connect: only one asked for opens the overlay.
-        self._tools_wait: Optional[threading.Timer] = None
+        # The open request for the tool list, with its timer. The service also sends a list on
+        # its own, at the connect: only one asked for opens the overlay.
+        self._tools_wait: Optional[Dict[str, Any]] = None
         self._local_lock = threading.Lock()
-        # Whether the connection ended while a reply was being written: nothing says any more
-        # when that reply ends.
-        self._cut_off = False
+        # What the question before `undo` adds once nothing says any more when a reply ends:
+        # the connection ended, or its chat was deleted, while it was being written.
+        self._undo_warning = ""
+        # Every chat a list has shown: one of them that a later list lacks was deleted.
+        self._listed: set = set()
         # The chat switches the service has not answered, in the order they were sent. The
         # service handles one connection's frames in order, so the answers come in that order,
         # also the late answer of a switch whose wait ran out (`expired`). A switch is matched
@@ -571,7 +576,8 @@ class ServiceBridge(LocalCommands):
         self._closed = True
         self._take_tools_wait()
         with self._lock:
-            self._cut_off = bool(self._unfinished or self._running_seen)
+            if self._unfinished or self._running_seen:
+                self._undo_warning = UNDO_CUT_OFF_NOTE
             for kept in (self._unfinished, self._running_seen, self._stops, self._drop_told,
                          self._drop_due):
                 kept.clear()
@@ -584,6 +590,7 @@ class ServiceBridge(LocalCommands):
         kind = frame.get("type")
         if kind == "session_list":
             self._rows = panel_rows(frame.get("sessions"))
+            self._drop_deleted()
             if not booting:
                 self._check_rename()
             if self._list_wanted and not booting:
@@ -657,6 +664,7 @@ class ServiceBridge(LocalCommands):
             # seen, and a stop or a note waiting for its bubble is no longer waited for.
             self._forget_view(str(previous.id))
             self._remove_if_untouched(previous.id)
+            self._drop_deleted()
         self._match_history(sid, frame.get("isActive"), messages)
         entries = self.transcript_entries()
         _optional(self.events, "session_switched", sid, len(messages))
@@ -673,6 +681,22 @@ class ServiceBridge(LocalCommands):
             self.events.system_note(f"{_chat_label(name, sid)} opened after all")
         if request["cleared"]:
             self.events.system_note(CLEARED_NOTE + left)
+
+    def _drop_deleted(self) -> None:
+        """This terminal's messages in a chat that was deleted, here or in the browser, have
+        ended for it: the service sends the end of a turn to the owner of a stored chat, so
+        none comes any more. A deletion is told by the chat list alone. Not for the chat on
+        screen, whose frames still arrive."""
+        shown = {str(r.get("id")) for r in self._rows}
+        self._listed |= shown
+        with self._lock:
+            gone = [(sid, list(mine)) for sid, mine in self._unfinished.items()
+                    if sid in self._listed and sid not in shown
+                    and sid != str(self.session.id)]
+        for sid, clients in gone:
+            for client in clients:
+                self._end_message(sid, client)
+            self._undo_warning = UNDO_DELETED_NOTE
 
     def _forget_view(self, sid: str) -> None:
         with self._lock:
@@ -1480,23 +1504,30 @@ class ServiceBridge(LocalCommands):
         with self._state_lock:
             if self._tools_wait is not None:
                 return
-            wait = self._tools_wait = threading.Timer(TOOLS_TIMEOUT_S, self._tools_unanswered)
-        wait.daemon = True
-        wait.name = "vaf-attach-tools"
-        wait.start()
+            request = self._tools_wait = {"timer": None}
+            waiter = threading.Timer(TOOLS_TIMEOUT_S, self._tools_unanswered, args=(request,))
+            waiter.daemon = True
+            waiter.name = "vaf-attach-tools"
+            request["timer"] = waiter
+        waiter.start()
         if not self._send("get_tools"):
             self._take_tools_wait()
 
-    def _take_tools_wait(self) -> bool:
-        """The request for the tool list is over; whether there was one."""
+    def _take_tools_wait(self, request: Optional[Dict[str, Any]] = None) -> bool:
+        """The open request for the tool list is over (with `request`, only when it is that
+        one); whether it was."""
         with self._state_lock:
-            wait, self._tools_wait = self._tools_wait, None
-        if wait is not None:
-            wait.cancel()
-        return wait is not None
+            wait = self._tools_wait
+            if wait is None or (request is not None and wait is not request):
+                return False
+            self._tools_wait = None
+        self._cancel_timer(wait)
+        return True
 
-    def _tools_unanswered(self) -> None:
-        if self._take_tools_wait():
+    def _tools_unanswered(self, request: Dict[str, Any]) -> None:
+        # Its own request only: a timer that already ran out while the answer was read is not
+        # cancelled any more, and another request may be open by now.
+        if self._take_tools_wait(request):
             self.events.system_note(TOOLS_UNANSWERED_NOTE)
 
     def _on_tools(self, frame) -> None:
@@ -1530,17 +1561,19 @@ class ServiceBridge(LocalCommands):
         threading.Thread(target=_run, daemon=True, name="vaf-attach-local").start()
 
     def _undo_place(self) -> str:
-        return f" in {Path.cwd()}"
+        folder = start_folder()
+        return f" in {folder}" if folder else ""
 
     def _export_source(self):
         """The chat the person sees when the command is given, read from the store: this
         bridge keeps only what the frames showed. Read without taking it over
         (`restore_state`, `repoint`)."""
         sid = self._shown_id
-        running = self._turn_running_in(sid)
 
         def _read():
             from vaf.core.session import SessionManager
+            # Asked now: the reply may have ended while another command ran before this one.
+            running = self._turn_running_in(sid)
             manager = SessionManager()
             try:
                 chat = manager.load(sid, restore_state=False, repoint=False)
@@ -1572,7 +1605,11 @@ class ServiceBridge(LocalCommands):
     def command_refusal(self, word: str) -> str:
         """Why the command `word` cannot run now, or "": asked by the app before anything
         else, a confirmation question or a picker included."""
+        if word == "clear" and self._closed:
+            return CLOSED_NOTE
         if word == "undo":
+            if not start_folder():
+                return UNDO_FOLDER_GONE_NOTE
             # A reply of any chat may be writing the same files; one left by `clear` or a
             # switch goes on in the service.
             with self._lock:
@@ -1590,7 +1627,7 @@ class ServiceBridge(LocalCommands):
         says: the folder is this terminal's own, and `clear` opens another chat."""
         if word == "undo":
             return (f"Undo the last snapshot{self._undo_place()}? Files there are rewritten."
-                    + (UNDO_CUT_OFF_NOTE if self._cut_off else ""))
+                    + self._undo_warning)
         if word == "clear":
             return CLEAR_QUESTION + (
                 "" if str(self.session.id) in self._husks else CLEAR_KEPT_QUESTION)

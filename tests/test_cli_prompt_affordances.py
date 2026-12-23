@@ -84,6 +84,18 @@ def test_quick_paths_cover_the_usual_places():
         assert key in paths
 
 
+def test_an_at_completes_after_the_folder_was_deleted(monkeypatch):
+    """The folder the terminal was started in is gone: the other quick paths are still offered.
+    Raised, it ended the full-screen app at the first `@`. MUTATION: ask for the folder with
+    no guard - red."""
+    def _gone(*_a):
+        raise FileNotFoundError(2, "No such file or directory")
+    monkeypatch.setattr(os, "getcwd", _gone)
+    monkeypatch.setattr(Path, "cwd", classmethod(_gone))
+    assert "." not in quick_paths()
+    assert "~ -> " + str(Path.home()) in [c.label for c in complete("@")]
+
+
 def test_a_plain_message_completes_nothing():
     """This is a chat prompt first: completion must not fire on prose."""
     assert complete("what is the weather") == []

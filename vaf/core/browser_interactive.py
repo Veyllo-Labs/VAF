@@ -85,9 +85,11 @@ def lease_state(status: str, reason: str = "", *, saving: object = False,
 
     Only `_payload` and `_agent_payload` pass `stream_path`: the ticket in it is the
     capability to see the browser, and those two mint it from the lease or the run's watch
-    grant they are handed. The guard pins that keyword and the named grant, not who receives
-    the state; that is pinned by the byte tests of every lease state and of the server's direct
-    reply. Deliberately no scope, session or owner argument, so a refusal cannot name who
+    grant they are handed. The guard pins that keyword and that a grant other than None is
+    named, not which one: a grant read from the manager's current state (`self._lease`,
+    `self._agent_stream`, or a local bound to them) passes it too. Who receives the state is
+    pinned only by the byte tests of every lease state and of the server's direct reply.
+    Deliberately no scope, session or owner argument, so a refusal cannot name who
     holds the browser.
 
     Not on the facade: every producer is inside VAF (the lease manager and the web server's

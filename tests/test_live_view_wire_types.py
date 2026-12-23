@@ -703,12 +703,14 @@ def _interactive_keys() -> set:
     mints from (`lease=` on an `active` state, the stream of a watch state), because without one
     they read the current holder's; (g) `_bi_result` is the lease manager's verdict, as the
     start's executor function or the stop's lambda returns it. Named boundaries: (f) pins the
-    keyword and the named grant, not who receives the ticket (a refusal handed
-    `self._payload("active", lease=prev)` passes it); who receives one is carried by the byte
-    pins (tests/test_browser_interactive.py `test_every_lease_state_keeps_its_bytes` and the
-    direct reply's in tests/test_live_view_server.py). The receiver of `.start`/`.stop` in (g)
-    is not type-checked. MUTATIONS: `return self._payload("active")` at the other_user refusal
-    - red (f); a literal state with
+    keyword and that the grant is no literal None, not which grant it names or who receives the
+    ticket: a refusal handed `self._payload("active", lease=prev)`, or any grant read from the
+    manager's current state (`self._lease`, `self._agent_stream`, or a local bound to them),
+    passes it; who receives one is carried only by the byte pins
+    (tests/test_browser_interactive.py `test_every_lease_state_keeps_its_bytes` and the direct
+    reply's in tests/test_live_view_server.py). The receiver of `.start`/`.stop` in (g) is not
+    type-checked. MUTATIONS: `return self._payload("active")` at the other_user refusal - red
+    (f); `lease=None` there, or `self._agent_payload(None)` - red (f); a literal state with
     `"owner": scope` back at the other_user refusal - red (d); a literal state in
     vaf/core/browser_pool.py - red (e); `state["x"] = 1` in the builder - red; decorate
     `lease_state` - red; `payload["saving"] = True` in `stop` - red (d);
@@ -799,19 +801,22 @@ def _interactive_keys() -> set:
     assert not ticket, (
         f"lease_state is handed a stream path (or a ** spread) at {ticket}; only _payload and "
         "_agent_payload mint the ticket the path carries")
-    # A minting call names its grant: without one, _payload("active") and _agent_payload()
-    # read the manager's current lease or watch grant, whoever holds it.
+    # A minting call names its grant: without one, or with a literal None, _payload("active")
+    # and _agent_payload() read the manager's current lease or watch grant, whoever holds it.
+    def _none(node) -> bool:
+        return isinstance(node, ast.Constant) and node.value is None
+
     unnamed = []
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr in ("_payload", "_agent_payload")):
             continue
         if node.func.attr == "_agent_payload":
-            named = len(node.args) == 1 and not node.keywords
+            named = len(node.args) == 1 and not node.keywords and not _none(node.args[0])
         else:
             status = node.args[0] if node.args else None
             named = not (isinstance(status, ast.Constant) and status.value == "active") or any(
-                kw.arg == "lease" for kw in node.keywords)
+                kw.arg == "lease" and not _none(kw.value) for kw in node.keywords)
             named = named and isinstance(status, ast.Constant)
         if not named:
             unnamed.append(f"line {node.lineno}: {ast.unparse(node)[:80]}")

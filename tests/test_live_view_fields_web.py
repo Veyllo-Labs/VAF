@@ -43,11 +43,21 @@ MUTATIONS, each turns the named case red:
 - render every value type as `WireValue` -> the four `value_*` error cases and
   `value_shape_wrong`;
 - drop the `| null` of a value type -> `value_null`;
-- render a literal union as `string` -> `value_literal`.
+- render a literal union as `string` -> `value_literal`;
+- declare `fileTree`, `git` and `entries` as `list` and `dict` again (vaf/core/progress.py) and
+  regenerate -> `view_element_stray`, `view_object_stray`, `view_object_unguarded`,
+  `view_list_unguarded` and `view_element_wrong_type`.
 
 The `value_*` cases prove a declared value is read as its type: a number read as text or with a
 text method, a value that may be null read as a plain number and a status VAF never sends each
 fail to compile (TS2322, TS2339, TS2322, TS2367), and a read on an undeclared frame stays open.
+
+The `view_*` cases do the same for the objects inside a live view: a key VAF does not send, in a
+list's element or in one object (TS2339), an unguarded read of an object that may be null
+(TS18049) or of a list that may be absent (TS18048), a number read as text, a section title that
+may be null read as text (TS2322) and a drive kind VAF never sends (TS2367).
+
+The last test renders the Sub-Agent window itself, with React's server renderer.
 
 `DeclaredShape<'<shape>', {...}>` types an object the page stores whole (the room view and its
 parts): exactly the shape's fields, each optional or not as the page needs. The `shape_*` cases
@@ -208,6 +218,36 @@ def _value_cases() -> dict:
     return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
 
 
+def _view_cases() -> dict:
+    """Case name -> (TypeScript source, the diagnostic codes it must give)."""
+    def of(kind: str, body: str) -> str:
+        return f"if (data.type === '{kind}') {{ {body} }}\n"
+
+    cases = {
+        "view_element_exact": (
+            of("coder_state", "show([data.git?.commits?.[0]?.sha, data.guards?.[0]?.loop]); "
+               "(data.tasks ?? []).map(t => { const title: string = t.title; show(title); });"),
+            []),
+        "view_element_stray": (
+            of("coder_state", "(data.fileTree ?? []).map(x => show(x.bytes));")
+            + of("librarian_state", "(data.entries ?? []).map(e => show(e.gd));"), [2339, 2339]),
+        "view_object_stray": (of("coder_state", "show(data.git?.head);"), [2339]),
+        "view_object_unguarded": (
+            of("coder_state", "show(data.git.branch);"), [18049]),
+        "view_list_unguarded": (of("coder_state", "show(data.git?.commits.length);"), [18048]),
+        "view_element_wrong_type": (
+            of("librarian_state", "(data.entries ?? []).map(e => "
+               "{ const s: string = e.sizeBytes; show(s); });"), [2322]),
+        "view_element_null": (
+            of("document_state", "(data.sections ?? []).map(s => "
+               "{ const t: string = s.title; show(t); });"), [2322]),
+        "view_element_literal": (
+            of("librarian_state", "(data.drives ?? []).map(d => show(d.kind === 'usb'));"),
+            [2367]),
+    }
+    return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
+
+
 def _view_type(invited: str) -> str:
     """A state type of the whole room object, its two object fields typed by declared shapes."""
     from vaf.harness.ws_protocol import PAYLOAD_SHAPES, SHAPE_NESTED
@@ -262,6 +302,7 @@ def diagnostics(tmp_path_factory) -> dict:
     sources.update({name: source for name, (source, _codes) in _frame_cases().items()})
     sources.update({name: source for name, (source, _codes) in _shape_cases().items()})
     sources.update({name: source for name, (source, _codes) in _value_cases().items()})
+    sources.update({name: source for name, (source, _codes) in _view_cases().items()})
     for name, source in sources.items():
         path = folder / f"{name}.ts"
         path.write_bytes(source.encode("utf-8"))
@@ -325,3 +366,64 @@ def test_the_value_types_accept_and_refuse(diagnostics, name) -> None:
     each give exactly that one diagnostic."""
     expected = _value_cases()[name][1]
     assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
+
+
+@pytest.mark.parametrize("name", sorted(_view_cases()))
+def test_the_view_objects_accept_and_refuse(diagnostics, name) -> None:
+    """`view_element_exact` compiles; each other case gives exactly its diagnostics (the module
+    docstring says which read each one is)."""
+    expected = _view_cases()[name][1]
+    assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
+
+
+# ── the window, rendered ────────────────────────────────────────────────────────────────────
+
+WINDOW = ROOT / "web" / "components" / "SubAgentWindow.tsx"
+# The real component, rendered to HTML in node. Its imports are stubbed where they are other
+# parts of the app; none of them takes part in what the window makes of a section's title.
+_RENDER = (
+    "const ts = require(process.argv[1]); const fs = require('fs');"
+    "const React = require('react'); const server = require('react-dom/server');"
+    "const js = ts.transpileModule(fs.readFileSync(process.argv[2], 'utf8'), {compilerOptions: {"
+    " module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, esModuleInterop: true,"
+    " jsx: ts.JsxEmit.ReactJSX}}).outputText;"
+    "const icon = new Proxy({}, {get: (_, name) => name === '__esModule' ? undefined"
+    " : () => React.createElement('svg')});"
+    "const stubs = {'lucide-react': icon,"
+    " 'next-intl': {useTranslations: () => key => key},"
+    " '@/components/AgentAvatar': {WindowAgentSeat: () => null, seatModeFor: () => 'idle'},"
+    " '@/lib/utils': {cn: (...names) => names.filter(Boolean).join(' ')},"
+    " '@/lib/sanitize': {sanitizeUntrustedHtml: html => html}};"
+    "const mod = {exports: {}};"
+    "new Function('module', 'exports', 'require', js)(mod, mod.exports,"
+    " name => name in stubs ? stubs[name] : require(name));"
+    # The server renderer warns about every layout effect; the warning says nothing here.
+    "console.error = () => {};"
+    "process.stdout.write(server.renderToStaticMarkup(React.createElement(mod.exports.default,"
+    " JSON.parse(process.argv[3]))));"
+)
+
+
+def _render_window(**props) -> str:
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    base = {"isOpen": True, "agentName": "Document Agent", "status": "Running",
+            "presence": "online", "currentFile": "", "codeContent": "", "steps": []}
+    done = subprocess.run(["node", "-e", _RENDER, str(_TS), str(WINDOW),
+                           json.dumps({**base, **props})], capture_output=True, text=True,
+                          encoding="utf-8", cwd=str(ROOT / "web"), timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    return done.stdout
+
+
+@pytest.mark.parametrize("title,shown", [("Intro", "Intro"), (None, "")])
+def test_the_document_window_renders_a_section_without_a_title(title, shown) -> None:
+    """While a section is written, the document window names it in its notice. A plan the model
+    writes may name a section null, and the window then shows empty quotes instead of failing to
+    render. MUTATION: read `escapeHtml(writingSec.title)` without the `?? ''` in
+    SubAgentWindow.tsx - red (TypeError in the render)."""
+    html = _render_window(agentKind="document", document={
+        "title": "Notes", "format": "docx", "docType": "report", "stage": "Writing 1/1",
+        "sections": [{"title": title, "status": "writing", "words": 0, "targetWords": 220}],
+        "sectionsHtml": [], "placeholders": [], "wordsTarget": 220, "savePath": "", "loop": 0})
+    assert f"Writing &quot;{shown}&quot;" in html, "the notice of the section being written"

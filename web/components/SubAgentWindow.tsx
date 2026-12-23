@@ -9,19 +9,21 @@ import { useTranslations } from 'next-intl';
 import { WindowAgentSeat, seatModeFor } from '@/components/AgentAvatar';
 import { cn } from '@/lib/utils';
 import { sanitizeUntrustedHtml } from '@/lib/sanitize';
-import { type DeclaredView } from '@/lib/wsProtocol';
+import { type DeclaredView, type ShapeObject } from '@/lib/wsProtocol';
 
 // The five view types below are written as DeclaredView against the payload fields the
 // framework declares (vaf/core/progress.py, VAF_LIVE_VIEW_FIELDS, generated into
 // web/lib/wsProtocol.ts): a field missing here, optional here or extra here fails the build.
+// The objects inside them are ShapeObject, declared beside those fields
+// (VAF_LIVE_VIEW_SHAPE_TYPES): a key read here that the framework does not send fails it too.
 
 /** Live research state streamed by the research agent (`research_state` event). */
 export type ResearchViewState = DeclaredView<'research_state', {
     topic: string;
     stage: string;
-    sections: Array<{ title: string; status: string; words: number; targetWords: number }>;
+    sections: ShapeObject<'research_section'>[];
     sectionsHtml: string[];
-    sources: Array<{ url: string; title: string; domain: string }>;
+    sources: ShapeObject<'research_source'>[];
     wordsTarget: number;
     loop: number;
 }>;
@@ -32,13 +34,17 @@ export type DocumentViewState = DeclaredView<'document_state', {
     format: string;       // docx | pdf | md | txt
     docType: string;      // contract | report | letter | …
     stage: string;
-    sections: Array<{ title: string; status: string; words: number; targetWords: number }>;
+    sections: ShapeObject<'document_section'>[];  // a title is null when the model's plan writes null
     sectionsHtml: string[];
-    placeholders: Array<{ name: string; value: string; source: string }>;  // source: memory|chat|auto|open
+    placeholders: ShapeObject<'document_placeholder'>[];  // source: memory|chat|auto|open
     wordsTarget: number;
     savePath: string;
     loop: number;
 }>;
+
+/** One row of the folder view. The item count is the idle workspace listing's own (built in
+ *  this window from the workspace route); the librarian sends none for a folder's entry. */
+type FolderRow = ShapeObject<'librarian_folder_entry'> & { items?: number };
 
 /** Live read-only state streamed by the librarian agent (`librarian_state` event).
  *  The librarian only reads — file system, folder sizes, storage and Google Drive. */
@@ -49,31 +55,23 @@ export type LibrarianViewState = DeclaredView<'librarian_state', {
     totalSize: number;        // bytes
     totalFiles: number;
     totalFolders: number;
-    entries: Array<{ name: string; type: string; sizeBytes: number; items?: number; gd?: boolean }>;
-    topFolders: Array<{ name: string; sizeBytes: number }>;
-    drives: Array<{ name: string; kind: 'disk' | 'home' | 'cloud'; usedBytes: number; totalBytes: number; connected?: boolean }>;
-    search: { query: string; hits?: number | null } | null;
-    activity: Array<{ cls: string; text: string }>;
+    entries: ShapeObject<'librarian_location'>[];
+    topFolders: ShapeObject<'librarian_top_folder'>[];
+    drives: ShapeObject<'librarian_drive'>[];
+    search: ShapeObject<'librarian_search'> | null;
+    activity: ShapeObject<'librarian_activity'>[];
     // Set when the agent is browsing/searching a concrete folder → the explorer opens it
     // and lists its files; null → the disk-usage overview is shown.
-    currentFolder: {
-        path: string;
-        name: string;
-        fileCount: number;
-        folderCount: number;
-        totalSize: number;
-        types: Array<{ type: string; count: number }>;
-        entries: Array<{ name: string; type: string; isDir: boolean; sizeBytes: number; items?: number; modified: string; match?: boolean }>;
-    } | null;
+    currentFolder: ShapeObject<'librarian_folder'> | null;
 }>;
 
 /** Live project state streamed by the coding agent (`coder_state` event). */
 export type CoderViewState = DeclaredView<'coder_state', {
-    fileTree: Array<{ name: string; size: number; status: string }>;
-    git: { branch: string; dirty: number; commits: Array<{ sha: string; when: string; msg: string }> };
+    fileTree: ShapeObject<'coder_file'>[];
+    git: ShapeObject<'coder_git'>;
     /** Unified git diff per changed file (vs the run's start), for the red/green Diff view. */
     diffs: Record<string, string>;
-    tasks: Array<{ title: string; status: string }>;
+    tasks: ShapeObject<'coder_task'>[];
     loop: number;
     taskProgress: string;
     linterOk: boolean;
@@ -85,9 +83,9 @@ export type CoderViewState = DeclaredView<'coder_state', {
     /** Deterministic-intervention feed: gates that blocked an action ('gate'),
      *  stuck/reset machinery that fired ('loop'), non-blocking hints ('note').
      *  Newest last; rendered in the bottom panel's Guards tab. */
-    guards: Array<{ kind: string; label: string; detail?: string; loop?: number }>;
+    guards: ShapeObject<'coder_guard'>[];
     /** Run lifecycle (plan/build/document/commit) for the stepper above Tasks. */
-    phases: Array<{ name: string; status: string }>;
+    phases: ShapeObject<'coder_phase'>[];
 }>;
 
 /** Live state streamed by the browser agent (`browser_state` event) for the browser
@@ -99,7 +97,7 @@ export type BrowserViewState = DeclaredView<'browser_state', {
     step: number;
     maxSteps: number;
     vision: string;          // aus | auto | aktiv
-    actions: Array<{ verb: string; text: string; status: string }>;  // verb: nav|click|type|read|scroll
+    actions: ShapeObject<'browser_action'>[];  // verb: nav|click|type|read|scroll
     history: string[];       // visited URLs, in order
 }>;
 
@@ -126,13 +124,7 @@ export type SubAgentWindowProps = {
     artifactStatus?: string;
     onArtifactChange?: (nextValue: string) => void;
     consoleLines?: string[];
-    steps: Array<{
-        id: string;
-        title: string;
-        description?: string;
-        status: 'pending' | 'running' | 'completed';
-        actions: Array<{ type: string; details: string }>;
-    }>;
+    steps: ShapeObject<'subagent_step'>[];
     browserFrame?: string;   // base64 JPEG screenshot from browser_agent
     browserUrl?: string;     // current page URL
     coder?: CoderViewState | null;  // enables the VS-Code view (coding agent only)
@@ -151,7 +143,7 @@ export type SubAgentWindowProps = {
 
 // Empty-but-valid shells so a custom view can render a loading state the instant the kind is known, before
 // any <x>_state has streamed. Each contains exactly the fields its view reads (coder.git is fully populated
-// because the VS-Code view reads coder.git.commits/.branch/.dirty non-optionally; librarian starts in
+// because the VS-Code view reads coder.git.branch/.dirty non-optionally; librarian starts in
 // overview/"Scanning" mode with currentFolder null).
 const EMPTY_CODER: CoderViewState = {
     fileTree: [], git: { branch: '', dirty: 0, commits: [] }, tasks: [],
@@ -809,7 +801,7 @@ export default function SubAgentWindow({
         fileCount: idleBrowse.entries.filter(e => !e.isDir).length,
         folderCount: idleBrowse.entries.filter(e => e.isDir).length,
         totalSize: idleBrowse.entries.reduce((a, e) => a + (e.size ?? 0), 0),
-        types: [] as Array<{ type: string; count: number }>,
+        types: [],
         entries: idleBrowse.entries.map(e => ({
             name: e.name, type: e.isDir ? 'folder' : 'file', isDir: e.isDir,
             sizeBytes: e.size ?? 0, items: e.items, modified: '', match: false,
@@ -1209,7 +1201,7 @@ export default function SubAgentWindow({
         const filledCount = document.placeholders.filter(p => p.source !== 'open').length;
         const writingSec = document.sections.find(s => s.status === 'writing');
         const docNoticeHtml = !isLive ? '' : writingSec
-            ? `<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Writing &quot;${escapeHtml(writingSec.title)}&quot;…</div></div>`
+            ? `<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Writing &quot;${escapeHtml(writingSec.title ?? '')}&quot;…</div></div>`
             : (document.sectionsHtml.length === 0
                 ? '<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Planning sections…</div></div>'
                 : '');
@@ -1636,6 +1628,8 @@ export default function SubAgentWindow({
         const lib = librarian;
         const idleMode = !lib?.currentFolder && !!idleFolder;
         const cf = (lib?.currentFolder ?? idleFolder)!;
+        const cfEntries: FolderRow[] = cf.entries ?? [];
+        const cfTypes = cf.types ?? [];
         const fmtBytes = (b: number): string => {
             if (!b || b < 0) return '0 B';
             const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; let n = b;
@@ -1644,8 +1638,8 @@ export default function SubAgentWindow({
         };
         const isLive = inferredPresence === 'online';
         const query = lib?.search?.query || null;
-        const hitCount = cf.entries.filter(e => e.match).length;
-        const matches = cf.entries.filter(e => e.match);
+        const hitCount = cfEntries.filter(e => e.match).length;
+        const matches = cfEntries.filter(e => e.match);
         const TYPE_STYLE: Record<string, { bg: string; fg: string; bar: string }> = {
             folder: { bg: 'bg-orange-50', fg: 'text-orange-700', bar: 'bg-orange-500' },
             pdf: { bg: 'bg-red-50', fg: 'text-red-600', bar: 'bg-red-500' },
@@ -1661,7 +1655,7 @@ export default function SubAgentWindow({
         const iconFor = (t: string, isDir: boolean) => isDir ? Folder : t === 'image' ? ImageIcon : t === 'video' ? Film : t === 'arch' ? Archive : FileText;
         const styleFor = (t: string) => TYPE_STYLE[t] ?? TYPE_STYLE.txt;
         const crumbs = cf.path.split(/[\\/]/).filter(Boolean);
-        const maxType = Math.max(1, ...cf.types.map(t => t.count));
+        const maxType = Math.max(1, ...cfTypes.map(t => t.count));
         return (
             <div
                 className={cn(
@@ -1767,7 +1761,7 @@ export default function SubAgentWindow({
                                 <div className={`sticky top-0 flex items-center gap-3 border-b border-gray-200 ${WIN_CANVAS} px-3 pb-1.5 pt-1 text-[9px] font-bold uppercase tracking-wider text-gray-400`}>
                                     <span className="flex-1">Name</span><span className="w-[74px] text-right">Size</span><span className="w-[88px] text-right">Modified</span>
                                 </div>
-                                {cf.entries.map((e, i) => {
+                                {cfEntries.map((e, i) => {
                                     const Icon = iconFor(e.type, e.isDir);
                                     const ts = styleFor(e.isDir ? 'folder' : e.type);
                                     const idleClick = !idleMode ? undefined : () => {
@@ -1807,7 +1801,7 @@ export default function SubAgentWindow({
                                         <div><div className="text-[16px] font-bold text-gray-900">{fmtBytes(cf.totalSize)}</div><div className="text-[9px] text-gray-400">Size</div></div>
                                     </div>
                                     <div className="flex flex-col gap-1.5">
-                                        {cf.types.map((t, i) => (
+                                        {cfTypes.map((t, i) => (
                                             <div key={i} className="flex items-center gap-2 text-[11px]">
                                                 <span className="w-12 flex-none text-gray-500">{TYPE_LABEL[t.type] ?? t.type}</span>
                                                 <span className="h-[5px] flex-1 overflow-hidden rounded-full bg-gray-100"><span className={cn("block h-full rounded-full", styleFor(t.type).bar)} style={{ width: `${Math.round(t.count / maxType * 100)}%` }} /></span>
@@ -1965,7 +1959,6 @@ export default function SubAgentWindow({
                                             <div key={`${e.name}-${i}`} className={cn("flex items-center gap-2.5 rounded-lg border bg-white px-2.5 py-1.5", big ? "border-orange-200 ring-1 ring-orange-50" : "border-gray-100")}>
                                                 <span className="flex h-5 w-5 flex-none items-center justify-center rounded-md bg-orange-50 text-orange-700"><Folder size={12} /></span>
                                                 <span className="truncate text-[12.5px] font-semibold text-gray-800">{e.name}</span>
-                                                {e.gd && <span className="flex-none rounded bg-blue-50 px-1.5 py-px text-[8px] font-extrabold uppercase tracking-wide text-blue-600">Drive</span>}
                                                 {typeof e.items === 'number' && <span className="flex-none text-[10px] text-gray-400">{e.items.toLocaleString('en-US')} files</span>}
                                                 <span className="flex-1" />
                                                 <span className="h-[5px] w-40 flex-none overflow-hidden rounded-full bg-gray-100"><span className="block h-full rounded-full bg-orange-500" style={{ width: `${Math.round((e.sizeBytes || 0) / maxEntry * 100)}%` }} /></span>
@@ -2069,7 +2062,8 @@ export default function SubAgentWindow({
         const activeName = (displayFile || '').split('/').pop() || '';
         // Status badge for the Live tab (M/A) when the current file isn't actively streaming.
         const liveFileStatus = coder.fileTree.find(f => f.name === activeName)?.status || '';
-        const headSha = coder.git.commits[0]?.sha || '';
+        const commits = coder.git.commits ?? [];
+        const headSha = commits[0]?.sha || '';
         // Editor shows either the live stream or an explorer-opened file
         const viewingName = openedFile?.name ?? activeName;
         // The CURRENT file's red/green diff takes PRIORITY over the live code buffer.
@@ -2424,7 +2418,7 @@ export default function SubAgentWindow({
                                             ['Loop', String(coder.loop)],
                                             ['Tasks', coder.taskProgress || '-'],
                                             ['Files', `${coder.fileTree.length} (${coder.fileTree.filter(f => f.status === 'A').length} added, ${coder.fileTree.filter(f => f.status === 'M').length} modified)`],
-                                            ['Commits', `${coder.git.commits.length}${headSha ? ` (head ${headSha})` : ''}`],
+                                            ['Commits', `${commits.length}${headSha ? ` (head ${headSha})` : ''}`],
                                             ['Working tree', coder.git.dirty > 0 ? `${coder.git.dirty} uncommitted change(s)` : 'clean'],
                                             ['Project', coder.projectPath],
                                         ] as const).map(([k, v]) => (
@@ -2724,7 +2718,7 @@ export default function SubAgentWindow({
                                 <div className="flex h-8 flex-none items-center px-3.5 text-[9px] font-bold uppercase tracking-widest text-gray-400">
                                     Source Control
                                     <span className="ml-auto rounded-full bg-gray-100 px-2 py-px text-[8px] font-semibold text-gray-400">
-                                        {coder.git.commits.length} commits
+                                        {commits.length} commits
                                     </span>
                                 </div>
                                 <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2.5">
@@ -2738,7 +2732,7 @@ export default function SubAgentWindow({
                                             {coder.git.dirty > 0 ? `${coder.git.dirty} changes` : 'clean'}
                                         </span>
                                     </div>
-                                    {coder.git.commits.map((c, i) => (
+                                    {commits.map((c, i) => (
                                         <div key={c.sha} className="flex items-baseline gap-2 rounded-md px-1.5 py-1 hover:bg-gray-50">
                                             <span className="flex-none font-mono text-[9.5px] text-blue-600">{c.sha}</span>
                                             <span className={cn('min-w-0 flex-1 truncate text-[10.5px] text-gray-700', i === 0 && 'font-semibold')}>{c.msg}</span>

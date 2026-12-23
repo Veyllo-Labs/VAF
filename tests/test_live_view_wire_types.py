@@ -28,19 +28,24 @@ THE FIELDS, ONE LEVEL DOWN. For all ten views the page rebuilds field by field
 second half of this file pins every copy of it: the producers' literal payloads (for the
 interactive browser, its one builder `lease_state`), the page branch's `data.<field>` reads,
 the page's DeclaredView state types, the terminal panels' reads, the bridge model's typed
-overlap and the two docs. The page
+overlap and the two docs. The objects inside the views (`VAF_LIVE_VIEW_SHAPE_TYPES`) are pinned
+one level further down: every object literal of their builders, the window's `ShapeObject`
+types, the terminal's section keys and the protocol doc's payload lines. The page
 scanner and the generic producer scan live in tests/_page_frames.py, shared with
 tests/test_frame_payload_fields.py (the framework's other events and the server's own frames).
 """
 import ast
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _own_returns, _parents, _reads_of,
-                          _trees, _unreadable_of, frame_producers, page_reads, page_unreadable)
-from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
+                          _trees, _unreadable_of, frame_producer_values, frame_producers,
+                          name_bindings, page_reads, page_unreadable)
+from vaf.core.progress import (VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS,
+                               VAF_LIVE_VIEW_SHAPE_TYPES, VAF_LIVE_VIEW_TYPES)
 
 ROOT = Path(__file__).resolve().parents[1]
 INTERFACE = ROOT / "vaf" / "harness" / "web_interface.py"
@@ -187,6 +192,48 @@ _DECLARED = {
     "browser_interactive_state": {"reason", "resumable", "saving", "status", "streamPath",
                                   "viewerConnected"},
 }
+# The objects inside the views, literal for the same reason: shape -> fields, view -> field ->
+# shape reference, and shape -> field -> shape reference.
+_VIEW_SHAPES = {
+    "research_section": {"status", "targetWords", "title", "words"},
+    "research_source": {"domain", "title", "url"},
+    "document_section": {"status", "targetWords", "title", "words"},
+    "document_placeholder": {"name", "source", "value"},
+    "librarian_location": {"items", "name", "sizeBytes", "type"},
+    "librarian_top_folder": {"name", "sizeBytes"},
+    "librarian_drive": {"connected", "kind", "name", "totalBytes", "usedBytes"},
+    "librarian_search": {"hits", "query"},
+    "librarian_activity": {"cls", "text"},
+    "librarian_folder": {"entries", "fileCount", "folderCount", "name", "path", "totalSize",
+                         "types"},
+    "librarian_file_type": {"count", "type"},
+    "librarian_folder_entry": {"isDir", "match", "modified", "name", "sizeBytes", "type"},
+    "coder_file": {"name", "size", "status"},
+    "coder_git": {"branch", "commits", "dirty"},
+    "coder_commit": {"msg", "sha", "when"},
+    "coder_task": {"status", "title"},
+    "coder_guard": {"detail", "kind", "label", "loop"},
+    "coder_phase": {"name", "status"},
+    "browser_action": {"status", "text", "verb"},
+    "subagent_step": {"actions", "description", "id", "status", "title"},
+}
+_VIEW_NESTED = {
+    "coder_state": {"fileTree": "coder_file[]", "git": "coder_git", "guards": "coder_guard[]",
+                    "phases": "coder_phase[]", "tasks": "coder_task[]"},
+    "research_state": {"sections": "research_section[]", "sources": "research_source[]"},
+    "document_state": {"placeholders": "document_placeholder[]",
+                       "sections": "document_section[]"},
+    "librarian_state": {"activity": "librarian_activity[]", "currentFolder": "librarian_folder",
+                        "drives": "librarian_drive[]", "entries": "librarian_location[]",
+                        "search": "librarian_search", "topFolders": "librarian_top_folder[]"},
+    "browser_state": {"actions": "browser_action[]"},
+    "subagent_update": {"steps": "subagent_step[]"},
+}
+_VIEW_SHAPE_NESTED = {
+    "coder_git": {"commits": "coder_commit[]"},
+    "librarian_folder": {"entries": "librarian_folder_entry[]",
+                         "types": "librarian_file_type[]"},
+}
 # The state view of each declared type in SubAgentWindow.tsx; learn_state lives in the page.
 _WINDOW_TYPES = {"coder_state": "CoderViewState", "research_state": "ResearchViewState",
                  "document_state": "DocumentViewState", "librarian_state": "LibrarianViewState",
@@ -212,6 +259,46 @@ def test_the_declared_fields_are_the_ten_views() -> None:
     # Named boundary (progress.py docstring): not on the facade.
     assert not hasattr(vaf, "VAF_LIVE_VIEW_FIELDS")
     assert "VAF_LIVE_VIEW_FIELDS" not in vaf.__all__
+
+
+def test_the_view_shapes_are_declared_beside_the_views() -> None:
+    """The framework declares the objects its views hold, field for field, and names no shape it
+    does not declare: a reference in a vaf/core table that only the harness declares would turn
+    the dependency round. MUTATIONS: drop `when` from `coder_commit` in vaf/core/progress.py -
+    red; move `coder_git` into `SERVER_OWN_SHAPE_TYPES` (vaf/harness/ws_protocol.py) - red."""
+    import types
+
+    import vaf
+
+    from vaf.core import progress
+    from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES
+    from vaf.harness.ws_protocol import VALUE_TYPE_NAMES
+
+    assert "VAF_LIVE_VIEW_SHAPE_TYPES" in progress.__all__
+    # Named boundary (progress.py docstring): not on the facade.
+    assert not hasattr(vaf, "VAF_LIVE_VIEW_SHAPE_TYPES")
+    assert isinstance(VAF_LIVE_VIEW_SHAPE_TYPES, types.MappingProxyType)
+    assert all(isinstance(fields, types.MappingProxyType)
+               for fields in VAF_LIVE_VIEW_SHAPE_TYPES.values())
+    assert {shape: set(fields) for shape, fields in VAF_LIVE_VIEW_SHAPE_TYPES.items()} == (
+        _VIEW_SHAPES)
+    assert sum(map(len, _VIEW_SHAPES.values())) == 69
+    # A value type of names, not of quoted literals or a union, is a reference or a grammar name.
+    named = {}
+    for table in (VAF_LIVE_VIEW_FIELD_TYPES, VAF_EVENT_FIELD_TYPES, VAF_LIVE_VIEW_SHAPE_TYPES):
+        for owner, fields in table.items():
+            for field, token in fields.items():
+                name = token.removesuffix("[]")
+                if re.fullmatch(r"[a-z][a-z_0-9]*", name) and name not in VALUE_TYPE_NAMES:
+                    named[(owner, field)] = name
+    foreign = {where: name for where, name in named.items()
+               if name not in VAF_LIVE_VIEW_SHAPE_TYPES}
+    assert not foreign, (
+        f"a vaf/core table names shapes it does not declare: {foreign}; declare each in "
+        "VAF_LIVE_VIEW_SHAPE_TYPES (vaf/core/progress.py), beside the views")
+    assert {where: ref.removesuffix("[]") for table in (_VIEW_NESTED, _VIEW_SHAPE_NESTED)
+            for owner, inner in table.items()
+            for where, ref in (((owner, field), ref) for field, ref in inner.items())} == named
 
 
 def _tree_of(rel: str) -> ast.Module:
@@ -937,6 +1024,193 @@ def test_every_producer_builds_exactly_the_declared_fields(kind: str) -> None:
         "and forward the field in web/app/page.tsx in the same change.")
 
 
+# ── the objects inside the views ─────────────────────────────────────────────
+#
+# Every non-empty dict literal of each builder: a shape's name once per literal that builds one
+# of its objects with exactly its fields, or the literal's own key set where it is something
+# else, the frame's payload or a named exception.
+_RESEARCH = "vaf/tools/research_agent.py"
+_DOCUMENT = "vaf/tools/document_agent.py"
+_LIBRARIAN = "vaf/tools/librarian.py"
+_CODER = "vaf/tools/coder.py"
+_LOCAL_DRIVE = frozenset(_VIEW_SHAPES["librarian_drive"] - {"connected"})
+_ELEMENT_BUILDERS = {
+    (_RESEARCH, "run"): [
+        "research_section", "research_source", frozenset(_DECLARED["research_state"]),
+        # The run's own state behind the payload, and the flag of the opened report's tab.
+        frozenset(_DECLARED["research_state"] - {"sectionsHtml"} | {"sectionsHtml_ref"}),
+        frozenset({"done", "ok"})],
+    (_DOCUMENT, "_generate_document"): [
+        "document_section", frozenset(_DECLARED["document_state"]),
+        # What the plan sets of the state, and the update of a section that is done.
+        frozenset({"docType", "format", "sections", "stage", "title", "wordsTarget"}),
+        frozenset({"status", "words"})],
+    (_DOCUMENT, "_on_section_stream"): [],
+    (_DOCUMENT, "_resolve_placeholders"): ["document_placeholder"],
+    (_LIBRARIAN, "_build_librarian_state"): [
+        "librarian_location", "librarian_top_folder", "librarian_search", "librarian_search",
+        "librarian_folder", "librarian_file_type", "librarian_folder_entry",
+        *["librarian_activity"] * 5,
+        # The cloud drive says that it is connected; the disk and the home folder do not.
+        "librarian_drive", _LOCAL_DRIVE, _LOCAL_DRIVE,
+        frozenset(_DECLARED["librarian_state"] - {"stage"})],
+    (_CODER, "_build_file_tree"): ["coder_file"],
+    (_CODER, "_build_git_state"): ["coder_git", "coder_commit"],
+    (_CODER, "_task_rows"): ["coder_task"],
+    (_CODER, "_guard_event"): ["coder_guard"],
+    (_CODER, "_emit_coder_state"): ["coder_phase", frozenset(_DECLARED["coder_state"])],
+    ("vaf/tools/browser_agent.py", "_build_browser_state"): [
+        "browser_action", frozenset(_DECLARED["browser_state"])],
+}
+# Every write by a literal key in those builders, as `(receiver, key)`: into an object of the
+# named shape after its literal made it, or (None) into something that is no such object.
+_ELEMENT_WRITES = {
+    (_RESEARCH, "run"): {
+        ("sections[idx0]", "status"): "research_section",
+        ("sections[idx0]", "words"): "research_section",
+        ("section", "words"): "research_section",
+        **{("_rs_state", key): None for key in ("loop", "sections", "sectionsHtml_ref", "stage",
+                                                "topic", "wordsTarget")},
+        ("open_result", "done"): None, ("open_result", "ok"): None},
+    (_DOCUMENT, "_generate_document"): {
+        ("self._doc_state['sections'][i - 1]", "status"): "document_section",
+        **{("self._doc_state", key): None for key in ("placeholders", "savePath", "stage")}},
+    (_DOCUMENT, "_on_section_stream"): {
+        ("state['sections'][idx]", "words"): "document_section"},
+    (_CODER, "_build_git_state"): {("state", "branch"): "coder_git",
+                                   ("state", "dirty"): "coder_git"},
+}
+
+
+def _literals_of(rel: str, name: str) -> list:
+    """`(key set, dict node)` of every non-empty dict literal in the one function `name`. A dict
+    made another way hides its keys and is refused: a call of `dict`, and a dict comprehension
+    that is an element of a list or handed to a call by position (`.append`)."""
+    anchor = f"{rel} {name}"
+    tree = _tree_of(rel)
+    func = _function(tree, name, anchor)
+    hidden = [f"line {node.lineno}: {ast.unparse(node)[:80]}" for node in ast.walk(func)
+              if (isinstance(node, ast.Call) and ast.unparse(node.func) == "dict")
+              or (isinstance(node, ast.DictComp)
+                  and isinstance(_parent_of(tree, node), (ast.List, ast.ListComp, ast.Call)))]
+    assert not hidden, f"{anchor}: objects whose keys the guard does not read: {hidden}"
+    return [(frozenset(_keys(node, anchor)), node) for node in ast.walk(func)
+            if isinstance(node, ast.Dict) and node.keys]
+
+
+def _step_literals() -> list:
+    """`(where, dict node)` of every step a `subagent_update` producer sends: each value of
+    `steps` is a list display of step literals (or empty), the name `steps`, whose every binding
+    in its function is such a display and whose only other change is `.append(<step literal>)`,
+    or the runner's `subagent_last_steps.get(sid, [])`, where every store is such a `steps`."""
+    values = frame_producer_values("subagent_update", {(_CODER, "StatePublisher")})
+    steps, bad = [], []
+    runner = "vaf/core/headless_runner.py"
+
+    def display(where, node) -> None:
+        if isinstance(node, ast.List) and all(isinstance(e, ast.Dict) for e in node.elts):
+            steps.extend((where, e) for e in node.elts)
+        else:
+            bad.append(f"{where}: {ast.unparse(node)[:80]}")
+
+    seen = set()
+    for where, rel, key, value in values:
+        if key != "steps":
+            continue
+        tree = _tree_of(rel)
+        if isinstance(value, ast.List):
+            display(where, value)
+        elif rel == runner and ast.unparse(value) == "subagent_last_steps.get(sid, [])":
+            stores = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                      and ast.unparse(node.targets[0]).startswith("subagent_last_steps[")]
+            assert stores, f"anchor lost: {rel} subagent_last_steps[sid] = steps"
+            bad += [f"{rel}:{node.lineno}: {ast.unparse(node)[:80]}" for node in stores
+                    if ast.unparse(node.value) != "steps"]
+        elif isinstance(value, ast.Name) and value.id == "steps":
+            func = _enclosing_function(tree, value)
+            if (rel, func.lineno) in seen:
+                continue
+            seen.add((rel, func.lineno))
+            for node, text in name_bindings(func, "steps"):
+                parent = _parent_of(tree, node)
+                if isinstance(parent, ast.Assign) and parent.targets == [node]:
+                    display(f"{rel}:{parent.lineno}", parent.value)
+                else:
+                    bad.append(f"{rel}: {text}")
+            for node in ast.walk(func):
+                if (isinstance(node, ast.Subscript) and ast.unparse(node.value) == "steps"
+                        and not isinstance(node.ctx, ast.Load)):
+                    bad.append(f"{rel}:{node.lineno}: {ast.unparse(_parent_of(tree, node))[:80]}")
+                if (isinstance(node, ast.Attribute) and ast.unparse(node.value) == "steps"):
+                    call = _parent_of(tree, node)
+                    if (node.attr == "append" and isinstance(call, ast.Call)
+                            and call.func is node and len(call.args) == 1
+                            and isinstance(call.args[0], ast.Dict)):
+                        steps.append((f"{rel}:{node.lineno}", call.args[0]))
+                    else:
+                        bad.append(f"{rel}:{node.lineno}: {ast.unparse(call)[:80]}")
+        else:
+            bad.append(f"{where}: {ast.unparse(value)[:80]}")
+    assert not bad, (f"subagent_update steps the guard cannot read: {bad}; build each step as a "
+                     "dict literal in the list the frame sends")
+    return steps
+
+
+def view_element_literals() -> list:
+    """`(where, shape, dict node)` of every literal that builds an object inside a live view, for
+    the guard of its keys here and of its values in tests/test_payload_value_types.py."""
+    out = []
+    for (rel, name), built in _ELEMENT_BUILDERS.items():
+        shape_of = {frozenset(_VIEW_SHAPES[item]): item for item in built
+                    if isinstance(item, str)}
+        shape_of |= {_LOCAL_DRIVE: "librarian_drive"} if _LOCAL_DRIVE in built else {}
+        out += [(f"{rel}:{node.lineno}", shape_of[keys], node)
+                for keys, node in _literals_of(rel, name) if keys in shape_of]
+    return out + [(where, "subagent_step", node) for where, node in _step_literals()]
+
+
+def test_the_view_elements_are_built_from_their_shapes() -> None:
+    """Every object inside a live view is built by a literal with exactly its shape's keys
+    (`_ELEMENT_BUILDERS` lists every literal of every builder), and a key written into one
+    afterwards is one of them. MUTATIONS: add `"mode": 1` to the file tree literal in
+    vaf/tools/coder.py - red; rename `msg` in `_build_git_state` - red; drop `description` from
+    vaf/core/platform.py's failed step - red; add `section["note"] = ""` beside the word count in
+    vaf/tools/research_agent.py - red; `steps.append(dict(...))` in the chat runner - red."""
+    for (rel, name), built in _ELEMENT_BUILDERS.items():
+        expected = Counter(frozenset(_VIEW_SHAPES[item]) if isinstance(item, str) else item
+                           for item in built)
+        found = Counter(keys for keys, _ in _literals_of(rel, name))
+        beyond = [sorted(keys) for keys in found - expected]
+        missing = [sorted(keys) for keys in expected - found]
+        assert found == expected, (
+            f"{rel} {name} builds objects with the keys {beyond} and no longer those with "
+            f"{missing}; an object inside a live view has exactly its shape's fields "
+            "(VAF_LIVE_VIEW_SHAPE_TYPES in vaf/core/progress.py): change the shape and the "
+            "window in the same change, or list a literal that is no such object in "
+            "_ELEMENT_BUILDERS")
+        func = _function(_tree_of(rel), name, f"{rel} {name}")
+        writes = _ELEMENT_WRITES.get((rel, name), {})
+        done = {(ast.unparse(node.value), node.slice.value) for node in ast.walk(func)
+                if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)}
+        assert done == set(writes), (
+            f"{rel} {name} writes {sorted(done ^ set(writes))} other than _ELEMENT_WRITES lists")
+        for (receiver, key), shape in writes.items():
+            assert shape is None or key in _VIEW_SHAPES[shape], (
+                f"{rel} {name} writes {key!r} into a {shape} ({receiver}), which has no such "
+                "field")
+    steps = _step_literals()
+    files = Counter(where.rsplit(":", 1)[0] for where, _ in steps)
+    assert files == {_RESEARCH: 1, "vaf/core/headless_runner.py": 2, "vaf/core/platform.py": 3}, (
+        f"the step literals moved: {dict(files)}")
+    for where, node in steps:
+        keys = _keys(node, where)
+        assert keys == _VIEW_SHAPES["subagent_step"], (
+            f"{where}: a step with {sorted(keys)}, not {sorted(_VIEW_SHAPES['subagent_step'])}")
+    built = {shape for _, shape, _ in view_element_literals()}
+    assert built == set(_VIEW_SHAPES), f"shapes nothing builds: {set(_VIEW_SHAPES) - built}"
+
+
 def test_every_producer_site_of_a_declared_view_is_anchored() -> None:
     """A second producer of a declared view would send fields no anchor reads.
     MUTATION: add StatePublisher("research_state") to another module under vaf/tools - red."""
@@ -1034,13 +1308,47 @@ def test_the_page_reads_only_declared_fields(kind: str) -> None:
         "sends; declare it in VAF_LIVE_VIEW_FIELDS (and build it) or drop the read")
 
 
+def _window_type(window: str, head: str) -> str:
+    """The body of the one type in SubAgentWindow.tsx that starts with `head`, up to the line
+    that closes it."""
+    assert window.count(head) == 1, f"anchor lost: {head}"
+    body = window[window.index(head) + len(head):]
+    end = re.search(r"^\}(>;|;)$", body, re.M)
+    assert end is not None, f"anchor lost: the end of {head}"
+    return body[:end.start()]
+
+
 def test_the_state_types_are_declared_views() -> None:
     """The window's five state types and the page's learn state are DeclaredView, and the
-    page keeps no inline copy of them. MUTATION: turn CoderViewState back into a plain object
-    type - red."""
+    page keeps no inline copy of them. An object inside a view is typed `ShapeObject`, so the
+    web build reads its keys against the declaration too, and a nested list, which the generated
+    type calls absent, has its one fallback. MUTATIONS: turn CoderViewState back into a plain
+    object type - red; type `tasks` as `Array<{ title: string; status: string }>` again - red;
+    remove the `?? ''` of the section being written - red (and the web build fails)."""
     window = SUBAGENT_WINDOW.read_text(encoding="utf-8")
+    blocks = {"subagent_update": _window_type(window, "export type SubAgentWindowProps = {")}
     for kind, name in _WINDOW_TYPES.items():
-        assert f"export type {name} = DeclaredView<'{kind}', {{" in window, name
+        head = f"export type {name} = DeclaredView<'{kind}', {{"
+        assert window.count(head) == 1, name
+        blocks[kind] = _window_type(window, head)
+    for kind, inner in _VIEW_NESTED.items():
+        for field, ref in inner.items():
+            shape = f"ShapeObject<'{ref.removesuffix('[]')}'>"
+            # `git` is always built; the search and the opened folder are null without one.
+            want = (f"{shape}[]" if ref.endswith("[]") else
+                    shape if field == "git" else f"{shape} | null")
+            typed = re.findall(rf"^    {field}: ([^;]*);", blocks[kind], re.M)
+            assert typed == [want], (
+                f"web/components/SubAgentWindow.tsx types {kind}.{field} as {typed}; write "
+                f"`{field}: {want};`, the declared shape, so a key VAF does not send fails the "
+                "web build")
+    for kind, block in blocks.items():
+        by_hand = re.findall(r"Array<\{[^\n]*", block)
+        assert not by_hand, f"SubAgentWindow.tsx types objects of {kind} by hand: {by_hand}"
+    for fallback in ("escapeHtml(writingSec.title ?? '')", "coder.git.commits ?? []",
+                     "const cfEntries: FolderRow[] = cf.entries ?? [];",
+                     "const cfTypes = cf.types ?? [];"):
+        assert window.count(fallback) == 1, f"SubAgentWindow.tsx no longer reads `{fallback}`"
     page = PAGE.read_text(encoding="utf-8")
     assert "DeclaredView<'learn_state', {" in page
     assert "useState<LearnViewState | null>" in page
@@ -1103,12 +1411,12 @@ def test_the_bridge_model_overlap_is_pinned() -> None:
                        "SubAgentStreamUpdate types `status` as a string")
 
 
-def _data_get_keys(node: ast.AST) -> set:
+def _data_get_keys(node: ast.AST, name: str = "data") -> set:
     keys = set()
     for call in ast.walk(node):
         if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
                 and call.func.attr == "get" and isinstance(call.func.value, ast.Name)
-                and call.func.value.id == "data" and call.args
+                and call.func.value.id == name and call.args
                 and isinstance(call.args[0], ast.Constant)):
             keys.add(call.args[0].value)
     return keys
@@ -1116,8 +1424,9 @@ def _data_get_keys(node: ast.AST) -> set:
 
 def test_the_terminal_panels_read_declared_fields() -> None:
     """The terminal's research and librarian panels paint from the frame itself, so a renamed
-    field would leave them blank. MUTATION: make ResearchPanel.apply_state read
-    data.get("title") - red."""
+    field would leave them blank, and so would a renamed key of a section, which only the
+    research panel reads inside. MUTATIONS: make ResearchPanel.apply_state read
+    data.get("title") - red; make it read entry.get("target") - red."""
     tree = ast.parse(AGENT_PANELS.read_text(encoding="utf-8"))
     reads = {kind: set() for kind in VAF_LIVE_VIEW_FIELDS}
     apply_state = [node for node in ast.walk(tree)
@@ -1127,6 +1436,12 @@ def test_the_terminal_panels_read_declared_fields() -> None:
               if isinstance(node, ast.FunctionDef) and node.name == "apply_state"]
     assert len(method) == 1, "anchor lost: ResearchPanel.apply_state"
     reads["research_state"] |= _data_get_keys(method[0])
+    entries = [node for node in ast.walk(method[0]) if isinstance(node, ast.For)
+               and ast.unparse(node.target) == "entry"]
+    assert len(entries) == 1 and "raw = data.get('sections')" in ast.unparse(method[0]), (
+        "anchor lost: ResearchPanel.apply_state's loop over the sections")
+    assert _data_get_keys(entries[0], "entry") == _VIEW_SHAPES["research_section"], (
+        "ResearchPanel.apply_state reads other keys of a section than research_section declares")
     on_event = [node for node in tree.body
                 if isinstance(node, ast.FunctionDef) and node.name == "_on_event"]
     assert len(on_event) == 1, "anchor lost: _on_event"
@@ -1171,3 +1486,41 @@ def test_the_docs_name_every_declared_field(kind: str) -> None:
     assert not _whole_words(rows[0], fields), (
         f"EMBEDDING.md's {kind} row misses {sorted(_whole_words(rows[0], fields))}")
     assert "opaque" not in rows[0]
+
+
+def _doc_object_keys(text: str, field: str) -> list:
+    """The key sets of every `<field>: {...}` and `<field>: [{...}]` in a payload line, the
+    outermost keys of each object only (a value may hold objects of its own)."""
+    found = []
+    for match in re.finditer(rf"\b{re.escape(field)}: \[?\{{", text):
+        depth, keys, word = 1, set(), ""
+        for char in text[match.end():]:
+            depth += (char in "{[") - (char in "}]")
+            if depth == 0 or (depth == 1 and char == ","):
+                keys.add(word.split(":", 1)[0].strip())
+                word = ""
+                if depth == 0:
+                    break
+            else:
+                word += char
+        found.append(keys)
+    return found
+
+
+@pytest.mark.parametrize("kind", sorted(_VIEW_NESTED))
+def test_the_docs_name_every_field_of_a_view_object(kind: str) -> None:
+    """The protocol doc's payload line writes each object inside a view with exactly its shape's
+    keys. MUTATIONS: put `items` back into `currentFolder.entries` of the librarian_state line -
+    red; drop `when` from the coder_state line's commits - red."""
+    line = [line for line in FLOW_DOC.read_text(encoding="utf-8").splitlines()
+            if line.startswith(f"- `{kind}`")]
+    assert len(line) == 1, f"WEBUI_WEBSOCKET_FLOW.md: {len(line)} payload lines for {kind}"
+    wanted = [(field, ref.removesuffix("[]")) for field, ref in _VIEW_NESTED[kind].items()]
+    wanted += [(field, ref.removesuffix("[]")) for _, shape in list(wanted)
+               for field, ref in _VIEW_SHAPE_NESTED.get(shape, {}).items()]
+    for field in {field for field, _ in wanted}:
+        shapes = sorted(sorted(_VIEW_SHAPES[shape]) for name, shape in wanted if name == field)
+        written = sorted(map(sorted, _doc_object_keys(line[0], field)))
+        assert written == shapes, (
+            f"WEBUI_WEBSOCKET_FLOW.md's {kind} line writes the objects of `{field}` with the "
+            f"keys {written}, declared are {shapes}")

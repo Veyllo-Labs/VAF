@@ -198,6 +198,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   UI (`PayloadValueTypes` and `ShapeValueTypes`), the /ws snapshot records them, and a removed
   or changed one is reported as a break. Nothing visible changes
   (wire contract `d54ebb391a5a`).
+- The Sub-Agent window's lists and objects (files, commits, tasks, sections, sources, drives,
+  steps and the rest) now take their fields and value types from one declaration in VAF: the web
+  build fails when the window reads a field VAF does not send. The generated
+  `web/lib/wsProtocol.ts` carries these shapes for your own UI. The /ws snapshot reports the
+  narrower types as a break; no message changes (wire contract `4658b6756fa8`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of
@@ -315,6 +320,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The document window no longer fails while a section without a title is being written.
 - The Telegram and Discord setup windows now show all of their text in the interface
   language, not only the step titles, and their hints name the right step numbers: the
   token step and the invite step are step 3, where the windows and the server's own

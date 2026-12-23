@@ -4,14 +4,15 @@
 """The value types of the declared /ws fields: one typed source, read against the producers.
 
 Every declared field of a frame or a shape has its value type where its name is declared: the
-framework's live views (`VAF_LIVE_VIEW_FIELD_TYPES`, vaf/core/progress.py) and events
-(`VAF_EVENT_FIELD_TYPES`, vaf/core/agent_events.py), the server's own frames
-(`SERVER_OWN_PAYLOAD_FIELD_TYPES`) and the shapes (`PAYLOAD_SHAPE_TYPES`, both in
-vaf/harness/ws_protocol.py). The name sets and the nestings are derived from them. This module
-pins the tables against the grammar (`VALUE_TYPE_NAMES`), against the typed copy the sub-agent
-bridge holds (`SubAgentStreamUpdate`, `WorkflowUpdate`), against what the pure builders really
-return, against the one closed set of literals and its producers, and against the producers'
-own expressions where those say their type. The byte tests of the declared frames read every
+framework's live views (`VAF_LIVE_VIEW_FIELD_TYPES`, vaf/core/progress.py) with the objects
+inside them (`VAF_LIVE_VIEW_SHAPE_TYPES`, there too) and events (`VAF_EVENT_FIELD_TYPES`,
+vaf/core/agent_events.py), the server's own frames (`SERVER_OWN_PAYLOAD_FIELD_TYPES`) and their
+shapes (`SERVER_OWN_SHAPE_TYPES`, both in vaf/harness/ws_protocol.py). The name sets and the
+nestings are derived from them. This module pins the tables against the grammar
+(`VALUE_TYPE_NAMES`), against the typed copy the sub-agent bridge holds (`SubAgentStreamUpdate`,
+`WorkflowUpdate`), against what the pure builders really return, against the two closed sets of
+literals and their producers, and against the producers' own expressions where those say their
+type. The byte tests of the declared frames read every
 frame they capture against the same tables (tests/_value_types.py).
 """
 import ast
@@ -29,8 +30,9 @@ from test_frame_payload_fields import _DECLARED as _OTHER_LITERAL
 from test_frame_payload_fields import (_NESTED, _NOT_PRODUCERS, _SCAN, _SHAPE_NESTED, _SHAPES,
                                        _VIEW_ANCHORS)
 from test_live_view_wire_types import _DECLARED as _VIEW_LITERAL
-from test_live_view_wire_types import (_assigned_dict, _function, _publish_firsts,
-                                       _publisher_of, _tree_of)
+from test_live_view_wire_types import (_VIEW_NESTED, _VIEW_SHAPE_NESTED, _VIEW_SHAPES,
+                                       _assigned_dict, _function, _publish_firsts,
+                                       _publisher_of, _tree_of, view_element_literals)
 from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS
 from vaf.harness import ws_protocol
@@ -60,18 +62,20 @@ def _reference(token: str):
 
 def test_every_declared_field_has_one_value_type() -> None:
     """Every field of every declared frame and shape has exactly one value type: a nested field
-    its shape reference (the literal nestings of tests/test_frame_payload_fields.py), every
-    plain field a token of the grammar in its canonical form. The name sets and nestings are
-    derived from the typed tables, the tables are read-only, a frame's types are its source's
-    own map, and no shape is named like a grammar name. MUTATIONS: delete a token from
-    progress.py - red (and the literal field pins); write `int|float` - red; write `"Str"` -
-    red; give `chatWait` the token `dict` - red; name a shape `list` - red."""
+    its shape reference (the literal nestings of tests/test_live_view_wire_types.py and
+    tests/test_frame_payload_fields.py), every plain field a token of the grammar in its
+    canonical form. The name sets and nestings are derived from the typed tables, the tables are
+    read-only, a frame's types are its source's own map, and no shape is named like a grammar
+    name. MUTATIONS: delete a token from progress.py - red (and the literal field pins); write
+    `int|float` - red; write `"Str"` - red; give `chatWait` the token `dict` - red; name a shape
+    `list` - red."""
     wire = _wire()
     assert tuple(wire.VALUE_TYPE_TS) == VALUE_TYPE_NAMES
     tables = {"frame": PAYLOAD_FIELD_TYPES, "shape": PAYLOAD_SHAPE_TYPES}
     # The field lists the guards pin as literals: a token deleted from a table deletes its field.
-    names = {"frame": {**_VIEW_LITERAL, **_OTHER_LITERAL}, "shape": _SHAPES}
-    nests = {"frame": (PAYLOAD_NESTED, _NESTED), "shape": (SHAPE_NESTED, _SHAPE_NESTED)}
+    names = {"frame": {**_VIEW_LITERAL, **_OTHER_LITERAL}, "shape": {**_VIEW_SHAPES, **_SHAPES}}
+    nests = {"frame": (PAYLOAD_NESTED, {**_VIEW_NESTED, **_NESTED}),
+             "shape": (SHAPE_NESTED, {**_VIEW_SHAPE_NESTED, **_SHAPE_NESTED})}
     for what, table in tables.items():
         assert isinstance(table, MappingProxyType)
         assert set(table) == set(names[what]), what
@@ -172,7 +176,8 @@ def test_the_bridge_models_agree_with_the_value_types() -> None:
     """A declared field the bridge model also types is checked twice, and a value of another
     type there is a ValidationError that swallows the run's bridge stream (vaf/core/progress.py,
     "WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN"). So every alternative of its value type but
-    `null` (which the bridge drops, `exclude_none`) is one the annotation admits. MUTATIONS:
+    `null` (which the bridge drops, `exclude_none`) is one the annotation admits; a shape
+    reference is a list (`<shape>[]`) or an object there. MUTATIONS:
     declare `workflow_update.progress` as `str` - red; type `SubAgentStreamUpdate.steps` as
     `Optional[str]` - red; type `SubAgentStreamUpdate.status` as `List[str]` - red (a list
     annotation is no text, whatever its elements)."""
@@ -181,6 +186,8 @@ def test_the_bridge_models_agree_with_the_value_types() -> None:
     assert ("WorkflowUpdate", "workflow_done", "success") in overlap, "anchor lost"
     off = {}
     for key, (token, admitted) in overlap.items():
+        if _reference(token) is not None:
+            token = "list" if token.endswith("[]") else "dict"
         parts = {"literal" if p.startswith("'") else p for p in token.split("|")} - {"null"}
         if not parts <= admitted:
             off[key] = (token, sorted(admitted))
@@ -206,7 +213,8 @@ def test_the_maintenance_frame_keeps_its_value_types(monkeypatch) -> None:
 
 def test_the_coder_window_builders_keep_their_value_types(tmp_path) -> None:
     """The coder window's git state, diffs, file tree and task rows, on a real repository with a
-    commit and a change. MUTATION: `return {}` from `_build_file_tree` - red (no list)."""
+    commit and a change and a plan of two tasks, one of them running. MUTATIONS: `return {}` from
+    `_build_file_tree` - red (no list); `"size": str(size)` there - red."""
     import vaf.tools.coder as coder
 
     repo = tmp_path / "proj"
@@ -230,25 +238,31 @@ def test_the_coder_window_builders_keep_their_value_types(tmp_path) -> None:
     payload = {"git": coder._build_git_state(str(repo)),
                "diffs": coder._build_file_diffs(str(repo), sha, ["b.py"]),
                "fileTree": coder._build_file_tree(str(repo), ["b.py"], "a.py", set()),
-               "tasks": coder._task_rows(None)}
-    assert payload["git"]["branch"] is not None and payload["fileTree"]
+               "tasks": coder._task_rows(SimpleNamespace(current_task_idx=1, todos=[
+                   {"task": "Write the page", "status": "completed"},
+                   {"task": "Write the test", "status": "in_progress"}]))}
+    assert payload["git"]["commits"] and len(payload["fileTree"]) == 2
+    assert [row["status"] for row in payload["tasks"]] == ["completed", "running"]
     assert_conforms(payload, "coder_state")
+    assert_conforms({"tasks": coder._task_rows(None)}, "coder_state")
 
 
 class _Stop(Exception):
     pass
 
 
-@pytest.mark.parametrize("document_type", ["report", None])
-def test_the_document_window_keeps_its_value_types(document_type) -> None:
+@pytest.mark.parametrize("document_type,section_title", [("report", "Intro"), (None, "Intro"),
+                                                         ("report", None)])
+def test_the_document_window_keeps_its_value_types(document_type, section_title) -> None:
     """The document window's state from a plan the model wrote, repaired by the agent's own
-    repair: a plan that names its document type null keeps that null (the repair fills in only a
-    missing key), so `docType` is declared `str|null`. MUTATION: declare `document_state.docType`
-    as `str` - red (the null plan)."""
+    repair: a plan that names its document type or a section's title null keeps that null (the
+    repair fills in only a missing key), so `docType` and the title are declared `str|null`.
+    MUTATIONS: declare `document_state.docType` as `str` - red (the null plan); declare
+    `document_section.title` as `str` - red (the null title)."""
     from vaf.tools.document_agent import DocumentAgentTool
 
     tool = DocumentAgentTool.__new__(DocumentAgentTool)
-    plan = tool._validate_and_repair_plan({"sections": [{"title": "Intro"}], "title": "Notes",
+    plan = tool._validate_and_repair_plan({"sections": [{"title": section_title}], "title": "Notes",
                                            "document_type": document_type})
     states = []
 
@@ -262,14 +276,79 @@ def test_the_document_window_keeps_its_value_types(document_type) -> None:
     with pytest.raises(_Stop):
         tool._generate_document("write notes")
     assert states[-1]["docType"] == document_type
+    assert states[-1]["sections"][0]["title"] == section_title
     for state in states:
         assert_conforms(state, "document_state")
 
 
+def test_the_document_placeholders_keep_their_value_types(monkeypatch) -> None:
+    """A placeholder filled from the chat, one from the person's own data and an open one.
+    MUTATION: `value, source = None, "open"` in `_resolve_placeholders` - red."""
+    from vaf.tools.document_agent import DocumentAgentTool
+
+    tool = DocumentAgentTool.__new__(DocumentAgentTool)
+    tool._doc_state = {"sectionsHtml": ["<p>{{NAME}} {{DATE}}</p>", "<p>{{CITY}} {{NAME}}</p>"]}
+    monkeypatch.setattr(tool, "_extract_chat_values", lambda task: {"DATE": "1 May"})
+    monkeypatch.setattr(tool, "_memory_identity", lambda: {"NAME": "Alice"})
+    rows = tool._resolve_placeholders("write a letter")
+    assert {row["name"]: row["source"] for row in rows} == {"NAME": "memory", "DATE": "chat",
+                                                            "CITY": "open"}
+    assert_conforms({"placeholders": rows}, "document_state")
+
+
+def test_the_librarian_window_keeps_its_value_types(tmp_path, monkeypatch) -> None:
+    """The librarian's window from a real folder: the overview, a search by file type with and
+    without an answer, an opened folder with its hits, and the cloud drive of a connected
+    account beside the two local ones. MUTATIONS: declare `librarian_search.hits` as `int` - red;
+    `"kind": "usb"` on a drive - red."""
+    from vaf.tools import cloud_storage, librarian
+
+    folder = tmp_path / "Documents"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "a.pdf").write_bytes(b"x" * 2048)
+    (folder / "b.txt").write_text("b", encoding="utf-8")
+    monkeypatch.setattr(cloud_storage, "_get_cloud_accounts",
+                        lambda username: [{"provider": "google_drive", "label": "Work"}])
+    tool = librarian.LibrarianTool.__new__(librarian.LibrarianTool)
+    tool.home = tmp_path
+    tool.fs_map = SimpleNamespace(build_map=lambda depth: {"locations": {
+        "Documents": {"size_bytes": 2049, "total_files": 2, "folder_count": 1}}})
+    tool._browse_path = None
+
+    overview = tool._build_librarian_state("what is on this disk")
+    assert overview["entries"] and overview["topFolders"] and overview["activity"]
+    assert overview["search"] is None and overview["currentFolder"] is None
+    assert [("connected" in drive, drive["kind"]) for drive in overview["drives"]] == [
+        (False, "disk"), (False, "home"), (True, "cloud")]
+    unanswered = tool._build_librarian_state("find all pdfs")
+    assert unanswered["search"] == {"query": "*.pdf", "hits": None}
+    answered = tool._build_librarian_state("find all pdfs", result="/home/user/a.pdf\nnothing")
+    assert answered["search"]["hits"] == 1
+    tool._browse_path = str(folder)
+    opened = tool._build_librarian_state("find all pdfs")
+    assert len(opened["currentFolder"]["entries"]) == 3 and opened["currentFolder"]["types"]
+    assert opened["search"]["hits"] == 1
+    for state in (overview, unanswered, answered, opened):
+        assert_conforms(state, "librarian_state")
+
+
 def test_the_browser_dock_state_keeps_its_value_types() -> None:
-    """The browser agent's dock state, with and without a history."""
+    """The browser agent's dock state, without a history and with two actions in it. MUTATION:
+    `"text": None` for an action in `_build_browser_state` - red."""
     from vaf.tools.browser_agent import BrowserAgentTool
 
+    def step(action, goal):
+        return SimpleNamespace(model_output=SimpleNamespace(
+            action=[SimpleNamespace(model_dump=lambda exclude_none: action)],
+            current_state=SimpleNamespace(next_goal=goal)))
+
+    steps = SimpleNamespace(history=[step({"go_to_url": {"url": "https://e.x"}}, "Open the page"),
+                                     step({"click_element": {"index": 3}}, None)],
+                            urls=lambda: ["about:blank", "https://e.x"])
+    state = BrowserAgentTool._build_browser_state(SimpleNamespace(history=steps), "find",
+                                                  "https://e.x", 5)
+    assert [action["status"] for action in state["actions"]] == ["done", "active"]
+    assert_conforms(state, "browser_state")
     bare = SimpleNamespace()
     assert_conforms(BrowserAgentTool._build_browser_state(bare, "find", "https://e.x", 5),
                     "browser_state")
@@ -326,7 +405,7 @@ def test_the_conformance_walks_the_shapes() -> None:
     assert conformance_problems({"type": "no_such_frame", "x": object()}) == []
 
 
-# ── T5: the one closed set of literals ──────────────────────────────────────────────────────
+# ── T5: the two closed sets of literals ─────────────────────────────────────────────────────
 
 def _literals(token: str) -> set:
     return {part[1:-1] for part in token.split("|") if part.startswith("'")}
@@ -376,10 +455,12 @@ def _status_values(where: str, rel: str, value: ast.AST, tree: ast.Module) -> se
 
 
 def test_the_literal_value_types_match_their_producers() -> None:
-    """`workflow_update.status` is the one closed set of literals (the page passes it into the
+    """`workflow_update.status` is a closed set of literals (the page passes it into the
     Workflow Runtime panel's step state): the union of what every producer of the frame sends,
     exactly. Read off the producers' own expressions: the two `_STATUS` maps with their `.get`
-    default, `vaf workflow run`'s if-chain and the builder's literal. MUTATIONS: add
+    default, `vaf workflow run`'s if-chain and the builder's literal. The `kind` of a librarian's
+    drive is the other one, by which the window picks the drive's icon: the constants of the three
+    drive literals. MUTATIONS: `"kind": "usb"` on a drive in vaf/tools/librarian.py - red; add
     `"pause": "paused"` to one `_STATUS` - red; `status, _detail = "paused", None` in the
     if-chain - red (a binding the guard does not read); read the status from a fresh parse of
     the producer's file - red (the expression lies in no function of that tree)."""
@@ -399,10 +480,20 @@ def test_the_literal_value_types_match_their_producers() -> None:
         f"workflow_update.status is declared {token!r}, the producers send {sorted(sent)}; "
         "declare the set they send (vaf/core/agent_events.py) and run scripts/wire_contract.py "
         "--write")
+    kinds = [(where, value) for where, shape, node in view_element_literals()
+             if shape == "librarian_drive"
+             for key, value in zip(node.keys, node.values) if key.value == "kind"]
+    assert len(kinds) == 3 and all(isinstance(v, ast.Constant) for _, v in kinds), (
+        f"anchor lost: the drives' kinds {[(w, ast.unparse(v)) for w, v in kinds]}")
+    drive = PAYLOAD_SHAPE_TYPES["librarian_drive"]["kind"]
+    assert {v.value for _, v in kinds} == _literals(drive), (
+        f"librarian_drive.kind is declared {drive!r}, the librarian sends "
+        f"{sorted(v.value for _, v in kinds)}; declare the set it sends (vaf/core/progress.py)")
     other = [f"{kind}.{field}" for kind, types in {**PAYLOAD_FIELD_TYPES,
                                                    **PAYLOAD_SHAPE_TYPES}.items()
              for field, token in types.items() if "'" in token
-             and (kind, field) != ("workflow_update", "status")]
+             and (kind, field) not in {("workflow_update", "status"),
+                                       ("librarian_drive", "kind")}]
     assert not other, (f"literal value types without a guard of their producers: {other}; "
                        "read their producers' values here as for workflow_update.status")
 
@@ -489,7 +580,9 @@ def _anchored_values() -> list:
 
 
 def _static_sites() -> list:
-    out = []
+    # The objects inside the live views first: their literals, by shape.
+    out = [(where, shape, key.value, value) for where, shape, node in view_element_literals()
+           for key, value in zip(node.keys, node.values)]
     for kind in sorted(PAYLOAD_FIELDS):
         for where, _rel, key, value in frame_producer_values(
                 kind, _NOT_PRODUCERS | _VIEW_ANCHORS.get(kind, set()), **_SCAN):
@@ -498,18 +591,21 @@ def _static_sites() -> list:
 
 
 # Measured on the tree this was written on: the (type, field) pairs with at least one producer
-# expression whose type rule 1 reads. A floor, so a producer rewritten into a form the read
-# cannot type is noticed.
-_STATIC_FLOOR = 70
+# expression whose type rule 1 reads, of the frames and of the live views' objects. Floors, so a
+# producer rewritten into a form the read cannot type is noticed.
+_STATIC_FLOOR = {"frame": 65, "shape": 27}
 
 
 def test_the_producer_expressions_agree_with_the_value_types() -> None:
     """Wherever a producer's own expression says its type (`static_type`), the declared value
-    type admits it. MUTATIONS: `"totalSize": str(total_size)` in vaf/tools/librarian.py - red;
-    declare `learn_state.batch` as `str` - red (the learn job's literal)."""
+    type admits it, in a frame's payload and in an object inside a live view. MUTATIONS:
+    `"totalSize": str(total_size)` in vaf/tools/librarian.py - red; `"loop": str(loop.loop_count)`
+    in `_guard_event` (vaf/tools/coder.py) - red; declare `learn_state.batch` as `str` - red (the
+    learn job's literal)."""
     off, covered = [], set()
+    tables = {**PAYLOAD_FIELD_TYPES, **PAYLOAD_SHAPE_TYPES}
     for where, kind, key, value in _static_sites():
-        token = PAYLOAD_FIELD_TYPES[kind].get(key)
+        token = tables[kind].get(key)
         if token is None or _reference(token) is not None:
             continue
         kinds = static_type(value)
@@ -522,6 +618,9 @@ def test_the_producer_expressions_agree_with_the_value_types() -> None:
                            f"declared {token}")
     assert not off, (f"producers send values their declared type refuses: {off}; fix the "
                      "producer or the value type where the field is declared")
-    assert len(covered) >= _STATIC_FLOOR, (
-        f"only {len(covered)} declared fields have a producer expression of an evident type "
-        f"(floor {_STATIC_FLOOR}); a producer moved into a form static_type cannot read")
+    for what, table in (("frame", PAYLOAD_FIELD_TYPES), ("shape", PAYLOAD_SHAPE_TYPES)):
+        read = sum(kind in table for kind, _ in covered)
+        assert read >= _STATIC_FLOOR[what], (
+            f"only {read} declared fields of a {what} have a producer expression of an evident "
+            f"type (floor {_STATIC_FLOOR[what]}); a producer moved into a form static_type "
+            "cannot read")

@@ -32,7 +32,8 @@ literal payloads:
   Their objects are built inline where the server builds the frame, so the guard reads them as
   literals there (`_INLINE_SHAPES`, `shape_values` in tests/_page_frames.py); the Veyllo App
   room's view is read through the spread of its result (`_PROVEN_SPREADS`) and the presence
-  lists through their anchor (`_PROVEN_LISTS`).
+  lists through their anchor (`_PROVEN_LISTS`). The objects inside the live views are pinned in
+  tests/test_live_view_wire_types.py; only the tables' union is checked here.
 
 Every copy is pinned to the declaration: the producers' literals with the builders they spread
 (`_SPREAD_BUILDERS`), the builder of each nested shape and of each list of one, the functions
@@ -64,8 +65,10 @@ from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD, _bound_bu
                           page_unreadable, producer_callees, reader, shape_builder_keys,
                           shape_builder_literals, shape_builder_sources, shape_literals,
                           shape_values)
+from test_live_view_wire_types import _VIEW_NESTED, _VIEW_SHAPE_NESTED, _VIEW_SHAPES
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
-from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
+from vaf.core.progress import (VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_SHAPE_TYPES,
+                               VAF_LIVE_VIEW_TYPES)
 from vaf.harness import ws_protocol
 from vaf.harness.ws_protocol import ROUTING_KEYS
 
@@ -110,8 +113,9 @@ _SERVER_OWN = {
 }
 _DECLARED = {**_EVENTS, **_SERVER_OWN}
 ROOM_PY = "vaf/core/app_link/room.py"
-# The nested objects, literal for the same reason: shape -> fields, type -> field -> shape
-# reference, and shape -> field -> shape reference.
+# The nested objects of the server's own frames, literal for the same reason: shape -> fields,
+# type -> field -> shape reference, and shape -> field -> shape reference. The live views' are
+# literal beside their fields (tests/test_live_view_wire_types.py, `_VIEW_SHAPES`).
 _SHAPES = {
     "chat_wait_place": {"eta_ms", "more", "position"},
     "history_message": {"content", "files", "images", "kind", "role", "round", "roundAnswer",
@@ -602,13 +606,16 @@ def _referenced(ref: str) -> str:
 
 
 def test_the_declared_shapes_and_nesting() -> None:
-    """The nested tables are read-only at both levels, equal the literal tables here, nest
-    only declared fields of declared types and shapes, use every shape, follow the generator's
-    name rules and hold no routing stamp. MUTATIONS: nest chatWait under chat_wait instead of
-    history_update - red; add an unused shape - red; name a shape "ChatPlace" - red; name one
-    "RoomBallot" - red; write messages as "history_message" (no `[]`) - red; nest a field the
-    shape does not declare in SHAPE_NESTED - red; drop _OWN_ID_FIELDS - red (room_view holds
-    roomId)."""
+    """The nested tables are read-only at both levels, equal the literal tables here and those of
+    the live views, nest only declared fields of declared types and shapes, use every shape,
+    follow the generator's name rules and hold no routing stamp. The shapes are the union of the
+    framework's and the server's own, each value its source's own map and no name in both.
+    MUTATIONS: derive PAYLOAD_NESTED from SERVER_OWN_PAYLOAD_FIELD_TYPES alone - red; copy the
+    maps into the union (`dict(fields)`) - red; move coder_git into SERVER_OWN_SHAPE_TYPES - red;
+    nest chatWait under chat_wait instead of history_update - red; add an unused shape - red; name
+    a shape "ChatPlace" - red; name one "RoomBallot" - red; write messages as "history_message"
+    (no `[]`) - red; nest a field the shape does not declare in SHAPE_NESTED - red; drop
+    _OWN_ID_FIELDS - red (room_view holds roomId)."""
     shapes, nested = ws_protocol.PAYLOAD_SHAPES, ws_protocol.PAYLOAD_NESTED
     shape_nested = ws_protocol.SHAPE_NESTED
     for table in (shapes, nested, shape_nested):
@@ -617,9 +624,19 @@ def test_the_declared_shapes_and_nesting() -> None:
         assert all(isinstance(inner, types.MappingProxyType) for inner in table.values()), (
             f"a nesting of {name} is a plain dict; wrap it in MappingProxyType")
     assert all(isinstance(fields, frozenset) for fields in shapes.values())
-    assert {shape: set(fields) for shape, fields in shapes.items()} == _SHAPES
-    assert {kind: dict(inner) for kind, inner in nested.items()} == _NESTED
-    assert {shape: dict(inner) for shape, inner in shape_nested.items()} == _SHAPE_NESTED
+    own = ws_protocol.SERVER_OWN_SHAPE_TYPES
+    assert isinstance(own, types.MappingProxyType)
+    assert isinstance(ws_protocol.PAYLOAD_SHAPE_TYPES, types.MappingProxyType)
+    assert {shape: set(fields) for shape, fields in own.items()} == _SHAPES
+    assert not set(own) & set(VAF_LIVE_VIEW_SHAPE_TYPES), "a shape declared in both tables"
+    for source in (VAF_LIVE_VIEW_SHAPE_TYPES, own):
+        for shape, fields in source.items():
+            assert ws_protocol.PAYLOAD_SHAPE_TYPES[shape] is fields, (
+                f"PAYLOAD_SHAPE_TYPES[{shape!r}] is a copy")
+    assert {shape: set(fields) for shape, fields in shapes.items()} == {**_VIEW_SHAPES, **_SHAPES}
+    assert {kind: dict(inner) for kind, inner in nested.items()} == {**_VIEW_NESTED, **_NESTED}
+    assert {shape: dict(inner) for shape, inner in shape_nested.items()} == {
+        **_VIEW_SHAPE_NESTED, **_SHAPE_NESTED}
     for kind, inner in nested.items():
         assert kind in ws_protocol.PAYLOAD_FIELDS, (
             f"PAYLOAD_NESTED names {kind!r}, no declared type")

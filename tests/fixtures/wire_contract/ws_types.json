@@ -338,9 +338,35 @@
   ]
  },
  "payload_nested": {
+  "browser_state": {
+   "actions": "browser_action[]"
+  },
+  "coder_state": {
+   "fileTree": "coder_file[]",
+   "git": "coder_git",
+   "guards": "coder_guard[]",
+   "phases": "coder_phase[]",
+   "tasks": "coder_task[]"
+  },
+  "document_state": {
+   "placeholders": "document_placeholder[]",
+   "sections": "document_section[]"
+  },
   "history_update": {
    "chatWait": "chat_wait_place",
    "messages": "history_message[]"
+  },
+  "librarian_state": {
+   "activity": "librarian_activity[]",
+   "currentFolder": "librarian_folder",
+   "drives": "librarian_drive[]",
+   "entries": "librarian_location[]",
+   "search": "librarian_search",
+   "topFolders": "librarian_top_folder[]"
+  },
+  "research_state": {
+   "sections": "research_section[]",
+   "sources": "research_source[]"
   },
   "room_invitation": {
    "invitation": "room_invitation_brief"
@@ -354,6 +380,9 @@
   "room_transcript": {
    "messages": "room_line[]",
    "room": "room_view"
+  },
+  "subagent_update": {
+   "steps": "subagent_step[]"
   }
  },
  "payload_shapes": {
@@ -366,10 +395,55 @@
    "reason",
    "sessions"
   ],
+  "browser_action": [
+   "status",
+   "text",
+   "verb"
+  ],
   "chat_wait_place": [
    "eta_ms",
    "more",
    "position"
+  ],
+  "coder_commit": [
+   "msg",
+   "sha",
+   "when"
+  ],
+  "coder_file": [
+   "name",
+   "size",
+   "status"
+  ],
+  "coder_git": [
+   "branch",
+   "commits",
+   "dirty"
+  ],
+  "coder_guard": [
+   "detail",
+   "kind",
+   "label",
+   "loop"
+  ],
+  "coder_phase": [
+   "name",
+   "status"
+  ],
+  "coder_task": [
+   "status",
+   "title"
+  ],
+  "document_placeholder": [
+   "name",
+   "source",
+   "value"
+  ],
+  "document_section": [
+   "status",
+   "targetWords",
+   "title",
+   "words"
   ],
   "history_file": [
    "name",
@@ -394,6 +468,63 @@
    "toolName",
    "toolStatus",
    "turnId"
+  ],
+  "librarian_activity": [
+   "cls",
+   "text"
+  ],
+  "librarian_drive": [
+   "connected",
+   "kind",
+   "name",
+   "totalBytes",
+   "usedBytes"
+  ],
+  "librarian_file_type": [
+   "count",
+   "type"
+  ],
+  "librarian_folder": [
+   "entries",
+   "fileCount",
+   "folderCount",
+   "name",
+   "path",
+   "totalSize",
+   "types"
+  ],
+  "librarian_folder_entry": [
+   "isDir",
+   "match",
+   "modified",
+   "name",
+   "sizeBytes",
+   "type"
+  ],
+  "librarian_location": [
+   "items",
+   "name",
+   "sizeBytes",
+   "type"
+  ],
+  "librarian_search": [
+   "hits",
+   "query"
+  ],
+  "librarian_top_folder": [
+   "name",
+   "sizeBytes"
+  ],
+  "research_section": [
+   "status",
+   "targetWords",
+   "title",
+   "words"
+  ],
+  "research_source": [
+   "domain",
+   "title",
+   "url"
   ],
   "room_ballot": [
    "choice",
@@ -548,6 +679,13 @@
    "task",
    "total",
    "type"
+  ],
+  "subagent_step": [
+   "actions",
+   "description",
+   "id",
+   "status",
+   "title"
   ]
  },
  "payload_value_types": {
@@ -565,7 +703,6 @@
    "viewerConnected": "bool"
   },
   "browser_state": {
-   "actions": "list",
    "history": "list",
    "maxSteps": "int",
    "status": "str",
@@ -586,16 +723,11 @@
   "coder_state": {
    "activity": "str",
    "diffs": "dict",
-   "fileTree": "list",
-   "git": "dict",
-   "guards": "list",
    "linterOk": "bool",
    "loop": "int",
-   "phases": "list",
    "projectName": "str",
    "projectPath": "str",
-   "taskProgress": "str",
-   "tasks": "list"
+   "taskProgress": "str"
   },
   "document_preview_wait": {
    "eta_ms": "int|null",
@@ -607,9 +739,7 @@
    "docType": "str|null",
    "format": "str",
    "loop": "int",
-   "placeholders": "list",
    "savePath": "str",
-   "sections": "list",
    "sectionsHtml": "list",
    "stage": "str",
    "title": "str",
@@ -642,15 +772,9 @@
    "phase": "str"
   },
   "librarian_state": {
-   "activity": "list",
-   "currentFolder": "dict|null",
-   "drives": "list",
-   "entries": "list",
    "readOnly": "bool",
    "root": "str",
-   "search": "dict|null",
    "stage": "str",
-   "topFolders": "list",
    "totalFiles": "int",
    "totalFolders": "int",
    "totalSize": "int"
@@ -679,9 +803,7 @@
   },
   "research_state": {
    "loop": "int",
-   "sections": "list",
    "sectionsHtml": "list",
-   "sources": "list",
    "stage": "str",
    "topic": "str",
    "wordsTarget": "int"
@@ -713,7 +835,6 @@
    "presence": "str",
    "provider": "str|null",
    "status": "str",
-   "steps": "list",
    "taskId": "str"
   },
   "voice_call_wait": {
@@ -1049,9 +1170,16 @@
   ]
  },
  "shape_nested": {
+  "coder_git": {
+   "commits": "coder_commit[]"
+  },
   "history_message": {
    "files": "history_file[]",
    "images": "history_image[]"
+  },
+  "librarian_folder": {
+   "entries": "librarian_folder_entry[]",
+   "types": "librarian_file_type[]"
   },
   "room_view": {
    "agentWorkers": "room_worker[]",
@@ -1078,10 +1206,54 @@
    "reason": "str",
    "sessions": "json"
   },
+  "browser_action": {
+   "status": "str",
+   "text": "str",
+   "verb": "str"
+  },
   "chat_wait_place": {
    "eta_ms": "int|null",
    "more": "bool",
    "position": "int"
+  },
+  "coder_commit": {
+   "msg": "str",
+   "sha": "str",
+   "when": "str"
+  },
+  "coder_file": {
+   "name": "str",
+   "size": "int",
+   "status": "str"
+  },
+  "coder_git": {
+   "branch": "str",
+   "dirty": "int"
+  },
+  "coder_guard": {
+   "detail": "str",
+   "kind": "str",
+   "label": "str",
+   "loop": "int"
+  },
+  "coder_phase": {
+   "name": "str",
+   "status": "str"
+  },
+  "coder_task": {
+   "status": "str",
+   "title": "str"
+  },
+  "document_placeholder": {
+   "name": "str",
+   "source": "str",
+   "value": "str"
+  },
+  "document_section": {
+   "status": "str",
+   "targetWords": "int",
+   "title": "str|null",
+   "words": "int"
   },
   "history_file": {
    "name": "str",
@@ -1104,6 +1276,61 @@
    "toolName": "str",
    "toolStatus": "str",
    "turnId": "str"
+  },
+  "librarian_activity": {
+   "cls": "str",
+   "text": "str"
+  },
+  "librarian_drive": {
+   "connected": "bool",
+   "kind": "'cloud'|'disk'|'home'",
+   "name": "str",
+   "totalBytes": "int",
+   "usedBytes": "int"
+  },
+  "librarian_file_type": {
+   "count": "int",
+   "type": "str"
+  },
+  "librarian_folder": {
+   "fileCount": "int",
+   "folderCount": "int",
+   "name": "str",
+   "path": "str",
+   "totalSize": "int"
+  },
+  "librarian_folder_entry": {
+   "isDir": "bool",
+   "match": "bool",
+   "modified": "str",
+   "name": "str",
+   "sizeBytes": "int",
+   "type": "str"
+  },
+  "librarian_location": {
+   "items": "int",
+   "name": "str",
+   "sizeBytes": "int",
+   "type": "str"
+  },
+  "librarian_search": {
+   "hits": "int|null",
+   "query": "str"
+  },
+  "librarian_top_folder": {
+   "name": "str",
+   "sizeBytes": "int"
+  },
+  "research_section": {
+   "status": "str",
+   "targetWords": "int",
+   "title": "str",
+   "words": "int"
+  },
+  "research_source": {
+   "domain": "str",
+   "title": "str",
+   "url": "str"
   },
   "room_ballot": {
    "choice": "str",
@@ -1248,6 +1475,13 @@
    "task": "str",
    "total": "int|null",
    "type": "str"
+  },
+  "subagent_step": {
+   "actions": "list",
+   "description": "str",
+   "id": "str",
+   "status": "str",
+   "title": "str"
   }
  },
  "websocket_paths": [

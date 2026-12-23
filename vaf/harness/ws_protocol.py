@@ -47,7 +47,10 @@ The table, in one place:
   it, and recorded in the snapshot, so a removed field is a break by the version rule and is
   reported as one.
 * ``PAYLOAD_SHAPES``, ``PAYLOAD_NESTED`` and ``SHAPE_NESTED``: the declared nested objects of
-  those frames. A shape is the field set of one object, by shape name (``chat_wait_place``,
+  those frames, from two sources: the framework's live views' (``VAF_LIVE_VIEW_SHAPE_TYPES``,
+  vaf/core/progress.py: the files, commits, tasks, sections, sources, drives, steps and the
+  rest of a Sub-Agent window) and the server's own frames' (``SERVER_OWN_SHAPE_TYPES``, here).
+  A shape is the field set of one object, by shape name (``chat_wait_place``,
   the place of a queued chat turn; ``history_message``, one element of a chat's transcript,
   with its ``history_image`` and ``history_file`` lists; and the room shapes: ``room_view``,
   the room object of ``room_transcript`` with its members, invitation, typing list, read
@@ -69,13 +72,13 @@ The table, in one place:
   every declared field, the source the field sets and the nestings above are derived from. A
   frame's types are the read-only union of the framework's (``VAF_LIVE_VIEW_FIELD_TYPES``,
   ``VAF_EVENT_FIELD_TYPES``) and the server's own (``SERVER_OWN_PAYLOAD_FIELD_TYPES``), a shape's
-  are ``PAYLOAD_SHAPE_TYPES``. A plain field's value type is a string of the grammar written at
-  ``VALUE_TYPE_NAMES`` (``str``, ``int``, ``float``, ``bool``, ``list``, ``dict``, ``null``, a
-  quoted literal, and ``json`` for a value passed on as stored), a nested field's is its shape
-  reference. Recorded in the snapshot (``payload_value_types``, ``shape_value_types``), so a
-  removed or changed value type is a break, and generated into the TypeScript
-  (``PayloadValueTypes``, ``ShapeValueTypes``), where a /ws listener's frame type gives every
-  plain declared field its value type.
+  the union of ``VAF_LIVE_VIEW_SHAPE_TYPES`` and ``SERVER_OWN_SHAPE_TYPES``. A plain field's
+  value type is a string of the grammar written at ``VALUE_TYPE_NAMES`` (``str``, ``int``,
+  ``float``, ``bool``, ``list``, ``dict``, ``null``, a quoted literal, and ``json`` for a value
+  passed on as stored), a nested field's is its shape reference. Recorded in the snapshot
+  (``payload_value_types``, ``shape_value_types``), so a removed or changed value type is a
+  break, and generated into the TypeScript (``PayloadValueTypes``, ``ShapeValueTypes``), where a
+  /ws listener's frame type gives every plain declared field its value type.
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -122,19 +125,23 @@ line shape, and a reader outside the wire beside the terminal would move it besi
 ``vaf.core.session.Message`` (renamed tool fields, the turn id and the images lifted out of the
 metadata, the rounds laid out, the created files attached), and this one projection is its only
 one; a second surface that projects this element moves the projection into vaf/core beside
-``Message``. A framework live view's nested shapes, once declared, sit beside
-``VAF_LIVE_VIEW_FIELDS`` in vaf/core, and ``PAYLOAD_SHAPES`` becomes a union of the two, as
-``PAYLOAD_FIELDS`` is. The value types are declared, so a read of a declared number as text fails
-to compile. These stay ``WireValue``: the routing keys (typed ``string``, the page's routing code
-gave 18 compile errors, on keys whose presence depends on the lane), every field of an
-undeclared frame, a ``list``'s elements and a ``dict``'s keys until their shape is declared (the
-live views' objects first), and a ``json`` value. Passed on uncoerced, as their source holds them,
-and named beside their tables: values of the model's document plan (its document type is text or
-null, and the repair does not coerce another value the model wrote), of the configuration (the
-Sub-Agent window's model and provider, text or null, because a settings save stores a null as
-sent), of a stored message and its metadata, of a room's manifest and of its members' own files;
-the last three are declared as VAF writes them, and only a file edited by hand holds another
-type. Every declared field may be
+``Message``. A framework live view's nested shapes sit beside ``VAF_LIVE_VIEW_FIELDS`` in
+vaf/core, where their objects are built, and a framework table names only those; ``PAYLOAD_SHAPES``
+is the union of the two, as ``PAYLOAD_FIELDS`` is. The value types are declared, so a read of a
+declared number as text fails to compile. These stay ``WireValue``: the routing keys (typed
+``string``, the page's routing code gave 18 compile errors, on keys whose presence depends on the
+lane), every field of an undeclared frame, a ``json`` value, and what a ``list`` or a ``dict``
+holds: the lists of text (``sectionsHtml`` twice, ``browser_state.history``,
+``gate_required.command_categories``, ``model_download_done.models``), ``coder_state.diffs`` (a
+map from file name to diff text, which the grammar has no form for), ``workflow_start.steps``
+(the page keeps a step as its own store's state, with fields of the client) and
+``subagent_step.actions``, which every producer sends empty. Passed on uncoerced, as their
+source holds them, and named beside their tables: values of the model's document plan (its
+document type and a section's title are text or null, and the repair does not coerce another
+value the model wrote), of the configuration (the Sub-Agent window's model and provider, text or
+null, because a settings save stores a null as sent), of a stored message and its metadata, of a
+room's manifest and of its members' own files; the last three are declared as VAF writes them,
+and only a file edited by hand holds another type. Every declared field may be
 absent from a frame: a masking failure sends an empty payload, and the sub-agent bridge drops a
 null value. The frames whose ``reason`` is already a token (``learn_denied``,
 ``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
@@ -164,7 +171,8 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 
 from vaf import UI_EVENT_TYPES
 from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS
-from vaf.core.progress import VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS
+from vaf.core.progress import (VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS,
+                               VAF_LIVE_VIEW_SHAPE_TYPES)
 
 PROTOCOL_VERSION = 1
 
@@ -314,7 +322,9 @@ SERVER_OWN_PAYLOAD_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyTy
 })
 SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = _fields(SERVER_OWN_PAYLOAD_FIELD_TYPES)
 
-# The fields of a declared nested object, by shape name, each with its value type. A shape is
+# The fields of a nested object of the server's own frames, by shape name, each with its value
+# type; the live views' objects are declared beside their fields (`VAF_LIVE_VIEW_SHAPE_TYPES`,
+# vaf/core/progress.py), and `PAYLOAD_SHAPE_TYPES` below is the union of the two. A shape is
 # an object whose keys are at most these. A shape name follows the type names' rule
 # (`[a-z][a-z_0-9]*`), a field the fields' rule. A nested field holds a shape reference (its
 # value type, above). Passed on as their source holds them, uncoerced: a transcript element's
@@ -326,7 +336,7 @@ SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = _fields(SERVER_OWN_PAYLOAD_
 # read back as the time of reading, and a missing tool name, tool id or kind leaves the key out
 # of the element. As `json`, the values a room passes on as its store or its folds hold them
 # (the module docstring names them).
-PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+SERVER_OWN_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
     shape: MappingProxyType(types) for shape, types in {
         # The place of a chat's first queued turn as a reload or a chat switch shows it: no
         # `waited_ms`, and `more` beyond the counted places (`_session_chat_wait`).
@@ -420,12 +430,26 @@ PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
                              "status": "str", "title": "str", "ts": "float"},
     }.items()
 })
+
+# Every declared shape, the framework's and the server's own, each value its declaration's own
+# map (the two key sets are disjoint).
+PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    **VAF_LIVE_VIEW_SHAPE_TYPES, **SERVER_OWN_SHAPE_TYPES,
+})
 PAYLOAD_SHAPES: Mapping[str, frozenset] = _fields(PAYLOAD_SHAPE_TYPES)
 
+# The frames of PAYLOAD_FIELDS (below) with each field's value type, each value its declaration's
+# own map. Generated into web/lib/wsProtocol.ts (`PayloadValueTypes`, its plain fields; a nested
+# field is typed by its shape) and recorded in the snapshot's `payload_value_types`, so a removed
+# or changed value type is a break.
+PAYLOAD_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    **VAF_LIVE_VIEW_FIELD_TYPES, **VAF_EVENT_FIELD_TYPES, **SERVER_OWN_PAYLOAD_FIELD_TYPES,
+})
+
 # The nested fields of a declared frame: type -> field -> shape reference, derived from the
-# typed tables (a field whose value type is a shape reference). The field is one of the type's
-# declared fields (PAYLOAD_FIELDS), the reference names one of PAYLOAD_SHAPES.
-PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = _nesting(SERVER_OWN_PAYLOAD_FIELD_TYPES)
+# typed tables of all three sources (a field whose value type is a shape reference). The field is
+# one of the type's declared fields (PAYLOAD_FIELDS), the reference names one of PAYLOAD_SHAPES.
+PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = _nesting(PAYLOAD_FIELD_TYPES)
 
 # The nested fields of a declared shape: shape -> field -> shape reference, read like
 # PAYLOAD_NESTED. The field is one of the shape's fields (PAYLOAD_SHAPES).
@@ -460,14 +484,6 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
 # `payload_fields`.
 PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     **VAF_LIVE_VIEW_FIELDS, **VAF_EVENT_FIELDS, **SERVER_OWN_PAYLOAD_FIELDS,
-})
-
-# The same frames with each field's value type, each value its declaration's own map. Generated
-# into web/lib/wsProtocol.ts (`PayloadValueTypes`, its plain fields; a nested field is typed by
-# its shape) and recorded in the snapshot's `payload_value_types`, so a removed or changed value
-# type is a break.
-PAYLOAD_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
-    **VAF_LIVE_VIEW_FIELD_TYPES, **VAF_EVENT_FIELD_TYPES, **SERVER_OWN_PAYLOAD_FIELD_TYPES,
 })
 
 # The `code` of an error frame and of an answer frame with an `error` text, and what it means.

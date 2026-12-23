@@ -82,7 +82,9 @@ modules does not churn it:
   frames), type -> sorted field names. A client reads them, so a removed one is a break;
 - payload_shapes, payload_nested and shape_nested: the registry's declared nested objects of
   those frames (`PAYLOAD_SHAPES`, shape -> sorted field names; `PAYLOAD_NESTED`, type -> field
-  -> shape reference; `SHAPE_NESTED`, shape -> field -> shape reference). A reference is the
+  -> shape reference; `SHAPE_NESTED`, shape -> field -> shape reference), from the framework's
+  shape table for its live views (`VAF_LIVE_VIEW_SHAPE_TYPES`, vaf/core/progress.py) and the
+  server's own (`SERVER_OWN_SHAPE_TYPES`). A reference is the
   shape's name, an object of the shape or null, or the name followed by `[]`, a list of
   objects of the shape. A client reads a nested object's fields too, so a removed shape field,
   nesting or shape nesting is a break, and so is a changed container (one object to a list or

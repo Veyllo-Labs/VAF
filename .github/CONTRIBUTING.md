@@ -203,7 +203,9 @@ remove or change a route, a request or response model or a message type on purpo
    grammar is in the protocol doc, "Value types") and is forwarded by `web/app/page.tsx` in the
    same change; `tests/test_live_view_wire_types.py` or `tests/test_frame_payload_fields.py`
    fails until it is. A field of a declared nested object goes into its shape
-   (`PAYLOAD_SHAPE_TYPES` in `vaf/harness/ws_protocol.py`), and the frame field that holds it
+   (`VAF_LIVE_VIEW_SHAPE_TYPES` in `vaf/core/progress.py` for an object inside a live view, where
+   `web/components/SubAgentWindow.tsx` reads it, `SERVER_OWN_SHAPE_TYPES` in
+   `vaf/harness/ws_protocol.py` for one of a server frame), and the frame field that holds it
    is typed by the shape's name, from which `PAYLOAD_NESTED` is derived; the page reads it as
    `data.<field>?.<key>` (the generated frame type gives a nested field its shape or null). A
    nested field that holds a list of objects is typed `"<shape>[]"`, and a field of a shape that
@@ -217,7 +219,7 @@ remove or change a route, a request or response model or a message type on purpo
    their frames from the registry, so the web build names what is missing. TS2339
    ("Property 'x' does not exist on type ...") on a frame means the field is not declared for
    that type: declare it as above and run step 2. TS2339 on type `ShapeObject<"<shape>">` means
-   the key is not in that shape's field set: add it to the shape in `PAYLOAD_SHAPE_TYPES`, build it
+   the key is not in that shape's field set: add it to the shape in its table (above), build it
    in the shape's builder (the guard's failure names it) and, for a history message, read it in
    `historyMessage` (`web/components/chat/liveView.ts`). In `web/app/page.tsx` the type is
    printed expanded, starting `{ type: "<kind>"; }`, and in the voice listeners as

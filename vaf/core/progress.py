@@ -75,8 +75,9 @@ day an embedder ships a view of their own.
 The field declaration is not on the facade either, for the same measured reason: its one
 importer is VAF's own /ws registry (``vaf.harness.ws_protocol``, from which the web UI's
 TypeScript is generated), and no importer outside VAF exists. The same holds for the value
-types beside it (``VAF_LIVE_VIEW_FIELD_TYPES``): the names are derived from them, and the
-registry is their one importer too.
+types beside it (``VAF_LIVE_VIEW_FIELD_TYPES``, from which the names are derived) and for the
+objects inside the views (``VAF_LIVE_VIEW_SHAPE_TYPES``): the registry is their one importer
+too.
 
 THE SECOND HALF OF THIS MODULE ANSWERS A DIFFERENT QUESTION AND TAKES A DIFFERENT ROAD.
 ``set_run_progress`` / ``read_run_progress`` carry "how far along is this run" - two
@@ -113,6 +114,7 @@ __all__ = [
     "VAF_LIVE_VIEW_TYPES",
     "VAF_LIVE_VIEW_FIELD_TYPES",
     "VAF_LIVE_VIEW_FIELDS",
+    "VAF_LIVE_VIEW_SHAPE_TYPES",
     "resolve_ui_session_id",
     "StatePublisher",
     "set_run_progress",
@@ -150,12 +152,15 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # reads the value as the type says.
 # The value is the field's value type in the /ws grammar (vaf/harness/ws_protocol.py,
 # `VALUE_TYPE_NAMES`): `str`, `int`, `float`, `bool`, `list`, `dict`, `null` and their unions,
-# `json` for a value passed on as stored, a quoted literal for a closed set. A `list`'s elements
-# and a `dict`'s keys have no declared shape yet. `document_state.docType` is the model's
-# document plan's `document_type`: text, or null where the plan writes null; the repair fills in
-# only a missing key and does not coerce what the model wrote, so another JSON value is passed on
-# as written. The plan's `title` must be text (the file name is built from it, so another value
-# falls back to a plan VAF writes itself), and its `format` is always the task's.
+# `json` for a value passed on as stored, a quoted literal for a closed set. A field that holds an
+# object or a list of objects names its shape instead (`<shape>`, `<shape>[]`), one of
+# `VAF_LIVE_VIEW_SHAPE_TYPES` below. `coder_state.diffs` stays a `dict` (a map from file name to
+# diff text, which the grammar has no form for) and the lists of text (`sectionsHtml`, `history`)
+# stay `list`. `document_state.docType` is the model's document plan's `document_type`: text, or
+# null where the plan writes null; the repair fills in only a missing key and does not coerce what
+# the model wrote, so another JSON value is passed on as written. The plan's `title` must be text
+# (the file name is built from it, so another value falls back to a plan VAF writes itself), and
+# its `format` is always the task's.
 # `subagent_update`'s `model` and `provider` are passed on as the configuration holds them, and a
 # settings save stores a null as sent (no lane checks the value), so both are text or null.
 # `browser_interactive_state` is built by `lease_state` (vaf/core/browser_interactive.py),
@@ -166,27 +171,31 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
     kind: MappingProxyType(types) for kind, types in {
         "coder_state": {
-            "activity": "str", "diffs": "dict", "fileTree": "list", "git": "dict",
-            "guards": "list", "linterOk": "bool", "loop": "int", "phases": "list",
-            "projectName": "str", "projectPath": "str", "taskProgress": "str", "tasks": "list",
+            "activity": "str", "diffs": "dict", "fileTree": "coder_file[]", "git": "coder_git",
+            "guards": "coder_guard[]", "linterOk": "bool", "loop": "int",
+            "phases": "coder_phase[]", "projectName": "str", "projectPath": "str",
+            "taskProgress": "str", "tasks": "coder_task[]",
         },
         "research_state": {
-            "loop": "int", "sections": "list", "sectionsHtml": "list", "sources": "list",
-            "stage": "str", "topic": "str", "wordsTarget": "int",
+            "loop": "int", "sections": "research_section[]", "sectionsHtml": "list",
+            "sources": "research_source[]", "stage": "str", "topic": "str",
+            "wordsTarget": "int",
         },
         "document_state": {
-            "docType": "str|null", "format": "str", "loop": "int", "placeholders": "list",
-            "savePath": "str", "sections": "list", "sectionsHtml": "list", "stage": "str",
+            "docType": "str|null", "format": "str", "loop": "int",
+            "placeholders": "document_placeholder[]", "savePath": "str",
+            "sections": "document_section[]", "sectionsHtml": "list", "stage": "str",
             "title": "str", "wordsTarget": "int",
         },
         "librarian_state": {
-            "activity": "list", "currentFolder": "dict|null", "drives": "list",
-            "entries": "list", "readOnly": "bool", "root": "str", "search": "dict|null",
-            "stage": "str", "topFolders": "list", "totalFiles": "int", "totalFolders": "int",
+            "activity": "librarian_activity[]", "currentFolder": "librarian_folder",
+            "drives": "librarian_drive[]", "entries": "librarian_location[]",
+            "readOnly": "bool", "root": "str", "search": "librarian_search", "stage": "str",
+            "topFolders": "librarian_top_folder[]", "totalFiles": "int", "totalFolders": "int",
             "totalSize": "int",
         },
         "browser_state": {
-            "actions": "list", "history": "list", "maxSteps": "int", "status": "str",
+            "actions": "browser_action[]", "history": "list", "maxSteps": "int", "status": "str",
             "step": "int", "task": "str", "url": "str", "vision": "str",
         },
         "learn_state": {
@@ -200,8 +209,8 @@ VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
         # progress and `vaf subagent run`).
         "subagent_update": {
             "agentName": "str", "code": "str", "file": "str", "model": "str|null",
-            "presence": "str", "provider": "str|null", "status": "str", "steps": "list",
-            "taskId": "str",
+            "presence": "str", "provider": "str|null", "status": "str",
+            "steps": "subagent_step[]", "taskId": "str",
         },
         # The hand-driven browser window's lease. `viewerConnected` rides on `active`,
         # `agent_active` and `error`, `resumable` on a run's end (`stopped`/`agent_done`).
@@ -215,6 +224,56 @@ VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
 # The field names alone, derived from the typed table so no name is written twice.
 VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     kind: frozenset(types) for kind, types in VAF_LIVE_VIEW_FIELD_TYPES.items()
+})
+
+# The fields of the objects inside the live views, by shape name, each with its value type: what
+# a field above that names a shape holds. Every key of a shape is built by every builder of it,
+# except `librarian_drive.connected`, which only the cloud drive has. Passed on uncoerced:
+# `document_section.title`, text, or null where the model's plan writes null (like `docType`
+# above, the repair does not coerce what the model wrote), and a cloud drive's `name`, the
+# account's label. A framework table names only shapes of this table, never one of the
+# harness's, which are declared beside the server's own frames (vaf/harness/ws_protocol.py,
+# `SERVER_OWN_SHAPE_TYPES`; its `PAYLOAD_SHAPE_TYPES` is the union of the two). A field removed,
+# renamed or retyped here is a break of the /ws protocol like one of the tables above.
+VAF_LIVE_VIEW_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    shape: MappingProxyType(types) for shape, types in {
+        # vaf/tools/research_agent.py: the outline (`_run_research_loop`) and `_rs_add_sources`.
+        "research_section": {"status": "str", "targetWords": "int", "title": "str",
+                             "words": "int"},
+        "research_source": {"domain": "str", "title": "str", "url": "str"},
+        # vaf/tools/document_agent.py: `_generate_document` and `_resolve_placeholders`.
+        "document_section": {"status": "str", "targetWords": "int", "title": "str|null",
+                             "words": "int"},
+        "document_placeholder": {"name": "str", "source": "str", "value": "str"},
+        # vaf/tools/librarian.py, `_build_librarian_state`. `hits` is null while no hit is
+        # counted.
+        "librarian_location": {"items": "int", "name": "str", "sizeBytes": "int", "type": "str"},
+        "librarian_top_folder": {"name": "str", "sizeBytes": "int"},
+        "librarian_drive": {"connected": "bool", "kind": "'cloud'|'disk'|'home'", "name": "str",
+                            "totalBytes": "int", "usedBytes": "int"},
+        "librarian_search": {"hits": "int|null", "query": "str"},
+        "librarian_activity": {"cls": "str", "text": "str"},
+        "librarian_folder": {"entries": "librarian_folder_entry[]", "fileCount": "int",
+                             "folderCount": "int", "name": "str", "path": "str",
+                             "totalSize": "int", "types": "librarian_file_type[]"},
+        "librarian_file_type": {"count": "int", "type": "str"},
+        "librarian_folder_entry": {"isDir": "bool", "match": "bool", "modified": "str",
+                                   "name": "str", "sizeBytes": "int", "type": "str"},
+        # vaf/tools/coder.py: `_build_file_tree`, `_build_git_state` (the state and its
+        # commits), `_task_rows`, and in the run `_guard_event` and `_emit_coder_state`.
+        "coder_file": {"name": "str", "size": "int", "status": "str"},
+        "coder_git": {"branch": "str", "commits": "coder_commit[]", "dirty": "int"},
+        "coder_commit": {"msg": "str", "sha": "str", "when": "str"},
+        "coder_task": {"status": "str", "title": "str"},
+        "coder_guard": {"detail": "str", "kind": "str", "label": "str", "loop": "int"},
+        "coder_phase": {"name": "str", "status": "str"},
+        # vaf/tools/browser_agent.py, `_build_browser_state`.
+        "browser_action": {"status": "str", "text": "str", "verb": "str"},
+        # The chat runner, the spawn in the parent (vaf/core/platform.py) and the research
+        # agent's progress. Every producer sends `actions` empty, so its elements have no shape.
+        "subagent_step": {"actions": "list", "description": "str", "id": "str",
+                          "status": "str", "title": "str"},
+    }.items()
 })
 
 

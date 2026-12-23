@@ -1251,7 +1251,9 @@ The table behind it is `vaf/harness/ws_protocol.py`, and this UI reads it as gen
 (`web/lib/wsProtocol.ts`). That file also carries the declared payload fields of the frames the
 page rebuilds field by field, and the Sub-Agent window's state types, the page's learn state and
 its maintenance banner are checked against them (`DeclaredView`): a field VAF sends that the page
-does not pass on fails the build. The room view's state types (the room, its lines, members,
+does not pass on fails the build. The lists and objects of the Sub-Agent window (files, commits,
+tasks, sections, sources, drives, steps) are checked down to each element (`ShapeObject`): reading
+a key VAF does not send fails the build. The room view's state types (the room, its lines, members,
 votes, tasks and invitations, the Veyllo App room's state, the invite list and the task record)
 are checked the same way against the declared room shapes (`DeclaredShape`), because the page
 stores those objects whole. Every /ws listener of this UI types the frames it receives with

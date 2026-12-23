@@ -534,10 +534,55 @@ export const PAYLOAD_SHAPES = {
         'reason',
         'sessions',
     ],
+    browser_action: [
+        'status',
+        'text',
+        'verb',
+    ],
     chat_wait_place: [
         'eta_ms',
         'more',
         'position',
+    ],
+    coder_commit: [
+        'msg',
+        'sha',
+        'when',
+    ],
+    coder_file: [
+        'name',
+        'size',
+        'status',
+    ],
+    coder_git: [
+        'branch',
+        'commits',
+        'dirty',
+    ],
+    coder_guard: [
+        'detail',
+        'kind',
+        'label',
+        'loop',
+    ],
+    coder_phase: [
+        'name',
+        'status',
+    ],
+    coder_task: [
+        'status',
+        'title',
+    ],
+    document_placeholder: [
+        'name',
+        'source',
+        'value',
+    ],
+    document_section: [
+        'status',
+        'targetWords',
+        'title',
+        'words',
     ],
     history_file: [
         'name',
@@ -562,6 +607,63 @@ export const PAYLOAD_SHAPES = {
         'toolName',
         'toolStatus',
         'turnId',
+    ],
+    librarian_activity: [
+        'cls',
+        'text',
+    ],
+    librarian_drive: [
+        'connected',
+        'kind',
+        'name',
+        'totalBytes',
+        'usedBytes',
+    ],
+    librarian_file_type: [
+        'count',
+        'type',
+    ],
+    librarian_folder: [
+        'entries',
+        'fileCount',
+        'folderCount',
+        'name',
+        'path',
+        'totalSize',
+        'types',
+    ],
+    librarian_folder_entry: [
+        'isDir',
+        'match',
+        'modified',
+        'name',
+        'sizeBytes',
+        'type',
+    ],
+    librarian_location: [
+        'items',
+        'name',
+        'sizeBytes',
+        'type',
+    ],
+    librarian_search: [
+        'hits',
+        'query',
+    ],
+    librarian_top_folder: [
+        'name',
+        'sizeBytes',
+    ],
+    research_section: [
+        'status',
+        'targetWords',
+        'title',
+        'words',
+    ],
+    research_source: [
+        'domain',
+        'title',
+        'url',
     ],
     room_ballot: [
         'choice',
@@ -717,12 +819,45 @@ export const PAYLOAD_SHAPES = {
         'total',
         'type',
     ],
+    subagent_step: [
+        'actions',
+        'description',
+        'id',
+        'status',
+        'title',
+    ],
 } as const;
 export type PayloadShape = keyof typeof PAYLOAD_SHAPES;
 export const PAYLOAD_NESTED = {
+    browser_state: {
+        actions: 'browser_action[]',
+    },
+    coder_state: {
+        fileTree: 'coder_file[]',
+        git: 'coder_git',
+        guards: 'coder_guard[]',
+        phases: 'coder_phase[]',
+        tasks: 'coder_task[]',
+    },
+    document_state: {
+        placeholders: 'document_placeholder[]',
+        sections: 'document_section[]',
+    },
     history_update: {
         chatWait: 'chat_wait_place',
         messages: 'history_message[]',
+    },
+    librarian_state: {
+        activity: 'librarian_activity[]',
+        currentFolder: 'librarian_folder',
+        drives: 'librarian_drive[]',
+        entries: 'librarian_location[]',
+        search: 'librarian_search',
+        topFolders: 'librarian_top_folder[]',
+    },
+    research_state: {
+        sections: 'research_section[]',
+        sources: 'research_source[]',
     },
     room_invitation: {
         invitation: 'room_invitation_brief',
@@ -737,11 +872,21 @@ export const PAYLOAD_NESTED = {
         messages: 'room_line[]',
         room: 'room_view',
     },
+    subagent_update: {
+        steps: 'subagent_step[]',
+    },
 } as const;
 export const SHAPE_NESTED = {
+    coder_git: {
+        commits: 'coder_commit[]',
+    },
     history_message: {
         files: 'history_file[]',
         images: 'history_image[]',
+    },
+    librarian_folder: {
+        entries: 'librarian_folder_entry[]',
+        types: 'librarian_file_type[]',
     },
     room_view: {
         agentWorkers: 'room_worker[]',
@@ -789,7 +934,6 @@ export type PayloadValueTypes = {
         viewerConnected: boolean;
     };
     browser_state: {
-        actions: WireValue[];
         history: WireValue[];
         maxSteps: number;
         status: string;
@@ -810,16 +954,11 @@ export type PayloadValueTypes = {
     coder_state: {
         activity: string;
         diffs: WireValue;
-        fileTree: WireValue[];
-        git: WireValue;
-        guards: WireValue[];
         linterOk: boolean;
         loop: number;
-        phases: WireValue[];
         projectName: string;
         projectPath: string;
         taskProgress: string;
-        tasks: WireValue[];
     };
     document_preview_wait: {
         eta_ms: number | null;
@@ -831,9 +970,7 @@ export type PayloadValueTypes = {
         docType: string | null;
         format: string;
         loop: number;
-        placeholders: WireValue[];
         savePath: string;
-        sections: WireValue[];
         sectionsHtml: WireValue[];
         stage: string;
         title: string;
@@ -866,15 +1003,9 @@ export type PayloadValueTypes = {
         phase: string;
     };
     librarian_state: {
-        activity: WireValue[];
-        currentFolder: WireValue | null;
-        drives: WireValue[];
-        entries: WireValue[];
         readOnly: boolean;
         root: string;
-        search: WireValue | null;
         stage: string;
-        topFolders: WireValue[];
         totalFiles: number;
         totalFolders: number;
         totalSize: number;
@@ -903,9 +1034,7 @@ export type PayloadValueTypes = {
     };
     research_state: {
         loop: number;
-        sections: WireValue[];
         sectionsHtml: WireValue[];
-        sources: WireValue[];
         stage: string;
         topic: string;
         wordsTarget: number;
@@ -937,7 +1066,6 @@ export type PayloadValueTypes = {
         presence: string;
         provider: string | null;
         status: string;
-        steps: WireValue[];
         taskId: string;
     };
     voice_call_wait: {
@@ -984,10 +1112,54 @@ export type ShapeValueTypes = {
         reason: string;
         sessions: WireValue;
     };
+    browser_action: {
+        status: string;
+        text: string;
+        verb: string;
+    };
     chat_wait_place: {
         eta_ms: number | null;
         more: boolean;
         position: number;
+    };
+    coder_commit: {
+        msg: string;
+        sha: string;
+        when: string;
+    };
+    coder_file: {
+        name: string;
+        size: number;
+        status: string;
+    };
+    coder_git: {
+        branch: string;
+        dirty: number;
+    };
+    coder_guard: {
+        detail: string;
+        kind: string;
+        label: string;
+        loop: number;
+    };
+    coder_phase: {
+        name: string;
+        status: string;
+    };
+    coder_task: {
+        status: string;
+        title: string;
+    };
+    document_placeholder: {
+        name: string;
+        source: string;
+        value: string;
+    };
+    document_section: {
+        status: string;
+        targetWords: number;
+        title: string | null;
+        words: number;
     };
     history_file: {
         name: string;
@@ -1010,6 +1182,61 @@ export type ShapeValueTypes = {
         toolName: string;
         toolStatus: string;
         turnId: string;
+    };
+    librarian_activity: {
+        cls: string;
+        text: string;
+    };
+    librarian_drive: {
+        connected: boolean;
+        kind: 'cloud' | 'disk' | 'home';
+        name: string;
+        totalBytes: number;
+        usedBytes: number;
+    };
+    librarian_file_type: {
+        count: number;
+        type: string;
+    };
+    librarian_folder: {
+        fileCount: number;
+        folderCount: number;
+        name: string;
+        path: string;
+        totalSize: number;
+    };
+    librarian_folder_entry: {
+        isDir: boolean;
+        match: boolean;
+        modified: string;
+        name: string;
+        sizeBytes: number;
+        type: string;
+    };
+    librarian_location: {
+        items: number;
+        name: string;
+        sizeBytes: number;
+        type: string;
+    };
+    librarian_search: {
+        hits: number | null;
+        query: string;
+    };
+    librarian_top_folder: {
+        name: string;
+        sizeBytes: number;
+    };
+    research_section: {
+        status: string;
+        targetWords: number;
+        title: string;
+        words: number;
+    };
+    research_source: {
+        domain: string;
+        title: string;
+        url: string;
     };
     room_ballot: {
         choice: string;
@@ -1154,6 +1381,13 @@ export type ShapeValueTypes = {
         task: string;
         total: number | null;
         type: string;
+    };
+    subagent_step: {
+        actions: WireValue[];
+        description: string;
+        id: string;
+        status: string;
+        title: string;
     };
 };
 // The value a shape reference types: an object of the shape or null, or a list of them.

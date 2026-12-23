@@ -3412,10 +3412,14 @@ The ten live views (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agent
 For all ten of them (`coder_state`, `research_state`, `document_state`, `librarian_state`,
 `browser_state`, `learn_state`, `browser_frame_update`, `browser_step_update`,
 `subagent_update`, `browser_interactive_state`) the top-level fields in the table are declared
-(`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set). What sits
-inside those fields is described in
-[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change
-with the view. `browser_interactive_state` always carries `status`, `reason`, `saving` and
+(`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set). The objects
+inside those fields (a file, a commit, a task, a section, a drive, a step) are declared too, each
+with its fields and their value types (`vaf.core.progress.VAF_LIVE_VIEW_SHAPE_TYPES`, internal as
+well), and described in
+[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client); a field removed from
+one or changed in type is a break like one of the view itself. A key of such an object is always
+there, except a drive's `connected`, which only the cloud drive has.
+`browser_interactive_state` always carries `status`, `reason`, `saving` and
 `streamPath`; `viewerConnected` comes with the `active`, `agent_active` and `error` states,
 and `resumable` with the `stopped` state a run's end sends (`reason` `agent_done`).
 
@@ -3432,11 +3436,12 @@ port has no `error` or `code`). Every declared field, of a view or an event, has
 value type too (the internal `vaf.core.progress.VAF_LIVE_VIEW_FIELD_TYPES` and
 `vaf.core.agent_events.VAF_EVENT_FIELD_TYPES`, from which the name sets are derived; the grammar
 is in [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#version-registry-and-errors)):
-`int` is a number and never a bool, `float` a number, `list` and `dict` a list and an object whose
-inside is described with the view, and `workflow_update`'s `status` one of `failed`, `running`,
-`skipped` and `success`. Every declared field, of a view or an event, is versioned with the
-`/ws` protocol: a field removed or renamed is a break, and so is a changed value type. A field
-may still be absent from an event, whatever its type.
+`int` is a number and never a bool, `float` a number, a name such as `coder_file[]` a list of
+objects of that declared shape and `coder_git` one such object or null, `list` and `dict` what has
+no such declaration (a list of text, the coder's `diffs` by file name, a workflow's `steps`), and
+`workflow_update`'s `status` one of `failed`, `running`, `skipped` and `success`. Every declared
+field, of a view or an event, is versioned with the `/ws` protocol: a field removed or renamed is a
+break, and so is a changed value type. A field may still be absent from an event, whatever its type.
 
 The session view commands (the ten rows from `workflow_start` on) are masked like every
 event, in the process that publishes them: a password the person typed in the chat arrives as

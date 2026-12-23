@@ -352,17 +352,22 @@ name the snapshot's digest.
   (`VAF_EVENT_FIELDS` in `vaf/core/agent_events.py`) and the server's own frames
   (`SERVER_OWN_PAYLOAD_FIELDS` in `vaf/harness/ws_protocol.py`). Each of the three is derived
   from a typed table that gives every field its value type (`VAF_LIVE_VIEW_FIELD_TYPES`,
-  `VAF_EVENT_FIELD_TYPES`, `SERVER_OWN_PAYLOAD_FIELD_TYPES`, and `PAYLOAD_SHAPE_TYPES` for the
-  shapes; the registry's union is `PAYLOAD_FIELD_TYPES`), so no field name is written twice. The
-  five view types of the
+  `VAF_EVENT_FIELD_TYPES`, `SERVER_OWN_PAYLOAD_FIELD_TYPES`; the registry's union is
+  `PAYLOAD_FIELD_TYPES`), so no field name is written twice. The shapes of the nested objects have
+  two sources, joined in the registry's `PAYLOAD_SHAPE_TYPES`: the live views' objects are declared
+  beside the views (`VAF_LIVE_VIEW_SHAPE_TYPES` in `vaf/core/progress.py`), the server's own
+  frames' in `SERVER_OWN_SHAPE_TYPES` (`vaf/harness/ws_protocol.py`). The five view types of the
   Sub-Agent window (`web/components/SubAgentWindow.tsx`), the page's learn state and its
   maintenance banner are written as `DeclaredView<'<type>', {...}>`, so a field declared there
   that the page does not forward, makes optional or does not know fails `npm run build`, and
   `tests/test_live_view_wire_types.py` and `tests/test_frame_payload_fields.py` fail without a
   build (the producers' payloads and the page branch's reads are pinned to the same list). The
-  declared nested objects (`PAYLOAD_SHAPES`, `PAYLOAD_NESTED` and `SHAPE_NESTED`, below) are
-  recorded in the snapshot's `payload_shapes`, `payload_nested` and `shape_nested`, and the
-  routing stamps the web interface and the server write into a frame beside its payload
+  objects inside those views (a file, a commit, a task, a section, a source, a drive, a step) are
+  typed `ShapeObject<'<shape>'>` there, so a key the window reads and VAF does not send fails the
+  build as well; a folder's row adds the item count of the window's own idle listing to its shape
+  (`FolderRow`). The declared nested objects (`PAYLOAD_SHAPES`, `PAYLOAD_NESTED` and `SHAPE_NESTED`,
+  below) are recorded in the snapshot's `payload_shapes`, `payload_nested` and `shape_nested`, and
+  the routing stamps the web interface and the server write into a frame beside its payload
   (`ROUTING_KEYS`: `sessionId` and `roomId`) in its `routing_keys`; `wsProtocol.ts` carries all
   of them, and the frame types built from them: `ServerFrame`, a `PayloadFrame<'<type>'>` per
   declared type (exactly its declared fields and the routing keys, each optional, a nested
@@ -463,43 +468,47 @@ name the snapshot's digest.
   reload, or with the socket. A reload for the same account keeps the screen and the workflow
   panel; only a change of account hides the screen and drops the panel first, and such a reload
   never waits.
-- **Value types.** Every plain declared field has a value type, written where its name is
-  declared, in one grammar (`VALUE_TYPE_NAMES` in `vaf/harness/ws_protocol.py`): `str`, `int` (a
-  number, never a bool), `float` (a number, an int included), `bool`, `list` (a list whose
-  elements have no declared shape), `dict` (an object without a declared shape), `null`, a quoted
-  literal such as `'running'` for a closed set of strings, and `json` for a value passed on as it
-  is stored, alone; alternatives are joined by `|` in one canonical order (the literals sorted,
-  then the names in that order, `null` last; never `int|float`). A nested field's value type is
-  its shape reference. `scripts/wire_contract.py` refuses any other form, records the value types
-  in the snapshot (`payload_value_types`, `shape_value_types`) and renders them into
-  `wsProtocol.ts` as `PayloadValueTypes` and `ShapeValueTypes`: `str` is `string`, `int` and
-  `float` are `number`, `bool` is `boolean`, `null` is `null`, a literal is itself, `list` is
-  `WireValue[]`, and `dict` and `json` are `WireValue`. `PayloadValue` and `ShapeObject` type each
-  plain declared field by them. These stay `WireValue` (`any`): the routing keys (typed `string`,
-  the page's routing code gave 18 compile errors, on keys whose presence depends on the lane),
-  every field of an undeclared frame, the elements of a `list` and an object without a declared
-  shape until their shape is declared, and a `json` value. Every declared field stays optional:
-  a masking failure sends an empty payload, and the sub-agent bridge drops a null value. One
-  closed set is declared as literals, `workflow_update.status` (`failed`, `running`, `skipped`,
-  `success`), the union of what its producers send (`tests/test_payload_value_types.py` reads
-  them). A few values are passed on as their source holds them (the model's document plan, the
-  configuration, a stored message and its metadata, a room's manifest, a member's own file), and
-  the registry names them beside its tables. `document_state.docType` is `str|null`: a plan the
-  model writes may name its document type null, and the repair does not coerce another value the
-  model wrote. A Sub-Agent window's `model` and `provider` (`subagent_update`) are `str|null`: they
-  are read from the configuration as stored, and a settings save over `/ws` or `PATCH
-  /api/config` stores a null as sent. A chat history message's `content`, `timestamp`, `kind`,
-  `toolName`, `toolId` and `toolStatus` and the room values from a manifest or a member's file are
-  text (or a number) wherever VAF writes them, so only a session or room file edited by hand can
-  make one of them null or another type. What the compiler reports, and the
-  fix: TS2322 ("Type 'number' is not assignable to type 'string'") or TS2339 ("Property
-  'toUpperCase' does not exist on type 'number'") on a declared value means the page reads it as
-  another type than VAF sends: fix the value type where the field is declared and run
-  `scripts/wire_contract.py --write`, or widen the page's own type (`score?: number | null` where
-  VAF sends null); never cast. TS2367 on a declared literal means VAF never sends that value. The
-  byte tests of the declared frames read every frame they capture against the value types
-  (`tests/_value_types.py`), and `tests/test_payload_value_types.py` pins the tables against the
-  grammar, the bridge models, the pure builders and the producers' own
+- **Value types.** Every plain declared field has a value type, written where its name is declared,
+  in one grammar (`VALUE_TYPE_NAMES` in `vaf/harness/ws_protocol.py`): `str`, `int` (a number, never
+  a bool), `float` (a number, an int included), `bool`, `list` (a list whose elements have no
+  declared shape), `dict` (an object without a declared shape), `null`, a quoted literal such as
+  `'running'` for a closed set of strings, and `json` for a value passed on as it is stored, alone;
+  alternatives are joined by `|` in one canonical order (the literals sorted, then the names in that
+  order, `null` last; never `int|float`). A nested field's value type is its shape reference.
+  `scripts/wire_contract.py` refuses any other form, records the value types in the snapshot
+  (`payload_value_types`, `shape_value_types`) and renders them into `wsProtocol.ts` as
+  `PayloadValueTypes` and `ShapeValueTypes`: `str` is `string`, `int` and `float` are `number`,
+  `bool` is `boolean`, `null` is `null`, a literal is itself, `list` is `WireValue[]`, and `dict`
+  and `json` are `WireValue`. `PayloadValue` and `ShapeObject` type each plain declared field by
+  them. These stay `WireValue` (`any`): the routing keys (typed `string`, the page's routing code
+  gave 18 compile errors, on keys whose presence depends on the lane), every field of an undeclared
+  frame, a `json` value, and what a `list` or a `dict` holds. Those are the lists of text
+  (`sectionsHtml` of the research and the document view, the browser view's `history`,
+  `gate_required`'s `command_categories`, `model_download_done`'s `models`), `coder_state`'s `diffs`
+  (a map from file name to diff text, which the grammar has no form for), `workflow_start`'s `steps`
+  (the page keeps each as its own store's state) and a Sub-Agent window step's `actions`, which
+  every producer sends empty. Every declared field stays optional: a masking failure sends an empty
+  payload, and the sub-agent bridge drops a null value. Two closed sets are declared as literals,
+  `workflow_update.status` (`failed`, `running`, `skipped`, `success`) and the `kind` of a
+  librarian's drive (`cloud`, `disk`, `home`), each the union of what its producers send
+  (`tests/test_payload_value_types.py` reads them). A few values are passed on as their source holds
+  them (the model's document plan, the configuration, a stored message and its metadata, a room's
+  manifest, a member's own file), and the tables name them where they are declared.
+  `document_state.docType` and a document section's `title` are `str|null`: a plan the model writes
+  may name either null, and the repair does not coerce another value the model wrote. A Sub-Agent
+  window's `model` and `provider` (`subagent_update`) are `str|null`: they are read from the
+  configuration as stored, and a settings save over `/ws` or `PATCH /api/config` stores a null as
+  sent. A chat history message's `content`, `timestamp`, `kind`, `toolName`, `toolId` and
+  `toolStatus` and the room values from a manifest or a member's file are text (or a number)
+  wherever VAF writes them, so only a session or room file edited by hand can make one of them null
+  or another type. What the compiler reports, and the fix: TS2322 ("Type 'number' is not assignable
+  to type 'string'") or TS2339 ("Property 'toUpperCase' does not exist on type 'number'") on a
+  declared value means the page reads it as another type than VAF sends: fix the value type where
+  the field is declared and run `scripts/wire_contract.py --write`, or widen the page's own type
+  (`score?: number | null` where VAF sends null); never cast. TS2367 on a declared literal means VAF
+  never sends that value. The byte tests of the declared frames read every frame they capture
+  against the value types (`tests/_value_types.py`), and `tests/test_payload_value_types.py` pins
+  the tables against the grammar, the bridge models, the pure builders and the producers' own
   expressions.
 - **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
   frame that is not JSON, nests past the parser's limit or is not a JSON object is answered
@@ -588,14 +597,14 @@ name the snapshot's digest.
   `room_transcript`, `room_invite_candidates`, `room_invitation` and `room_task_history`
   (`SERVER_OWN_PAYLOAD_FIELDS`), recorded in the snapshot's `payload_fields`, each field with
   its value type in the typed table the set is derived from (`VAF_LIVE_VIEW_FIELD_TYPES`,
-  `VAF_EVENT_FIELD_TYPES`, `SERVER_OWN_PAYLOAD_FIELD_TYPES`, and `PAYLOAD_SHAPE_TYPES` for the
-  shapes), recorded in `payload_value_types` and `shape_value_types`. Each declared
-  type is handled in exactly one /ws listener, where the guard reads it: `page.tsx`, except
-  `voice_call_wait`, which the live call's own listener in `VoiceCallLayer.tsx` reads. The workflow
-  frames' producers publish through wrappers that take `(event_type, data)` and add only the
-  chat; the guard (`tests/test_frame_payload_fields.py`) pins each as passing `data` on
-  unchanged and reads the literals at their calls. The four waiting frames share one place
-  builder, `_wait_place` in `web_server.py` (`position`, `eta_ms`, `waited_ms` of a
+  `VAF_EVENT_FIELD_TYPES`, `SERVER_OWN_PAYLOAD_FIELD_TYPES`, and `VAF_LIVE_VIEW_SHAPE_TYPES` and
+  `SERVER_OWN_SHAPE_TYPES` for the shapes), recorded in `payload_value_types` and
+  `shape_value_types`. Each declared type is handled in exactly one /ws listener, where the guard
+  reads it: `page.tsx`, except `voice_call_wait`, which the live call's own listener in
+  `VoiceCallLayer.tsx` reads. The workflow frames' producers publish through wrappers that take
+  `(event_type, data)` and add only the chat; the guard (`tests/test_frame_payload_fields.py`) pins
+  each as passing `data` on unchanged and reads the literals at their calls. The four waiting frames
+  share one place builder, `_wait_place` in `web_server.py` (`position`, `eta_ms`, `waited_ms` of a
   `vaf.WaitInfo`), and the history builders the activity helper `_session_activity`; the guard
   follows the `**` spread of exactly these two into their dict-literal returns, and pins the
   sender the waiting frames go through as passing each builder's payload on unchanged. The
@@ -620,7 +629,9 @@ name the snapshot's digest.
   and its lines by their builder `_line` there, which the terminal app reads too. The values a
   room passes on as its store or its folds hold them (a line's `to` and `files`, a member's
   `card` and `can`, a task's `progress`, a vote's `tally`, `options` and `waitingFor`, the
-  app room's `sessions`) are plain fields of the value type `json`. All ten live views are declared:
+  app room's `sessions`) are plain fields of the value type `json`. All ten live views are declared,
+  and so are the 20 shapes of the objects inside them, each built by dict literals the guard
+  (`tests/test_live_view_wire_types.py`) reads key for key.
   `browser_interactive_state` is built by one builder, `lease_state`
   (`vaf/core/browser_interactive.py`), whose result the lease manager both publishes and
   returns from a start or a stop; the server spreads that return into its direct reply, and
@@ -639,7 +650,9 @@ name the snapshot's digest.
   (`vaf/harness/ws_protocol.py`); the name sets (`VAF_LIVE_VIEW_FIELDS` and the like) are derived
   from them. A new field goes there with its value type (above) and is forwarded by `page.tsx`
   in the same change. A field that holds a nested object gets its shape in
-  `PAYLOAD_SHAPE_TYPES` (`vaf/harness/ws_protocol.py`), and the field's value type is the shape
+  `VAF_LIVE_VIEW_SHAPE_TYPES` (`vaf/core/progress.py`) for a live view or in
+  `SERVER_OWN_SHAPE_TYPES` (`vaf/harness/ws_protocol.py`) for a server frame, never a live view's
+  in the registry (the framework names no shape of the harness); the field's value type is the shape
   reference, from which `PAYLOAD_NESTED` is derived; its value is built by one builder the guard
   names. A reference is the shape's name for one object or null, the name followed by `[]` for a
   list of objects of the shape. A field of a shape that holds a nested object or a list is typed
@@ -1360,7 +1373,7 @@ name the snapshot's digest.
 - `stats`: token/usage metrics (used/total, percent 0 to 100; can include input/output from API). Filtered by session when `sessionId` is set. Published by the runner and the terminal on the event port (one builder, `agent_events.context_stats`); the runner's copies at an agent's start and after RELOAD_CONFIG name no chat and reach every connection, and the terminal sends none without a chat.
 - `status_update`: `status` (`thinking` or `idle`) of the chat of `sessionId`, and `latest_state["status"]` on the server, which a `history_update` of the registered agent's chat carries as `currentStatus`. Published by the terminal on the event port (above); the listener sends none without a chat. No component reads the frame itself.
 - `context_status`: detailed context stats (tokens, max_tokens, percent, system/history/tools breakdown, compaction progress). Published by the agent as an event; the web listener sends it only to connections subscribed to that session, so the context bar stays correct per tab, and drops one without a session.
-- `subagent_update`: sub-agent window payload: `agentName`, `status`, `presence`, `provider`, `model`, `steps` and `taskId` (when the line belongs to a task) for a window's status line, `file` and `code` for the coding agent's live editor (below). Besides the sub-agents' own live view (below), the runner's drain publishes the window of each chat with a running sub-agent on the port: per finished result its status line (Completed, Stopped/Cancelled, Failed, Timed out), stamped with the account of the chat it loaded, and once a second the running tasks with their heartbeat age, then "Completed" for 15 s, then "Idle", stamped with no account (outside a turn the agent's account is the last turn's). The same window's lines also come from VAF's spawn in the parent of a piped child (running, completed, an exit with an error), from the research agent's progress and from `vaf subagent run` (its completion and its error), each published on the port; in a sub-agent child the web listener relays them like every live view.
+- `subagent_update`: sub-agent window payload: `agentName`, `status`, `presence`, `provider`, `model`, `steps` and `taskId` (when the line belongs to a task) for a window's status line, `file` and `code` for the coding agent's live editor (below). One step per task: `steps: [{id, title, description, status: "pending"|"running"|"completed"|"failed"|"timeout", actions}]`; `failed` is a sub-agent process that exited with an error, `timeout` a task the person stopped, and `actions` is always empty. Besides the sub-agents' own live view (below), the runner's drain publishes the window of each chat with a running sub-agent on the port: per finished result its status line (Completed, Stopped/Cancelled, Failed, Timed out), stamped with the account of the chat it loaded, and once a second the running tasks with their heartbeat age, then "Completed" for 15 s, then "Idle", stamped with no account (outside a turn the agent's account is the last turn's). The same window's lines also come from VAF's spawn in the parent of a piped child (running, completed, an exit with an error), from the research agent's progress and from `vaf subagent run` (its completion and its error), each published on the port; in a sub-agent child the web listener relays them like every live view.
 - `subagent_output`: final sub-agent output block (`taskId`, `agentType`, `status`, `output`, the output cut at 8000 characters; a credential of the chat that the cut would split is cut off whole, so no first part of it shows). Published by the runner's drain on the port when it delivers a result, for the chat the result's record names; the web listener sends it to that chat with `_push_session_update` (the `memory_learning` branch), never without a chat and never when the masking withheld its `output`. Like every port event it is masked: a password typed in the chat that the sub-agent repeats shows as `[redacted]`. It is not a live view: a block is appended, never merged, and no sub-agent child publishes one.
 - `subagent_output_stream`: live stdout/stderr lines from headless sub-agents (`taskId` and `agentType` only when known, `line`). Published on the port by VAF's spawn in the parent, from its stream thread, which runs in a copy of the spawning context so the lines of a room turn without a chat keep the producer's room; the web listener sends them to the chat with `_push_session_update`, or without a chat to the room's proven tenant, else to nobody.
 - `workflow_start` (`{ workflowId, name, steps }`), `workflow_update` (`{ stepId, status,
@@ -1396,8 +1409,8 @@ name the snapshot's digest.
 - `subagent_update.status` may include heartbeat age (`Running sub-agent tasks... (heartbeat Ns ago)`) even when no new stdout line is emitted.
 - `coder_state`: live project state from the coding agent, enables the VS-Code view in the SubAgent window. Payload: `{ fileTree: [{name, size, status: "W"|"A"|"M"|""}], git: {branch, dirty, commits: [{sha, when, msg}]}, tasks: [{title, status: "pending"|"running"|"completed"|"failed"|"skipped"}], loop, taskProgress, linterOk, projectName, projectPath, diffs: { "<path>": "<unified git diff vs the run-start snapshot>" }, activity: "<current action, e.g. 'Loop 26'>", guards: [{kind: "gate"|"loop"|"note", label, detail, loop}], phases: [{name: "plan"|"build"|"audit"|"document"|"commit", status: "pending"|"running"|"done"|"skipped"}] }`. `phases` is the run lifecycle for the stepper above the Tasks section - the Tasks list shows WHAT is being built, the stepper shows WHERE the run is (the documentation pass and the final commit used to be invisible as steps). `audit` is present while the coder's code audit rounds may run ([CODE_AUDIT.md](../agents/CODE_AUDIT.md)); build and audit alternate while findings are fixed, and an audit that never ran (the run ended with open tasks) is `skipped`, which the window draws like `pending`. The window renders any phase name it is sent, so the frontend needed no change for it. `guards` is the deterministic-intervention feed (newest last, capped at 30): every time a gate blocks an action (verify-before-done, read-before-edit, linter, plan-first, meta-file), the loop machinery fires (stuck detection, context reset, inactivity auto-complete) or a non-blocking hint lands (sibling-file note), one row is appended and a fresh frame is emitted immediately; the SubAgent window renders it in the bottom panel's Guards tab with a count badge. Published as an event on the agent event port (`StatePublisher` in `vaf/core/progress.py`, then `agent_events.publish`) from the coder loop (run start, every loop iteration, after each `write_file`, after the final commit); duplicate-throttled by `StatePublisher` with no time floor, so unchanged states are not resent and the terminal frame after the final commit can never be swallowed by a window. `diffs` carries the per-file unified diff (vs the run-start snapshot, so a previous run's changes are not shown) that the editor renders red/green for the file currently being edited, taking priority over the streamed/read buffer; `activity` is the agent's current action, surfaced as a live phase signal (Planning / Building / Finalizing) so file-less phases (docs, verify) do not look stuck. The editor is multi-tab: a persistent Live tab always follows the agent, and files opened from the Explorer each get their own closable read-only tab. `tasks` is the coder's REAL plan from its TaskManager with live per-task status - the Tasks section renders it directly; the generic heartbeat steps are only the fallback. The window renders: left column with file tabs, live code editor (line numbers, lightweight syntax highlighting, blinking cursor while presence is online, dark-theme toggle) and console; right sidebar with Explorer (file status badges: W=writing, A=added, M=modified), Tasks and Source Control (branch, dirty count, recent commits, rollback hint); bottom status bar (branch, head commit, linter, task progress, loop). Without `coder_state` data the window keeps the classic layout - browser/research/document agents are unaffected.
 - `research_state`: live state from the research agent, enables the paper-style research view in the SubAgent window. Payload: `{ topic, stage, sections: [{title, status: "planned"|"searching"|"writing"|"done"|"error", words, targetWords}], sectionsHtml: [..], sources: [{url, title, domain}], wordsTarget, loop }`. Published on the agent event port (`StatePublisher`) from the research loop (plan ready, per-section transitions, the word count of the section being written, retries, finalize, and a final `Stopped` stage for a run that ended early); throttled by `StatePublisher` to one post per 0.4s plus a duplicate check, with `force` (every stage and section-status change) bypassing the clock only. The window renders: a paper-like document viewer where the report grows section by section (the newest section types out client-side, then swaps to the rendered HTML), a sidebar with outline progress (per-section word bars), clickable source citations and the activity feed, plus a status bar (stage, sections done/total, words, sources, loop). Coder, browser and research agents use the wide dock window (max 1400px), derived from the presence of custom data (coder/research state or a browser frame) so the width never flips mid-run; other sub-agents keep the classic width. For these custom-view agents the window stays CLOSED until their first custom data arrives - the generic window never flashes first; agents without a custom view open the classic narrow window immediately at task start.
-- `document_state`: live state from the document agent, enables the paper-style document view in the SubAgent window. Payload: `{ title, format: "docx"|"pdf"|"md"|"txt", docType, stage: "Planning"|"Writing"|"Writing <i>/<n>"|"Done", sections: [{title, status: "planned"|"writing"|"done", words, targetWords}], sectionsHtml: [..], placeholders: [{name, value, source: "chat"|"memory"|"open"}], wordsTarget, savePath, loop }`. `savePath` is set when the document is saved; `loop` is always 0 today. Published on the agent event port (`StatePublisher("document_state")` in `vaf/tools/document_agent.py`, the whole `_doc_state` dict) at the plan, per section and at the end; throttled to one post per 0.4s plus a duplicate check, `force` bypassing the clock only.
-- `librarian_state`: read-only state from the librarian, enables the explorer view in the SubAgent window. Payload: `{ root: "~", stage: "scanning"|"done", readOnly: true, totalSize, totalFiles, totalFolders, entries: [{name, type, sizeBytes, items}], topFolders: [{name, sizeBytes}], drives: [{name, kind: "disk"|"home"|"cloud", usedBytes, totalBytes, connected}], search: {query, hits} | null, activity: [{cls, text}], currentFolder: {path, name, fileCount, folderCount, totalSize, types: [{type, count}], entries: [{name, type, isDir, sizeBytes, items, modified, match}]} | null }`. Built by `_build_librarian_state` in `vaf/tools/librarian.py`, which adds `stage` in `_emit_librarian_state`; sent at the start of a task (`scanning`) and at its end (`done`), with no throttle.
+- `document_state`: live state from the document agent, enables the paper-style document view in the SubAgent window. Payload: `{ title, format: "docx"|"pdf"|"md"|"txt", docType, stage: "Planning"|"Writing"|"Writing <i>/<n>"|"Done", sections: [{title, status: "planned"|"writing"|"done", words, targetWords}], sectionsHtml: [..], placeholders: [{name, value, source: "chat"|"memory"|"open"}], wordsTarget, savePath, loop }`. A section's `title` is null when the model's plan writes null; the window then names no title in its writing notice. `savePath` is set when the document is saved; `loop` is always 0 today. Published on the agent event port (`StatePublisher("document_state")` in `vaf/tools/document_agent.py`, the whole `_doc_state` dict) at the plan, per section and at the end; throttled to one post per 0.4s plus a duplicate check, `force` bypassing the clock only.
+- `librarian_state`: read-only state from the librarian, enables the explorer view in the SubAgent window. Payload: `{ root: "~", stage: "scanning"|"done", readOnly: true, totalSize, totalFiles, totalFolders, entries: [{name, type, sizeBytes, items}], topFolders: [{name, sizeBytes}], drives: [{name, kind: "disk"|"home"|"cloud", usedBytes, totalBytes, connected}], search: {query, hits} | null, activity: [{cls, text}], currentFolder: {path, name, fileCount, folderCount, totalSize, types: [{type, count}], entries: [{name, type, isDir, sizeBytes, modified, match}]} | null }`. `connected` is there only on the cloud drive; a folder's entries carry no item count (the window's own idle workspace listing does). Built by `_build_librarian_state` in `vaf/tools/librarian.py`, which adds `stage` in `_emit_librarian_state`; sent at the start of a task (`scanning`) and at its end (`done`), with no throttle.
 - `browser_frame_update`: the browser agent's screenshot, about every 1.5 seconds. Payload: `{ frame, url, timestamp }`: `frame` is a JPEG as base64, `url` the page's address, `timestamp` an ISO time the page does not read. Published by the screenshot loop in `vaf/tools/browser_agent.py`; a frame without its `frame` is not sent.
 - `browser_step_update`: one log line of the browser agent's step for the Sub-Agent console. Payload: `{ line }`, the text of a log record of the run. Published by the same screenshot loop, which drains the run's step log; a frame without its `line` is not sent.
 - `browser_state`: the browser agent's dock state, beside the screenshot (`browser_frame_update`). Payload: `{ task, url, status: "running", step, maxSteps, vision: "aus"|"auto"|"aktiv", actions: [{verb: "nav"|"click"|"type"|"read"|"scroll", text, status: "active"|"done"}], history: [<visited URLs, at most 20>] }`. Built by `_build_browser_state` in `vaf/tools/browser_agent.py` from the browser-use history (the last 30 steps) and published with every screenshot of the run.

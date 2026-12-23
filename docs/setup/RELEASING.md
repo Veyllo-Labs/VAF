@@ -288,12 +288,16 @@ waiting for a stable `X.Y.Z`.
   full build+upload round-trip against TestPyPI first: run the manual
   `publish-testpypi.yml` workflow (its trusted publisher lives on
   test.pypi.org with environment `testpypi`), then verify on a clean machine or
-  VM without Node.js, not one that already runs VAF (its port 8001 is taken):
-  `pip install --pre -i https://test.pypi.org/simple/ --extra-index-url
-  https://pypi.org/simple/ "vaf[server]==<version>"` - pin the rehearsed version:
-  unpinned, pip may resolve `vaf` from real PyPI once the project exists there.
-  Then `vaf server ui show` must say `built (shipped with the package)`, and
-  after `vaf start`, `http://localhost:8001/login` shows the sign-in page (or, on
+  VM without Node.js, not one that already runs VAF (its port 8001 is taken),
+  inside a fresh virtual environment, so packages installed there before cannot
+  hide one the server extra is missing: `python -m venv vaf-rehearsal`, activate
+  it (`source vaf-rehearsal/bin/activate`, on Windows
+  `vaf-rehearsal\Scripts\activate`), then `pip install --pre -i
+  https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/
+  "vaf[server]==<version>"` - pin the rehearsed version: unpinned, pip may
+  resolve `vaf` from real PyPI once the project exists there. Then, from that
+  environment, `vaf server ui show` must say `built (shipped with the package)`,
+  and after `vaf start`, `http://localhost:8001/login` shows the sign-in page (or, on
   a fresh install, the first-account setup). This rehearsal is the only real
   check that `vaf start` runs with the server extra alone (the imports and the
   app were checked with every other package blocked, a live start was not): if

@@ -57,7 +57,7 @@ import pytest
 from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD, _bound_builder,
                           _branch_of, _code_text, _function_text, _module_def, _name_reads,
                           _nested_reads_of, _nested_unreadable_of, _own_returns, _trees,
-                          followed_builders,
+                          followed_builders, name_bindings,
                           frame_producers, function_reads, function_unreadable, nested_sources,
                           page_nested_reads, page_nested_unreadable, page_reads,
                           page_unreadable, producer_callees, reader, shape_builder_keys,
@@ -1805,21 +1805,21 @@ def test_the_app_view_is_the_room_view_builder() -> None:
     **_app_view, "x": 1}` - red; rebind `app_room` - red; `_app_view["room"]["x"] = 1` - red;
     a module-level `def _probe(secret)` that binds `_app_view` to its own literal and returns
     `{"type": "room_transcript", **_app_view}` - red; `with open(p) as _app_view:` or a
-    walrus `(_app_view := ...)` in `websocket_endpoint` - red."""
+    walrus `(_app_view := ...)` in `websocket_endpoint` - red; each under `if
+    cmd.get("debug"):` in `websocket_endpoint`: `match {...}: case _app_view:`, `case
+    [*_app_view]`, `case {**_app_view}`, `from os import environ as _app_view`, `import os as
+    _app_view`, `class _app_view(dict)`, `def _app_view()` - red; `_room_obj =
+    _app_view["room"]; _room_obj["scope"] = user_scope_id` - red."""
     endpoint = _function(WEB_SERVER, "websocket_endpoint")
     module = _tree(WEB_SERVER)
     inside = {id(node) for node in ast.walk(endpoint)}
-    # Every binding of the name in the module, of any form, and every spread of it.
-    bindings = [node for node in ast.walk(module)
-                if (isinstance(node, ast.Name) and node.id == "_app_view"
-                    and not isinstance(node.ctx, ast.Load))
-                or (isinstance(node, ast.arg) and node.arg == "_app_view")
-                or (isinstance(node, ast.ExceptHandler) and node.name == "_app_view")
-                or (isinstance(node, (ast.Global, ast.Nonlocal)) and "_app_view" in node.names)]
-    assert len(bindings) == 1 and id(bindings[0]) in inside, (
+    # Every binding of the name in the module, of any form (`name_bindings`, the rule a
+    # followed builder's name obeys too), and every spread of it.
+    bindings = name_bindings(module, "_app_view")
+    assert len(bindings) == 1 and id(bindings[0][0]) in inside, (
         f"{WEB_SERVER} binds _app_view {len(bindings)} times "
-        f"({[getattr(node, 'lineno', 0) for node in bindings]}), expected once, in "
-        "websocket_endpoint: the scan reads every spread of the name as view's result")
+        f"({[text for _node, text in bindings]}), expected once, in websocket_endpoint: the "
+        "scan reads every spread of the name as view's result")
     module_spreads = [node for node in ast.walk(module) if isinstance(node, ast.Dict)
                       and any(key is None and isinstance(value, ast.Name)
                               and value.id == "_app_view"
@@ -1844,7 +1844,29 @@ def test_the_app_view_is_the_room_view_builder() -> None:
             other.append(ast.unparse(parent))
     assert spreads == ["{'type': 'room_transcript', **_app_view}"], spreads
     assert not other, f"websocket_endpoint uses _app_view beyond reading it: {other}"
-    # Read by key only: no store into it and no method called on it, at any depth.
+    # Its reads, pinned as written with the expression around each: a part of the view bound
+    # to another name (`r = _app_view["room"]`) could be changed through that name before the
+    # spread, where no check of `_app_view` itself looks.
+    reads = []
+    for node in ast.walk(endpoint):
+        if not (isinstance(node, ast.Name) and node.id == "_app_view"
+                and isinstance(node.ctx, ast.Load)):
+            continue
+        chain = node
+        while isinstance(parents.get(chain), ast.Subscript) and parents[chain].value is chain:
+            chain = parents[chain]
+        if chain is node:
+            continue  # the spread, pinned above
+        around = parents.get(chain)
+        if isinstance(around, ast.comprehension):
+            around = parents.get(around)
+        reads.append(ast.unparse(around))
+    assert sorted(reads) == sorted([
+        "not _app_view['room']['appRoom']['devices']",
+        "(float(m.get('ts') or 0) for m in _app_view['messages'])"]), (
+        f"websocket_endpoint reads the app view as {sorted(reads)}; read it only where the "
+        "anchor pins it, never through a name of its own")
+    # No store into it and no method called on it, at any depth.
     changes = [ast.unparse(node) for node in ast.walk(endpoint)
                if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
                    and ast.unparse(node).startswith("_app_view"))

@@ -394,6 +394,37 @@ def _builder_call(node: ast.AST):
     return None
 
 
+def name_bindings(tree: ast.AST, name: str, defs: bool = True) -> list:
+    """Every place in `tree` that binds or deletes `name`, as `(node, text)`: an assignment of
+    any form, a `del`, an augmented assignment, a walrus, a `for`, `with` or comprehension
+    target (a store of the name), a parameter, a `global` or `nonlocal`, an import under the
+    name and a star import (which may bind any name), an `except ... as`, a `match` capture
+    (`case x`, `case ... as x`, `*x`, `**x`), and with `defs` a `def` or `class` of the name.
+    One list for every guard that asks whether a name is bound only where it says."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
+            found.append((node, f"line {node.lineno}: {name} bound or deleted"))
+        elif isinstance(node, ast.arg) and node.arg == name:
+            found.append((node, f"line {node.lineno}: parameter {name}"))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names:
+            found.append((node, f"line {node.lineno}: {type(node).__name__.lower()} {name}"))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            found += [(node, f"line {node.lineno}: {ast.unparse(node)}") for alias in node.names
+                      if alias.name == "*"
+                      or (alias.asname or alias.name.split(".")[0]) == name]
+        elif isinstance(node, ast.ExceptHandler) and node.name == name:
+            found.append((node, f"line {node.lineno}: except ... as {name}"))
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == name:
+            found.append((node, f"line {node.lineno}: match capture {name}"))
+        elif isinstance(node, ast.MatchMapping) and node.rest == name:
+            found.append((node, f"line {node.lineno}: match capture **{name}"))
+        elif (defs and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+              and node.name == name):
+            found.append((node, f"line {node.lineno}: {type(node).__name__} {name}"))
+    return found
+
+
 def _module_def(tree: ast.Module, rel: str, name: str, where: str, problems: list):
     """The one module-level `def <name>` of the file, or None with a problem. The builder's
     returns are what the guard reads, so the name must call exactly that def: no decorator
@@ -415,24 +446,7 @@ def _module_def(tree: ast.Module, rel: str, name: str, where: str, problems: lis
                         f"({', '.join(ast.unparse(d) for d in func.decorator_list)}); a "
                         "decorator can change what it returns where the scan does not look. "
                         "Drop the decorator")
-    rebound = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == name and not isinstance(node.ctx, ast.Load):
-            rebound.append(f"line {node.lineno}: {name} bound or deleted")
-        elif isinstance(node, ast.arg) and node.arg == name:
-            rebound.append(f"line {node.lineno}: parameter {name}")
-        elif isinstance(node, ast.Global) and name in node.names:
-            rebound.append(f"line {node.lineno}: global {name}")
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            rebound += [f"line {node.lineno}: {ast.unparse(node)}" for alias in node.names
-                        if alias.name == "*"
-                        or (alias.asname or alias.name.split(".")[0]) == name]
-        elif isinstance(node, ast.ExceptHandler) and node.name == name:
-            rebound.append(f"line {node.lineno}: except ... as {name}")
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name == name:
-            rebound.append(f"line {node.lineno}: match capture {name}")
-        elif isinstance(node, ast.MatchMapping) and node.rest == name:
-            rebound.append(f"line {node.lineno}: match capture **{name}")
+    rebound = [text for _node, text in name_bindings(tree, name, defs=False)]
     if rebound:
         problems.append(f"{rel}: {name}, a builder the guard reads, is bound beside its def "
                         f"({'; '.join(rebound)}); a call of the name may then run something "

@@ -1202,39 +1202,128 @@ def test_a_slot_granted_to_a_refused_caller_is_given_back_once():
 
 
 def test_an_interrupted_release_costs_no_waiter_its_place():
-    """The slot's holder is interrupted while it gives the slot back and a caller of another
-    thread waits: that one gets in, unless the slot was not given back at all (the lines before
-    it is counted free, the named boundary). Never more callers in than slots. MEASURED BEFORE:
+    """The slot's holder is interrupted while it gives the slot back, and two callers of one key
+    wait in other threads: both get in, in the order they came, unless the slot stayed taken
+    (the lines before it is counted free, and those between counting it for the next one and
+    telling that one: the named boundary). Never more callers in than slots. MEASURED BEFORE:
     of 63 timed interrupts, 20 left the waiter waiting beside a free slot, 10 ended it with a
-    KeyError, and 9 counted a caller too few, which lets one too many in. MUTATIONS: ask for
-    free room only with `admit` (`_tick`) - red; do not put a lost ticket back in line - red;
-    say `granted` before the slot is counted - red."""
+    KeyError, and 9 counted a caller too few, which lets one too many in; and as long as a
+    ticket left the line before its grant and was put back, 13 of 55 lines let the second
+    caller in first. MUTATIONS: ask for free room only with `admit` (`_tick`) - red; take the
+    head out of line before it is granted - red."""
     step = taken = 0
     while True:
         step += 1
         q = ResourceQueue("handover", slots=1)
         holder, out = q.lease("holder"), []
-        waiter = _waiter(q, "b", out, "in", deadline_s=5.0)
-        assert _wait_until(lambda: len(q._order) == 1)
+        waiters = []
+        for name in ("first", "second"):
+            waiters.append(_waiter(q, "b", out, name, deadline_s=5.0))
+            assert _wait_until(lambda: len(q._order) == len(waiters))
+        hit = interrupted_at(holder.release, step, ("fair_queue.py",))
+        _let_go(q)
 
-        def _give_back():
-            holder.release()
-        given_up = threading.Event()
-
-        def _interrupted():
-            hit.append(interrupted_at(_give_back, step, ("fair_queue.py",)))
-            _let_go(q)
-            given_up.set()
-        hit = []
-        _interrupted()
-        # A slot that was never counted free stays taken: end that wait instead of sitting it out.
-        _wait_until(lambda: out or q._running == 1 and len(q._order) == 1, 1.0)
-        if not out and q._running == 1 and len(q._order) == 1:
+        def _nobody_has_it():
+            with q._mutex:
+                return (q._running == 1 and len(q._order) == 2
+                        and not q._order.head().granted)
+        # A slot that stayed taken: end that wait instead of sitting it out.
+        _wait_until(lambda: out or _nobody_has_it(), 1.0)
+        if not out and _nobody_has_it():
             taken += 1
-            q._release(0.0, ("holder", None))
-        waiter.join(5)
-        assert out == ["in"], (step, out)
-        assert q._running == 0, (step, q._running)
-        if not hit[0]:
+            q._release(0.0, next(iter(q._running_shares)))
+        for waiter in waiters:
+            waiter.join(5)
+        assert out == ["first", "second"], (step, out)
+        assert q._running == 0 and len(q._order) == 0, (step, q._running)
+        if not hit:
             break
     assert step > 15 and taken < step // 2, (step, taken)
+
+
+def _cut_short(q, give_back):
+    """Interrupt the grant that `give_back` makes between the grant itself and the head's leaving
+    the line."""
+    def _interrupt():
+        del q._order.pop
+        raise KeyboardInterrupt
+    q._order.pop = _interrupt
+    with pytest.raises(KeyboardInterrupt):
+        give_back()
+
+
+def test_a_grant_cut_short_is_finished_once():
+    """The head was granted and still stands in line. The next grant goes to the one behind it,
+    not to it a second time; its own call takes it out of line; and one that leaves instead
+    hands the slot on and stands in line no more. MUTATIONS: grant the head whatever it says -
+    red; keep it in line in `_acquire` - red; look at `granted` before the line in `_leave` -
+    red."""
+    q = ResourceQueue("cut", slots=2)
+    one, two = q.lease("holder"), q.lease("holder")
+    first, second = (fair_queue._Ticket(key, (key, None)) for key in "ab")
+    with q._mutex:
+        assert q._enter(first) is None and q._enter(second) is None
+    _cut_short(q, one.release)
+    assert first.granted and q._order.position(first) == 1
+    two.release()
+    assert second.granted and len(q._order) == 0
+    assert q._running_shares == {("a", None): 1, ("b", None): 1}
+
+    q = ResourceQueue("cut", slots=1)
+    holder = q.lease("holder")
+    with q.slot("a", on_wait=lambda info: info.position and _cut_short(q, holder.release)):
+        assert q._running == 1 and len(q._order) == 0
+
+    holder, leaving = q.lease("holder"), fair_queue._Ticket("a", ("a", None))
+    with q._mutex:
+        q._enter(leaving)
+    _cut_short(q, holder.release)
+    q._withdraw(leaving, set())
+    assert q._running == 0 and len(q._order) == 0
+
+
+def test_nobody_is_told_of_a_slot_that_is_not_counted():
+    """An interrupt on any line of a grant: a caller that reads `granted` is counted, or its
+    slot would be given to somebody else too. MUTATION: say `granted` first - red."""
+    step = 0
+    while True:
+        step += 1
+        q = ResourceQueue("counted", slots=1)
+        ticket = fair_queue._Ticket("a", ("a", None))
+        hit = interrupted_at(lambda: q._start(ticket, 0.0), step, ("fair_queue.py",))
+        assert q._running >= ticket.granted, step
+        if not hit:
+            break
+    assert step > 3 and ticket.granted
+
+
+@pytest.mark.parametrize("what", ["slot", "lease"])
+def test_an_interrupt_leaves_a_slot_taken_or_free_never_half(what):
+    """On a queue that serves one key at a time, whatever line the interrupt hits: either
+    nothing is counted and another key gets in, or one slot is, as `running` says, and once
+    that one is given back another key gets in. MEASURED BEFORE with a timer signal: 88 of
+    7,839 interrupts left `running` at 0 and every other key refused for good. MUTATION: give a
+    share back in two steps - red."""
+    step = taken = 0
+    while True:
+        step += 1
+        fair_queue._held.names = set()
+        q = ResourceQueue("one-key", slots=3, one_key_at_a_time=True)
+
+        def _call():
+            if what == "lease":
+                q.lease("a").release()
+                return
+            with q.slot("a"):
+                pass
+        hit = interrupted_at(_call, step, ("fair_queue.py",))
+        _let_go(q)
+        if q.metrics()["running"]:
+            taken += 1
+            assert q._running == 1 and list(q._running_shares) == [("a", None)], step
+            q._release(0.0, ("a", None))
+        q.lease("b", deadline_s=0.0).release()
+        assert q._running == 0 and len(q._order) == 0, step
+        if not hit:
+            break
+    assert step > 15 and 0 < taken < step // 2, (step, taken)

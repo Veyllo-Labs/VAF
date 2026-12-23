@@ -182,6 +182,10 @@ class FairOrder:
     def _rank(self, served: Dict[Hashable, int], queues) -> Hashable:
         return min(queues, key=lambda k: (served.get(k, 0), queues[k][0][0]))
 
+    def head(self) -> Any:
+        """The item ``pop()`` would take, left where it is; only while something waits."""
+        return self._queues[self._rank(self._served, self._queues)][0][1]
+
     def pop(self, eligible: Optional[Callable[[Any], bool]] = None) -> Any:
         """The next item in fair order; IndexError when nothing waits.
 
@@ -439,8 +443,11 @@ class ResourceQueue:
     answer is what a `Lease` keeps as ``admitted``.
 
     A Ctrl+C in the main thread never leaves the lock held, a caller in line that nobody is,
-    or a waiter of another thread without its place. Named boundary: one that lands between
-    the grant and the ``with`` body, or as the body ends, can leave that one slot taken."""
+    or a waiter of another thread without its place. Named boundary: one that lands while a
+    slot changes hands (from the moment it is counted until the ``with`` body begins or the
+    caller holds its lease, and from the end of either until it is counted free) can leave
+    that one slot taken for good, in ``running`` and, with ``one_key_at_a_time``, as its
+    key's: every other key then waits for it."""
 
     def __init__(self, name: str, *, slots: Optional[int] = 1, max_waiting: int = 12,
                  max_waiting_per_key: Optional[int] = None,
@@ -466,10 +473,10 @@ class ResourceQueue:
         self._mutex = threading.RLock()
         self._cond = threading.Condition(self._mutex)
         self._order = FairOrder()
-        self._running = 0
         # What ``admit`` answered for the caller let in last (see _has_room).
         self._admitted: Any = True
-        # Running callers per (key, group): what `one_key_at_a_time` admits against.
+        # Running callers per (key, group): what `one_key_at_a_time` admits against, and the
+        # one record of who runs, so that a start and a release are one step each.
         self._running_shares: Dict[Tuple[str, Any], int] = {}
         self._waits: Deque[Tuple[float, float]] = deque(maxlen=_MAX_SAMPLES)
         self._services: Deque[Tuple[float, float]] = deque(maxlen=_MAX_SAMPLES)
@@ -477,16 +484,21 @@ class ResourceQueue:
 
     # ── internals (caller holds the condition) ──────────────────────────────
 
+    @property
+    def _running(self) -> int:
+        return sum(self._running_shares.values())
+
     def _has_room(self) -> bool:
         """Room for one more; ``admit``'s answer is kept in ``_admitted`` for the caller
         that is let in next, under the same lock."""
-        if self.slots is not None and self._running >= self.slots:
+        running = self._running
+        if self.slots is not None and running >= self.slots:
             return False
         if self.admit is None:
             self._admitted = True
             return True
         try:
-            answer = self.admit(self._running)
+            answer = self.admit(running)
         except Exception:
             # Fail closed: a broken condition admits nobody, and the waiters time out busy.
             return False
@@ -506,7 +518,6 @@ class ResourceQueue:
         slot nobody holds, never a holder nobody counts."""
         share = ticket.share
         self._running_shares[share] = self._running_shares.get(share, 0) + 1
-        self._running += 1
         ticket.granted_at = now
         ticket.admitted = self._admitted
         ticket.granted = True
@@ -532,14 +543,16 @@ class ResourceQueue:
         now = self._clock()
         granted = 0
         while self._order and self._has_room():
-            if self.one_key_at_a_time:
-                # The head in fair order, read without moving anyone: it is granted
-                # when it fits, and nobody behind it is while it does not.
-                head = self._order.copy(limit=1).pop()
+            # The head is granted when it fits, and nobody behind it is while it does not. It
+            # leaves the line last: an interrupt before that costs it neither its place nor,
+            # once granted, its slot.
+            head = self._order.head()
+            if not head.granted:
                 if not self._fits(head.share):
                     break
-            self._start(self._order.pop(), now)
-            granted += 1
+                self._start(head, now)
+                granted += 1
+            self._order.pop()
         if granted or not quiet:
             self._cond.notify_all()
 
@@ -590,10 +603,11 @@ class ResourceQueue:
         """A caller gives up (refused, timeout, cancel, failure): its ticket leaves the order,
         if it stood there, and the ones behind it move up. True when it was granted in that
         instant, once: the caller hands that slot on."""
+        waited = self._order.remove(ticket)
         if ticket.granted:
             ticket.granted = False
             return True
-        if self._order.remove(ticket):
+        if waited:
             # A head that did not fit may have held back a caller behind it that does
             # (one_key_at_a_time); without it, this only wakes.
             self._grant_waiting()
@@ -612,7 +626,6 @@ class ResourceQueue:
     def _release(self, granted_at: float, share: Tuple[str, Any]) -> None:
         with self._mutex:
             now = self._clock()
-            self._running -= 1
             left = self._running_shares.get(share, 0) - 1
             if left > 0:
                 self._running_shares[share] = left
@@ -701,10 +714,6 @@ class ResourceQueue:
                     now = self._clock()
                     waited = now - ticket.enqueued
                     position = self._order.position(ticket)
-                    if not position:
-                        # An interrupted release took it out of line and granted it nothing.
-                        self._order.push(key, ticket)
-                        position = self._order.position(ticket)
                     info = WaitInfo(self.name, position, self._eta(position), waited)
                     if deadline_s is not None and waited >= deadline_s:
                         busy = self._refuse("timeout", position, waited)
@@ -729,6 +738,7 @@ class ResourceQueue:
                         self._cond.wait(max(step, 0.001))
             waited = ticket.granted_at - ticket.enqueued
             with self._mutex:
+                self._order.remove(ticket)      # still there when its grant was cut short
                 self._waits.append((ticket.granted_at, max(0.0, waited)))
             held.add(id(self))
             _call_quietly(on_wait, WaitInfo(self.name, 0, None, waited))

@@ -3121,11 +3121,12 @@ def answer(user_scope, prompt, show_place):
   it holds gets `RuntimeError`: with one slot it would wait on itself forever.
   Slots of different queues nest.
 - **A Ctrl+C in your main thread** leaves the queue usable for your other threads: its lock
-  is free, a caller it hits is out of line, and a caller of another thread still gets its
-  turn. Named boundary: one that lands in the moment a slot is being
-  handed over (between the grant and the first line of your `with` block, or as the block
-  ends) can leave that one slot taken for good; the queue's `running` in
-  `vaf.queue_metrics()` then never falls back to 0.
+  is free, a caller it hits is out of line, and a caller of another thread keeps its place.
+  Named boundary: one that lands while a slot changes hands can leave that one slot taken
+  for good. That is from the moment the slot is counted until your `with` block begins or
+  you hold the lease, and from the end of the block (or `release()`) until it is counted
+  free. The queue's `running` in `vaf.queue_metrics()` then never falls back to 0, and with
+  `one_key_at_a_time` every other key waits for the key that slot was given to.
 - **One queue per name.** `vaf.resource_queue(name, ...)` creates the queue on first
   use and hands the same one out after. A second call with other numbers (`slots`,
   `max_waiting`, `max_waiting_per_key`, `listed`, `one_key_at_a_time`, and `admit`,

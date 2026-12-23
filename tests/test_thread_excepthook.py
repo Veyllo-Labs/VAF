@@ -169,8 +169,20 @@ def test_a_huge_entry_keeps_its_head_and_its_tail(log_dir, monkeypatch):
     body = "the trace\n" + "x" * 20_000_000 + "\nthe end"
     text = append_crash_log("probe", body).read_text(encoding="utf-8")
     assert len(text) < 65_000 and len(masked) == 1 and masked[0] < 1_100_000
-    assert "\nthe trace\n" in text and text.endswith("x\nthe end\n")
+    assert "\nthe trace\n" in text and text.endswith(" is left out ...]\nthe end\n")
     assert f"[... the middle of {len(body)} characters is left out ...]" in text
+
+
+def test_a_cut_leaves_no_half_credential(log_dir):
+    """The first cut comes before the masking, and its tail can begin inside a value whose name
+    was cut away, which no form gives away any more. Masking can then shrink the text so far
+    that no second cut takes that edge off. The tail begins at a line break instead. MEASURED
+    BEFORE: a piece of one of these values stayed readable. MUTATION: keep the tail from the
+    character it was cut at - red."""
+    body = "the trace\n" + "".join(f"password={'Q' * 900}\n" for _ in range(1500)) + "the end"
+    text = append_crash_log("probe", body).read_text(encoding="utf-8")
+    assert "Q" not in text
+    assert "\nthe trace\npassword=[redacted]\n" in text and text.endswith("\nthe end\n")
 
 
 def test_a_text_utf8_cannot_write_is_kept(log_dir):

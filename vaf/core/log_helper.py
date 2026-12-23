@@ -286,12 +286,15 @@ def append_usage_log(message: str) -> None:
 _CRASH_ENTRY_MAX = 64_000
 
 
-def _cut_middle(text: str, limit: int, total: int) -> str:
+def _cut_middle(text: str, limit: int, total: int, whole_lines: bool = False) -> str:
+    """``whole_lines``: the tail begins at a line break (without one there is no tail)."""
     if len(text) <= limit:
         return text
     head = limit * 3 // 4
-    return (f"{text[:head]}\n[... the middle of {total} characters is left out ...]\n"
-            f"{text[head - limit:]}")
+    tail = text[head - limit:]
+    if whole_lines:
+        tail = tail.partition("\n")[2]
+    return f"{text[:head]}\n[... the middle of {total} characters is left out ...]\n{tail}"
 
 
 def append_crash_log(label: str, text: str) -> Optional[Path]:
@@ -310,9 +313,10 @@ def append_crash_log(label: str, text: str) -> Optional[Path]:
     second crash).
     """
     try:
-        # Cut once before the masking too: its patterns take seconds on 20 MB.
+        # Cut once before the masking too: its patterns take seconds on 20 MB. At a line
+        # break, or the tail could begin inside a value whose name was cut away.
         total = len(text)
-        text = redact(_cut_middle(text, 16 * _CRASH_ENTRY_MAX, total))[0]
+        text = redact(_cut_middle(text, 16 * _CRASH_ENTRY_MAX, total, whole_lines=True))[0]
         text = _cut_middle(text, _CRASH_ENTRY_MAX, total)
         path = get_dated_log_path("crash", "log")
         path.parent.mkdir(parents=True, exist_ok=True)

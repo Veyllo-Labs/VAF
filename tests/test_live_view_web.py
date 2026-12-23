@@ -1173,23 +1173,26 @@ def test_a_task_that_ended_before_its_reply_was_spoken(left):
 # The call's listen loop, its speech lane and its frames, with a recorder, a player and timers
 # that the test moves.
 _LOOP_KNOWN = """(() => {
-  const state = {mainTask: "", mainTurnId: "", recorders: 0, asked: [], played: 0};
-  let timers = [], done = null;
+  const state = {mainTask: "", mainTurnId: "", recorders: 0, asked: [], played: 0, stops: []};
+  let timers = [], done = null, open = true;
+  const discard = {current: false};
   const live = new Set();
   class MediaRecorder {
     static isTypeSupported() { return true; }
     constructor() { this.state = "inactive"; state.recorders += 1; }
     start() { this.state = "recording"; live.add(this); }
-    stop() { this.state = "inactive"; live.delete(this); if (this.onstop) this.onstop(); } }
+    stop() { this.state = "inactive"; live.delete(this); state.stops.push(discard.current);
+             if (this.onstop) this.onstop(); } }
   class AudioContext {
     constructor() { this.sampleRate = 48000; }
     createMediaStreamSource() { return {connect() {}}; }
     createAnalyser() { return {frequencyBinCount: 128}; }
     close() {} }
   return {state, MediaRecorder, AudioContext, useCallback: (f) => f, t: (k) => k, sessionId: "A",
-    ws: {send: (m) => state.asked.push(JSON.parse(m).text)}, sanitizeForSpeech: (x) => x,
+    ws: {send: (m) => { if (!open) throw new Error("closed"); state.asked.push(JSON.parse(m).text); }},
+    sanitizeForSpeech: (x) => x,
     stopFlag: {current: false}, streamRef: {current: {}}, recorderRef: {current: null},
-    holdLoopRef: {current: false}, discardNextRef: {current: false}, pendingTts: {current: null},
+    holdLoopRef: {current: false}, discardNextRef: discard, pendingTts: {current: null},
     lastSpokenRef: {current: {text: "", at: 0}}, agentAudioRef: {current: {pause() {}}},
     timeouts: {current: []}, callSessionRef: {current: "A"}, leftTurnsRef: {current: new Map()},
     dropDueRef: {current: false}, readingRef: {current: false}, goOnRef: {current: null},
@@ -1198,6 +1201,7 @@ _LOOP_KNOWN = """(() => {
     playAgentAudio: (_b, f) => { state.played += 1; done = f; },
     acts: {timers: () => { const due = timers; timers = []; due.forEach(f => f());
                            state.live = live.size; },
+           socket: (f) => { open = f.open; },
            heard: () => { const f = done; done = null; f(); }},
     useVoiceCallStore: {getState: () => ({mainTask: state.mainTask, mainTurnId: state.mainTurnId,
       set: (v) => Object.assign(state, v)})}};
@@ -1330,6 +1334,38 @@ def test_a_result_without_a_voice_after_a_reading_lets_the_call_listen():
     out = _call_run([_TASK, _HEARD, _end("A", "t9", "The table is booked."), _NO_VOICE,
                      _NO_VOICE, _TIMERS])["state"]
     assert out["live"] == 1
+
+
+def test_what_the_mic_heard_before_a_voice_is_thrown_away():
+    """A voice arrives while the recorder runs (the greeting, a busy line): the recorder stops
+    and its recording is discarded, or the agent would transcribe itself, and it starts again
+    after the voice. MUTATIONS: do not stop it in `readOut` - red; stop it without the discard
+    flag - red."""
+    greeting = {"type": "voice_call_reply", "reply": "Hello.", "audio": "b64", "greeting": True}
+    begin = [{**greeting, "audio": None}, _TIMERS]
+    assert _call_run(begin)["state"]["live"] == 1
+    out = _call_run([*begin, greeting, _TIMERS])["state"]
+    assert (out["recorders"], out["live"], out["stops"]) == (1, 0, [True])
+    out = _call_run([*begin, greeting, _HEARD, _TIMERS])["state"]
+    assert (out["recorders"], out["live"]) == (2, 1)
+
+
+@pytest.mark.parametrize("attempt", ["the first", "the second"])
+@pytest.mark.parametrize("reading", [True, False])
+def test_a_voice_that_cannot_be_asked_for_leaves_no_call_deaf(attempt, reading):
+    """The socket throws when the call asks for a voice, at the first attempt or at the second:
+    the call listens again, at once or, while something is still read out, after its end.
+    MUTATIONS: swallow the error of either attempt - red."""
+    closed = {"type": "socket", "open": False}
+    result = _end("A", "t9", "The table is booked.")
+    begin = ([_TASK] if reading else []) + (
+        [closed, result] if attempt == "the first" else [result, closed, _NO_VOICE])
+    out = _call_run([*begin, _TIMERS])["state"]
+    assert (out["recorders"], out["live"]) == ((0, 0) if reading else (1, 1))
+    if reading:
+        assert _call_run([*begin, _HEARD, _TIMERS])["state"]["live"] == 1
+    # Nothing waits for a voice any more: a late one is read to nobody.
+    assert _call_run([*begin, _VOICE])["state"]["played"] == (1 if reading else 0)
 
 
 def test_the_busy_line_goes_on_like_every_other_reading():

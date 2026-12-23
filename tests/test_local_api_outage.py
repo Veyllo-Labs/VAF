@@ -8,6 +8,7 @@ server loop is known, and the CLI heartbeat (vaf/cli/cmd/run.py) posts every few
 On Windows a connect to the closed port costs about 0.5 to 2 s each. After a failed
 connect both answer from vaf.core.outage.OutageMemory for a pause instead. These tests
 fake the clock and the transport; no port is dialed."""
+import ssl
 import threading
 from types import SimpleNamespace
 
@@ -20,7 +21,7 @@ from vaf.core.outage import OutageMemory
 
 class _Transport:
     """The loopback POST (requests.Session.post, as parent_relay.send makes it) that refuses
-    (as a closed port does), answers, or times out reading."""
+    (as a closed port does), answers, times out reading, or fails its TLS handshake."""
 
     def __init__(self):
         self.mode = "refuse"
@@ -36,6 +37,8 @@ class _Transport:
                                          "[Errno 111] Connection refused"))
         if self.mode == "slow":
             raise requests.exceptions.ReadTimeout("read timed out")
+        if self.mode == "tls":
+            raise _tls_failure()
         return SimpleNamespace(status_code=200)
 
 
@@ -232,6 +235,35 @@ def test_only_a_failed_connect_counts_as_down():
     assert isinstance(reset, requests.exceptions.ConnectionError)
     assert not web_interface._is_connect_failure(reset)
     assert web_interface._is_connect_failure(requests.exceptions.ConnectTimeout("connect timed out"))
+
+
+def _tls_failure():
+    """What requests raises when the local API speaks TLS and the handshake fails."""
+    inner = ssl.SSLError(1, "[SSL: WRONG_VERSION_NUMBER] wrong version number")
+    inner.reason = "WRONG_VERSION_NUMBER"           # a text, as the ssl module sets it
+    return requests.exceptions.SSLError(inner)
+
+
+def test_a_reason_that_is_a_text_ends_nothing(api, monkeypatch):
+    """A handshake that failed: the server is listening, so there is no pause, the push drops the
+    frame and returns, and the heartbeat goes on. MEASURED BEFORE: the push raised an
+    AttributeError into whoever published the event, and the heartbeat's thread ended at its
+    first beat. A refusal beside such a text is still found.
+    MUTATION: follow `reason` whatever it is - red."""
+    from urllib3.exceptions import NewConnectionError
+    failure = _tls_failure()
+    assert isinstance(failure, requests.exceptions.ConnectionError)
+    assert not web_interface._is_connect_failure(failure)
+    assert not web_interface._is_connect_failure(
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"))
+    failure.__cause__ = NewConnectionError(None, "refused")
+    assert web_interface._is_connect_failure(failure)
+
+    api.transport.mode = "tls"
+    _heartbeats(api, monkeypatch, 3)
+    assert len(api.transport.urls) == 3
+    _push(2)
+    assert len(api.transport.urls) == 5
 
 
 def test_a_body_that_stalls_is_not_an_outage():

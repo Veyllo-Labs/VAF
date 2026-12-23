@@ -21,7 +21,6 @@ import ast
 import os
 import random
 import signal
-import sys
 import threading
 from pathlib import Path
 
@@ -29,6 +28,7 @@ import pytest
 
 from vaf.core.fair_queue import QueueBusy, ResourceQueue
 
+from interrupts import assert_nothing_left, interrupted
 from test_stop_flag_lifetime import tq  # noqa: F401 - a fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,15 +66,7 @@ def _interrupted_entering(condition, call, nth) -> bool:
             if left[0] == 0:
                 raise KeyboardInterrupt
         return None
-    before = sys.gettrace()
-    sys.settrace(_trace)
-    try:
-        call()
-    except KeyboardInterrupt:
-        return True
-    finally:
-        sys.settrace(before)
-    return False
+    return interrupted(call, _trace)
 
 
 def _held_after(condition, lock, call, seconds=5) -> list:
@@ -192,6 +184,7 @@ def _timed_interrupts(call, lock, draws, seed) -> tuple:
                 armed[0] = False
             except KeyboardInterrupt:
                 hits += 1
+            assert_nothing_left()
             signal.setitimer(signal.ITIMER_REAL, 0)
             if lock._is_owned():                # by this thread, which called and has returned
                 held += 1

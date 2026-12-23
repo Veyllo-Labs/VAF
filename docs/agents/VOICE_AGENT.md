@@ -302,7 +302,9 @@ speaker_ok=... text=... -> reply_len=... delegate=...`).
    it would do it; a second attempt after a TTS failure says the same line.
    When the task was dropped before the reply that names it was spoken, the
    sentence stays due (`dropDueRef`) until nothing is read out and no voice is on
-   its way: after that reply, or after a result that took the reply's place.
+   its way: after that reply, or after a result that took the reply's place. A
+   voice request that brought nothing frees the listen loop only when nothing is
+   being read out (`readingRef`).
    Named boundary: a sentence already asked for and then superseded by a result
    is not repeated.
    Another message of the chat that is dropped or ends changes nothing for the

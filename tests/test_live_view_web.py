@@ -1192,7 +1192,7 @@ _LOOP_KNOWN = """(() => {
     holdLoopRef: {current: false}, discardNextRef: {current: false}, pendingTts: {current: null},
     lastSpokenRef: {current: {text: "", at: 0}}, agentAudioRef: {current: {pause() {}}},
     timeouts: {current: []}, callSessionRef: {current: "A"}, leftTurnsRef: {current: new Map()},
-    dropDueRef: {current: false}, goOnRef: {current: null},
+    dropDueRef: {current: false}, readingRef: {current: false}, goOnRef: {current: null},
     setTimeout: () => 1, clearTimeout: () => undefined, requestAnimationFrame: () => 1,
     later: (f) => { timers.push(f); }, console,
     playAgentAudio: (_b, f) => { state.played += 1; done = f; },
@@ -1205,15 +1205,18 @@ _LOOP_KNOWN = """(() => {
 
 
 def _call_run(frames):
-    """The call's own listen loop and speech lane, and its reply, speech, end and departure
-    branches, on `frames`."""
+    """The call's own listen loop and speech lane, and its reply, speech, end, departure and
+    busy branches, on `frames`."""
     src = CALL.read_text(encoding="utf-8")
     loop = _between(src, "    const listenLoop = useCallback(() => {", "    // WS replies for the call")
     reply = _body(src, "if (data.type === 'voice_call_reply') {",
                   "else if (data.type === 'voice_call_started') {")
+    busy = _body(src, "else if (data.type === 'voice_call_error' && data.error === 'busy') {",
+                 "else if (data.type === 'voice_call_error') {")
     more = (loop + f"function onReply(data: any) {{ {reply} }}\n"
+            f"function onBusy(data: any) {{ {busy} }}\n"
             "function route(data: any) { return data.type === 'voice_call_reply' ? onReply(data)"
-            " : handle(data); }\n")
+            " : data.type === 'voice_call_error' ? onBusy(data) : handle(data); }\n")
     return _run_branches(CALL, "else if (data.type === 'speaker_enroll_tts') {",
                          "else if (data.type === 'agent_message_append' && data.role !== 'user') {",
                          frames, _LOOP_KNOWN, more=more)
@@ -1305,6 +1308,39 @@ def test_a_reply_without_a_voice_waits_for_what_is_read_out():
     assert out["state"]["live"] == 1
 
 
+@pytest.mark.parametrize("due", [True, False])
+def test_a_result_without_a_voice_leaves_the_running_reading_alone(due):
+    """A result arrives while the reply is read out, and neither attempt to give it a voice
+    works: the reply goes on, the sentence about the dropped task waits for its end, and no
+    recorder runs beside it. MEASURED BEFORE: the sentence was asked for at once and cut the
+    reply off; with none due, a recorder ran beside the reply. MUTATION: free the loop whatever
+    is read out - red."""
+    begin = [*([_left("A", "t7")] if due else []), _TASK, _end("A", "t9", "The table is booked."),
+             _NO_VOICE, _NO_VOICE, _TIMERS]
+    out = _call_run(begin)["state"]
+    assert out["asked"] == ["The table is booked.", "resultReady"] and out["played"] == 1
+    assert out["recorders"] == 0
+    out = _call_run([*begin, _HEARD, *([_VOICE, _HEARD] if due else []), _TIMERS])["state"]
+    assert out["asked"][2:] == (["taskDropped"] if due else []) and out["live"] == 1
+
+
+def test_a_result_without_a_voice_after_a_reading_lets_the_call_listen():
+    """The reply was read out to its end before the result came: nothing plays any more, so the
+    failed voice frees the loop. MUTATION: let a reading never end (`readingRef` stays) - red."""
+    out = _call_run([_TASK, _HEARD, _end("A", "t9", "The table is booked."), _NO_VOICE,
+                     _NO_VOICE, _TIMERS])["state"]
+    assert out["live"] == 1
+
+
+def test_the_busy_line_goes_on_like_every_other_reading():
+    """The spoken busy line takes the place of a reply whose task was dropped: its end says so,
+    and then the call listens. MUTATION: let the busy line restart the listen loop on its own -
+    red."""
+    busy = {"type": "voice_call_error", "error": "busy", "audio": "b64", "text": "One moment."}
+    out = _call_run([_left("A", "t7"), _TASK, busy, _HEARD, _VOICE, _HEARD, _TIMERS])["state"]
+    assert out["asked"] == ["taskDropped"] and out["played"] == 3 and out["live"] == 1
+
+
 def test_a_new_call_starts_with_the_loop_free():
     """A call that ended while something was read out leaves no hold for the next one, whose
     listen loop would never start, and no sentence about its task. MUTATIONS: keep the hold -
@@ -1312,7 +1348,7 @@ def test_a_new_call_starts_with_the_loop_free():
     start = _between(CALL.read_text(encoding="utf-8"), "    // Call start / teardown",
                      "getUserMedia(")
     assert "holdLoopRef.current = false;" in start and "pendingTts.current = null;" in start
-    assert "dropDueRef.current = false;" in start
+    assert "dropDueRef.current = false;" in start and "readingRef.current = false;" in start
 
 
 def test_a_deleted_chat_keeps_no_running_flag():

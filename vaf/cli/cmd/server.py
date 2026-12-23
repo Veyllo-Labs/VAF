@@ -1001,9 +1001,11 @@ def ui_show():
     if built:
         _line("  State:   built (shipped with the package)" if packaged else "  State:   built")
     elif packaged:
-        # A pip install has no web/ to build from, so the advice is what to install instead.
-        _line("  State:   not in this package; install a VAF release from PyPI or serve your "
-              "own with `vaf server ui set <folder>`")
+        # A pip install has no web/ to build from, so the advice is what to install instead,
+        # in the 503 page's words, one short indented line each (no wrap to column 0).
+        _line("  State:   not in this package (it was built without the web interface)")
+        _line(f"           From PyPI: {escape(ui_bundle.PACKAGED_REINSTALL)}")
+        _line("           Your own:  vaf server ui set <folder>")
     elif bundle.source == "own":
         _line("  State:   not built; VAF builds it when it starts (or run `cd web && npm run build`)")
     else:

@@ -10,20 +10,25 @@ package: ``vaf/web_ui``, which ``vaf.harness.ui_bundle.PACKAGED_BUNDLE_DIR`` ser
     stage_web_ui.py [--source web/out] [--target vaf/web_ui] [--web web]
         Copy the export into the target, replacing an earlier staging, and write
         ``THIRD_PARTY_NOTICES.txt`` next to it. Refused (exit 1, nothing touched) when the
-        export lacks ``index.html`` or ``login.html``, or holds a dot entry or a symlink: the
-        server never serves a dot component, and a link would copy whatever it points at.
+        export lacks ``index.html`` or ``login.html``, or holds a dot entry or a symlink (the
+        server never serves a dot component, and a link would copy whatever it points at), and
+        when ``web/node_modules`` lacks a production package the lockfile does not mark
+        optional (the notices are read from the installed packages; npm skips the optional
+        ones of other platforms).
 
     stage_web_ui.py --check-dist <dir> [--target vaf/web_ui]
         The one wheel and the one sdist in ``<dir>`` must carry exactly the staged file set
-        under ``vaf/web_ui/``. Exit 0, or exit 1 naming what is missing or extra.
+        under ``vaf/web_ui/``, and the staged notices, which list at least one package. Exit 0,
+        or exit 1 naming what is missing or extra.
 
 Relative paths are taken from the repository root. Standard library only (the release runs it
 with the runner's own Python before anything is installed).
 
-The target is removed whole before the copy, so two checks stand before that removal: it may
-not be, contain or lie inside the export, nor be or contain the web folder or the repository;
-and a target that exists must be empty or an earlier staging (it holds the notices file). A
-wrong ``--target`` is refused, never emptied.
+The target is replaced whole, so two checks stand before that: it may not be, contain or lie
+inside the export, nor be or contain the web folder or the repository; and a target that
+exists must be empty or an earlier staging (it holds the notices file). A wrong ``--target`` is
+refused, never emptied. The copy is made into a new folder next to the target and renamed into
+place only once it is complete, so a failed copy leaves the earlier staging as it was.
 
 Why the notices: once the wheel carries the minified npm code, VAF distributes a copy of it,
 and MIT, ISC, BSD and Apache-2.0 ask for their notice in every copy. NAMED BOUNDARY: the file
@@ -37,9 +42,11 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import shutil
 import sys
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -50,7 +57,13 @@ SOURCE_URL = "https://github.com/Veyllo-Labs/VAF"
 REQUIRED = ("index.html", "login.html", NOTICES_NAME)
 ASSET_PREFIX = "_next/static/"
 WHEEL_PREFIX = "vaf/web_ui/"
-_LICENCE_PREFIXES = ("LICEN", "COPYING", "NOTICE")
+# The top-level files of a package that carry its licence and notices: LICENSE, LICENCE,
+# COPYING, NOTICE, and the third-party notices of code a package incorporates
+# (monaco-editor's ThirdPartyNotices.txt, measured: the one production package with such a file).
+_LICENCE_PREFIXES = ("LICEN", "COPYING", "NOTICE", "THIRD")
+_BUILD_FIRST = "build the web interface first (cd web && npm ci && npm run build)"
+_REBUILD_HINT = ("stage it with scripts/stage_web_ui.py before python -m build, and keep the "
+                 "web_ui/**/* entry in [tool.setuptools.package-data] of pyproject.toml")
 
 
 class StageError(Exception):
@@ -75,16 +88,37 @@ def vaf_version(root: Path = ROOT) -> str:
 def _refusal(source: Path):
     """Why ``source`` cannot be staged, or None."""
     if not source.is_dir():
-        return f"{source} is not a folder"
+        return f"{source} is not a folder: {_BUILD_FIRST}"
     for name in ("index.html", "login.html"):
         page = source / name
         if page.is_symlink() or not page.is_file():
-            return f"{page} is missing: the export is incomplete"
+            return f"{page} is missing, so the export is incomplete: {_BUILD_FIRST}"
     for entry in sorted(source.rglob("*")):
         if entry.name.startswith("."):
-            return f"{entry} starts with a dot; the server never serves such a file"
+            return (f"{entry} starts with a dot, and the server never serves such a file: "
+                    "remove it from the export, or fix the build that writes it")
         if entry.is_symlink():
-            return f"{entry} is a symbolic link; the bundle holds regular files only"
+            return (f"{entry} is a symbolic link, and the bundle holds regular files only: "
+                    "remove it from the export, or fix the build that writes it")
+    return None
+
+
+def _dependency_refusal(web: Path):
+    """Why the notices cannot be written from ``web``, or None: the lockfile and every
+    production package it does not mark optional must be installed."""
+    if not (web / "package-lock.json").is_file():
+        return f"{web / 'package-lock.json'} is missing: the notices are read from it"
+    if not (web / "node_modules").is_dir():
+        return (f"{web / 'node_modules'} is missing: the notices are read from the installed "
+                f"packages; run npm ci in {web} first")
+    lock = json.loads((web / "package-lock.json").read_bytes().decode("utf-8"))
+    missing = sorted(key for key, entry in (lock.get("packages") or {}).items()
+                     if key and isinstance(entry, dict) and entry.get("dev") is not True
+                     and entry.get("optional") is not True and not (web / key).is_dir())
+    if missing:
+        named = ", ".join(missing[:3]) + (", ..." if len(missing) > 3 else "")
+        return (f"{len(missing)} production packages of the lockfile are not installed in "
+                f"{web} ({named}): run npm ci in {web} again")
     return None
 
 
@@ -104,8 +138,9 @@ def _target_refusal(target: Path, source: Path, web: Path):
     if target.is_symlink() or (target.exists() and not target.is_dir()):
         return f"{target} exists and is not a folder"
     if target.is_dir() and any(target.iterdir()) and not (target / NOTICES_NAME).is_file():
-        return (f"{target} holds files but is no earlier staging (it has no {NOTICES_NAME}); "
-                "remove it yourself if it is meant to be replaced")
+        return (f"{target} holds files but is no earlier staging (it has no {NOTICES_NAME}): "
+                "name another --target, or remove the folder yourself if it is meant to be "
+                "replaced")
     return None
 
 
@@ -166,16 +201,24 @@ def notices_text(web: Path, version: str) -> tuple:
 
 def stage(source: Path, target: Path, web: Path) -> tuple:
     """Replace ``target`` with a copy of ``source`` plus the notices: (files, packages)."""
-    why = _refusal(source) or _target_refusal(target, source, web)
-    if why is None and not (web / "package-lock.json").is_file():
-        why = f"{web / 'package-lock.json'} is missing: the notices are read from it"
+    why = _refusal(source) or _target_refusal(target, source, web) or _dependency_refusal(web)
     if why is not None:
         raise StageError(why)
     notices, packages = notices_text(web, vaf_version())
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target, copy_function=shutil.copy2)
-    (target / NOTICES_NAME).write_bytes(notices.encode("utf-8"))
+    if not packages:
+        raise StageError(f"the lockfile of {web} names no installed production package, so the "
+                         f"notices would be empty: run npm ci in {web} first")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fresh = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=str(target.parent)))
+    try:
+        built = fresh / "web_ui"
+        shutil.copytree(source, built, copy_function=shutil.copy2)
+        (built / NOTICES_NAME).write_bytes(notices.encode("utf-8"))
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(built, target)
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
     return len(staged_files(target)), packages
 
 
@@ -192,6 +235,8 @@ def _required_missing(names: set) -> list:
 
 
 def _compare(label: str, carried: set, expected: set) -> list:
+    if not carried:
+        return [f"{label} carries no {WHEEL_PREFIX} files ({len(expected)} expected)"]
     problems = {f"{label} lacks {name}" for name in _required_missing(carried)}
     problems.update(f"{label} lacks {name}" for name in expected - carried)
     problems.update(f"{label} carries {name}, which the staged folder does not have"
@@ -202,9 +247,14 @@ def _compare(label: str, carried: set, expected: set) -> list:
 def check_dist(dist: Path, target: Path) -> list:
     """What the dist in ``dist`` lacks or carries beyond the staged folder; [] when it matches."""
     if not target.is_dir():
-        return [f"{target} is not a staged folder"]
+        return [f"{target} is not a staged folder: run scripts/stage_web_ui.py first"]
     expected = staged_files(target)
     problems = [f"the staged folder lacks {name}" for name in _required_missing(expected)]
+    notices = target / NOTICES_NAME
+    staged_notices = notices.read_bytes() if notices.is_file() else b""
+    if notices.is_file() and b"\n==== " not in staged_notices:
+        problems.append(f"{notices} lists no package: stage again from an installed web/ "
+                        "(npm ci)")
     wheels = sorted(dist.glob("*.whl"))
     sdists = sorted(dist.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sdists) != 1:
@@ -213,12 +263,20 @@ def check_dist(dist: Path, target: Path) -> list:
     with zipfile.ZipFile(wheels[0]) as wheel:
         in_wheel = {n[len(WHEEL_PREFIX):] for n in wheel.namelist()
                     if n.startswith(WHEEL_PREFIX) and not n.endswith("/")}
+        wheel_notices = (wheel.read(WHEEL_PREFIX + NOTICES_NAME)
+                         if NOTICES_NAME in in_wheel else None)
     problems += _compare(f"the wheel {wheels[0].name}", in_wheel, expected)
     prefix = sdists[0].name[:-len(".tar.gz")] + "/" + WHEEL_PREFIX
     with tarfile.open(sdists[0], "r:gz") as sdist:
-        in_sdist = {m.name[len(prefix):] for m in sdist.getmembers()
-                    if m.isfile() and m.name.startswith(prefix)}
-    problems += _compare(f"the sdist {sdists[0].name}", in_sdist, expected)
+        members = {m.name[len(prefix):]: m for m in sdist.getmembers()
+                   if m.isfile() and m.name.startswith(prefix)}
+        sdist_notices = (sdist.extractfile(members[NOTICES_NAME]).read()
+                         if NOTICES_NAME in members else None)
+    problems += _compare(f"the sdist {sdists[0].name}", set(members), expected)
+    for label, carried in ((f"the wheel {wheels[0].name}", wheel_notices),
+                           (f"the sdist {sdists[0].name}", sdist_notices)):
+        if carried is not None and carried != staged_notices:
+            problems.append(f"{label} carries another {NOTICES_NAME} than the staged one")
     return problems
 
 
@@ -236,7 +294,8 @@ def main(argv=None) -> int:
         for line in problems:
             print(line, file=sys.stderr)
         if problems:
-            print("The dist does not carry the web interface as staged.", file=sys.stderr)
+            print(f"The dist does not carry the web interface as staged: {_REBUILD_HINT}.",
+                  file=sys.stderr)
             return 1
         print(f"The wheel and the sdist carry the {len(staged_files(target))} staged files.")
         return 0

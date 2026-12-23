@@ -24,6 +24,7 @@ static export into `vaf/web_ui` (scripts/stage_web_ui.py) before it builds, and
 an installed VAF serves it from there (vaf/harness/ui_bundle.py). It is
 gitignored, so a build without staging carries none.
 """
+import functools
 import json
 import os
 import pathlib
@@ -100,17 +101,48 @@ def _fixture_web(base: pathlib.Path) -> pathlib.Path:
     return web
 
 
+# The build tools, each by the import its first real step makes. Measured under
+# scripts/hostile_env.py: the old-tarfile axis breaks setuptools' own import (its vendored
+# jaraco.context reads tarfile.data_filter), the foreign-OS axis breaks pip's truststore, which
+# `pip wheel` and `pip install` load; the bare `pip --version` imports neither and passes.
+_TOOLS = (
+    ("setuptools", "import setuptools.build_meta"),
+    ("pip", "import importlib.util, pip._internal.cli.main\n"
+            "if importlib.util.find_spec('pip._vendor.truststore'):\n"
+            "    import pip._vendor.truststore"),
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _tools_missing() -> str:
+    """Why the build tools cannot run here, or "" when they can."""
+    for name, code in _TOOLS:
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           timeout=300)
+        if r.returncode != 0:
+            return f"{name} cannot be imported here: {(r.stderr or r.stdout)[-300:]}"
+    return ""
+
+
+def _require_tools() -> None:
+    """Skip only where the tools themselves do not run. Once they do, a failed build or
+    install is a defect of what is being built, and the test fails on it."""
+    missing = _tools_missing()
+    if missing:
+        pytest.skip(missing)
+
+
 def _build_dist(tree: pathlib.Path, dest: pathlib.Path):
     """(wheel, sdist) of ``tree``, built as ``python -m build`` builds them: the sdist, then
     the wheel from the unpacked sdist."""
+    _require_tools()
     dest.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(
         [sys.executable, "-c",
          "import sys, setuptools.build_meta as b; print(b.build_sdist(sys.argv[1]))", str(dest)],
         cwd=str(tree), capture_output=True, text=True, timeout=900)
     if r.returncode != 0:
-        pytest.skip(f"sdist build unavailable in this environment: "
-                    f"{(r.stderr or r.stdout)[-300:]}")
+        pytest.fail(f"the sdist build failed: {(r.stderr or r.stdout)[-3000:]}")
     sdist = dest / r.stdout.strip().splitlines()[-1]
     unpacked = dest.parent / "unpacked"
     with tarfile.open(sdist, "r:gz") as archive:
@@ -126,11 +158,9 @@ def _build_dist(tree: pathlib.Path, dest: pathlib.Path):
          "--no-build-isolation", "--no-cache-dir", "-w", str(dest)],
         cwd=str(dest.parent), capture_output=True, text=True, timeout=900)
     if r.returncode != 0:
-        pytest.skip(f"wheel build unavailable in this environment: "
-                    f"{(r.stderr or r.stdout)[-300:]}")
+        pytest.fail(f"the wheel build from the sdist failed: {(r.stderr or r.stdout)[-3000:]}")
     wheels = list(dest.glob("*.whl"))
-    if not wheels:
-        pytest.skip("wheel build produced no artifact")
+    assert len(wheels) == 1, f"the wheel build produced {wheels}"
     return wheels[0], sdist
 
 
@@ -279,8 +309,7 @@ def test_installed_wheel_serves_the_packaged_bundle(staged_dist, tmp_path):
     r = subprocess.run([sys.executable, "-m", "pip", "install", "--no-deps", "--no-cache-dir",
                         "--target", str(target), str(staged_dist["wheel"])],
                        capture_output=True, text=True, timeout=600)
-    if r.returncode != 0:
-        pytest.skip(f"pip install --target unavailable here: {(r.stderr or r.stdout)[-300:]}")
+    assert r.returncode == 0, f"pip install --target failed: {(r.stderr or r.stdout)[-3000:]}"
     r = subprocess.run([sys.executable, "-c", _PROBE, str(target)], capture_output=True,
                        text=True, timeout=300, env=_scratch_env(tmp_path), cwd=str(tmp_path))
     assert r.returncode == 0, r.stderr[-2000:]

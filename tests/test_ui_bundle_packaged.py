@@ -11,6 +11,7 @@ and building ``web/out``. The installed wheel itself is probed in
 tests/test_wheel_ships_runtime_assets.py; here the layout is faked by ``checkout_root``.
 """
 import html
+import logging
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,7 @@ def _clean(monkeypatch):
     Config.set(ui_bundle.CONFIG_KEY, "")
     monkeypatch.setattr(ui_bundle, "_memo", {})
     monkeypatch.setitem(ui_bundle._build, "state", "idle")
+    monkeypatch.setattr(ui_bundle, "_packaged_warned", False)
     monkeypatch.setattr(ui_bundle, "start_build_if_missing",
                         ui_bundle._real_start_build_if_missing)
     builds = []
@@ -66,10 +68,14 @@ def _lan(monkeypatch):
     return TestClient(shared_app(), client=("192.168.1.50", 40000))
 
 
-def _show() -> str:
+def _show_raw() -> str:
     result = CliRunner().invoke(server_cmd.app, ["ui", "show"])
     assert result.exit_code == 0, result.output
-    return " ".join(result.output.split())
+    return result.output
+
+
+def _show() -> str:
+    return " ".join(_show_raw().split())
 
 
 def test_this_checkout_is_a_source_tree():
@@ -98,27 +104,51 @@ def test_a_pip_install_serves_the_packaged_bundle(tmp_path, monkeypatch, _clean)
     assert ui_bundle.build_state()["state"] == "idle" and _clean == []
 
 
-def test_a_package_without_the_interface_says_what_to_install(tmp_path, monkeypatch, _clean):
+def test_a_package_without_the_interface_says_what_to_install(tmp_path, monkeypatch, _clean,
+                                                              caplog):
     """A wheel built from a checkout without staging: 503, the PyPI command and `vaf server ui
-    set` on this machine, nothing about npm or a build, the generic sentence elsewhere, and no
-    build at the services start or at a page. MUTATIONS: drop the packaged branch of
-    _unavailable (the npm advice returns); drop the packaged guard of start_build_if_missing
-    (the build starts) - red."""
+    set` on this machine, nothing about npm or a build; another device reads that this
+    installation carries none (nothing will bring it, so no "yet") and that the log says
+    why, and the log says it once per process; no build at the services start or at a page.
+    MUTATIONS: drop the packaged branch of _unavailable (the npm advice returns); drop the
+    packaged guard of start_build_if_missing (the build starts); drop the warning; warn on
+    every call; give another device the generic text - red."""
     packaged = _site(tmp_path, monkeypatch, built=False)
+    caplog.set_level(logging.WARNING, logger=ui_bundle.logger.name)
     assert ui_bundle.start_build_if_missing() is False
     here = TestClient(shared_app(), client=LOCAL).get("/settings")
     assert here.status_code == 503
     text = html.unescape(" ".join(here.text.split()))
     assert "This VAF package carries no web interface" in text
     assert str(packaged) in text
-    assert 'pip install -U --pre "vaf[server]"' in text
+    assert 'pip install -U --force-reinstall --pre "vaf[server]"' in text
     assert '"vaf server ui set <folder>"' in text
     assert "npm" not in text and "build it" not in text.lower() and "builds it" not in text
     there = _lan(monkeypatch).get("/")
     assert there.status_code == 503
-    assert "not available yet" in there.text and str(packaged) not in there.text
-    assert "pip install" not in there.text
+    remote = " ".join(there.text.split())
+    assert "This VAF installation carries no web interface" in remote and "yet" not in remote
+    assert "in its log" in remote
+    assert str(packaged) not in there.text and "pip install" not in there.text
+    warned = [r for r in caplog.records if "carries no web interface" in r.getMessage()]
+    assert len(warned) == 1, [r.getMessage() for r in warned]
+    message = warned[0].getMessage()
+    assert str(packaged) in message and ui_bundle.PACKAGED_REINSTALL in message
+    assert "vaf server ui set <folder>" in message
     assert ui_bundle.build_state()["state"] == "idle" and _clean == []
+
+
+def test_a_foreign_requirements_file_in_site_packages_keeps_it_a_pip_install(tmp_path,
+                                                                            monkeypatch):
+    """Another distribution may drop a requirements.txt at the top of site-packages; without
+    the web sources that is still no source tree, and site-packages/web/out is never read.
+    MUTATION: decide by is_source_tree alone - red."""
+    packaged = _site(tmp_path, monkeypatch)
+    site = packaged.parents[1]
+    (site / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    make_bundle(site / "web" / "out")
+    assert ui_bundle.is_packaged_install() is True
+    assert ui_bundle.own_bundle_dir() == packaged
 
 
 def test_source_tree_ignores_a_staged_bundle(tmp_path, monkeypatch, _clean):
@@ -128,6 +158,8 @@ def test_source_tree_ignores_a_staged_bundle(tmp_path, monkeypatch, _clean):
     (tree / "vaf").mkdir(parents=True)
     (tree / "vaf" / "version.py").write_text('__version__ = "0.0.0"\n', encoding="utf-8")
     (tree / "requirements.txt").write_text("", encoding="utf-8")
+    (tree / "web").mkdir()
+    (tree / "web" / "package.json").write_text("{}", encoding="utf-8")
     staged = make_bundle(tree / "vaf" / "web_ui")
     monkeypatch.setattr(ui_bundle, "checkout_root", lambda: tree)
     monkeypatch.setattr(ui_bundle, "PACKAGED_BUNDLE_DIR", staged)
@@ -149,11 +181,17 @@ def test_ui_show_in_a_pip_install(tmp_path, monkeypatch):
 
 
 def test_ui_show_in_a_pip_install_without_the_interface(tmp_path, monkeypatch):
+    """The 503 page's two ways out, each on an indented line of its own that fits 80 columns.
+    MUTATION: one long State line (it wraps to column 0) - red."""
     _site(tmp_path, monkeypatch, built=False)
-    shown = _show()
-    assert ("State: not in this package; install a VAF release from PyPI or serve your own "
-            "with `vaf server ui set <folder>`") in shown
-    assert "npm" not in shown and "VAF builds it" not in shown
+    raw = _show_raw()
+    lines = raw.splitlines()
+    state = next(i for i, line in enumerate(lines) if "State:" in line)
+    assert lines[state] == "  State:   not in this package (it was built without the web interface)"
+    assert lines[state + 1].strip() == 'From PyPI: pip install -U --force-reinstall --pre "vaf[server]"'
+    assert lines[state + 2].strip() == "Your own:  vaf server ui set <folder>"
+    assert all(line.startswith("  ") for line in lines[state:state + 4]), lines
+    assert "npm" not in raw and "VAF builds it" not in raw
 
 
 def test_ui_show_in_a_source_tree_is_unchanged(tmp_path, monkeypatch):

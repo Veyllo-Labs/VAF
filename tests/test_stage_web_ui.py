@@ -45,8 +45,9 @@ def _run(repo: Path, *args):
 
 def _web(repo: Path) -> Path:
     """An export in out/ without dot files, and a lockfile whose packages are: two production
-    ones installed (one with two licence files, one with none), a dev one installed, a
-    production one not installed, and a nested one."""
+    ones installed (one with a licence, a notice and third-party notices, one with a licence
+    only), a dev one installed, an optional one of another platform not installed, and a
+    nested one without a licence file."""
     web = repo / "web"
     out = make_bundle(web / "out")
     (out / ".env").unlink()
@@ -55,7 +56,7 @@ def _web(repo: Path) -> Path:
         "node_modules/zeta": {"version": "2.0.0", "license": "MIT"},
         "node_modules/@scope/alpha": {"version": "1.0.0", "license": "Apache-2.0"},
         "node_modules/devtool": {"version": "9.9.9", "license": "ISC", "dev": True},
-        "node_modules/absent": {"version": "3.0.0", "license": "MIT"},
+        "node_modules/absent": {"version": "3.0.0", "license": "MIT", "optional": True},
         "node_modules/zeta/node_modules/inner": {"version": "0.1.0", "license": "BSD-3-Clause"},
     }
     (web / "package-lock.json").write_text(json.dumps({"packages": packages}), encoding="utf-8")
@@ -64,6 +65,8 @@ def _web(repo: Path) -> Path:
         "node_modules/zeta/index.js": "module.exports = 1\n",
         "node_modules/@scope/alpha/NOTICE": "alpha notice\n",
         "node_modules/@scope/alpha/LICENSE.txt": "alpha licence\n",
+        "node_modules/@scope/alpha/ThirdPartyNotices.txt": "alpha incorporates beta-lib\n",
+        "node_modules/@scope/alpha/README.md": "not a licence\n",
         "node_modules/devtool/LICENSE": "DEVTOOL LICENCE\n",
         "node_modules/zeta/node_modules/inner/index.js": "\n",
     }
@@ -92,12 +95,15 @@ def test_a_complete_export_is_staged_with_its_notices(repo):
 
 
 def test_the_notices_list_the_installed_production_packages_in_order(repo):
-    """Sorted by lock key, each with its licence files (sorted) or the no-file line; no dev
-    package and nothing that is not installed. MUTATION: include "dev": true packages - red."""
+    """Sorted by lock key, each with its licence and notice files (sorted) or the no-file line;
+    no dev package and nothing that is not installed. MUTATIONS: include "dev": true packages;
+    drop the THIRD prefix (monaco-editor's ThirdPartyNotices.txt) - red."""
     _web(repo)
     target = repo / "vaf" / "web_ui"
     assert _stage(repo, target).returncode == 0
-    text = (target / "THIRD_PARTY_NOTICES.txt").read_bytes().decode("utf-8")
+    raw = (target / "THIRD_PARTY_NOTICES.txt").read_bytes()
+    assert b"\r" not in raw, "the notices are written with LF on every system"
+    text = (target / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
     assert f"VAF {VERSION}" in text and f"under the tag v{VERSION}" in text
     assert "AGPL-3.0-or-later" in text and "https://github.com/Veyllo-Labs/VAF" in text
     assert "more than the\nbundle contains" in text
@@ -106,12 +112,14 @@ def test_the_notices_list_the_installed_production_packages_in_order(repo):
                      "==== zeta@2.0.0 (MIT) ====",
                      "==== inner@0.1.0 (BSD-3-Clause) ===="]
     alpha = text.split("==== @scope/alpha", 1)[1].split("==== zeta", 1)[0]
-    assert alpha.index("alpha licence") < alpha.index("alpha notice")
+    assert (alpha.index("alpha licence") < alpha.index("alpha notice")
+            < alpha.index("alpha incorporates beta-lib"))
+    assert "not a licence" not in alpha
     assert "zeta licence" in text
     assert ("(no licence file in the package; its package.json names: BSD-3-Clause)"
             in text.split("==== inner", 1)[1])
     assert "devtool" not in text and "DEVTOOL" not in text and "absent" not in text
-    assert "\r" not in text and "\\" not in text
+    assert "\\" not in text
 
 
 @pytest.mark.parametrize("damage", ["no-index", "no-login", "dot-file", "dot-folder", "symlink"])
@@ -248,3 +256,78 @@ def test_the_licence_inventory_names_the_shipped_notices():
     readme = (ROOT / "licenses" / "README.md").read_text(encoding="utf-8")
     assert "THIRD_PARTY_NOTICES.txt" in readme
     assert "dependencies are not copied by VAF" not in " ".join(readme.split())
+
+
+@pytest.mark.parametrize("damage", ["no-node-modules", "required-missing", "no-production"])
+def test_notices_without_the_installed_packages_are_refused(repo, damage):
+    """The notices are read from web/node_modules: without it, or with a production package
+    the lockfile does not mark optional missing, they would leave out code the bundle holds.
+    An optional package of another platform is not installed and is fine (the fixture has
+    one). MUTATIONS: drop the dependency check; treat optional packages as required - red."""
+    web = _web(repo)
+    if damage == "no-node-modules":
+        shutil.rmtree(web / "node_modules")
+    elif damage == "required-missing":
+        shutil.rmtree(web / "node_modules" / "zeta")
+    else:
+        (web / "package-lock.json").write_text(
+            json.dumps({"packages": {"": {"name": "vaf-web"}}}), encoding="utf-8")
+    r = _run(repo)
+    assert r.returncode == 1, r.stdout
+    assert "npm ci" in r.stderr, r.stderr
+    if damage == "required-missing":
+        assert "node_modules/zeta" in r.stderr and "absent" not in r.stderr
+    assert not (repo / "vaf" / "web_ui").exists()
+
+
+def test_the_refusals_say_what_to_do_next(repo):
+    web = _web(repo)
+    (web / "out" / "login.html").unlink()
+    r = _run(repo)
+    assert "npm run build" in r.stderr, r.stderr
+    (web / "out" / "login.html").write_text("x", encoding="utf-8")
+    (web / "out" / ".DS_Store").write_text("x", encoding="utf-8")
+    assert "remove it from the export" in _run(repo).stderr
+    missing = _run(repo, "--check-dist", repo / "dist", "--target", repo / "none")
+    assert missing.returncode == 1 and "run scripts/stage_web_ui.py first" in missing.stderr
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "getuid") or os.getuid() == 0,
+                    reason="needs a file its owner cannot read (POSIX, not root)")
+def test_a_failed_copy_leaves_the_earlier_staging_as_it_was(repo):
+    """The copy goes into a new folder that is renamed into place only when complete, so a
+    copy that fails half way leaves the earlier staging (which the next run replaces) and no
+    stray folder. MUTATION: remove the target and copy straight into it - red."""
+    web = _web(repo)
+    target = repo / "vaf" / "web_ui"
+    assert _run(repo).returncode == 0
+    before = {name: (target / name).read_bytes() for name in _files(target)}
+    unreadable = web / "out" / "settings.txt"
+    unreadable.chmod(0)
+    try:
+        r = _run(repo)
+    finally:
+        unreadable.chmod(0o644)
+    assert r.returncode == 1 and "Not staged" in r.stderr, r.stderr
+    assert {name: (target / name).read_bytes() for name in _files(target)} == before
+    assert sorted(p.name for p in target.parent.iterdir()) == ["version.py", "web_ui"]
+    assert _run(repo).returncode == 0
+
+
+def test_check_dist_says_once_when_the_whole_folder_is_missing(repo, staged):
+    """A dist built without the staged folder lists one line per archive, not every file."""
+    r = _run(repo, "--check-dist", _dist(repo, staged, drop_wheel=tuple(_files(staged))))
+    assert r.returncode == 1
+    wheel_lines = [line for line in r.stderr.splitlines() if "the wheel" in line]
+    assert wheel_lines == [f"the wheel vaf-0.0.0-py3-none-any.whl carries no vaf/web_ui/ files "
+                           f"({len(_files(staged))} expected)"], r.stderr
+    assert "web_ui/**/*" in r.stderr
+
+
+def test_check_dist_refuses_notices_that_list_no_package_or_differ(repo, staged):
+    """MUTATION: check the notices by name only - red."""
+    dist = _dist(repo, staged)
+    (staged / "THIRD_PARTY_NOTICES.txt").write_text("Third-party notices\n", encoding="utf-8")
+    r = _run(repo, "--check-dist", dist)
+    assert r.returncode == 1
+    assert "lists no package" in r.stderr and "another THIRD_PARTY_NOTICES.txt" in r.stderr

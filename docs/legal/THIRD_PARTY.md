@@ -301,9 +301,13 @@ minified chunks in it are copies of the bundled npm packages. The release writes
 notices into the same folder as it stages the export, `vaf/web_ui/THIRD_PARTY_NOTICES.txt`
 (`scripts/stage_web_ui.py`): every production package of `web/package-lock.json` that the
 build installed, with its version, the licence its `package.json` names and the text of
-each of its licence, copying and notice files (289 packages, 13 of them without such a
-file, measured on 0.1.0a38). It lists more than the bundle contains (native build-time
-packages too); a list of exactly what the bundler kept would need a bundler plugin.
+each of its top-level licence, copying and notice files, the third-party notices of code a
+package incorporates included (monaco-editor's `ThirdPartyNotices.txt`). On 0.1.0a38 that
+was about 290 packages, a handful of them without such a file; the script prints the count
+of each release build. Staging refuses when a production package the lockfile does not mark
+optional is not installed, so the file cannot leave one out. It lists more than the bundle
+contains (native build-time packages too); a list of exactly what the bundler kept would
+need a bundler plugin.
 A source checkout's own `web/out` gets no such file: there npm fetches the packages onto
 the user's own machine and the build runs there, as before.
 

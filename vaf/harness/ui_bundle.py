@@ -15,8 +15,8 @@ always wins and a wrong method on one keeps its 405.
 Which folder (:func:`current_bundle`): ``web_ui_dir`` when it names a usable folder (``vaf
 server ui set``), else VAF's own. VAF's own depends on the layout VAF runs from, never on which
 folder happens to exist (:func:`own_bundle_dir`): a source tree (``vaf/version.py`` and
-``requirements.txt`` at its root, ``vaf.core.update_check.is_source_tree``) serves ``web/out``;
-a pip install serves ``vaf/web_ui`` inside the package (:data:`PACKAGED_BUNDLE_DIR`), which the
+``requirements.txt`` at its root, ``vaf.core.update_check.is_source_tree``, and the web sources
+``web/package.json`` that ``web/out`` is built from) serves ``web/out``; a pip install serves ``vaf/web_ui`` inside the package (:data:`PACKAGED_BUNDLE_DIR`), which the
 release stages into the wheel (``scripts/stage_web_ui.py``) and which is never built. So a
 staged ``vaf/web_ui`` in a checkout is never served, and a pip install never reads
 ``site-packages/web/out``, a folder every installed distribution shares. Asked on every request
@@ -35,7 +35,8 @@ process that starts the services builds it once (:func:`start_build_if_missing`,
 to one build per process; a page that finds it unbuilt while nothing builds it starts the same
 one), and pages answer 503 with the startup splash until it is there. A pip install has no
 ``web/`` to build from: a package without the folder (a wheel built from a checkout without
-staging) answers 503 with what to install instead, and nothing is built. A custom folder is
+staging) answers 503 with what to install instead, logs that once per process, and nothing is
+built. A custom folder is
 never built. The 503 pages name folders, the build log and commands only to this machine.
 
 What a request gets (:func:`resolve`): ``/`` is ``index.html``; a path ending in ``/`` is
@@ -415,10 +416,13 @@ def web_dir() -> Path:
 
 
 def is_packaged_install() -> bool:
-    """True when VAF runs from a pip install, not from a source tree: the same probe the
-    updater asks (``update_check.is_source_tree``)."""
+    """True when VAF runs from a pip install, not from a source tree: the updater's probe
+    (``update_check.is_source_tree``), and the web sources that ``web/out`` is built from.
+    The second file keeps a pip install a pip install when another distribution drops a
+    ``requirements.txt`` at the top of site-packages."""
     from vaf.core.update_check import is_source_tree
-    return not is_source_tree(checkout_root())
+    root = checkout_root()
+    return not (is_source_tree(root) and (root / "web" / "package.json").is_file())
 
 
 def own_bundle_dir() -> Path:
@@ -576,7 +580,10 @@ def start_build_if_missing() -> bool:
     Never in a pip install, which carries no ``web/`` to build from: its folder comes with the
     package or not at all. True when this call started the build."""
     bundle = current_bundle()
-    if bundle.source != "own" or is_built(bundle.root) or is_packaged_install():
+    if bundle.source != "own" or is_built(bundle.root):
+        return False
+    if is_packaged_install():
+        _warn_packaged_empty(bundle.root)
         return False
     with _build_lock:
         if _build["state"] != "idle":
@@ -589,6 +596,27 @@ def start_build_if_missing() -> bool:
         logger.error("The web interface build could not be started: %s", e)
         return False
     return True
+
+
+# What a pip install without its web interface does about it: the command a person runs on
+# the VAF machine. --force-reinstall, because a wheel built from a checkout can carry the same
+# version as the newest release, and pip then keeps it.
+PACKAGED_REINSTALL = 'pip install -U --force-reinstall --pre "vaf[server]"'
+_packaged_warned = False
+
+
+def _warn_packaged_empty(root: Path) -> None:
+    """Say once per process, in the server log, why a pip install serves no web interface:
+    the page another device gets sends its reader there."""
+    global _packaged_warned
+    with _build_lock:
+        if _packaged_warned:
+            return
+        _packaged_warned = True
+    logger.warning("This VAF package carries no web interface: %s holds no index.html (a wheel "
+                   "built from a source checkout carries none). Install a VAF release from PyPI "
+                   "(%s), or serve your own with \"vaf server ui set <folder>\".",
+                   root, PACKAGED_REINSTALL)
 
 
 def _finish(state: str, cause: str = "", hint: str = "", log_path: str = "") -> None:
@@ -956,6 +984,10 @@ def _splash_page():
 # this machine's user and checkout, and only the person at the machine can act on them.
 _ELSEWHERE = ("VAF's web interface is not available yet. Whoever runs VAF finds the reason in "
               "its log, or on this page on the VAF machine itself.")
+# The same for a pip install without its web interface, where nothing will bring it by itself.
+_ELSEWHERE_PACKAGED = ("This VAF installation carries no web interface. Whoever runs VAF finds "
+                       "the reason and the fix in its log, or on this page on the VAF machine "
+                       "itself.")
 
 
 def _unavailable(bundle: Bundle, state: dict, here: bool):
@@ -965,13 +997,12 @@ def _unavailable(bundle: Bundle, state: dict, here: bool):
     if bundle.source == "own" and is_packaged_install():
         title = "This VAF package carries no web interface"
         if not here:
-            return _plain_page(503, title, _ELSEWHERE)
+            return _plain_page(503, title, _ELSEWHERE_PACKAGED)
         return _plain_page(503, title,
                            f"The folder {bundle.root} holds no index.html: this installation was "
                            "built without it (a wheel built from a source checkout carries "
-                           "none). Install a VAF release from PyPI (pip install -U --pre "
-                           "\"vaf[server]\"), or serve an interface you built with \"vaf server "
-                           "ui set <folder>\".")
+                           f"none). Install a VAF release from PyPI ({PACKAGED_REINSTALL}), or "
+                           "serve an interface you built with \"vaf server ui set <folder>\".")
     if bundle.source == "own" and state["state"] == "building":
         return _splash_page()
     if bundle.source == "own" and state["state"] == "failed":

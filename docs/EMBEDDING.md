@@ -47,8 +47,9 @@ pip install --pre "vaf[all]"              # everything (parity with the full pro
 
 Every install from PyPI, the slim base included, also carries VAF's web interface,
 already built (about 22 MB installed, about 5.6 MB of the download, in `vaf/web_ui`).
-With `vaf[server]` VAF's own web server serves it on its own address; no Node.js is
-needed on the machine. A source checkout builds its own into `web/out` instead.
+With `vaf[server]`, `vaf start` runs VAF and its web server serves the interface at
+`http://localhost:8001`; no Node.js is needed on the machine. A source checkout builds
+its own into `web/out` instead.
 
 Tools whose extra is not installed are not loaded at startup (they are
 unavailable until you install the extra); the agent still runs.

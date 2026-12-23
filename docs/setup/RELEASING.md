@@ -287,11 +287,13 @@ waiting for a stable `X.Y.Z`.
   replaced - a broken upload burns that version number for good. Rehearse the
   full build+upload round-trip against TestPyPI first: run the manual
   `publish-testpypi.yml` workflow (its trusted publisher lives on
-  test.pypi.org with environment `testpypi`), then verify with
-  `pip install --pre -i https://test.pypi.org/simple/ --extra-index-url
-  https://pypi.org/simple/ "vaf==<version>"` - pin the rehearsed version:
-  unpinned, pip may resolve `vaf` from real PyPI once the project exists
-  there.
+  test.pypi.org with environment `testpypi`), then verify, best on a machine
+  without Node.js: `pip install --pre -i https://test.pypi.org/simple/
+  --extra-index-url https://pypi.org/simple/ "vaf[server]==<version>"` - pin the
+  rehearsed version: unpinned, pip may resolve `vaf` from real PyPI once the
+  project exists there. Then `vaf server ui show` must say
+  `built (shipped with the package)`, and after `vaf start`,
+  `http://localhost:8001/login` shows the sign-in page.
 - **The build tools come by hash.** `publish-pypi` and `publish-testpypi.yml` install pip
   from `.github/requirements/pip.lock` and build, twine, setuptools and wheel from
   `.github/requirements/publish.lock`, both with `--require-hashes --force-reinstall`
@@ -311,8 +313,9 @@ waiting for a stable `X.Y.Z`.
   builds there ([WEB_UI.md](../web-ui/WEB_UI.md#how-the-web-interface-is-served)).
   The Linux leg of `release-web-build`, after its dirty-tree check, runs
   `python3 scripts/stage_web_ui.py`: it refuses an export without `index.html` or
-  `login.html` or with a dot file or a link (the tag stops there, before the GitHub
-  Release exists), copies `web/out` to `vaf/web_ui` and writes
+  `login.html` or with a dot file or a link, and a `web/node_modules` that lacks a
+  production package the lockfile does not mark optional (the tag stops there, before
+  the GitHub Release exists), copies `web/out` to `vaf/web_ui` and writes
   `vaf/web_ui/THIRD_PARTY_NOTICES.txt`, the notices of the npm packages the build
   installed ([THIRD_PARTY.md](../legal/THIRD_PARTY.md)). It uploads the folder as
   the artifact `web-ui` of the same run. `publish-pypi` downloads it into

@@ -1296,8 +1296,9 @@ are live, and the two memory steps of an ordinary turn apply. The turn answers t
 `room_send`; when the model writes plain text instead, the runner posts that text into the
 room (`deliver_stray_room_answer`), except the text of a turn that failed or was stopped
 (the agent's `last_turn`, a loop-protection note): it is the engine's, a provider's raw
-answer or the owner's spend, or a sentence cut in half, and every member reads what is posted. In `observe` nothing is
-posted (logged as `[ROOM] observe: plain reply not posted`): an observer does not speak in the
+answer or the owner's spend, or a sentence cut in half, and every member reads what is posted.
+Nor is anything posted for an account that lost its access while the turn ran. In `observe`
+nothing is posted (logged as `[ROOM] observe: plain reply not posted`): an observer does not speak in the
 room.
 
 **A conversation of its own.** One agent per worker serves every chat and every account, and

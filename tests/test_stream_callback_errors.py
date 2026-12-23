@@ -25,6 +25,13 @@ MUTATIONS, each turns the named tests red:
   -> test_no_tool_runs_after_a_raising_callback, test_an_agent_on_no_chat_stops_from_its_callback,
      test_a_raising_callback_stops_a_workflow, the fuzz;
 - drop the check after the stream -> test_no_guard_asks_a_model_after_the_last_chunk_raised;
+- drop the check after the guards' notes -> test_a_note_that_raises_ends_the_round;
+- drop the stop question in front of the coder's second run
+  -> test_no_second_coder_starts_after_a_workflows_last_line_raised;
+- drop either stop check around the non-streamed request
+  -> test_a_stop_around_the_second_request_of_an_empty_stream;
+- scan think tags inside closed redacted blocks
+  -> test_a_quoted_opener_in_a_closed_redacted_block_costs_no_answer, test_the_closer_a_text_needs;
 - drop the check after the post-tool clear
   -> test_a_callback_of_the_older_contract_that_raises_on_the_kept_text;
 - do not put the outer call's wrapper back -> test_a_nested_turn_leaves_the_outer_callback;
@@ -65,13 +72,20 @@ def think(text):
     return {"think": text}
 
 
-def serve(agent, monkeypatch, lane, rounds):
+def serve(agent, monkeypatch, lane, rounds, *, aside=None, fallback=None):
     """The model of `agent` on one engine lane. `rounds` holds one list per streamed main
     request: a text, `call(...)`, `think(...)`, or a callable run between two deltas. After
-    them every main request answers "Fertig.". Returns the record: `requests` (the main
-    requests' messages) and `asides` (every other request's)."""
+    them every main request answers "Fertig.". `aside(messages)` is called while a router or a
+    classifier is asked, `fallback()` gives the API lane's non-streamed answer to an empty
+    round. Returns the record: `requests` (the main requests' messages), `asides` (every other
+    request's) and `fallbacks` (how many of those were the non-streamed main request)."""
     rounds = list(rounds)
-    log = SimpleNamespace(requests=[], asides=[])
+    log = SimpleNamespace(requests=[], asides=[], fallbacks=0)
+
+    def _aside(messages):
+        log.asides.append(copy.deepcopy(messages))
+        if aside is not None:
+            aside(messages)
 
     def _next(messages):
         log.requests.append(copy.deepcopy(messages))
@@ -92,8 +106,12 @@ def serve(agent, monkeypatch, lane, rounds):
 
     if lane == "api":
         def completion(messages=None, **kw):
-            if not kw.get("tools") or kw.get("stream") is False:
-                log.asides.append(copy.deepcopy(messages))
+            if kw.get("tools") and kw.get("stream") is False:
+                log.fallbacks += 1
+                yield fallback() if fallback is not None else ""
+                return
+            if not kw.get("tools"):
+                _aside(messages)
                 yield "no"
                 return
             for delta in _next(messages):
@@ -125,7 +143,7 @@ def serve(agent, monkeypatch, lane, rounds):
         def post(url, json=None, **kw):
             if isinstance(json, dict) and json.get("stream") and json.get("tools"):
                 return _Stream(json["messages"])
-            log.asides.append((json or {}).get("messages"))
+            _aside((json or {}).get("messages"))
             raise requests.exceptions.ConnectionError("not stubbed")
         monkeypatch.setattr(requests, "post", post)
         return log
@@ -134,7 +152,7 @@ def serve(agent, monkeypatch, lane, rounds):
     class _Llm:
         def create_chat_completion(self, messages=None, **kw):
             if not kw.get("tools"):
-                log.asides.append(copy.deepcopy(messages))
+                _aside(messages)
                 return iter(())
             return ({"choices": [{"delta": delta}]} for delta in _next(messages))
     monkeypatch.setattr(agent, "llm", _Llm(), raising=False)
@@ -294,6 +312,44 @@ def test_no_guard_asks_a_model_after_the_last_chunk_raised(agent, monkeypatch):
     assert added(agent)[-1]["content"] == "Alles ist installiert."
 
 
+@pytest.mark.parametrize("note", ["grounding", "model-health"])
+def test_a_note_that_raises_ends_the_round(agent, monkeypatch, note):
+    """The two notes a guard adds below a finished reply go to the callback after the stream.
+    One that raises there: the reply and the note are committed, and nothing below asks a
+    model any more (the question classifier did)."""
+    from vaf.core import model_health
+    if note == "grounding":
+        monkeypatch.setattr(agent, "_detect_ungrounded_result_claim", lambda t, res: (True, "x"))
+        monkeypatch.setattr("vaf.core.agent._grounding_note", lambda lang: "HINWEIS")
+        from vaf.core.config import Config
+        real = Config.get
+        monkeypatch.setattr(Config, "get", staticmethod(
+            lambda key, default=None: 1 if key == "result_grounding_max_retries"
+            else real(key, default)))
+    else:
+        # Stuck, with the turn's one re-run already spent.
+        monkeypatch.setattr(agent, "_model_health_begin", lambda *a, **k: vars(agent).update(
+            _model_health_turn=object(), _model_health_retried=True))
+        monkeypatch.setattr(agent, "_model_health_score", lambda *a, **k: SimpleNamespace(
+            level=model_health.HIGH_LEVEL, asks=False, chat_language="de"))
+        monkeypatch.setattr(agent, "_model_health_log", lambda *a, **k: None)
+        monkeypatch.setattr(model_health, "stuck_note", lambda lang: "HINWEIS")
+        monkeypatch.setattr(agent, "_text_tool_calls", lambda *a, **k: [])
+    log = serve(agent, monkeypatch, "api", [["Alles ist installiert."]])
+
+    def callback(text):
+        if "HINWEIS" in text:
+            raise HostGone()
+    with pytest.raises(HostGone):
+        step(agent, callback)
+    assert not [m for m in log.asides if "You decide ONE thing" in json.dumps(m)], (
+        "the question classifier was asked for a host that is gone")
+    assert len(log.requests) == 1
+    assert agent.last_turn.stopped is True
+    assert added(agent)[-1] == {"role": "assistant",
+                                "content": "Alles ist installiert.\n\nHINWEIS"}
+
+
 def test_a_callback_of_the_older_contract_that_raises_on_the_kept_text(agent, monkeypatch):
     """A callback whose `clear` takes no argument is handed the turn's kept answer as a chunk
     after a tool round. When THAT raises, the round it was handed for asks nothing."""
@@ -330,6 +386,48 @@ def test_a_raising_callback_stops_a_workflow(agent, monkeypatch):
     assert ran == [0] and log.requests == []
     assert added(agent) == [{"role": "user", "content": ASK},
                             {"role": "assistant", "content": MARK}]
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_no_second_coder_starts_after_a_workflows_last_line_raised(agent, monkeypatch, tmp_path,
+                                                                  raises):
+    """The engine asks for a stop before each step, and nothing asks after the last one: a
+    coder whose work was left incomplete was started a second time for a host whose callback
+    had raised on that step's line. The real `_try_workflow`, the engine's run scripted."""
+    from vaf.core.agent import Agent
+    from vaf.workflows.engine import WorkflowEngine
+    started = []
+
+    class Coder(vaf.BaseTool):
+        name, description = "coding_agent", "writes code"
+        parameters = {"type": "object", "properties": {}}
+
+        def run(self, **kwargs):
+            started.append(kwargs)
+            return "[VAF_CODING_AGENT_STATUS: COMPLETE] done"
+
+    def execute(self, steps, variables=None, check_stop=None):
+        self.callback("success", steps[0], 1, 1)
+        return SimpleNamespace(error=None, paused=False, success=True, outputs={},
+                               final_output=f"Task Partially Complete\n**Full Path**: `{tmp_path}`")
+    template = {"name": "Mini", "description": "", "variables": {}, "defaults": {},
+                "steps": [{"tool": "coding_agent", "description": "build", "args": {"task": "x"}}]}
+    monkeypatch.setattr("vaf.tools.coder.CodingAgentTool", Coder)
+    monkeypatch.setattr("vaf.workflows.templates.get_template", lambda wid: template)
+    monkeypatch.setattr("vaf.workflows.background.enabled", lambda *a, **k: False)
+    monkeypatch.setattr(WorkflowEngine, "execute", execute)
+    monkeypatch.setattr(agent, "_extract_explicit_workflow", lambda text: ("mini", text))
+    monkeypatch.setattr(agent, "_try_workflow", Agent._try_workflow.__get__(agent))
+    log = serve(agent, monkeypatch, "api", [])
+    host = Host(1 if raises else 0)
+    if raises:
+        with pytest.raises(HostGone):
+            step(agent, host)
+        assert started == []
+    else:
+        step(agent, host)
+        assert len(started) == 1, "the control: the coder continues incomplete work"
+    assert host.chunks and "Step 1/1" in host.chunks[0] and log.requests == []
 
 
 def test_an_agent_on_no_chat_stops_from_its_callback(monkeypatch, tmp_path):
@@ -391,16 +489,55 @@ def test_the_notice_stands_outside_open_reasoning(agent, monkeypatch, lane, befo
     assert streamed.count(MARK) == 1
 
 
+@pytest.mark.parametrize("when", ["as-the-stream-ends", "during-the-request"])
+@pytest.mark.parametrize("answer", ["Hallo.", "[API Error from openai: 500]"])
+def test_a_stop_around_the_second_request_of_an_empty_stream(agent, monkeypatch, when, answer):
+    """The API lane asks once more, not streamed, when a stream brought nothing: as long as an
+    answer takes. A Stop as the stream ends keeps that request from going out; one during it
+    drops what comes back, which nobody saw: no answer, and no failed turn either."""
+    rounds = [[agent.press_stop]] if when == "as-the-stream-ends" else [[]]
+
+    def fallback():
+        agent.press_stop()
+        return answer
+    log = serve(agent, monkeypatch, "api", rounds, fallback=fallback)
+    host = Host()
+    assert step(agent, host) == MARK
+    assert log.fallbacks == (0 if when == "as-the-stream-ends" else 1)
+    assert "".join(host.chunks).strip() == MARK
+    assert agent.last_turn == vaf.TurnStatus(stopped=True)
+    assert len(log.requests) == 1 and answer not in json.dumps(agent.history)
+
+
+def test_an_empty_streams_second_request_still_answers(agent, monkeypatch):
+    log = serve(agent, monkeypatch, "api", [[]], fallback=lambda: "Hallo zusammen.")
+    host = Host()
+    assert step(agent, host) == "Hallo zusammen."
+    assert log.fallbacks == 1 and host.chunks == ["Hallo zusammen."]
+
+
 @pytest.mark.parametrize("text, closer", [
     ("", ""), (None, ""), ("Text", ""), ("<think>a", "</think>"), ("<THINKING>a", "</think>"),
     ("<think>a</think>b", ""), ("<think>a<think>b</think>c", ""), ("a</think>b", ""),
     ("<think>a</think>b<think>c", "</think>"), ("<redacted_reasoning>a", "</redacted_reasoning>"),
     ("<redacted_reasoning>a</redacted_reasoning>b", ""),
+    ("<redacted_reasoning>a<think>b</redacted_reasoning>c", ""),
+    ("<think>a<redacted_reasoning>b", "</redacted_reasoning></think>"),
+    ("<redacted_reasoning>a<think>b", "</redacted_reasoning>"),
 ])
 def test_the_closer_a_text_needs(text, closer):
     """Closed with it, a text hides nothing that is written behind it."""
     assert open_reasoning_closer(text) == closer
     assert vaf.strip_think_blocks(f"{text or ''}{closer} DANACH").endswith("DANACH")
+
+
+def test_a_quoted_opener_in_a_closed_redacted_block_costs_no_answer():
+    """A think opener inside a closed redacted block opened nothing: closed all the same, the
+    greedy reading took the answer in front of it for reasoning."""
+    text = "<think>a</think>Antwort<redacted_reasoning><think>b</redacted_reasoning>"
+    assert open_reasoning_closer(text) == ""
+    assert vaf.strip_think_blocks(f"{text}{open_reasoning_closer(text)}\n\n{MARK}",
+                                  greedy=True) == f"Antwort\n\n{MARK}"
 
 
 # ── where the event lands, fuzzed ───────────────────────────────────────────────────────────

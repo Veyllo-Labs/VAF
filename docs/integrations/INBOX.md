@@ -208,7 +208,9 @@ rows pass the same phishing filter the mail tools apply. The Telegram and Discor
 are re-projected from the session files before listing, as their tools did; nothing waits on
 a bridge. A failed turn's stored text is not projected (`session.model_text`): it never went
 out on the channel, so it is no outgoing row, and a contact's message it failed to answer
-stands unanswered. The tool is not in the Front Office allow-list.
+stands unanswered. The same goes for a reply held back from a contact (`metadata.not_sent`),
+and for what the model wrote in front of a tool call, which no channel sends. The tool is not
+in the Front Office allow-list.
 
 The background thinker reads the same rows through the same helper the tool runs on
 (`vaf/tools/inbox.py: inbox_rows_for_agent`: the Telegram and Discord re-projection,

@@ -239,17 +239,22 @@ def strip_think_blocks(text: str, *, greedy: bool = False) -> str:
 
 
 def open_reasoning_closer(text: str) -> str:
-    """The closing tag a text needs that ends inside a model's marked reasoning, or "" when it
-    ends outside: a stream cut mid-thought is closed with it before anything else is written
-    behind it. The last tag decides, as in the readers above (an opener inside a block is
-    ignored, a block ends at its first closer)."""
-    text = text or ""
-    if _REDACTED_OPEN in text.rpartition(_REDACTED_CLOSE)[2]:
-        return _REDACTED_CLOSE
+    """The closing tags a text needs that ends inside a model's marked reasoning, or "" when it
+    ends outside: a stream cut mid-thought is closed with them before anything else is written
+    behind it. Read as `strip_think_blocks` reads: closed redacted blocks first, whatever they
+    quote; then a redacted block still open; then the last think tag before it (an opener
+    inside a block is ignored, a block ends at its first closer).
+
+    Named boundary: the GREEDY reading takes the first opener to the last closer for one
+    block, so an answer between two think blocks is reasoning to it, the second one closed by
+    the model or here (``<think>a</think>Answer<think>b``)."""
+    text = drop_redacted_blocks(text or "", cut_unclosed=False)
+    head, redacted, _ = text.partition(_REDACTED_OPEN)
     last = None
-    for last in _THINK_TAG.finditer(text):
+    for last in _THINK_TAG.finditer(head):
         pass
-    return "</think>" if last is not None and not last.group(1) else ""
+    think = "</think>" if last is not None and not last.group(1) else ""
+    return (_REDACTED_CLOSE if redacted else "") + think
 
 
 def drop_redacted_blocks(text: str, *, cut_unclosed: bool, sep: str = "") -> str:

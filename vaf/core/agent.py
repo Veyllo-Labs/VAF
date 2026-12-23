@@ -9239,7 +9239,9 @@ class Agent:
                             # docs/agents/CODER_ARCHITECTURE.md.
                             from vaf.tools.coder import _continuation_call
                             coding_tool = all_tools.get("coding_agent")
-                            if coding_tool:
+                            # Not once the turn is to end: the engine asks for a stop before
+                            # each step, and nothing asks after the last one.
+                            if coding_tool and not self._stop_due():
                                 UI.event("Workflow", "↻ Continuing work on remaining tasks...", style="info")
                                 # The caller's identity, by the same assignment every dispatch
                                 # uses: a bare run() here gave the coder no scope, and with no
@@ -11393,6 +11395,9 @@ class Agent:
             # What was chosen for this message is not a hint, or a tool, for the next one.
             self._pending_workflow_hint = self._pending_skill_hint = None
             self._note_tools_this_turn = set()
+            # Named boundary: images go in without the base description a turn gives them, which
+            # is a model request of its own. A later turn reads "automatic analysis is
+            # unavailable" in its place and can look at the file with analyze_image.
             self.history.append({"role": "user", "content": user_input,
                                  **({"images": images} if images else {})})
             self.history.append({"role": "assistant", "content": "[Generation stopped by user]"})
@@ -12091,9 +12096,12 @@ class Agent:
                     # tool-call frames paid for a second, non-streamed request whose JSON
                     # frames reached the person as text.
                     # Not after a stop either: the stream is empty because the user ended it,
-                    # and asking again would answer after the stop notice.
+                    # and asking again would answer after the stop notice. Asked for here once
+                    # more, since an empty stream had no chunk to ask on, and again when the
+                    # request returns: it takes as long as an answer does.
                     if (not full_response and not tool_calls_detected and not tool_call_accumulator
-                            and not _round_failure and not _generation_stopped):
+                            and not _round_failure and not _generation_stopped
+                            and not _stopped_in_stream()):
                         try:
                             fallback_chunks = list(self.api_backend.chat_completion(
                                 messages=prepared_messages,
@@ -12103,6 +12111,8 @@ class Agent:
                                 tools=current_tools,
                                 tool_choice=tool_choice
                             ))
+                            if _stopped_in_stream():
+                                fallback_chunks = []    # nobody saw it: not said, not a failure
                             _round_failure = next(
                                 (str(c) for c in fallback_chunks if is_failure_chunk(c)), "")
                             fallback_text = "".join(str(c) for c in fallback_chunks)
@@ -12935,6 +12945,11 @@ class Agent:
                             continue
                     else:
                         self._result_grounding_retries = 0
+
+            # The callback raised on one of the two notes above: the round ends like a stopped
+            # one, with its text and the note, before anything below asks a model.
+            if self._host_raised() and self._take_stop():
+                return _end_turn_on_stop(full_content, commit=full_content.strip())
 
             if _mh_verdict is not None and not _mh_logged:
                 self._model_health_log(_mh_verdict, model_health.REACTION_NONE)

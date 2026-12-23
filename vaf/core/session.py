@@ -224,6 +224,14 @@ FAILED_TURN_KEY = "turn_failed"
 # the way the person saw it; a model reads the message without that part (`model_text`).
 TURN_FAILURE_KEY = "turn_failure"
 
+# The key of an answer that was written and then held back: a contact's turn that was stopped,
+# or whose account lost its access, before the reply left. The transcript keeps it for the
+# person whose chat it is; no model reads it (`model_text`), because the reader it was meant for
+# never did, and an agent that takes it for said answers "as I wrote you" to somebody it wrote
+# nothing. Named boundary: VAF's queue runner is the one host that holds a reply back, so the
+# key has no helper on the facade; `model_text`, which is there, reads it.
+NOT_SENT_KEY = "not_sent"
+
 
 def failed_turn_meta(failed, failure="") -> Optional[Dict[str, Any]]:
     """The metadata for a stored answer: the failed-turn mark when `failed`, the failure that
@@ -348,7 +356,8 @@ def is_failed_turn(msg) -> bool:
 def model_text(msg) -> Optional[str]:
     """What a model may read of a stored message, or None when it may read none of it.
 
-    None for a failed turn's text (`is_failed_turn`). For an answer that a later round's
+    None for a failed turn's text (`is_failed_turn`) and for an answer that was held back
+    (`metadata.not_sent`): its reader never got it. For an answer that a later round's
     failure followed (`metadata.turn_failure`), the content without that failure, which is
     its tail (the engine streams it last, and `stored_turn_copy` keeps it last), and None
     when nothing else is left (`take_off_turn_failure`). Only the tail is taken off: a
@@ -390,6 +399,9 @@ def model_text(msg) -> Optional[str]:
     get = msg.get if isinstance(msg, dict) else (lambda k, d=None: getattr(msg, k, d))
     content = get("content")
     content = content if isinstance(content, str) else str(content or "")
+    meta = get("metadata")
+    if get("role") == "assistant" and isinstance(meta, dict) and meta.get(NOT_SENT_KEY):
+        return None
     from vaf.core import agent_origin as _origin
     kind = get("kind")
     if get("role") == "user" and kind == _origin.APP_AGENT_KIND:
@@ -413,7 +425,6 @@ def model_text(msg) -> Optional[str]:
         head, rest = split_control_head(content)
         if head == ASYNC_ACK:
             content = rest
-    meta = get("metadata")
     failure = meta.get(TURN_FAILURE_KEY) if isinstance(meta, dict) else None
     if isinstance(failure, str) and failure:
         return take_off_turn_failure(content, failure)

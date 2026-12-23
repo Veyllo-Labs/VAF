@@ -999,6 +999,8 @@ Four things to know, stated plainly:
   `run()`, no `CoreAgent.chat_step`, no turn a worker took from the queue), `stop_session`
   only drops the chat's queued turns, and the next `run()` starts normally. A stop that
   arrives as the reply ends may find nothing left to stop; the next `run()` is unaffected.
+  `run()` then returns the finished answer. If you pass answers on to somebody other than the
+  person who pressed Stop, look at your own button once more before you send.
 - **A Ctrl+C is yours.** An embedded agent installs no signal handler, so a Ctrl+C while
   `run()` is going in your main thread leaves `run()` as a `KeyboardInterrupt`. Catch it and
   go on: the next `run()` works, and VAF's task queue keeps answering your other threads.

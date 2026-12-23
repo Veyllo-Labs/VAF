@@ -494,7 +494,8 @@ def test_channel_task_sources_is_the_one_composition():
             offenders.append(path.relative_to(ROOT).as_posix())
     assert offenders == [], f"compose CHANNEL_TASK_SOURCES instead: {offenders}"
     runner = (ROOT / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
-    assert runner.count("in CHANNEL_TASK_SOURCES") == 2
+    # The history window, the workflow switch, and what may be held back before it is sent.
+    assert runner.count("in CHANNEL_TASK_SOURCES") == 3
     run_src = (ROOT / "vaf" / "cli" / "cmd" / "run.py").read_text(encoding="utf-8")
     assert "in CHANNEL_TASK_SOURCES" in run_src
 

@@ -195,12 +195,13 @@ def test_the_drain_fallback_names_the_path():
     assert message == "The sub-agent finished. Result:\n\n" + ("x" * 1990 + path)[:2000]
 
 
-def test_both_drain_fallback_sites_share_the_one_message():
-    """AC 6. The chat and the messenger fallback build their text from one helper; no hand
+def test_every_drain_fallback_site_shares_the_one_message():
+    """AC 6. The chat fallback, the messenger's and the result behind a stopped summary build
+    their text from one helper; no hand
     copy of the `[:2000]` cut of the raw result is left in the drain. MUTATION: restore one
     inline copy of the messenger body - red."""
     source = inspect.getsource(hr.run_headless_agent)
-    assert source.count("_drain_fallback_message(combined_results, user_lang)") == 2
+    assert source.count("_drain_fallback_message(combined_results, user_lang)") == 3
     assert not re.search(r"combined_results[^\n]*\[:2000\]", source)
     assert "_drain_fallback_head(user_lang)" in source    # the head alone stays the last resort
 

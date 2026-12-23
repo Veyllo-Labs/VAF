@@ -34,6 +34,7 @@ MUTATIONS, each turns the named tests red:
   -> test_a_stopped_room_turn_posts_nothing.
 """
 import ast
+import queue as queue_mod
 import random
 import re
 import threading
@@ -71,7 +72,9 @@ class _Run:
     is stored, what was asked."""
 
     def __init__(self, world, monkeypatch, tq, lane, rounds, question=QUESTION, web=None):
-        self.heard = _heard(monkeypatch)
+        self.armed_at_end = []       # was the chat's stop flag still up when the end was said?
+        self.heard = _heard(monkeypatch, lambda e: e.type == "message_complete"
+                            and self.armed_at_end.append(tq.should_stop(OWNER_SESSION)))
         self.agent = world.make()
         self.agent.tools[TASK] = _Install()
         monkeypatch.setattr(self.agent, "_route_tools", lambda text: [TASK])
@@ -173,6 +176,10 @@ def test_a_stop_anywhere_keeps_the_turn(world, monkeypatch, tq, case):
     assert _notices(answer) == notices == sum(_notices(u["content"]) for u in run.updates[-1:])
     assert len(run.log.requests) == 1
     assert run.agent.last_turn.stopped is bool(notices)
+    if notices and case != "second-stop":
+        # The engine TOOK the stop: the flag is down before the turn's end is announced, and
+        # not only once the queue finds the chat idle.
+        assert run.armed_at_end == [False]
     assert not tq.should_stop(OWNER_SESSION)
 
 
@@ -392,21 +399,34 @@ _TEXT = "Das Meer ist weit und tief und salzig und voller Leben und ganz schoen 
 
 
 def random_stops(world, monkeypatch, tq, lane, seed, draws, gap=0.0):
-    """`draws` turns of one agent, each with a Stop from a second thread at a seeded time while
-    a reply streams (`gap` seconds between its chunks). Returns what was lost or wrong. The
-    larger count runs outside the suite."""
+    """`draws` turns of one agent, each with a Stop from a second thread, triggered at a drawn
+    chunk of the reply (`gap` seconds between its chunks). Every other reply waits at that chunk
+    until the Stop is in; the rest stream on, so the Stop lands wherever the two threads
+    happen to be: between a check and its chunk, after the last one, after the answer. Returns
+    (what was lost or wrong, how many replies ended stopped, how many waited for their Stop).
+    The larger count runs outside the suite."""
     from vaf.core.headless_runner import _clean_for_session
     rng = random.Random(seed)
-    started = threading.Event()
-    rounds, questions, delays = [], [], []
+    presses, done = queue_mod.Queue(), threading.Event()
+    rounds, questions = [], []
+
+    def trigger(waits):
+        def act():
+            pressed = threading.Event()
+            presses.put(pressed)
+            if waits:
+                assert pressed.wait(10), "nobody pressed"
+        return act
     for n in range(draws):
-        words = [f"{w} " for w in _TEXT * rng.randint(1, 6)]
-        items = [started.set]
-        for w in words:
-            items += [w] + ([lambda: time.sleep(gap)] if gap else [])
+        items = [f"{w} " for w in _TEXT * rng.randint(1, 6)]
+        if gap:
+            items = [x for w in items for x in (w, lambda: time.sleep(gap))]
+        waits = n % 2 == 0
+        # A waiting reply has at least one more chunk after its Stop, so a check follows.
+        items.insert(rng.randint(0, len(items) - (2 if gap else 1) if waits else len(items)),
+                     trigger(waits))
         rounds.append(items)
         questions.append(f"Frage {n}")
-        delays.append(rng.random() * 0.012 * (1 + 60 * gap * len(words) / 10))
     heard = _heard(monkeypatch)
     agent = world.make()
     monkeypatch.setattr(agent, "_route_tools", lambda text: [TASK])
@@ -415,18 +435,17 @@ def random_stops(world, monkeypatch, tq, lane, seed, draws, gap=0.0):
     monkeypatch.setattr(agent, "_model_health_begin", lambda *a, **k: None)
     serve(agent, monkeypatch, lane, rounds)
     monkeypatch.setattr("test_stream_callback_errors.MAX_REQUESTS", draws + 8)
-    done = threading.Event()
 
     def presser():
-        for delay in delays:
-            while not started.wait(0.05):
-                if done.is_set():
-                    return
-            started.clear()
-            time.sleep(delay)
+        while not done.is_set():
+            try:
+                pressed = presses.get(timeout=0.05)
+            except queue_mod.Empty:
+                continue
             # The flag alone: a whole Stop would also drop the turns queued behind this one.
             if tq._running_locked(OWNER_SESSION):
                 tq.request_stop(OWNER_SESSION)
+            pressed.set()
     before = len(_messages())
     tasks = [_add(tq, q) for q in questions]
     thread = threading.Thread(target=presser, daemon=True)
@@ -451,10 +470,11 @@ def random_stops(world, monkeypatch, tq, lane, seed, draws, gap=0.0):
                 and follow[0].content == _clean_for_session(last[-1])
                 and _notices(follow[0].content) <= 1):
             bad.append((q, [m.content for m in follow], last))
-    return bad, stopped
+    return bad, stopped, (draws + 1) // 2
 
 
 def test_a_stop_at_any_moment_loses_nothing(world, monkeypatch, tq):
-    bad, stopped = random_stops(world, monkeypatch, tq, "api", 777, 40)
+    bad, stopped, waited = random_stops(world, monkeypatch, tq, "api", 777, 40)
     assert not bad, f"{len(bad)} of 40, first: {bad[:3]}"
-    assert stopped >= 5, "hardly a stop landed inside a reply: the draw proves nothing"
+    # Not a matter of speed: a reply that waited for its Stop always ends with the notice.
+    assert stopped >= waited

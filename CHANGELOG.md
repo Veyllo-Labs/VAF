@@ -329,10 +329,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   your question and the part of the answer you saw. Before, a stop could remove both from the
   stored chat. A stop now shows one notice, also when it is pressed while the model thinks or
   before it wrote anything. The terminal attached to the VAF service keeps a stopped reply in
-  one bubble. A contact is sent nothing from a reply you stopped, and nothing of it is posted
-  into an agent room. For applications: an exception raised by `on_token` ends the turn and
-  comes out of `run()` unchanged instead of being taken for a provider failure, and
-  `last_turn.stopped` says that a turn was stopped.
+  one bubble. When you stop the summary of a sub-agent's work, the work's result still arrives.
+- A contact is sent nothing from a reply you stopped, also when it was already finished on your
+  screen but had not left yet, and nothing once the account lost its access. The chat keeps the
+  text for you; the agent, the inbox and its memory no longer take it for sent.
+- For applications: an exception raised by `on_token` ends the turn and comes out of `run()`
+  unchanged instead of being taken for a provider failure, and `last_turn.stopped` says that a
+  turn was stopped.
 - The document window no longer fails while a section without a title is being written.
 - The Telegram and Discord setup windows now show all of their text in the interface
   language, not only the step titles, and their hints name the right step numbers: the

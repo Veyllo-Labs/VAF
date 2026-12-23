@@ -11,6 +11,7 @@ import re
 import logging
 import uuid
 import contextvars
+from dataclasses import replace
 from typing import Any, Callable, NamedTuple, Optional
 
 # CRITICAL: hide the GPU from PyTorch BEFORE any torch import: PyTorch pre-allocates GPU
@@ -31,7 +32,7 @@ from vaf.core.turn_binding import (TurnBinding, TurnRefused, bind_turn, end_turn
 from vaf.core.subagent_ipc import set_current_turn_id, take_result_notification
 from vaf.core.completion import (drop_redacted_blocks, split_control_head, split_think_blocks,
                                  strip_think_blocks, strip_tool_call_tails)
-from vaf.core.session import (ASKED_AT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session, TurnStatus,
+from vaf.core.session import (ASKED_AT_KEY, NOT_SENT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session, TurnStatus,
                               returned_turn_copy, stored_turn_copy,
                               turn_context_messages_since_last_user)
 from vaf.core.tray_context import TrayContext
@@ -381,17 +382,44 @@ def _drop_pending_voice_reply(source, meta: dict) -> None:
         pass
 
 
+def _reply_held_back(task, turn: TurnStatus = TurnStatus()) -> str:
+    """Why nothing of this turn may leave now, or "". Asked at the last moment before a text is
+    sent, because the turn goes on for a while after its last chunk (a classifier request of up
+    to 30 s, the correction pass), with the answer on the owner's screen and not sent yet.
+
+    An account without access answers nobody, not even in its own chats
+    (`revocation.account_stands`, the question that lets the turn start). To a contact nothing
+    goes out either once the turn was stopped (`turn.stopped`) or a Stop waits for the chat:
+    whoever pressed it did so to keep the text from going out, and a finished answer is held
+    back like half a one. In the account's own chats a Stop that finds the answer finished
+    changes nothing: the person who pressed it is the one who reads it.
+
+    Named boundary: a Stop between this answer and the send itself comes too late, like one
+    pressed a moment after."""
+    from vaf.core.revocation import account_stands
+    meta = (task.metadata or {}) if getattr(task, "metadata", None) else {}
+    if not account_stands(meta.get("enqueue_user_scope_id") or meta.get("user_scope_id")):
+        return "the account has no access"
+    if meta.get("from_contact") and (
+            turn.stopped or TaskQueue().should_stop(getattr(task, "session_id", None))):
+        return "the turn was stopped"
+    return ""
+
+
 def _send_turn_error_reply(task, contact=None) -> None:
     """Answer a failed turn on the messenger it came from (Telegram, Discord, WhatsApp), so
     nobody waits for a reply that will not come; the text is `_turn_error_text`'s. `contact`
     is the record the runner pinned for THIS turn (`agent._front_office_contact`). Mail
     answers nothing here: a Front Office mail that failed stays waiting for the owner, and
-    the mail lane's log says so. Never raises."""
+    the mail lane's log says so. Nothing is sent for a turn that is held back
+    (`_reply_held_back`). Never raises."""
     try:
         source = getattr(task, "source", None)
         meta = (task.metadata or {}) if getattr(task, "metadata", None) else {}
         text = _turn_error_text(meta, contact)
         _drop_pending_voice_reply(source, meta)
+        if _reply_held_back(task):
+            return
         if source in CHAT_CHANNELS:
             from vaf.core.channel_reply import reply_to_chat
             reply_to_chat(source, meta, text)
@@ -466,12 +494,14 @@ def drain_failure_notice(session_id, error) -> None:
 
 
 def _deliver_channel_reply(task, final_text: str, *, session_mgr=None, contact=None,
-                           turn: TurnStatus = TurnStatus(), parked=None) -> None:
+                           turn: TurnStatus = TurnStatus(), parked=None) -> Optional[bool]:
     """Send a finished turn's answer back where the task came from: Telegram, Discord,
     WhatsApp, or the mail outbox (`_deliver_email_reply`); a web turn sends nothing here.
 
-    A contact's turn that was stopped (`turn.stopped`) sends nothing at all: whoever pressed
-    Stop did so to keep it from going out, and half a sentence is not an answer. A contact's
+    Whether anything may leave is asked first (`_reply_held_back`): a contact's turn that was
+    stopped, however late, and any turn of an account without access send nothing at all, and a
+    pending voice reply is dropped with them. False says that a CONTACT's answer was held back,
+    so the caller stores it as not sent; None otherwise. A contact's
     turn that produced no answer is not sent either: the contact gets the fixed
     sentence `_send_turn_error_reply` sends for a turn that raised, and a mail nothing.
     That is a turn the engine marked (`turn.failed`, the agent's `last_turn`: the backend
@@ -499,10 +529,13 @@ def _deliver_channel_reply(task, final_text: str, *, session_mgr=None, contact=N
             log_telegram_reply(f"HEADLESS task_source={task_source!r} chat_id={chat_id!r} final_len={len(str(final_text))}")
         except Exception:
             pass
+        held = _reply_held_back(task, turn) if task_source in CHANNEL_TASK_SOURCES else ""
+        if held:
+            _drop_pending_voice_reply(task_source, meta)
+            append_domain_log("headless", f"[HELD] reply of {task.session_id} not sent: {held}")
+            return False if meta.get("from_contact") else None
         if meta.get("from_contact"):
             from vaf.core.completion import is_error_reply, is_stop_note
-            if turn.stopped:
-                return
             if turn.failure and not turn.failed:
                 # Answered, then a later round failed: the answer goes out, the failure not,
                 # taken off as the text's tail by the same rule the stored copy follows. A
@@ -1286,10 +1319,12 @@ def deliver_stray_room_answer(agent, room_wake: dict, answer, hist_before: int) 
     not delivered, and neither is the text of a turn that failed or was stopped
     (the agent's `last_turn`, a loop-protection note): it is the engine's, a
     provider's raw answer or the owner's spend, or a sentence cut in half, and the
-    room's other members read what is posted. Nor is anything of a turn in
-    'observe': an observer does not speak in the room (the autonomy table in
-    docs/agents/A2A_PROTOCOL.md, and the mode gate refuses its room_send), and the
-    wake prompt tells it its text is dropped.
+    room's other members read what is posted. Nor is anything of an account that
+    lost its access while the turn ran, asked right before the post (no Stop names
+    a room turn: it has no chat). Nor of a turn in 'observe': an observer does not
+    speak in the room (the autonomy table in docs/agents/A2A_PROTOCOL.md, and the
+    mode gate refuses its room_send), and the wake prompt tells it its text is
+    dropped.
     Returns True when a fallback delivery happened.
     """
     try:
@@ -1302,9 +1337,11 @@ def deliver_stray_room_answer(agent, room_wake: dict, answer, hist_before: int) 
         if not text or text == "...":
             return False
         from vaf.core.completion import is_stop_note
-        if agent.last_turn.failed or agent.last_turn.stopped or is_stop_note(text):
+        from vaf.core.revocation import account_stands
+        if (agent.last_turn.failed or agent.last_turn.stopped or is_stop_note(text)
+                or not account_stands(room_wake.get("scope"))):
             append_domain_log_always(
-                "headless", f"[ROOM] failed or stopped turn not posted room={room_wake.get('room_id')}")
+                "headless", f"[ROOM] failed, stopped or revoked turn not posted room={room_wake.get('room_id')}")
             return False
         history = getattr(agent, "history", []) or []
         for entry in history[hist_before:]:
@@ -3286,6 +3323,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     # streamed): read NOW, before anything below runs another chat_step on the
                     # same agent.
                     _turn_status = agent.last_turn
+                    # True once the answer was held back from a contact (_deliver_channel_reply).
+                    _held_from_contact = False
                     # The turn per round for the stored answer (TURN_ROUNDS_KEY): set only on
                     # the path that showed it per round. A draft, a stop, a delegation or a
                     # system note shows one message and is stored as one.
@@ -3419,9 +3458,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                     "(e.g. coding_agent, librarian_agent) to actually start the "
                                     "task. Do NOT write another text response — call the tool."
                                 )
-                                # Skip correction if user already pressed stop
+                                # Skip correction if user already pressed stop. The flag stays:
+                                # the delivery below asks for it, and it ends with the task.
                                 if tq.should_stop(task.session_id):
-                                    tq.clear_stop(task.session_id)
                                     narrate("System",
                                             "Hallucination correction skipped - user requested stop.",
                                             session_id=task.session_id)
@@ -3448,11 +3487,15 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                       )
                                       # Empty when it only called a tool. A stop ends the
                                       # correction with a notice; the main answer, already
-                                      # shown, is delivered and stored below either way.
+                                      # shown, is stored below either way and delivered in the
+                                      # account's own chats, never to a contact.
                                       _corr_final = "".join(_corr_parts)
-                                      if (agent.last_turn.stopped
-                                              and not _shows_stop_notice(_corr_final)):
-                                          _corr_final = f"{_corr_final.strip()}\n\n{STOP_NOTICE}".strip()
+                                      if agent.last_turn.stopped:
+                                          # What is not sent yet is stopped with it, although
+                                          # the answer itself was finished.
+                                          _turn_status = replace(_turn_status, stopped=True)
+                                          if not _shows_stop_notice(_corr_final):
+                                              _corr_final = f"{_corr_final.strip()}\n\n{STOP_NOTICE}".strip()
                                   except Exception as _corr_err:
                                       print(f"[Headless] Hallucination correction failed: {_corr_err}")
                                       _corr_final = "".join(_corr_parts)
@@ -3495,12 +3538,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             pass
                     else:
                         # The contact pinned for THIS turn: end_turn clears it once the task ends.
-                        _deliver_channel_reply(
+                        _held_from_contact = _deliver_channel_reply(
                             task, final_text, session_mgr=session_mgr,
                             contact=getattr(agent, "_front_office_contact", None),
                             turn=_turn_status,
                             parked=(list(getattr(agent, "_parked_this_round", None) or ()),
-                                    list(getattr(agent, "_held_this_round", None) or ())))
+                                    list(getattr(agent, "_held_this_round", None) or ()))) is False
 
                     # Send token/context stats to WebUI
                     try:
@@ -3550,6 +3593,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         # (created_files), so the transcript puts them on this answer.
                         if getattr(task, "turn_id", None):
                             _turn_meta = {**(_turn_meta or {}), TURN_ID_KEY: str(task.turn_id)}
+                        if _held_from_contact:
+                            _turn_meta = {**(_turn_meta or {}), NOT_SENT_KEY: True}
 
                         if _user_input.strip():
                             # Helper to get role/content from Message object or dict
@@ -3687,6 +3732,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                     for _tm in turn_context_messages_since_last_user(getattr(agent, "history", []) or [], _user_input):
                                         _role = _tm.get("role")
                                         _content = str(_tm.get("content") or "")
+                                        if _held_from_contact and _role == "assistant":
+                                            # The text in front of a call is the held answer's
+                                            # too: the transcript shows it on that answer
+                                            # (its content, its rounds), a model reads it nowhere.
+                                            _content = ""
                                         _tcid = _tm.get("tool_call_id")
                                         _tcids = [(_c or {}).get("id") for _c in (_tm.get("tool_calls") or []) if (_c or {}).get("id")]
                                         if _role == "tool" and _tcid and _tcid in _result_ids:
@@ -3740,6 +3790,16 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         gc.collect()  # Defensive GC on error
                     finally:
                         _chat_save_lock.release()
+                    if _held_from_contact:
+                        # The live conversation holds the answer as said. Read back from the
+                        # store, where it is marked, so the contact's next turn is built from
+                        # what the contact really got.
+                        try:
+                            agent.load_session_context(task.session_id, force=True,
+                                                       keep_identity=True)
+                        except Exception as e:
+                            append_domain_log("headless", f"[HELD] {task.session_id} not read "
+                                                          f"back: {type(e).__name__}: {e}")
                     try:
                         if is_debug_logging_enabled():
                             from datetime import datetime as _dt
@@ -4447,6 +4507,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 # context reads a failure back (session.model_text).
                                 _clean_result, _drain_meta = _drain_turn_copy(
                                     response_parts, turn=_drain_status)
+                                if _drain_status.stopped:
+                                    # A Stop ends the summary, never the result: what was said
+                                    # stays, and the result itself follows it, without the model.
+                                    _said = _clean_result if _clean_result != GENERATION_STOPPED else ""
+                                    _clean_result = "\n\n".join(t for t in (
+                                        _said, _drain_fallback_message(combined_results, user_lang)) if t)
 
                                 if _clean_result:
                                     # 1. The whole text, for a UI that missed part of the stream
@@ -4519,8 +4585,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                                 _drain_fallback_message(combined_results, user_lang))
                                                 or _drain_fallback_head(user_lang))
                                         from vaf.core.channel_reply import reply_to_chat
+                                        from vaf.core.revocation import account_stands
                                         _smeta = session.metadata or {}
-                                        reply_to_chat(_smeta.get("source"), _smeta, out, infer=True)
+                                        # An account that lost its access meanwhile is sent
+                                        # nothing; the result stands in its chat.
+                                        if account_stands(_smeta.get("user_scope_id")):
+                                            reply_to_chat(_smeta.get("source"), _smeta, out, infer=True)
                                 except Exception as e:
                                     logging.getLogger(__name__).warning(
                                         "Failed to send subagent summary to Telegram/Discord: %s", e

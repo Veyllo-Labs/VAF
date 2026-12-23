@@ -69,6 +69,10 @@ def _session_rows(session, channel: str) -> List[Dict[str, Any]]:
         role = getattr(m, "role", "")
         if role not in ("user", "assistant"):
             continue
+        # What the model wrote in front of a tool call: no channel sends it (the turn's reply is
+        # what is written after its tools), and as a row it would read as an answer given.
+        if role == "assistant" and getattr(m, "tool_calls", None):
+            continue
         # What a model may read of the message (session.model_text). A failed turn's stored
         # text never left on the channel (a contact got a fixed sentence), and this index
         # feeds tools a model reads, `contact_history` on a contact's own turn among them;

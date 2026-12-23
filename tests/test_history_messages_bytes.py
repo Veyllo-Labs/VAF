@@ -139,13 +139,15 @@ def render(server, prompt_entry) -> dict:
 
 
 # The bytes the projection sent before its elements had builders, captured case by case
-# from `render` on the code of that time: key order is part of them.
+# from `render` on the code of that time: key order is part of them. Since then a stored
+# question names its turn, as the same question did while it waited (`"turnId": "t1"`).
 EXPECTED = {
     'projection': (
         '[{"role": "user", "content": "look", "timestamp": "2026-03-01T10:00:00", '
         '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
         '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
-        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}], "turnId": "t1"}, '
+        '{"role": "assistant", '
         '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
         '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
         '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
@@ -172,7 +174,8 @@ EXPECTED = {
         '[{"role": "user", "content": "look", "timestamp": "2026-03-01T10:00:00", '
         '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
         '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
-        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}], "turnId": "t1"}, '
+        '{"role": "assistant", '
         '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
         '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
         '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
@@ -201,7 +204,8 @@ EXPECTED = {
         '"timestamp": "2026-03-01T10:00:00", '
         '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
         '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
-        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}], "turnId": "t1"}, '
+        '{"role": "assistant", '
         '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
         '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
         '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
@@ -232,7 +236,8 @@ EXPECTED = {
         '"timestamp": "2026-03-01T10:00:00", '
         '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
         '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
-        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}], "turnId": "t1"}, '
+        '{"role": "assistant", '
         '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
         '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
         '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
@@ -263,7 +268,8 @@ EXPECTED = {
         '"timestamp": "2026-03-01T10:00:00", '
         '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
         '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
-        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}], "turnId": "t1"}, '
+        '{"role": "assistant", '
         '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
         '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
         '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '

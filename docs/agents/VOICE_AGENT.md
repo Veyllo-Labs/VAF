@@ -289,15 +289,17 @@ speaker_ok=... text=... -> reply_len=... delegate=...`).
    headless runner on the session message (same mechanism as the
    timer/thinking bubble tags), so the styling survives reloads.
 5. **Result callback is anchored on `message_complete`** (the same event that
-   plays the completion chime; a delegated task that a Stop dropped before it ran sends
-   none, so its `turn_left_queue` with `dropped` clears the waiting task and nothing is
-   spoken): only THIS session's completion counts,
+   plays the completion chime): only THIS session's completion counts,
    `[ASYNC_ACK]` and empty content keep waiting, think/context blocks are
    sanitized before speaking (`sanitizeForSpeech`), the mic is held while the
    result plays (the agent must not transcribe its own voice), a TTS failure
    gets a short spoken notice, and the spoken text is appended to the call
    history via `voice_call_speak` so the voice agent KNOWS the result was
-   delivered.
+   delivered. A task that was dropped before it ran (a Stop) sends no
+   `message_complete`: its own `turn_left_queue` with `dropped`, told by the
+   turn the reply named (`delegatedTurnId`), clears the waiting task and the
+   agent says that it was dropped (`voiceCall.taskDropped`), since it had said
+   it would do it. Another message of the chat that is dropped changes nothing.
 6. **Mute is real mute.** The audio track is disabled while muted (the
    recorder captures silence), toggling discards the in-flight utterance, and
    unmuting opens a 400 ms grace window that swallows the toggle click. A

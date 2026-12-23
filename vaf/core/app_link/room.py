@@ -695,8 +695,11 @@ def _deliver(scope: str, target: Dict[str, Any], line_id: str, text: str, ts: fl
     return "kept"
 
 
-def _client_line_id(client_id: Any) -> str:
-    """The id the person's page chose for a line, when it is a UUID (canonical form), else "".
+def client_line_id(client_id: Any) -> str:
+    """The id a client chose for something it sends, when it is a UUID (canonical form), else
+    "": a line of this room, a write in an agent room (`room_say` and its siblings) and a
+    `chat` message, whose answers give it back (vaf/harness/web_server.py). For a line here:
+    the id the person's page chose for it, when it is a UUID (canonical form), else "".
     The page names its line so that, when it stopped waiting for the answer, it can find out
     whether the line was stored anyway (`msg` of a line); an id is unique per page send.
     Only a string of at most 64 characters is read: any other JSON value (a number, a list, an
@@ -782,7 +785,7 @@ def post(user_scope_id: Any, username: str, text: Any,
     ``RoomRefused`` and then stores and sends nothing. Answers ``{id, to, state, device}``.
     ``resend_of`` names an earlier line of the person to the app's agent that this one sends
     again; that line then stops offering a resend (an id that is no such line is ignored).
-    ``client_id`` is the id the page chose for the line (`_client_line_id`): the line keeps it
+    ``client_id`` is the id the page chose for the line (`client_line_id`): the line keeps it
     (as its id, and for a line to VAF's agent as the message id its turn carries), so a page
     that stopped waiting can recognise it in the room."""
     from vaf.core.app_link import bridge
@@ -810,7 +813,7 @@ def post(user_scope_id: Any, username: str, text: Any,
     # (`_line_id_in_use`); a fresh one otherwise. The id is claimed for the length of the check
     # and the store, so a second post of the same id at the same moment finds it claimed or
     # stored; the claim ends on every way out, a refusal included.
-    line_id = _client_line_id(client_id)
+    line_id = client_line_id(client_id)
     claimed = line_id if line_id and _claim(scope, line_id) else ""
     try:
         if not claimed or _line_id_in_use(scope, owner, line_id):

@@ -33,7 +33,7 @@ import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/l
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
-import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, repeatsTurnEnd, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, repeatsTurnEnd, restoreDropped, ChatTurns, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -3454,6 +3454,14 @@ function VAFDashboardContent() {
     }>>({});
     // The turn that ended last in each chat, by its message_complete (repeatsTurnEnd).
     const lastEndedTurnRef = useRef<Record<string, string>>({});
+    // The messages this tab sent and the turns it sees running, by turn id (ChatTurns).
+    const chatTurnsRef = useRef(new ChatTurns());
+    // Messages waiting in the open chat were dropped: said for a moment above the message box,
+    // and whether their text went back into it.
+    const [droppedNotice, setDroppedNotice] = useState<'restored' | 'send_again' | null>(null);
+    const droppedNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const restoredTextRef = useRef<string | null>(null);
+    useEffect(() => () => { if (droppedNoticeTimerRef.current) clearTimeout(droppedNoticeTimerRef.current); }, []);
     // Chat history is being fetched (load_session) and nothing is cached to show meanwhile.
     // Starts TRUE: on a fresh load the newest chat is auto-loaded from the first session_list,
     // past handleSessionSwitch, so until its history_update the message area is a chat on its
@@ -3689,6 +3697,42 @@ function VAFDashboardContent() {
         setSuggestionList([]);
         setSuggestionType(null);
         setSelectedSuggestionIndex(0);
+        // The notice speaks of the chat being left.
+        restoredTextRef.current = null;
+        setDroppedNotice(null);
+    };
+    // Every message goes out with an id of this tab's (`client_id`); the server answers it with
+    // the turn the message became (chat_queued), or with an error.
+    const nameMessage = (chatId: string, text: string): string => {
+        const clientId = newLineId();
+        chatTurnsRef.current.sent(chatId, clientId, text);
+        return clientId;
+    };
+    // What a Stop dropped in the open chat: its text goes back into an empty message box (the
+    // server stores a message only with its answer, so it exists nowhere else), and a notice
+    // says so. Not while a room is open over the chat, whose box is the room's: it is told when
+    // the chat is back on screen. Refs and setters only, like swapComposer. Images that went
+    // with a message are not restored.
+    const landDropped = () => {
+        const chatId = currentSessionIdRef.current;
+        if (!chatId || roomViewRef.current) return;
+        const dropped = chatTurnsRef.current.takeDropped(chatId);
+        if (!dropped) return;
+        const staged = attachedImagesRef.current.length > 0 || insertedSelectionsRef.current.length > 0;
+        const box = staged ? null : restoreDropped(inputValueRef.current, restoredTextRef.current, dropped.texts);
+        if (box !== null) {
+            restoredTextRef.current = box;
+            inputValueRef.current = box;
+            setInput(box);
+            setSuggestion('');
+        }
+        setDroppedNotice(box !== null ? 'restored' : 'send_again');
+        if (droppedNoticeTimerRef.current) clearTimeout(droppedNoticeTimerRef.current);
+        droppedNoticeTimerRef.current = setTimeout(() => {
+            droppedNoticeTimerRef.current = null;
+            restoredTextRef.current = null;
+            setDroppedNotice(null);
+        }, 8000);
     };
 
     // Stats state
@@ -5044,6 +5088,7 @@ function VAFDashboardContent() {
         // the server would otherwise count as running forever, and hold a protocol reload. A
         // chat opened later asks the server (history_update), which knows whether it runs.
         sessionLoadingStates.current = {};
+        chatTurnsRef.current.clear();
         // An artifact edit is confirmed by its echo on this socket or never, so its shield of
         // the editor ends here. A save still in its debounce is dropped: it was meant for this
         // socket, and the edit stays in the editor; its hold of a reload ends with it, and its
@@ -5823,7 +5868,7 @@ function VAFDashboardContent() {
                     // Exception: events that intentionally target other sessions must pass
                     // through so the UI can react (show an unread badge, append proactive
                     // automation results, etc.) instead of being silently dropped.
-                    // message_complete / generation_stopped / turn_left_queue / the attachment index family are
+                    // message_complete / generation_stopped / turn_left_queue / chat_queued / the attachment index family are
                     // whitelisted because their handlers do per-session BOOKKEEPING first and
                     // gate every visible mutation on the active session themselves. Dropping
                     // them here is what froze sessionLoadingStates at "generating" forever:
@@ -5837,6 +5882,7 @@ function VAFDashboardContent() {
                         data.type === 'message_complete' ||
                         data.type === 'generation_stopped' ||
                         data.type === 'turn_left_queue' ||
+                        data.type === 'chat_queued' ||
                         data.type === 'attachment_indexing' ||
                         data.type === 'attachment_indexed' ||
                         data.type === 'attachment_index_error' ||
@@ -5872,6 +5918,9 @@ function VAFDashboardContent() {
                     // The one read across frame types, before the dispatch narrows the frame:
                     // the status word of whichever of the six live views this is.
                     const workerFields: Record<string, WireValue> = data;
+                    // And which turn runs in its chat, so that another turn's end or drop does
+                    // not take its loader and its stop button (a replayed frame says so too).
+                    chatTurnsRef.current.frame(data.type, data.sessionId, workerFields.turnId);
                     const rid = typeof data.roomId === 'string' ? data.roomId : '';
                     if (label && rid && roomViewRef.current
                         && rid === roomViewRef.current.room.roomId) {
@@ -6595,11 +6644,16 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'message_complete') {
-                    clearChatWait(data.sessionId);
+                    // One turn ended. A message this tab sent meanwhile (while the server still
+                    // corrected or stored that turn) keeps its place, its loader and its stop
+                    // button until its own turn ends.
+                    if (data.sessionId) chatTurnsRef.current.ended(data.sessionId, data.turnId);
+                    const stillWaiting = !!data.sessionId && chatTurnsRef.current.waits(data.sessionId);
+                    if (!stillWaiting) clearChatWait(data.sessionId);
                     if (data.sessionId) {
                         sessionLoadingStates.current[data.sessionId] = {
-                            loading: false,
-                            isGenerating: false,
+                            loading: stillWaiting,
+                            isGenerating: stillWaiting,
                             statusMessage: '',
                             loadingMessageId: null
                         };
@@ -6623,8 +6677,8 @@ function VAFDashboardContent() {
                         // The turn is over: loader too, not only the stop button. A turn
                         // that never streamed (system-log-only reply) otherwise leaves the
                         // dots running with nothing later to clear them.
-                        setLoading(false);
-                        setIsGenerating(false);
+                        setLoading(stillWaiting);
+                        setIsGenerating(stillWaiting);
                         setIsStoppingGeneration(false);
                         // And nothing in THIS chat can still be running a tool. A tool end
                         // that fired while another chat was open went to nobody (the socket
@@ -6704,26 +6758,41 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'turn_left_queue') {
                     // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
-                    // tests/test_frame_payload_fields.py fails when one is not read here, except the
-                    // fields named in PAGE_UNREAD (tests/_page_frames.py).
-                    // `dropped`: a Stop (another client's too) took a waiting turn out of the line,
-                    // so it will never run and no other frame says so. This chat waits for nothing
-                    // any more: its place, its loader and its stop button go, and nothing else
-                    // happens, because nothing was answered. False is a turn that ran:
-                    // message_complete ended it already, and by now the next message may be sent.
-                    if (data.dropped === true && data.sessionId) {
+                    // tests/test_frame_payload_fields.py fails when one is not read here.
+                    // `dropped`: the turn was taken out of the line before it ran, by a Stop
+                    // (another client's too) or because the device or the request it came from is
+                    // gone. It will never run and no other frame says so: the person is told, and
+                    // the text this tab sent goes back into the box (landDropped). The loader and
+                    // the stop button go only when nothing else of the chat is known to wait or
+                    // run: not every drop stops the running turn. The place goes too; a turn that
+                    // still waits reports its next one. No bubble, no sound, no unread mark.
+                    // False is a turn that ran: message_complete ended it already, and by now the
+                    // next message may be sent. Only a message of this tab that is still open then
+                    // (its turn left without an end that named it) is cleared here too.
+                    const endedMine = !!data.sessionId && !!data.turnId
+                        && chatTurnsRef.current.left(data.sessionId, data.turnId, data.dropped === true);
+                    if ((data.dropped === true || endedMine) && data.sessionId) {
                         clearChatWait(data.sessionId);
-                        sessionLoadingStates.current[data.sessionId] = {
-                            loading: false,
-                            isGenerating: false,
-                            statusMessage: '',
-                            loadingMessageId: null
-                        };
-                        if (data.sessionId === currentSessionIdRef.current) {
-                            setLoading(false);
-                            setIsGenerating(false);
+                        const here = data.sessionId === currentSessionIdRef.current;
+                        if (!chatTurnsRef.current.busy(data.sessionId)) {
+                            sessionLoadingStates.current[data.sessionId] = {
+                                loading: false,
+                                isGenerating: false,
+                                statusMessage: '',
+                                loadingMessageId: null
+                            };
+                            if (here) {
+                                setLoading(false);
+                                setIsGenerating(false);
+                            }
                         }
+                        if (here && data.dropped === true) landDropped();
                     }
+                }
+                else if (data.type === 'chat_queued') {
+                    // The answer to a message this tab sent: the turn it became. The fields are
+                    // declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS).
+                    chatTurnsRef.current.answered(data.client_id ?? '', data.turnId ?? '');
                 }
                 else if (data.type === 'session_delete_result') {
                     // The answer to the trash icon. It carries `id`, not
@@ -7648,6 +7717,11 @@ function VAFDashboardContent() {
                     const serverMsgs: Array<Message & { _order: number }> = (data.messages ?? [])
                         .filter((m) => m.role !== 'system') // Hide raw system prompts from server (we have better local logs)
                         .map((m, idx: number) => historyMessage(m, idx, Date.now()) as Message & { _order: number });
+                    // What was dropped here while another chat was on screen, by the turns the
+                    // transcript names (the server tells a drop only to who shows the chat).
+                    chatTurnsRef.current.opened(data.sessionId, isActive,
+                        new Set(serverMsgs.map(m => m.turnId ?? '').filter(Boolean)));
+                    landDropped();
 
                     // Best practice for reload/network stability:
                     // When no generation is active, treat backend history as source of truth.
@@ -7675,7 +7749,8 @@ function VAFDashboardContent() {
                             wsSocketRef.current?.send(JSON.stringify({
                                 type: 'chat',
                                 content: pending.text,
-                                sessionId: data.sessionId
+                                sessionId: data.sessionId,
+                                client_id: nameMessage(data.sessionId, pending.text)
                             }));
                         }
                         return;
@@ -7895,7 +7970,8 @@ function VAFDashboardContent() {
                         wsSocketRef.current?.send(JSON.stringify({
                             type: 'chat',
                             content: pending.text,
-                            sessionId: data.sessionId
+                            sessionId: data.sessionId,
+                            client_id: nameMessage(data.sessionId, pending.text)
                         }));
                     }
                 }
@@ -7907,11 +7983,14 @@ function VAFDashboardContent() {
                     // Typed by the registry (web/lib/wsProtocol.ts): a code that leaves it fails
                     // the build here instead of never matching.
                     const code = data.code as WsErrorCode | undefined;
+                    const answers = data.command as ClientFrameType | undefined;
+                    // The server did not take a message: it waits for no turn.
+                    if (answers === 'chat') chatTurnsRef.current.refused();
                     // A refused or failed artifact save: its chat's "Saving" becomes "Not saved",
                     // in the window when that chat is open, else in its kept view (and nothing
                     // else of this branch runs for a chat that is not open). A word that is not
                     // "Saving" is left alone.
-                    if ((data.command as ClientFrameType | undefined) === 'artifact_edit') {
+                    if (answers === 'artifact_edit') {
                         const failed = artifactRefusalChat(data.sessionId, currentSessionIdRef.current);
                         if (failed.inOpenChat) {
                             setSubAgentState(prev => prev.artifactStatus === 'saving'
@@ -8989,6 +9068,9 @@ function VAFDashboardContent() {
     // auto-send: its text stays in the box of the chat it was spoken in.
     const openRoomId = roomView?.room.roomId ?? null;
     useEffect(() => { cancelDictationAutoSend(); }, [currentSessionId, openRoomId]);
+    // What was dropped while a room stood over the chat is told when the chat is back.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => { if (!openRoomId) landDropped(); }, [openRoomId]);
 
     // Clear pending STT auto-send on unmount
     useEffect(() => {
@@ -9261,6 +9343,7 @@ function VAFDashboardContent() {
             type: 'chat',
             content: textToSend,
             sessionId: currentSessionId,
+            client_id: nameMessage(currentSessionId, textToSend),
             ...(sidebarPayload && sidebarPayload.length > 0 ? { sidebarDocuments: sidebarPayload } : {}),
             ...(editorDoc && editorDoc.content !== '' ? { editorDocument: editorDoc } : {}),
             ...(editorSelectionsPayload.length > 0 ? { editorSelections: editorSelectionsPayload } : {}),
@@ -12036,6 +12119,14 @@ function VAFDashboardContent() {
                                 {roomView && !appRoomWords && roomRateNotice === roomView.room.roomId && (
                                     <ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-room-rate-notice">
                                         {tMain('appRoomRateLimited')}
+                                    </ComposerNotice>
+                                )}
+                                {/* Messages that waited in this chat were dropped before they ran
+                                    (landDropped). Quiet and for a moment, for whoever shows the
+                                    chat, also the person who pressed Stop. */}
+                                {droppedNotice && !roomView && (
+                                    <ComposerNotice widthClass={chatWidthClass} tone="quiet" marker="data-dropped-notice">
+                                        {tMain(droppedNotice === 'restored' ? 'droppedMessagesRestored' : 'droppedMessages')}
                                     </ComposerNotice>
                                 )}
                                 {/* A newer VAF asked this page to reload, and the reload waits for

@@ -625,9 +625,8 @@ name the snapshot's digest.
   `SERVER_OWN_SHAPE_TYPES` for the shapes), recorded in `payload_value_types` and
   `shape_value_types`. Each declared type is handled in exactly one /ws listener, where the guard
   reads it: `page.tsx`, except `voice_call_wait`, which the live call's own listener in
-  `VoiceCallLayer.tsx` reads, `turn_left_queue`, which both read, and `chat_queued`, which the
-  attached terminal alone reads. The workflow frames' producers publish through wrappers that take
-  `(event_type, data)` and add only the chat; the guard (`tests/test_frame_payload_fields.py`) pins
+  `VoiceCallLayer.tsx` reads, and `turn_left_queue`, which both read. The workflow frames'
+  producers publish through wrappers that take `(event_type, data)` and add only the chat; the guard (`tests/test_frame_payload_fields.py`) pins
   each as passing `data` on unchanged and reads the literals at their calls. The four waiting frames
   share one place builder, `_wait_place` in `web_server.py` (`position`, `eta_ms`, `waited_ms` of a
   `vaf.WaitInfo`), and the history builders the activity helper `_session_activity`; the guard
@@ -691,7 +690,7 @@ name the snapshot's digest.
 
 ### Client → Server
 
-- `chat`: user input (must include `sessionId`). Answered with `chat_queued` on the sending connection. Optional: `client_id` (a UUID the client chose for the message, given back in that answer; not stored); `sidebarDocuments` (`Array<{ name, data, mimeType? }>`, same format as `set_sidebar_documents`); `editorDocument` (`{ name, content }`, plain text of Document Editor when open); `editorSelections` (`Array<{ start, end, text }>`, marked ranges in the editor for `replace_editor_selection`); `codeViewerFile` (`{ name, path, content }`, full text of the file currently open in the Code Viewer, sent automatically on every chat message while the Code Viewer is open - content is NOT stored in the message history); `files` (`Array<{ name, data (base64 data-URI), mimeType }>`, used for **vision/image input** - files with `mimeType` starting with `image/` bypass Librarian text extraction and are passed directly to the LLM as multimodal content blocks via `task.metadata["images"]`; non-image files are extracted as text as before). If present, the backend stores sidebar docs in `session.runtime_state["sidebar_documents"]`, editor doc in `session.runtime_state["editor_document"]`, refreshes the attachment index for that session/scope, prepends the editor doc to the user turn as `--- CURRENT DOCUMENT (Editor): ... ---`, stores `codeViewerFile` in `session.runtime_state["code_viewer_file"]` (the headless runner then injects it into `effective_input` as a numbered-line block per turn and clears it afterwards - keeping it out of persisted message history), and stores editor selections in `session.runtime_state["editor_selections"]` for the selection-based tool path. For native DOCX sessions, `editorDocument.content` is flattened from the native DOCX model instead of browser HTML.
+- `chat`: user input (must include `sessionId`). Always answered on the sending connection: with `chat_queued`, or with an `error` whose `command` is `chat` (`access_denied`; `invalid_command` for a message with neither text nor file; `failed` when the message could not be taken in). Optional: `client_id` (a UUID the client chose for the message, given back in that answer; not stored); `sidebarDocuments` (`Array<{ name, data, mimeType? }>`, same format as `set_sidebar_documents`); `editorDocument` (`{ name, content }`, plain text of Document Editor when open); `editorSelections` (`Array<{ start, end, text }>`, marked ranges in the editor for `replace_editor_selection`); `codeViewerFile` (`{ name, path, content }`, full text of the file currently open in the Code Viewer, sent automatically on every chat message while the Code Viewer is open - content is NOT stored in the message history); `files` (`Array<{ name, data (base64 data-URI), mimeType }>`, used for **vision/image input** - files with `mimeType` starting with `image/` bypass Librarian text extraction and are passed directly to the LLM as multimodal content blocks via `task.metadata["images"]`; non-image files are extracted as text as before). If present, the backend stores sidebar docs in `session.runtime_state["sidebar_documents"]`, editor doc in `session.runtime_state["editor_document"]`, refreshes the attachment index for that session/scope, prepends the editor doc to the user turn as `--- CURRENT DOCUMENT (Editor): ... ---`, stores `codeViewerFile` in `session.runtime_state["code_viewer_file"]` (the headless runner then injects it into `effective_input` as a numbered-line block per turn and clears it afterwards - keeping it out of persisted message history), and stores editor selections in `session.runtime_state["editor_selections"]` for the selection-based tool path. For native DOCX sessions, `editorDocument.content` is flattened from the native DOCX model instead of browser HTML.
 - `set_sidebar_documents`: set documents shown in the Document Viewer (attachments panel) for the current session. Payload: `{ sessionId?, documents: Array<{ name, data (base64/data-URL), mimeType? }> }`. Backend stores extracted text in `session.runtime_state["sidebar_documents"]`, rebuilds the session-scoped attachment index, and injects attachment **top-k snippets** into the next user turn (with an explicit "document context active" header). Send `documents: []` to clear (this also clears session attachment index entries).
 - `get_sessions`, `new_session`, `load_session`, `delete_session`. For `load_session`, the server also enqueues `__CMD__:LOAD_SESSION:{id}` so the headless runner immediately loads that session’s context (history and runtime state); the agent stays in sync when the user only switches sessions without sending a message. `new_session` creates and stores the new chat in the server and enqueues `__CMD__:NEW_SESSION`, which a runner worker answers with nothing: every task binds its own chat before it runs, and a reset there used to empty the history while the worker still claimed the chat it served last, so that chat's next message ran without its history. `load_session`, `delete_session`, `rename_session`, and `hide_session` each verify session ownership before acting and reply with `Access denied` (without closing the socket) if the caller does not own the session and is not admin. `delete_session` and `hide_session` additionally take `archive` (keep a copy) and `confirmed`. **`confirmed` is not advisory:** it says a person read the delete dialog, and without it the server decides for itself whether the chat may go unasked - `is_untouched` in `vaf/core/session.py`, read from the record, because the browser's sidebar row carries a message count that no chat turn refreshes. A chat that holds anything is not deleted; the server answers `session_delete_result` with `needsConfirm: true` and the browser opens the dialog. A record that cannot be read counts as not untouched, so an unreadable file is asked about rather than removed silently.
 - `rename_session` (`{ id, newName }`): renames a chat the caller owns (`Access denied`
@@ -1270,7 +1269,7 @@ name the snapshot's digest.
   `update_workflow` and `delete_workflow` for a non-admin or a refused or failed write, on the
   asking socket only; `code` is one of the codes in
   [Version, registry and errors](#version-registry-and-errors).
-- **Live call (voice agent):** client sends `voice_call_start` / `voice_call_turn` / `voice_call_end` / `voice_call_speak`; server answers `voice_call_reply` / `voice_call_error` / `speaker_enroll_tts`, and sends `voice_call_wait` (`{ resource, position, eta_ms, waited_ms }`) while a turn or its TTS waits in a speech queue; `VoiceCallLayer.tsx` shows `resource`, `position` and `eta_ms`, and `waited_ms` stays on the wire without being shown. `voice_call_error` with `error: "busy"` (plus `resource`, `reason`, `waited_ms`, `text`, `audio`) is the honest busy; `voice_call_reply.tts_busy` marks a reply sent without audio (no TTS slot, or no audio within the line's budget). These are read by `VoiceCallLayer.tsx` on its own listener, not through `page.tsx`. Enrollment uses the `speaker_enroll_*` / `speaker_profile_*` family. Payloads, guards and the delegation protocol are documented in [VOICE_AGENT.md](../agents/VOICE_AGENT.md). With `voice_semantic_endpoint_enabled` on, the client additionally streams `voice_call_chunk` (16 kHz mono int16 PCM, base64, ~100 ms frames, ~43 kB/s while actively listening, never while muted) and `voice_call_reset` (mute toggled - drop server stream state); the server may push `voice_turn_end {reason}` proposing the endpoint, which triggers the same stop the browser's silence timer would - the timer always remains the fallback. `voice_call_turn` and `voice_call_reply` carry a `timings` object (per-stage latency in ms: browser `endpoint_wait`/`encode`, server `gate`/`stt`/`speaker`/`policy`/`llm`/`tts`).
+- **Live call (voice agent):** client sends `voice_call_start` / `voice_call_turn` / `voice_call_end` / `voice_call_speak`; server answers `voice_call_reply` / `voice_call_error` / `speaker_enroll_tts`, and sends `voice_call_wait` (`{ resource, position, eta_ms, waited_ms }`) while a turn or its TTS waits in a speech queue; `VoiceCallLayer.tsx` shows `resource`, `position` and `eta_ms`, and `waited_ms` stays on the wire without being shown. `voice_call_error` with `error: "busy"` (plus `resource`, `reason`, `waited_ms`, `text`, `audio`) is the honest busy; `voice_call_reply.delegatedTurnId` is the turn a handed-over task (`delegated`) became, present with it; `voice_call_reply.tts_busy` marks a reply sent without audio (no TTS slot, or no audio within the line's budget). These are read by `VoiceCallLayer.tsx` on its own listener, not through `page.tsx`. Enrollment uses the `speaker_enroll_*` / `speaker_profile_*` family. Payloads, guards and the delegation protocol are documented in [VOICE_AGENT.md](../agents/VOICE_AGENT.md). With `voice_semantic_endpoint_enabled` on, the client additionally streams `voice_call_chunk` (16 kHz mono int16 PCM, base64, ~100 ms frames, ~43 kB/s while actively listening, never while muted) and `voice_call_reset` (mute toggled - drop server stream state); the server may push `voice_turn_end {reason}` proposing the endpoint, which triggers the same stop the browser's silence timer would - the timer always remains the fallback. `voice_call_turn` and `voice_call_reply` carry a `timings` object (per-stage latency in ms: browser `endpoint_wait`/`encode`, server `gate`/`stt`/`speaker`/`policy`/`llm`/`tts`).
 
 - `session_list`: available sessions. The Veyllo App room's row comes first while a device is
   paired: `{ id: "app:veyllo_app", kind: "app_room", title: "Veyllo App", unread, appRoom:
@@ -1303,8 +1302,9 @@ name the snapshot's digest.
   (`{role: "user", content, timestamp, images?}`, the text as typed; the regenerate repaint's
   precedent), because the runner stores the prompt only with the answer. The auto-load build
   adds `autoLoad: true`. The regenerate and forget repaints carry neither: their viewers are
-  subscribed. Every answer entry stored with its turn id carries `turnId` (round entries
-  included), and an answer that came with files carries `files`
+  subscribed. Every question and answer entry stored with its turn id carries `turnId` (round
+  entries included), so a client finds the message it sent by its turn while it waits, while it
+  runs and once it is stored; and an answer that came with files carries `files`
   (`[{path, name, purpose?, toolId?}]`, see `file_created`). `page.tsx` rebuilds each message
   field by field in ONE helper, `historyMessage` in `web/components/chat/liveView.ts`, which
   forwards `turnId` and turns `files` into the bubble's chips; a running chat's transcript
@@ -1366,17 +1366,28 @@ name the snapshot's digest.
 - `chat_queued`: the answer to `chat`, on the sending connection only. Payload: `{ sessionId,
   turnId, client_id }`: the turn the message became (the `turnId` every frame of that turn
   carries) and the `client_id` the `chat` frame named, `""` when it named none or something
-  that is no UUID. Sent before any frame of that turn. A refused `chat` gets an `error`
-  instead, and `regenerate_last_reply` gets no such answer. The page does not read it; the
-  attached terminal counts its messages by it.
+  that is no UUID. Sent before any frame of that turn. A `chat` that becomes no turn gets an
+  `error` instead, and `regenerate_last_reply` gets no such answer. The page (`ChatTurns` in
+  `components/chat/liveView.ts`) and the attached terminal tell their own messages' turns by it.
 - `turn_left_queue`: a turn left the task queue. Payload: `{ sessionId, turnId, dropped }`, to
   the connections showing that chat only (`CHAT_ONLY_EVENTS`), exactly once per chat turn that
-  was queued. `dropped: true`: a Stop, of any client, took the turn out of the line before it
-  ran, and no other frame says so. `page.tsx` clears that chat's place, its loader and its
-  stop button, and does nothing else (no bubble, no sound, no speech, no unread mark), and
-  the live call (`VoiceCallLayer.tsx`) stops waiting for the task delegated to it.
-  `dropped: false`: a turn that ran; its `message_complete` came first, so the page ignores
-  it, and a client that still waits for that turn stops.
+  was queued. `dropped: true`: the turn was taken out of the line before it ran, and no other
+  frame says so: by a Stop of any client, which takes every waiting turn of the chat, or
+  because the app device or the request it came from is gone, which leaves the chat's other
+  turns alone. `page.tsx` clears that chat's place (a turn that still waits reports its next
+  one) and says for a moment that waiting messages were dropped. The text of a message this tab
+  sent goes back into an empty message box, because the server stores a message only with its
+  answer; images that went with it do not. The loader and the stop button go only when no turn
+  of the chat is seen running (`agent_message_update`, `tool_update`) and no other message of
+  this tab waits. No bubble, no sound, no unread mark. The live call (`VoiceCallLayer.tsx`)
+  acts on the turn of the task it handed over (`voice_call_reply.delegatedTurnId`) alone: it
+  stops waiting and says that the task was dropped. `dropped: false`: a turn that ran; its
+  `message_complete` came first, so nothing changes on screen, and a client that still waits
+  for that turn (the end named no turn, or none came) stops waiting. A connection that showed another chat hears no drop: opening the chat
+  again with nothing running, the page treats its message whose turn the `history_update` does
+  not name as dropped (while something of the chat still runs, on the next such opening).
+  Named boundary: a running turn that has shown nothing yet is not seen, so a drop that spares
+  it takes its stop button until its first frame.
 - `chat_wait`: a web chat turn (or a regenerate) waits in the TaskQueue. Payload: `{ sessionId,
   position, more, eta_ms, waited_ms }`; `eta_ms` is null until three turns ran in the last 15
   minutes, `position: 0` when a worker takes it. One chat reports one place (its first queued

@@ -18,6 +18,7 @@ import json
 import os
 import random
 import re
+import sys
 import threading
 import uuid
 from collections import Counter
@@ -227,6 +228,113 @@ def test_a_failing_listener_keeps_no_chat_in_flight(tq, monkeypatch, error):
     assert not tq.is_busy_for_session(CHAT) and not tq.is_busy()
 
 
+def _interrupted_at(call, step):
+    """Run `call` with a KeyboardInterrupt at the `step`-th line of the queue's own code: where
+    a Ctrl+C can land. Returns whether the call got that far."""
+    left = [step]
+
+    def _trace(frame, event, _arg):
+        if not frame.f_code.co_filename.endswith("task_queue.py"):
+            return None
+        if event == "line":
+            left[0] -= 1
+            if left[0] == 0:
+                raise KeyboardInterrupt
+        return _trace
+    before = sys.gettrace()
+    sys.settrace(_trace)
+    try:
+        call()
+    except KeyboardInterrupt:
+        return True
+    finally:
+        sys.settrace(before)
+    return False
+
+
+@pytest.mark.parametrize("ending", ["task_done", "the next get"])
+def test_an_interrupt_anywhere_in_the_end_blocks_no_chat(tq, ends, ending):
+    """A Ctrl+C on any line between the end of a turn and the release of its chat (a terminal
+    whose person answers "Exit?" with no goes on): the worker's next `get` finishes what was
+    cut short, the chat's next turn is handed out, and no end is announced twice. MEASURED
+    BEFORE the holder record: 1,515 of 60,000 interrupts blocked the chat for good. MUTATION:
+    skip a task that is marked but not released (`_may_end_locked` only for a fresh one) -
+    red."""
+    step = 0
+    while True:
+        step += 1
+        ends.clear()
+        first, second = tq.add(CHAT, "one"), tq.add(CHAT, "two")
+        assert tq.get(timeout=0, worker_id="w1") is first
+        call = ((lambda: tq.task_done(worker_id="w1")) if ending == "task_done"
+                else (lambda: tq._end_previous("w1")))
+        hit = _interrupted_at(call, step)
+        assert tq.get(timeout=0, worker_id="w1") is second, f"the chat stayed blocked, line {step}"
+        tq.task_done(worker_id="w1")
+        assert not tq.is_busy() and not tq.is_busy_for_session(CHAT), step
+        told = Counter(e.data["turnId"] for e in ends)
+        assert set(told.values()) == {1} and told[second.turn_id] == 1, step
+        if not hit:
+            break
+    assert step > 20, "anchor lost: the end of a turn runs almost no line of the queue"
+
+
+def _during_the_announcement(tq, monkeypatch, turn, act):
+    """Run `act` once, from another thread, while the end of `turn` is being announced."""
+    done = []
+
+    def _listener(event):
+        if event.type == "turn_left_queue" and event.data["turnId"] == turn.turn_id and not done:
+            done.append(True)
+            other = threading.Thread(target=act)
+            other.start()
+            other.join(5)
+    monkeypatch.setattr(agent_events, "_listeners", (_listener,))
+    return done
+
+
+def test_a_late_release_frees_no_turn_that_started_after_it(tq, monkeypatch):
+    """`task_done` still announces its turn when a reset frees the chat and another worker
+    takes the chat's next turn: `task_done` then finds that turn in the chat and leaves it, so
+    a third turn does not start beside it. MUTATION: release a chat by its name alone - red."""
+    first, second = _taken(tq), tq.add(CHAT, "two")
+    tq.add(CHAT, "three")
+    got = []
+
+    def _reset_and_take():
+        tq.reset_runtime_state()
+        got.append(tq.get(timeout=0, worker_id="w2"))
+    ran = _during_the_announcement(tq, monkeypatch, first, _reset_and_take)
+    tq.task_done(worker_id="w1")
+    assert ran and got == [second]
+    assert tq.is_busy_for_session(CHAT)
+    assert tq.get(timeout=0, worker_id="w3") is None, "two turns of the chat run at once"
+    tq.task_done(worker_id="w2")
+    assert tq.get(timeout=0, worker_id="w3") is not None
+
+
+def test_a_reset_frees_no_turn_that_started_meanwhile(tq, monkeypatch):
+    """A drain's claim ends while the reset still announces another chat's turn, and a worker
+    takes the claimed chat's next turn: the reset frees only what it found, the claim, which
+    is gone. Nor does the end of a claim free a worker's turn. MUTATION: release a chat by its
+    name alone, in the reset or in `release_session_claim` - red."""
+    running = _taken(tq, sid="chat-b")
+    assert tq.try_claim_session(CHAT)
+    mine = tq.add(CHAT, "one")
+    tq.add(CHAT, "two")
+    got = []
+
+    def _end_claim_and_take():
+        tq.release_session_claim(CHAT)
+        got.append(tq.get(timeout=0, worker_id="w2"))
+    ran = _during_the_announcement(tq, monkeypatch, running, _end_claim_and_take)
+    tq.reset_runtime_state()
+    assert ran and got == [mine]
+    assert tq.get(timeout=0, worker_id="w3") is None, "two turns of the chat run at once"
+    tq.release_session_claim(CHAT)
+    assert tq.get(timeout=0, worker_id="w3") is None, "the end of a claim freed a worker's turn"
+
+
 # ── the stamp ───────────────────────────────────────────────────────────────────────
 
 def _stamps(ends):
@@ -330,38 +438,54 @@ def test_a_turn_the_runner_drops_unanswered_is_closed(world, monkeypatch, tq):
 
 
 def test_an_error_outside_the_turns_own_handler_closes_it(world, monkeypatch, tq):
-    """A chat turn that fails before the chat's own `try`: it is told why, ends once, and is
-    out of the queue at once instead of when this worker asks again. MUTATIONS: drop the end
-    in the loop's handler - red; drop its `task_done` - red."""
+    """A chat turn that fails before the chat's own `try`: its chat hears so in a plain
+    sentence, the error's own text (a path, an internal) stays in the log, the turn ends once,
+    and it is out of the queue at once instead of when this worker asks again. MUTATIONS: drop the end in the loop's handler - red;
+    drop its `task_done` - red; put the error's text into the line - red."""
     import vaf.core.headless_runner as hr
     heard = _heard(monkeypatch)
 
     def _broken(*a, **k):
-        raise RuntimeError("the history window broke")
+        raise PermissionError(13, "Permission denied", "/home/user/.vaf/data/x.db")
     monkeypatch.setattr(hr, "_apply_channel_history_window", _broken)
     task = _add(tq, "Eine Frage")
     _run_loop(monkeypatch, world.make(), [], None, _Provider("Gern."), queue=tq, fails=True)
     assert _turn_events(heard, task) == _CLOSED
-    assert "the history window broke" in _lines(heard, task)[0].data["entry"]["message"]
+    [line] = [e.data["entry"]["message"] for e in _lines(heard, task)]
+    assert line.startswith("An unexpected error ended this turn.") and "send" in line
+    assert "/home/user" not in line and "denied" not in line
     assert not tq.is_busy()
 
 
+def test_a_failing_release_does_not_end_the_worker(world, monkeypatch, tq):
+    """The loop's handler releases the turn; when that raises too, the handler still comes to
+    its pause and the loop goes on. MUTATION: call `task_done` bare in the handler - red."""
+    import vaf.core.headless_runner as hr
+
+    def _broken(*a, **k):
+        raise RuntimeError("no")
+    monkeypatch.setattr(hr, "_apply_channel_history_window", _broken)
+    _add(tq, "Eine Frage")
+    monkeypatch.setattr(tq, "task_done", _broken)
+    _run_loop(monkeypatch, world.make(), [], None, _Provider("Gern."), queue=tq, fails=True)
+
+
 def test_an_error_between_two_turns_ends_no_turn(world, monkeypatch, tq):
-    """The loop fails in an idle pass (a sweep, the drain): the turn before it ended already
-    and is not ended again. MUTATION: remember the last task across passes and end it without
-    asking whether it left - red."""
+    """The loop fails between two turns, before it knows of a next one: the turn before ended
+    already and is not ended again. The loop still knows that task, and the task says it left.
+    MUTATION: end it without asking whether it left (`left_queue`) - red."""
     heard = _heard(monkeypatch)
     task = _add(tq, "Eine Frage")
     # No compaction behind the turn, so the chat turn is the last task this worker had.
     monkeypatch.setattr(tq, "add", lambda *a, **k: None)
+    real_get = tq.get
 
-    def _broken_pass():
-        """Called while the loop rests between two passes."""
-        if not tq.is_busy() and not tq.get_queue_size():
-            raise RuntimeError("the sweep broke")
-        return False
-    _run_loop(monkeypatch, world.make(), [], None, _Provider("Gern."), queue=tq, fails=True,
-              idle=_broken_pass)
+    def _get(*args, **kwargs):
+        if task.left_queue:
+            raise RuntimeError("the queue broke")
+        return real_get(*args, **kwargs)
+    monkeypatch.setattr(tq, "get", _get)
+    _run_loop(monkeypatch, world.make(), [], None, _Provider("Gern."), queue=tq, fails=True)
     assert [kind for kind, _ in _turn_events(heard, task)] == ["message_complete",
                                                                "turn_left_queue"]
 
@@ -498,12 +622,14 @@ def _until_frame(sock, wanted, seen):
             return frame
 
 
-def test_a_message_is_answered_with_its_turn(live_service):
+def test_a_message_is_answered_with_its_turn(live_service, monkeypatch):
     """The real `/ws` handler: `chat` is answered on the sending connection alone with
     `chat_queued`, naming the turn and the frame's own `client_id`, and before any frame of
     that turn, also when a worker ends it at once; an id that is no UUID comes back empty; a
-    refused message gets none. MUTATIONS: send the answer after another await - red; broadcast
-    it to the chat - red; echo the raw `client_id` - red."""
+    message the server refuses, finds empty or cannot take in gets an error that names `chat`
+    instead. MUTATIONS: send the answer after another await - red; broadcast it to the chat -
+    red; echo the raw `client_id` - red; answer nothing to an empty message, or to one whose
+    handling failed - red."""
     from vaf.harness.ws_client import ServiceSocket
     base, token = live_service
     queue, done = TaskQueue(), threading.Event()
@@ -558,6 +684,19 @@ def test_a_message_is_answered_with_its_turn(live_service):
             _until_frame(sock, lambda f: f["type"] == "error", seen)
         finally:
             web_server._ws_session_owner_ok = real
+        # Every other way out of the handler answers too, or a client would wait for good.
+        sock.send("chat", content="", sessionId=chat, client_id=named)
+        empty = _until_frame(sock, lambda f: f["type"] == "error"
+                             and f["code"] != "access_denied", seen)
+        assert (empty["code"], empty["command"]) == ("invalid_command", "chat")
+
+        def _damaged(*a, **k):
+            raise json.JSONDecodeError("damaged", "", 0)
+        monkeypatch.setattr(web_server.session_mgr, "load_or_new", _damaged)
+        sock.send("chat", content="message", sessionId=chat, client_id=named,
+                  editorDocument={"name": "a", "content": "b"})
+        failed = _until_frame(sock, lambda f: f["type"] == "error" and f["code"] == "failed", seen)
+        assert failed["command"] == "chat"
         sock.send("get_sessions")
         _until_frame(sock, lambda f: f["type"] == "session_list", seen)
         assert not [f for f in seen if f["type"] == "chat_queued"], json.dumps(seen)[:500]

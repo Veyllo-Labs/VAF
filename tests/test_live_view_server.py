@@ -501,6 +501,31 @@ def test_a_dropped_message_is_not_replayed_while_a_later_turn_runs(world, monkey
     assert not [m for m in server._live_history_update(loaded, SID)["messages"] if m.get("turnId")]
 
 
+def test_a_stored_question_keeps_naming_its_turn(world, monkeypatch):
+    """The runner stores a turn's messages before the turn leaves the queue, so for a while the
+    chat is active and the question is no waiting prompt any more. A client that opens the
+    chat then finds its message by the turn: the stored question names it, also when no answer
+    is stored beside it. MEASURED BEFORE: only the answer named the turn. MUTATION: project
+    `turnId` for the answer alone - red."""
+    from vaf.core.session import TURN_ID_KEY, Message
+    from vaf.core.task_queue import TaskQueue
+    server = world
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    queue = TaskQueue()
+    task = queue.add(SID, "still running?")
+    server.manager.live_view.set_prompt(SID, task.turn_id, server._prompt_entry(
+        "still running?", "2026-01-01T10:00:00", []), owner=BOB)
+    queue.get(timeout=0, worker_id="w1")
+    loaded = server.session_mgr.load(SID)
+    loaded.messages.append(Message(role="user", content="still running?",
+                                   metadata={TURN_ID_KEY: task.turn_id}))
+    frame = server._live_history_update(loaded, SID)
+    assert frame["isActive"] is True
+    named = [(m["role"], m["content"]) for m in frame["messages"]
+             if m.get("turnId") == task.turn_id]
+    assert named == [("user", "still running?")]
+
+
 def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
     """The refused turn's question is stored too; with its turn id the record's prompt is
     recognised as stored. MUTATION: store it without the turn id - red."""

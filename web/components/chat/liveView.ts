@@ -117,6 +117,146 @@ export function repeatsTurnEnd(lastEnded: string | undefined, turnId: unknown, c
         && !String(content ?? '').trim();
 }
 
+/** The frames that show a turn running, by the turn they name (`turnId`). */
+const TURN_FRAMES: ReadonlySet<string> = new Set(['agent_message_update', 'tool_update']);
+/** How many turns that left the queue are remembered: a late frame of one starts nothing. */
+const MAX_LEFT = 64;
+
+/** Messages of this tab that were dropped before they ran, and are not told yet. */
+export type DroppedMessages = { texts: string[] };
+
+/**
+ * What this tab knows about the turns of its chats, by turn id, so that the end of one turn is
+ * never taken for the end of another. In memory only.
+ *
+ * - The messages this tab sent and has not seen end: `sent` with an id of its own
+ *   (`client_id`), `answered` with the turn it became (`chat_queued`), or `refused` (an error
+ *   that answers a `chat` names no message, so it is the oldest unanswered one's).
+ * - The turn seen running per chat (`frame`), whoever sent it.
+ * - `ended` (`message_complete`) and `left` (`turn_left_queue`) end a turn. A dropped one never
+ *   ran: its text exists nowhere but here, because the server stores a message with its answer,
+ *   so it is kept until the chat is on screen to take it back (`takeDropped`).
+ * - The server tells a drop only to the connections that show the chat. A chat `opened` again is
+ *   matched with its transcript: a message whose turn it does not name was dropped meanwhile,
+ *   when nothing of the chat waits or runs. While something does, it is only in doubt (the
+ *   server keeps a bounded number of waiting messages): it holds no loader, and the next time
+ *   the chat is opened with nothing running tells.
+ */
+export class ChatTurns {
+    private messages = new Map<string, { chatId: string; text: string; turnId?: string; inDoubt?: boolean }>();
+    private running = new Map<string, string>();
+    private gone = new Map<string, boolean>();
+    private dropped = new Map<string, DroppedMessages>();
+
+    sent(chatId: string, clientId: string, text: string): void {
+        this.messages.set(clientId, { chatId, text });
+    }
+
+    answered(clientId: string, turnId: string): void {
+        const message = this.messages.get(clientId);
+        if (!message || !turnId) return;
+        message.turnId = turnId;
+        const dropped = this.gone.get(turnId);
+        if (dropped !== undefined) this.finish(message.chatId, turnId, dropped);
+    }
+
+    refused(): void {
+        for (const [clientId, message] of this.messages) {
+            if (message.turnId) continue;
+            this.messages.delete(clientId);
+            return;
+        }
+    }
+
+    /** A frame arrived: does it show a turn of its chat running? */
+    frame(type: unknown, chatId: unknown, turnId: unknown): void {
+        if (typeof type !== 'string' || !TURN_FRAMES.has(type)) return;
+        if (typeof chatId !== 'string' || !chatId || typeof turnId !== 'string' || !turnId) return;
+        if (!this.gone.has(turnId)) this.running.set(chatId, turnId);
+    }
+
+    /** `message_complete`: one turn of a chat runs at a time, so nothing of it runs now. */
+    ended(chatId: string, turnId: unknown): void {
+        this.running.delete(chatId);
+        if (typeof turnId === 'string' && turnId) this.finish(chatId, turnId, false);
+    }
+
+    /** `turn_left_queue`: whether that ended a message of this tab which no `message_complete`
+     *  had ended (it was dropped, or its turn left without one). */
+    left(chatId: string, turnId: string, dropped: boolean): boolean {
+        this.gone.set(turnId, dropped);
+        while (this.gone.size > MAX_LEFT) this.gone.delete(this.gone.keys().next().value as string);
+        if (this.running.get(chatId) === turnId) this.running.delete(chatId);
+        const mine = this.finish(chatId, turnId, dropped);
+        if (dropped && !this.dropped.has(chatId)) this.dropped.set(chatId, { texts: [] });
+        return mine;
+    }
+
+    opened(chatId: string, active: boolean, turnIds: ReadonlySet<string>): void {
+        if (!active) this.running.delete(chatId);
+        for (const message of [...this.messages.values()]) {
+            if (message.chatId !== chatId || !message.turnId) continue;
+            const named = turnIds.has(message.turnId);
+            if (active) message.inDoubt = !named;
+            else this.finish(chatId, message.turnId, !named);
+        }
+    }
+
+    /** Whether a message of this tab still waits or runs in the chat. */
+    waits(chatId: string): boolean {
+        for (const message of this.messages.values()) {
+            if (message.chatId === chatId && !message.inDoubt) return true;
+        }
+        return false;
+    }
+
+    /** Whether anything of the chat is known to wait or run. */
+    busy(chatId: string): boolean {
+        return this.running.has(chatId) || this.waits(chatId);
+    }
+
+    /** The chat's dropped messages that were not told yet, oldest first, and told now. Only
+     *  texts of this tab are in it: a drop of another client's message has none. */
+    takeDropped(chatId: string): DroppedMessages | undefined {
+        const dropped = this.dropped.get(chatId);
+        this.dropped.delete(chatId);
+        return dropped;
+    }
+
+    /** The socket closed: its answers and frames come no more. */
+    clear(): void {
+        this.messages.clear();
+        this.running.clear();
+        this.dropped.clear();
+    }
+
+    private finish(chatId: string, turnId: string, dropped: boolean): boolean {
+        for (const [clientId, message] of this.messages) {
+            if (message.turnId !== turnId) continue;
+            this.messages.delete(clientId);
+            if (dropped) {
+                const told = this.dropped.get(chatId) ?? { texts: [] };
+                told.texts.push(message.text);
+                this.dropped.set(chatId, told);
+            }
+            return true;
+        }
+        return false;
+    }
+}
+
+/**
+ * The composer's text once dropped messages went back into it, or null when it stays as it is.
+ * They go back only into an empty box, never into something the person is writing. `restored`
+ * is what the last such return put there: a box still holding exactly that takes the next one
+ * of the same burst below it, with a blank line between them.
+ */
+export function restoreDropped(box: string, restored: string | null, texts: string[]): string | null {
+    if (texts.length === 0) return null;
+    if (!box.trim()) return texts.join('\n\n');
+    return restored !== null && box === restored ? [box, ...texts].join('\n\n') : null;
+}
+
 /** An artifact edit waiting for its save: the chat it was made in, and what it saves. */
 export type PendingArtifactSave = { chatId: string | null; file: string; code: string };
 

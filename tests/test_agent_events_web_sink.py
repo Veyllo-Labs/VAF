@@ -325,16 +325,30 @@ def test_a_turn_leaving_the_queue_reaches_its_chats_connections_only(web, monkey
     assert _take(web) == {name: [] for name in web.socks}
 
 
-@pytest.mark.parametrize("lane", ("the loop", "a posted frame"))
+@pytest.mark.parametrize("lane", ("the loop", "a posted frame", "the queue in a room turn"))
 def test_a_rooms_worker_does_not_widen_it(web, monkeypatch, lane):
     """While a room's worker runs in the chat, the chat's frames go to every screen of the
     chat's owner (`room_route_for_session`). This one stays with the chat's own connections,
-    pushed on the server's loop or posted by a process without one. MUTATION: drop
-    CHAT_ONLY_EVENTS from either lane - red for it."""
+    pushed on the server's loop or posted by a process without one; also when a room turn
+    drops the chat's messages (the thread declares the room, the registered agent runs its
+    turn), because the event names no room. MUTATION: drop CHAT_ONLY_EVENTS from either lane -
+    red for it."""
     monkeypatch.setattr(web, "room_route_for_session", lambda sid: (ROOM_PROVEN, ALICE))
     frame = {"type": "turn_left_queue", "turnId": "t1", "dropped": True}
     if lane == "the loop":
         web._push_session_update(CHAT_A, dict(frame))
+    elif lane == "the queue in a room turn":
+        from vaf.core.subagent_ipc import set_current_room_id
+        from vaf.core.task_queue import TaskQueue
+        monkeypatch.setattr(TaskQueue, "_instance", None)
+        monkeypatch.setattr(web, "agent_instance", _agent(_room_turn={"room_id": ROOM_PROVEN}))
+
+        def _drop():
+            set_current_room_id(ROOM_PROVEN)
+            frame["turnId"] = TaskQueue().add(CHAT_A, "x").turn_id
+            with agent_events.producing(web.agent_instance):
+                TaskQueue().stop_chat(CHAT_A)
+        contextvars.copy_context().run(_drop)
     else:
         monkeypatch.setattr(web_server, "manager", web)
         asyncio.run_coroutine_threadsafe(web_server.receive_subagent_stream(

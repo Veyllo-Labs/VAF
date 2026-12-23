@@ -17,7 +17,7 @@ literal payloads:
   Runtime panel's `workflow_start`, `workflow_update`, `workflow_output_stream` and
   `workflow_done`, and the task queue's `turn_left_queue`;
 - the server's own frames, `vaf.harness.ws_protocol.SERVER_OWN_PAYLOAD_FIELDS`:
-  `chat_queued`, which the attached terminal alone reads, `maintenance_progress`,
+  `chat_queued`, which the attached terminal reads too, `maintenance_progress`,
   `workflow_run_state`, `workflow_error`, the four waiting places
   `chat_wait`, `stt_wait`, `voice_call_wait` and `document_preview_wait`, and
   `history_update`;
@@ -58,7 +58,7 @@ from pathlib import Path
 import pytest
 
 from _page_frames import (ALSO_READ, PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD,
-                          TERMINAL_ONLY, _bound_builder,
+                          _bound_builder,
                           _branch_of, _code_text, _function_text, _module_def, _name_reads,
                           _nested_reads_of, _nested_unreadable_of, _own_returns, _trees,
                           followed_builders, name_bindings,
@@ -118,8 +118,6 @@ _SERVER_OWN = {
     "room_task_history": {"tasks"},
 }
 _DECLARED = {**_EVENTS, **_SERVER_OWN}
-# The declared types a page listener reads.
-_PAGE_READ = sorted(set(_DECLARED) - TERMINAL_ONLY)
 ROOM_PY = "vaf/core/app_link/room.py"
 # The nested objects of the server's own frames, literal for the same reason: shape -> fields,
 # type -> field -> shape reference, and shape -> field -> shape reference. The live views' are
@@ -1331,7 +1329,7 @@ def _reader_rel(kind: str) -> str:
     return reader(kind).relative_to(ROOT).as_posix()
 
 
-@pytest.mark.parametrize("kind", _PAGE_READ)
+@pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_reads_every_declared_field(kind: str) -> None:
     """MUTATIONS: delete the `args_preview_redacted:` line of the gate branch - red; delete
     the `etaMs:` read of the stt_wait branch - red; remove waited_ms from PAGE_UNREAD for
@@ -1344,7 +1342,7 @@ def test_the_page_reads_every_declared_field(kind: str) -> None:
         "(tests/_page_frames.py)")
 
 
-@pytest.mark.parametrize("kind", _PAGE_READ)
+@pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_reads_only_declared_fields(kind: str) -> None:
     """MUTATIONS: read data.waited in the maintenance branch - red; read data.waited in the
     chat_wait branch - red; a second `else if (data.type === 'history_update') {` branch -
@@ -1501,9 +1499,8 @@ def test_each_declared_frame_has_one_reader(kind: str) -> None:
     branch = re.compile(re.escape(f"data.type === '{kind}'") + r"\s*\)\s*\{")
     holders = sorted(rel for rel in _socket_consumers()
                      if branch.search((ROOT / rel).read_text(encoding="utf-8")))
-    expected = [] if kind in TERMINAL_ONLY else sorted(
-        [_reader_rel(kind), *(path.relative_to(ROOT).as_posix()
-                              for name, path in ALSO_READ.items() if name == kind)])
+    expected = sorted([_reader_rel(kind), *(path.relative_to(ROOT).as_posix()
+                                            for name, path in ALSO_READ.items() if name == kind)])
     assert holders == expected, (
         f"{kind} is handled in {holders}, expected in {expected}; handle the "
         "frame in one listener, or name its file in READERS, a second one in ALSO_READ "
@@ -1601,8 +1598,7 @@ def test_the_terminal_history_reads_declared_fields() -> None:
 
 
 def test_the_terminal_reads_the_queues_frames() -> None:
-    """The attached terminal ends its messages by `chat_queued` (which only it reads) and
-    `turn_left_queue`, so a renamed field would leave them counted for good: it reads every
+    """The attached terminal ends its messages by `chat_queued` and `turn_left_queue`, so a renamed field would leave them counted for good: it reads every
     field of the first and no undeclared one of either. `turnId` is read by `_turn_of`.
     MUTATION: make _on_chat_queued read frame.get("clientId") - red."""
     turn = _param_reads(SERVICE_BRIDGE, "_turn_of", 0)

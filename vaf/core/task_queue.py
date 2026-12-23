@@ -111,9 +111,13 @@ class AgentTask:
     # When the task entered the queue, on the queue's monotonic clock (the wait samples
     # and the waited time of a place report run from here; created_at is wall time).
     queued_at: float = 0.0
-    # The task is out of the queue (written under the queue's lock, once): its end is announced
-    # by whoever sets this, and a second `task_done` of it announces and releases nothing.
+    # The task is out of the queue (written under the queue's lock, once), and the thread that
+    # took it out: that one announces its end (`announced`) and frees its chat. An interrupt
+    # can hit it between two of those steps; the next call of the same thread, or anybody's
+    # once that thread is gone, then does what is left (`_may_end_locked`).
     left_queue: bool = False
+    ended_by: Optional[int] = None
+    announced: bool = False
 
     def __post_init__(self):
         if not self.created_at:
@@ -131,6 +135,11 @@ class _Watch:
         self.on_wait = on_wait
         self.last_position: Optional[int] = None
         self.delivered_seq = -1
+
+
+class _DrainClaim:
+    """Holds a chat for work outside the queue (``TaskQueue.try_claim_session``)."""
+    __slots__ = ()
 
 
 class TaskQueue:
@@ -168,7 +177,10 @@ class TaskQueue:
                     cls._instance._orders = {}
                     cls._instance.active_task = None
                     cls._instance._stop_requests = set()  # Session IDs that requested stop
-                    cls._instance._session_inflight = set()
+                    # Chat -> who holds it: the task a worker took, or the claim of the drain
+                    # (try_claim_session). A release names its holder, so one that comes late
+                    # never frees the turn that started after it.
+                    cls._instance._session_inflight = {}
                     # session -> how many turns of it run in this process outside a worker's
                     # task (turn_running): a stop is armed for them too.
                     cls._instance._turns = {}
@@ -357,12 +369,26 @@ class TaskQueue:
         return taken, deliveries
 
     @staticmethod
-    def _leaves_now_locked(task: Optional[AgentTask]) -> bool:
+    def _leaves_now_locked(task: AgentTask) -> bool:
         """Mark this task as out of the queue; whether it was still in it. Caller holds _cv."""
-        if task is None or getattr(task, "left_queue", False):
+        if getattr(task, "left_queue", False):
             return False
+        task.ended_by = threading.get_ident()
         task.left_queue = True
         return True
+
+    def _may_end_locked(self, task: Optional[AgentTask]) -> bool:
+        """Whether the caller ends this task: it takes it out of the queue now, or finishes
+        what an interrupt cut short (its own earlier end of the task, or one of a thread that
+        is gone). While another live thread is ending it, that one frees the chat once its
+        event is out. Caller holds _cv."""
+        if task is None:
+            return False
+        if self._leaves_now_locked(task):
+            return True
+        ended_by = getattr(task, "ended_by", None)
+        return ended_by == threading.get_ident() or all(
+            t.ident != ended_by for t in threading.enumerate())
 
     def _announce_left(self, tasks: Iterable[AgentTask], *, dropped: bool) -> None:
         """Publish ``turn_left_queue`` for each of these tasks that is a chat turn (module
@@ -380,6 +406,10 @@ class TaskQueue:
                 session_id = getattr(task, "session_id", None)
                 if not session_id or is_system_command(task):
                     continue
+                with self._cv:
+                    if getattr(task, "announced", False):
+                        continue
+                    task.announced = True
                 turn_id = getattr(task, "turn_id", None)
                 try:
                     agent_events.publish(
@@ -465,8 +495,8 @@ class TaskQueue:
             while True:
                 task = self._pop_next_task_locked()
                 if task is not None:
-                    self._session_inflight.add(task.session_id)
                     self._inflight_by_worker[worker_key] = task
+                    self._session_inflight[task.session_id] = task
                     self._inflight_since[worker_key] = time.time()
                     if self.active_task is None:
                         self.active_task = task
@@ -499,39 +529,38 @@ class TaskQueue:
         task_done() parks every later task for that session forever (_pop_next_task_locked
         skips in-flight sessions), and the caller then dereferences the None it gets back.
 
-        Taken off the workers' record in the first hold, so each task is ended once: kept on
-        record, the worker's next get() would release that chat again, by then perhaps another
-        worker's task or the drain's claim. The chat itself stays in flight until its end is
+        A task stays on the workers' record until its chat is free, so an interrupt on the way
+        leaves it to the next call, and the chat itself stays in flight until the end is
         announced."""
         with self._cv:
-            ended = self._take_dead_workers_tasks_locked()
-            previous = self._inflight_by_worker.pop(worker_key, None)
-            self._inflight_since.pop(worker_key, None)
-            self._end_service_locked(worker_key)
+            ended = self._dead_workers_tasks_locked()
+            previous = self._inflight_by_worker.get(worker_key)
             if previous is not None:
                 ended.append(previous)
-            # One that left already was announced and freed by the `task_done` that ended it.
-            ended = [task for task in ended if self._leaves_now_locked(task)]
+            ended = [task for task in ended if self._may_end_locked(task)]
         if ended:
-            self._announce_and_release(ended, [task.session_id for task in ended])
+            self._announce_and_release(ended, [(task.session_id, task) for task in ended])
 
-    def _announce_and_release(self, tasks: List[AgentTask], sessions: Iterable[str]) -> None:
-        """Announce the end of these tasks, then take them off the workers' record and free
-        ``sessions``, in this order whatever a listener does: the chat's next turn must not
-        start before the event of this one was delivered, and an interrupted delivery must not
-        leave the chat in flight."""
+    def _announce_and_release(self, tasks: List[AgentTask],
+                              holds: Iterable[Tuple[str, Any]]) -> None:
+        """Announce the end of these tasks, then free the chats of ``holds`` and take the tasks
+        off the workers' record, in this order whatever a listener does: the chat's next turn
+        must not start before the event of this one was delivered, and an interrupted delivery
+        must not leave the chat in flight. ``holds``: each chat with who held it. A chat that
+        somebody else holds by now is theirs and stays in flight."""
         try:
             self._announce_left(tasks, dropped=False)
         finally:
             with self._cv:
+                for session_id, holder in holds:
+                    if self._session_inflight.get(session_id) is holder:
+                        del self._session_inflight[session_id]
+                        self._disarm_if_idle_locked(session_id)
                 gone = {id(task) for task in tasks}
                 for key in [k for k, t in self._inflight_by_worker.items() if id(t) in gone]:
                     self._inflight_by_worker.pop(key, None)
                     self._inflight_since.pop(key, None)
                     self._end_service_locked(key)
-                for session_id in sessions:
-                    self._session_inflight.discard(session_id)
-                    self._disarm_if_idle_locked(session_id)
                 self.active_task = next(iter(self._inflight_by_worker.values()), None)
                 self._cv.notify_all()
 
@@ -543,10 +572,10 @@ class TaskQueue:
         worker still runs, and the stop requests of those chats end with it.
         """
         with self._cv:
-            released = list(self._session_inflight)
-            ended = [t for t in self._inflight_by_worker.values() if self._leaves_now_locked(t)]
-            self._inflight_by_worker.clear()
-            self._inflight_since.clear()
+            held = list(self._session_inflight.items())
+            ended = list(self._inflight_by_worker.values())
+            for task in ended:
+                self._leaves_now_locked(task)
             self._service_start.clear()
             dropped: List[AgentTask] = []
             if include_queued:
@@ -561,7 +590,7 @@ class TaskQueue:
         try:
             self._announce_left(dropped, dropped=True)
         finally:
-            self._announce_and_release(ended, released)
+            self._announce_and_release(ended, held)
 
     def try_claim_session(self, session_id: str) -> bool:
         """Claim a session for OUT-OF-QUEUE work (the headless runner's result drain).
@@ -579,7 +608,7 @@ class TaskQueue:
         with self._cv:
             if session_id in self._session_inflight:
                 return False
-            self._session_inflight.add(session_id)
+            self._session_inflight[session_id] = _DrainClaim()
             return True
 
     def release_session_claim(self, session_id: str) -> None:
@@ -588,7 +617,10 @@ class TaskQueue:
         if not session_id:
             return
         with self._cv:
-            self._session_inflight.discard(session_id)
+            # Only a claim: a reset may have taken this one away, and the chat may be a
+            # worker's by now.
+            if isinstance(self._session_inflight.get(session_id), _DrainClaim):
+                del self._session_inflight[session_id]
             self._disarm_if_idle_locked(session_id)
             self._cv.notify_all()
 
@@ -624,14 +656,15 @@ class TaskQueue:
         """The task is over (``task``, else the one this worker holds): its end is announced
         (``turn_left_queue``), then its chat is free for the next one. A stop request of the
         chat that nobody consumed ends here too, unless the chat still runs: left standing, it
-        would stop the chat's next turn. A second call for the same task does nothing: its chat
-        may be another worker's by now."""
+        would stop the chat's next turn. A second call for the same task frees nothing, since
+        its chat may be another worker's by now, unless the first was interrupted before it
+        freed the chat."""
         worker_key = worker_id or str(threading.get_ident())
         with self._cv:
             resolved = task or self._inflight_by_worker.get(worker_key)
-            fresh = self._leaves_now_locked(resolved)
-        if fresh:
-            self._announce_and_release([resolved], [resolved.session_id])
+            mine = self._may_end_locked(resolved)
+        if mine:
+            self._announce_and_release([resolved], [(resolved.session_id, resolved)])
 
     def get_queue_size(self) -> int:
         with self._cv:
@@ -1059,26 +1092,18 @@ class TaskQueue:
             now = self._clock()
             self._services.append((now, max(0.0, now - since)))
 
-    def _take_dead_workers_tasks_locked(self) -> List[AgentTask]:
-        """Take the tasks of workers whose thread is gone off the workers' record, for the
-        caller to end (``_end_previous``): their chats would stay in flight for good, tasks
-        queued but never dequeued. Caller holds _cv."""
+    def _dead_workers_tasks_locked(self) -> List[AgentTask]:
+        """The tasks of workers whose thread is gone, for the caller to end
+        (``_end_previous``): their chats would stay in flight for good, tasks queued but never
+        dequeued. Caller holds _cv."""
         # Default worker keys are thread identifiers (stringified ints).
         # Only auto-clean numeric keys; custom keys are left untouched.
         numeric = [key for key in self._inflight_by_worker if str(key).isdigit()]
         if not numeric:
             return []
         alive_thread_ids = {str(t.ident) for t in threading.enumerate() if t.ident is not None}
-        taken: List[AgentTask] = []
-        for key in numeric:
-            if str(key) in alive_thread_ids:
-                continue
-            task = self._inflight_by_worker.pop(key, None)
-            self._inflight_since.pop(key, None)
-            self._service_start.pop(key, None)
-            if task is not None:
-                taken.append(task)
-        return taken
+        return [self._inflight_by_worker[key] for key in numeric
+                if str(key) not in alive_thread_ids]
 
 
 # The kinds of wake turn a consumer knows how to announce. A wake turn is a task no person

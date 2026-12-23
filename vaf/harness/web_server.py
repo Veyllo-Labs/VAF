@@ -1576,8 +1576,8 @@ def _attach_created_files(out: list, created) -> list:
 
 def _stored_entry(msg, role, content, timestamp, meta) -> dict:
     """One stored message as a transcript element (`history_message`): `role`, `content` and
-    `timestamp`, the proactive bubble's `kind`, a user message's `images`, an answer's
-    `turnId`, and a tool card's `toolName`, `toolId` and `toolStatus`. `msg` is the stored
+    `timestamp`, the proactive bubble's `kind`, a user message's `images`, the `turnId` of a
+    question and of its answer, and a tool card's `toolName`, `toolId` and `toolStatus`. `msg` is the stored
     message (a dict or a `Message`), the other four already read off it."""
     if role == "assistant":
         content = _stored_reply_text(content, timestamp)
@@ -1587,8 +1587,10 @@ def _stored_entry(msg, role, content, timestamp, meta) -> dict:
         entry["kind"] = _kind   # proactive bubble tag drives the avatar animation on reload
     if role == "user" and meta and meta.get("images"):
         entry["images"] = _projected_images(meta["images"])
-    if role == "assistant" and isinstance(meta, dict) and meta.get(TURN_ID_KEY):
-        # Which exchange produced this answer: live file events carry the same id.
+    if role in ("user", "assistant") and isinstance(meta, dict) and meta.get(TURN_ID_KEY):
+        # Which exchange the message belongs to: live file events of the answer carry the same
+        # id, and a client that sent the question finds its turn by it. The question has it
+        # while it waits too (the live record's prompt), so storing it takes nothing away.
         entry["turnId"] = str(meta[TURN_ID_KEY])
     if role == "tool":
         # Metadata dict first, then the top-level keys the backend actually stores.
@@ -6204,8 +6206,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # to it carries the name back, so the page settles exactly that write
                         # and never takes an older line of the same text, or another member's,
                         # for it.
-                        from vaf.core.app_link.room import _client_line_id
-                        write_id = _client_line_id(cmd.get("client_id"))
+                        from vaf.core.app_link.room import client_line_id
+                        write_id = client_line_id(cmd.get("client_id"))
 
                         # A line, a reaction or a ballot is charged to the account BEFORE any
                         # store work, on the loop: a refused one costs nothing
@@ -7934,11 +7936,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # turn's end from another's. The first await after the message was
                         # queued: what a worker sends for this turn is handed to this loop, so it
                         # goes out behind this frame.
-                        from vaf.core.app_link.room import _client_line_id
+                        from vaf.core.app_link.room import client_line_id
                         await websocket.send_json({
                             "type": "chat_queued", "sessionId": str(session_id),
                             "turnId": _task.turn_id,
-                            "client_id": _client_line_id(cmd.get("client_id")),
+                            "client_id": client_line_id(cmd.get("client_id")),
                         })
                         try:
                             if is_debug_logging_enabled():
@@ -7953,6 +7955,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Ack to console only; do not push to chat UI (avoids duplicating user message as system "Queued input...")
                         file_info = f" [{len(files)} file(s)]" if files else ""
                         print(f"[WebUI] Queued input{file_info} for session {session_id}: {content[:50]}...")
+                    else:
+                        # Every `chat` is answered, by `chat_queued` or an error that names it: a
+                        # client that counts its messages would wait for this one for good.
+                        await websocket.send_json(error_frame(
+                            "invalid_command", "A message needs text or a file", command=type))
 
                 elif type == "learn_document_start":
                     # The learn button: start the batched learn job for ONE
@@ -10489,10 +10496,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # 4. Delegation -> normal main-agent task in this session. The engine
                         # DECIDED; the enqueue - the one external write - happens here.
                         _delegated = None
+                        _delegated_turn = None
                         if _outcome.delegate:
                             try:
                                 from vaf.core.task_queue import TaskQueue
-                                TaskQueue().add(
+                                _task_v = TaskQueue().add(
                                     session_id=_sid_t,
                                     input_text=_outcome.delegate,
                                     source="web",
@@ -10502,6 +10510,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     },
                                 )
                                 _delegated = _outcome.delegate
+                                _delegated_turn = getattr(_task_v, "turn_id", None)
                             except Exception as _dele:
                                 log("WebServer", f"voice_call delegation failed: {_dele}")
 
@@ -10558,6 +10567,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # VoiceCallLayer debug line; absent fields simply not shown.
                             "timings": timings_report(_outcome.marks, _tm_browser),
                         }
+                        if _delegated_turn:
+                            # The turn the task became, so the call tells its drop from that of
+                            # another message of the chat.
+                            _reply_payload["delegatedTurnId"] = _delegated_turn
                         if _reply_busy:
                             _reply_payload["tts_busy"] = True
                         await websocket.send_json(_reply_payload)
@@ -10936,8 +10949,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
             except json.JSONDecodeError:
                 # Not the frame (`read_command` parsed it): a handler's callee that decodes
-                # JSON of its own and fails keeps the socket open, as it always did.
-                pass
+                # JSON of its own and fails keeps the socket open, as it always did. A `chat`
+                # is answered here too (above, "Every `chat` is answered").
+                if cmd.get("type") == "chat":
+                    await websocket.send_json(error_frame(
+                        "failed", "The message could not be taken in; send it again",
+                        command=type))
                 
     except WebSocketDisconnect:
         manager.disconnect(websocket)

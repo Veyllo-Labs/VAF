@@ -677,8 +677,8 @@ after what it streamed, and the main answer is still delivered. That second pass
 the answer's own end, so it always sends exactly one end (`message_complete`) of its own: with
 what it streamed, or empty when it only called a tool, was stopped before it wrote anything or
 raised. A turn that ends before `chat_step` (a web message for a messenger's chat, an account
-without access, an error outside the turn's own handler) ends the same way, with one line
-saying why (`_close_unrun_turn`).
+without access, an error outside the turn's own handler) ends the same way, with one plain
+line saying why (`_close_unrun_turn`); an unexpected error's own text goes to the log only.
 The emergency loop breaker (ten tool calls in under five seconds) commits a note that names
 no internals. The empty retry's hard limit streams "Model Not Responding" and returns it
 uncommitted; an API provider that keeps answering empty never reaches it (measured: it ends

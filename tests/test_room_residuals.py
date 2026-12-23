@@ -455,7 +455,7 @@ def test_a_write_id_is_read_only_from_a_short_string(value, want):
     """The id a page names a write with is read only from a string of at most 64 characters;
     any other JSON value names nothing and is never turned into text. MUTATION: drop the type
     or the length check - red."""
-    assert app_room._client_line_id(value) == want
+    assert app_room.client_line_id(value) == want
 
 
 def test_the_sidebar_and_the_workspace_resolver_run_on_the_room_lane(ws_world, monkeypatch):

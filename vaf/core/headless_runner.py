@@ -2168,11 +2168,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
 
     _lifecycle(">>> ENTERING MAIN LOOP <<<")
     _loop_iteration_count = 0
+    # The queue task the last `get` handed out, for the handler at the end of a pass. Whether
+    # it still has to be ended is the task's own word (`left_queue`), so an error of the drain
+    # or a sweep ends no turn a second time.
+    taken = None
     while True:
         try:
-            # The queue task this pass took, for the handler at the end of the pass: never an
-            # earlier pass's, so an error of the drain or a sweep ends no turn.
-            taken = None
             _loop_iteration_count += 1
             if _loop_iteration_count <= 3:
                 _lifecycle(f"Main loop iteration {_loop_iteration_count}")
@@ -4686,8 +4687,15 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
             # A chat turn that got here never reached an exit of its own: its chat would wait
             # for an end, and stay in flight until this worker asked for the next task.
             if taken is not None and not getattr(taken, "left_queue", False):
-                _close_unrun_turn(taken, f"This message was not answered, an error ended it: {e}")
-                tq.task_done(task=taken)
+                # Neutral on purpose: the error can come after the answer was sent. Its own
+                # text stays in the log line above, it can name paths and internals.
+                _close_unrun_turn(taken, "An unexpected error ended this turn. If its answer is "
+                                         "missing, send the message again; the details are in "
+                                         "VAF's log.")
+                try:
+                    tq.task_done(task=taken)
+                except Exception as _done_err:
+                    print(f"[Headless] Turn not released after the error: {_done_err}")
             time.sleep(1)
         finally:
             # Every exit path of every lane, the early `continue`s included, ends with the

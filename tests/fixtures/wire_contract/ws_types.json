@@ -913,6 +913,7 @@
    "browser_state",
    "browser_step_update",
    "calendar_changed",
+   "chat_queued",
    "chat_wait",
    "clear_last_assistant",
    "coder_state",
@@ -1177,7 +1178,6 @@
    "workflows_list"
   ],
   "sent_without_a_handler": [
-   "chat_queued",
    "contact_reply_result",
    "skill_source",
    "speaker_enroll_aborted",

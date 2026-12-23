@@ -309,8 +309,7 @@ def _nesting(types: Mapping[str, Mapping[str, str]]) -> Mapping[str, Mapping[str
 # `workflow_run_state`, `chat_queued`, `chat_wait`, `document_preview_wait` and
 # `history_update`, `roomId` of
 # the four room frames), which no set holds (ROUTING_KEYS). A field added here is forwarded by
-# its reader (web/app/page.tsx, web/components/VoiceCallLayer.tsx for `voice_call_wait`, or
-# vaf/cli/tui_app/service_bridge.py for `chat_queued`) in
+# its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx for `voice_call_wait`) in
 # the same change (tests/test_frame_payload_fields.py fails until it is). The four waiting
 # places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`, `waited_ms`, built by
 # `_wait_place` in web_server.py) and add their own keys after it; `eta_ms` is null until the

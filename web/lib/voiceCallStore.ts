@@ -44,6 +44,9 @@ interface VoiceCallState {
   statusKey: string;
   /** running main-agent delegation, shown as substatus ('' = none) */
   mainTask: string;
+  /** the turn that task became in the chat ('' = none, or not known): the task is over when
+   *  THIS turn is dropped, not when another one of the chat is */
+  mainTurnId: string;
   muted: boolean;
   /** Noise-gate level (mean-frequency scale 0..255-ish): audio below it is
    *  IGNORED by the VAD (not recorded); the call-bar threshold marker sets
@@ -92,6 +95,7 @@ export const useVoiceCallStore = create<VoiceCallState>((set) => ({
   agentMode: 'idle',
   statusKey: 'connecting',
   mainTask: '',
+  mainTurnId: '',
   muted: false,
   gateLevel: loadGate(),
   hangupRequested: false,
@@ -102,10 +106,10 @@ export const useVoiceCallStore = create<VoiceCallState>((set) => ({
   start: () => set({
     active: true, closing: false, voiceReady: true, exclusive: false,
     loadingModel: false, seconds: 0, speaker: null, agentMode: 'idle',
-    statusKey: 'connecting', mainTask: '', muted: false, hangupRequested: false,
+    statusKey: 'connecting', mainTask: '', mainTurnId: '', muted: false, hangupRequested: false,
     wait: null, busyNotice: null, textReply: null,
   }),
-  stop: () => set({ active: false, closing: false, speaker: null, mainTask: '', hangupRequested: false,
+  stop: () => set({ active: false, closing: false, speaker: null, mainTask: '', mainTurnId: '', hangupRequested: false,
     wait: null, busyNotice: null, textReply: null }),
   tick: () => set((s) => ({ seconds: s.seconds + 1 })),
   set: (patch) => set(patch as VoiceCallState),

@@ -667,31 +667,45 @@ def test_only_an_empty_second_end_repeats():
         assert out is repeated, (last, turn, content)
 
 
-def _run_branches(path: Path, start: str, end: str, frames, known: str):
+def _run_branches(path: Path, start: str, end: str, frames, known: str, more: str = ""):
     """The `else if` branches of a /ws listener from `start` up to `end`, the file's own code
     transpiled and run on `frames`. Every name the code uses that `known` (a JS object
     expression) does not define is a function that records its call, so nothing the code does
-    to the page goes unseen. Returns, per frame, what was called, and `known`'s `state`."""
+    to the page goes unseen. `known` may use `m`, the exports of liveView.ts; `more` is source
+    of the file run before the branches (a function they call). A frame of a type `known`
+    names in `acts` runs that function instead of the branches: something the person does
+    between two frames. Returns, per frame, what was called, and `known`'s `state`."""
     src = path.read_text(encoding="utf-8")
     code = src[src.index(start):src.index(end)]
     script = (
         "const ts = require(process.argv[1]);"
         "const code = JSON.parse(process.argv[2]), frames = JSON.parse(process.argv[3]);"
-        "const js = ts.transpileModule('function handle(data: any) { if (false) {} ' + code + '}',"
-        " {compilerOptions: {target: ts.ScriptTarget.ES2019}}).outputText;"
+        "const js = ts.transpileModule(process.argv[4] + 'function handle(data: any) { if (false) {} '"
+        " + code + '}', {compilerOptions: {target: ts.ScriptTarget.ES2019}}).outputText;"
+        "const live = require('fs').readFileSync(process.argv[5], 'utf8');"
+        "const mod = {exports: {}}; new Function('module', 'exports', ts.transpileModule(live,"
+        " {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019}})"
+        ".outputText)(mod, mod.exports);"
+        "const m = mod.exports;"
         "let calls = [];"
         "const known = (" + known + ");"
         "const env = new Proxy(known, {"
         " has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),"
         " get: (t, k) => k === Symbol.unscopables ? undefined : k in t ? t[k]"
         "   : (...a) => { calls.push([k, ...a.map(x => typeof x === 'function' ? 'fn' : x)]); }});"
-        "const handle = new Function('env', 'with (env) {' + js + '; return handle; }')(env);"
-        "const out = frames.map(f => { calls = []; handle(f); return calls; });"
+        "const {handle, land} = new Function('env', 'with (env) {' + js +"
+        " '; return {handle: ' + (js.includes('function route(') ? 'route' : 'handle')"
+        " + ', land: () => landDropped()}; }')(env);"
+        "known.land = land;"
+        "const out = frames.map(f => { calls = [];"
+        " if (known.acts && known.acts[f.type]) known.acts[f.type](f); else handle(f);"
+        " return calls; });"
         "process.stdout.write(JSON.stringify({calls: out, state: known.state}));"
     )
     if shutil.which("node") is None or not _TS.is_dir():
         pytest.skip("node or web/node_modules/typescript is not installed")
-    res = subprocess.run(["node", "-e", script, str(_TS), json.dumps(code), json.dumps(frames)],
+    res = subprocess.run(["node", "-e", script, str(_TS), json.dumps(code), json.dumps(frames),
+                          more, str(LIVE)],
                          capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
     return json.loads(res.stdout)
@@ -700,47 +714,207 @@ def _run_branches(path: Path, start: str, end: str, frames, known: str):
 # What the page's two branches read; everything else they touch is recorded.
 _PAGE_KNOWN = """(() => {
   const state = {loading: {current: {"A": {isGenerating: true}, "B": {isGenerating: true}}},
-                 ended: {current: {}}, sounds: 0};
-  return {state, sessionLoadingStates: state.loading, lastEndedTurnRef: state.ended,
+                 ended: {current: {}}, sounds: 0, box: "", notices: []};
+  const turns = new m.ChatTurns(), box = {current: ""}, room = {current: null};
+  const images = {current: []};
+  const page = {state, sessionLoadingStates: state.loading, lastEndedTurnRef: state.ended,
+    // What the person and other frames do in between.
+    acts: {send: (f) => { turns.sent(f.sessionId, f.id, f.text); box.current = state.box = ""; },
+           type: (f) => { box.current = state.box = f.text; },
+           stage: () => { images.current = [{id: "i"}]; },
+           room: (f) => { room.current = f.open ? {} : null; if (!f.open) page.land(); },
+           stream: (f) => turns.frame("agent_message_update", f.sessionId, f.turnId),
+           open: (f) => { turns.opened(f.sessionId, f.active, new Set(f.turns)); page.land(); }},
+    chatTurnsRef: {current: turns}, restoreDropped: m.restoreDropped, roomViewRef: room,
+    inputValueRef: box, restoredTextRef: {current: null}, insertedSelectionsRef: {current: []},
+    setInput: (t) => { state.box = t; }, setDroppedNotice: (n) => { state.notices.push(n); },
+    attachedImagesRef: images, droppedNoticeTimerRef: {current: null},
+    setTimeout: () => 1, clearTimeout: () => undefined,
     currentSessionIdRef: {current: "A"}, console,
     messagesRef: {current: [{role: "assistant", content: "Shall I go on?"}]},
     parseThinkBlocks: (t) => ({answer: String(t)}),
-    repeatsTurnEnd: (last, turn, content) => typeof turn === 'string' && turn !== ''
-      && turn === last && !String(content ?? '').trim(),
+    repeatsTurnEnd: m.repeatsTurnEnd,
     completionSoundsRef: {current: new Set()},
     Audio: class { constructor() { state.sounds += 1; } addEventListener() {}
                    play() { return Promise.resolve(); } },
     configRef: {current: {tts_auto_speak: true, speech_tts_enabled: true}},
     playingMessageIdRef: {current: null}, loadingMessageIdRef: {current: null},
     wsSocketRef: {current: {send: (t) => { state.sent = [...(state.sent || []), t]; }}}};
+  return page;
 })()"""
 _PAGE_BRANCHES = ("else if (data.type === 'message_complete') {",
                   "else if (data.type === 'session_delete_result') {")
 
 
 def _page_frames_run(frames):
-    return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _PAGE_KNOWN)
+    """The branches with the page's own `landDropped`, which they call."""
+    land = _between(_page(), "    const landDropped = () => {", "\n    };\n") + "\n    };\n"
+    return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _PAGE_KNOWN, more=land)
 
 
-def test_a_dropped_turn_clears_what_waited_and_nothing_else():
+def _left(sid, turn, dropped=True):
+    return {"type": "turn_left_queue", "sessionId": sid, "turnId": turn, "dropped": dropped}
+
+
+def _sent(sid, turn, text):
+    """This tab sends a message and the server answers it with its turn."""
+    return [{"type": "send", "sessionId": sid, "id": f"id-{turn}", "text": text},
+            {"type": "chat_queued", "sessionId": sid, "client_id": f"id-{turn}", "turnId": turn}]
+
+
+def _end(sid, turn, content):
+    return {"type": "message_complete", "sessionId": sid, "turnId": turn, "content": content}
+
+
+_QUIET = {"loading": False, "isGenerating": False, "statusMessage": "", "loadingMessageId": None}
+
+
+def test_a_dropped_turn_clears_what_waited_and_says_so():
     """The page's own branch: a dropped turn of the open chat clears its place, its kept state,
-    the loader and the stop button; one of another chat clears that chat's place and state; no
-    bubble, sound, speech, reaction or unread mark for either. A turn that ran (`dropped`
-    false) changes nothing: the person may have sent the next message by then. MUTATIONS:
-    clear on `dropped` false - red; add a `setMessages` or `setUnreadSessions` - red; drop
-    `setIsGenerating` - red."""
-    out = _page_frames_run([
-        {"type": "turn_left_queue", "sessionId": "A", "turnId": "t1", "dropped": False},
-        {"type": "turn_left_queue", "sessionId": "B", "turnId": "t2", "dropped": True},
-        {"type": "turn_left_queue", "sessionId": "A", "turnId": "t3", "dropped": True}])
+    the loader and the stop button, and the person is told; one of another chat clears that
+    chat's place and state and says nothing here; no bubble, sound, speech, reaction or unread
+    mark for either. A turn that ran (`dropped` false) changes and says nothing: the person
+    may have sent the next message by then. MUTATIONS: act on `dropped` false - red; add a
+    `setMessages` or `setUnreadSessions` - red; drop `setIsGenerating` - red; drop the
+    notice - red."""
+    out = _page_frames_run([_left("A", "t1", dropped=False), _left("B", "t2"), _left("A", "t3")])
     ran, other, here = out["calls"]
     assert ran == []
     assert other == [["clearChatWait", "B"]]
     assert here == [["clearChatWait", "A"], ["setLoading", False], ["setIsGenerating", False]]
-    quiet = {"loading": False, "isGenerating": False, "statusMessage": "",
-             "loadingMessageId": None}
-    assert out["state"]["loading"]["current"] == {"A": quiet, "B": quiet}
-    assert out["state"]["sounds"] == 0 and "sent" not in out["state"]
+    state = out["state"]
+    assert state["loading"]["current"] == {"A": _QUIET, "B": _QUIET}
+    assert state["notices"] == ["send_again"] and state["box"] == ""
+    assert state["sounds"] == 0 and "sent" not in state
+
+
+def test_a_drop_leaves_the_running_turn_its_stop_button():
+    """Not every drop stops the chat (a removed app device takes only its own waiting turns):
+    while another turn is seen running, or another message of this tab still waits, the
+    loader and the stop button stay, and go with the last of them. MUTATION: clear on every
+    drop - red."""
+    stream = {"type": "stream", "sessionId": "A", "turnId": "t1"}
+    out = _page_frames_run([stream, _left("A", "t2"), _end("A", "t1", "Done.")])
+    assert out["calls"][1] == [["clearChatWait", "A"]]
+    assert ["setIsGenerating", False] in out["calls"][2]
+    out = _page_frames_run([*_sent("A", "t1", "one"), *_sent("A", "t2", "two"), _left("A", "t2")])
+    assert out["calls"][4] == [["clearChatWait", "A"], ["setSuggestion", ""]]
+    # The turn that ran has left: a late frame of it starts nothing.
+    out = _page_frames_run([stream, _left("A", "t1", dropped=False), stream, _left("A", "t2")])
+    assert ["setIsGenerating", False] in out["calls"][3]
+
+
+def test_the_dropped_text_goes_back_into_an_empty_box():
+    """The server stores a message only with its answer, so the text of a dropped one is in this
+    tab alone. It goes back into the message box, several in the order they were sent with a
+    blank line between them, and the notice says so. A turn that ran gives nothing back.
+    MUTATIONS: do not restore - red; restore on `dropped` false - red; join without the blank
+    line - red."""
+    out = _page_frames_run([*_sent("A", "t1", "first"), *_sent("A", "t2", "second\nline"),
+                            *_sent("A", "t3", "third"), _left("A", "t1", dropped=False),
+                            _left("A", "t2"), _left("A", "t3")])
+    assert out["state"]["box"] == "second\nline\n\nthird"
+    assert out["state"]["notices"] == ["restored", "restored"]
+
+
+@pytest.mark.parametrize("between", ["typed", "typed after the first came back", "an image"])
+def test_the_dropped_text_never_touches_what_the_person_writes(between):
+    """Something typed, a text that came back and was edited, or an image staged for the next
+    message: the box stays as it is, and the notice asks to send again. MUTATIONS: append to a
+    box that is not empty - red; look at the text alone - red (the image)."""
+    typed = {"type": "type", "text": "my own words"}
+    frames = [*_sent("A", "t1", "one"), *_sent("A", "t2", "two")]
+    if between == "typed":
+        out = _page_frames_run([*frames, typed, _left("A", "t1"), _left("A", "t2")])
+        assert out["state"]["box"] == "my own words"
+        assert out["state"]["notices"] == ["send_again", "send_again"]
+    elif between == "an image":
+        out = _page_frames_run([*frames, {"type": "stage"}, _left("A", "t1")])
+        assert out["state"]["box"] == "" and out["state"]["notices"] == ["send_again"]
+    else:
+        edited = {"type": "type", "text": "one, but better"}
+        out = _page_frames_run([*frames, _left("A", "t1"), edited, _left("A", "t2")])
+        assert out["state"]["box"] == "one, but better"
+        assert out["state"]["notices"] == ["restored", "send_again"]
+
+
+def test_a_drop_behind_an_open_room_waits_for_the_chat():
+    """A room stands over the chat, and the message box is the room's: nothing is put into it
+    and nothing is said there; both happen when the chat is back. MUTATION: drop the room
+    check in `landDropped` - red."""
+    room = {"type": "room", "open": True}
+    held = _page_frames_run([*_sent("A", "t1", "for the chat"), room, _left("A", "t1")])
+    assert held["state"]["box"] == "" and held["state"]["notices"] == []
+    back = _page_frames_run([*_sent("A", "t1", "for the chat"), room, _left("A", "t1"),
+                             {"type": "room", "open": False}])
+    assert back["state"]["box"] == "for the chat" and back["state"]["notices"] == ["restored"]
+
+
+def test_a_drop_while_another_chat_was_open_is_found_on_return():
+    """The server tells a drop only to the connections showing the chat. Back in the chat, with
+    nothing of it running, a message whose turn the transcript does not name was dropped; one
+    it names ran. While something of the chat still runs, the missing one is in doubt: it is
+    not told and holds no loader, and is told on a later return. MUTATIONS: ignore the
+    transcript - red; tell it while the chat is active - red; let it hold the loader - red."""
+    def _back(active, turns):
+        return {"type": "open", "sessionId": "A", "active": active, "turns": turns}
+    sent = [*_sent("A", "t1", "ran"), *_sent("A", "t2", "lost")]
+    out = _page_frames_run([*sent, _back(False, ["t1"])])
+    assert out["state"]["box"] == "lost" and out["state"]["notices"] == ["restored"]
+    out = _page_frames_run([*sent, _back(True, ["t1"]), _end("A", "t1", "Done.")])
+    assert out["state"]["box"] == "" and out["state"]["notices"] == []
+    assert ["setIsGenerating", False] in out["calls"][5]
+    out = _page_frames_run([*sent, _back(True, ["t1"]), _end("A", "t1", "Done."),
+                            _back(False, ["t1"])])
+    assert out["state"]["box"] == "lost"
+
+
+def test_the_end_of_one_turn_is_not_the_end_of_the_next_message():
+    """The answer ended, the person sent the next message, and only then the first turn ends a
+    second time (its correction called a tool): the new message keeps its loader and its stop
+    button until its own turn ends. A refused message holds nothing. MEASURED BEFORE: the
+    second end took them. MUTATION: clear them on every end - red."""
+    out = _page_frames_run([*_sent("A", "t1", "one"), _end("A", "t1", "On it."),
+                            *_sent("A", "t2", "two"), _end("A", "t1", ""), _end("A", "t2", "Yes.")])
+    def _set(calls):
+        return [c for c in calls if c[0] in ("clearChatWait", "setLoading", "setIsGenerating")]
+    done = [["clearChatWait", "A"], ["setLoading", False], ["setIsGenerating", False]]
+    assert _set(out["calls"][2]) == done
+    assert _set(out["calls"][5]) == [["setLoading", True], ["setIsGenerating", True]]
+    assert _set(out["calls"][6]) == done
+    assert out["state"]["loading"]["current"]["A"] == _QUIET
+    turns = """(() => { const t = new m.ChatTurns();
+        t.sent('A', 'x', 'refused'); t.sent('A', 'y', 'taken'); t.refused(); t.answered('y', 't9');
+        const waits = t.waits('A'); t.left('A', 't9', true);
+        return [waits, t.waits('A'), t.takeDropped('A'), t.takeDropped('A') ?? null]; })()"""
+    assert _run(LIVE, turns) == [True, False, {"texts": ["taken"]}, None]
+
+
+def test_a_turn_that_left_without_naming_its_end_frees_the_chat():
+    """The end of this tab's turn named another turn (a turn that failed before it was bound),
+    so the message still counted: the turn's departure, which names it, clears the loader. A
+    drop's notice is not said for it. MUTATION: act on dropped turns alone - red."""
+    out = _page_frames_run([*_sent("A", "t1", "one"), _end("A", "t0", ""),
+                            _left("A", "t1", dropped=False)])
+    assert ["setIsGenerating", True] in out["calls"][2]
+    assert out["calls"][3] == [["clearChatWait", "A"], ["setLoading", False],
+                               ["setIsGenerating", False]]
+    assert out["state"]["notices"] == [] and out["state"]["box"] == ""
+
+
+def test_the_wiring_of_the_messages_ids():
+    """Every `chat` the page sends is named, the answers and refusals reach the bookkeeping, and
+    a closed socket forgets it. MUTATION: send one without `client_id` - red."""
+    src = _page()
+    sends = src.count("type: 'chat',")
+    assert sends == 3 and src.count("client_id: nameMessage(") == sends
+    assert "chatTurnsRef.current.sent(chatId, clientId, text);" in src
+    assert "if (answers === 'chat') chatTurnsRef.current.refused();" in src
+    closed = _between(src, "const forgetSocketAnswers = () => {", "const droppedSave")
+    assert "chatTurnsRef.current.clear();" in closed
+    hist = _between(src, "else if (data.type === 'history_update')", "if (!isActive && !hadLocalGenerating)")
+    assert hist.index("swapComposer(") < hist.index("landDropped();"), "restored, then swapped away"
+    assert "{droppedNotice && !roomView && (" in src
 
 
 def test_a_repeated_empty_end_is_no_new_reply():
@@ -749,8 +923,6 @@ def test_a_repeated_empty_end_is_no_new_reply():
     that is not open the answer marks it unread and the repeated end does not. MUTATIONS: sound
     on every end - red; mark unread on every end - red; treat a first empty end as repeated -
     red."""
-    def _end(sid, turn, content):
-        return {"type": "message_complete", "sessionId": sid, "turnId": turn, "content": content}
     out = _page_frames_run([_end("A", "t1", "Shall I go on?"), _end("A", "t1", "")])
     first, repeated = [[c[0] for c in calls] for calls in out["calls"]]
     assert "fireAgentReaction" in first and "fireAgentReaction" not in repeated
@@ -774,24 +946,59 @@ def test_the_page_uses_the_rule_and_lets_the_frame_through():
     assert "data.type === 'turn_left_queue' ||" in allowed
 
 
-def test_a_live_call_forgets_a_dropped_task_and_says_nothing():
-    """The call's own branch: a dropped turn of the call's chat clears the delegated task and
-    speaks nothing; one of another chat, or a turn that ran, changes nothing. MUTATIONS: drop
-    the branch - red; call `speakServerText` in it - red; drop the chat check - red."""
-    known = """(() => {
-      const state = {mainTask: "book a table"};
-      return {state, callSessionRef: {current: "A"}, useVoiceCallStore: {getState: () => ({
-        mainTask: state.mainTask, set: (v) => Object.assign(state, v)})}};
-    })()"""
+_CALL_KNOWN = """(() => {
+  const state = {mainTask: "book a table", mainTurnId: "t1"};
+  return {state, callSessionRef: {current: "A"}, leftTurnsRef: {current: new Map()},
+    t: (k) => k, sessionId: "A", holdLoopRef: {current: false}, recorderRef: {current: null},
+    playAgentAudio: (_audio, done) => done(), useVoiceCallStore: {getState: () => ({
+      mainTask: state.mainTask, mainTurnId: state.mainTurnId,
+      set: (v) => Object.assign(state, v)})}};
+})()"""
+
+
+def test_a_live_call_says_that_its_task_was_dropped():
+    """The call's own branch: the task it handed over is dropped, so nothing waits for it and
+    the agent, who said it would do it, says that it will not. Another message of the chat
+    that is dropped, a drop in another chat and a turn that ran change nothing. MUTATIONS:
+    drop the branch - red; clear on any drop of the chat - red; drop the chat check - red;
+    say nothing - red."""
     branch = ("else if (data.type === 'turn_left_queue') {",
               "else if (data.type === 'agent_message_append' && data.role !== 'user') {")
+    busy = {"mainTask": "book a table", "mainTurnId": "t1"}
+    kept = _run_branches(CALL, *branch, [_left("B", "t1"), _left("A", "t1", dropped=False),
+                                         _left("A", "t2")], _CALL_KNOWN)
+    assert kept == {"calls": [[], [], []], "state": busy}
+    gone = _run_branches(CALL, *branch, [_left("A", "t1")], _CALL_KNOWN)
+    assert gone == {"calls": [[["speakServerText", "taskDropped"]]],
+                    "state": {"mainTask": "", "mainTurnId": ""}}
 
-    def _frame(sid, dropped):
-        return {"type": "turn_left_queue", "sessionId": sid, "turnId": "t1", "dropped": dropped}
-    kept = _run_branches(CALL, *branch, [_frame("B", True), _frame("A", False)], known)
-    assert kept == {"calls": [[], []], "state": {"mainTask": "book a table"}}
-    gone = _run_branches(CALL, *branch, [_frame("A", True)], known)
-    assert gone == {"calls": [[]], "state": {"mainTask": ""}}
+
+@pytest.mark.parametrize("left", [None, True, False])
+def test_a_task_that_ended_before_its_reply_was_spoken(left):
+    """The reply that names the task is sent once its voice is ready; by then the task can have
+    been dropped, or be done. A dropped one is said after the reply, and neither is waited for.
+    MUTATION: set `mainTask` whatever became of the turn - red."""
+    branch = ("else if (data.type === 'turn_left_queue') {",
+              "else if (data.type === 'agent_message_append' && data.role !== 'user') {")
+    reply = _between(CALL.read_text(encoding="utf-8"), "if (data.type === 'voice_call_reply') {",
+                     "else if (data.type === 'voice_call_started') {")
+    code = CALL.read_text(encoding="utf-8")
+    assert reply in code
+    frames = ([] if left is None else [_left("A", "t7", dropped=left)]) + [
+        {"type": "reply", "reply": "I will do it.", "audio": "b64", "delegated": "call the hotel",
+         "delegatedTurnId": "t7"}]
+    known = _CALL_KNOWN.replace('mainTask: "book a table", mainTurnId: "t1"',
+                                'mainTask: "", mainTurnId: ""')
+    known = known.replace("t: (k) => k,", "t: (k) => k, acts: null,")
+    more = "function onReply(data: any) {" + reply[reply.index("{") + 1:].rstrip()[:-1] + "}\n"
+    # The reply's branch runs as a function of its own, behind the frames of the other branch.
+    out = _run_branches(CALL, *branch, frames, known, more=more + (
+        "function route(data: any) { return data.type === 'reply' ? onReply(data) : handle(data); }\n"))
+    said = [c for calls in out["calls"] for c in calls if c[0] == "speakServerText"]
+    assert said == ([["speakServerText", "taskDropped"]] if left else [])
+    waits = {"mainTask": "call the hotel", "mainTurnId": "t7"}
+    assert {k: out["state"][k] for k in waits} == (waits if left is None
+                                                   else {"mainTask": "", "mainTurnId": ""})
 
 
 def test_a_deleted_chat_keeps_no_running_flag():
@@ -1143,7 +1350,7 @@ def test_the_artifact_word_follows_the_save():
     assert "} else if (target.sessionId && sessionSubAgentStates.current[target.sessionId]) {" in mark
     assert "sessionSubAgentStates.current[target.sessionId] = { ...kept, artifactStatus: target.state };" in mark
     branch = _between(src, "else if (data.type === 'error') {", "if (code === 'room_rate') {")
-    assert "if ((data.command as ClientFrameType | undefined) === 'artifact_edit') {" in branch
+    assert "if (answers === 'artifact_edit') {" in branch
     assert "const failed = artifactRefusalChat(data.sessionId, currentSessionIdRef.current);" in branch
     assert ("if (failed.inOpenChat) {\n                            setSubAgentState(prev => prev.artifactStatus === 'saving'\n"
             "                                ? { ...prev, artifactStatus: 'not_saved' } : prev);") in branch

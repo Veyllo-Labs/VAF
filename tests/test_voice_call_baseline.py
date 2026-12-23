@@ -29,7 +29,9 @@ external calls (TaskQueue.add, speaker_confirm.maybe_request_confirmation).
 REGENERATED once, deliberately (2026-08-13): the history-cap normalization
 (one 800-char cap in _history_add instead of the grown 200/400/uncapped mix) is a
 real behavior change, so the literal was re-measured against the CURRENT handler -
-from that change on, this baseline freezes the normalized contract.
+from that change on, this baseline freezes the normalized contract. Re-measured for one
+scenario since: the reply that hands a task over names the turn it became
+(`delegatedTurnId`), so the call can tell that task's drop from another message's.
 
 DELIBERATELY NOT MEASURED, so the list does not read as complete: greeting audio
 bytes; real STT/LLM/ONNX behavior (tests/test_voice_agent.py owns that); the
@@ -43,6 +45,7 @@ import asyncio
 import io
 import json
 import struct
+import types
 import wave
 from typing import Any, Dict, List, Optional
 
@@ -233,7 +236,7 @@ def voice_env(monkeypatch, tmp_path):
     def rec_add(self, session_id=None, input_text=None, **kw):
         env["tq_calls"].append({"session_id": session_id,
                                 "input_text": input_text, **kw})
-        return "task-1"
+        return types.SimpleNamespace(turn_id="turn-1")
 
     monkeypatch.setattr(TaskQueue, "add", rec_add)
 
@@ -541,6 +544,7 @@ VOICE_BASELINE = {'addressee_clarify': {'confirms': 0,
                           ('voice_call_reply',
                            ('audio',
                             'delegated',
+                            'delegatedTurnId',
                             'reply',
                             'speaker_label',
                             'timings',

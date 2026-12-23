@@ -106,6 +106,10 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
     // belong to the origin chat (live incident: switching chats mid-call
     // routed the call into the newly opened chat).
     const callSessionRef = useRef<string | null>(null);
+    // The turns of the call's chat that left the queue (true: dropped before they ran): the
+    // reply that names a delegated task is sent once its voice is ready, and by then the task
+    // can be over. Bounded, newest last.
+    const leftTurnsRef = useRef<Map<string, boolean>>(new Map());
     // Server-side semantic endpointing (opt-in, voice_call_started.server_endpoint):
     // an AudioWorklet taps the mic as 16 kHz PCM chunks so the server can PROPOSE the
     // turn end from prosody. serverEndpointRef arms the lane; endpointStopRef holds
@@ -634,8 +638,12 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 // conversation lives in audio. Only a DELEGATION appears, on
                 // the right side, as the voice agent's message to the main
                 // agent - that is what actually entered the session.
+                const taskTurn = typeof data.delegatedTurnId === 'string' ? data.delegatedTurnId : '';
+                const taskLeft = leftTurnsRef.current.get(taskTurn);
                 if (data.delegated) {
-                    useVoiceCallStore.getState().set({ mainTask: data.delegated });
+                    if (taskLeft === undefined) {
+                        useVoiceCallStore.getState().set({ mainTask: data.delegated, mainTurnId: taskTurn });
+                    }
                     // Bare task text: the red-bordered bubble + "voice agent"
                     // tag next to the timestamp identify the sender. Only
                     // render locally when the ORIGIN chat is on screen - the
@@ -655,7 +663,12 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                         discardNextRef.current = true;
                         try { recNow.stop(); } catch { /* noop */ }
                     }
-                    playAgentAudio(data.audio, () => { holdLoopRef.current = false; later(listenLoop, 300); });
+                    playAgentAudio(data.audio, () => {
+                        holdLoopRef.current = false;
+                        if (taskLeft === true) speakServerText(t('taskDropped')); else later(listenLoop, 300);
+                    });
+                } else if (taskLeft === true) {
+                    speakServerText(t('taskDropped'));
                 } else {
                     later(listenLoop, 600);
                 }
@@ -723,7 +736,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 // mute UI on so the user sees WHY the agent is not
                 // listening. The result callback clears it as usual.
                 if (data.error === 'busy_local' && !useVoiceCallStore.getState().mainTask) {
-                    useVoiceCallStore.getState().set({ mainTask: t('backgroundWork') });
+                    useVoiceCallStore.getState().set({ mainTask: t('backgroundWork'), mainTurnId: '' });
                 }
                 // no_speech and friends: just keep listening
                 later(listenLoop, 500);
@@ -742,17 +755,23 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 // are filtered in speakServerText; the pending-task belt is cleared
                 // when its result arrives.
                 if (!callSessionRef.current || String(data.sessionId || '') !== callSessionRef.current) return;
-                if (useVoiceCallStore.getState().mainTask) useVoiceCallStore.getState().set({ mainTask: '' });
+                if (useVoiceCallStore.getState().mainTask) useVoiceCallStore.getState().set({ mainTask: '', mainTurnId: '' });
                 speakServerText(String(data.content || ''));
             }
             else if (data.type === 'turn_left_queue') {
                 // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS).
-                // A Stop took a waiting turn of the call's chat out of the line: the task
-                // delegated to it never runs, so nothing waits for it any more, and nothing is
-                // spoken. `dropped` false is a turn that ended, which message_complete told.
-                if (data.dropped !== true) return;
+                // The task this call handed over was taken out of the line before it ran: the
+                // agent said it would do it, so it says that it will not. By the turn, because
+                // another message of the chat can be dropped while the task runs. `dropped`
+                // false is a turn that ended, which message_complete told.
                 if (!callSessionRef.current || String(data.sessionId || '') !== callSessionRef.current) return;
-                if (useVoiceCallStore.getState().mainTask) useVoiceCallStore.getState().set({ mainTask: '' });
+                const turnId = data.turnId ?? '';
+                if (!turnId) return;
+                leftTurnsRef.current.set(turnId, data.dropped === true);
+                if (leftTurnsRef.current.size > 32) leftTurnsRef.current.delete(leftTurnsRef.current.keys().next().value as string);
+                if (data.dropped !== true || useVoiceCallStore.getState().mainTurnId !== turnId) return;
+                useVoiceCallStore.getState().set({ mainTask: '', mainTurnId: '' });
+                speakServerText(t('taskDropped'));
             }
             else if (data.type === 'agent_message_append' && data.role !== 'user') {
                 // Proactive / automation / reminder messages appended to the session

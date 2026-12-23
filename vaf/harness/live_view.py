@@ -384,8 +384,10 @@ class LiveViewLedger:
             if not chat.entries and not chat.prompts:
                 return
             tid = event.get("turnId") or chat.turn_id or ""
-            # At the end of the record: a second completion of the turn (the guard path sends
-            # one after a corrected update) must stay the last word.
+            # At the end of the record: a second completion of the turn (the correction pass
+            # ends the turn again) must stay the last word. It replaces the first one's entry,
+            # also when it is empty (the pass only called a tool): the answer's text is in the
+            # turn's `agent_message_update` entries, the end only says that the turn is over.
             chat.put(("end", str(tid)), _Entry(TURN, _cap(event), now, ENTRY_TTL, R_STATE),
                      to_end=True)
             chat.last_turn_key = None

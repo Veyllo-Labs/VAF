@@ -221,7 +221,8 @@ remove or change a route, a request or response model or a message type on purpo
    means it may be null: read it as `data.<field>?.<key>`. TS18048 on a list field, or on a
    nested field of a shape, means it may be absent: read a list field as
    `(data.<field> ?? [])`, and a list inside one element (`m`, one history message of
-   `data.messages`) as `m.<field>?.[0]`.
+   `data.messages`) as `(m.<field> ?? [])`; `m.<field>?.[0]` reads only its first item, for a
+   reader that wants just that one.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type

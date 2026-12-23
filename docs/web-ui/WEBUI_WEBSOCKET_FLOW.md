@@ -358,7 +358,8 @@ name the snapshot's digest.
   field an object of its shape or null, or for a list a `ShapeObject<'<shape>'>[]`) and an
   `UndeclaredFrame` for every other registered type, open to any field. Inside a shape
   (`ShapeObject<'<shape>'>`) a plain field is a `WireValue` and a nested field may be absent,
-  so a read into it is written with `?.` (`m.images?.[0]`). The three listeners type
+  so a read into it is guarded: `(m.images ?? [])` for the whole list, `m.images?.[0]` only
+  for its first item. The three listeners type
   their frame with it (`page.tsx`'s `handleFrame`, which also takes the page's own `replay`
   marker, and the two voice listeners). The check is the compiler's, at build time, not at
   runtime: `JSON.parse` validates nothing, and a frame arrives as VAF sent it. For a declared

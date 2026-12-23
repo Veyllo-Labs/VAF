@@ -547,10 +547,10 @@ name the snapshot's digest.
   `_projected_image`, a file chip by `_file_chip`), the functions that lay out the transcript
   (`_history_projection`, `_expand_turn_rounds`, `_attach_created_files`) are pinned as
   building no element of their own, the live record's prompts as keeping their shape, and the
-  page's element rebuild (`historyMessage`) and the terminal's transcript replay as reading
-  only declared fields, the page every one. The nested shapes of the room frames are not
-  declared: their writers copy or merge dicts (`dict(entry)`, `setdefault`, a computed key)
-  whose keys a guard cannot read. The one live view left undeclared is
+  readers: the page's element rebuild (`historyMessage`) reading every declared field and no
+  other, the terminal's transcript replay only declared ones. The nested shapes of the room
+  frames are not declared: their writers copy or merge dicts (`dict(entry)`, `setdefault`, a
+  computed key) whose keys a guard cannot read. The one live view left undeclared is
   `browser_interactive_state`: its payload is also the lease manager's return value of a start
   or a stop, which the server spreads into its direct reply, so no call site holds its
   literal. Every other type's fields are described here, not declared: their producers pass

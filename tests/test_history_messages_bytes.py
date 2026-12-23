@@ -28,9 +28,10 @@ SCOPE = "ab12cd34"
 
 def _session(sid: str = SID) -> Session:
     """One chat that reaches every writer of an element: images of every stored form, a turn
-    laid out per round (the second round without text), a proactive bubble, tool cards by
-    top-level and by metadata name, a bounded run's abort, a context row, and created files
-    on a named turn, an unnamed turn (twice, the dedup), no turn, an unknown turn and junk."""
+    laid out per round (the second round without text), a proactive bubble, an app agent's
+    request (a user message with a kind and an image), tool cards by top-level and by metadata
+    name, a bounded run's abort, a context row, and created files on a named turn, an unnamed
+    turn (twice, the dedup), no turn, an unknown turn and junk."""
     s = Session(id=sid, name="Chat")
     s.metadata["user_scope_id"] = SCOPE
     s.messages = [
@@ -57,6 +58,12 @@ def _session(sid: str = SID) -> Session:
         Message(role="assistant", content="I had a thought.", timestamp="2026-03-01T11:00:00",
                 kind="thinking"),
         Message(role="user", content="and now?", timestamp="2026-03-01T12:00:00"),
+        # A request the agent of the person's app wrote: a user message with a kind and an
+        # image, the one element that carries both.
+        Message(role="user", content="from the app", timestamp="2026-03-01T12:00:01",
+                kind="app_agent",
+                metadata={"images": [{"path": "/home/user/app shot.png",
+                                      "name": "app shot.png"}]}),
         Message(role="assistant", content="Now this.", timestamp="2026-03-01T12:00:05",
                 metadata={TURN_ID_KEY: "t2"}),
         Message(role="tool", content="[VAF_TOOL_STOPPED] stopped", timestamp="2026-03-01T12:00:06",
@@ -138,8 +145,11 @@ EXPECTED = {
         '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
         '{"role": "assistant", "content": "I had a thought.", '
         '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
-        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "assistant", '
-        '"content": "Now this.", "timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
+        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "user", '
+        '"content": "from the app", "timestamp": "2026-03-01T12:00:01", "kind": "app_agent", '
+        '"images": [{"url": "/api/file?path=/home/user/app%20shot.png", '
+        '"name": "app shot.png"}]}, {"role": "assistant", "content": "Now this.", '
+        '"timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
         '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
         '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
         '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
@@ -162,8 +172,11 @@ EXPECTED = {
         '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
         '{"role": "assistant", "content": "I had a thought.", '
         '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
-        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "assistant", '
-        '"content": "Now this.", "timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
+        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "user", '
+        '"content": "from the app", "timestamp": "2026-03-01T12:00:01", "kind": "app_agent", '
+        '"images": [{"url": "/api/file?path=/home/user/app%20shot.png", '
+        '"name": "app shot.png"}]}, {"role": "assistant", "content": "Now this.", '
+        '"timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
         '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
         '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
         '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
@@ -171,34 +184,6 @@ EXPECTED = {
         '"toolStatus": "unknown"}, {"role": "system", "content": "context row", '
         '"timestamp": "2026-03-01T12:00:07"}, {"role": "user", '
         '"content": "User replied: yes please", "timestamp": "2026-03-01T13:00:00"}]'
-    ),
-    'thinking_live': (
-        '{"type": "history_update", "messages": [{"role": "user", "content": "look", '
-        '"timestamp": "2026-03-01T10:00:00", '
-        '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
-        '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
-        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
-        '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
-        '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
-        '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
-        '"toolStatus": "completed"}, {"role": "tool", "content": "", '
-        '"timestamp": "2026-03-01T10:00:03", "toolName": "bash", "toolId": "c2", '
-        '"toolStatus": "error"}, {"role": "assistant", "content": "All done.", '
-        '"timestamp": "2026-03-01T10:00:09.002000", "round": 3, "roundAnswer": true, '
-        '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
-        '{"role": "assistant", "content": "I had a thought.", '
-        '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
-        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "assistant", '
-        '"content": "Now this.", "timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
-        '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
-        '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
-        '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
-        '"timestamp": "2026-03-01T12:00:06", "toolName": "web_fetch", "toolId": "c3", '
-        '"toolStatus": "unknown"}, {"role": "system", "content": "context row", '
-        '"timestamp": "2026-03-01T12:00:07"}, {"role": "user", "content": "User replied: yes", '
-        '"timestamp": "2026-03-01T13:00:00"}, {"role": "user", "content": "queued q", '
-        '"timestamp": "2026-03-01T14:00:00", "turnId": "t9"}], "sessionId": "thinking_abc", '
-        '"isActive": true, "currentStatus": "working", "chatWait": null, "live": true}'
     ),
     'live': (
         '{"type": "history_update", "messages": [{"role": "user", "content": "look", '
@@ -216,8 +201,11 @@ EXPECTED = {
         '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
         '{"role": "assistant", "content": "I had a thought.", '
         '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
-        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "assistant", '
-        '"content": "Now this.", "timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
+        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "user", '
+        '"content": "from the app", "timestamp": "2026-03-01T12:00:01", "kind": "app_agent", '
+        '"images": [{"url": "/api/file?path=/home/user/app%20shot.png", '
+        '"name": "app shot.png"}]}, {"role": "assistant", "content": "Now this.", '
+        '"timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
         '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
         '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
         '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
@@ -244,8 +232,11 @@ EXPECTED = {
         '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
         '{"role": "assistant", "content": "I had a thought.", '
         '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
-        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "assistant", '
-        '"content": "Now this.", "timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
+        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "user", '
+        '"content": "from the app", "timestamp": "2026-03-01T12:00:01", "kind": "app_agent", '
+        '"images": [{"url": "/api/file?path=/home/user/app%20shot.png", '
+        '"name": "app shot.png"}]}, {"role": "assistant", "content": "Now this.", '
+        '"timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
         '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
         '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
         '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
@@ -255,6 +246,37 @@ EXPECTED = {
         '"timestamp": "2026-03-01T14:00:00", "images": [{"url": "/api/file?path=/w/p.png", '
         '"name": "p.png"}], "turnId": "t9"}], "sessionId": "web-chat-0001", "isActive": true, '
         '"currentStatus": "working", "chatWait": null, "live": true, "autoLoad": true}'
+    ),
+    'thinking_live': (
+        '{"type": "history_update", "messages": [{"role": "user", "content": "look", '
+        '"timestamp": "2026-03-01T10:00:00", '
+        '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
+        '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
+        '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
+        '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
+        '"toolStatus": "completed"}, {"role": "tool", "content": "", '
+        '"timestamp": "2026-03-01T10:00:03", "toolName": "bash", "toolId": "c2", '
+        '"toolStatus": "error"}, {"role": "assistant", "content": "All done.", '
+        '"timestamp": "2026-03-01T10:00:09.002000", "round": 3, "roundAnswer": true, '
+        '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
+        '{"role": "assistant", "content": "I had a thought.", '
+        '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
+        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "user", '
+        '"content": "from the app", "timestamp": "2026-03-01T12:00:01", "kind": "app_agent", '
+        '"images": [{"url": "/api/file?path=/home/user/app%20shot.png", '
+        '"name": "app shot.png"}]}, {"role": "assistant", "content": "Now this.", '
+        '"timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
+        '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
+        '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
+        '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
+        '"timestamp": "2026-03-01T12:00:06", "toolName": "web_fetch", "toolId": "c3", '
+        '"toolStatus": "unknown"}, {"role": "system", "content": "context row", '
+        '"timestamp": "2026-03-01T12:00:07"}, {"role": "user", "content": "User replied: yes", '
+        '"timestamp": "2026-03-01T13:00:00"}, {"role": "user", "content": "queued q", '
+        '"timestamp": "2026-03-01T14:00:00", "turnId": "t9"}], "sessionId": "thinking_abc", '
+        '"isActive": true, "currentStatus": "working", "chatWait": null, "live": true}'
     ),
     'prompt': (
         '{"role": "user", "content": "plain", "timestamp": "2026-03-01T15:00:00"}'
@@ -289,7 +311,8 @@ def test_the_history_messages_keep_their_bytes(rendered, case: str) -> None:
     """MUTATIONS: store `toolId` before `purpose` in `_file_chip` - chip_full, projection,
     thinking and both live cases red; `out.extend(prompts)` before the thinking block -
     thinking_live red; put `images` before `timestamp` in `_prompt_entry` - prompt_images and
-    both live cases red."""
+    both live cases red; store `images` before `kind` in `_stored_entry` - projection,
+    thinking, both live cases and thinking_live red."""
     assert rendered[case] == EXPECTED[case]
 
 

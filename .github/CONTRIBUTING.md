@@ -209,15 +209,19 @@ remove or change a route, a request or response model or a message type on purpo
    list goes into `SHAPE_NESTED` the same way. The page's listeners type their frames from the
    registry, so the web build names what is missing. TS2339
    ("Property 'x' does not exist on type ...") on a frame means the field is not declared for
-   that type: declare it as above and run step 2. In `web/app/page.tsx` the type is printed
-   expanded, starting `{ type: "<kind>"; }`, and in the voice listeners as
+   that type: declare it as above and run step 2. TS2339 on type `ShapeObject<"<shape>">` means
+   the key is not in that shape's field set: add it to the shape in `PAYLOAD_SHAPES`, build it
+   in the shape's builder (the guard's failure names it) and, for a history message, read it in
+   `historyMessage` (`web/components/chat/liveView.ts`). In `web/app/page.tsx` the type is
+   printed expanded, starting `{ type: "<kind>"; }`, and in the voice listeners as
    `PayloadFrame<"<kind>">`; a read before the dispatch narrows the frame names `HandledFrame`
    (read the field inside its type's branch). TS2367 on a `data.type === '...'` head means the
    type is not a registered server message type (a type only the browser sends fails too); the
    TS2339 errors on type `never` inside that branch follow from it. TS18049 on a nested object
    means it may be null: read it as `data.<field>?.<key>`. TS18048 on a list field, or on a
-   nested field of a shape, means it may be absent: read it as `(data.<field> ?? [])` or
-   `m.<field>?.[0]`.
+   nested field of a shape, means it may be absent: read a list field as
+   `(data.<field> ?? [])`, and a list inside one element (`m`, one history message of
+   `data.messages`) as `m.<field>?.[0]`.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type

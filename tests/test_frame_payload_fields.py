@@ -23,7 +23,8 @@ literal payloads:
   `history_update`'s `chatWait`, of the shape `chat_wait_place`, and its `messages`, a list of
   `history_message` (a chat's transcript elements), each with its lists of `history_image` and
   `history_file`.
- Every copy is pinned to the declaration: the producers' literals with the builders they spread
+
+Every copy is pinned to the declaration: the producers' literals with the builders they spread
 (`_SPREAD_BUILDERS`), the builder of each nested shape and of each list of one, the functions
 that lay out a chat's transcript (which build no element of their own), the live record's
 prompts, the reader branch's reads (both ways, nested reads included, in the one /ws listener
@@ -44,13 +45,13 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _bound_builder, _code_text,
-                          _module_def, _nested_reads_of, _nested_unreadable_of, _trees,
-                          followed_builders, frame_producers, function_reads,
-                          function_unreadable, nested_sources, page_nested_reads,
-                          page_nested_unreadable, page_reads, page_unreadable, producer_callees,
-                          reader, shape_builder_keys, shape_builder_literals,
-                          shape_builder_sources)
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _bound_builder, _branch_of,
+                          _code_text, _function_text, _module_def, _nested_reads_of,
+                          _nested_unreadable_of, _trees, followed_builders, frame_producers,
+                          function_reads, function_unreadable, nested_sources,
+                          page_nested_reads, page_nested_unreadable, page_reads,
+                          page_unreadable, producer_callees, reader, shape_builder_keys,
+                          shape_builder_literals, shape_builder_sources)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 from vaf.harness import ws_protocol
@@ -1127,25 +1128,18 @@ def test_the_element_reader_reads_every_message_field() -> None:
     unreadable = function_unreadable(LIVE_VIEW_TS, "export function historyMessage(", "m")
     assert not unreadable, (
         f"historyMessage reads m in a way whose field cannot be named: {unreadable}")
-    branch = _code_text(_page_branch_text("history_update"))
+    branch = _code_text(_branch_of("history_update"))
     assert branch.count("data.messages") == 1, "the history_update branch reads data.messages again"
     assert branch.count("historyMessage(m, idx, Date.now())") == 1, (
         "the history_update branch no longer hands each element to historyMessage")
-    files = _code_text(LIVE_VIEW_TS.read_text(encoding="utf-8").split(
-        "export function historyFiles(", 1)[1].split("\n}", 1)[0])
+    files = _code_text(_function_text(LIVE_VIEW_TS, "export function historyFiles("))
     destructured = re.findall(r"const \{([^}]*)\} = f\b", files)
     assert len(destructured) == 1, "anchor lost: historyFiles's destructuring of a file"
     assert {n.strip() for n in destructured[0].split(",")} == _SHAPES["history_file"]
-    message_type = LIVE_VIEW_TS.read_text(encoding="utf-8").split(
-        "export type HistoryMessage = {", 1)[1].split("\n};", 1)[0]
+    message_type = _function_text(LIVE_VIEW_TS, "export type HistoryMessage = {")
     images = re.findall(r"\n    images\?: \{([^}]*)\}\[\];", message_type)
     assert len(images) == 1, "anchor lost: HistoryMessage.images"
     assert set(re.findall(r"([A-Za-z_]\w*)\s*:", images[0])) == _SHAPES["history_image"]
-
-
-def _page_branch_text(kind: str) -> str:
-    from _page_frames import _branch_of
-    return _branch_of(kind)
 
 
 def test_every_history_update_carries_messages() -> None:

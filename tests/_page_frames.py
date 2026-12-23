@@ -213,8 +213,8 @@ def _unreadable_of(text: str, name: str = "data") -> list:
 
 
 def _function_text(path: Path, head: str) -> str:
-    """The text of the one function of `path` that starts with `head`, up to its first line
-    that starts with `}`."""
+    """The text of the one function or type of `path` that starts with `head`
+    (`export function f(`, `export type T = {`), up to its first line that starts with `}`."""
     src = path.read_text(encoding="utf-8")
     assert src.count(head) == 1, (
         f"anchor lost: {path.name} has {src.count(head)} `{head}`, expected exactly one")

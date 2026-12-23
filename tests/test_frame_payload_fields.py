@@ -605,7 +605,7 @@ def test_the_declared_shapes_and_nesting() -> None:
     only declared fields of declared types and shapes, use every shape, follow the generator's
     name rules and hold no routing stamp. MUTATIONS: nest chatWait under chat_wait instead of
     history_update - red; add an unused shape - red; name a shape "ChatPlace" - red; name one
-    "RoomView" - red; write messages as "history_message" (no `[]`) - red; nest a field the
+    "RoomBallot" - red; write messages as "history_message" (no `[]`) - red; nest a field the
     shape does not declare in SHAPE_NESTED - red; drop _OWN_ID_FIELDS - red (room_view holds
     roomId)."""
     shapes, nested = ws_protocol.PAYLOAD_SHAPES, ws_protocol.PAYLOAD_NESTED
@@ -1701,7 +1701,8 @@ def test_the_room_shapes_are_built_within_their_fields(shape: str) -> None:
     key afterwards they build every field. MUTATIONS: add `"extra": 1` to the vote literal -
     red; drop `"choice"` from the ballot literal - red; drop `type` again for shapes in
     `_literal_keys` - red (room_worker); add a key to `_room_invitations`' literal without
-    declaring it - red; append a literal with a new key in derive_room_presence - red."""
+    declaring it - red; append a literal with a new key in derive_room_presence - red;
+    `out.update({})` back in `_line` - red (raises)."""
     literals = list(shape_literals(shape, **_WALK))
     built = set()
     for rel, name in sorted(_SHAPE_BUILDERS.get(shape, ())):
@@ -1846,8 +1847,9 @@ def test_the_app_room_lines_come_from_their_builder() -> None:
     else, and in `_build` a line is bound only to None, `_line(...)` or `_note(...)` (which
     returns `_line(...)`), the only places a line is put are the pinned appends, the only dict
     literal is `labels` and the only key written into a line is `resent` (`_SHAPE_WRITERS`).
-    MUTATIONS: `line = {"id": lid}` in `_build` - red; `out.update(extra)` back in `_line` -
-    red (raises); `return [line for line in tail]` without the copy - red; a second key write
+    `_line`'s own keys are read by test_the_room_shapes_are_built_within_their_fields, which
+    raises on an `out.update(...)` there. MUTATIONS: `line = {"id": lid}` in `_build` - red;
+    `return [line for line in tail]` without the copy - red; a second key write
     `line["x"] = 1` - red."""
     transcript = _function(ROOM_PY, "transcript")
     returns = [ast.unparse(node.value) for node in _own_returns(transcript)]
@@ -1944,8 +1946,9 @@ _WALK_ROWS = {
 @pytest.mark.parametrize("case", sorted(_WALK_ROWS))
 def test_the_inline_walk_reads_and_refuses(case: str) -> None:
     """MUTATIONS, each in tests/_page_frames.py: accept every load of an accumulator in
-    `_accumulator` - the extend, augmented and handed-to-a-call rows go red; drop the
-    constant-slice unwrap - the accumulator and comprehension rows go red (raise)."""
+    `_accumulator` - the extend and handed-to-a-call rows go red (`+=` and a second binding
+    are stores and stay refused); drop the constant-slice unwrap - the accumulator and
+    comprehension rows go red (raise)."""
     import _page_frames as pf
 
     src, accepted = _WALK_ROWS[case]

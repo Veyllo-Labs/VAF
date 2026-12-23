@@ -99,6 +99,8 @@ web/certificates/
 # Next.js
 .next/
 out/
+# The web interface staged into the package by scripts/stage_web_ui.py at release time
+/vaf/web_ui/
 *.tsbuildinfo
 
 memory_report_20231015.txt

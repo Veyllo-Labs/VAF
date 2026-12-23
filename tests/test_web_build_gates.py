@@ -189,3 +189,96 @@ def test_next_config_keeps_the_optimizer_off_and_the_build_reminder_out():
         "upgrade reminder can stop `next build` with exit 1 under an agent's environment, "
         "and VAF's start-time build would leave the web UI down"
     )
+
+
+# ── the PyPI package ships the export this run built ──────────────────────────────────────
+
+_PUBLISH_TEST = _REPO / ".github" / "workflows" / "publish-testpypi.yml"
+_STAGE_RUN = "python3 scripts/stage_web_ui.py"
+_CHECK_RUN = "python scripts/stage_web_ui.py --check-dist dist"
+
+
+def _jobs(path: Path) -> dict:
+    import yaml
+    return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+
+
+def _index(steps: list, predicate, what: str) -> int:
+    found = [i for i, step in enumerate(steps) if predicate(step)]
+    assert len(found) == 1, f"expected one step that {what}, found {len(found)}"
+    return found[0]
+
+
+def _runs_text(step) -> str:
+    return str(step.get("run", ""))
+
+
+def _uses(step, action: str) -> bool:
+    return str(step.get("uses", "")).split("@", 1)[0] == action
+
+
+def _assert_stages_and_uploads(steps: list, *, linux_only: bool, where: str) -> None:
+    built = _index(steps, lambda s: _runs_text(s).strip() == "npm run build", "builds")
+    stage = _index(steps, lambda s: _runs_text(s).strip() == _STAGE_RUN, "stages")
+    upload = _index(steps, lambda s: _uses(s, "actions/upload-artifact"), "uploads")
+    assert built < stage < upload, f"{where}: build, then stage, then upload"
+    artifact = steps[upload]["with"]
+    assert artifact == {"name": "web-ui", "path": "vaf/web_ui", "if-no-files-found": "error"}, \
+        f"{where}: an artifact that may be missing would let the publish job build without it"
+    if linux_only:
+        dirty = _index(steps, lambda s: "git status --porcelain -- web/" in _runs_text(s),
+                       "checks the tree")
+        assert dirty < stage, f"{where}: stage only an export that left the tree clean"
+        for i in (stage, upload):
+            assert steps[i].get("if") == "runner.os == 'Linux'", f"{where}: one leg uploads"
+
+
+def _assert_publish_job(job: dict, where: str) -> None:
+    steps = job["steps"]
+    fetch = _index(steps, lambda s: _uses(s, "actions/download-artifact"), "fetches")
+    assert steps[fetch]["with"] == {"name": "web-ui", "path": "vaf/web_ui"}, where
+    build = _index(steps, lambda s: "python -m build --no-isolation" in _runs_text(s), "builds")
+    check = _index(steps, lambda s: _runs_text(s).strip() == _CHECK_RUN, "checks the dist")
+    upload = _index(steps, lambda s: _uses(s, "pypa/gh-action-pypi-publish"), "publishes")
+    assert fetch < build < check < upload, \
+        f"{where}: fetch, build, check, then upload: never upload a dist that was not checked"
+    for step in steps:
+        assert not _uses(step, "actions/setup-node"), f"{where}: no Node next to the upload token"
+        assert "npm" not in _runs_text(step), f"{where}: no npm next to the upload token"
+
+
+def test_the_release_stages_the_export_it_built_for_the_package():
+    """release-web-build stages its Linux export after the dirty-tree check and hands it over;
+    publish-pypi fetches it before the build, checks the dist after it and before the upload,
+    and runs no npm in the job that holds the upload token. MUTATIONS: remove the download
+    step; put `npm ci` into publish-pypi; move --check-dist after the publish action; drop
+    `if-no-files-found: error` - red."""
+    jobs = _jobs(_RELEASE)
+    _assert_stages_and_uploads(jobs["release-web-build"]["steps"], linux_only=True,
+                               where="release-web-build")
+    publish = jobs["publish-pypi"]
+    assert publish["needs"] == "gate-and-release"
+    assert publish["permissions"].get("id-token") == "write"
+    _assert_publish_job(publish, "publish-pypi")
+
+
+def test_the_testpypi_rehearsal_ships_the_interface_the_same_way():
+    jobs = _jobs(_PUBLISH_TEST)
+    bundle = jobs["web-bundle"]
+    assert bundle["permissions"] == {"contents": "read"}, "the build job holds no upload token"
+    steps = bundle["steps"]
+    assert any(_runs_text(s).strip() == "npm ci" for s in steps)
+    _assert_stages_and_uploads(steps, linux_only=False, where="web-bundle")
+    publish = jobs["publish-testpypi"]
+    assert publish["needs"] == "web-bundle"
+    _assert_publish_job(publish, "publish-testpypi")
+
+
+def test_every_push_checks_the_export_against_the_staging_rules():
+    steps = _jobs(_CI)["web-build"]["steps"]
+    dirty = _index(steps, lambda s: "git status --porcelain -- web/" in _runs_text(s),
+                   "checks the tree")
+    stage = _index(steps, lambda s: _runs_text(s).strip().startswith(_STAGE_RUN), "stages")
+    assert dirty < stage and steps[stage].get("if") == "runner.os == 'Linux'"
+    assert '--target "$RUNNER_TEMP/web_ui"' in steps[stage]["run"], \
+        "a push never stages into the checkout's package"

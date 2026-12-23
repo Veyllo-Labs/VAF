@@ -7,11 +7,17 @@ archive or installs the package.
 **It is deliberately tiny, and it is not a dependency inventory.** The notice
 requirements of MIT, BSD, ISC and Apache-2.0 attach to *distributing a copy* ("in all
 copies or substantial portions of the Software", "reproduce and distribute copies").
-VAF's dependencies are not copied by VAF: `pip` and `npm` fetch them onto the user's own
-machine from PyPI and the npm registry, each already carrying its own license. Naming a
-dependency is not distributing it, so their license texts do not belong here. What they
-get instead is credit and a record: [docs/legal/THIRD_PARTY.md](../docs/legal/THIRD_PARTY.md)
+VAF's dependencies are not copied by this repository: `pip` and `npm` fetch them onto the
+user's own machine from PyPI and the npm registry, each already carrying its own license.
+Naming a dependency is not distributing it, so their license texts do not belong here. What
+they get instead is credit and a record: [docs/legal/THIRD_PARTY.md](../docs/legal/THIRD_PARTY.md)
 and, for the web UI, `web/lib/licenses_data.ts`.
+
+The one copy VAF does distribute is the PyPI package's built web interface (`vaf/web_ui`,
+the minified npm code inside it). Its notices are generated at release time into
+`vaf/web_ui/THIRD_PARTY_NOTICES.txt` by `scripts/stage_web_ui.py`, from the very packages
+the build installed, so they cannot fall behind the bundle. They are not kept here
+either; [docs/legal/THIRD_PARTY.md](../docs/legal/THIRD_PARTY.md) explains the file.
 
 Adding all of them anyway would be worse than useless. A hand-kept folder of several
 hundred license files rots within weeks, and an inventory that *looks* complete while
@@ -30,7 +36,8 @@ being stale claims a diligence that is not there.
   complete license text verbatim in its own header, which is exactly what BSD-2 condition 1
   asks for. Splitting it out into a second location would create two places to keep in
   sync and satisfy nothing extra.
-- **Dependencies.** See above.
+- **Dependencies.** See above; the npm packages inside the PyPI package's web interface
+  get their generated `THIRD_PARTY_NOTICES.txt` next to it.
 - **Container images** pulled by `docker-compose.memory.yml`. The user's Docker pulls them
   from their own registries; VAF does not republish them.
 - **Model weights.** They are downloaded at first use, not shipped. Their terms still

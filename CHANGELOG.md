@@ -13,6 +13,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- The PyPI package carries VAF's web interface, already built: after
+  `pip install --pre "vaf[server]"` VAF serves it on its own address with no Node.js on the
+  machine. `vaf server ui show` says when an installation carries none. Installs from a
+  source checkout still build their own on the first start. The package includes the
+  licence notices of the npm packages in it, in `vaf/web_ui/THIRD_PARTY_NOTICES.txt`.
 - `VAF_NO_LOCAL_INFERENCE=1` in the environment keeps a process and the processes it
   starts from downloading or starting a local chat, voice-call or speech model, whatever the
   configuration says. For a test run or a CI job: an agent that ends up on the local model

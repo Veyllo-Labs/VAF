@@ -72,6 +72,11 @@ jobs:
             echo "Commit them, or add them to _SELF_CHURN_PATHS in vaf/cli/cmd/update.py." >&2
             exit 1
           fi
+      - name: The export passes the package's staging rules
+        # What release.yml stages into the PyPI package, checked on every push (index and
+        # login page present, no dot file, no link), into a scratch folder.
+        if: runner.os == 'Linux'
+        run: python3 scripts/stage_web_ui.py --target "$RUNNER_TEMP/web_ui"
 
   lock-sync:
     # Supply-chain gate: requirements.lock is the hash-pinned resolution of requirements.txt,

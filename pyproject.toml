@@ -222,6 +222,10 @@ vaf = [
     # The common passwords a new password may not be (vaf/auth/user_admin.py reads
     # data/common_passwords.txt; scripts/build_common_passwords.py rebuilds it).
     "auth/data/*.txt",
+    # The built web interface (ui_bundle.PACKAGED_BUNDLE_DIR), staged by
+    # scripts/stage_web_ui.py at release time with its THIRD_PARTY_NOTICES.txt. Absent in a
+    # checkout (gitignored), so a wheel built from one without staging carries none.
+    "web_ui/**/*",
 ]
 
 [tool.setuptools.dynamic]

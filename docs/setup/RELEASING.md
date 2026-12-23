@@ -5,9 +5,11 @@ VAF is distributed over two channels, and every release feeds both:
 - **Source checkouts** (desktop/server installs): a git checkout updated in
   place via `vaf update`, which targets the latest **published GitHub Release**
   (a git tag `v<version>`).
-- **The PyPI package** (library embedders): the same tag also builds and
-  publishes the sdist+wheel to PyPI, so `pip install --pre vaf` serves the
-  release. pip installs update via `pip install -U --pre vaf`, never via
+- **The PyPI package** (library embedders, and anyone who wants the server
+  without Node.js): the same tag also builds and publishes the sdist+wheel to
+  PyPI, so `pip install --pre vaf` serves the release. The package carries the
+  web interface already built (`vaf/web_ui`, see "The web interface in the
+  package" below). pip installs update via `pip install -U --pre vaf`, never via
   `vaf update` (the self-updater refuses non-source layouts).
 
 Cutting a release is therefore the act that makes a new version available to
@@ -264,10 +266,14 @@ waiting for a stable `X.Y.Z`.
    git tag v$(python -c "import vaf; print(vaf.__version__)")
    git push origin --tags
    ```
-6. The tag triggers `.github/workflows/release.yml`, which re-runs the test gate
-   and, on success, creates the GitHub Release (notes pulled from the matching
-   `CHANGELOG.md` section) and then publishes the sdist+wheel to PyPI
-   (`publish-pypi` job). Source checkouts update via git; pip installs via pip.
+6. The tag triggers `.github/workflows/release.yml`, which builds the web
+   interface on three systems (`release-web-build`, whose Linux leg stages the
+   export for the package and hands it over as the artifact `web-ui`), re-runs the
+   test gate and, on success, creates the GitHub Release (notes pulled from the
+   matching `CHANGELOG.md` section) and then publishes the sdist+wheel to PyPI
+   (`publish-pypi` job, which fetches `web-ui` before it builds and refuses to
+   upload a dist that does not carry it). Source checkouts update via git; pip
+   installs via pip. Nothing extra is done by hand for the web interface.
 
 ## The PyPI channel
 
@@ -299,6 +305,33 @@ waiting for a stable `X.Y.Z`.
   themselves, the upload action included (`pypa/gh-action-pypi-publish@release/v1`), are
   referenced by moving version tags, as everywhere in `.github/workflows/`; Dependabot's
   github-actions entry proposes their updates.
+- **The web interface in the package.** A pip install has no `web/` and no
+  Node.js, so the wheel and the sdist carry the static export in `vaf/web_ui`
+  (package data `web_ui/**/*`), which VAF serves in a pip install and never
+  builds there ([WEB_UI.md](../web-ui/WEB_UI.md#how-the-web-interface-is-served)).
+  The Linux leg of `release-web-build`, after its dirty-tree check, runs
+  `python3 scripts/stage_web_ui.py`: it refuses an export without `index.html` or
+  `login.html` or with a dot file or a link (the tag stops there, before the GitHub
+  Release exists), copies `web/out` to `vaf/web_ui` and writes
+  `vaf/web_ui/THIRD_PARTY_NOTICES.txt`, the notices of the npm packages the build
+  installed ([THIRD_PARTY.md](../legal/THIRD_PARTY.md)). It uploads the folder as
+  the artifact `web-ui` of the same run. `publish-pypi` downloads it into
+  `vaf/web_ui` before `python -m build --no-isolation` (which builds the sdist and
+  then the wheel from the sdist, so both carry it) and, after `twine check` and
+  before the upload, runs `python scripts/stage_web_ui.py --check-dist dist`, which
+  refuses unless the wheel and the sdist carry exactly the staged files. The publish
+  job runs no Node and no npm: no package's install script runs next to the upload
+  token. `publish-testpypi.yml` does the same through its own `web-bundle` job, and
+  `web-build` in ci.yml runs the staging rules on every push (into a scratch
+  folder). The size, measured on 0.1.0a38: about 22 MB installed, and the wheel
+  5.6 MB larger (13.6 MB in all).
+  To reproduce a release build locally, in a checkout:
+  `cd web && npm ci && npm run build && cd ..`, then
+  `venv/bin/python scripts/stage_web_ui.py`, then build into a scratch folder
+  (`venv/bin/python -m build --no-isolation --outdir <scratch>`) and check it with
+  `venv/bin/python scripts/stage_web_ui.py --check-dist <scratch>`. Remove
+  `vaf/web_ui` afterwards: it is gitignored, and a source tree never serves it,
+  but a later local build would ship it.
 - **Alpha releases need `--pre`**: plain `pip install vaf` resolves
   prereleases only while no stable release exists; documenting
   `pip install --pre vaf` stays correct either way until the first stable.
@@ -315,6 +348,8 @@ waiting for a stable `X.Y.Z`.
 - The release appears at `https://github.com/Veyllo-Labs/VAF/releases`.
 - PyPI shows the new version at `https://pypi.org/project/vaf/`, and
   `pip install --pre "vaf==<version>"` works from a clean environment.
+  There, after `pip install --pre "vaf[server]==<version>"`, `vaf server ui show`
+  says `built (shipped with the package)`; best on a machine without Node.js.
 - `gh api repos/Veyllo-Labs/VAF/releases` lists it (the first entry is the newest). Note
   `releases/latest` only returns **stable** releases, so during the alpha it stays empty.
 - On any installed checkout, `vaf update check` reports the new version (a `0.1.0aN` build sees

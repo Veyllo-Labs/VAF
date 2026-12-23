@@ -11,6 +11,8 @@ docs; debugging runtime issues in [DEBUGGING.md](DEBUGGING.md).
 Yes (prerelease during the alpha): `pip install --pre vaf` gets the slim base,
 `pip install --pre "vaf[memory,server]"` adds extras. A source checkout
 (`git clone` + `pip install -e .`) works too. See [EMBEDDING.md](EMBEDDING.md).
+The package carries VAF's web interface already built, so `vaf[server]` serves it
+with no Node.js on the machine; a source checkout builds its own at the first start.
 
 **Which Python versions are supported?**
 3.10 to 3.13, the range CI tests (`requires-python` in pyproject.toml).

@@ -14,6 +14,8 @@ name: Publish to TestPyPI (dry run)
 #   pip install --pre -i https://test.pypi.org/simple/ \
 #     --extra-index-url https://pypi.org/simple/ "vaf==<version>"
 #   python -c "from vaf import Agent; import vaf; print(vaf.__version__)"
+# and, with the server extra, that it carries the web interface:
+#   vaf server ui show   (State: built (shipped with the package))
 
 on:
   workflow_dispatch:
@@ -22,7 +24,36 @@ permissions:
   contents: read
 
 jobs:
+  # The web interface the package ships, built and staged as release.yml's release-web-build
+  # does it, in a job without the upload token (the comments there say why).
+  web-bundle:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install from the committed lock
+        working-directory: web
+        run: npm ci
+      - name: Build the frontend
+        working-directory: web
+        run: npm run build
+      - name: Stage the web interface for the package
+        run: python3 scripts/stage_web_ui.py
+      - name: Hand the staged web interface to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-ui
+          path: vaf/web_ui
+          if-no-files-found: error
+
   publish-testpypi:
+    needs: web-bundle
     runs-on: ubuntu-latest
     environment: testpypi
     permissions:
@@ -36,6 +67,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Fetch the staged web interface
+        uses: actions/download-artifact@v4
+        with:
+          name: web-ui
+          path: vaf/web_ui
+
       # The same hash-pinned build as release.yml's publish-pypi (the comment there says why).
       - name: Build sdist and wheel
         run: |
@@ -43,6 +80,9 @@ jobs:
           python -m pip install --require-hashes --force-reinstall -r .github/requirements/publish.lock
           python -m build --no-isolation
           twine check dist/*
+
+      - name: The dist must carry the web interface
+        run: python scripts/stage_web_ui.py --check-dist dist
 
       - name: Publish to TestPyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1

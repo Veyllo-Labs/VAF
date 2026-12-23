@@ -997,8 +997,13 @@ def ui_show():
     source = "your own" if bundle.source == "custom" else "VAF's own"
     _line(f"\n[bold]Web interface:[/bold] {source}")
     _line(f"  Folder:  {escape(str(bundle.root))}")
+    packaged = bundle.source == "own" and ui_bundle.is_packaged_install()
     if built:
-        _line("  State:   built")
+        _line("  State:   built (shipped with the package)" if packaged else "  State:   built")
+    elif packaged:
+        # A pip install has no web/ to build from, so the advice is what to install instead.
+        _line("  State:   not in this package; install a VAF release from PyPI or serve your "
+              "own with `vaf server ui set <folder>`")
     elif bundle.source == "own":
         _line("  State:   not built; VAF builds it when it starts (or run `cd web && npm run build`)")
     else:

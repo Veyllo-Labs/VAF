@@ -13,21 +13,30 @@ as the router's default, the place Starlette goes when no route matched, so a ba
 always wins and a wrong method on one keeps its 405.
 
 Which folder (:func:`current_bundle`): ``web_ui_dir`` when it names a usable folder (``vaf
-server ui set``), else VAF's own ``web/out``. Asked on every request and checked once per value
-(a refused one again after a few seconds), so a change applies at the next page load without a
-restart. A folder is refused when it is not absolute, has no ``index.html`` inside it, lies in
-VAF's state (any row, the ones the agent may read included) or in the projects folder, or is or
-CONTAINS a state root, the projects folder, the home directory or the checkout (everything in
-the folder is served, see below).
+server ui set``), else VAF's own. VAF's own depends on the layout VAF runs from, never on which
+folder happens to exist (:func:`own_bundle_dir`): a source tree (``vaf/version.py`` and
+``requirements.txt`` at its root, ``vaf.core.update_check.is_source_tree``) serves ``web/out``;
+a pip install serves ``vaf/web_ui`` inside the package (:data:`PACKAGED_BUNDLE_DIR`), which the
+release stages into the wheel (``scripts/stage_web_ui.py``) and which is never built. So a
+staged ``vaf/web_ui`` in a checkout is never served, and a pip install never reads
+``site-packages/web/out``, a folder every installed distribution shares. Asked on every request
+and checked once per value (a refused one again after a few seconds), so a change applies at
+the next page load without a restart. A folder is refused when it is not absolute, has no
+``index.html`` inside it, lies in VAF's state (any row, the ones the agent may read included) or
+in the projects folder, or is or CONTAINS a state root, the projects folder, the home directory
+or the checkout (in a pip install: the installation folder; everything in the folder is served,
+see below).
 
 There is no server process of the web interface any more, so there is no port record either:
 ``~/.vaf/web_port``, which that process wrote, is left unused by older installs.
 
-VAF's own folder missing (a fresh source checkout, right after ``vaf update``): the process
-that starts the services builds it once (:func:`start_build_if_missing`, a lock keeps it to one
-build per process; a page that finds it unbuilt while nothing builds it starts the same one),
-and pages answer 503 with the startup splash until it is there. A custom folder is never
-built. The 503 pages name folders, the build log and commands only to this machine.
+VAF's own folder missing in a source tree (a fresh checkout, right after ``vaf update``): the
+process that starts the services builds it once (:func:`start_build_if_missing`, a lock keeps it
+to one build per process; a page that finds it unbuilt while nothing builds it starts the same
+one), and pages answer 503 with the startup splash until it is there. A pip install has no
+``web/`` to build from: a package without the folder (a wheel built from a checkout without
+staging) answers 503 with what to install instead, and nothing is built. A custom folder is
+never built. The 503 pages name folders, the build log and commands only to this machine.
 
 What a request gets (:func:`resolve`): ``/`` is ``index.html``; a path ending in ``/`` is
 redirected (308) to the path without it; else the exact file, else ``<path>.html``, else
@@ -390,8 +399,14 @@ def insert_nonce(page: bytes, nonce: str) -> bytes:
 # Which folder
 # ---------------------------------------------------------------------------
 
+# VAF's own web interface in a pip install: the release copies the static export here before
+# it builds the wheel (scripts/stage_web_ui.py, the package-data entry in pyproject.toml).
+PACKAGED_BUNDLE_DIR = Path(__file__).resolve().parents[1] / "web_ui"
+
+
 def checkout_root() -> Path:
-    """The folder that holds ``vaf/`` and ``web/``."""
+    """The folder that holds ``vaf/``: the checkout in a source tree, site-packages (or the
+    ``--target`` folder) in a pip install."""
     return Path(__file__).resolve().parents[2]
 
 
@@ -399,8 +414,18 @@ def web_dir() -> Path:
     return checkout_root() / "web"
 
 
+def is_packaged_install() -> bool:
+    """True when VAF runs from a pip install, not from a source tree: the same probe the
+    updater asks (``update_check.is_source_tree``)."""
+    from vaf.core.update_check import is_source_tree
+    return not is_source_tree(checkout_root())
+
+
 def own_bundle_dir() -> Path:
-    """VAF's own build: ``next build`` writes the static export here."""
+    """VAF's own build: ``web/out``, where ``next build`` writes the static export, in a source
+    tree; the folder the release ships inside the package in a pip install."""
+    if is_packaged_install():
+        return PACKAGED_BUNDLE_DIR
     return web_dir() / "out"
 
 
@@ -411,7 +436,8 @@ def _protected_roots() -> list:
     is refused as well. The projects folder holds every account's project trees, which each
     account's agent writes, so a page from there would run that agent's script with every
     account's cookie. The state roots are refused inside by ``is_vaf_state`` already."""
-    found = [("your home folder", Path.home(), False), ("VAF's checkout", checkout_root(), False)]
+    own_root = "VAF's installation folder" if is_packaged_install() else "VAF's checkout"
+    found = [("your home folder", Path.home(), False), (own_root, checkout_root(), False)]
     try:
         from vaf.core.data_stores import roots
         named = roots()
@@ -547,9 +573,10 @@ def build_state() -> dict:
 def start_build_if_missing() -> bool:
     """Build VAF's own folder in a thread when it is missing and VAF's own is what is served.
     Once per process: a second call, from another instance or a later start, does nothing.
-    True when this call started the build."""
+    Never in a pip install, which carries no ``web/`` to build from: its folder comes with the
+    package or not at all. True when this call started the build."""
     bundle = current_bundle()
-    if bundle.source != "own" or is_built(bundle.root):
+    if bundle.source != "own" or is_built(bundle.root) or is_packaged_install():
         return False
     with _build_lock:
         if _build["state"] != "idle":
@@ -935,6 +962,16 @@ def _unavailable(bundle: Bundle, state: dict, here: bool):
     """The answer while the folder has no index.html, from one reading of the build state:
     the splash while VAF's own builds, the cause when its build failed, else which folder is
     empty. Paths and commands only for this machine (``here``)."""
+    if bundle.source == "own" and is_packaged_install():
+        title = "This VAF package carries no web interface"
+        if not here:
+            return _plain_page(503, title, _ELSEWHERE)
+        return _plain_page(503, title,
+                           f"The folder {bundle.root} holds no index.html: this installation was "
+                           "built without it (a wheel built from a source checkout carries "
+                           "none). Install a VAF release from PyPI (pip install -U --pre "
+                           "\"vaf[server]\"), or serve an interface you built with \"vaf server "
+                           "ui set <folder>\".")
     if bundle.source == "own" and state["state"] == "building":
         return _splash_page()
     if bundle.source == "own" and state["state"] == "failed":

@@ -292,8 +292,20 @@ arrives without either.
 | `vaf/auth/data/common_passwords.txt` | https://github.com/danielmiessler/SecLists (`Passwords/Common-Credentials/xato-net-10-million-passwords-1000000.txt`, commit `c205c36a`): the first 10,000 distinct entries of at least 12 characters, lowercased; `scripts/build_common_passwords.py` rebuilds it byte for byte | MIT, Copyright 2018 Daniel Miessler | origin and license in the file's header plus `licenses/SecLists-MIT.txt`, because MIT asks for the notice in substantial portions. Data, not code: the list is what a new password may not be, and contains vulgar words as such lists do |
 
 Dependencies are deliberately NOT in that folder. Their notice requirements attach to
-distributing a copy, and VAF distributes none: pip and npm fetch them onto the user's
-own machine. They are credited in the tables above instead.
+distributing a copy, and for the Python dependencies VAF distributes none: pip fetches
+them onto the user's own machine. They are credited in the tables above instead.
+
+One exception, and it is generated rather than kept by hand: **the PyPI package carries
+VAF's web interface already built** (`vaf/web_ui`, the static export of `web/`), and the
+minified chunks in it are copies of the bundled npm packages. The release writes their
+notices into the same folder as it stages the export, `vaf/web_ui/THIRD_PARTY_NOTICES.txt`
+(`scripts/stage_web_ui.py`): every production package of `web/package-lock.json` that the
+build installed, with its version, the licence its `package.json` names and the text of
+each of its licence, copying and notice files (289 packages, 13 of them without such a
+file, measured on 0.1.0a38). It lists more than the bundle contains (native build-time
+packages too); a list of exactly what the bundler kept would need a bundler plugin.
+A source checkout's own `web/out` gets no such file: there npm fetches the packages onto
+the user's own machine and the build runs there, as before.
 
 ## Container images and model weights
 

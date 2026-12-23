@@ -45,6 +45,11 @@ pip install --pre "vaf[all]"              # everything (parity with the full pro
 
 (From a source checkout the same works as `pip install -e ".[memory,server]"`.)
 
+Every install from PyPI, the slim base included, also carries VAF's web interface,
+already built (about 22 MB installed, about 5.6 MB of the download, in `vaf/web_ui`).
+With `vaf[server]` VAF's own web server serves it on its own address; no Node.js is
+needed on the machine. A source checkout builds its own into `web/out` instead.
+
 Tools whose extra is not installed are not loaded at startup (they are
 unavailable until you install the extra); the agent still runs.
 
@@ -960,7 +965,8 @@ Four things to know, stated plainly:
   only drops the chat's queued turns, and the next `run()` starts normally. A stop that
   arrives as the reply ends may find nothing left to stop; the next `run()` is unaffected.
 - **A browser UI over VAF's own web server is the other lane.** VAF's web server serves the
-  web interface itself, from a folder of built files, and `vaf server ui set <folder>` makes
+  web interface itself, from a folder of built files (a pip install carries VAF's own, built;
+  a source checkout builds it), and `vaf server ui set <folder>` makes
   it serve a folder you built yourself instead: on VAF's own address, behind VAF's sign-in
   ([WEB_UI.md](web-ui/WEB_UI.md#serving-your-own-web-interface)). Your pages then talk to the
   agent through the WebSocket `/ws`, which is versioned (its message types and the version

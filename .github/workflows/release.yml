@@ -57,6 +57,20 @@ jobs:
             echo "Commit them, or add them to _SELF_CHURN_PATHS in vaf/cli/cmd/update.py." >&2
             exit 1
           fi
+      # The export of this run is what the PyPI package ships (vaf/web_ui, served by
+      # ui_bundle.PACKAGED_BUNDLE_DIR): staged and checked here, on one leg, and handed to
+      # publish-pypi as an artifact of the same run. A missing page, a dot file or a link in
+      # the export stops the tag here, before the GitHub Release exists.
+      - name: Stage the web interface for the package
+        if: runner.os == 'Linux'
+        run: python3 scripts/stage_web_ui.py
+      - name: Hand the staged web interface to the publish job
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-ui
+          path: vaf/web_ui
+          if-no-files-found: error
 
   gate-and-release:
     needs: release-web-build
@@ -176,12 +190,26 @@ jobs:
       # Named boundary: the upload action itself is referenced by its moving release/v1
       # tag, as every action here is by a version tag; Dependabot's github-actions entry
       # proposes their updates.
+      # The web interface comes built and staged from release-web-build (artifact web-ui):
+      # this job runs no Node and no npm, so no package's install script ever runs next to
+      # the upload token. The package-data entry web_ui/**/* puts it into the sdist, and the
+      # wheel is built from the sdist.
+      - name: Fetch the staged web interface
+        uses: actions/download-artifact@v4
+        with:
+          name: web-ui
+          path: vaf/web_ui
+
       - name: Build sdist and wheel
         run: |
           python -m pip install --require-hashes --force-reinstall -r .github/requirements/pip.lock
           python -m pip install --require-hashes --force-reinstall -r .github/requirements/publish.lock
           python -m build --no-isolation
           twine check dist/*
+
+      # Nothing is uploaded unless the wheel and the sdist carry exactly the staged files.
+      - name: The dist must carry the web interface
+        run: python scripts/stage_web_ui.py --check-dist dist
 
       - name: Publish to PyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1

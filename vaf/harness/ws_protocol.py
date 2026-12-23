@@ -28,26 +28,31 @@ The table, in one place:
   live step line. A line is a step line when its ``source`` CONTAINS one of the words. The
   words are no type and no field, so they are not part of the snapshot's digest; they reach
   the page through the generated TypeScript, which is compared byte for byte.
-* ``PAYLOAD_FIELDS``: the payload fields of the frames a page rebuilds field by field, the
-  read-only union of three declarations, each value the source's own set, not a copy: the
-  framework's live views (``VAF_LIVE_VIEW_FIELDS``, vaf/core/progress.py: ``coder_state``,
-  ``research_state``, ``document_state``, ``librarian_state``, ``browser_state``,
-  ``learn_state``, ``browser_frame_update``, ``browser_step_update``, ``subagent_update``,
-  ``browser_interactive_state``), the framework's events (``VAF_EVENT_FIELDS``,
-  vaf/core/agent_events.py: ``gate_required``, ``model_download_progress``,
-  ``model_download_done``, ``speaker_confirm_pending`` and the Workflow Runtime panel's
-  ``workflow_start``, ``workflow_update``, ``workflow_output_stream``, ``workflow_done``),
-  whose producers are the framework's own, and the frames the server builds itself
-  (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``, ``workflow_run_state``,
-  ``workflow_error``, the four waiting places ``chat_wait``, ``stt_wait``,
-  ``voice_call_wait`` and ``document_preview_wait``, and ``history_update``). Generated into
-  the TypeScript, where the web UI's state types are checked against it and the frame type of
+* ``PAYLOAD_FIELDS``: the payload fields of the frames a page rebuilds field by field or
+  stores whole (the room frames), the read-only union of three declarations, each value the
+  source's own set, not a copy: the framework's live views (``VAF_LIVE_VIEW_FIELDS``,
+  vaf/core/progress.py: ``coder_state``, ``research_state``, ``document_state``,
+  ``librarian_state``, ``browser_state``, ``learn_state``, ``browser_frame_update``,
+  ``browser_step_update``, ``subagent_update``, ``browser_interactive_state``), the
+  framework's events (``VAF_EVENT_FIELDS``, vaf/core/agent_events.py: ``gate_required``,
+  ``model_download_progress``, ``model_download_done``, ``speaker_confirm_pending`` and the
+  Workflow Runtime panel's ``workflow_start``, ``workflow_update``, ``workflow_output_stream``,
+  ``workflow_done``), whose producers are the framework's own, and the frames the server
+  builds itself (``SERVER_OWN_PAYLOAD_FIELDS``: ``maintenance_progress``,
+  ``workflow_run_state``, ``workflow_error``, the four waiting places ``chat_wait``,
+  ``stt_wait``, ``voice_call_wait`` and ``document_preview_wait``, ``history_update``, and the
+  four room frames ``room_transcript``, ``room_invite_candidates``, ``room_invitation`` and
+  ``room_task_history``). Generated into the TypeScript, where the web UI's state types are checked against it and the frame type of
   its /ws listeners (``ServerFrame``) is built from it, and recorded in the snapshot, so a
   removed field is a break by the version rule and is reported as one.
 * ``PAYLOAD_SHAPES``, ``PAYLOAD_NESTED`` and ``SHAPE_NESTED``: the declared nested objects of
   those frames. A shape is the field set of one object, by shape name (``chat_wait_place``,
   the place of a queued chat turn; ``history_message``, one element of a chat's transcript,
-  with its ``history_image`` and ``history_file`` lists). A nesting names the frame field
+  with its ``history_image`` and ``history_file`` lists; and the room shapes: ``room_view``,
+  the room object of ``room_transcript`` with its members, invitation, typing list, read
+  positions, workers, tasks, votes and ballots, invitations and the Veyllo App room's
+  ``app_room_state``, ``room_line``, one line of a room, ``room_invite_account``,
+  ``room_invitation_brief`` and ``room_task_record``). A nesting names the frame field
   (``PAYLOAD_NESTED``) or the shape's field (``SHAPE_NESTED``) that holds a shape reference:
   ``<shape>``, an object of the shape or null (``history_update.chatWait``), or
   ``<shape>[]``, a list of objects of the shape (``history_update.messages``,
@@ -76,15 +81,32 @@ Named boundaries: the payload fields of a type (``PAYLOAD_FIELDS``) are declared
 frames a page rebuilds field by field whose producers build literal payloads, or spread the
 result of a builder the guard follows (``_wait_place`` and ``_session_activity`` in
 web_server.py), or, for ``browser_interactive_state``, spread the lease manager's verdict in
-the server's direct reply, which its anchor proves is built by ``lease_state``, and, as
-speaker words, for ``new_log``; every other type's fields are described in the doc. The
+the server's direct reply, which its anchor proves is built by ``lease_state``, or, for the
+Veyllo App room's ``room_transcript``, spread the app room's view, which its anchor proves is
+built by ``view`` in vaf/core/app_link/room.py, and, as speaker words, for ``new_log``; every
+other type's fields are described in the doc. The
 nested objects of ``history_update`` are declared: ``chatWait``, and the elements of
 ``messages`` with their images and files, each built by one builder in
 web_server.py (``_stored_entry``, ``_round_entry`` and ``_prompt_entry`` for an element,
 ``_projected_image`` for an image, ``_file_chip`` for a file) that
-tests/test_frame_payload_fields.py reads. Of the nested objects only the room frames' shapes
-are left: they are built by writers that copy or merge dicts, whose keys a guard cannot read.
-The transcript element is the harness's display projection of the framework's stored
+tests/test_frame_payload_fields.py reads. The room frames are declared, and their objects are
+read as literals where they are built: in the member view (``_send_room_transcript``), the door
+(``_room_door_payload``), the candidates and the task record in web_server.py, in the app
+room's view in vaf/core/app_link/room.py (``view``, read through the spread of its result that
+the guard's anchor proves), and in ``derive_room_presence`` for the typing list and the read
+positions (through their anchor); a worker card is built by ``_worker_card_entry`` and a line
+of the Veyllo App room by ``_line`` in vaf/core/app_link/room.py. The values a room passes on as
+its store or its folds hold them are plain fields, not shapes: a line's ``to`` and ``files``, a
+member's ``card`` and ``can``, a task's ``progress``, a vote's ``tally``, ``options`` and
+``waitingFor``, and the app room's ``sessions``. The room view is the harness's display
+projection of ``vaf.core.a2a.room.Room`` (the terminal renders rooms from ``Room.transcript``
+and ``describe_room_entry``, not from this shape), and this one projection is its only one; a
+second surface that renders the room view moves its projection into vaf/core beside ``Room``.
+The Veyllo App room's line has two readers, the web view and the terminal app
+(``vaf/cli/tui_app/app.py``, which reads ``transcript`` itself), and its builder already sits in
+vaf/core; its declaration lives here with the wire's, where the two kinds of room share one
+line shape, and a reader outside the wire beside the terminal would move it beside
+``transcript``. The transcript element is the harness's display projection of the framework's stored
 ``vaf.core.session.Message`` (renamed tool fields, the turn id and the images lifted out of the
 metadata, the rounds laid out, the created files attached), and this one projection is its only
 one; a second surface that projects this element moves the projection into vaf/core beside
@@ -199,7 +221,8 @@ SERVER_OWN_TYPES = frozenset({
 # The payload fields of the frames the server builds itself that a page rebuilds field by
 # field: exactly the keys the server's own producers build, without the routing stamp the
 # server writes into some of them itself (`sessionId` of `workflow_run_state`, `chat_wait`,
-# `document_preview_wait` and `history_update`), which no set holds (ROUTING_KEYS). A field
+# `document_preview_wait` and `history_update`, `roomId` of the four room frames), which no
+# set holds (ROUTING_KEYS). A field
 # added here is forwarded by its reader (web/app/page.tsx, or web/components/VoiceCallLayer.tsx
 # for `voice_call_wait`) in the same change (tests/test_frame_payload_fields.py fails until it
 # is). The four waiting places share one projection of `vaf.WaitInfo` (`position`, `eta_ms`,
@@ -215,6 +238,12 @@ SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     "document_preview_wait": frozenset({"eta_ms", "name", "position", "waited_ms"}),
     "history_update": frozenset({"autoLoad", "chatWait", "currentStatus", "isActive", "live",
                                  "messages"}),
+    # The room as a member sees it, the door of an invitee and the Veyllo App room, with the
+    # write it answers (`ack`, the write's `client_id`) when it answers one.
+    "room_transcript": frozenset({"ack", "messages", "room"}),
+    "room_invite_candidates": frozenset({"accounts", "directory"}),
+    "room_invitation": frozenset({"invitation"}),
+    "room_task_history": frozenset({"tasks"}),
 })
 
 # The fields of a declared nested object, by shape name. A shape is an object whose keys are
@@ -240,6 +269,55 @@ PAYLOAD_SHAPES: Mapping[str, frozenset] = MappingProxyType({
     # A file the chat announced, as the chip on its answer (`_file_chip`); `purpose` and
     # `toolId` only when the file has them.
     "history_file": frozenset({"name", "path", "purpose", "toolId"}),
+    # The room object of `room_transcript`: the member view (`_send_room_transcript`), the door
+    # (`_room_door_payload`, with `invited`) and the Veyllo App room (`view` in
+    # vaf/core/app_link/room.py, with `appRoom`). `roomId` is the room's own id, data and no
+    # stamp (ROUTING_KEYS).
+    "room_view": frozenset({"agentMode", "agentPeer", "agentWorkers", "appRoom", "canInvite",
+                            "canManage", "closed", "createdAt", "id", "invitations", "invited",
+                            "me", "members", "members_list", "mission", "readPositions",
+                            "role", "roomId", "roomKind", "shared", "tasks", "title", "topic",
+                            "typing", "votes"}),
+    # One member, as the three room views list them; the door and the Veyllo App room only
+    # name, label and role (and the app room the kind).
+    "room_member": frozenset({"can", "card", "kind", "label", "lease", "partner",
+                              "partnerLabel", "peer", "protected", "role", "stale"}),
+    # The invitation an invitee's door shows (`_room_door_payload`).
+    "room_invited": frozenset({"by", "expiresAt", "invitationId"}),
+    # Who is composing (`derive_room_presence`, and the Veyllo App room's turn).
+    "room_typing": frozenset({"kind", "label", "peer"}),
+    # A read receipt (`derive_room_presence`).
+    "room_read_position": frozenset({"label", "peer", "readAt", "readTo"}),
+    # One worker card of the viewer's agent (`_worker_card_entry`).
+    "room_worker": frozenset({"done", "started", "status", "task", "total", "type"}),
+    # One task of the live board (the member view).
+    "room_task": frozenset({"assignee", "id", "progress", "quiet", "reports", "requester",
+                            "result", "silentFor", "status", "title", "ts"}),
+    # One open vote (the member view), with its ballots.
+    "room_vote": frozenset({"askedBy", "ballots", "closed", "deadline", "everyoneVoted", "id",
+                            "mine", "options", "question", "tally", "voted", "waitingFor"}),
+    "room_ballot": frozenset({"choice", "label"}),
+    # One invitation the room handed out (`_room_invitations`).
+    "room_invitation_entry": frozenset({"acceptedAs", "decidedAt", "display", "expiresAt",
+                                        "id", "invitedBy", "kind", "mintedAt", "status"}),
+    # The Veyllo App room's state (`view` in vaf/core/app_link/room.py).
+    "app_room_state": frozenset({"agentName", "canWrite", "connected", "devices", "handle",
+                                 "reason", "sessions"}),
+    # One line of a room: an agent room's line (the member view) or a line of the Veyllo App
+    # room (`_line` in vaf/core/app_link/room.py, `resent` written by its `_build`). Every key
+    # but `id`, `peer`, `label`, `role`, `kind`, `text`, `ts` and `to` is set only where it
+    # applies.
+    "room_line": frozenset({"code", "device", "files", "id", "kind", "label", "lamport", "msg",
+                            "peer", "pending", "reason", "reply_to", "resend_of", "resent",
+                            "role", "seconds", "state", "text", "to", "toLabel", "ts",
+                            "verdict"}),
+    # One account a member could invite (`_room_invite_candidates`).
+    "room_invite_account": frozenset({"expiresAt", "online", "state", "username"}),
+    # The briefing of one agent invitation (the `room_invitation` frame).
+    "room_invitation_brief": frozenset({"briefing", "display", "expiresAt", "id", "role"}),
+    # One task of a room's whole record (the `room_task_history` frame).
+    "room_task_record": frozenset({"assignee", "id", "reports", "requester", "result",
+                                   "started", "status", "title", "ts"}),
 })
 
 # The nested fields of a declared frame: type -> field -> shape reference. The field is one of
@@ -247,6 +325,10 @@ PAYLOAD_SHAPES: Mapping[str, frozenset] = MappingProxyType({
 PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
     "history_update": MappingProxyType({"chatWait": "chat_wait_place",
                                         "messages": "history_message[]"}),
+    "room_transcript": MappingProxyType({"messages": "room_line[]", "room": "room_view"}),
+    "room_invite_candidates": MappingProxyType({"accounts": "room_invite_account[]"}),
+    "room_invitation": MappingProxyType({"invitation": "room_invitation_brief"}),
+    "room_task_history": MappingProxyType({"tasks": "room_task_record[]"}),
 })
 
 # The nested fields of a declared shape: shape -> field -> shape reference, read like
@@ -254,11 +336,19 @@ PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
 SHAPE_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
     "history_message": MappingProxyType({"files": "history_file[]",
                                          "images": "history_image[]"}),
+    "room_view": MappingProxyType({"agentWorkers": "room_worker[]", "appRoom": "app_room_state",
+                                   "invitations": "room_invitation_entry[]",
+                                   "invited": "room_invited", "members_list": "room_member[]",
+                                   "readPositions": "room_read_position[]",
+                                   "tasks": "room_task[]", "typing": "room_typing[]",
+                                   "votes": "room_vote[]"}),
+    "room_vote": MappingProxyType({"ballots": "room_ballot[]"}),
 })
 
 # The routing stamps the web interface and the server write into a frame beside its payload:
 # the chat (`sessionId`) and the room (`roomId`) it belongs to. Any frame may carry them, and
-# no declared payload field set or shape holds one (tests/test_frame_payload_fields.py). The
+# no declared payload field set or shape holds one (tests/test_frame_payload_fields.py),
+# except `room_view.roomId`, the room object's own id, which is data and no stamp. The
 # per-type stamps of docs/EMBEDDING.md (`turnId`, `timestamp`) sit on types whose fields are
 # not declared. Generated into web/lib/wsProtocol.ts (ROUTING_KEYS, an optional key of every
 # frame type) and recorded in the snapshot's `routing_keys`.

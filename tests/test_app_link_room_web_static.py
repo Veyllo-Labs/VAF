@@ -208,7 +208,8 @@ def test_the_payload_fields_reach_the_view():
     handler = _between(PAGE, "else if (data.type === 'room_transcript') {",
                        "else if (data.type === 'room_invite_candidates') {")
     assert "setRoomView({ room: data.room, messages: data.messages || [] });" in handler
-    assert "appRoom?: AppRoomState;" in _between(PAGE, "type RoomView = {", "};")
+    assert "appRoom?: AppRoomState | null;" in _between(
+        PAGE, "type RoomView = DeclaredShape<'room_view', {", "}>;")
     assert "appRoom?: AppRoomState;" in _between(PAGE, "type Session = {", "};")
     changed = _between(PAGE, "else if (data.type === 'app_room_changed') {",
                        "else if (data.type === 'rooms_changed') {")
@@ -347,10 +348,10 @@ def test_the_give_up_listeners_see_every_veyllo_app_transcript():
     """A person may switch chats during the 5 s check: the listeners and the late watch get
     EVERY Veyllo App transcript, also one the view does not adopt, and only the clearing is
     guarded (`lateLine` through `clearAfterSend`). MUTATION: hand them the transcript only
-    inside `if (wanted)` - red."""
+    inside `if (wanted && data.room)` - red."""
     handler = strip_js_comments(_between(PAGE, "else if (data.type === 'room_transcript') {",
                                          "else if (data.type === 'room_invite_candidates')"))
-    adopted = _block(handler, "if (wanted) {")
+    adopted = _block(handler, "if (wanted && data.room) {")
     assert "appRoomListenersRef" not in adopted and "appRoomLateRef" not in adopted
     listeners = _block(handler, "if (rid === APP_ROOM_ID) {")
     assert "appRoomListenersRef.current.forEach(cb => cb(lines));" in listeners

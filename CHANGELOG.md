@@ -177,6 +177,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   web UI does not pass on a field VAF sends. The /ws snapshot and the generated
   `web/lib/wsProtocol.ts` carry the six fields of `browser_interactive_state`. Nothing visible
   changes (wire contract `900d1ce7212a`).
+- The web UI's agent rooms, the Veyllo App room, a room's invite list, an agent's invitation
+  and a room's task record now take their field lists from one declaration in VAF, down to
+  each member, message, task, vote and invitation. The web build fails when the page's room
+  types and VAF's fields differ, and the generated `web/lib/wsProtocol.ts` carries the room
+  shapes for your own UI, with `DeclaredShape` for a state that keeps one of them whole.
+  Nothing visible changes (wire contract `1e560097daa6`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

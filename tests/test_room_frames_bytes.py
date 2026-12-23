@@ -331,7 +331,8 @@ def app_pending():
                                       metadata={"app_agent_ask": True}))]
 
 
-def patch_app_room(monkeypatch, sessions, pending, *, busy=True, devices=1, cards=None):
+def patch_app_room(monkeypatch, sessions, pending, *, busy=True, devices=1, cards=None,
+                   states=None):
     """The Veyllo App room's store and state as the arguments say, for every account."""
     import vaf.core.app_link as app_link
     from vaf.core.app_link import devices as devices_mod
@@ -346,7 +347,8 @@ def patch_app_room(monkeypatch, sessions, pending, *, busy=True, devices=1, card
     monkeypatch.setattr(app_room, "_waiting_cards",
                         lambda scope: list(cards if cards is not None else [("card-1", 1.0e9 + 5)]))
     monkeypatch.setattr(app_room, "_forgotten", lambda sid: {})
-    states = {"l-out1": ("not_delivered", "removed"), "l-out2": ("delivered", "")}
+    states = states if states is not None else {"l-out1": ("not_delivered", "removed"),
+                                                "l-out2": ("delivered", "")}
     monkeypatch.setattr(app_room, "_delivery", lambda scope, lid, acked, room, ts, now:
                         states.get(lid, ("waiting", "")))
     monkeypatch.setattr(devices_mod, "room_acked", lambda scope: {})
@@ -682,3 +684,226 @@ def test_the_app_room_frame_keeps_its_bytes(monkeypatch, tmp_path) -> None:
     out = render_app(monkeypatch, tmp_path)
     assert set(out) == {"app"}
     _same(out)
+
+
+# ── the draws ───────────────────────────────────────────────────────────────
+
+def _old_line(labels, lid, peer, to, text, ts, kind="say", **extra):
+    """The line as `_build` made it before `_line` stored each optional key on its own: the
+    reference the draw compares with, kept here as it was."""
+    out = {"id": lid, "peer": peer, "label": labels.get(peer, ""), "role": "",
+           "to": {"peer": to} if to else {"room": True},
+           "toLabel": labels.get(to, "") if to else "", "kind": kind,
+           "text": text, "ts": ts}
+    out.update({k: v for k, v in extra.items() if v not in (None, "")})
+    return out
+
+
+# The optional keys in the order `_line` stores them; every call of `_build` names a subset
+# in this order.
+_OPTIONAL = ("state", "reason", "device", "resend_of", "code", "seconds", "pending", "msg")
+_VALUES = (None, "", 0, 0.0, False, "x", 1.5, [], {})
+
+
+def test_the_line_builder_equals_the_old_expression() -> None:
+    """2000 seeded draws (seed 756; `VAF_ROOM_FUZZ_LINES` runs more): `_line` gives the JSON of
+    the expression it replaced, key order included, for every party, kind and text and each
+    optional key absent or drawn from None, "", 0, 0.0, False, a text, a number, [] and {}.
+    MUTATIONS: `if seconds:` in `_line` - red; store `msg` before `pending` - red."""
+    import os
+    import random
+
+    from vaf.core.app_link.room import APP_AGENT, PERSON, VAF_AGENT, _line
+    labels = {PERSON: "You", VAF_AGENT: "Mia Lisa", APP_AGENT: "Veyllo App"}
+    parties = (PERSON, VAF_AGENT, APP_AGENT, "")
+    rng = random.Random(756)
+    for index in range(int(os.environ.get("VAF_ROOM_FUZZ_LINES", "2000"))):
+        args = (rng.choice(("chat:1", "l-x", "")), rng.choice(parties), rng.choice(parties),
+                rng.choice(("", "hello", "Grüße")), rng.choice((0.0, 1.0e9, 1.5)))
+        kind = rng.choice((None, "say", "note"))
+        extra = {key: rng.choice(_VALUES) for key in _OPTIONAL if rng.random() < 0.5}
+        kw = {} if kind is None else {"kind": kind}
+        new = _line(labels, *args, **kw, **extra)
+        old = _old_line(labels, *args, **kw, **extra)
+        assert json.dumps(new) == json.dumps(old), f"draw {index}: {args} {kw} {extra}"
+
+
+def _draw_room(rng, base, index):
+    """One generated room: a round or a chain, 1 to 5 members, 0 to 10 lines of say, report,
+    reaction, vote, ballot, ping and file, votes open and concluded, invitations of both kinds,
+    a typing key, read receipts, and sometimes closed."""
+    import vaf.harness.web_server as server
+    room_id = f"room-f{index}"
+    kind = rng.choice(("round", "chain"))
+    room = Room.create(kind=kind, owner_scope=HOST, base=base, room_id=room_id,
+                       topic=rng.choice(("", "Fuzz")), multi_scope=True)
+    host = room.join(display="Alice", scope_id=HOST, peer_id=_cli(HOST, room_id),
+                     participant_key=participant_key("cli", HOST))
+    members = [host]
+    for n in range(rng.randint(0, 4)):
+        members.append(room.join(display=rng.choice(("Codex", "Bob", "Gem")),
+                                 scope_id=None, peer_id=f"p-fz{n}"))
+    frames, votes = [], []
+    for _ in range(rng.randint(0, 10)):
+        who = rng.choice(members)
+        action = rng.choice(("say", "report", "react", "vote", "ballot", "ping", "files"))
+        try:
+            if action == "say" or not frames:
+                frames.append(room.say(who, rng.choice(("hi", "a b", "@Alice look"))))
+            elif action == "report":
+                room.report(who, "done", status=rng.choice(("working", "completed", "failed")),
+                            reply_to=rng.choice(frames).id)
+            elif action == "react":
+                room.react(who, rng.choice(frames).id, "+1")
+            elif action == "vote":
+                votes.append(room.open_vote(who, "ok?", options=["yes", "no"]))
+                if len(members) > 1:
+                    room.cast(rng.choice(members), votes[-1].id, rng.choice(("yes", "no")))
+            elif action == "ballot" and votes:
+                room.cast(who, rng.choice(votes).id, rng.choice(("yes", "no")))
+            elif action == "ping" and len(members) > 1:
+                room.ping(host, members[-1].peer_id)
+            else:
+                room.ingest({"kind": "say", "body": {"text": "file",
+                                                     "files": [{"path": "f.txt", "size": 3}]}},
+                            identity=who)
+        except Exception:
+            continue
+    if votes and rng.random() < 0.5:
+        try:
+            room.conclude_votes(host, now=time.time() + 10 ** 6)
+        except Exception:
+            pass
+    if rng.random() < 0.5:
+        room.invite_account(host, GUEST, display="bob")
+    if rng.random() < 0.5:
+        room.mint_ticket(host, display="Gemini")
+    if len(members) > 1:
+        room.store.set_cursor(members[1].peer_id, max(1, room.store.highest_lamport()))
+        server._ROOM_KEYS_TYPING[room_id] = {members[1].peer_id: time.time()}
+    if rng.random() < 0.2:
+        room.close(host)
+    return room_id
+
+
+def _check(kind, frame, seen, where):
+    import _page_frames as pf
+    from vaf.harness.ws_protocol import PAYLOAD_NESTED, SHAPE_NESTED
+    from test_frame_payload_fields import _ALWAYS
+
+    violations = pf.payload_violations(kind, frame, seen)
+    assert not violations, f"{where}: {violations}"
+
+    def _always(obj, nested):
+        for field, ref in (nested or {}).items():
+            shape = ref.removesuffix("[]")
+            value = obj.get(field)
+            items = value if isinstance(value, list) else [value] if value else []
+            for item in items:
+                assert _ALWAYS[shape] <= set(item), f"{where}: {shape} {item}"
+                _always(item, SHAPE_NESTED.get(shape))
+    _always(frame, PAYLOAD_NESTED.get(kind))
+
+
+def test_every_drawn_room_frame_has_its_shape(base, monkeypatch) -> None:
+    """12 seeded rooms (seed 756; `VAF_ROOM_FUZZ_ROOMS` runs more), seen by their host (the
+    transcript) and by an invitee (the door): every frame lies within the declaration
+    (`payload_violations`) and every object carries the keys its shape always has. MUTATION:
+    `"x": 1` in the member view's task literal - red (the AST guard names the same line)."""
+    import os
+    import random
+
+    from vaf.core.session import _room_rows
+    rng = random.Random(756)
+    seen: dict = {}
+    count = int(os.environ.get("VAF_ROOM_FUZZ_ROOMS", "12"))
+    for index in range(count):
+        room_id = _draw_room(rng, base, index)
+        for scope in (HOST, GUEST):
+            for frame in _transcript(room_id, scope, ack=rng.choice(("", "a-1")), base=base):
+                _check("room_transcript", frame, seen, f"room {index} as {scope}")
+        row = next((r for r in _room_rows(GUEST) if r["room_id"] == room_id), None)
+        if row is not None:
+            import vaf.harness.web_server as server
+            ws = _WS()
+            asyncio.run(server._send_room_door(ws, Room.open(room_id, base=base), row))
+            for frame in ws.sent:
+                _check("room_transcript", frame, seen, f"door {index}")
+    assert {"room_view", "room_line", "room_member", "room_invited", "room_typing",
+            "room_read_position", "room_task", "room_vote", "room_ballot",
+            "room_invitation_entry"} <= set(seen), sorted(seen)
+
+
+def _draw_app(rng):
+    """One generated pair of Veyllo App room sessions, every line kind, and waiting turns."""
+    from vaf.core import agent_origin as origin
+    from vaf.core.app_link import CHANNEL
+    from vaf.core.session import FAILED_TURN_KEY, TURN_ID_KEY
+    chat, ask = [], []
+    for n in range(rng.randint(0, 14)):
+        ts = f"2026-03-01T10:{n:02d}:00"
+        form = rng.choice(("question", "answer", "out", "in", "task", "result", "failed",
+                           "wake", "empty"))
+        turn = rng.choice(("t1", "t2", ""))
+        if form == "question":
+            chat.append(_message("user", "@VAF hm", ts, **{TURN_ID_KEY: turn,
+                                                           "channel_message_id": f"m-{n}"}))
+        elif form == "answer":
+            chat.append(_message("assistant", rng.choice(("yes", "")), ts, **{TURN_ID_KEY: turn}))
+        elif form == "out":
+            chat.append(_message("user", "to app", ts, kind=origin.APP_ROOM_OUT_KIND, app_room={
+                "id": f"l-{n}", "device": rng.choice(("", "Pixel 9")),
+                "resend_of": rng.choice(("", "l-0", "l-1"))}))
+        elif form == "in":
+            chat.append(_message("user", "from app", ts, kind=origin.APP_ROOM_IN_KIND,
+                                 app_room={"id": f"l-{n}"}))
+        elif form == "task":
+            chat.append(_message("assistant", "do", ts, kind=origin.APP_TASK_KIND,
+                                 app_room={"id": f"l-{n}", "device": "Pixel 9", "turn_id": turn}))
+        elif form == "result":
+            chat.append(_message("assistant", "did", ts, kind=origin.APP_TASK_RESULT_KIND,
+                                 app_room={"id": f"l-{n}", "turn_id": turn,
+                                           "code": rng.choice(("", "timeout", "failed")),
+                                           "seconds": rng.choice((None, 0, 12.5))}))
+        elif form == "failed":
+            chat.append(_message("assistant", "Error", ts, **{FAILED_TURN_KEY: True}))
+        elif form == "wake":
+            chat.append(_message("user", "x", ts, kind=rng.choice(("timer", "process", "draft"))))
+        else:
+            ask.append(_message(rng.choice(("user", "assistant")), "ask", ts))
+    pending = [(rng.choice((APP_CHAT, APP_ASK)),
+                SimpleNamespace(turn_id=f"t{9 + n}", input_text="waits", created_at=1.0e9 + n,
+                                source=rng.choice((CHANNEL, "web")),
+                                metadata=rng.choice(({"channel_message_id": "m"},
+                                                     {"app_agent_ask": True}, {}))))
+               for n in range(rng.randint(0, 3))]
+    sessions = {APP_CHAT: SimpleNamespace(messages=chat), APP_ASK: SimpleNamespace(messages=ask)}
+    cards = [("card-1", 1.0e9)] if rng.random() < 0.3 else []
+    return sessions, pending, cards
+
+
+def test_every_drawn_app_room_frame_has_its_shape(monkeypatch) -> None:
+    """30 seeded pairs of Veyllo App room sessions (seed 756; `VAF_ROOM_FUZZ_ROUNDS` runs
+    more), busy or not, with or without a device: the frame `open_app_room` sends lies within
+    the declaration and every object carries the keys its shape always has."""
+    import os
+    import random
+
+    from vaf.core.app_link import room as app_room
+    rng = random.Random(756)
+    seen: dict = {}
+    for index in range(int(os.environ.get("VAF_ROOM_FUZZ_ROUNDS", "30"))):
+        sessions, pending, cards = _draw_app(rng)
+        states = {f"l-{n}": rng.choice((("delivered", ""), ("waiting", ""),
+                                        ("not_delivered", "removed"),
+                                        ("not_delivered", "expired")))
+                  for n in range(15)}
+        with monkeypatch.context() as patch:
+            patch_app_room(patch, sessions, pending, busy=rng.random() < 0.5,
+                           devices=rng.choice((0, 1, 2)), cards=cards, states=states)
+            frame = {"type": "room_transcript", **app_room.view("scope-app")}
+        _check("room_transcript", frame, seen, f"app session {index}")
+    assert {"room_view", "room_line", "room_member", "room_typing",
+            "app_room_state"} <= set(seen), sorted(seen)
+    # Every optional key of a line is reached.
+    assert set(_OPTIONAL) | {"resent"} <= seen["room_line"], sorted(seen["room_line"])

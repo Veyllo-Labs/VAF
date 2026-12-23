@@ -359,7 +359,13 @@ name the snapshot's digest.
   `UndeclaredFrame` for every other registered type, open to any field. Inside a shape
   (`ShapeObject<'<shape>'>`) a plain field is a `WireValue` and a nested field may be absent,
   so a read into it is guarded: `(m.images ?? [])` for the whole list, `m.images?.[0]` only
-  for its first item. The three listeners type
+  for its first item. An object the page stores whole is typed with `DeclaredShape<'<shape>',
+  {...}>` (`ShapeField` names a shape's fields): the type names exactly the shape's fields,
+  each optional or not as the page needs, a nested field as its child's type (`<Type>[]` for a
+  list, `<Type> | null` for one object), so a field VAF sends that the type does not name, or
+  one it names that VAF does not send, fails `npm run build` (TS2344). The room view's types in
+  `page.tsx` are written this way (`RoomView`, `RoomMessage`, `RoomMember`, `RoomVote`, ...,
+  the 15 room shapes). The three listeners type
   their frame with it (`page.tsx`'s `handleFrame`, which also takes the page's own `replay`
   marker, and the two voice listeners). The check is the compiler's, at build time, not at
   runtime: `JSON.parse` validates nothing, and a frame arrives as VAF sent it. For a declared
@@ -520,8 +526,9 @@ name the snapshot's digest.
   shows `error` as sent for a code it does not know or none. The skill editor's security
   override is offered for `code: "blocked"` alone.
 - **Named boundary:** the payload fields are declared in the registry only for the frames the
-  page rebuilds field by field whose producers build literal payloads (or spread one of the
-  two builders the guard follows, below): the live views
+  page rebuilds field by field or stores whole whose producers build literal payloads (or
+  spread one of the two builders the guard follows, or a result the guard's anchor proves,
+  below): the live views
   `coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
   `learn_state`, `browser_frame_update`, `browser_step_update`, `subagent_update` and
   `browser_interactive_state` (`VAF_LIVE_VIEW_FIELDS`; the last one's server reply spreads
@@ -529,7 +536,8 @@ name the snapshot's digest.
   `model_download_done`, `speaker_confirm_pending`, `workflow_start`, `workflow_update`,
   `workflow_output_stream` and `workflow_done` (`VAF_EVENT_FIELDS`), and the server's
   `maintenance_progress`, `workflow_run_state`, `workflow_error`, `chat_wait`, `stt_wait`,
-  `voice_call_wait`, `document_preview_wait` and `history_update`
+  `voice_call_wait`, `document_preview_wait`, `history_update` and the four room frames
+  `room_transcript`, `room_invite_candidates`, `room_invitation` and `room_task_history`
   (`SERVER_OWN_PAYLOAD_FIELDS`), recorded in the snapshot's `payload_fields`. Each declared
   type is handled in exactly one /ws listener, where the guard reads it: `page.tsx`, except
   `voice_call_wait`, which the live call's own listener in `VoiceCallLayer.tsx` reads. The workflow
@@ -550,9 +558,18 @@ name the snapshot's digest.
   (`_history_projection`, `_expand_turn_rounds`, `_attach_created_files`) are pinned as
   building no element of their own, the live record's prompts as keeping their shape, and the
   readers: the page's element rebuild (`historyMessage`) reading every declared field and no
-  other, the terminal's transcript replay only declared ones. The nested shapes of the room
-  frames are not declared: their writers copy or merge dicts (`dict(entry)`, `setdefault`, a
-  computed key) whose keys a guard cannot read. All ten live views are declared:
+  other, the terminal's transcript replay only declared ones. The room frames' objects are
+  declared too (`room_view` and the 14 shapes beside it, `room_transcript` above) and read
+  where they are built: as literals in the member view (`_send_room_transcript`), the door
+  (`_room_door_payload`), the candidates and the task record in `web_server.py`, a list of
+  them as a list display, a comprehension or a list bound once to `[]` and appended to; the
+  typing list and the read positions through their anchor in `derive_room_presence`; a worker
+  card by its builder `_worker_card_entry`; the Veyllo App room's view through the spread of
+  `view`'s result (`vaf/core/app_link/room.py`), whose one binding the guard's anchor proves,
+  and its lines by their builder `_line` there, which the terminal app reads too. The values a
+  room passes on as its store or its folds hold them (a line's `to` and `files`, a member's
+  `card` and `can`, a task's `progress`, a vote's `tally`, `options` and `waitingFor`, the
+  app room's `sessions`) are plain fields. All ten live views are declared:
   `browser_interactive_state` is built by one builder, `lease_state`
   (`vaf/core/browser_interactive.py`), whose result the lease manager both publishes and
   returns from a start or a stop; the server spreads that return into its direct reply, and
@@ -573,7 +590,10 @@ name the snapshot's digest.
   `vaf/harness/ws_protocol.py`), and its value is built by one builder the guard names. The
   entry is a shape reference: the shape's name for one object or null, the name followed by
   `[]` for a list of objects of the shape. A field of a shape that holds a nested object or a
-  list gets its entry in `SHAPE_NESTED` the same way.
+  list gets its entry in `SHAPE_NESTED` the same way. A room shape (the guard's
+  `_INLINE_SHAPES`) may also be built as a literal where its frame is built, and a state that
+  stores a declared object whole is written `DeclaredShape<'<shape>', {...}>`, naming the
+  field in the same change.
 
 ### Client → Server
 
@@ -677,10 +697,14 @@ name the snapshot's digest.
   agentName, handle, sessions }`. Each message adds `toLabel` and, as they apply: `state`
   (`delivered`, `waiting`, `not_delivered`) with `reason` (`removed`, `lane_off`, `expired`,
   `dropped`) and `device` for a line to the app's agent, `code` (how a task ended, or
-  `turn_failed`) with `seconds` for a timeout, and `pending` for a question whose turn runs or
-  waits. After the answer went out the read position moves to the newest line OF THAT ANSWER
+  `turn_failed`) with `seconds` for a timeout, `pending` for a question whose turn runs or
+  waits, `msg` for the person's own line to VAF's agent (the id the page chose for it),
+  `resend_of` for a line that sends an earlier one again and `resent` on the line that was
+  sent again. A message is a `room_line` like an agent room's (`_line` in
+  `vaf/core/app_link/room.py` builds it) and `appRoom` is the shape `app_room_state`. After
+  the answer went out the read position moves to the newest line OF THAT ANSWER
   (a line arriving meanwhile stays new), and a move sends `app_room_changed`. The page
-  stores `data.room` whole, so `appRoom` reaches the view without a field list. The 3-second
+  stores `data.room` whole, typed as a `room_view` (`DeclaredShape`). The 3-second
   poll sends `open_app_room` again while that room is open.
 
 - `open_room` (`{ room_id }`): asks for one agent room's transcript. A room is NOT a
@@ -764,7 +788,9 @@ name the snapshot's digest.
   agent that is not in the room is refused with `room_refused`.
 - `room_task_history` (`{ room_id }`): the room's whole task record, answered with
   `room_task_history` (`{ roomId, tasks }`, up to 400, each `{ id, title, status,
-  assignee, requester, result, reports, started, ts }`). Deliberately NOT part of
+  assignee, requester, result, reports, started, ts }`, the shape `room_task_record`; a room
+  that cannot be read answers an empty `tasks`, a non-member `access_denied`). Deliberately
+  NOT part of
   `room_transcript`: that payload is polled every three seconds, and a room that has
   run for a month would pay for its entire history on every tick. The transcript
   carries a WINDOW of finished work (thirty minutes); this is the record behind it,
@@ -1056,11 +1082,20 @@ name the snapshot's digest.
   the 3-second poll's last in-flight answer otherwise lands AFTER a switch to a
   chat and re-opens the room the person just left (measured live: on a slow server
   every attempt to leave the room bounced back within seconds).
-  Payload: `{ room, messages }`, where `room`
+  Payload: `{ room, messages, ack }`, where `ack` is set only on the answer to a write and
+  names it (the write's `client_id`, see `room_say`), `room`
   carries `{ id, roomId, title, topic, mission, roomKind, role, closed, createdAt,
   members, members_list, me, agentPeer, agentMode, agentWorkers, canManage, canInvite,
-  shared, invitations, typing, readPositions, tasks, votes }` and each message
+  shared, invitations, typing, readPositions, tasks, votes }` (and `invited` for the door,
+  `appRoom` for the Veyllo App room, see `open_app_room`) and each message
   is `{ id, peer, label, role, kind, text, ts, lamport, to, files, verdict, reply_to }`.
+  These objects are declared shapes (`vaf/harness/ws_protocol.py`, `PAYLOAD_SHAPES`):
+  `room_view` the room, `room_line` a message, `room_member` a member, `room_invited` the
+  door's invitation, `room_typing`, `room_read_position`, `room_worker`, `room_task`,
+  `room_vote` with its `room_ballot`s and `room_invitation_entry`. A value the room passes on
+  as its store or its folds hold it is a plain field, not a shape: a message's `to` and
+  `files`, a member's `card` and `can`, a task's `progress`, a vote's `tally`, `options` and
+  `waitingFor`.
   `reply_to` is the message a line answers or reacts to; a `reaction` frame is never
   drawn as a line of its own but as an emoji chip under that message.
   `files` names entries in the room's shared folder the message points at, a
@@ -1078,18 +1113,26 @@ name the snapshot's digest.
   how the view tells it apart from the strangers.
   `room.members_list` names everyone in the room (`peer`, `label`, `role`), sorted by
   label, so the header can list them rather than only counting them. Each member also
-  carries `kind` (`human` / `agent` / `unknown`), `partner` and `partnerLabel`: who
+  carries its self-description `card`, `stale` (its lease lapsed), `lease` (the raw lease
+  time, so a reader can say when), `can` (what its role may send, from the table that
+  enforces it), `protected` (a host handle, which offers no remove button), and
+  `kind` (`human` / `agent` / `unknown`), `partner` and `partnerLabel`: who
   belongs to whom, DERIVED by the room from the account each handle was built from and
   never read from a member's own record - a member could otherwise name itself somebody
   else's partner. A guest that arrived on an invitation and named no account is paired
   only when its join carries its owner's attestation, which the room checks against the
   log the same way (A2A_PROTOCOL.md, Signing); otherwise `unknown` is the honest answer,
   and a surface must not draw it as one of the other two.
+  `room.typing` holds who is composing, each `{ peer, label, kind }` (`turn` for the host
+  agent's running turn, `keys` for a person pressing keys), and `room.readPositions` every
+  other member's read receipt, `{ peer, label, readTo, readAt }`. `room.agentWorkers` holds
+  the viewer's own agent's workers, each `{ type, status, task, done, total, started }`.
   `room.tasks` and `room.votes` are DERIVED server-side from the same frames (the task
   board and the vote fold), never stored: two surfaces cannot then disagree about what
-  "working" means or who abstained. A vote carries
+  "working" means or who abstained. A task carries `{ id, title, status, requester,
+  assignee, reports, ts, quiet, silentFor, result, progress }`. A vote carries
   `{ id, question, options, askedBy, tally, voted, waitingFor, closed, deadline,
-  everyoneVoted, mine, ballots }`. `deadline` is an epoch second and the browser runs
+  everyoneVoted, mine, ballots }`, each ballot `{ label, choice }`. `deadline` is an epoch second and the browser runs
   its countdown off it, rather than off a seconds-left recomputed each poll - a clock
   that only moves when a poll lands stutters. A vote LEAVES this list when the room has
   written its result (a `tally` frame, which arrives as an ordinary message), so the
@@ -1104,16 +1147,18 @@ name the snapshot's digest.
   For an INVITED viewer the same message type carries the DOOR instead: `room.invited`
   (`{ by, expiresAt, invitationId }`), `role` empty, `members_list` by label only and
   `messages` EMPTY - nothing said in the room reaches an account that has not
-  accepted, not a line and not a file name (`_send_room_door`). Fields
-  added here must be forwarded explicitly by the frontend, which rebuilds these objects
-  field by field - an unforwarded field is silently dropped.
+  accepted, not a line and not a file name (`_send_room_door`). The page stores `room` and
+  `messages` whole, typed with `DeclaredShape` against these shapes, so a field added here is
+  declared in its shape and named in the page's type in the same change, or the web build
+  fails.
 - `room_invite_candidates` (`{ roomId, accounts, directory }`): the accounts on this
   machine a member could invite, NAMES ONLY (`username`, `online`, `state` of
-  `member` / `invited` / `open`, `expiresAt`), never the admin's user table. With
-  `a2a_room_invite_directory` off a non-admin gets `directory: false` and an empty
-  list, and the panel offers a name field instead.
+  `member` / `invited` / `open`, `expiresAt`; the shape `room_invite_account`), never the
+  admin's user table. With `a2a_room_invite_directory` off a non-admin gets
+  `directory: false` and an empty list, and the panel offers a name field instead.
 - `room_invitation` (`{ roomId, invitation: { id, display, role, expiresAt,
-  briefing } }`): the briefing of one agent invitation, freshly minted or shown again.
+  briefing } }`): the briefing of one agent invitation, freshly minted or shown again
+  (`invitation` is the shape `room_invitation_brief`).
 
 - `sidebar_documents_set`: sent after processing `set_sidebar_documents`. Payload: `{ contents: Array<{ name, content, data?, mimeType?, htmlContent?, path? }>, sessionId?, error? }`. Each entry has `name` and `content` (extracted text for the LLM); `data` (base64) and `mimeType` for display; `path` is the file the server saved in the chat's attachments folder, or a sentence when it saved none ("Hochgeladen über Web-UI (kein lokaler Pfad)", never a fake path). When Gotenberg is available, Office docs (.docx, .xlsx, .pptx, .odt, .ods, .odp) are converted to PDF on the backend and returned as `mimeType: application/pdf` with `data` (PDF base64), so the frontend uses the PDF viewer for original layout. Without Gotenberg, the backend provides `htmlContent` or the frontend falls back to client-side mammoth.js for DOCX. An Excel workbook (.xlsx, .xlsm) with a saved `path` is NOT converted: it keeps its own `data` and `mimeType`, and the Document Viewer draws it with the spreadsheet grid from `GET /api/file/xlsx-model?path=...` (WEB_UI.md section 7b). `page.tsx` forwards `path` (a string only) in this handler and in `sidebar_documents_restored`, which rebuild each document field by field; an unforwarded `path` would show an attached workbook as its extracted text after a reload. The agent's `document_viewer` and `cloud_storage` (`show_in_viewer`) publish the same frame on the event port (`{ contents }`: the chat's attachment list as stored), and the web listener sends it with `_push_session_update`; masked like every port event, and never sent when the masking withheld `contents`, because a frame without it clears the panel. The masking reaches the text fields only: an entry's `content` shows a password typed in the chat as `[redacted]`, while `data` (the file's bytes in base64, from which the viewer draws a PDF, an Office file or a workbook) is sent as stored, and so is `sidebar_documents_restored` after a reload, which sends the stored `content` to the chat's own browser.
 - `document_preview_wait` (`{ sessionId, name, position, eta_ms, waited_ms }`): an Office document's conversion waits in the `gotenberg` fair queue. Sent only after it has waited half a second (`PREVIEW_WAIT_GRACE_S`), then on each change of place, and with `position: 0` when its turn comes; a conversion granted within the grace sends nothing. It goes to the uploading socket (`set_sidebar_documents`, the chat inject), or for a report opened in the viewer to that session's subscribers through `broadcast_to_session`, never through `_push_session_update`. `page.tsx` forwards `sessionId`, `name`, `position` and `eta_ms` into a place kept per chat and shows it in the viewer's header (`previewNotice`) for the chat on screen; `waited_ms` stays on the wire, and the page does not show it. Both preview events are in `crossSessionAllowed`, so the grant or busy of a chat switched away from still clears its entry. A socket that closes clears every place (its grants and busies would go to the dead socket and the notice would stay forever); the `live_replay` after the reconnect brings back the places the server still holds, recorded on both lanes.

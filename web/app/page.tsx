@@ -31,7 +31,7 @@ import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
 import { refusalText } from '@/lib/wsRefusal';
-import type { DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
+import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
 import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
@@ -215,7 +215,11 @@ const isRoom = (s: Session) => s.kind === 'room';
 // The Veyllo App room (pinned first while a Veyllo App is paired; its id names no session
 // either, so it stays out of every self-pick, like a room): its rules are plain functions in
 // web/components/chat/appRoom.ts, which a node test runs.
-type AppRoomState = {
+//
+// The room types below are written against the declared room shapes (vaf/harness/ws_protocol.py,
+// PAYLOAD_SHAPES): the page stores a room view whole, so a field VAF sends that a type here does
+// not name, or a name VAF does not send, fails the build (DeclaredShape).
+type AppRoomState = DeclaredShape<'app_room_state', {
     devices?: number; connected?: boolean; canWrite?: boolean;
     /** Why a line to the app's agent cannot be written: channel_off, no_device,
      *  not_connected_yet, needs_newer_app; empty when it can. */
@@ -225,7 +229,7 @@ type AppRoomState = {
     handle?: string;
     /** The two sessions behind the room, for the drafts waiting in them. */
     sessions?: string[];
-};
+}>;
 /** A chat's name as a person should read it. Nothing server-side writes `.json`
  *  into a name any more, but old records carry it, and three places stripped it
  *  by hand - two of them calling .replace() straight on a title the payload
@@ -233,7 +237,7 @@ type AppRoomState = {
 const chatLabel = (title?: string | null) => (title || '').replace('.json', '');
 const conversationsOnly = (list: Session[]) => list.filter(s => !isRoom(s) && !isAppRoom(s));
 
-type RoomMessage = {
+type RoomMessage = DeclaredShape<'room_line', {
     id: string; peer: string; label: string; role: string;
     kind: string; text: string; ts?: number; lamport?: number;
     to?: { peer?: string; role?: string; room?: boolean };
@@ -258,16 +262,62 @@ type RoomMessage = {
     pending?: boolean;
     /** A line to the app's agent the person already sent again. */
     resent?: boolean;
+    /** Sent, not shown: the line this one sent again. */
+    resend_of?: string;
     /** What a reader may conclude about who wrote this: "unsigned" (nobody claimed,
      *  the ordinary case), "valid", "foreign_key", "invalid" or "unreadable". The
      *  verdict, never the signature - the browser has no use for key material. */
     verdict?: string;
-};
+}>;
 
-type RoomView = {
+/** One member of a room, as the room's views list them. */
+type RoomMember = DeclaredShape<'room_member', {
+    peer: string; label: string; role: string;
+    /** What this role may emit, read off the table that enforces it. */
+    can?: string[];
+    /** Unix seconds of the last check-in. Zero when none was ever recorded, which
+     *  is the normal state for a room nobody keeps a socket on. */
+    lease?: number;
+    /** The room's own host handles: no remove button is offered for them. */
+    protected?: boolean;
+    /** Self-description from the join. Shown as self-description, never read as
+     *  permission - a card that named a role would change nothing. */
+    card?: { kind?: string; skills?: string; model?: string };
+    /** Lease lapsed. Stale, never gone: a sleeping laptop is not a departure. */
+    stale?: boolean;
+    /** "human", "agent", or "unknown". DERIVED by the room from the account each
+     *  handle was built from - never a claim the member wrote about itself. A guest
+     *  that arrived on an invitation named no account and stays unknown rather than
+     *  being guessed at. */
+    kind?: string;
+    /** The other half of this household, when the room can prove one. */
+    partner?: string;
+    partnerLabel?: string;
+}>;
+
+/** The invitation an INVITEE's door shows. */
+type RoomInvited = DeclaredShape<'room_invited', { by: string; expiresAt: number; invitationId: string }>;
+
+/** Somebody composing: 'turn' = our agent's room turn is running right now, 'keys' = a
+ *  human is pressing keys in their input box. */
+type RoomTyping = DeclaredShape<'room_typing', { peer: string; label: string; kind?: string }>;
+
+/** A read receipt: one other member's read position, as facts. */
+type RoomReadPosition = DeclaredShape<'room_read_position', {
+    peer: string; label: string; readTo: number; readAt?: number }>;
+
+/** One sub-agent the viewer's agent is running right now. */
+type RoomWorker = DeclaredShape<'room_worker', {
+    type: string; status: string; task: string; started?: string;
+    done?: number | null; total?: number | null }>;
+
+/** One ballot of an open vote. */
+type RoomBallot = DeclaredShape<'room_ballot', { label: string; choice: string }>;
+
+type RoomView = DeclaredShape<'room_view', {
     id: string; roomId: string; title: string; roomKind?: string;
     /** Set for the Veyllo App room (roomKind 'veyllo_app'). */
-    appRoom?: AppRoomState;
+    appRoom?: AppRoomState | null;
     role?: string; closed?: boolean; members?: number; me?: string;
     canManage?: boolean;
     /** Whether the viewer may bring another ACCOUNT in - the room's rule (host or
@@ -278,83 +328,87 @@ type RoomView = {
     shared?: boolean;
     /** Set when the viewer is INVITED and not in: the payload then carries no
      *  messages, and the view draws the door instead of the transcript. */
-    invited?: { by: string; expiresAt: number; invitationId: string };
+    invited?: RoomInvited | null;
     /** Every invitation this room handed out - accounts and agents in one list -
      *  and what became of each. Refreshed by the 3s poll like everything else. */
-    invitations?: Array<{ id: string; kind: string; display: string; status: string;
-        invitedBy: string; mintedAt: number; expiresAt: number;
-        decidedAt?: number | null; acceptedAs?: string }>;
+    invitations?: RoomInvitation[];
     /** Who is composing, and only actually composing: 'turn' = our agent's room
      *  turn is running right now, 'keys' = a human is pressing keys in their
      *  input box. Merely READING paints nobody as typing any more - that signal
      *  arrives as readPositions instead. The 3s poll refreshes and expires this. */
-    typing?: Array<{ peer: string; label: string; kind?: string }>;
+    typing?: RoomTyping[];
     /** Read receipts: each other member's read position as facts. The view stacks
      *  a reader's face under the last message whose lamport their cursor covers.
      *  Remote wire peers keep their position on their own machine and never
      *  appear here - the documented protocol boundary. */
-    readPositions?: Array<{ peer: string; label: string; readTo: number; readAt?: number }>;
+    readPositions?: RoomReadPosition[];
     /** The viewer's own AGENT in this room, drawn with the living agent avatar
      *  instead of initials. A foreign agent never gets it: an agent that is not
      *  ours is a full agent of its own, never a second face of ours. */
     agentPeer?: string;
+    /** The open votes, folded server-side like the board. */
+    votes?: RoomVote[];
+    mission?: string;
     /** The task board, derived server-side from directives and report chains
      *  (Room.tasks). Open work first; refreshed by the 3s room poll. */
-    votes?: Array<{ id: string; question: string; options: string[]; askedBy: string;
-        tally: Record<string, number>; voted: number; waitingFor: string[];
-        closed: boolean; mine: string; ballots: Array<{ label: string; choice: string }>;
-        /** When the room stops waiting, as an epoch second. The countdown runs off
-         *  this rather than off a seconds-left the server recomputes each poll, so
-         *  it ticks smoothly and cannot drift from the deadline the room acts on. */
-        deadline?: number;
-        /** Everybody the room was waiting for has answered - it ends now, without
-         *  waiting out a clock everybody has already beaten. */
-        everyoneVoted?: boolean }>;
-    mission?: string;
-    tasks?: Array<{ id: string; title: string; status: string; requester: string;
-        progress?: { done?: number; total?: number; step?: string } | null;
-        assignee: string; reports: number; ts?: number;
-        /** Nothing reported about it for hours. NOT finished - nobody said that - but
-         *  not work in progress either. A board that counts these as running fills up
-         *  with entries nobody is doing. */
-        quiet?: boolean;
-        /** Seconds since the last report, so a surface can say how long. */
-        silentFor?: number }>;
+    tasks?: RoomTask[];
     /** How far the viewer's agent may act on this room (observe/assist/autonomous).
      *  The user's standing decision; set from the member panel. */
     agentMode?: string;
     /** The sub-agents the viewer's agent is running right now (the chat's
      *  TasksLine list, hard-scoped to the viewer). Foreign members' workers run
      *  on their machines and are invisible here by design. */
-    agentWorkers?: Array<{ type: string; status: string; task: string; started?: string;
-        done?: number | null; total?: number | null }>;
+    agentWorkers?: RoomWorker[];
     /** Unix seconds, from the manifest. */
     createdAt?: number;
     topic?: string;
-    members_list?: Array<{
-        peer: string; label: string; role: string;
-        /** What this role may emit, read off the table that enforces it. */
-        can?: string[];
-        /** Unix seconds of the last check-in. Zero when none was ever recorded, which
-         *  is the normal state for a room nobody keeps a socket on. */
-        lease?: number;
-        /** The room's own host handles: no remove button is offered for them. */
-        protected?: boolean;
-        /** Self-description from the join. Shown as self-description, never read as
-         *  permission - a card that named a role would change nothing. */
-        card?: { kind?: string; skills?: string; model?: string };
-        /** Lease lapsed. Stale, never gone: a sleeping laptop is not a departure. */
-        stale?: boolean;
-        /** "human", "agent", or "unknown". DERIVED by the room from the account each
-         *  handle was built from - never a claim the member wrote about itself. A guest
-         *  that arrived on an invitation named no account and stays unknown rather than
-         *  being guessed at. */
-        kind?: string;
-        /** The other half of this household, when the room can prove one. */
-        partner?: string;
-        partnerLabel?: string;
-    }>;
-};
+    members_list?: RoomMember[];
+}>;
+
+/** One open vote of a room, with its ballots. */
+type RoomVote = DeclaredShape<'room_vote', {
+    id: string; question: string; options: string[]; askedBy: string;
+    tally: Record<string, number>; voted: number; waitingFor: string[];
+    closed: boolean; mine: string; ballots?: RoomBallot[];
+    /** When the room stops waiting, as an epoch second. The countdown runs off
+     *  this rather than off a seconds-left the server recomputes each poll, so
+     *  it ticks smoothly and cannot drift from the deadline the room acts on. */
+    deadline?: number;
+    /** Everybody the room was waiting for has answered - it ends now, without
+     *  waiting out a clock everybody has already beaten. */
+    everyoneVoted?: boolean;
+}>;
+
+/** One invitation a room handed out, and what became of it. */
+type RoomInvitation = DeclaredShape<'room_invitation_entry', {
+    id: string; kind: string; display: string; status: string;
+    invitedBy: string; mintedAt: number; expiresAt: number;
+    decidedAt?: number | null; acceptedAs?: string;
+}>;
+
+/** One task of a room's live board. */
+type RoomTask = DeclaredShape<'room_task', {
+    id: string; title: string; status: string; requester: string;
+    progress?: { done?: number; total?: number; step?: string } | null;
+    assignee: string; reports: number; ts?: number;
+    /** Nothing reported about it for hours. NOT finished - nobody said that - but
+     *  not work in progress either. A board that counts these as running fills up
+     *  with entries nobody is doing. */
+    quiet?: boolean;
+    /** Seconds since the last report, so a surface can say how long. */
+    silentFor?: number;
+    /** Sent, not shown on the live board; the record shows it. */
+    result?: string;
+}>;
+
+/** One account a member could invite: its name, whether it is online, and where it stands
+ *  with the room. */
+type RoomInviteAccount = DeclaredShape<'room_invite_account', {
+    username: string; online: boolean; state: string; expiresAt: number }>;
+
+/** The briefing of one agent invitation, freshly minted or shown again. */
+type RoomInvitationBrief = DeclaredShape<'room_invitation_brief', {
+    id: string; display: string; role: string; expiresAt: number; briefing: string }>;
 
 type SessionEditorDocumentState = {
     isOpen: boolean;
@@ -1354,8 +1408,6 @@ const AppShellSkeleton = ({ label }: { label?: string }) => (
  * a name and an avatar per line, because "who said this" stops being obvious the
  * moment there are more than two of them.
  */
-type RoomVote = NonNullable<RoomView['votes']>[number];
-
 /** How long is left, as mm:ss, ticking on its own.
  *
  *  Driven from the deadline the server sent rather than from a seconds-left it
@@ -1479,8 +1531,6 @@ function RoomInvitationGate({ room, t, busy, connected, onAnswer, onMembers, mem
     );
 }
 
-type RoomInvitation = NonNullable<RoomView['invitations']>[number];
-
 /** The room panel's invite tab: the accounts on this server (one button each),
  *  the agent invitation generator, and every invitation the room handed out with
  *  what became of it. Presentation only - every action is a socket command the
@@ -1490,12 +1540,12 @@ function RoomInvitePanel({ view, t, candidates, filter, setFilter, name, setName
     ttl, setTtl, text, clearText, copied, now, timeFormat, onInvite, onRevoke, onShowText, onGenerate, onCopy }: {
     view: RoomView;
     t: (key: string, values?: Record<string, string | number>) => string;
-    candidates: { accounts: Array<{ username: string; online: boolean; state: string; expiresAt: number }>; directory: boolean } | null;
+    candidates: { accounts: RoomInviteAccount[]; directory: boolean } | null;
     filter: string; setFilter: (v: string) => void;
     name: string; setName: (v: string) => void;
     agentName: string; setAgentName: (v: string) => void;
     ttl: number; setTtl: (v: number) => void;
-    text: { id: string; display: string; role: string; expiresAt: number; briefing: string } | null;
+    text: RoomInvitationBrief | null;
     clearText: () => void;
     copied: boolean;
     now: number;
@@ -1790,9 +1840,9 @@ function RoomVoteDock({ votes, onVote, leaving, widthClass }: {
                             );
                         })}
                     </div>
-                    {active.ballots.length > 0 && (
+                    {(active.ballots ?? []).length > 0 && (
                         <div className="text-[11px] text-gray-400 mt-2 truncate">
-                            {active.ballots.map(b => `${b.label}: ${b.choice}`).join(' · ')}
+                            {(active.ballots ?? []).map(b => `${b.label}: ${b.choice}`).join(' · ')}
                         </div>
                     )}
                 </div>
@@ -1801,13 +1851,11 @@ function RoomVoteDock({ votes, onVote, leaving, widthClass }: {
     );
 }
 
-type RoomTask = NonNullable<RoomView['tasks']>[number];
-
 /** One row of a room's task history: who did what, when, and what came of it. */
-type RoomHistoryRow = {
+type RoomHistoryRow = DeclaredShape<'room_task_record', {
     id: string; title: string; status: string; assignee: string; requester: string;
     result: string; reports: number; started?: number; ts?: number;
-};
+}>;
 
 /** The look of a chip on the strip above the message box (the chat's workspace folder, an
  *  agent room's folder, the Veyllo App room's label), so the rooms' chips cannot drift from the
@@ -3255,14 +3303,13 @@ function VAFDashboardContent() {
     // accounts is asked for, never pushed); the briefing is what the last
     // "generate" or "show text" answered with.
     const [roomInviteCandidates, setRoomInviteCandidates] = useState<{
-        accounts: Array<{ username: string; online: boolean; state: string; expiresAt: number }>;
+        accounts: Array<RoomInviteAccount>;
         directory: boolean } | null>(null);
     const [roomInviteFilter, setRoomInviteFilter] = useState('');
     const [roomInviteName, setRoomInviteName] = useState('');
     const [roomInviteAgentName, setRoomInviteAgentName] = useState('');
     const [roomInviteTtl, setRoomInviteTtl] = useState(3600);
-    const [roomInvitationText, setRoomInvitationText] = useState<{
-        id: string; display: string; role: string; expiresAt: number; briefing: string } | null>(null);
+    const [roomInvitationText, setRoomInvitationText] = useState<RoomInvitationBrief | null>(null);
     const [roomInviteCopied, setRoomInviteCopied] = useState(false);
     // One answer at a time at the door: the buttons disarm until the server has
     // spoken, so a double click cannot accept and then error on the second try.
@@ -6763,6 +6810,10 @@ function VAFDashboardContent() {
                     setCalendarVersion(v => v + 1);
                 }
                 else if (data.type === 'room_transcript') {
+                    // The fields are declared in vaf/harness/ws_protocol.py
+                    // (SERVER_OWN_PAYLOAD_FIELDS, PAYLOAD_SHAPES); tests/test_frame_payload_fields.py
+                    // fails when one is not passed on here.
+                    //
                     // Already in canonical order when it arrives: the backend sorts by
                     // (lamport, sender, seq) so that every surface shows the same
                     // sequence. Re-sorting here by timestamp would undo that, because
@@ -6777,7 +6828,7 @@ function VAFDashboardContent() {
                         const rid = data.room?.roomId;
                         const wanted = (roomViewRef.current && roomViewRef.current.room.roomId === rid)
                             || pendingRoomOpenRef.current === rid;
-                        if (wanted) {
+                        if (wanted && data.room) {
                             if (pendingRoomOpenRef.current === rid) pendingRoomOpenRef.current = null;
                             setRoomOpening(null);
                             setRoomView({ room: data.room, messages: data.messages || [] });
@@ -6811,6 +6862,9 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'room_invite_candidates') {
+                    // The fields are declared in vaf/harness/ws_protocol.py
+                    // (SERVER_OWN_PAYLOAD_FIELDS, PAYLOAD_SHAPES); tests/test_frame_payload_fields.py
+                    // fails when one is not passed on here.
                     if (data.roomId === roomViewRef.current?.room.roomId) {
                         setRoomInviteCandidates({
                             accounts: Array.isArray(data.accounts) ? data.accounts : [],
@@ -6819,6 +6873,10 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'room_invitation') {
+                    // The fields are declared in vaf/harness/ws_protocol.py
+                    // (SERVER_OWN_PAYLOAD_FIELDS, PAYLOAD_SHAPES); tests/test_frame_payload_fields.py
+                    // fails when one is not passed on here.
+                    //
                     // The briefing for one agent invitation - freshly minted, or an
                     // open one shown again. Kept apart from roomView so the poll
                     // never overwrites it.
@@ -6826,6 +6884,10 @@ function VAFDashboardContent() {
                     setRoomInviteCopied(false);
                 }
                 else if (data.type === 'room_task_history') {
+                    // The fields are declared in vaf/harness/ws_protocol.py
+                    // (SERVER_OWN_PAYLOAD_FIELDS, PAYLOAD_SHAPES); tests/test_frame_payload_fields.py
+                    // fails when one is not passed on here.
+                    //
                     // The record, answered once per click. Kept apart from roomView so
                     // the three-second poll never overwrites it and never carries it.
                     setRoomHistory(Array.isArray(data.tasks) ? data.tasks : []);

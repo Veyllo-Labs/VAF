@@ -6,7 +6,8 @@
 // The /ws protocol's version, the message types on both sides, the error codes, the
 // declared payload fields of the frames a page rebuilds field by field, the routing
 // stamps, the declared nested objects and the type of one object of a shape
-// (ShapeObject), the frame type a /ws listener receives
+// (ShapeObject) with the helper for a state that stores one (DeclaredShape), the frame
+// type a /ws listener receives
 // (ServerFrame) and the speakers of a step line.
 // The protocol and its version rule: docs/web-ui/WEBUI_WEBSOCKET_FLOW.md, "Message Types".
 
@@ -432,6 +433,21 @@ export const PAYLOAD_FIELDS = {
         'topic',
         'wordsTarget',
     ],
+    room_invitation: [
+        'invitation',
+    ],
+    room_invite_candidates: [
+        'accounts',
+        'directory',
+    ],
+    room_task_history: [
+        'tasks',
+    ],
+    room_transcript: [
+        'ack',
+        'messages',
+        'room',
+    ],
     speaker_confirm_pending: [
         'audioPath',
         'confirmId',
@@ -509,6 +525,15 @@ export type RoutingKey = typeof ROUTING_KEYS[number];
 // reference). A reference '<shape>' holds an object of the shape or null, '<shape>[]' a
 // list of objects of the shape.
 export const PAYLOAD_SHAPES = {
+    app_room_state: [
+        'agentName',
+        'canWrite',
+        'connected',
+        'devices',
+        'handle',
+        'reason',
+        'sessions',
+    ],
     chat_wait_place: [
         'eta_ms',
         'more',
@@ -538,6 +563,160 @@ export const PAYLOAD_SHAPES = {
         'toolStatus',
         'turnId',
     ],
+    room_ballot: [
+        'choice',
+        'label',
+    ],
+    room_invitation_brief: [
+        'briefing',
+        'display',
+        'expiresAt',
+        'id',
+        'role',
+    ],
+    room_invitation_entry: [
+        'acceptedAs',
+        'decidedAt',
+        'display',
+        'expiresAt',
+        'id',
+        'invitedBy',
+        'kind',
+        'mintedAt',
+        'status',
+    ],
+    room_invite_account: [
+        'expiresAt',
+        'online',
+        'state',
+        'username',
+    ],
+    room_invited: [
+        'by',
+        'expiresAt',
+        'invitationId',
+    ],
+    room_line: [
+        'code',
+        'device',
+        'files',
+        'id',
+        'kind',
+        'label',
+        'lamport',
+        'msg',
+        'peer',
+        'pending',
+        'reason',
+        'reply_to',
+        'resend_of',
+        'resent',
+        'role',
+        'seconds',
+        'state',
+        'text',
+        'to',
+        'toLabel',
+        'ts',
+        'verdict',
+    ],
+    room_member: [
+        'can',
+        'card',
+        'kind',
+        'label',
+        'lease',
+        'partner',
+        'partnerLabel',
+        'peer',
+        'protected',
+        'role',
+        'stale',
+    ],
+    room_read_position: [
+        'label',
+        'peer',
+        'readAt',
+        'readTo',
+    ],
+    room_task: [
+        'assignee',
+        'id',
+        'progress',
+        'quiet',
+        'reports',
+        'requester',
+        'result',
+        'silentFor',
+        'status',
+        'title',
+        'ts',
+    ],
+    room_task_record: [
+        'assignee',
+        'id',
+        'reports',
+        'requester',
+        'result',
+        'started',
+        'status',
+        'title',
+        'ts',
+    ],
+    room_typing: [
+        'kind',
+        'label',
+        'peer',
+    ],
+    room_view: [
+        'agentMode',
+        'agentPeer',
+        'agentWorkers',
+        'appRoom',
+        'canInvite',
+        'canManage',
+        'closed',
+        'createdAt',
+        'id',
+        'invitations',
+        'invited',
+        'me',
+        'members',
+        'members_list',
+        'mission',
+        'readPositions',
+        'role',
+        'roomId',
+        'roomKind',
+        'shared',
+        'tasks',
+        'title',
+        'topic',
+        'typing',
+        'votes',
+    ],
+    room_vote: [
+        'askedBy',
+        'ballots',
+        'closed',
+        'deadline',
+        'everyoneVoted',
+        'id',
+        'mine',
+        'options',
+        'question',
+        'tally',
+        'voted',
+        'waitingFor',
+    ],
+    room_worker: [
+        'done',
+        'started',
+        'status',
+        'task',
+        'total',
+        'type',
+    ],
 } as const;
 export type PayloadShape = keyof typeof PAYLOAD_SHAPES;
 export const PAYLOAD_NESTED = {
@@ -545,13 +724,49 @@ export const PAYLOAD_NESTED = {
         chatWait: 'chat_wait_place',
         messages: 'history_message[]',
     },
+    room_invitation: {
+        invitation: 'room_invitation_brief',
+    },
+    room_invite_candidates: {
+        accounts: 'room_invite_account[]',
+    },
+    room_task_history: {
+        tasks: 'room_task_record[]',
+    },
+    room_transcript: {
+        messages: 'room_line[]',
+        room: 'room_view',
+    },
 } as const;
 export const SHAPE_NESTED = {
     history_message: {
         files: 'history_file[]',
         images: 'history_image[]',
     },
+    room_view: {
+        agentWorkers: 'room_worker[]',
+        appRoom: 'app_room_state',
+        invitations: 'room_invitation_entry[]',
+        invited: 'room_invited',
+        members_list: 'room_member[]',
+        readPositions: 'room_read_position[]',
+        tasks: 'room_task[]',
+        typing: 'room_typing[]',
+        votes: 'room_vote[]',
+    },
+    room_vote: {
+        ballots: 'room_ballot[]',
+    },
 } as const;
+// A state type written as DeclaredShape<'<shape>', {...}> names exactly the shape's fields,
+// each optional or not as the page needs: a field missing here or extra here fails the build.
+export type ShapeField<N extends PayloadShape> = typeof PAYLOAD_SHAPES[N][number];
+export type DeclaredShape<
+    N extends PayloadShape,
+    S extends { [K in ShapeField<N>]?: unknown }
+        & { [K in Exclude<keyof S, ShapeField<N>>]: never }
+        & { [K in Exclude<ShapeField<N>, keyof S>]: never },
+> = S;
 
 // A frame as a /ws listener receives it. The registry declares names, not value types, so
 // every value is a WireValue: a read of a field a declared frame does not carry fails to

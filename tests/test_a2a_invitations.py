@@ -310,9 +310,11 @@ def test_the_transcript_carries_the_invitations_and_who_may_invite(base):
     assert listed[row["id"]]["kind"] == "account" and listed[row["id"]]["status"] == "pending"
     assert listed[row["id"]]["invitedBy"] == "Alice"
     assert listed[ticket]["kind"] == "agent"
-    for field in ("id", "kind", "display", "status", "invitedBy", "mintedAt",
-                  "expiresAt", "decidedAt", "acceptedAs"):
-        assert field in listed[ticket], f"{field} is not forwarded to the browser"
+    # Every declared field of an invitation reaches the browser, and nothing else: the shape
+    # is the one list (vaf/harness/ws_protocol.py), and the page's type is checked against it.
+    from vaf.harness.ws_protocol import PAYLOAD_SHAPES
+    for entry in listed.values():
+        assert set(entry) == PAYLOAD_SHAPES["room_invitation_entry"], sorted(entry)
 
 
 def test_every_membership_check_in_the_web_server_skips_the_door():
@@ -361,7 +363,9 @@ def test_the_browser_forwards_the_door_and_draws_it():
     """Rule 2: a field the handler does not name is silently dropped."""
     page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
     assert "invited?: boolean;" in page and "invitedBy?: string;" in page
-    assert "invited?: { by: string; expiresAt: number; invitationId: string };" in page
+    assert "invited?: RoomInvited | null;" in page
+    assert ("type RoomInvited = DeclaredShape<'room_invited', { by: string; expiresAt: number; "
+            "invitationId: string }>;") in page
     room_row = page.split("{sessions.filter(s => !isAppRoom(s)).map(s => isRoom(s) ? (")[1].split("\n                            ) : (\n", 1)[0]
     assert "tMain('roomInviteBadge')" in room_row
     assert "!s.closed && !s.invited" in room_row, "the door offers rename or close"

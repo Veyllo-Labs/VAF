@@ -22,7 +22,16 @@ literal payloads:
 - the nested objects, `PAYLOAD_SHAPES`, `PAYLOAD_NESTED` and `SHAPE_NESTED` beside them:
   `history_update`'s `chatWait`, of the shape `chat_wait_place`, and its `messages`, a list of
   `history_message` (a chat's transcript elements), each with its lists of `history_image` and
-  `history_file`.
+  `history_file`;
+- the four room frames, `room_transcript` (the member view, the door and the Veyllo App room),
+  `room_invite_candidates`, `room_invitation` and `room_task_history`, and their 15 shapes:
+  the room object (`room_view`) with its members, invitation, typing list, read positions,
+  workers, tasks, votes and ballots, invitations and the Veyllo App room's state, a room's line
+  (`room_line`), an account to invite, an agent invitation's briefing and a task of the record.
+  Their objects are built inline where the server builds the frame, so the guard reads them as
+  literals there (`_INLINE_SHAPES`, `shape_values` in tests/_page_frames.py); the Veyllo App
+  room's view is read through the spread of its result (`_PROVEN_SPREADS`) and the presence
+  lists through their anchor (`_PROVEN_LISTS`).
 
 Every copy is pinned to the declaration: the producers' literals with the builders they spread
 (`_SPREAD_BUILDERS`), the builder of each nested shape and of each list of one, the functions
@@ -45,13 +54,15 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _bound_builder, _branch_of,
-                          _code_text, _function_text, _module_def, _nested_reads_of,
-                          _nested_unreadable_of, _trees, followed_builders, frame_producers,
-                          function_reads, function_unreadable, nested_sources,
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD, _bound_builder,
+                          _branch_of, _code_text, _function_text, _module_def, _name_reads,
+                          _nested_reads_of, _nested_unreadable_of, _own_returns, _trees,
+                          followed_builders,
+                          frame_producers, function_reads, function_unreadable, nested_sources,
                           page_nested_reads, page_nested_unreadable, page_reads,
                           page_unreadable, producer_callees, reader, shape_builder_keys,
-                          shape_builder_literals, shape_builder_sources)
+                          shape_builder_literals, shape_builder_sources, shape_literals,
+                          shape_values)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 from vaf.harness import ws_protocol
@@ -91,8 +102,13 @@ _SERVER_OWN = {
     "voice_call_wait": {"eta_ms", "position", "resource", "waited_ms"},
     "document_preview_wait": {"eta_ms", "name", "position", "waited_ms"},
     "history_update": {"autoLoad", "chatWait", "currentStatus", "isActive", "live", "messages"},
+    "room_transcript": {"ack", "messages", "room"},
+    "room_invite_candidates": {"accounts", "directory"},
+    "room_invitation": {"invitation"},
+    "room_task_history": {"tasks"},
 }
 _DECLARED = {**_EVENTS, **_SERVER_OWN}
+ROOM_PY = "vaf/core/app_link/room.py"
 # The nested objects, literal for the same reason: shape -> fields, type -> field -> shape
 # reference, and shape -> field -> shape reference.
 _SHAPES = {
@@ -101,9 +117,45 @@ _SHAPES = {
                         "timestamp", "toolId", "toolName", "toolStatus", "turnId"},
     "history_image": {"name", "url"},
     "history_file": {"name", "path", "purpose", "toolId"},
+    "room_view": {"agentMode", "agentPeer", "agentWorkers", "appRoom", "canInvite", "canManage",
+                  "closed", "createdAt", "id", "invitations", "invited", "me", "members",
+                  "members_list", "mission", "readPositions", "role", "roomId", "roomKind",
+                  "shared", "tasks", "title", "topic", "typing", "votes"},
+    "room_member": {"can", "card", "kind", "label", "lease", "partner", "partnerLabel", "peer",
+                    "protected", "role", "stale"},
+    "room_invited": {"by", "expiresAt", "invitationId"},
+    "room_typing": {"kind", "label", "peer"},
+    "room_read_position": {"label", "peer", "readAt", "readTo"},
+    "room_worker": {"done", "started", "status", "task", "total", "type"},
+    "room_task": {"assignee", "id", "progress", "quiet", "reports", "requester", "result",
+                  "silentFor", "status", "title", "ts"},
+    "room_vote": {"askedBy", "ballots", "closed", "deadline", "everyoneVoted", "id", "mine",
+                  "options", "question", "tally", "voted", "waitingFor"},
+    "room_ballot": {"choice", "label"},
+    "room_invitation_entry": {"acceptedAs", "decidedAt", "display", "expiresAt", "id",
+                              "invitedBy", "kind", "mintedAt", "status"},
+    "app_room_state": {"agentName", "canWrite", "connected", "devices", "handle", "reason",
+                       "sessions"},
+    "room_line": {"code", "device", "files", "id", "kind", "label", "lamport", "msg", "peer",
+                  "pending", "reason", "reply_to", "resend_of", "resent", "role", "seconds",
+                  "state", "text", "to", "toLabel", "ts", "verdict"},
+    "room_invite_account": {"expiresAt", "online", "state", "username"},
+    "room_invitation_brief": {"briefing", "display", "expiresAt", "id", "role"},
+    "room_task_record": {"assignee", "id", "reports", "requester", "result", "started", "status",
+                         "title", "ts"},
 }
-_NESTED = {"history_update": {"chatWait": "chat_wait_place", "messages": "history_message[]"}}
-_SHAPE_NESTED = {"history_message": {"files": "history_file[]", "images": "history_image[]"}}
+_NESTED = {"history_update": {"chatWait": "chat_wait_place", "messages": "history_message[]"},
+           "room_transcript": {"messages": "room_line[]", "room": "room_view"},
+           "room_invite_candidates": {"accounts": "room_invite_account[]"},
+           "room_invitation": {"invitation": "room_invitation_brief"},
+           "room_task_history": {"tasks": "room_task_record[]"}}
+_SHAPE_NESTED = {"history_message": {"files": "history_file[]", "images": "history_image[]"},
+                 "room_view": {"agentWorkers": "room_worker[]", "appRoom": "app_room_state",
+                               "invitations": "room_invitation_entry[]",
+                               "invited": "room_invited", "members_list": "room_member[]",
+                               "readPositions": "room_read_position[]", "tasks": "room_task[]",
+                               "typing": "room_typing[]", "votes": "room_vote[]"},
+                 "room_vote": {"ballots": "room_ballot[]"}}
 # The keys every object of a shape carries, whichever builder made it: each returned literal
 # holds them itself.
 _ALWAYS = {
@@ -111,7 +163,26 @@ _ALWAYS = {
     "history_message": {"content", "role", "timestamp"},
     "history_image": {"name", "url"},
     "history_file": {"name", "path"},
+    # The door, the member view and the Veyllo App room each build these.
+    "room_view": {"id", "roomId", "title", "roomKind", "closed", "members", "me", "members_list",
+                  "canManage", "canInvite"},
+    "room_member": {"peer", "label", "role"},
+    "room_line": {"id", "peer", "label", "role", "kind", "text", "ts", "to"},
+    **{shape: _SHAPES[shape] for shape in (
+        "room_invited", "room_typing", "room_read_position", "room_worker", "room_task",
+        "room_vote", "room_ballot", "room_invitation_entry", "app_room_state",
+        "room_invite_account", "room_invitation_brief", "room_task_record")},
 }
+# The shapes whose objects are built inline where the frame is built (a dict literal, a list
+# display or comprehension of them, an accumulator, `shape_values` in tests/_page_frames.py),
+# not only by a builder. The history shapes stay builder-only: their writers copy and merge.
+_INLINE_SHAPES = frozenset({
+    "room_view", "room_member", "room_invited", "room_typing", "room_read_position",
+    "room_worker", "room_task", "room_vote", "room_ballot", "room_invitation_entry",
+    "app_room_state", "room_line", "room_invite_account", "room_invitation_brief",
+    "room_task_record"})
+# The one field of a shape that is a routing key's name and no stamp: the room object's own id.
+_OWN_ID_FIELDS = {"room_view": {"roomId"}}
 
 # The builders whose `**` spread the producer scan follows into their dict-literal returns:
 # the waiting places' one projection of `vaf.WaitInfo`, and the activity fields every
@@ -129,16 +200,30 @@ _SHAPE_BUILDERS = {
                         (WEB_SERVER, "_prompt_entry")},
     "history_image": {(WEB_SERVER, "_projected_image")},
     "history_file": {(WEB_SERVER, "_file_chip")},
+    # A worker card of the viewer's agent, and a line of the Veyllo App room.
+    "room_worker": {(WEB_SERVER, "_worker_card_entry")},
+    "room_line": {(ROOM_PY, "_line")},
 }
 # The keys written into an object of a shape after its builder made it, each by its one writer:
 # an answer's files (pinned by test_the_history_list_functions_build_no_element_of_their_own)
 # and a prompt's turn (pinned by test_the_prompts_keep_their_shape).
 _SHAPE_WRITERS = {"history_message": {"files": (WEB_SERVER, "_attach_created_files"),
-                                      "turnId": (LIVE_VIEW, "set_prompt")}}
+                                      "turnId": (LIVE_VIEW, "set_prompt")},
+                  # A line of the Veyllo App room the person sent again (pinned by
+                  # test_the_app_room_lines_come_from_their_builder).
+                  "room_line": {"resent": (ROOM_PY, "_build")}}
 # The one builder of a list of a shape (`<shape>[]`): every value of a list field is a call of
 # it (a frame may also send `[]`).
 _LIST_BUILDERS = {"history_message": (WEB_SERVER, "_history_projection"),
-                  "history_image": (WEB_SERVER, "_projected_images")}
+                  "history_image": (WEB_SERVER, "_projected_images"),
+                  "room_line": (ROOM_PY, "transcript"),
+                  "room_worker": (WEB_SERVER, "_viewer_agent_workers"),
+                  "room_invitation_entry": (WEB_SERVER, "_room_invitations")}
+# The list builders whose returns the inline walk reads in the forms of an inline list; the
+# others are pinned by their bodies (the transcript's and the images' here, the Veyllo App
+# room's lines by test_the_app_room_lines_come_from_their_builder).
+_READ_LIST_BUILDERS = {"room_worker": _LIST_BUILDERS["room_worker"],
+                       "room_invitation_entry": _LIST_BUILDERS["room_invitation_entry"]}
 
 # The calls that name a declared type with no payload after them, each with why it builds none.
 _NOT_PRODUCERS = frozenset({
@@ -149,6 +234,20 @@ _NOT_PRODUCERS = frozenset({
     # no frame.
     ("vaf/harness/live_view.py", "pop"),
 })
+
+# The spreads the guard's anchor proves, each with the builder whose dict-literal returns the
+# scan reads in its place: the Veyllo App room's view, which `open_app_room` spreads into its
+# frame (test_the_app_view_is_the_room_view_builder proves the one binding).
+_PROVEN_SPREADS = {(WEB_SERVER, "**_app_view"): (ROOM_PY, "view")}
+# The lists the guard's anchor proves: the member view's typing list and read positions are
+# the two elements of the tuple `derive_room_presence` returns, each an accumulator of inline
+# literals (test_the_presence_lists_come_from_derive_room_presence).
+_PROVEN_LISTS = {(WEB_SERVER, "typing"): ("derive_room_presence", 0),
+                 (WEB_SERVER, "read_positions"): ("derive_room_presence", 1)}
+_SCAN = dict(builders=_SPREAD_BUILDERS, proven_spreads=_PROVEN_SPREADS)
+_WALK = dict(not_producers=_NOT_PRODUCERS, builders=_SPREAD_BUILDERS,
+             proven_spreads=_PROVEN_SPREADS, inline=_INLINE_SHAPES,
+             read_lists=_READ_LIST_BUILDERS, proven_lists=_PROVEN_LISTS)
 
 # The live views whose payload reaches the port through a call the scan cannot read, a
 # `StatePublisher` built for the type or a builder's return value: each is anchored by its
@@ -280,7 +379,7 @@ def test_every_producer_builds_only_declared_fields(kind: str) -> None:
     tool_dispatch.py's gate event - red; publish model_download_progress from a variable - red,
     naming the line; a `**extra` in web_interface.py's maintenance frame - red; a decorator on
     web_server.py's `_wait_place` - red; `_wait_place = _wait_place` after its def - red."""
-    sites, _ = frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
+    sites, _ = frame_producers(kind, _NOT_PRODUCERS, **_SCAN)
     declared = _declared(kind)
     beyond = {site: sorted(_site_keys(kind, keys) - declared) for site, keys in sites
               if _site_keys(kind, keys) - declared}
@@ -294,7 +393,7 @@ def test_every_producer_builds_only_declared_fields(kind: str) -> None:
 def test_the_producers_cover_the_declaration(kind: str) -> None:
     """A declared field no producer builds is a promise the declaration should not make.
     MUTATION: remove "cwd" from tool_dispatch.py's gate event - red."""
-    sites, _ = frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
+    sites, _ = frame_producers(kind, _NOT_PRODUCERS, **_SCAN)
     assert sites, f"anchor lost: no producer of {kind} under vaf/"
     built = set().union(*(_site_keys(kind, keys) for _, keys in sites))
     assert built == _declared(kind), (
@@ -304,10 +403,18 @@ def test_the_producers_cover_the_declaration(kind: str) -> None:
 
 
 def test_the_non_producers_are_still_there() -> None:
-    """A listed non-producer that no longer exists is a stale allowance.
-    MUTATION: add an unused ("vaf/x.py", "f") to _NOT_PRODUCERS - red."""
-    excused = set().union(*(frame_producers(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)[1]
+    """A listed non-producer that no longer exists is a stale allowance, and so is a proven
+    spread no frame spreads any more. A proven spread is no entry of _NOT_PRODUCERS: there its
+    plain excuse would swallow the spread when the proven entry went. MUTATIONS: add an unused
+    ("vaf/x.py", "f") to _NOT_PRODUCERS - red; add an unused (WEB_SERVER, "**_x") to
+    _PROVEN_SPREADS - red; remove (WEB_SERVER, "**_app_view") from _PROVEN_SPREADS - red
+    (the scan raises at the spread)."""
+    excused = set().union(*(frame_producers(kind, _NOT_PRODUCERS, **_SCAN)[1]
                             for kind in _DECLARED))
+    assert set(_PROVEN_SPREADS) <= excused, (
+        f"_PROVEN_SPREADS lists {sorted(set(_PROVEN_SPREADS) - excused)}, which no declared "
+        "frame spreads any more; remove the entry")
+    excused -= set(_PROVEN_SPREADS)
     assert excused == set(_NOT_PRODUCERS), (
         f"_NOT_PRODUCERS lists {sorted(set(_NOT_PRODUCERS) - excused)}, which no longer names "
         "a frame of a declared type; remove the entry from _NOT_PRODUCERS")
@@ -497,9 +604,10 @@ def test_the_declared_shapes_and_nesting() -> None:
     """The nested tables are read-only at both levels, equal the literal tables here, nest
     only declared fields of declared types and shapes, use every shape, follow the generator's
     name rules and hold no routing stamp. MUTATIONS: nest chatWait under chat_wait instead of
-    history_update - red; add an unused shape - red; name a shape "ChatPlace" - red; write
-    messages as "history_message" (no `[]`) - red; nest a field the shape does not declare in
-    SHAPE_NESTED - red."""
+    history_update - red; add an unused shape - red; name a shape "ChatPlace" - red; name one
+    "RoomView" - red; write messages as "history_message" (no `[]`) - red; nest a field the
+    shape does not declare in SHAPE_NESTED - red; drop _OWN_ID_FIELDS - red (room_view holds
+    roomId)."""
     shapes, nested = ws_protocol.PAYLOAD_SHAPES, ws_protocol.PAYLOAD_NESTED
     shape_nested = ws_protocol.SHAPE_NESTED
     for table in (shapes, nested, shape_nested):
@@ -534,8 +642,11 @@ def test_the_declared_shapes_and_nesting() -> None:
             f"shape name {shape!r} does not follow the type names' rule [a-z][a-z_0-9]*")
         bad = sorted(field for field in fields if not _FIELD_NAME.fullmatch(field))
         assert not bad, f"{shape}: fields the generator cannot carry: {bad}"
-        assert not fields & ROUTING_KEYS, (
-            f"{shape} holds the routing stamps {sorted(fields & ROUTING_KEYS)}; remove them")
+        stamps = fields & ROUTING_KEYS - _OWN_ID_FIELDS.get(shape, set())
+        assert not stamps, f"{shape} holds the routing stamps {sorted(stamps)}; remove them"
+    # The one exception is the room object's own id, which the page reads as data.room.roomId.
+    for shape, own in _OWN_ID_FIELDS.items():
+        assert own <= ROUTING_KEYS and own <= shapes[shape], (shape, own)
 
 
 def _any_def(rel: str, name: str) -> ast.AST:
@@ -561,7 +672,7 @@ def _key_writes(func: ast.AST) -> list:
     return found
 
 
-@pytest.mark.parametrize("shape", sorted(_SHAPES))
+@pytest.mark.parametrize("shape", sorted(set(_SHAPES) - _INLINE_SHAPES))
 def test_every_shape_builder_builds_its_fields(shape: str) -> None:
     """The returns of the shape's builders (a dict literal, a name bound once to one and
     stored into by literal keys only, or None) build only its fields, each returned literal
@@ -614,9 +725,12 @@ def test_the_nested_fields_come_from_their_builders(table: str, owner: str, fiel
     (raises)."""
     ref = (_NESTED if table == "frame" else _SHAPE_NESTED)[owner][field]
     shape, is_list = ref.removesuffix("[]"), ref.endswith("[]")
+    if shape in _INLINE_SHAPES:
+        _inline_values_are_built_by_their_shape(owner, field, ref)
+        return
     if table == "frame":
         sources = nested_sources(owner, field, _NOT_PRODUCERS, _SPREAD_BUILDERS,
-                                 empty_list=is_list)
+                                 empty_list=is_list, proven_spreads=_PROVEN_SPREADS)
         assert sources, f"anchor lost: no producer of {owner} sets {field}"
     else:
         sources = set().union(*(shape_builder_sources(rel, name, field)
@@ -637,6 +751,29 @@ def test_the_nested_fields_come_from_their_builders(table: str, owner: str, fiel
         f"of {ref}; build the value there and call that builder")
 
 
+def _inline_values_are_built_by_their_shape(owner: str, field: str, ref: str) -> None:
+    """A nested field of an inline shape (`_INLINE_SHAPES`) holds an object built inline, the
+    shape's builder's call, for a list also an empty list, the shape's list builder's call or a
+    list the guard's anchor proves; the walk raises on any other form (`shape_values`)."""
+    shape, is_list = ref.removesuffix("[]"), ref.endswith("[]")
+    records = shape_values(owner, field, **_WALK)
+    assert records, f"anchor lost: nothing sets {owner}.{field}"
+    allowed = set(_SHAPE_BUILDERS.get(shape, ()))
+    if is_list and shape in _LIST_BUILDERS:
+        allowed.add(_LIST_BUILDERS[shape])
+    wrong = []
+    for where, form, detail in sorted(records, key=str):
+        if form == "call" and detail not in allowed:
+            wrong.append((where, detail))
+        elif form in ("empty", "proven") and not is_list:
+            wrong.append((where, form))
+        elif form == "proven" and detail not in _PROVEN_LISTS:
+            wrong.append((where, detail))
+    assert not wrong, (
+        f"{owner}.{field} is made by {wrong}, not by a {shape} literal or "
+        f"{sorted(allowed, key=str)}, the builders of {ref}; build the value there")
+
+
 def _body(func: ast.AST) -> list:
     """The statements of `func` without its docstring, as source text."""
     return [ast.unparse(node) for node in func.body
@@ -651,7 +788,8 @@ def test_the_list_builders_build_from_their_element_builders() -> None:
     images = _function(WEB_SERVER, "_projected_images")
     assert _body(images) == ["return [image for image in map(_projected_image, images or []) "
                              "if image is not None]"], _body(images)
-    assert set(_LIST_BUILDERS) == {"history_message", "history_image"}
+    assert set(_LIST_BUILDERS) == {"history_message", "history_image", "room_line",
+                                   "room_worker", "room_invitation_entry"}
 
 
 # The functions that lay out a chat's transcript from the elements the builders make, and
@@ -755,10 +893,12 @@ def test_the_history_list_functions_build_no_element_of_their_own() -> None:
 
 def test_the_followed_builders_are_still_there() -> None:
     """Every pinned spread builder is followed by some declared type's scan, and every shape
-    builder, list builder and writer still exists. MUTATION: add an unused (web_server.py,
-    "_x") to _SPREAD_BUILDERS - red; drop _session_activity from it - red (the forget
-    repaint's spread raises)."""
-    followed = set().union(*(followed_builders(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
+    builder, list builder, writer, proven spread's builder, proven list and read list builder
+    still exists and is met. MUTATIONS: add an unused (web_server.py, "_x") to
+    _SPREAD_BUILDERS - red; drop _session_activity from it - red (the forget repaint's spread
+    raises); add an unused (WEB_SERVER, "x") to _PROVEN_LISTS - red; point
+    _READ_LIST_BUILDERS' room_worker at another name - red."""
+    followed = set().union(*(followed_builders(kind, _NOT_PRODUCERS, **_SCAN)
                              for kind in _DECLARED))
     assert followed == set(_SPREAD_BUILDERS), (
         f"_SPREAD_BUILDERS lists {sorted(set(_SPREAD_BUILDERS) - followed)}, which no declared "
@@ -774,6 +914,23 @@ def test_the_followed_builders_are_still_there() -> None:
     for writers in _SHAPE_WRITERS.values():
         for rel, name in writers.values():
             _any_def(rel, name)
+    # The proven spreads' builders, the proven lists' function and the read list builders.
+    for rel, name in sorted(_PROVEN_SPREADS.values()):
+        _function(rel, name)
+    for (rel, _name), (func, _index) in sorted(_PROVEN_LISTS.items()):
+        _function(rel, func)
+    met = {detail for owner, inner in _SHAPE_NESTED.items() for field in inner
+           if inner[field].removesuffix("[]") in _INLINE_SHAPES
+           for _where, form, detail in shape_values(owner, field, **_WALK) if form == "proven"}
+    assert met == set(_PROVEN_LISTS), (
+        f"_PROVEN_LISTS lists {sorted(set(_PROVEN_LISTS) - met)}, which no room object holds "
+        "any more; remove the entry")
+    calls = {detail for owner, inner in list(_NESTED.items()) + list(_SHAPE_NESTED.items())
+             for field in inner if inner[field].removesuffix("[]") in _INLINE_SHAPES
+             for _where, form, detail in shape_values(owner, field, **_WALK) if form == "call"}
+    stale = {shape: pair for shape, pair in _READ_LIST_BUILDERS.items()
+             if pair not in calls or _LIST_BUILDERS.get(shape) != pair}
+    assert not stale, f"_READ_LIST_BUILDERS lists {stale}, which no room object calls"
 
 
 # Synthetic modules for the rule a followed builder (and a shape's builder) obeys: its name is
@@ -1014,7 +1171,7 @@ def test_the_producers_call_the_port_or_a_pass_through(kind: str) -> None:
     vaf/cli/cmd/subagent.py - red; bind `publish` to another module's in research_agent.py -
     red."""
     anchors = _VIEW_ANCHORS.get(kind, set())
-    callees = producer_callees(kind, _NOT_PRODUCERS | anchors, builders=_SPREAD_BUILDERS)
+    callees = producer_callees(kind, _NOT_PRODUCERS | anchors, **_SCAN)
     other = sorted(pair for pair in callees
                    if pair[1] not in _PORT_CALLS and pair not in _PASS_THROUGH)
     assert not other, (
@@ -1031,7 +1188,7 @@ def test_the_producers_call_the_port_or_a_pass_through(kind: str) -> None:
             f"{rel} publishes {kind} through {callee}, but {head} there is not only the port's "
             f"import: {wrong}; import it as `from {_PORT_CALLS[callee][0]} import "
             f"{_PORT_CALLS[callee][1]}` and bind the name to nothing else in that file")
-    _, excused = frame_producers(kind, _NOT_PRODUCERS | anchors, builders=_SPREAD_BUILDERS)
+    _, excused = frame_producers(kind, _NOT_PRODUCERS | anchors, **_SCAN)
     assert anchors <= excused, (
         f"{kind}: _VIEW_ANCHORS lists {sorted(anchors - excused)}, which names no {kind} "
         "publisher any more; remove or correct the entry")
@@ -1187,7 +1344,7 @@ def test_every_history_update_carries_messages() -> None:
     """The page reads `(data.messages ?? [])`: a history_update without messages would show an
     empty chat, so every producer sends them. MUTATION: drop "messages" from the new_session
     literal - red."""
-    sites, _ = frame_producers("history_update", _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
+    sites, _ = frame_producers("history_update", _NOT_PRODUCERS, **_SCAN)
     assert len(sites) >= 4, f"anchor lost: the history_update producers {sites}"
     missing = [where for where, keys in sites if "messages" not in keys]
     assert not missing, f"history_update without messages at {missing}"
@@ -1195,7 +1352,13 @@ def test_every_history_update_carries_messages() -> None:
 
 @pytest.mark.parametrize("kind,field", _NESTED_FIELDS)
 def test_the_page_reads_every_nested_field(kind: str, field: str) -> None:
-    """MUTATION: delete `data.chatWait?.more` from the history_update branch - red."""
+    """A nesting the page stores whole into a declared state (`PAGE_STORED`) is read by that
+    state's type instead (test_the_stored_room_objects_are_declared_shapes). MUTATION: delete
+    `data.chatWait?.more` from the history_update branch - red."""
+    if (kind, field) in PAGE_STORED:
+        assert PAGE.read_text(encoding="utf-8").count(
+            f"type {PAGE_STORED[(kind, field)]} = DeclaredShape<'{_NESTED[kind][field]}', {{") == 1
+        return
     shape = _SHAPES[_NESTED[kind][field]]
     missing = shape - page_nested_reads(kind, field)
     assert not missing, (
@@ -1332,28 +1495,14 @@ def test_the_required_fields_are_declared() -> None:
 
 def _param_reads(path: Path, name: str, index: int) -> set:
     """The keys the function `name` of `path` reads from its parameter at `index`,
-    `<param>.get("k")` and `<param>["k"]`. Anchored on the function's name, not on a line."""
+    `<param>.get("k")` and `<param>["k"]` (``_name_reads`` with the parameter's name)."""
     rel = path.relative_to(ROOT).as_posix()
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    found = [node for node in ast.walk(tree)
-             if isinstance(node, ast.FunctionDef) and node.name == name]
+    found = [node for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
     assert len(found) == 1, f"anchor lost: {rel} {name}"
     func = found[0]
     assert len(func.args.args) > index, f"anchor lost: {rel} {name} has no parameter {index}"
-    param = func.args.args[index].arg
-    reads = set()
-    for node in ast.walk(func):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == param and node.args
-                and isinstance(node.args[0], ast.Constant)):
-            reads.add(node.args[0].value)
-        elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
-              and node.value.id == param):
-            assert isinstance(node.slice, ast.Constant), (
-                f"{rel} {name} reads a computed key at line {node.lineno}")
-            reads.add(node.slice.value)
-    return reads
+    return _name_reads(path, name, func.args.args[index].arg)
 
 
 def test_the_terminal_gate_reads_declared_fields() -> None:
@@ -1422,11 +1571,26 @@ _DOC_ROWS = {
     "document_preview_wait": (FLOW_DOC, "- `document_preview_wait` ("),
     "stt_wait": (FLOW_DOC, "- **Speech:** `stt_result`"),
     "voice_call_wait": (FLOW_DOC, "- **Live call (voice agent):**"),
+    "room_transcript": (FLOW_DOC, "- `room_transcript`:"),
+    "room_invite_candidates": (FLOW_DOC, "- `room_invite_candidates` (`{ roomId"),
+    "room_invitation": (FLOW_DOC, "- `room_invitation` (`{ roomId"),
+    "room_task_history": (FLOW_DOC, "- `room_task_history` (`{ roomId"),
 }
-# The canonical doc of each declared shape: the row of the frame that nests it.
-_SHAPE_DOC_ROWS = {shape: (FLOW_DOC, "- `history_update`:")
-                   for shape in ("chat_wait_place", "history_message", "history_image",
-                                 "history_file")}
+# The canonical doc of each declared shape: the row of the frame that nests it (for a room
+# line, the agent room's and the Veyllo App room's rows together).
+_SHAPE_DOC_ROWS = {
+    **{shape: ((FLOW_DOC, "- `history_update`:"),)
+       for shape in ("chat_wait_place", "history_message", "history_image", "history_file")},
+    **{shape: ((FLOW_DOC, "- `room_transcript`:"),)
+       for shape in ("room_view", "room_member", "room_invited", "room_typing",
+                     "room_read_position", "room_worker", "room_task", "room_vote",
+                     "room_ballot", "room_invitation_entry")},
+    "app_room_state": ((FLOW_DOC, "- `open_app_room`"),),
+    "room_invite_account": ((FLOW_DOC, "- `room_invite_candidates` (`{ roomId"),),
+    "room_invitation_brief": ((FLOW_DOC, "- `room_invitation` (`{ roomId"),),
+    "room_task_record": ((FLOW_DOC, "- `room_task_history` (`{ room_id }`)"),),
+    "room_line": ((FLOW_DOC, "- `room_transcript`:"), (FLOW_DOC, "- `open_app_room`")),
+}
 
 
 def test_every_declared_type_has_a_doc_row() -> None:
@@ -1456,8 +1620,15 @@ def test_the_mirror_rows_name_every_declared_field(kind: str) -> None:
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 def test_the_docs_name_every_shape_field(shape: str) -> None:
     """MUTATIONS: delete `more` from the history_update bullet's chatWait passage - red;
-    delete `roundAnswer` from it - red."""
-    _row_names_every_field(shape, *_SHAPE_DOC_ROWS[shape], fields=_SHAPES[shape])
+    delete `roundAnswer` from it - red; delete `readTo` from the room_transcript bullet - red;
+    delete `resend_of` from the open_app_room bullet - red."""
+    assert set(_SHAPE_DOC_ROWS) == set(_SHAPES)
+    text = "\n".join(_row_text(doc, head) for doc, head in _SHAPE_DOC_ROWS[shape])
+    missing = sorted(field for field in _SHAPES[shape]
+                     if not re.search(rf"\b{re.escape(field)}\b", text))
+    assert not missing, (
+        f"the doc rows {[head for _, head in _SHAPE_DOC_ROWS[shape]]} of {shape} miss "
+        f"{missing}; add each field to the row with what it carries")
 
 
 def _row_text(doc: Path, head: str) -> str:
@@ -1515,3 +1686,339 @@ def test_embedding_says_which_frames_are_declared() -> None:
     assert len(rows) == 1 and re.search(r"\bresumable\b", rows[0]), (
         f"{rows}: docs/EMBEDDING.md needs one browser_interactive_state row that names "
         "`resumable` (vaf/core/browser_interactive.py sends it)")
+
+
+# ── the room frames ─────────────────────────────────────────────────────────
+
+APP = ROOT / "vaf" / "cli" / "tui_app" / "app.py"
+
+
+@pytest.mark.parametrize("shape", sorted(_INLINE_SHAPES))
+def test_the_room_shapes_are_built_within_their_fields(shape: str) -> None:
+    """Every object of a room shape, built inline where the frame is built (found from the
+    frames down by `shape_literals`) or by the shape's builder, has only the shape's fields and
+    at least those every object carries (`_ALWAYS`), and together with the writers that add a
+    key afterwards they build every field. MUTATIONS: add `"extra": 1` to the vote literal -
+    red; drop `"choice"` from the ballot literal - red; drop `type` again for shapes in
+    `_literal_keys` - red (room_worker); add a key to `_room_invitations`' literal without
+    declaring it - red; append a literal with a new key in derive_room_presence - red."""
+    literals = list(shape_literals(shape, **_WALK))
+    built = set()
+    for rel, name in sorted(_SHAPE_BUILDERS.get(shape, ())):
+        keys, _ = shape_builder_keys(rel, name)
+        built |= keys
+        assert not keys - _SHAPES[shape], (
+            f"{rel} {name} builds {sorted(keys - _SHAPES[shape])} into {shape}, which the shape "
+            "does not declare; declare it in PAYLOAD_SHAPES or drop it")
+        literals += [(f"{rel} {name}", literal) for literal in shape_builder_literals(rel, name)]
+    assert literals, f"anchor lost: no object of {shape} is built anywhere"
+    for where, keys in literals:
+        beyond = sorted(keys - _SHAPES[shape])
+        assert not beyond, (
+            f"{where}: a {shape} with {beyond}, which the shape does not declare; declare the "
+            "field in PAYLOAD_SHAPES (vaf/harness/ws_protocol.py) and name it in the page's "
+            "DeclaredShape type in the same change, or drop it")
+        short = sorted(_ALWAYS[shape] - keys)
+        assert not short, (
+            f"{where}: a {shape} without {short}, which every object of the shape carries; "
+            "build them in the literal")
+        built |= keys
+    for key, (rel, name) in sorted(_SHAPE_WRITERS.get(shape, {}).items()):
+        assert key in _SHAPES[shape], f"_SHAPE_WRITERS names {key!r}, no field of {shape}"
+        assert key in {k for _, k in _key_writes(_any_def(rel, name))}, (
+            f"{rel} {name} no longer writes {key!r} into a {shape}; adapt _SHAPE_WRITERS")
+        built.add(key)
+    assert built == _SHAPES[shape], (
+        f"{shape}: declared but built nowhere: {sorted(_SHAPES[shape] - built)}")
+
+
+def _stores(func: ast.AST, name: str) -> list:
+    """Every statement of `func` that binds `name`, as source text."""
+    found = []
+    for node in ast.walk(func):
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, (ast.AnnAssign, ast.AugAssign,
+                                                           ast.For, ast.comprehension))
+                   else [])
+        for target in targets:
+            if any(isinstance(sub, ast.Name) and sub.id == name
+                   and isinstance(sub.ctx, ast.Store) for sub in ast.walk(target)):
+                found.append(node)
+    return found
+
+
+def test_the_presence_lists_come_from_derive_room_presence() -> None:
+    """The member view's typing list and read positions are the two lists
+    `derive_room_presence` builds and returns, so the literals the walk reads there are the
+    only ones (`_PROVEN_LISTS`): in `_send_room_transcript`'s `_build` each name is bound only
+    to `[]` (before the try and in its except) and by the one unpack of the derivation's
+    result, and handed on only as the value of its field; the derivation returns exactly
+    `typing, read_positions`. MUTATIONS: bind `typing = [{"peer": "x"}]` in `_build` - red;
+    `typing.append(...)` there - red; `return read_positions, typing` - red."""
+    transcript = _function(WEB_SERVER, "_send_room_transcript")
+    builds = [node for node in ast.walk(transcript)
+              if isinstance(node, ast.FunctionDef) and node.name == "_build"]
+    assert len(builds) == 1, "anchor lost: _send_room_transcript's _build"
+    build = builds[0]
+    for name, field in (("typing", "typing"), ("read_positions", "readPositions")):
+        bound = sorted(ast.unparse(node) for node in _stores(build, name))
+        assert bound == sorted([f"{name} = []", f"{name} = []",
+                                "typing, read_positions = derive_room_presence(activity="
+                                "room.activity(), members=members, labels=labels, "
+                                "acting=acting, keys=typing_keys, busy_agent=busy_agent, "
+                                "now=_time.time())"]), bound
+        loads = [node for node in ast.walk(build) if isinstance(node, ast.Name)
+                 and node.id == name and isinstance(node.ctx, ast.Load)]
+        literal = [node for node in ast.walk(build) if isinstance(node, ast.Dict)
+                   and any(isinstance(k, ast.Constant) and k.value == field and v in loads
+                           for k, v in zip(node.keys, node.values))]
+        assert len(loads) == 1 and len(literal) == 1, (
+            f"_build uses {name} beyond handing it on as the room's {field}: "
+            f"{[ast.unparse(parent) for parent in loads]}")
+    derive = _function(WEB_SERVER, "derive_room_presence")
+    returns = [ast.unparse(node.value) for node in _own_returns(derive)]
+    assert returns == ["(typing, read_positions)"], returns
+    first, last = build.lineno, build.end_lineno
+    proven = [where for owner, field in (("room_view", "typing"), ("room_view", "readPositions"))
+              for where, form, _detail in shape_values(owner, field, **_WALK) if form == "proven"]
+    assert proven and all(first <= int(where.rsplit(":", 1)[1]) <= last for where in proven), (
+        f"a room object outside _build hands on a list named typing or read_positions "
+        f"({proven}); the anchor proves only _build's")
+
+
+def test_the_app_view_is_the_room_view_builder() -> None:
+    """The Veyllo App room's frame spreads exactly what `view` (vaf/core/app_link/room.py)
+    returned, so the scan reads that function's literal for it (`_PROVEN_SPREADS`):
+    `_app_view` is bound once in `websocket_endpoint`, to `await asyncio.to_thread(
+    app_room.view, user_scope_id)`, and only read after; `app_room` is bound there only by
+    `from vaf.core.app_link import room as app_room`; the frame is exactly
+    `{"type": "room_transcript", **_app_view}`. MUTATIONS: `_app_view = dict(...)` before the
+    spread - red; `{"type": "room_transcript", **_app_view, "x": 1}` - red; rebind
+    `app_room` - red; `_app_view["room"]["x"] = 1` - red."""
+    endpoint = _function(WEB_SERVER, "websocket_endpoint")
+    bound = [ast.unparse(node) for node in _stores(endpoint, "_app_view")]
+    assert bound == ["_app_view = await asyncio.to_thread(app_room.view, user_scope_id)"], bound
+    parents = {child: parent for parent in ast.walk(endpoint)
+               for child in ast.iter_child_nodes(parent)}
+    spreads, other = [], []
+    for node in ast.walk(endpoint):
+        if not (isinstance(node, ast.Name) and node.id == "_app_view"
+                and isinstance(node.ctx, ast.Load)):
+            continue
+        parent = parents.get(node)
+        if isinstance(parent, ast.Dict) and None in parent.keys and node in parent.values:
+            spreads.append(ast.unparse(parent))
+        elif not (isinstance(parent, ast.Subscript) and parent.value is node
+                  and isinstance(parent.slice, ast.Constant)):
+            other.append(ast.unparse(parent))
+    assert spreads == ["{'type': 'room_transcript', **_app_view}"], spreads
+    assert not other, f"websocket_endpoint uses _app_view beyond reading it: {other}"
+    # Read by key only: no store into it and no method called on it, at any depth.
+    changes = [ast.unparse(node) for node in ast.walk(endpoint)
+               if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+                   and ast.unparse(node).startswith("_app_view"))
+               or (isinstance(node, ast.Attribute)
+                   and ast.unparse(node.value).startswith("_app_view"))]
+    assert not changes, f"websocket_endpoint changes the app view in place: {changes}"
+    imports = [ast.unparse(node) for node in ast.walk(endpoint)
+               if isinstance(node, (ast.Import, ast.ImportFrom))
+               and any((alias.asname or alias.name.split(".")[0]) == "app_room"
+                       for alias in node.names)]
+    assert imports == ["from vaf.core.app_link import room as app_room"], imports
+    rebound = [ast.unparse(node) for node in _stores(endpoint, "app_room")]
+    assert not rebound, f"websocket_endpoint binds app_room again: {rebound}"
+
+
+# The places `_build` of vaf/core/app_link/room.py puts a line into its lists, as written.
+_APP_LINE_PUTS = sorted([
+    "deferred.append((turn, seq, ts, len(deferred), line))",
+    "lines.append(((ts, seq, 0, 0), line))",
+    "lines.append(((ts, seq, 0, 0), line))",
+    "lines.append(((created, 3000000 + order, 0, 0), _note(...)))",
+    "lines.append((key, line))",
+])
+
+
+def test_the_app_room_lines_come_from_their_builder() -> None:
+    """Every line of the Veyllo App room is made by `_line` (`_SHAPE_BUILDERS`), and the
+    functions between it and the frame pass the lines on unchanged: `transcript` hands on
+    copies of the projection's tail, `_projection` caches `_build`'s list sliced and nothing
+    else, and in `_build` a line is bound only to None, `_line(...)` or `_note(...)` (which
+    returns `_line(...)`), the only places a line is put are the pinned appends, the only dict
+    literal is `labels` and the only key written into a line is `resent` (`_SHAPE_WRITERS`).
+    MUTATIONS: `line = {"id": lid}` in `_build` - red; `out.update(extra)` back in `_line` -
+    red (raises); `return [line for line in tail]` without the copy - red; a second key write
+    `line["x"] = 1` - red."""
+    transcript = _function(ROOM_PY, "transcript")
+    returns = [ast.unparse(node.value) for node in _own_returns(transcript)]
+    assert returns == ["[]", "[dict(line) for line in tail[-max(1, min(int(limit), "
+                             "TRANSCRIPT_LIMIT)):]]"], returns
+    assert [ast.unparse(node) for node in _stores(transcript, "tail")] == [
+        "tail, _summary = _projection(scope, username)"]
+    projection = _function(ROOM_PY, "_projection")
+    assert [ast.unparse(node) for node in _stores(projection, "lines")] == [
+        "lines = _build(scope, username, sids, pending)"]
+    assert [ast.unparse(node) for node in _stores(projection, "tail")] == [
+        "tail = lines[-TRANSCRIPT_LIMIT:]"]
+    assert sorted(ast.unparse(node.value) for node in ast.walk(projection)
+                  if isinstance(node, ast.Return)) == ["(hit[1], hit[2])", "(tail, summary)"]
+    assert [ast.unparse(node) for node in ast.walk(projection)
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)] == [
+        "_cache[scope, username]"]
+    build = _function(ROOM_PY, "_build")
+    notes = [node for node in ast.walk(build)
+             if isinstance(node, ast.FunctionDef) and node.name == "_note"]
+    assert len(notes) == 1 and all(_builder_name(ret.value) == "_line"
+                                   for ret in ast.walk(notes[0]) if isinstance(ret, ast.Return))
+    for node in _stores(build, "line"):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            value = node.value
+            ok = ((isinstance(value, ast.Constant) and value.value is None)
+                  or _builder_name(value) in ("_line", "_note"))
+        else:
+            ok = ast.unparse(node.iter) in ("lines", "deferred")
+        assert ok, f"_build binds line to {ast.unparse(node)[:100]}; build a line with _line"
+    puts = sorted(
+        f"{ast.unparse(node.func.value)}.{node.func.attr}("
+        + (ast.unparse(node.args[0]).replace(ast.unparse(node.args[0].elts[-1]), "_note(...)")
+           if _builder_name(node.args[0].elts[-1] if isinstance(node.args[0], ast.Tuple)
+                            else None) == "_note" else ast.unparse(node.args[0])) + ")"
+        for node in ast.walk(build) if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "extend",
+                                                                        "insert")
+        and ast.unparse(node.func.value) in ("lines", "deferred"))
+    assert puts == _APP_LINE_PUTS, puts
+    dicts = [ast.unparse(node)[:60] for node in ast.walk(build)
+             if isinstance(node, ast.Dict) and node.keys]
+    assert len(dicts) == 1 and dicts[0].startswith("{PERSON: 'You'"), dicts
+    copies = [ast.unparse(node)[:60] for node in ast.walk(build)
+              if isinstance(node, ast.DictComp) or _builder_name(node) == "dict"]
+    # The one dict comprehension maps each session to its forgotten credentials.
+    assert copies == ["{sid: _forgotten(sid) for sid in sids}"], (
+        f"_build copies a line ({copies}); build it with _line")
+    writes = sorted(_key_writes(build), key=str)
+    assert writes == sorted([("line", "resent"), ("turn_anchor", None),
+                             ("turn_anchor", None)], key=str), writes
+    updates = [ast.unparse(node) for node in ast.walk(build) if isinstance(node, ast.Call)
+               and isinstance(node.func, ast.Attribute) and node.func.attr == "update"]
+    assert not updates, updates
+
+
+def test_the_terminal_reads_declared_room_line_fields() -> None:
+    """The terminal app shows the Veyllo App room from `transcript` itself (`_show_app_room`,
+    `_app_room_badge`, `_app_room_delivery`): each field it reads of a line is a `room_line`
+    field. MUTATION: read `line.get("from")` in `_app_room_badge` - red."""
+    reads = (_name_reads(APP, "_show_app_room", "line")
+             | _param_reads(APP, "_app_room_badge", 0)
+             | _param_reads(APP, "_app_room_delivery", 0))
+    assert reads <= _SHAPES["room_line"], (
+        f"vaf/cli/tui_app/app.py reads {sorted(reads - _SHAPES['room_line'])} of a Veyllo App "
+        "room line, which `_line` (vaf/core/app_link/room.py) never builds; declare and build "
+        "the field, or stop reading it")
+    assert reads == {"code", "kind", "label", "pending", "reason", "resent", "state", "text",
+                     "toLabel", "ts"}, f"anchor lost: the terminal's line reads {sorted(reads)}"
+
+
+# Synthetic functions for the inline walk's list forms: what `shape_values` reads, and the
+# forms it refuses with the line.
+_WALK_ROWS = {
+    "accumulator": ("def f(xs):\n    out = []\n    for x in xs:\n        out.append({'a': x})\n"
+                    "    out.sort(key=len)\n    return {'type': 'k', 'items': out[:3]}\n", True),
+    "comprehension": ("def f(xs):\n    return {'type': 'k', 'items': [{'a': x} for x in xs "
+                      "if x][:2]}\n", True),
+    "conditional": ("def f(c):\n    return {'type': 'k', 'items': [{'a': 1}] if c else []}\n",
+                    True),
+    "extend": ("def f(xs):\n    out = []\n    out.extend(xs)\n    return {'type': 'k', "
+               "'items': out}\n", False),
+    "augmented": ("def f(xs):\n    out = []\n    out += xs\n    return {'type': 'k', "
+                  "'items': out}\n", False),
+    "handed to a call": ("def f(xs):\n    out = []\n    g(out)\n    return {'type': 'k', "
+                         "'items': out}\n", False),
+    "bound twice": ("def f(xs):\n    out = []\n    out = list(xs)\n    return {'type': 'k', "
+                    "'items': out}\n", False),
+    "copy": ("def f(xs):\n    return {'type': 'k', 'items': list(xs)}\n", True),
+    "attribute": ("def f(s):\n    return {'type': 'k', 'items': s.items}\n", False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_WALK_ROWS))
+def test_the_inline_walk_reads_and_refuses(case: str) -> None:
+    """MUTATIONS, each in tests/_page_frames.py: accept every load of an accumulator in
+    `_accumulator` - the extend, augmented and handed-to-a-call rows go red; drop the
+    constant-slice unwrap - the accumulator and comprehension rows go red (raise)."""
+    import _page_frames as pf
+
+    src, accepted = _WALK_ROWS[case]
+    tree = ast.parse(src)
+    parents = {child: parent for parent in ast.walk(tree)
+               for child in ast.iter_child_nodes(parent)}
+    site = next(node for node in ast.walk(tree) if isinstance(node, ast.Dict)
+                and any(isinstance(k, ast.Constant) and k.value == "items" for k in node.keys))
+    value = site.values[[k.value for k in site.keys].index("items")]
+    walk = pf._Walk(frozenset({"thing"}), {}, {})
+    pf._walk_value(walk, "k", "items", "thing[]", value, "m.py", tree, parents)
+    if case == "copy":
+        # A call of a plain name is the list builder's call; the guard checks the name.
+        assert not walk.problems and {f for _, f, _ in walk.records[("k", "items")]} == {"call"}
+    elif accepted:
+        assert not walk.problems, walk.problems
+        assert {form for _, form, _ in walk.records[("k", "items")]} <= {"literal", "empty"}
+    else:
+        assert walk.problems, f"{case}: the walk accepted a list it cannot read"
+
+
+# The page's type of each room shape: the page stores a room view whole, so each object it holds
+# is typed against its shape (`DeclaredShape`, web/lib/wsProtocol.ts).
+_PAGE_SHAPE_TYPES = {
+    "room_view": "RoomView", "room_member": "RoomMember", "room_invited": "RoomInvited",
+    "room_typing": "RoomTyping", "room_read_position": "RoomReadPosition",
+    "room_worker": "RoomWorker", "room_task": "RoomTask", "room_vote": "RoomVote",
+    "room_ballot": "RoomBallot", "room_invitation_entry": "RoomInvitation",
+    "app_room_state": "AppRoomState", "room_line": "RoomMessage",
+    "room_invite_account": "RoomInviteAccount", "room_invitation_brief": "RoomInvitationBrief",
+    "room_task_record": "RoomHistoryRow",
+}
+# What each room branch hands to its state, as written.
+_PAGE_HANDOVERS = {
+    "room_transcript": ["if (wanted && data.room) {",
+                        "setRoomView({ room: data.room, messages: data.messages || [] });"],
+    "room_invite_candidates": ["accounts: Array.isArray(data.accounts) ? data.accounts : [],"],
+    "room_invitation": ["setRoomInvitationText(data.invitation || null);"],
+    "room_task_history": ["setRoomHistory(Array.isArray(data.tasks) ? data.tasks : []);"],
+}
+
+
+def test_the_stored_room_objects_are_declared_shapes() -> None:
+    """Each room shape has one page type written `DeclaredShape<'<shape>', {...}>`, a nested
+    field in it is typed with its child's page type (a list as `<Type>[]`, one object as
+    `<Type> | null`), each branch hands the frame's field to its state as pinned, and the
+    states are typed with these types: so a field VAF sends that the page's type does not
+    name, or one it names that VAF does not send, fails `npm run build` (TS2344).
+    MUTATIONS: turn RoomVote back into `NonNullable<RoomView['votes']>[number]` - red; remove
+    `&& data.room` - red (and the build fails); type `members_list` inline again - red."""
+    assert set(_PAGE_SHAPE_TYPES) == _INLINE_SHAPES
+    page = PAGE.read_text(encoding="utf-8")
+    for shape, name in sorted(_PAGE_SHAPE_TYPES.items()):
+        head = f"type {name} = DeclaredShape<'{shape}', {{"
+        assert page.count(head) == 1 and page.count(f"DeclaredShape<'{shape}',") == 1, (
+            f"web/app/page.tsx does not type the {shape} it stores exactly once as `{head}`")
+        assert len(re.findall(rf"\btype {name}\b", page)) == 1, f"a second type {name}"
+    for shape, inner in sorted(_SHAPE_NESTED.items()):
+        if shape not in _PAGE_SHAPE_TYPES:
+            continue
+        text = _function_text(PAGE, f"type {_PAGE_SHAPE_TYPES[shape]} = DeclaredShape<'{shape}', {{")
+        for field, ref in sorted(inner.items()):
+            child = _PAGE_SHAPE_TYPES[ref.removesuffix("[]")]
+            line = f"{field}?: {child}[];" if ref.endswith("[]") else f"{field}?: {child} | null;"
+            assert line in text, (
+                f"web/app/page.tsx types {shape}.{field} without its shape's type; write `{line}`")
+    assert "NonNullable<RoomView[" not in page, "a room type is an alias of RoomView again"
+    for kind, lines in sorted(_PAGE_HANDOVERS.items()):
+        branch = _code_text(_branch_of(kind))
+        for line in lines:
+            assert line in branch, f"the {kind} branch no longer reads `{line}`"
+    for state in ("useState<{ room: RoomView; messages: RoomMessage[] } | null>(null)",
+                  "useState<RoomHistoryRow[]>([])",
+                  "accounts: Array<RoomInviteAccount>;",
+                  "useState<RoomInvitationBrief | null>(null)"):
+        assert page.count(state) == 1, f"web/app/page.tsx no longer types a room state as {state}"

@@ -35,7 +35,16 @@ MUTATIONS, each turns the named case red:
 - render a `<shape>[]` reference as one object (ShapeValue without its list branch) ->
   `frame_messages_exact` and `frame_messages_unguarded`;
 - make every key of a shape optional -> `tsc` fails at web/components/chat/liveView.ts (TS2322,
-  an optional `url` is no `string`), measured with `npx tsc --noEmit -p web`.
+  an optional `url` is no `string`), measured with `npx tsc --noEmit -p web`;
+- drop the missing-key half of DeclaredShape (`{ [K in Exclude<ShapeField<N>, keyof S>]: never }`)
+  -> `shape_missing`;
+- drop its `never` half for a stray key -> `shape_extra`.
+
+`DeclaredShape<'<shape>', {...}>` types an object the page stores whole (the room view and its
+parts): exactly the shape's fields, each optional or not as the page needs. The `shape_*` cases
+prove a missing and a stray field are refused (TS2344), the exact and the all-optional type
+compile, and a received `ShapeObject<'room_view'>` assigns into a declared state whose object
+fields allow null, and not into one whose object field does not (TS2322).
 """
 import json
 import shutil
@@ -153,6 +162,49 @@ def _frame_cases() -> dict:
     return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
 
 
+def _view_type(invited: str) -> str:
+    """A state type of the whole room object, its two object fields typed by declared shapes."""
+    from vaf.harness.ws_protocol import PAYLOAD_SHAPES, SHAPE_NESTED
+
+    fields = []
+    for field in sorted(PAYLOAD_SHAPES["room_view"]):
+        ref = SHAPE_NESTED["room_view"].get(field, "")
+        if field == "invited":
+            fields.append(f"invited?: {invited}")
+        elif field == "appRoom":
+            fields.append("appRoom?: App | null")
+        elif ref.endswith("[]"):
+            fields.append(f"{field}?: unknown[]")
+        else:
+            fields.append(f"{field}?: unknown")
+    return ("type Inv = DeclaredShape<'room_invited', { by: string; expiresAt: number; "
+            "invitationId: string }>;\n"
+            "type App = DeclaredShape<'app_room_state', { devices?: number; connected?: boolean; "
+            "canWrite?: boolean; reason?: string; agentName?: string; handle?: string; "
+            "sessions?: string[] }>;\n"
+            f"type View = DeclaredShape<'room_view', {{ {'; '.join(fields)} }}>;\n"
+            "declare const received: ShapeObject<'room_view'>;\n"
+            "export const state: { room: View } = { room: received };\n")
+
+
+def _shape_cases() -> dict:
+    """Case name -> (TypeScript source, the diagnostic codes it must give)."""
+    head = "import { type DeclaredShape, type ShapeObject } from './wsProtocol';\n"
+    cases = {
+        "shape_exact": ("export type B = DeclaredShape<'room_ballot', "
+                        "{ label: string; choice: string }>;\n", []),
+        "shape_optional": ("export type B = DeclaredShape<'room_ballot', "
+                           "{ label?: string; choice?: string }>;\n", []),
+        "shape_missing": ("export type B = DeclaredShape<'room_ballot', { label: string }>;\n",
+                          [2344]),
+        "shape_extra": ("export type B = DeclaredShape<'room_ballot', "
+                        "{ label: string; choice: string; extra?: string }>;\n", [2344]),
+        "shape_assign": (_view_type("Inv | null"), []),
+        "shape_assign_no_null": (_view_type("Inv"), [2322]),
+    }
+    return {name: (head + body, codes) for name, (body, codes) in cases.items()}
+
+
 @pytest.fixture(scope="module")
 def diagnostics(tmp_path_factory) -> dict:
     if shutil.which("node") is None or not _TS.is_dir():
@@ -162,6 +214,7 @@ def diagnostics(tmp_path_factory) -> dict:
     files = []
     sources = dict(_cases())
     sources.update({name: source for name, (source, _codes) in _frame_cases().items()})
+    sources.update({name: source for name, (source, _codes) in _shape_cases().items()})
     for name, source in sources.items():
         path = folder / f"{name}.ts"
         path.write_bytes(source.encode("utf-8"))
@@ -205,4 +258,13 @@ def test_the_frame_type_accepts_and_refuses(diagnostics, name) -> None:
     element of a list), an unguarded read of a nested object that may be null (TS18049) or of a
     list that may be absent (TS18048), a head for an unregistered type (TS2367)."""
     expected = _frame_cases()[name][1]
+    assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
+
+
+@pytest.mark.parametrize("name", sorted(_shape_cases()))
+def test_the_shape_type_accepts_and_refuses(diagnostics, name) -> None:
+    """`shape_exact`, `shape_optional` and `shape_assign` compile; a missing and a stray field
+    each give one TS2344, and a received room view assigned into a state whose `invited` does
+    not allow null one TS2322."""
+    expected = _shape_cases()[name][1]
     assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]

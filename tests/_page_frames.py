@@ -22,7 +22,12 @@ tests/test_frame_payload_fields.py for the other frames) share this module:
   shape), and the keys that builder returns;
 - the element scan, ``function_reads`` and ``function_unreadable``: the reads of one function's
   parameter, for a helper the page hands each element of a list to (``historyMessage`` in
-  web/components/chat/liveView.ts, which rebuilds one transcript element field by field).
+  web/components/chat/liveView.ts, which rebuilds one transcript element field by field);
+- the inline walk, ``shape_values`` and ``shape_literals``: for the shapes a guard names as
+  built inline (the room shapes), every value of a nested field from the frames down, an
+  object written as a literal where it is built, a list display, comprehension or accumulator
+  of them, a list builder's returns, a list the guard's anchor proves; and
+  ``payload_violations``, which checks a real payload against the declaration.
 """
 import ast
 import functools
@@ -363,11 +368,15 @@ class _Reading:
     """What one scan collects while it reads literals: its problems, the pinned builders it may
     follow (`(file, name)`), the ones it did follow, the value of every key it read (`(where,
     file, key, value node)`), the builders being read right now (the cycle guard), and the
-    proven spreads of `not_producers` (`(file, "**<name>")`) it met, in `excused`."""
+    proven spreads of `not_producers` (`(file, "**<name>")`) and of `proven_spreads` it met, in
+    `excused`. `proven_spreads` maps a proven spread to the builder `(file, def)` whose
+    dict-literal returns the scan reads in its place."""
 
-    def __init__(self, builders: frozenset, not_producers: frozenset = frozenset()) -> None:
+    def __init__(self, builders: frozenset, not_producers: frozenset = frozenset(),
+                 proven_spreads: dict = None) -> None:
         self.builders = builders
         self.not_producers = not_producers
+        self.proven_spreads = dict(proven_spreads or {})
         self.excused: set = set()
         self.problems: list = []
         self.followed: set = set()
@@ -501,8 +510,42 @@ def _bound_builder(scope: ast.AST, var: str):
     return None
 
 
+def _tree_of(rel: str):
+    """The parsed module of `rel` and its parent map, or (None, None)."""
+    tree = next((tree for path, tree in _trees() if path.relative_to(ROOT).as_posix() == rel),
+                None)
+    return (tree, _parents(tree)) if tree is not None else (None, None)
+
+
+def _proven_keys(pair: tuple, where: str, reading: _Reading) -> set:
+    """The keys of the builder a proven spread names: the union of its dict-literal returns,
+    read as the site's own keys (their values too, at the builder's file and line)."""
+    rel, name = reading.proven_spreads[pair]
+    tree, parents = _tree_of(rel)
+    if tree is None:
+        reading.problems.append(f"{where}: the builder of {pair[1]}, {rel}, is gone")
+        return set()
+    func = _module_def(tree, rel, name, where, reading.problems)
+    if func is None:
+        return set()
+    keys = set()
+    for ret in _own_returns(func):
+        at = f"{rel}:{ret.lineno}"
+        if isinstance(ret.value, ast.Dict):
+            keys |= _literal_keys(ret.value, at, reading, rel, tree, parents)
+        else:
+            reading.problems.append(
+                f"{at}: {name}, the builder of the proven spread {pair[1]}, returns "
+                f"{ast.unparse(ret.value) if ret.value is not None else 'nothing'}, not a dict "
+                "literal; return the payload as a literal")
+    return keys
+
+
 def _literal_keys(node: ast.Dict, where: str, reading: _Reading, rel: str = "",
-                  tree: ast.AST = None, parents: dict = None) -> set:
+                  tree: ast.AST = None, parents: dict = None, frame: bool = True) -> set:
+    """The keys of a dict literal, read by the rules of ``frame_producers``. A frame's literal
+    (`frame`) names its type in `type`, which is no payload field; any other literal (a shape
+    builder's return, an object built inline) keeps it as a key like any other."""
     keys = set()
     for key, value in zip(node.keys, node.values):
         if key is None:
@@ -511,6 +554,12 @@ def _literal_keys(node: ast.Dict, where: str, reading: _Reading, rel: str = "",
                 name = _bound_builder(_scope_of(parents, node, tree), value.id)
             if name is not None and (rel, name) in reading.builders:
                 keys |= _builder_keys(rel, tree, parents, name, f"{rel}:{value.lineno}", reading)
+                continue
+            if isinstance(value, ast.Name) and (rel, f"**{value.id}") in reading.proven_spreads:
+                # A spread the guard's anchor proves, read through the builder it names.
+                pair = (rel, f"**{value.id}")
+                reading.excused.add(pair)
+                keys |= _proven_keys(pair, f"{rel}:{value.lineno}", reading)
                 continue
             if isinstance(value, ast.Name) and (rel, f"**{value.id}") in reading.not_producers:
                 # A spread the guard's own anchor proves: it adds no key here.
@@ -527,7 +576,8 @@ def _literal_keys(node: ast.Dict, where: str, reading: _Reading, rel: str = "",
         else:
             keys.add(key.value)
             reading.values.append((f"{rel}:{value.lineno}", rel, key.value, value))
-    keys.discard("type")
+    if frame:
+        keys.discard("type")
     return keys
 
 
@@ -585,22 +635,23 @@ def _callee(call: ast.Call) -> str:
     return getattr(func, "id", "") or ast.unparse(func)
 
 
-def _args(not_producers, files, builders) -> tuple:
+def _args(not_producers, files, builders, proven_spreads=None) -> tuple:
     return (frozenset(not_producers), None if files is None else frozenset(files),
-            frozenset(builders))
+            frozenset(builders), frozenset((proven_spreads or {}).items()))
 
 
 def producer_callees(kind: str, not_producers=frozenset(), files=None,
-                     builders=frozenset()) -> frozenset:
+                     builders=frozenset(), proven_spreads=None) -> frozenset:
     """The `(file, callee)` of every rule-(b) site of `kind` (a call that names the kind with a
     dict literal right after it), from the same scan as ``frame_producers``: the callables a
     payload reaches the port through, for a guard that pins them. The callee is the call's
     whole function expression as written (`publish`, `agent_events.publish`, `_push`), not
     only its last name, so `other.publish(...)` is not mistaken for the port."""
-    return _scan(kind, *_args(not_producers, files, builders))[2]
+    return _scan(kind, *_args(not_producers, files, builders, proven_spreads))[2]
 
 
-def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=frozenset()):
+def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=frozenset(),
+                    proven_spreads=None):
     """Every site under vaf/ (or only `files`, paths relative to the repo) that builds a frame
     of `kind`, as `(sites, excused)`: `sites` is a list of `("<file>:<line>", keys)`, `excused`
     the `(file, callee)` pairs of `not_producers` that were met. A site whose keys cannot be
@@ -621,7 +672,11 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=f
     still read, and the pair is reported in `excused` like a callee. The `**` prefix never
     collides with a callee, which is an identifier or a dotted expression, and the anchor that
     passes the pair proves what the name holds (tests/test_live_view_wire_types.py, the
-    lease manager's verdict in the web server's direct reply).
+    lease manager's verdict in the web server's direct reply). A spread of a plain name in
+    `proven_spreads`, `{(file, "**<name>"): (builder file, def)}`, is excused the same way and
+    read through the builder the anchor proves: the dict-literal returns of that module-level
+    def (`_module_def`'s rules) count as the site's own keys, their values at the builder's
+    file and line (tests/test_frame_payload_fields.py, the Veyllo App room's view).
 
     Raises AssertionError, naming the file and line, when a key cannot be read: a key that is
     no string literal, a `**` spread of anything else, a builder that returns something other
@@ -633,25 +688,26 @@ def frame_producers(kind: str, not_producers=frozenset(), files=None, builders=f
     followed, except the `**` spread of a pinned builder, so such a site is found only by the
     literal it copies; and a type held in a name (`{"type": _KIND}`, `kind = "<kind>";
     publish(None, kind, payload)`) is not recognised as the kind at all."""
-    return _scan(kind, *_args(not_producers, files, builders))[:2]
+    return _scan(kind, *_args(not_producers, files, builders, proven_spreads))[:2]
 
 
 def followed_builders(kind: str, not_producers=frozenset(), files=None,
-                      builders=frozenset()) -> frozenset:
+                      builders=frozenset(), proven_spreads=None) -> frozenset:
     """The `(file, name)` of every pinned builder the scan of `kind` followed into, for a guard
     that keeps its list of builders free of stale entries."""
-    return _scan(kind, *_args(not_producers, files, builders))[3]
+    return _scan(kind, *_args(not_producers, files, builders, proven_spreads))[3]
 
 
 def nested_sources(kind: str, field: str, not_producers=frozenset(),
-                   builders=frozenset(), empty_list: bool = False) -> frozenset:
+                   builders=frozenset(), empty_list: bool = False,
+                   proven_spreads=None) -> frozenset:
     """The `(where, (file, callee))` of every value of `field` the scan of `kind` met, in the
     site literals, their stored keys and the builders they spread: the plain name whose call
     makes that value. With `empty_list` (a field that holds a list, `<shape>[]`), an empty list
     display `[]` is a source too, with the callee None: it holds no object at all. A value that
     is no call of a plain name raises with its file and line, because the shape of what it
     makes cannot be read."""
-    values = _scan(kind, *_args(not_producers, None, builders))[4]
+    values = _scan(kind, *_args(not_producers, None, builders, proven_spreads))[4]
     found, problems = set(), []
     for where, rel, key, value in values:
         if key != field:
@@ -704,13 +760,14 @@ def _shape_builder(rel: str, name: str) -> tuple:
     for ret in _own_returns(func):
         at = f"{rel}:{ret.lineno}"
         if isinstance(ret.value, ast.Dict):
-            own = _literal_keys(ret.value, at, reading, rel)
+            own = _literal_keys(ret.value, at, reading, rel, frame=False)
             keys |= own
             literal_keys.append(frozenset(own))
         elif ret.value is None or (isinstance(ret.value, ast.Constant) and ret.value.value is None):
             returns_none = True
         elif isinstance(ret.value, ast.Name) and _bound_literal(func, ret.value.id) is not None:
-            own = _literal_keys(_bound_literal(func, ret.value.id), at, reading, rel)
+            own = _literal_keys(_bound_literal(func, ret.value.id), at, reading, rel,
+                                frame=False)
             keys |= own | _stored_keys(func, ret.value.id, at, reading, rel)
             literal_keys.append(frozenset(own))
         else:
@@ -762,13 +819,14 @@ def shape_builder_sources(rel: str, name: str, field: str) -> frozenset:
 
 
 @functools.lru_cache(maxsize=None)
-def _scan(kind: str, not_producers: frozenset, files, builders: frozenset) -> tuple:
+def _scan(kind: str, not_producers: frozenset, files, builders: frozenset,
+          proven_spreads: frozenset = frozenset()) -> tuple:
     """``frame_producers``, ``producer_callees``, ``followed_builders`` and the values of
     ``nested_sources``, once per argument set, as `(sites, excused, callees, followed,
     values)`: the trees are parsed once, so the answer cannot change within a run. A scan that
     raises is not cached and raises again."""
     sites, excused, callees, seen = [], set(), set(), set()
-    reading = _Reading(builders, not_producers)
+    reading = _Reading(builders, not_producers, dict(proven_spreads))
     problems = reading.problems
     for path, tree in _trees():
         rel = path.relative_to(ROOT).as_posix()
@@ -822,3 +880,340 @@ def _scan(kind: str, not_producers: frozenset, files, builders: frozenset) -> tu
     excused |= reading.excused
     return (tuple((where, frozenset(keys)) for where, keys in sites), frozenset(excused),
             frozenset(callees), frozenset(reading.followed), tuple(reading.values))
+
+
+# ── the room shapes: objects built inline where they are built ──────────────
+
+def _constant_slice(node: ast.AST) -> bool:
+    """`x[:N]`, `x[a:b]` with constant bounds: a slice keeps the elements as they are."""
+    return (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice)
+            and all(part is None or isinstance(part, ast.Constant)
+                    for part in (node.slice.lower, node.slice.upper, node.slice.step)))
+
+
+def _accumulator(scope: ast.AST, name: str, values: tuple, rel: str, problems: list):
+    """The elements put into the local list `name` of `scope`, or None when `name` is no
+    accumulator: bound once to `[]` (`x = []`, `x: list = []`), and every other occurrence a
+    load that is the receiver of `.append(<one element>)` or `.sort(...)`, or one of `values`
+    (the places the list is handed on as the value). Anything else on the name is a problem
+    with its file and line: a second binding, `.extend`, `+=`, a pass to a call, a store into
+    it."""
+    bound, elements, wrong = [], [], []
+    parents = {child: parent for parent in ast.walk(scope)
+               for child in ast.iter_child_nodes(parent)}
+    allowed = {id(node) for node in values}
+    for node in ast.walk(scope):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if (len(targets) == 1 and isinstance(targets[0], ast.Name) and targets[0].id == name
+                    and isinstance(node.value, ast.List) and not node.value.elts):
+                bound.append(targets[0])
+        if not (isinstance(node, ast.Name) and node.id == name):
+            continue
+        if any(node is target for target in bound):
+            continue
+        parent = parents.get(node)
+        if not isinstance(node.ctx, ast.Load):
+            wrong.append(f"line {node.lineno}: {name} bound again")
+        elif id(node) in allowed:
+            continue
+        elif (isinstance(parent, ast.Attribute) and parent.attr in ("append", "sort")
+              and isinstance(parents.get(parent), ast.Call)
+              and parents.get(parent).func is parent):
+            call = parents.get(parent)
+            if parent.attr == "append":
+                if len(call.args) == 1 and not call.keywords:
+                    elements.append(call.args[0])
+                else:
+                    wrong.append(f"line {node.lineno}: {ast.unparse(call)}")
+        else:
+            wrong.append(f"line {node.lineno}: {ast.unparse(parent) if parent else name}")
+    if len(bound) != 1:
+        return None
+    if wrong:
+        problems.append(f"{rel}: {name} is the list a room object is put into, and the scan "
+                        f"reads only `{name} = []`, `{name}.append(<object>)`, `{name}.sort(...)` "
+                        f"and the list handed on as the value; {'; '.join(wrong)}. Build the list "
+                        "in that form")
+    return elements
+
+
+class _Walk:
+    """What the walk from the frames down to their inline objects collects: per nesting
+    `(owner, field)`, where the frame type or the shape holds the field, its records
+    `(where, form, detail)`. A form is `literal` (an object built inline, detail its keys),
+    `call` (a builder's or a list builder's call, detail `(file, name)`), `empty` (an empty list,
+    detail `(file, None)`) or `proven` (a list the guard's anchor proves, detail `(file,
+    name)`)."""
+
+    def __init__(self, inline, read_lists, proven_lists) -> None:
+        self.inline = frozenset(inline)
+        self.read_lists = dict(read_lists)
+        self.proven_lists = dict(proven_lists)
+        self.records: dict = {}
+        self.problems: list = []
+        self.reading: list = []
+
+    def add(self, owner, field, where, form, detail) -> None:
+        self.records.setdefault((owner, field), set()).add((where, form, detail))
+
+
+def _walk_value(walk: _Walk, owner: str, field: str, ref: str, value: ast.AST, rel: str,
+                tree: ast.AST, parents: dict) -> None:
+    """Classify one value of a nested field (module docstring of the guard, forms V1 to V7)."""
+    from vaf.harness.ws_protocol import SHAPE_NESTED
+
+    shape, is_list = ref.removesuffix("[]"), ref.endswith("[]")
+    where = f"{rel}:{getattr(value, 'lineno', 0)}"
+    if isinstance(value, ast.IfExp):
+        for arm in (value.body, value.orelse):
+            _walk_value(walk, owner, field, ref, arm, rel, tree, parents)
+        return
+
+    def _object(node: ast.AST) -> None:
+        at = f"{rel}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Dict):
+            reading = _Reading(frozenset())
+            keys = _literal_keys(node, at, reading, rel, tree, parents, frame=False)
+            walk.problems += reading.problems
+            walk.add(owner, field, at, "literal", frozenset(keys))
+            for inner, inner_ref in (SHAPE_NESTED.get(shape) or {}).items():
+                for _where, _rel, key, inner_value in reading.values:
+                    if key == inner:
+                        _walk_value(walk, shape, inner, inner_ref, inner_value, rel, tree,
+                                    parents)
+        elif _builder_call(node) is not None and not isinstance(node, ast.Await):
+            walk.add(owner, field, at, "call", (rel, _builder_call(node)))
+        else:
+            walk.problems.append(f"{at}: {owner}.{field} holds {ast.unparse(node)[:80]}, neither "
+                                 f"a {shape} literal nor a call of its builder; build the object "
+                                 "there as a literal, or call the builder of its shape")
+
+    if not is_list:
+        _object(value)
+        return
+    node = value.value if _constant_slice(value) else value
+    if isinstance(node, ast.List):
+        if not node.elts:
+            walk.add(owner, field, where, "empty", (rel, None))
+        for elt in node.elts:
+            _object(elt)
+    elif isinstance(node, ast.ListComp):
+        _object(node.elt)
+    elif isinstance(node, ast.Name) and (rel, node.id) in walk.proven_lists:
+        walk.add(owner, field, where, "proven", (rel, node.id))
+        func_name, index = walk.proven_lists[(rel, node.id)]
+        func = _module_def(tree, rel, func_name, where, walk.problems)
+        if func is None:
+            return
+        for ret in _own_returns(func):
+            if not (isinstance(ret.value, ast.Tuple) and len(ret.value.elts) > index
+                    and isinstance(ret.value.elts[index], ast.Name)):
+                walk.problems.append(f"{rel}:{ret.lineno}: {func_name} returns "
+                                     f"{ast.unparse(ret.value)[:80]}; the anchor reads element "
+                                     f"{index} of a tuple of names")
+                continue
+            elt = ret.value.elts[index]
+            elements = _accumulator(func, elt.id, (elt,), rel, walk.problems)
+            if elements is None:
+                walk.problems.append(f"{rel}:{ret.lineno}: {func_name} returns {elt.id}, no "
+                                     "list bound once to [] in it")
+                continue
+            for element in elements:
+                _object(element)
+    elif isinstance(node, ast.Name):
+        scope = _scope_of(parents, node, tree)
+        elements = _accumulator(scope, node.id, (node,), rel, walk.problems)
+        if elements is None:
+            walk.problems.append(f"{where}: {owner}.{field} is the name {node.id}, which is no "
+                                 "list bound once to [] in its function; build the list there")
+            return
+        for element in elements:
+            _object(element)
+    elif _builder_call(node) is not None and not isinstance(node, ast.Await):
+        name = _builder_call(node)
+        walk.add(owner, field, where, "call", (rel, name))
+        if walk.read_lists.get(shape) == (rel, name) and (rel, name) not in walk.reading:
+            func = _module_def(tree, rel, name, where, walk.problems)
+            if func is None:
+                return
+            walk.reading.append((rel, name))
+            for ret in _own_returns(func):
+                if ret.value is None:
+                    walk.problems.append(f"{rel}:{ret.lineno}: {name} returns nothing")
+                    continue
+                _walk_list_return(walk, owner, field, ref, ret, func, rel, tree, parents)
+            walk.reading.pop()
+    else:
+        walk.problems.append(f"{where}: {owner}.{field} is {ast.unparse(value)[:80]}, which the "
+                             f"scan cannot read as a list of {shape}: write a list display or a "
+                             "comprehension of literals, a list bound once to [] and appended "
+                             "to, or a call of the shape's list builder")
+
+
+def _walk_list_return(walk: _Walk, owner, field, ref, ret, func, rel, tree, parents) -> None:
+    """A return of a list builder the guard reads, classified like a value at the call: its
+    accumulator is looked up in the builder itself."""
+    value = ret.value
+    node = value.value if _constant_slice(value) else value
+    if isinstance(node, ast.Name) and (rel, node.id) not in walk.proven_lists:
+        elements = _accumulator(func, node.id, (node,), rel, walk.problems)
+        if elements is None:
+            walk.problems.append(f"{rel}:{ret.lineno}: {func.name} returns {node.id}, no list "
+                                 "bound once to [] in it")
+            return
+        shape = ref.removesuffix("[]")
+        for element in elements:
+            fake = ast.List(elts=[element], ctx=ast.Load())
+            ast.copy_location(fake, element)
+            _walk_value(walk, owner, field, f"{shape}[]", fake, rel, tree, parents)
+        return
+    _walk_value(walk, owner, field, ref, value, rel, tree, parents)
+
+
+@functools.lru_cache(maxsize=None)
+def _shape_walk(not_producers: frozenset, builders: frozenset, proven_spreads: frozenset,
+                inline: frozenset, read_lists: frozenset, proven_lists: frozenset) -> tuple:
+    from vaf.harness.ws_protocol import PAYLOAD_NESTED
+
+    walk = _Walk(inline, dict(read_lists), dict(proven_lists))
+    for kind, nested in sorted(PAYLOAD_NESTED.items()):
+        wanted = {field: ref for field, ref in nested.items()
+                  if ref.removesuffix("[]") in walk.inline}
+        if not wanted:
+            continue
+        values = _scan(kind, not_producers, None, builders, proven_spreads)[4]
+        for _where, rel, key, value in values:
+            if key in wanted:
+                tree, parents = _tree_of(rel)
+                _walk_value(walk, kind, key, wanted[key], value, rel, tree, parents)
+    assert not walk.problems, "\n".join(walk.problems)
+    return tuple(sorted((owner, field, frozenset(records))
+                        for (owner, field), records in walk.records.items()))
+
+
+def shape_values(owner: str, field: str, not_producers=frozenset(), builders=frozenset(),
+                 proven_spreads=None, inline=frozenset(), read_lists=None,
+                 proven_lists=None) -> frozenset:
+    """The `(where, form, detail)` of every value of the nested field `field` of `owner` (a
+    frame type or a shape) that the walk from the frames down met, for the shapes in `inline`.
+    The walk starts at the values ``frame_producers`` reads for each nested field of a frame
+    (`PAYLOAD_NESTED`) whose shape is inline, and reads a value in one of these forms:
+
+    - a call of a plain name (`builder(...)`, the shape's builder for one object, its list
+      builder for a list): form `call`; the list builders in `read_lists` (shape -> `(file,
+      name)`) have their own returns read by the forms below, the others are the guard's to pin;
+    - `[]` for a list: form `empty`;
+    - a dict literal, one object of the shape: form `literal`, with its keys (`type` kept), and
+      its own nested fields (`SHAPE_NESTED`) read the same way;
+    - a list comprehension of such literals or builder calls, a list display of them, either
+      in a constant slice (`[...][:N]`);
+    - `a if c else b`, both arms in one of these forms;
+    - a local accumulator: a name bound once in its function to `[]`, read only by
+      `.append(<object>)` and `.sort(...)` and handed on as the value (also in a slice);
+    - a name `(file, name)` in `proven_lists`, mapped to `(def, index)`: the anchor proves the
+      name is element `index` of the tuple the module-level def returns, each an accumulator
+      of that def: form `proven`, and its elements read as above.
+
+    Anything else raises with its file and line. Named boundary: an alias of an accumulator and
+    a helper an inline literal is handed to are not followed, like a frame site's copy."""
+    records = _shape_walk(frozenset(not_producers), frozenset(builders),
+                          frozenset((proven_spreads or {}).items()), frozenset(inline),
+                          frozenset((read_lists or {}).items()),
+                          frozenset((proven_lists or {}).items()))
+    return next((found for o, f, found in records if (o, f) == (owner, field)), frozenset())
+
+
+def shape_literals(shape: str, not_producers=frozenset(), builders=frozenset(),
+                   proven_spreads=None, inline=frozenset(), read_lists=None,
+                   proven_lists=None) -> tuple:
+    """`(where, keys)` of every object of `shape` the walk (``shape_values``) found built inline,
+    from the frames down: in a site literal, inside another inline object, in a list builder it
+    reads or a list the anchor proves."""
+    from vaf.harness.ws_protocol import PAYLOAD_NESTED, SHAPE_NESTED
+
+    records = _shape_walk(frozenset(not_producers), frozenset(builders),
+                          frozenset((proven_spreads or {}).items()), frozenset(inline),
+                          frozenset((read_lists or {}).items()),
+                          frozenset((proven_lists or {}).items()))
+    refs = {**{(kind, field): ref for kind, inner in PAYLOAD_NESTED.items()
+               for field, ref in inner.items()},
+            **{(owner, field): ref for owner, inner in SHAPE_NESTED.items()
+               for field, ref in inner.items()}}
+    return tuple(sorted((where, detail) for owner, field, found in records
+                        if refs[(owner, field)].removesuffix("[]") == shape
+                        for where, form, detail in found if form == "literal"))
+
+
+def payload_violations(kind: str, payload: dict, seen: dict = None) -> list:
+    """What a real payload of `kind` (a frame as sent) does beyond its declaration: each path
+    whose keys leave the declared fields (the frame's without `type` and the routing stamps,
+    a shape's), and each nested value of the wrong container (one object or null for
+    `<shape>`, a list of objects for `<shape>[]`). With `seen`, the keys met per shape are
+    added to it (shape -> set), for a draw that wants to know what it reached."""
+    from vaf.harness.ws_protocol import (PAYLOAD_FIELDS, PAYLOAD_NESTED, PAYLOAD_SHAPES,
+                                         SHAPE_NESTED)
+
+    out = []
+
+    def _walk(path: str, obj, fields, nested, shape=None) -> None:
+        if not isinstance(obj, dict):
+            out.append(f"{path}: {type(obj).__name__}, no object")
+            return
+        keys = set(obj) - ({"type"} | ROUTING_KEYS if shape is None else set())
+        if shape is not None and seen is not None:
+            seen.setdefault(shape, set()).update(obj)
+        beyond = sorted(keys - set(fields))
+        if beyond:
+            out.append(f"{path}: {beyond} beyond {shape or kind}")
+        for field, ref in (nested or {}).items():
+            if field not in obj:
+                continue
+            child, is_list = ref.removesuffix("[]"), ref.endswith("[]")
+            value = obj[field]
+            if is_list:
+                if not isinstance(value, list):
+                    out.append(f"{path}.{field}: {type(value).__name__}, no list")
+                    continue
+                for index, item in enumerate(value):
+                    _walk(f"{path}.{field}[{index}]", item, PAYLOAD_SHAPES[child],
+                          SHAPE_NESTED.get(child), child)
+            elif value is not None:
+                _walk(f"{path}.{field}", value, PAYLOAD_SHAPES[child], SHAPE_NESTED.get(child),
+                      child)
+
+    _walk(kind, payload, PAYLOAD_FIELDS[kind], PAYLOAD_NESTED.get(kind))
+    return out
+
+
+# The object nestings a page stores whole into a declared state (`DeclaredShape`): the page
+# reads none of their keys in the branch, so the every-nested-key read test skips them; the
+# reads-only test still applies. Value: the page's type of the stored object.
+PAGE_STORED = {
+    ("room_transcript", "room"): "RoomView",
+    ("room_invitation", "invitation"): "RoomInvitationBrief",
+}
+
+
+def _name_reads(path: Path, func: str, name: str) -> set:
+    """The keys the one function or method `func` of `path` reads of its local name `name`:
+    `<name>.get("k")` and `<name>["k"]`. Anchored on the function's name, not on a line; a
+    computed key raises with its line."""
+    rel = path.relative_to(ROOT).as_posix()
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = [node for node in ast.walk(tree)
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == func]
+    assert len(found) == 1, f"anchor lost: {rel} {func}"
+    reads = set()
+    for node in ast.walk(found[0]):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get" and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == name and node.args
+                and isinstance(node.args[0], ast.Constant)):
+            reads.add(node.args[0].value)
+        elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+              and node.value.id == name):
+            assert isinstance(node.slice, ast.Constant), (
+                f"{rel} {func} reads a computed key of {name} at line {node.lineno}")
+            reads.add(node.slice.value)
+    return reads

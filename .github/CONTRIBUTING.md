@@ -206,8 +206,11 @@ remove or change a route, a request or response model or a message type on purpo
    that holds it) and is read by the page as `data.<field>?.<key>` (the generated frame type
    gives a nested field its shape or null). A nested field that holds a list of objects is
    written `"<shape>[]"` in `PAYLOAD_NESTED`, and a field of a shape that holds an object or a
-   list goes into `SHAPE_NESTED` the same way. The page's listeners type their frames from the
-   registry, so the web build names what is missing. TS2339
+   list goes into `SHAPE_NESTED` the same way. A field of a room shape (the room view, a line,
+   a member, a vote and the rest) is declared in its shape and named in the page's
+   `DeclaredShape<'<shape>', {...}>` type (`RoomView`, `RoomMessage` and the others in
+   `web/app/page.tsx`), because the page stores those objects whole. The page's listeners type
+   their frames from the registry, so the web build names what is missing. TS2339
    ("Property 'x' does not exist on type ...") on a frame means the field is not declared for
    that type: declare it as above and run step 2. TS2339 on type `ShapeObject<"<shape>">` means
    the key is not in that shape's field set: add it to the shape in `PAYLOAD_SHAPES`, build it
@@ -217,8 +220,10 @@ remove or change a route, a request or response model or a message type on purpo
    `PayloadFrame<"<kind>">`; a read before the dispatch narrows the frame names `HandledFrame`
    (read the field inside its type's branch). TS2367 on a `data.type === '...'` head means the
    type is not a registered server message type (a type only the browser sends fails too); the
-   TS2339 errors on type `never` inside that branch follow from it. TS18049 on a nested object
-   means it may be null: read it as `data.<field>?.<key>`. TS18048 on a list field, or on a
+   TS2339 errors on type `never` inside that branch follow from it. TS2344 on a
+   `DeclaredShape<'<shape>', ...>` means the page's type and the shape differ: a field is
+   missing from the type, or the type names one the shape does not declare. TS18049 on a nested
+   object means it may be null: read it as `data.<field>?.<key>`. TS18048 on a list field, or on a
    nested field of a shape, means it may be absent: read a list field as
    `(data.<field> ?? [])`, and a list inside one element (`m`, one history message of
    `data.messages`) as `(m.<field> ?? [])`; `m.<field>?.[0]` reads only its first item, for a

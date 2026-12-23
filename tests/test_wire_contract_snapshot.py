@@ -781,7 +781,8 @@ def test_the_snapshot_carries_the_declared_fields(built):
     from its payload_shapes - red; hand-delete `images` from its shape_nested - red;
     hand-delete `sessionId` from its routing_keys - red; render the shape fields unsorted and
     write the file alike (the byte comparison stays green) - red; render SHAPE_NESTED unsorted
-    and write the file alike - red."""
+    and write the file alike - red; hand-delete `seconds` from room_line in ws_types.json -
+    red; change DeclaredShape's rendered text and write the file alike - red."""
     from vaf.harness.ws_protocol import (PAYLOAD_FIELDS, PAYLOAD_NESTED, PAYLOAD_SHAPES,
                                          ROUTING_KEYS, SHAPE_NESTED)
     expected = {kind: sorted(fields) for kind, fields in sorted(PAYLOAD_FIELDS.items())}
@@ -855,6 +856,18 @@ def test_the_snapshot_carries_the_declared_fields(built):
                  "export type UndeclaredFrame = { type: Exclude<ServerFrameType, PayloadType> }",
                  "export type ServerFrame = "):
         assert f"\n{line}" in text, line
+    # A state that stores one object of a shape whole: exactly its fields, each optional or not.
+    declared_shape = ("export type ShapeField<N extends PayloadShape> = "
+                      "typeof PAYLOAD_SHAPES[N][number];\n"
+                      "export type DeclaredShape<\n"
+                      "    N extends PayloadShape,\n"
+                      "    S extends { [K in ShapeField<N>]?: unknown }\n"
+                      "        & { [K in Exclude<keyof S, ShapeField<N>>]: never }\n"
+                      "        & { [K in Exclude<ShapeField<N>, keyof S>]: never },\n"
+                      "> = S;\n")
+    assert f"\n{declared_shape}" in text, "the DeclaredShape helper is not rendered as pinned"
+    assert (text.index("export const SHAPE_NESTED = {") < text.index("export type DeclaredShape<")
+            < text.index("export type WireValue = any;"))
     # The frame types follow DeclaredView and come before the step words, which end the file.
     assert (text.index("export type DeclaredView<") < text.index("export const ROUTING_KEYS")
             < text.index("export type ServerFrame = ")

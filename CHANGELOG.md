@@ -325,6 +325,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- Stopping a reply while it is being written no longer shows an API error, and the chat keeps
+  your question and the part of the answer you saw. Before, a stop could remove both from the
+  stored chat. A stop now shows one notice, also when it is pressed while the model thinks or
+  before it wrote anything. The terminal attached to the VAF service keeps a stopped reply in
+  one bubble. A contact is sent nothing from a reply you stopped, and nothing of it is posted
+  into an agent room. For applications: an exception raised by `on_token` ends the turn and
+  comes out of `run()` unchanged instead of being taken for a provider failure, and
+  `last_turn.stopped` says that a turn was stopped.
 - The document window no longer fails while a section without a title is being written.
 - The Telegram and Discord setup windows now show all of their text in the interface
   language, not only the step titles, and their hints name the right step numbers: the

@@ -12,7 +12,7 @@ did, the stop did not.
 
 The marker rule that results: the return carries `[Generation stopped by user]` exactly when
 the stopped round wrote no answer text, after the turn's earlier final answers. What the
-stream showed and what the history commits are unchanged.
+history commits is unchanged.
 
 MUTATIONS, each turns the named test red:
 - return `full_content.strip() or "[Generation stopped by user]"` at the mid-stream stop again
@@ -52,12 +52,13 @@ def _last_assistant(history):
 ])
 def test_a_midstream_stop_returns_the_cleaned_text(agent, first_chunk, returned):
     """The stop arrives before the second chunk. The return is the cleaned text, or the
-    marker when the round wrote no answer text; the stream and the committed message are
-    what they were: the round's raw text, then the stop notice."""
+    marker when the round wrote no answer text; the stream is the round's raw text, reasoning
+    left open closed, then the stop notice; the committed message is the raw text."""
     streamed, out = agent.run([[first_chunk, STOP, " und mehr"]])
     assert out == returned
     assert len(agent.requests) == 1
-    assert streamed == f"{first_chunk}\n\n{MARK}\n\n", streamed
+    closer = "</think>" if returned == MARK and first_chunk.startswith("<think>") else ""
+    assert streamed == f"{first_chunk}{closer}\n\n{MARK}\n\n", streamed
     assert _last_assistant(agent.history) == first_chunk
 
 

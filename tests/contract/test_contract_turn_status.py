@@ -10,6 +10,8 @@ later round failed returns its answer while `on_token` also received the failure
 are how an application that keeps its own transcript of the stream knows which of the two
 happened, stores what the person saw, and keeps the failure out of what a model reads.
 """
+import threading
+
 import pytest
 
 import vaf
@@ -198,6 +200,84 @@ def test_a_system_log_only_return_is_stored_as_a_failed_turn(monkeypatch):
     copy, metadata = vaf.returned_turn_copy("[LOOP_PROTECTION] Hard stop.",
                                             vaf.TurnStatus(failed=True))
     assert copy == "[LOOP_PROTECTION] Hard stop." and _readable(copy, metadata) is None
+
+
+# ── a turn that was stopped ────────────────────────────────────────────────────
+
+class _MyAppIsGone(Exception):
+    pass
+
+
+def _spoken(steps, on_token=None, chat=False):
+    """One `run()` of a real agent on a scripted model: (the agent, its answer or None, the
+    exception that came out or None)."""
+    agent = vaf.Agent(backend=vaf.ScriptedBackend(steps))
+    on_token = on_token(agent.new_session()) if chat else on_token
+    try:
+        return agent, agent.run("Tell me about the sea.", on_token=on_token), None
+    except _MyAppIsGone as error:
+        return agent, None, error
+
+
+def test_stopped_is_a_field_of_the_status_like_the_others():
+    assert vaf.TurnStatus().stopped is False
+    assert vaf.TurnStatus(stopped=1).stopped is True
+    assert vaf.TurnStatus(stopped=True) != vaf.TurnStatus()
+    assert vaf.TurnStatus(False, "", ()) == vaf.TurnStatus()     # appended last
+
+
+@pytest.mark.parametrize("reply", [
+    _ANSWER, f"The line reads {vaf.markers.GENERATION_STOPPED}"])
+def test_a_finished_answer_is_not_stopped(tmp_path, monkeypatch, reply):
+    """Also not one that quotes the marker: the status is read, never the text. MUTATION: set
+    `stopped` from the marker in the text - red."""
+    monkeypatch.chdir(tmp_path)
+    agent, answer, _ = _spoken([reply])
+    assert answer == reply and agent.last_turn == vaf.TurnStatus()
+
+
+def test_a_failed_turn_is_not_stopped(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    agent, _, _ = _spoken([vaf.ScriptedBackend.failure("no credit")])
+    assert agent.last_turn.failed is True and agent.last_turn.stopped is False
+
+
+def test_stop_session_marks_the_turn_it_ended_and_only_that_one(tmp_path, monkeypatch):
+    """MUTATION: do not reset `stopped` at the start of a turn - red."""
+    monkeypatch.chdir(tmp_path)
+
+    def presses(chat):
+        return lambda text: vaf.stop_session(chat, include_subagents=False)
+    # On a worker thread, as a UI runs it (see tests/contract/test_contract_revocation.py).
+    seen = {}
+
+    def worker():
+        agent, answer, _ = _spoken(["The sea is wide and deep.", "Again."], presses, chat=True)
+        seen.update(first=(answer, agent.last_turn.stopped, agent.last_turn.failed),
+                    second=(agent.run("Once more"), agent.last_turn.stopped))
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(timeout=60)
+    assert seen == {"first": ("The", True, False), "second": ("Again.", False)}
+
+
+def test_an_exception_out_of_on_token_ends_the_turn_and_comes_out_of_run(tmp_path, monkeypatch):
+    """The callback is called no more, no tool runs after it, the same exception object comes
+    out, and the agent answers the next question. MUTATION: swallow it - red."""
+    monkeypatch.chdir(tmp_path)
+    mine, chunks = _MyAppIsGone("closed"), []
+
+    def on_token(text):
+        chunks.append(text)
+        raise mine
+    step = vaf.ScriptedBackend.tool_call("write_file", {"path": "x.txt", "content": "x"},
+                                         text="Writing the file now.")
+    agent, answer, error = _spoken([step, "Never asked.", "Fine."], on_token)
+    assert error is mine and answer is None
+    assert chunks == ["Writing "]
+    assert agent.last_turn.stopped is True and agent.last_turn.failed is False
+    assert not (tmp_path / "x.txt").exists()
+    assert len(agent.last_turn.rounds) == 1 and agent.last_turn.rounds[0].tool_call_ids == ()
 
 
 def test_they_are_the_engine_objects_themselves():

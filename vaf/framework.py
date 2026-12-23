@@ -559,7 +559,10 @@ class Agent:
             Optional streaming callback; receives text deltas as they arrive.
             Note: for reasoning models these deltas may include the model's
             ``<think>...</think>`` block. The returned value is always the
-            cleaned final answer regardless.
+            cleaned final answer regardless. An exception it raises ends the
+            turn: it is called no more, what was written so far stays in the
+            conversation, no further tool or request starts, and ``run()``
+            raises that same exception.
 
         Why we also capture the stream
         ------------------------------
@@ -646,7 +649,7 @@ class Agent:
     @property
     def last_turn(self):
         """How the most recent ``run()`` ended, beside its text: a frozen
-        ``vaf.TurnStatus(failed, failure, rounds)``. Same name on the engine.
+        ``vaf.TurnStatus(failed, failure, rounds, stopped)``. Same name on the engine.
 
         ``failed`` is True when the turn produced no answer (a provider failed, there was no
         backend to run it on, or loop protection stopped it; a reply a guard had sent back for
@@ -659,7 +662,10 @@ class Agent:
         ``vaf.stored_turn_copy("".join(streamed), agent.last_turn)``, ``streamed`` being the
         chunks ``on_token`` received, and reads it back with ``vaf.model_text``. ``rounds``
         lists the turn's generations as ``vaf.TurnRound(round, tool_call_ids, answer)``, the
-        numbers the ``round_start`` events carried. Before the first run (no engine yet)
+        numbers the ``round_start`` events carried. ``stopped`` is True when a Stop
+        (``vaf.stop_session``) or an exception of ``on_token`` ended the turn before its own
+        end: what ``run()`` returned, or the conversation holds, is then a part and not a
+        finished answer. Before the first run (no engine yet)
         nothing failed, and reading this builds no engine.
         """
         if self._agent is None:

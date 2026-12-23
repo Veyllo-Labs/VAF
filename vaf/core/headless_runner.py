@@ -41,6 +41,7 @@ from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_crash_log, append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
 from vaf.core.config import Config, subagent_provider_override
+from vaf.markers import GENERATION_STOPPED
 from pathlib import Path
 
 # Memory management constants - AGGRESSIVE to prevent 25GB situations.
@@ -57,9 +58,14 @@ STREAM_EMIT_THROTTLE_SEC = 0.08
 CHANNEL_HISTORY_WINDOW_MESSAGES = 15
 
 
-class _StopGenerationRequested(Exception):
-    """Internal control-flow exception for cooperative user stop."""
-    pass
+# The runner's notice for a stopped turn whose stream does not end with the engine's own
+# (`markers.GENERATION_STOPPED`): one that was stopped between two rounds or at a tool call.
+STOP_NOTICE = "*[Generation stopped]*"
+
+
+def _shows_stop_notice(text: str) -> bool:
+    """Whether a stopped turn's stream ends with the engine's notice, so a stop is shown once."""
+    return str(text or "").rstrip().endswith(GENERATION_STOPPED)
 
 
 def _room_ping_sweep() -> None:
@@ -464,7 +470,9 @@ def _deliver_channel_reply(task, final_text: str, *, session_mgr=None, contact=N
     """Send a finished turn's answer back where the task came from: Telegram, Discord,
     WhatsApp, or the mail outbox (`_deliver_email_reply`); a web turn sends nothing here.
 
-    A contact's turn that produced no answer is not sent: the contact gets the fixed
+    A contact's turn that was stopped (`turn.stopped`) sends nothing at all: whoever pressed
+    Stop did so to keep it from going out, and half a sentence is not an answer. A contact's
+    turn that produced no answer is not sent either: the contact gets the fixed
     sentence `_send_turn_error_reply` sends for a turn that raised, and a mail nothing.
     That is a turn the engine marked (`turn.failed`, the agent's `last_turn`: the backend
     failed or loop protection stopped it), or one whose outgoing text is a failure
@@ -493,6 +501,8 @@ def _deliver_channel_reply(task, final_text: str, *, session_mgr=None, contact=N
             pass
         if meta.get("from_contact"):
             from vaf.core.completion import is_error_reply, is_stop_note
+            if turn.stopped:
+                return
             if turn.failure and not turn.failed:
                 # Answered, then a later round failed: the answer goes out, the failure not,
                 # taken off as the text's tail by the same rule the stored copy follows. A
@@ -692,8 +702,10 @@ class _ChatTurnStream:
 
     Text streamed before the first `round_start` (workflow step lines, a refusal) belongs to
     round 1. A round whose number is not above the current one (a nested `chat_step`)
-    stays in the current segment. A stop puts its notice into the round it hit
-    (`emit_stopped`).
+    stays in the current segment. The engine ends a stopped turn itself, at its own check, and
+    most stops leave its notice at the end of the stream; for one that does not, `emit_stopped`
+    puts the notice into the round it hit. Being called never raises: an exception here would
+    end the turn (`Agent.chat_step`), and showing a chunk is not worth an answer.
 
     Named boundaries, each showing one bubble for its text as before: the sub-agent drain and
     the room lane (the drain's stored copy has its reasoning removed, so there is nothing to
@@ -704,10 +716,9 @@ class _ChatTurnStream:
     run log, against 3 model-health re-runs and 40 grounding detections.
     """
 
-    def __init__(self, session_id, should_stop=None, emit=None, clock=None,
+    def __init__(self, session_id, emit=None, clock=None,
                  throttle: float = STREAM_EMIT_THROTTLE_SEC, agent=None):
         self.session_id = session_id
-        self._should_stop = should_stop or (lambda: False)
         self._emit_fn = emit
         # The agent whose turn this is: its events are published as its own, and its typed
         # credentials are the ones the held-back tail waits for.
@@ -723,13 +734,13 @@ class _ChatTurnStream:
         self._sent: dict = {}
 
     def __call__(self, text):
-        # Cooperative stop: abort an already-running chat_step turn as soon as the next
-        # stream callback arrives.
-        if self._should_stop():
-            raise _StopGenerationRequested("Stop requested by user")
         self.parts.append(text)
         self.segments.setdefault(self.current, []).append(text)
-        self._emit_round(self.current, throttled=True)
+        try:
+            self._emit_round(self.current, throttled=True)
+        except Exception as e:
+            append_domain_log("headless", f"[STREAM] chunk of {self.session_id} not shown: "
+                                          f"{type(e).__name__}: {e}")
 
     def clear(self, keep: str = ""):
         self.parts[:] = [keep] if keep else []
@@ -776,11 +787,10 @@ class _ChatTurnStream:
         """A stop, shown in the round it hit: that round's bubble is updated where it stands
         with its own text and `marker`. Earlier rounds keep their bubbles; the old untagged
         clear-and-replace put the whole stored copy, earlier rounds included, into the newest
-        bubble. The notice also joins that round's segment and the stored copy, so a turn
-        stored afterwards (`_turn_rounds_meta`, `parts`) holds what the person saw. Only a stop
-        the engine reports is stored, and the engine stops at the top of a round, never after
-        a failure, so the copy has no failure tail for the notice to displace. Returns the
-        text sent."""
+        bubble. The notice also joins that round's segment and the stored copy, so the turn
+        stored afterwards (`_turn_rounds_meta`, `parts`) holds what the person saw. A turn is
+        stopped or failed, never both, so the copy has no failure tail for the notice to
+        displace. Returns the text sent."""
         text = _strip_tool_calls_json(self.segment_text(self.current)).strip()
         text = f"{text}\n\n{marker}" if text else marker
         self._send(text, self.current, None)
@@ -856,19 +866,6 @@ def _close_app_reply(task) -> None:
         app_bridge.finish_reply(meta, "")
     except Exception:
         pass
-
-
-def _stop_stream_for(candidate, session_id):
-    """The chat lane's stream of the task that was stopped, or None.
-
-    The stop handler finds the stream as a local of the worker loop, and that name outlives
-    a task: a stream left by an earlier task, maybe of another chat, must never receive this
-    task's stop notice. Every raise of `_StopGenerationRequested` today comes after the
-    task's own stream is built; the session check keeps that true when a new raise site is
-    added. None sends the handler to its untagged emit."""
-    if isinstance(candidate, _ChatTurnStream) and candidate.session_id == session_id:
-        return candidate
-    return None
 
 
 def _turn_rounds_meta(rounds, stream, clean=_clean_for_session):
@@ -1287,11 +1284,12 @@ def deliver_stray_room_answer(agent, room_wake: dict, answer, hist_before: int) 
     Detection is by the turn's own history: a room_send that ran left a tool
     entry behind. Placeholder returns ("...", empty) are not answers and are
     not delivered, and neither is the text of a turn that failed or was stopped
-    (the agent's `last_turn.failed`, a loop-protection note): it is the engine's, a
-    provider's raw answer or the owner's spend, and the room's other members
-    read what is posted. Nor is anything of a turn in 'observe': an observer does not
-    speak in the room (the autonomy table in docs/agents/A2A_PROTOCOL.md, and the mode
-    gate refuses its room_send), and the wake prompt tells it its text is dropped.
+    (the agent's `last_turn`, a loop-protection note): it is the engine's, a
+    provider's raw answer or the owner's spend, or a sentence cut in half, and the
+    room's other members read what is posted. Nor is anything of a turn in
+    'observe': an observer does not speak in the room (the autonomy table in
+    docs/agents/A2A_PROTOCOL.md, and the mode gate refuses its room_send), and the
+    wake prompt tells it its text is dropped.
     Returns True when a fallback delivery happened.
     """
     try:
@@ -1304,9 +1302,9 @@ def deliver_stray_room_answer(agent, room_wake: dict, answer, hist_before: int) 
         if not text or text == "...":
             return False
         from vaf.core.completion import is_stop_note
-        if agent.last_turn.failed or is_stop_note(text):
+        if agent.last_turn.failed or agent.last_turn.stopped or is_stop_note(text):
             append_domain_log_always(
-                "headless", f"[ROOM] failed turn not posted room={room_wake.get('room_id')}")
+                "headless", f"[ROOM] failed or stopped turn not posted room={room_wake.get('room_id')}")
             return False
         history = getattr(agent, "history", []) or []
         for entry in history[hist_before:]:
@@ -2608,21 +2606,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         print(f"[Headless] main-model swap-back check failed: {_swap_e}")
 
                 # Normal Chat Step
-                # If user requested stop, skip starting chat_step for this queued task.
-                # NOTE: do NOT clear before checking; that would drop the stop signal.
-                if tq.should_stop(task.session_id):
-                    tq.clear_stop(task.session_id)
-                    try:
-                        agent_events.publish(agent, "agent_message_update", {
-                            "role": "assistant", "content": "[Generation stopped by user]"},
-                            session_id=task.session_id)
-                        agent_events.publish(agent, "message_complete", {
-                            "content": "[Generation stopped by user]"},
-                            session_id=task.session_id)
-                    except Exception:
-                        pass
-                    tq.task_done()
-                    continue
+                # A stop that arrived since the task was taken is the turn's own to see: the
+                # engine's first check ends it, and the turn is stored like any other.
                 # usage: chat_step(user_input, ...)
                 _chat_start = time.time()
                 try:
@@ -2732,8 +2717,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     # rounds of this chat to the account's devices.
                     _open_app_reply(task)
                     webui_stream_callback = _ChatTurnStream(
-                        task.session_id, should_stop=lambda: tq.should_stop(task.session_id),
-                        agent=agent)
+                        task.session_id, agent=agent)
                     response_parts = webui_stream_callback.parts
                     # A Veyllo App turn: its account, its device and the reply id just minted,
                     # for a confirmation card of this turn on that device
@@ -3243,8 +3227,6 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             # extracted variables (live incident).
                             raw_user_input=(input_text or ""),
                         )
-                        if tq.should_stop(task.session_id):
-                            raise _StopGenerationRequested("Stop requested by user")
                     finally:
                         try:
                             agent.remove_event_listener(webui_stream_callback.on_event)
@@ -3338,15 +3320,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         # SANITIZE: Remove leaked JSON fragments before showing to user
                         final_text = _strip_tool_calls_json(raw_final)
 
-                        # If agent stopped internally (via should_stop check inside chat_step),
-                        # the stop notice goes into the round it hit, as in the
-                        # _StopGenerationRequested path, and the turn is stored per round like
-                        # any other, so a reload shows what the live chat showed.
-                        _agent_stopped_internally = "[Generation stopped by user]" in response_text
-                        if _agent_stopped_internally:
-                            partial = final_text.replace("[Generation stopped by user]", "").strip()
-                            final_text = (partial + "\n\n*[Generation stopped]*").strip() if partial else "*[Generation stopped]*"
-                            webui_stream_callback.emit_stopped("*[Generation stopped]*")
+                        # A stopped turn ends with one notice: the engine's, when it was
+                        # stopped inside a stream, else the one put here into the round the
+                        # stop hit. Read from the engine's status and never from the text,
+                        # which may quote a notice.
+                        if _turn_status.stopped and not _shows_stop_notice(raw_final):
+                            webui_stream_callback.emit_stopped(STOP_NOTICE)
+                            final_text = _strip_tool_calls_json("".join(response_parts))
                             _rounds_meta = _turn_rounds_meta(_turn_status.rounds,
                                                              webui_stream_callback)
                         else:
@@ -3414,6 +3394,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     _is_sys   = response_text.startswith("[SYSTEM_LOG_ONLY]")
                     _hallucination_detected = (
                         not _is_async and not _is_sys and not _turn_closed
+                        and not _turn_status.stopped   # nothing runs again after a Stop
                         and any(p in _final_lower for p in _agent_name_phrases)
                         and any(p in _final_lower for p in _running_indicator_phrases)
                         and not any(p in _final_lower for p in _wait_phrases)
@@ -3448,8 +3429,6 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                   agent.history.append({"role": "user", "content": _correction})
                                   _corr_parts = []
                                   def _corr_stream(text):
-                                      if tq.should_stop(task.session_id):
-                                          raise _StopGenerationRequested("Stop during hallucination correction")
                                       _corr_parts.append(text)
                                       _t = "".join(_corr_parts)
                                       if _t.strip():
@@ -3467,18 +3446,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                           disable_workflows=True,
                                           disable_tools=False,
                                       )
-                                      # Empty when it only called a tool, or was stopped inside
-                                      # the engine before it wrote anything.
+                                      # Empty when it only called a tool. A stop ends the
+                                      # correction with a notice; the main answer, already
+                                      # shown, is delivered and stored below either way.
                                       _corr_final = "".join(_corr_parts)
-                                  except _StopGenerationRequested:
-                                      # A stop during the correction ends the correction with
-                                      # the stop notice, after what it streamed. It is not
-                                      # raised on to the turn's stop handler: the main answer is
-                                      # already shown, and its delivery to a messenger, the
-                                      # draft editor and the compaction below still run.
-                                      tq.clear_stop(task.session_id)
-                                      _corr_final = ("".join(_corr_parts).strip()
-                                                     + "\n\n*[Generation stopped]*").strip()
+                                      if (agent.last_turn.stopped
+                                              and not _shows_stop_notice(_corr_final)):
+                                          _corr_final = f"{_corr_final.strip()}\n\n{STOP_NOTICE}".strip()
                                   except Exception as _corr_err:
                                       print(f"[Headless] Hallucination correction failed: {_corr_err}")
                                       _corr_final = "".join(_corr_parts)
@@ -3495,8 +3469,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     # When user asked for a text (e.g. "Schreib mir einen Text"), open it in Document Editor
                     # Not for a turn a call ended: a draft's text is the fixed turn-end sentence
                     # (the message it wrote is in the card), a question is no text to edit.
+                    # Nor for a stopped one: a text cut off mid-way opens no window.
                     if (not response_text.startswith("[ASYNC_ACK]") and not response_text.startswith("[SYSTEM_LOG_ONLY]")
-                            and not _turn_ends_at_draft and not _turn_closed):
+                            and not _turn_ends_at_draft and not _turn_closed
+                            and not _turn_status.stopped):
                         try:
                             _maybe_open_draft_in_editor(
                                 task.session_id or "",
@@ -3872,52 +3848,6 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     if 'response_parts' in dir():
                         response_parts.clear()
 
-                except _StopGenerationRequested:
-                    try:
-                        tq.clear_stop(task.session_id)
-                    except Exception:
-                        pass
-                    # Capture whatever partial content streamed before the stop
-                    _partial = ""
-                    try:
-                        if "response_parts" in dir():
-                            _partial = "".join(response_parts).strip()
-                            response_parts.clear()
-                    except Exception:
-                        pass
-                    try:
-                        final_stop_content = (_partial + "\n\n*[Generation stopped]*").strip() if _partial else "*[Generation stopped]*"
-                        _stopped_stream = _stop_stream_for(locals().get("webui_stream_callback"),
-                                                           task.session_id)
-                        if _stopped_stream is not None:
-                            # The chat lane: the notice goes into the round the stop hit,
-                            # updated in place, so earlier rounds keep their own bubbles.
-                            _stopped_text = _stopped_stream.emit_stopped("*[Generation stopped]*")
-                            if getattr(task, "source", None) == "veyllo_app":
-                                # The app's reply ends too: `done` with what was shown.
-                                from vaf.core.app_link import bridge as app_bridge
-                                app_bridge.finish_reply(task.metadata or {},
-                                                        _prepare_channel_outbound(_stopped_text))
-                        else:
-                            # Clear the streaming bubble so no partial text leaks through
-                            # (chunks already queued in the asyncio loop arrive before this,
-                            # then this wipes them, then the final message appears cleanly)
-                            agent_events.publish(agent, "clear_last_assistant", {"round": None},
-                                                 session_id=task.session_id)
-                            agent_events.publish(agent, "agent_message_update", {
-                                "role": "assistant", "content": final_stop_content},
-                                session_id=task.session_id)
-                        agent_events.publish(agent, "message_complete", {
-                            "content": final_stop_content}, session_id=task.session_id)
-                    except Exception:
-                        pass
-                    try:
-                        if is_debug_logging_enabled():
-                            from datetime import datetime as _dt
-                            with open(get_dated_log_path("queue", "log"), "a", encoding="utf-8") as f:
-                                f.write(f"{_dt.now().isoformat()} QUEUE_CHAT_STOPPED session_id={task.session_id}\n")
-                    except Exception:
-                        pass
                 except Exception as e:
                     _duration = time.time() - _chat_start
                     try:
@@ -4454,16 +4384,23 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 def webui_stream_callback(text):
                                     response_parts.append(text)
                                     full_text = "".join(response_parts)
-                                    from vaf.core.forget_secrets import settled_length
-                                    keep = settled_length(full_text, _drain_sid,
-                                                          _stream_shown[0], agent=agent)
-                                    shown = full_text[:keep]
-                                    if shown.strip():
-                                        agent_events.publish(agent, "agent_message_update", {
-                                            "role": "assistant",
-                                            "content": shown,
-                                        }, session_id=_drain_sid)
-                                        _stream_shown[0] = keep
+                                    # Showing a chunk never costs the result's delivery: an
+                                    # exception out of here would end the summary turn.
+                                    try:
+                                        from vaf.core.forget_secrets import settled_length
+                                        keep = settled_length(full_text, _drain_sid,
+                                                              _stream_shown[0], agent=agent)
+                                        shown = full_text[:keep]
+                                        if shown.strip():
+                                            agent_events.publish(agent, "agent_message_update", {
+                                                "role": "assistant",
+                                                "content": shown,
+                                            }, session_id=_drain_sid)
+                                            _stream_shown[0] = keep
+                                    except Exception as e:
+                                        append_domain_log(
+                                            "headless", f"[DRAIN] chunk of {_drain_sid} not "
+                                                        f"shown: {type(e).__name__}: {e}")
 
                                 # A reply a guard takes back (_retract_streamed_reply) leaves the
                                 # buffer, so it reaches neither the stored copy nor the messenger;

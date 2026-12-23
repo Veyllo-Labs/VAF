@@ -9,6 +9,7 @@ nothing took an unconsumed flag away. A Stop pressed after the answer had finish
 that only dropped waiting messages) stopped the person's NEXT message at once, in the runner
 at its start check and in the facade at the first loop top. A stop during the runner's
 correction pass was swallowed by the guard's broad handler: no stop notice, flag left armed.
+Where a stopped turn is stored: tests/test_stopped_turn_is_stored.py.
 
 The real-runner tests run `run_headless_agent` over a real `TaskQueue` (the loop harness of
 tests/test_runner_turn_binding.py with its `queue=` variant); only the model is scripted.
@@ -23,8 +24,8 @@ MUTATIONS, each turns the named tests red:
 - the drop and the arm in two lock holds -> test_stop_and_dequeue_never_lose_a_turn;
 - no disarm in `task_done` -> test_a_stop_after_the_last_check_dies_with_the_task,
   test_a_stop_armed_during_a_failed_load_does_not_reach_the_next_message;
-- no `except _StopGenerationRequested` in the correction guard ->
-  test_a_stop_in_the_correction_pass_ends_with_the_notice;
+- no notice for a correction stopped outside its stream ->
+  test_a_stop_in_the_correction_pass_ends_with_the_notice[in-a-tool];
 - the correction's end only when it streamed, no end after another exception, or a second one ->
   test_the_correction_pass_ends_exactly_once;
 - no `_turn_running_self` on `chat_step` and no `run()` registration ->
@@ -171,7 +172,8 @@ def test_a_stop_of_only_queued_work_does_not_stop_the_next_message(world, monkey
 
 def test_a_stop_during_dequeue_still_stops_that_turn(world, monkeypatch, tq):
     """AC 3: the task is taken (in flight, nothing queued) and its turn has not started; the
-    stop still stops it, and the chat's next message runs."""
+    stop still stops it (the engine's first check, before it asks a model), and the chat's
+    next message runs."""
     import vaf.core.headless_runner as hr
     heard = _heard(monkeypatch)
     agent = world.make()
@@ -186,9 +188,11 @@ def test_a_stop_during_dequeue_still_stops_that_turn(world, monkeypatch, tq):
         return real_binding(task, session_mgr)
     monkeypatch.setattr(hr, "_task_turn_binding", _binding)
     _add(tq, "Erste Frage")
-    _run_loop(monkeypatch, agent, [], None, _Provider("Gern."), queue=tq)
+    provider = _Provider("Gern.")
+    _run_loop(monkeypatch, agent, [], None, provider, queue=tq)
     assert pressed and pressed[0]["dropped"] == 0
-    assert calls == ["Zweite Frage"]
+    assert calls == ["Erste Frage", "Zweite Frage"]
+    assert not any("Erste Frage" in text and "Zweite Frage" not in text for text in provider.texts)
     completes = _contents(heard, "message_complete")
     assert completes[0] == STOP_MARKER
     assert STOP_MARKER not in completes[-1]
@@ -196,7 +200,7 @@ def test_a_stop_during_dequeue_still_stops_that_turn(world, monkeypatch, tq):
 
 
 def test_a_stop_after_the_last_check_dies_with_the_task(world, monkeypatch, tq):
-    """AC 5: a stop that lands in the post-processing (after the check after chat_step)
+    """AC 5: a stop that lands in the post-processing (after chat_step's last check)
     does not survive task_done."""
     import vaf.core.headless_runner as hr
     heard = _heard(monkeypatch)
@@ -265,43 +269,42 @@ def test_a_later_workers_start_leaves_a_running_turn_alone(world, monkeypatch, t
     assert not tq.should_stop(OWNER_SESSION)
 
 
-def test_a_stop_in_the_correction_pass_ends_with_the_notice(world, monkeypatch, tq):
+@pytest.mark.parametrize("where, end", [
+    ("in-the-stream", "Ich \n\n" + STOP_MARKER),
+    ("in-a-tool", "Ich starte\n\n" + STOP_NOTICE)])
+def test_a_stop_in_the_correction_pass_ends_with_the_notice(world, monkeypatch, tq, where, end):
     """AC 6: the first answer claims a helper runs although none does, so the runner asks
-    again; a stop during that correction ends it with the stop notice, the main answer is
-    still delivered, and the chat's next message runs. The flag is armed raw (the stream's
-    own check is what is tested here; a Stop through stop_session would also drop the queued
-    second message)."""
+    again; a stop during that correction ends it with one stop notice, the main answer is
+    still delivered, and the chat's next message runs. The real engine in both passes. The flag
+    is armed raw (a Stop through stop_session would also drop the queued second message)."""
     import vaf.core.headless_runner as hr
+    from test_empty_retry_history import TASK, _Install
+    from test_stream_callback_errors import call, serve
     heard = _heard(monkeypatch)
     agent = world.make()
     calls = _recording(agent, monkeypatch)
-    recorded = agent.chat_step
+    monkeypatch.setattr(agent, "_route_tools", lambda text: [TASK])
+    agent.tools[TASK] = _Install()
 
-    def _chat_step(*args, **kwargs):
-        text = str(kwargs.get("user_input") or "")
-        if text.startswith("[SYSTEM CORRECTION]"):
-            calls.append("correction")
-            stream = kwargs["stream_callback"]
-            stream("Ich starte")
-            tq.request_stop(OWNER_SESSION)
-            stream(" jetzt den Agenten")
-            raise AssertionError("the correction stream did not stop")
-        return recorded(*args, **kwargs)
-    monkeypatch.setattr(agent, "chat_step", _chat_step)
+    def press():
+        tq.request_stop(OWNER_SESSION)
+    correction = (["Ich ", press, "starte jetzt den Agenten"] if where == "in-the-stream"
+                  else ["Ich starte ", call("c1")])
+    if where == "in-a-tool":
+        agent.tools[TASK].on_run = press
+    log = serve(agent, monkeypatch, "api",
+                [["The coding agent is running now."], correction, ["Gern."]])
     replies = []
     monkeypatch.setattr(hr, "_deliver_channel_reply",
                         lambda task, final_text, **kw: replies.append(task.input_text))
-    answers = iter(["The coding agent is running now.", "Gern."])
-    provider = _Provider()
-    provider.round = lambda request: next(answers)
     _add(tq, "Bau mir eine Seite")
     _add(tq, "Zweite Frage")
-    _run_loop(monkeypatch, agent, [], None, provider, queue=tq)
-    assert "correction" in calls and calls[-1] == "Zweite Frage"
-    completes = _contents(heard, "message_complete")
-    assert "Ich starte\n\n" + STOP_NOTICE in completes, completes
+    _run_loop(monkeypatch, agent, [], None, _Provider(), queue=tq)
+    assert [c[:19] for c in calls] == ["Bau mir eine Seite", "[SYSTEM CORRECTION]", "Zweite Frage"]
+    assert len(log.requests) == 3
+    completes = [c.strip() for c in _contents(heard, "message_complete")]
+    assert completes == ["The coding agent is running now.", end, "Gern."]
     assert replies == ["Bau mir eine Seite", "Zweite Frage"]
-    assert not any(STOP_MARKER in c for c in completes)
     assert not tq.should_stop(OWNER_SESSION)
 
 
@@ -312,17 +315,6 @@ def _tool_only(stream, tq):
 def _text(stream, tq):
     stream("Ich starte")
     stream(" jetzt.")
-
-
-def _stop_in_the_stream(stream, tq):
-    stream("Ich starte")
-    tq.request_stop(OWNER_SESSION)
-    stream(" jetzt")
-    raise AssertionError("the correction stream did not stop")
-
-
-def _stop_inside_the_engine(stream, tq):
-    tq.request_stop(OWNER_SESSION)          # the engine's own check: it returns, no text
 
 
 def _failure(stream, tq):
@@ -336,13 +328,13 @@ def _failure_after_text(stream, tq):
 
 @pytest.mark.parametrize("correct, end", [
     (_tool_only, ""), (_text, "Ich starte jetzt."),
-    (_stop_in_the_stream, "Ich starte\n\n" + STOP_NOTICE), (_stop_inside_the_engine, ""),
     (_failure, ""), (_failure_after_text, "Ich starte")])
 def test_the_correction_pass_ends_exactly_once(world, monkeypatch, tq, correct, end):
     """The answer claims a helper runs although none does, so the runner lets the agent correct
     it in a second pass of the same turn. That pass's frames say the turn runs again, so it
     ends with exactly one `message_complete` of its own, whatever happens in it, before the
-    turn leaves the queue; the answer itself is delivered once and the next message runs.
+    turn leaves the queue; the answer itself is delivered once and the next message runs. A
+    stopped correction is the test above.
     MEASURED BEFORE THE FIX: no end when it only called a tool, was stopped inside the engine
     or raised. MUTATION: send the end only `if _corr_parts` - red; drop the inner
     `except Exception` - red; send the end twice - red."""

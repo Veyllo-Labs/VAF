@@ -28,8 +28,9 @@ SYSTEM_LOG_ONLY = "[SYSTEM_LOG_ONLY]"
 # The user (or a stop request) ended the turn. The return carries it exactly
 # when the stopped round wrote no answer text (nothing, or only reasoning),
 # after any answers the turn had already given. A mid-stream stop that
-# already produced answer text returns that text, cleaned, instead - match
-# this marker by substring, but do not rely on it as the only stop signal.
+# already produced answer text returns that text, cleaned, instead, and an
+# answer may quote the marker: `last_turn.stopped` is what says that a turn
+# was stopped.
 GENERATION_STOPPED = "[Generation stopped by user]"
 
 # Loop protection ended the turn (wall clock, tool-turn budget or the daily

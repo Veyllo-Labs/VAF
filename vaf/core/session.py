@@ -164,15 +164,23 @@ class TurnStatus:
 
     `rounds`: the turn's generations, one `TurnRound` each, in order. Deliberately outside
     equality (`compare=False`): two readings are equal when the turn ENDED the same way, so
-    `last_turn == TurnStatus()` keeps meaning "answered, nothing failed" however many rounds
-    it took."""
+    `last_turn == TurnStatus()` keeps meaning "answered, nothing failed, not stopped" however
+    many rounds it took.
+
+    `stopped`: the turn was ended before its own end, by a Stop (`vaf.stop_session`, the Stop
+    button) or by an exception the host's stream callback raised. Its text is what the model
+    had written by then, or the stop marker (`vaf.markers`); the history holds it. Never
+    together with `failed`, and False for a stop that found the answer already finished. Read
+    this, not the text: an answer may quote the marker."""
     failed: bool = False
     failure: str = ""
     rounds: tuple = field(default=(), compare=False)
+    stopped: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "failed", bool(self.failed))
         object.__setattr__(self, "failure", str(self.failure or ""))
+        object.__setattr__(self, "stopped", bool(self.stopped))
         object.__setattr__(self, "rounds", tuple(_as_turn_round(r) for r in (self.rounds or ())
                                                  if isinstance(r, (TurnRound, dict, list, tuple))))
 

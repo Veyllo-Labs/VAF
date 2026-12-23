@@ -392,7 +392,7 @@ def test_draft_turn_stores_no_rounds():
     loop = inspect.getsource(hr.run_headless_agent).replace("\r\n", "\n")
     reset = loop.index("_rounds_meta = None")
     draft = loop.index("elif _turn_ends_at_draft:")
-    stopped = loop.index("if _agent_stopped_internally:")
+    stopped = loop.index("if _turn_status.stopped and not _shows_stop_notice(raw_final):")
     taken = [i for i in range(len(loop)) if loop.startswith("_rounds_meta = _turn_rounds_meta(", i)]
     assert len(taken) == 2
     assert reset < loop.index('if response_text.startswith("[ASYNC_ACK]"):') < draft < stopped < taken[0]
@@ -406,9 +406,8 @@ class _LoopStop(BaseException):
 
 
 class _Queue:
-    def __init__(self, tasks, stop=None):
+    def __init__(self, tasks):
         self.tasks = list(tasks)
-        self.stop = stop or (lambda: False)
 
     def get(self):
         self.taken = self.tasks.pop(0) if self.tasks else None
@@ -421,7 +420,7 @@ class _Queue:
         TaskQueue().task_done(task or self.taken)
 
     def should_stop(self, session_id):
-        return bool(self.stop())
+        return False
 
     def try_claim_session(self, session_id):
         return True
@@ -477,7 +476,7 @@ def runner_world(monkeypatch, tmp_path):
         var.reset(token)
 
 
-def _run_one_turn(monkeypatch, world, text, backend, keep_grounding=False, stop=None):
+def _run_one_turn(monkeypatch, world, text, backend, keep_grounding=False):
     """One task through the real runner loop, on an agent built on ``backend`` (a
     `vaf.ScriptedBackend`)."""
     import time as _time
@@ -503,7 +502,7 @@ def _run_one_turn(monkeypatch, world, text, backend, keep_grounding=False, stop=
     task = AgentTask(session_id=SESSION, input_text=text, source="web", metadata={
         "user_scope_id": world.scope, "username": "bobq7", "role": "user",
         "enqueue_session_id": SESSION, "task_class": "interactive"})
-    queue = _Queue([task], stop)
+    queue = _Queue([task])
     web, logs, state = _Web(), [], {"idle": 0, "error": False}
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
@@ -637,20 +636,15 @@ def test_stop_marks_only_its_round():
     assert empty.segment_text(1) == "*[Generation stopped]*" and empty.parts == ["*[Generation stopped]*"]
 
 
-def test_a_stop_reaches_only_the_stream_of_its_own_chat():
-    """MUTATION: drop the session comparison in `_stop_stream_for` - red. The stop handler
-    finds the stream as a loop local, which can outlive its task."""
-    from vaf.core.headless_runner import _ChatTurnStream, _stop_stream_for
-    other = _ChatTurnStream("red654321", emit=lambda *a: None)
-    mine = _ChatTurnStream(SESSION, emit=lambda *a: None)
-    assert _stop_stream_for(other, SESSION) is None
-    assert _stop_stream_for(mine, SESSION) is mine
-    assert _stop_stream_for(lambda t: None, SESSION) is None and _stop_stream_for(None, SESSION) is None
+def test_each_task_streams_into_its_own_chat():
+    """The turn's stream is built for its task and handed to its `chat_step`; no handler looks
+    one up afterwards, so a stop's notice cannot reach the stream of an earlier task, maybe of
+    another chat. MUTATION: build the stream once for the loop - red."""
     loop = inspect.getsource(__import__("vaf.core.headless_runner", fromlist=["x"]).run_headless_agent)
-    # The turn's own handler is the last one: the correction pass handles its stop earlier.
-    handler = loop.rsplit("except _StopGenerationRequested:", 1)[1].split("except Exception as e:", 1)[0]
-    assert '_stop_stream_for(locals().get("webui_stream_callback"),' in handler
-    assert "isinstance(_stopped_stream, _ChatTurnStream)" not in handler
+    built = loop.index("webui_stream_callback = _ChatTurnStream(")
+    assert loop.count("webui_stream_callback = _ChatTurnStream(") == 1
+    assert loop.index("task = tq.get(") < built < loop.index("response = agent.chat_step(")
+    assert loop.count("emit_stopped(") == 1 and 'locals().get("webui_stream_callback")' not in loop
 
 
 def _stop_events(run):
@@ -659,15 +653,23 @@ def _stop_events(run):
     return clears, updates
 
 
+def _engine_stop(monkeypatch, state):
+    """Stop as the engine reads it: `state["stop"]`, consumed by its one check."""
+    from vaf.core import task_queue as tq_mod
+    monkeypatch.setattr(tq_mod.TaskQueue, "should_stop", lambda self, sid: state["stop"])
+    monkeypatch.setattr(tq_mod.TaskQueue, "clear_stop", lambda self, sid: state.update(stop=False))
+
+
 def test_runner_stop_from_the_stream_stays_in_its_round(runner_world, monkeypatch):
-    """Stop pressed while round 2 streams (the stream raises): the notice goes into round 2's
-    bubble, tagged, and round 1's bubble keeps its text alone. MUTATION: restore the untagged
-    clear plus the joined copy in the `_StopGenerationRequested` handler - red."""
+    """Stop pressed while round 2 streams: the notice goes into round 2's bubble, tagged,
+    round 1's bubble keeps its text alone, and the turn is stored as it was shown, question
+    included. MUTATION: raise from the runner's stream callback on a stop - red."""
     flagged = "Die Datei liegt jetzt im Projektordner und ist gespeichert."
     state = {"stop": False}
+    _engine_stop(monkeypatch, state)
 
     def second_round(request):
-        # Pressed as round 2 starts to stream: the runner's stream raises on its next delta.
+        # Pressed as round 2 starts to stream: the engine sees it before its first chunk.
         state["stop"] = True
         return "Korrektur: gespeichert wurde nichts."
 
@@ -677,25 +679,26 @@ def test_runner_stop_from_the_stream_stays_in_its_round(runner_world, monkeypatc
     monkeypatch.setattr(Agent, "_detect_ungrounded_result_claim",
                         lambda self, text, res: next(verdicts, (False, None)))
     run = _run_one_turn(monkeypatch, runner_world, "Speichere bitte die Datei", backend,
-                        keep_grounding=True, stop=lambda: state["stop"])
+                        keep_grounding=True)
     clears, updates = _stop_events(run)
     assert clears == [], "a stop cleared a bubble by position"
-    assert updates[-1]["round"] == 2 and updates[-1]["content"] == "*[Generation stopped]*"
+    notice = "[Generation stopped by user]"
+    assert updates[-1]["round"] == 2 and updates[-1]["content"].strip() == notice
     assert not [u for u in updates if flagged in u["content"] and "stopped" in u["content"]]
-    # Named boundary (WEBUI_WEBSOCKET_FLOW.md): a stop raised while the stream runs leaves
-    # the turn's save behind, so nothing of the turn is stored, as before rounds existed.
-    assert not [m for m in run.stored["messages"] if "Speichere bitte" in str(m.get("content"))
-                or flagged in str(m.get("content"))]
+    asked = [m["content"] for m in run.stored["messages"] if m["role"] == "user"]
+    assert asked == ["Speichere bitte die Datei"]
+    answer = [m for m in run.stored["messages"] if m["role"] == "assistant"][-1]
+    assert answer["content"] == f"{flagged}\n\n{notice}"
+    assert [(r["round"], r["text"]) for r in answer["metadata"]["rounds"]] == [
+        (1, flagged), (2, notice)]
 
 
 def test_runner_engine_stop_stays_in_its_round_and_is_stored_per_round(runner_world, monkeypatch):
     """Stop seen by the engine at the top of round 3, after two tool rounds: the notice goes
     into round 2's bubble, and the stored answer carries both rounds. MUTATION: restore the
-    untagged clear plus the joined copy in the `_agent_stopped_internally` branch - red."""
-    from vaf.core import task_queue as tq_mod
+    untagged clear plus the joined copy in the runner's stop branch - red."""
     state = {"stop": False}
-    monkeypatch.setattr(tq_mod.TaskQueue, "should_stop", lambda self, sid: state["stop"])
-    monkeypatch.setattr(tq_mod.TaskQueue, "clear_stop", lambda self, sid: None)
+    _engine_stop(monkeypatch, state)
     backend = ScriptedBackend([ScriptedBackend.tool_call(TASK, {}, text="Erster Schritt."),
                                ScriptedBackend.tool_call(TASK, {}, text="Zweiter Schritt.")],
                               aside="ok")

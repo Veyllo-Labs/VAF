@@ -70,6 +70,7 @@ import requests
 from test_empty_retry_history import ASK, STOP, TASK, _Install, assert_adjacent, make_agent
 from test_user_stop_return import FIRST, _auto_continue_once
 from vaf.core.agent import STOPPED_CALL_RESULT, _final_answer_probe, _tool_error_note_parts
+from vaf.core.completion import open_reasoning_closer
 from vaf.core.task_queue import TaskQueue
 
 MARK = "[Generation stopped by user]"
@@ -555,7 +556,8 @@ def _check_draw(agent, where, items, texts, ids, streamed, out):
         assert added == ([{"role": "assistant", "content": before.strip()}]
                          if before.strip() else []), f"I1 committed {added}"
         assert out == (agent._clean_reasoning(before) or MARK), f"I1 return {out!r}"
-        assert streamed == f"{before}\n\n{MARK}\n\n", f"I1 stream {streamed!r}"
+        closer = open_reasoning_closer(before)
+        assert streamed == f"{before}{closer}\n\n{MARK}\n\n", f"I1 stream {streamed!r}"
         assert not _stop_pending(), "I5 stop left standing"
         if any(i.startswith("<tool_call>") for i in items[:k]):
             return "I1-text-call"

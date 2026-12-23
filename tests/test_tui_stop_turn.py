@@ -14,6 +14,7 @@ the bridge says so and changes nothing. `attach_harness.FakeService` plays the s
 test runs the real server. Each test names the mutation it catches.
 """
 import itertools
+import json
 import os
 import random
 from collections import deque
@@ -23,6 +24,10 @@ import pytest
 
 from test_tui_service_bridge import (  # noqa: F401  (fixtures used by name)
     CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
+from test_agent_events_web_sink import web  # noqa: F401  (fixture)
+from test_runner_turn_binding import (OWNER_SCOPE, OWNER_SESSION, _Provider, _run_loop,
+                                      world)  # noqa: F401  (fixture)
+from test_stop_flag_lifetime import _add, tq  # noqa: F401  (fixture)
 
 
 # How the runner ends a stopped turn's text: both are also text a model can write.
@@ -764,6 +769,60 @@ def test_a_stopped_reply_stays_one_bubble_on_screen(attached_app):
         kids = after_question()
         assert [type(w).__name__ for w in kids] == ["AgentMessage", "SystemNote"], kids
         assert "Stopped." in str(kids[1].render())
+    _run(app, drive)
+
+
+@pytest.mark.parametrize("said", [("Once upon a time, ", "the sea was "), ()],
+                         ids=["mid-text", "before-any-text"])
+def test_the_runners_own_frames_draw_one_stopped_bubble(attached_app, world, tq, web,
+                                                        monkeypatch, said):
+    """The frames of a stopped turn as the real runner and the real engine send them, recorded
+    off a socket and replayed into the app: one bubble with the text and one notice, and
+    nothing below it. Three bubbles before, the engine having narrated the stop into its own
+    reply. MUTATION: narrate the stop in the engine's stream check, or after the stream - red."""
+    from test_agent_events_web_sink import _Sock, _take
+    from test_stopped_turn_is_stored import MARK, _press
+    from test_stream_callback_errors import serve
+    from vaf.cli.tui_app.widgets import AgentMessage, UserMessage
+    from vaf.core import agent_events
+    # The scripted turn is over within one window of the narration's throttle, which would
+    # swallow the very lines this test is about; a person's reply takes longer.
+    monkeypatch.setattr("vaf.harness.web_interface.LOG_PUSH_THROTTLE_SEC", 0.0)
+    sock = web.socks["runner"] = _Sock()
+    web.active_connections.append(sock)
+    web.subscribe_to_session(sock, OWNER_SESSION)
+    web.set_connection_user(sock, OWNER_SCOPE)
+    monkeypatch.setattr("vaf.core.task_queue.declare_wake_runner", lambda *a, **k: None)
+    agent = world.make()
+    serve(agent, monkeypatch, "api", [[*said, _press, "never shown"]])
+    _add(tq, "tell me about the sea")
+    _run_loop(monkeypatch, agent, [], None, _Provider(), web=web, queue=tq)
+    # The app's own process has no listener that would hear the replay again.
+    frames = [json.loads(raw) for raw in _take(web)["runner"]]
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    kinds = [f["type"] for f in frames]
+    assert "message_complete" in kinds and "agent_message_update" in kinds, kinds
+    assert not [f for f in frames if "[Error]" in json.dumps(f)]
+    app, service = attached_app.app, attached_app.service
+
+    async def drive(pilot):
+        await pilot.pause()
+        app._send_user("tell me about the sea")
+        assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 2)
+        for frame in frames:
+            if frame["type"] in ("history_update", "turn_left_queue"):
+                continue
+            frame.pop("turnId", None)
+            service.push(dict(frame, **({"sessionId": CHAT} if "sessionId" in frame else {})))
+        assert await _settle(pilot, lambda: not attached_app.bridge.busy)
+        await pilot.pause(0.2)
+        kids = list(app.transcript.children)
+        turn = kids[[i for i, w in enumerate(kids) if isinstance(w, UserMessage)][-1] + 1:]
+        bubbles = [i for i, w in enumerate(turn) if isinstance(w, AgentMessage)]
+        assert len(bubbles) == 1, [type(w).__name__ for w in turn]
+        assert turn[bubbles[0]:] == [turn[bubbles[0]]], [type(w).__name__ for w in turn]
+        text = turn[bubbles[0]]._answer
+        assert text.strip() == ("".join(said) + "\n\n" + MARK).strip()
     _run(app, drive)
 
 

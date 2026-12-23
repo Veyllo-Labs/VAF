@@ -173,7 +173,8 @@ the answer and returns it:
   stop (`[Generation stopped by user]` exactly when the stopped round wrote no
   answer text, nothing or only reasoning; a mid-stream stop after answer text
   returns that partial answer instead, cleaned like any answer; either way
-  after the answers the turn had already given), loop protection
+  after the answers the turn had already given; read `last_turn.stopped`, not the
+  text, to know that a turn was stopped), loop protection
   (contains `[LOOP_PROTECTION]`, prefixed by a warning emoji - match by
   substring, not prefix: the safe side, which also catches a reply that
   quotes the marker; the engine's own `completion.is_stop_note` checks for
@@ -221,13 +222,21 @@ the answer and returns it:
   `[ASYNC_ACK]` before the head was taken off is read without it, and one with a leading
   `[SYSTEM_LOG_ONLY]` counts as a failed turn. VAF's own readers and hosts do exactly this.
 
+An exception out of `stream_callback` ends the turn like a stop, on every lane: the callback
+is called no more, the text so far (the chunk that raised included) is committed, no further
+tool starts and no further request is sent, `last_turn.stopped` is True, and `chat_step` raises
+that same exception once the turn is put away. If the turn finished before the engine looked
+again, the answer is committed and the exception raised all the same. A `KeyboardInterrupt`
+leaves at once. It is not an `[Error] ...` and never a failed turn.
+
 A running turn is stopped with `vaf.stop_session(session_id)` (underneath,
-`TaskQueue().stop_chat`). The engine checks at the loop top, between stream chunks, before
-each tool (the calls inside a `multi_tool_use.parallel` wrapper included) and after a tool
-round; a stop in the stream runs none of that round's tool calls. The flag is armed only
-while the chat's turn runs (a task a worker took from the queue, or a `chat_step` or `run()`
-in progress: `chat_step` declares itself with `TaskQueue.turn_running`), and it ends when the
-chat goes idle, so a stop that found nothing running does not stop the next turn.
+`TaskQueue().stop_chat`). The engine checks before the turn asks a model anything (the message
+is then committed with the marker, and nothing is asked), at the loop top, between stream
+chunks, before each tool (the calls inside a `multi_tool_use.parallel` wrapper included) and
+after a tool round; a stop in the stream runs none of that round's tool calls. The flag is armed
+only while the chat's turn runs (a task a worker took from the queue, or a `chat_step` or
+`run()` in progress: `chat_step` declares itself with `TaskQueue.turn_running`), and it ends
+when the chat goes idle, so a stop that found nothing running does not stop the next turn.
 
 ## complete
 
@@ -395,11 +404,13 @@ still runs a hidden tool, but never one outside the allowed set.
   `include_tools=False` leaves the tool schemas out (the agent's own counts before a turn's
   tools are routed use it).
 - `last_turn` - how the most recent `chat_step` ended, beside its text: a frozen
-  `vaf.TurnStatus(failed, failure, rounds)` (see the return contract above). `rounds` is
+  `vaf.TurnStatus(failed, failure, rounds, stopped)` (see the return contract above).
+  `stopped` is True when a stop, or an exception out of `stream_callback`, ended the turn
+  before its own end; never together with `failed`. `rounds` is
   one `vaf.TurnRound(round, tool_call_ids, answer)` per generation of the turn, numbered
   as the `round_start` events were; it is outside equality, so `last_turn ==
-  vaf.TurnStatus()` still means "answered, nothing failed". Reset at the start of every
-  `chat_step` (the internal fresh retry keeps counting, it is the same turn); read it
+  vaf.TurnStatus()` still means "answered, nothing failed, not stopped". Reset at the start
+  of every `chat_step` (the internal fresh retry keeps counting, it is the same turn); read it
   right after the turn, before another one runs on this agent. Before the first turn all
   fields are empty. The facade's `Agent.last_turn` is the same reading.
 - `history` - the OpenAI-style message list (the system prompt is

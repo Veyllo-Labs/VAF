@@ -238,6 +238,20 @@ def strip_think_blocks(text: str, *, greedy: bool = False) -> str:
     return t.strip()
 
 
+def open_reasoning_closer(text: str) -> str:
+    """The closing tag a text needs that ends inside a model's marked reasoning, or "" when it
+    ends outside: a stream cut mid-thought is closed with it before anything else is written
+    behind it. The last tag decides, as in the readers above (an opener inside a block is
+    ignored, a block ends at its first closer)."""
+    text = text or ""
+    if _REDACTED_OPEN in text.rpartition(_REDACTED_CLOSE)[2]:
+        return _REDACTED_CLOSE
+    last = None
+    for last in _THINK_TAG.finditer(text):
+        pass
+    return "</think>" if last is not None and not last.group(1) else ""
+
+
 def drop_redacted_blocks(text: str, *, cut_unclosed: bool, sep: str = "") -> str:
     """Every ``<redacted_reasoning>`` block out, each closed at its first closer, in one walk.
 

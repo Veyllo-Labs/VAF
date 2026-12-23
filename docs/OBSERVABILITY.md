@@ -49,10 +49,15 @@ deltas on the thread that runs the turn. Expect more than prose:
   passed through as-is.
 - Status strings are injected into the stream: error texts such as
   `[Error] API backend failure: ...`, and `\n\n[Generation stopped by user]`
-  when a run is stopped.
+  when a run is stopped while it streams; reasoning still open is closed with
+  `</think>` in front of it, so the notice is text.
 - A trailing `\n` follows each generation. Where one generation ends and the
   next begins is not in the text: the event sink's `round_start` marks it (see
   "Generation rounds" below).
+
+An exception your callback raises is yours, not an `[Error]` of the stream: the
+callback is called no more, the turn ends like a stopped one, and `run()` /
+`chat_step` raises that same exception ([EMBEDDING.md](EMBEDDING.md), "Streaming").
 
 The text stream is not masked: a credential the person typed and the model repeats
 arrives here as written, while the events hide it. A value can be cut across two deltas,
@@ -133,7 +138,7 @@ gets all of it as one text stream. Two things tell the rounds apart:
   for a round that passed the final-answer path. A reply a guard kept on screen
   and sent back is not an answer; a turn that answered and then auto-continued
   has two. `rounds` is outside `TurnStatus` equality, so
-  `last_turn == vaf.TurnStatus()` still means "answered, nothing failed".
+  `last_turn == vaf.TurnStatus()` still means "answered, nothing failed, not stopped".
 
 VAF's own web chat uses exactly these two: it streams each round into its own
 bubble, marks the answer rounds when the turn ends, and stores the split with

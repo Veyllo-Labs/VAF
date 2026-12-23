@@ -556,7 +556,7 @@ the turn ends. A backend failure is in the stream; a loop-protection note and th
 server's statuses are not (they reach the person as the turn's text or an event), and only
 a streamed text is recorded in the turn-local `_turn_failure`, so a host takes off its stored
 copy exactly what that copy holds. Hosts read both flags through the public `last_turn`, a
-frozen `TurnStatus(failed, failure)` (CORE_AGENT.md), never the fields themselves
+frozen `TurnStatus` (`failed`, `failure`; CORE_AGENT.md), never the fields themselves
 (`tests/test_turn_status_layering.py`). What the turn returns depends on whether it had already
 answered. A turn whose newest kept answer passed the final-answer path (the pending-task
 auto-continue re-entered after it) has answered: it returns its answers and is not failed.
@@ -637,17 +637,42 @@ the local server lane never reflex (the server lane has its own 400 recovery); t
 librarian, browser agent, voice and composer loops have their own model calls and no
 measured need. Guard: `tests/test_api_error_reflex.py`.
 
-Named boundary: other failure and stop returns end a turn early and keep the old shape
-(`_turn_failed` stays unset). The user's stop (`[Generation stopped by user]` at the top of
-a round, between tools, after a tool round, and mid-stream, where the partial answer is
-kept) commits its text: the person ended the turn, and what they see is what they asked for.
-All four return through one rule (`_end_turn_on_stop`): the stopped round's text, cleaned like
-any answer (`_clean_reasoning`: its marked reasoning, an unclosed block included, and leaked
-tool-call JSON go), after the turn's earlier final answers (`_join_turn_answers`; a kept reply
-still under correction is not returned, as in the failure closure). The return carries the
-marker exactly when the stopped round wrote no answer text (nothing, or reasoning only), and
-that is what the queue runner's stop branch looks for. A mid-stream stop used to return the raw
-text, so a stop during the thinking returned the thinking.
+**A turn that is stopped.** Two things stop a turn before its own end: a Stop pressed for its
+chat, and an exception the host's stream callback raises. Both are read by ONE check,
+`Agent._take_stop`: it says whether the turn ends here, takes the chat's stop flag away and
+sets the turn-local `_turn_stopped`, which hosts read as `last_turn.stopped` (never together
+with `failed`, and False for a stop that found the answer finished). Nobody reads a stop out
+of the text: a reply may quote the marker. The check is asked before the turn asks any model
+(below), at the top of a round, on every chunk of the stream on all three lanes, before each
+tool and after a tool round. It writes one `turn_stopped:` line to the backend log and no
+narration: a note shown while the reply streams would cut its bubble in two in the terminal.
+`Agent._stop_due` is the same question without taking the flag, for the explicit `@workflow`
+lane, which asks it between two steps.
+
+*The host's callback.* `chat_step` hands the engine the callback inside `_HostStream`. What
+the callback raises is the host's own failure, not the provider's: the first exception is
+kept, the callback is called no more, and the next check ends the turn by the same exits as a
+Stop, so the text so far is committed (the chunk that raised included), open calls are
+answered, no tool starts and no request goes out. One check more stands after the stream for
+a callback that raised on the last chunk, because the guards below would ask a model for a
+host that is gone. `chat_step` then raises that same exception; a turn that finished first is
+committed and raises it all the same. Only an `Exception`: a `KeyboardInterrupt` leaves at
+once. Guard: `tests/test_stream_callback_errors.py`.
+
+*Before the turn.* A Stop that lands before the turn asked anything (the worker has the task,
+the chat is still loading or its context is prepared), while the workflow router is asked, or
+between two steps of a workflow commits the person's message and the marker and returns the
+marker: no router, intent or main request goes out, and the question is not lost.
+
+A stop commits its text: the person ended the turn, and what they see is what they asked for.
+Every stop in the loop returns through one rule (`_end_turn_on_stop`): the stopped round's text,
+cleaned like any answer (`_clean_reasoning`: its marked reasoning, an unclosed block included,
+and leaked tool-call JSON go), after the turn's earlier final answers (`_join_turn_answers`; a
+kept reply still under correction is not returned, as in the failure closure). The return
+carries the marker exactly when the stopped round wrote no answer text (nothing, or reasoning
+only), and for a stop inside a stream the marker is also the last text the callback gets;
+reasoning the model had not closed yet is closed in front of it
+(`completion.open_reasoning_closer`), or every reader would take the marker for more of it.
 A stop seen in the stream ends the round right after the stream, on every lane, before the
 model-health check, result grounding, the tool-call parsers and the tool section. The cut
 stream's calls are not what the model would have sent (a later call missing, arguments cut
@@ -671,21 +696,27 @@ with `TaskQueue.turn_running` (as do the facade's `run()` and a task a worker to
 stop nobody consumed ends when the chat goes idle, so a Stop pressed after the answer never
 stops the next turn (`tests/test_stop_flag_lifetime.py`). A stop that arrives as the turn ends
 (after its last check) may find nothing left to stop; it dies with the turn and the next turn
-is unaffected. The queue runner's correction pass (the re-ask after an answer that claimed a
-sub-agent runs) handles a stop in its stream itself: it ends with `*[Generation stopped]*`
-after what it streamed, and the main answer is still delivered. That second pass runs after
-the answer's own end, so it always sends exactly one end (`message_complete`) of its own: with
-what it streamed, or empty when it only called a tool, was stopped before it wrote anything or
+is unaffected: the finished answer is stored and delivered, without a notice. The queue
+runner has no stop check of its own on a turn: its stream callback never raises, and it reads
+`last_turn.stopped` after the turn, puts `*[Generation stopped]*` into the round the stop hit
+when the stream does not already end with the engine's marker, and stores the turn like any
+other, question included (`tests/test_stopped_turn_is_stored.py`, with a fuzz over the moment
+of the Stop). After a stopped turn it neither runs the correction pass nor opens a text in the
+editor, and a contact gets nothing (FRONT_OFFICE.md). The correction pass (the re-ask after an
+answer that claimed a sub-agent runs) is a `chat_step` like any other: a stop ends it with one
+notice after what it streamed, and the main answer is still delivered. That second pass runs
+after the answer's own end, so it always sends exactly one end (`message_complete`) of its
+own: with what it streamed and the notice of a stop, or empty when it only called a tool or
 raised. A turn that ends before `chat_step` (a web message for a messenger's chat, an account
 without access, an error outside the turn's own handler) ends the same way, with one plain
 line saying why (`_close_unrun_turn`); an unexpected error's own text goes to the log only.
-The emergency loop breaker (ten tool calls in under five seconds) commits a note that names
-no internals. The empty retry's hard limit streams "Model Not Responding" and returns it
-uncommitted; an API provider that keeps answering empty never reaches it (measured: it ends
-in `[SYSTEM_LOG_ONLY]`, which the runner sends to no channel, after its own delayed
-retries), so only the local lane can, and the text names no internals. When the loop ends
-with no answer at all, the closing fallbacks return a status (`"..."`, a tool-finished line
-quoting the start of the last tool result). The queue runner sends what streamed instead, or
-its own `[Error] No response was produced`; the facade's `run()` swaps only a bare `"..."`
-for the stream and passes a tool-finished line on. None of them is a backend failure or a
-loop-protection stop.
+The other early returns keep the old shape (`_turn_failed` stays unset). The emergency loop
+breaker (ten tool calls in under five seconds) commits a note that names no internals. The empty
+retry's hard limit streams "Model Not Responding" and returns it uncommitted; an API provider
+that keeps answering empty never reaches it (measured: it ends in `[SYSTEM_LOG_ONLY]`, which the
+runner sends to no channel, after its own delayed retries), so only the local lane can, and the
+text names no internals. When the loop ends with no answer at all, the closing fallbacks return
+a status (`"..."`, a tool-finished line quoting the start of the last tool result). The queue
+runner sends what streamed instead, or its own `[Error] No response was produced`; the facade's
+`run()` swaps only a bare `"..."` for the stream and passes a tool-finished line on. None of
+them is a backend failure or a loop-protection stop.

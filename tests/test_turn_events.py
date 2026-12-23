@@ -28,7 +28,8 @@ from app_link_client import link
 from app_link_env import SCOPE_A, SCOPE_B, app_link_home, open_app_turn  # noqa: F401  (fixture)
 from test_agent_events_web_sink import (ALICE, BOB, CHAT_A, _add_bob_elsewhere, _Sock, _take,
                                         web)  # noqa: F401  (fixture)
-from test_turn_rounds import ASK, _run_one_turn, runner_world  # noqa: F401  (fixture)
+from test_turn_rounds import (ASK, _engine_stop, _run_one_turn,
+                              runner_world)  # noqa: F401  (fixture)
 from vaf import ScriptedBackend
 from vaf.core import agent_events
 from vaf.core.agent_events import AgentEvent
@@ -492,11 +493,11 @@ def test_the_runner_publishes_these_shapes():
     covered in tests/test_stop_flag_lifetime.py."""
     shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())
     assert shapes == Counter({
-        ("agent_message_update", ("role", "content")): 12,
+        ("agent_message_update", ("role", "content")): 10,
         ("agent_message_update", None): 1,
         ("agent_message_append", ("role", "content", "kind")): 1,
-        ("message_complete", ("content",)): 10,
-        ("clear_last_assistant", ("round",)): 2,
+        ("message_complete", ("content",)): 8,
+        ("clear_last_assistant", ("round",)): 1,
         ("stats", ("stats",)): 4,
         ("model_state", ("loaded", "persistent", "provider")): 1,
         ("subagent_update", _WINDOW_KEYS): 4,
@@ -512,7 +513,7 @@ def test_every_runner_publish_names_its_chat():
     lines the loop sends between turns. MUTATION: remove `session_id=` from one publish, or
     `user_scope_id=None` from a chatless one - red."""
     sites = _runner_publishes()
-    assert len(sites) == 39
+    assert len(sites) == 34
     chatless, chat_without_account = [], []
     for event_type, _keys, call in sites:
         kwargs = {k.arg: k.value for k in call.keywords}
@@ -603,17 +604,17 @@ def test_the_round_listener_comes_off_when_the_turn_is_stopped(runner_world, mon
     """Stop pressed while the stream runs: the listener comes off on that exit too.
     MUTATION: remove the `remove_event_listener` in the turn's `finally` - red."""
     state = {"stop": False}
+    _engine_stop(monkeypatch, state)
 
     def first_round(request):
         state["stop"] = True
         return "Ich fange an."
 
-    run = _run_one_turn(monkeypatch, runner_world, ASK, ScriptedBackend([first_round], aside="ok"),
-                        stop=lambda: state["stop"])
+    run = _run_one_turn(monkeypatch, runner_world, ASK, ScriptedBackend([first_round], aside="ok"))
     assert run.agent._event_listeners == run.listeners_before
     assert run.sinks == []
     updates = [kw for n, _, kw in run.web.events if n == "emit_agent_message"]
-    assert updates[-1]["content"].endswith("*[Generation stopped]*")
+    assert updates[-1]["content"].strip() == "[Generation stopped by user]"
 
 
 # ── the context figures ─────────────────────────────────────────────────────────
@@ -708,7 +709,7 @@ def test_delivery_calls_stay_where_they_were():
     assert {n: counts[n] for n in ("finish_reply", "_close_app_reply", "_deliver_channel_reply",
                                    "reply_to_chat", "save", "stream_round", "set_event_sink",
                                    "turn_started")} == {
-        "finish_reply": 5, "_close_app_reply": 1, "_deliver_channel_reply": 1,
+        "finish_reply": 4, "_close_app_reply": 1, "_deliver_channel_reply": 1,
         "reply_to_chat": 3, "save": 11, "stream_round": 0, "set_event_sink": 0,
         "turn_started": 1}
     assert "_app_link_emit" not in RUNNER.read_text(encoding="utf-8")

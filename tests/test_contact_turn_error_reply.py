@@ -9,6 +9,7 @@ exception text is internal (file paths, store and session ids) and nothing a per
 in a messenger. A contact's turn gets a fixed sentence from the vocabulary book, in the language
 of their record; the account's own chat gets the line the web chat shows. A provider's failure
 is no exception here: `chat_step` hands it back as text, which the own chat is still sent."""
+import ast
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -107,10 +108,20 @@ def test_the_runner_answers_a_failed_turn_through_the_one_helper():
     `err_text = f"Sorry, something went wrong: {err_msg}"` block back in the handler - red."""
     src = (ROOT / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
     assert "Sorry, something went wrong" not in src
-    # The turn's own stop handler is the last one: the correction pass handles its stop earlier.
-    handler = src.rsplit("except _StopGenerationRequested:", 1)[1].split("finally:", 1)[0]
-    assert ('_send_turn_error_reply(\n                        task, '
-            'contact=getattr(agent, "_front_office_contact", None))') in handler
+    # Found by what it does, never by a log line, which moves: the one `except` handler of the
+    # loop that answers the turn's failure itself.
+    loop = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)
+                and n.name == "run_headless_agent")
+
+    def answers(node):
+        return [c for c in ast.walk(node) if isinstance(c, ast.Call)
+                and getattr(c.func, "id", None) == "_send_turn_error_reply"]
+    handlers = [h for h in ast.walk(loop) if isinstance(h, ast.ExceptHandler) and answers(h)]
+    assert len(handlers) == 1 and len(answers(handlers[0])) == 1
+    assert ast.unparse(answers(handlers[0])[0]) == (
+        "_send_turn_error_reply(task, contact=getattr(agent, '_front_office_contact', None))")
+    handler = ast.get_source_segment(src, handlers[0])
+    assert "_keep_turn_error(task.session_id, e)" in handler, "the error is kept nowhere"
     for send in ("send_telegram_reply(", "send_discord_reply(", "send_whatsapp_reply("):
         assert send not in handler, send
 

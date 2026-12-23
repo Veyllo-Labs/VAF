@@ -3360,4 +3360,9 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
 
 def output_stream(text):
     # A reply chunk is text, never markup (see the stream callback of _process_agent_message).
-    UI.console.print(text, end="", markup=False, emoji=False, style="bold cyan")
+    # A chunk the terminal cannot print (a character its encoding lacks) is left out: raised,
+    # it would end the turn and, with no handler around this lane's loop, the program.
+    try:
+        UI.console.print(text, end="", markup=False, emoji=False, style="bold cyan")
+    except UnicodeEncodeError:
+        pass

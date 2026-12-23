@@ -38,7 +38,7 @@ from vaf.core.system_prompt import SystemPromptManager
 from vaf.core.last_interaction import get_last_interaction
 from vaf.core.text_match import compile_de, contains_any, fold, fold_all
 from vaf.core.completion import (EMPTY_PLACEHOLDER, THINKING_PLACEHOLDER, is_failure_chunk,
-                                 split_think_blocks, strip_think_blocks,
+                                 open_reasoning_closer, split_think_blocks, strip_think_blocks,
                                  strip_tool_call_tails)
 from vaf.core.subagent_spawn import delegated_task as _delegated_task, spawn_ledger as _spawn_ledger
 from vaf.core.tool_dispatch import (
@@ -1840,6 +1840,53 @@ def _turn_running_self(method):
     return run
 
 
+class _HostStream:
+    """The host's stream callback for one `chat_step`, called through one door.
+
+    An exception the callback raises is the host's, not a provider's: the first one is kept,
+    the callback is called no more, and the turn ends at the engine's next stop check the way
+    a Stop ends it (`Agent._take_stop`). `chat_step` raises it once the turn is put away. Only
+    an `Exception`: a `KeyboardInterrupt` passes through and ends the turn where it is.
+    The optional `clear` is the host's own object, so its signature reads as before."""
+
+    def __init__(self, callback):
+        self._callback = callback
+        self.error = None
+        clear = getattr(callback, "clear", None)
+        if callable(clear):
+            self.clear = clear
+
+    def __call__(self, text):
+        if self.error is not None:
+            return
+        try:
+            self._callback(text)
+        except Exception as exc:
+            self.error = exc
+
+
+def _host_stream_guarded(method):
+    """Hand ``method`` the host's stream callback as a `_HostStream` and raise what the
+    callback raised after the turn is committed. A decorator, so the method keeps its name,
+    signature and source. A nested call that is given the same wrapper leaves the raising to
+    the outer one, and the outer call's wrapper is in place again on every exit."""
+    @functools.wraps(method)
+    def run(self, user_input, stream_callback=None, *args, **kwargs):
+        host = stream_callback
+        if host is not None and not isinstance(host, _HostStream):
+            host = _HostStream(host)
+        outer = getattr(self, "_host_stream", None)
+        self._host_stream = host
+        try:
+            result = method(self, user_input, host, *args, **kwargs)
+        finally:
+            self._host_stream = outer
+        if host is not stream_callback and host.error is not None:
+            raise host.error
+        return result
+    return run
+
+
 class Agent:
     """The VAF engine: one instance = one conversation over one LLM backend.
 
@@ -2218,6 +2265,8 @@ class Agent:
         # Tools a suggestion note of the current turn names (use_skill, execute_workflow);
         # pinned into the capped set once the router has run, then cleared.
         self._note_tools_this_turn: set = set()
+        # The host's stream callback of the running `chat_step` (`_HostStream`), None between two.
+        self._host_stream = None
         # Tools a tool result of the current turn advised (vaf.advise_tools), in the order
         # they were advised; kept in the turn's set until the next turn is routed.
         self._advised_tools_this_turn: list = []
@@ -9111,22 +9160,12 @@ class Agent:
 
             # Execute workflow inline (without defaults parameter).
             # Pass check_stop so user can abort via Stop button (checked between each step).
-            session_id_for_stop = getattr(self, "current_session_id", None) or getattr(self, "_session_id", None)
-            def _workflow_check_stop():
-                if not session_id_for_stop:
-                    return False
-                from vaf.core.task_queue import TaskQueue
-                return TaskQueue().should_stop(session_id_for_stop)
-
+            # Read only: a stopped run falls back to the loop, whose own check ends the turn.
             workflow_result = engine.execute(
                 steps,
                 variables=result.variables,
-                check_stop=_workflow_check_stop,
+                check_stop=self._stop_due,
             )
-
-            if workflow_result.error == "Stopped by user" and session_id_for_stop:
-                from vaf.core.task_queue import TaskQueue
-                TaskQueue().clear_stop(session_id_for_stop)
 
             # Handle paused workflows (async sub-agent case)
             if workflow_result.paused:
@@ -9321,8 +9360,9 @@ class Agent:
                 ]
                 return "".join(output_parts)
             else:
-                # Workflow failed - let LLM handle it
-                UI.event("Workflow", f"Failed: {workflow_result.error}", style="error")
+                # Workflow failed - let LLM handle it. A stopped one is no failure to report.
+                if workflow_result.error != "Stopped by user":
+                    UI.event("Workflow", f"Failed: {workflow_result.error}", style="error")
                 return None
                 
         except ImportError:
@@ -10840,7 +10880,50 @@ class Agent:
             return None
         return get_last_interaction(getattr(self, "_current_user_scope_id", None))
 
+    def _host_raised(self) -> bool:
+        """Whether this turn's stream callback has raised (`_HostStream`)."""
+        host = getattr(self, "_host_stream", None)
+        return host is not None and host.error is not None
+
+    def _stop_due(self) -> bool:
+        """Whether the turn is to end now: the host's stream callback raised, or a Stop was
+        pressed for the agent's chat. Reads only; `_take_stop` acts on it. A queue that cannot
+        be read means no stop: a false one would end work nobody cancelled."""
+        if self._host_raised():
+            return True
+        sid = getattr(self, "current_session_id", None) or getattr(self, "_session_id", None)
+        if not sid:
+            return False
+        try:
+            from vaf.core.task_queue import TaskQueue
+            return bool(TaskQueue().should_stop(sid))
+        except Exception:
+            return False
+
+    def _take_stop(self) -> bool:
+        """The turn's one stop check: True when the turn ends here, and then the chat's stop
+        flag is consumed and `last_turn.stopped` says so. The caller ends the turn. Asked on
+        every chunk of a stream, so it costs one lock and one set lookup."""
+        if not self._stop_due():
+            return False
+        sid = getattr(self, "current_session_id", None) or getattr(self, "_session_id", None)
+        if sid:
+            try:
+                from vaf.core.task_queue import TaskQueue
+                TaskQueue().clear_stop(sid)
+            except Exception:
+                pass
+        self._turn_stopped = True
+        try:
+            append_domain_log("backend", "turn_stopped: " + (
+                f"the stream callback raised {type(self._host_stream.error).__name__}"
+                if self._host_raised() else "a stop was requested"))
+        except Exception:
+            pass
+        return True
+
     @_turn_running_self
+    @_host_stream_guarded
     def chat_step(
         self,
         user_input: str,
@@ -10864,8 +10947,9 @@ class Agent:
         loop ended with no answer (the "..." placeholder or a tool summary),
         None when no backend is loaded, and meaningful strings for workflow
         results / errors / stop / loop protection; a failed turn returns its
-        failure text and sets last_turn.failed. Full return contract and
-        parameter semantics: docs/CORE_AGENT.md.
+        failure text and sets last_turn.failed. An exception stream_callback
+        raises ends the turn like a stop and is raised from here. Full return
+        contract and parameter semantics: docs/CORE_AGENT.md.
 
         raw_user_input: the user's message BEFORE lane enrichment (workspace
         preamble, front-office block, ...). Used only for ROUTING decisions
@@ -10917,6 +11001,9 @@ class Agent:
         # and a host strips this text from its stored copy and from what it sends
         # (session.stored_turn_copy / session.model_text).
         self._turn_failure = ""
+        # True once a Stop, or an exception of the host's stream callback, ended this turn
+        # before its own end (`_take_stop`). Hosts read it through `last_turn`.
+        self._turn_stopped = False
         # One record per generation of this turn (one provider call, one pass of the loop
         # below): {"round", "tool_call_ids", "answer"}. The loop opens it and emits
         # `round_start`, the tool-call commit fills in the ids, the final-answer path sets
@@ -11297,6 +11384,23 @@ class Agent:
         # This ensures we have space for the new message and system prompt updates
         self.manage_context(include_tools=not _will_route)
         
+        def _stopped_before_asking():
+            """A Stop, or a raising stream callback, before the turn asked a model anything:
+            the person's message and the marker are the turn, so the question is not lost.
+            A turn without input goes on to the loop, whose first check does the same."""
+            if not (user_input and self._take_stop()):
+                return False
+            # What was chosen for this message is not a hint, or a tool, for the next one.
+            self._pending_workflow_hint = self._pending_skill_hint = None
+            self._note_tools_this_turn = set()
+            self.history.append({"role": "user", "content": user_input,
+                                 **({"images": images} if images else {})})
+            self.history.append({"role": "assistant", "content": "[Generation stopped by user]"})
+            return True
+
+        if _stopped_before_asking():
+            return "[Generation stopped by user]"
+
         # ═══════════════════════════════════════════════════════════════════════
         # WORKFLOW ENGINE: ENABLED - Try to match workflow templates first
         # ═══════════════════════════════════════════════════════════════════════
@@ -11335,6 +11439,9 @@ class Agent:
             if workflow_result:
                 # Workflow executed successfully (explicit @workflow_id path) - return result
                 return workflow_result
+            # Stopped while the router was asked, or between two steps of a workflow.
+            if _stopped_before_asking():
+                return "[Generation stopped by user]"
             # No workflow match or workflow set hint - continue with LLM agent
 
             # If router found a relevant workflow, inject it as a suggestion so the
@@ -11611,19 +11718,38 @@ class Agent:
             self._turn_failed = True
             return text
 
-        def _end_turn_on_stop(partial):
-            """What every user-stop exit returns; each commits its own text to the history
-            first, as before. The stopped round's text cleaned like any answer
+        def _end_turn_on_stop(partial="", commit="[Generation stopped by user]"):
+            """What every stop exit commits (`commit`; "" commits nothing) and returns: the
+            stopped round's text cleaned like any answer
             (`_clean_reasoning`: its marked reasoning, an unclosed block included, and leaked
             tool-call JSON go), or the stop marker when it wrote no answer text, so a host
             that looks for the marker finds it exactly then. The turn's earlier final answers
             come first: the user already read them, and a stop is not a failure that takes
             them back. A kept reply still under correction is not returned, the same rule as
             `_end_turn_without_answer`."""
+            if commit:
+                self.history.append({"role": "assistant", "content": commit})
             tail = self._clean_reasoning(partial or "") or "[Generation stopped by user]"
             if kept_turn_answers and _last_kept_is_final:
                 return _join_turn_answers(kept_turn_answers, tail)
             return tail
+
+        def _stopped_in_stream():
+            """The stop check of all three lanes, once per chunk: True ends the stream. The
+            notice goes out as text of its own: reasoning the model had not closed yet is
+            closed first, or every reader of the stream would take the notice for more of
+            it."""
+            nonlocal _generation_stopped, is_reasoning
+            if not self._take_stop():
+                return False
+            _generation_stopped = True
+            if stream_callback:
+                closer = "</think>" if is_reasoning else open_reasoning_closer(full_response)
+                if closer:
+                    stream_callback(closer)
+                stream_callback("\n\n[Generation stopped by user]")
+            is_reasoning = False
+            return True
 
         def _reflex_withheld_step():
             """The tool step a request-level reflex withholds: (indices of its tool results
@@ -11732,18 +11858,8 @@ class Agent:
         while empty_retry_count < MAX_EMPTY_RETRIES:
             # Stop check at the top of every loop iteration — catches stop clicks
             # that happen between tool execution and the next LLM call
-            _loop_session = getattr(self, 'current_session_id', None) or getattr(self, '_session_id', None)
-            if _loop_session:
-                try:
-                    from vaf.core.task_queue import TaskQueue as _LTQ
-                    _ltq = _LTQ()
-                    if _ltq.should_stop(_loop_session):
-                        _ltq.clear_stop(_loop_session)
-                        _stop_msg = "[Generation stopped by user]"
-                        self.history.append({"role": "assistant", "content": _stop_msg})
-                        return _end_turn_on_stop("")
-                except Exception:
-                    pass
+            if self._take_stop():
+                return _end_turn_on_stop()
 
             # 1. Prepare Request
             # Recalculate token usage at the start of each retry attempt
@@ -11787,6 +11903,9 @@ class Agent:
                 _tool_round_completed = False
                 if stream_callback:
                     _clear_stream_buffer(stream_callback, kept_turn_answers)
+                    # The kept text went to a callback of the older contract, which raised.
+                    if self._host_raised() and self._take_stop():
+                        return _end_turn_on_stop()
 
             # Log which LLM backend is used (for debugging: VQ1 vs API vs server)
             try:
@@ -11847,18 +11966,8 @@ class Agent:
                         tools=current_tools,
                         tool_choice=tool_choice  # Pass tool_choice if set
                     ):
-                        # Check for stop request
-                        session_id_for_stop = getattr(self, 'current_session_id', None) or self._session_id
-                        if session_id_for_stop:
-                            from vaf.core.task_queue import TaskQueue
-                            tq = TaskQueue()
-                            if tq.should_stop(session_id_for_stop):
-                                tq.clear_stop(session_id_for_stop)
-                                UI.event("System", "Generation stopped by user", style="warning")
-                                if stream_callback:
-                                    stream_callback("\n\n[Generation stopped by user]")
-                                _generation_stopped = True
-                                break
+                        if _stopped_in_stream():
+                            break
 
                         _chunk_count += 1
                         if not chunk: continue
@@ -12477,18 +12586,8 @@ class Agent:
                 try:
                     chunk_count = 0
                     for line in response.iter_lines():
-                        # Check for stop request
-                        session_id_for_stop = getattr(self, 'current_session_id', None) or self._session_id
-                        if session_id_for_stop:
-                            from vaf.core.task_queue import TaskQueue
-                            tq = TaskQueue()
-                            if tq.should_stop(session_id_for_stop):
-                                tq.clear_stop(session_id_for_stop)
-                                UI.event("System", "Generation stopped by user", style="warning")
-                                if stream_callback:
-                                    stream_callback("\n\n[Generation stopped by user]")
-                                _generation_stopped = True
-                                break
+                        if _stopped_in_stream():
+                            break
 
                         chunk_count += 1
                         if not line:
@@ -12638,18 +12737,8 @@ class Agent:
                     )
                     first_token = True
                     for chunk in stream:
-                        # Check for stop request
-                        session_id_for_stop = getattr(self, 'current_session_id', None) or self._session_id
-                        if session_id_for_stop:
-                            from vaf.core.task_queue import TaskQueue
-                            tq = TaskQueue()
-                            if tq.should_stop(session_id_for_stop):
-                                tq.clear_stop(session_id_for_stop)
-                                UI.event("System", "Generation stopped by user", style="warning")
-                                if stream_callback:
-                                    stream_callback("\n\n[Generation stopped by user]")
-                                _generation_stopped = True
-                                break
+                        if _stopped_in_stream():
+                            break
 
                         choices = chunk.get('choices', [])
                         if not choices: continue
@@ -12704,6 +12793,10 @@ class Agent:
 
             # --- Unified Post-Processing ---
             if stream_callback: stream_callback("\n")
+            # The callback raised on the round's last chunk, after the last check of the
+            # stream: the guards below would ask a model once more for a host that is gone.
+            if not _generation_stopped and self._host_raised():
+                _generation_stopped = self._take_stop()
 
             try:
                 append_domain_log("backend", f"post_stream full_response_len={len(full_response)} tools={len(streaming_tools)}")
@@ -12716,16 +12809,10 @@ class Agent:
             # none runs, the rule a failed round follows. No guard judges the stopped text
             # either: a correction or re-run would ask the model again after the stop.
             if _generation_stopped:
-                UI.event("System", "Generation was stopped - skipping retry", style="info")
-                # Add partial content to history if any
-                if full_content.strip() or full_reasoning.strip():
-                    self.history.append({
-                        "role": "assistant",
-                        "content": (full_content.strip() or "[Generation stopped by user]")
-                    })
-                # The return is the cleaned text after the turn's earlier answers; the commit
-                # above stays what the round wrote, the record of what the user stopped.
-                return _end_turn_on_stop(full_content)
+                # The commit is what the round wrote, the record of what the user stopped; the
+                # return is that text cleaned, after the turn's earlier answers.
+                return _end_turn_on_stop(full_content, commit=full_content.strip() or (
+                    "[Generation stopped by user]" if full_reasoning.strip() else ""))
 
             # 0. MODEL HEALTH (vaf/core/model_health.py): is the model stuck in this chat?
             # Read on the user's own turn (`_model_health_begin` decides the scope) for a
@@ -13224,32 +13311,20 @@ class Agent:
                     # Stop button: honour it BETWEEN tools, not only at the loop top. A single LLM
                     # response can carry many tool calls; without this, hitting Stop drains the whole
                     # batch (observed: list_tools fired dozens of times after "stopped by user").
-                    _stop_sid = getattr(self, 'current_session_id', None) or getattr(self, '_session_id', None)
-                    if _stop_sid:
-                        try:
-                            from vaf.core.task_queue import TaskQueue as _STQ
-                            _stq = _STQ()
-                            if _stq.should_stop(_stop_sid):
-                                _stq.clear_stop(_stop_sid)
-                                # The batch's tool_calls message is committed: this call and
-                                # every later one get their answer first, then the notes of
-                                # the calls that ran, then the marker (the shape a closing
-                                # tool leaves), so the stored history stays a valid tool
-                                # sequence.
-                                for _nr in tool_calls_detected[_tc_i:]:
-                                    self.history.append({
-                                        "role": "tool",
-                                        "tool_call_id": _nr['id'],
-                                        "name": _nr['function']['name'],
-                                        "content": STOPPED_CALL_RESULT,
-                                    })
-                                for _ptm in _post_tc_messages:
-                                    self.history.append(_ptm)
-                                _sm = "[Generation stopped by user]"
-                                self.history.append({"role": "assistant", "content": _sm})
-                                return _end_turn_on_stop("")
-                        except Exception:
-                            pass
+                    if self._take_stop():
+                        # The batch's tool_calls message is committed: this call and every
+                        # later one get their answer first, then the notes of the calls that
+                        # ran, then the marker (the shape a closing tool leaves), so the
+                        # stored history stays a valid tool sequence.
+                        for _nr in tool_calls_detected[_tc_i:]:
+                            self.history.append({
+                                "role": "tool",
+                                "tool_call_id": _nr['id'],
+                                "name": _nr['function']['name'],
+                                "content": STOPPED_CALL_RESULT,
+                            })
+                        self.history.extend(_post_tc_messages)
+                        return _end_turn_on_stop()
 
                     # EMERGENCY DEAD-LOOP BREAKER: >=10 tool executions within 5 seconds means a runaway
                     # loop (a model spamming one tool, or a stop that didn't propagate). Abort the whole
@@ -13971,19 +14046,8 @@ class Agent:
                     self.history.append({"role": "system", "content": _reminder})
 
                 # Check stop flag after tool finishes — catches "Stop" clicked during tool execution
-                _post_tool_session = getattr(self, 'current_session_id', None) or getattr(self, '_session_id', None)
-                if _post_tool_session:
-                    try:
-                        from vaf.core.task_queue import TaskQueue as _PTQ
-                        _ptq = _PTQ()
-                        if _ptq.should_stop(_post_tool_session):
-                            _ptq.clear_stop(_post_tool_session)
-                            UI.event("System", "Generation stopped after tool execution", style="info")
-                            _stop_msg = "[Generation stopped by user]"
-                            self.history.append({"role": "assistant", "content": _stop_msg})
-                            return _end_turn_on_stop("")
-                    except Exception:
-                        pass
+                if self._take_stop():
+                    return _end_turn_on_stop()
 
                 UI.event("Debug", f"Summarizing intel (turn {tool_turn_count}/{SOFT_LIMIT_TOOL_TURNS} soft / {MAX_TOOL_TURNS_PER_STEP} hard)...", style="dim")
                 _tool_round_completed = True   # the next stream is a new round: clear the buffer first
@@ -15530,7 +15594,7 @@ class Agent:
     @property
     def last_turn(self):
         """How this agent's most recent turn ended, beside its text: a frozen
-        ``vaf.TurnStatus(failed, failure, rounds)``.
+        ``vaf.TurnStatus(failed, failure, rounds, stopped)``.
 
         ``failed``: the turn produced no answer (the backend failed, there was none to run
         it on, or loop protection stopped it; a reply a guard had sent back for correction is
@@ -15540,8 +15604,9 @@ class Agent:
         callback received, also for a turn that answered before a later round failed (that
         turn is not failed and returns its answer). ``rounds``: one ``vaf.TurnRound(round,
         tool_call_ids, answer)`` per generation of the turn, in order, the same numbers the
-        ``round_start`` events carried (outside equality, see ``TurnStatus``). Before the
-        first turn, all three are empty.
+        ``round_start`` events carried (outside equality, see ``TurnStatus``). ``stopped``: a
+        Stop, or an exception ``stream_callback`` raised, ended the turn before its own end;
+        never together with ``failed``. Before the first turn, all four are empty.
 
         Read it right after the turn and before another one runs on this agent: every
         ``chat_step`` resets it at its start. A host that keeps the stream builds its stored
@@ -15553,7 +15618,9 @@ class Agent:
                        for r in (getattr(self, "_turn_rounds", None) or []))
         return TurnStatus(failed=getattr(self, "_turn_failed", False),
                           failure=getattr(self, "_turn_failure", ""),
-                          rounds=rounds)
+                          rounds=rounds,
+                          stopped=(getattr(self, "_turn_stopped", False)
+                                   and not getattr(self, "_turn_failed", False)))
 
     def set_event_sink(self, sink):
         """Set an optional event sink for structured outputs (e.g. stream-json).

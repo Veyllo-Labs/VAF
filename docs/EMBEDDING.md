@@ -111,6 +111,36 @@ quotes the tag. Plain text is the answer, in any language. The rule is
 `vaf.strip_think_blocks(text, greedy=True)`, which you can call yourself. A turn's failure reaches `on_token` too;
 `agent.last_turn` says whether one did (see "A complete example, with error handling").
 
+**Stopping from the callback.** An exception `on_token` raises ends the turn and comes out of
+`run()` as the object you raised: `on_token` is called no more, what the model had written so
+far stays in the conversation, no further tool or request starts, and the agent answers your
+next `run()` as usual. Raise one of your own and catch it around the call; it needs no stored
+chat:
+
+```python
+class EnoughRead(Exception):
+    pass
+
+seen = []
+
+def show(text):
+    seen.append(text)
+    print(vaf.terminal_text(text), end="", flush=True)
+    if len("".join(seen)) > 400:
+        raise EnoughRead()
+
+try:
+    agent.run("Tell me everything about async/await.", on_token=show)
+except EnoughRead:
+    pass                              # agent.last_turn.stopped is True
+```
+
+With a stored chat, `vaf.stop_session(agent.session_id)` ends the turn without an exception,
+also from another thread (a Stop button, see "Build your own UI"): `run()` then returns the
+part that was written. `agent.last_turn.stopped` is True either way. A callback that fails by
+accident (a closed pipe, a widget that is gone) ends the turn the same way, so catch what you
+can live with inside it.
+
 One turn can be several generations: an answer, a tool call, another answer, or a
 reply a guard sent back for a second try. `on_token` gets them as one stream. One
 generation is taken back: when a model answers with nothing, or nothing but reasoning,
@@ -724,15 +754,17 @@ pending-task auto-continue) and a later round failed or was stopped, `run()` ret
 answer: a provider failure then reached `on_token` only. For a stop it is followed by the
 stopped round's answer text, cleaned like any answer, or by `vaf.markers.GENERATION_STOPPED`
 when that round wrote none (nothing yet, or only reasoning); a turn stopped in its first round
-returns the same text or marker alone.
+returns the same text or marker alone. `agent.last_turn.stopped` says that a turn was stopped;
+do not look for the marker in the text, which an answer may quote.
 
 `agent.last_turn`, read after `run()`, says which of these happened: a frozen
 `vaf.TurnStatus` whose `failed` is True when the turn produced no answer (a provider
 failure, a loop-protection stop, or no backend to run it on, in which case `run()` returns
 an empty text; a reply that a guard had sent back for correction is no answer yet), and
 whose `failure` is the failure text exactly as `on_token` received it, also for a turn that
-answered first. If you store `run()`'s return value, `failed` is all you need: that value
-never holds a failure that followed an answer.
+answered first. `stopped` is True when a stop, or an exception out of `on_token`, ended the
+turn before its own end; it is never True together with `failed`. If you store `run()`'s
+return value, `failed` is all you need: that value never holds a failure that followed an answer.
 If you keep a transcript of what `on_token` received, see "Your own transcript of the
 stream" after the notes below.
 
@@ -923,7 +955,7 @@ confirmations through the same names. What each part of a UI uses:
 | Your UI shows | Use | Section |
 |---|---|---|
 | The reply as it streams | `Agent.run` with `on_token=` (text deltas, reasoning included; `vaf.strip_think_blocks` takes it out of the text you collected) | "Streaming" |
-| The turn is over, and how it ended | `Agent.run` returning; then `Agent.last_turn` (`failed`, `rounds`) and `vaf.is_error_reply` on the text | "Streaming", "A complete example, with error handling" |
+| The turn is over, and how it ended | `Agent.run` returning; then `Agent.last_turn` (`failed`, `stopped`, `rounds`) and `vaf.is_error_reply` on the text | "Streaming", "A complete example, with error handling" |
 | A card per tool call, green or red | `Agent.add_event_listener`, events `tool_update` (`start`, `end`, `error`), each a `vaf.AgentEvent` | "Showing what the agent does in your own UI" |
 | How full the context is | the same listener, event `context_status` | the same |
 | A reply the agent takes back (it retries an empty one) | the same listener, event `clear_last_assistant` | the same |
@@ -960,7 +992,9 @@ Four things to know, stated plainly:
   publishes none of them ("What does not arrive yet" in the events section).
 - **Stop needs a stored chat.** `vaf.stop_session(id)` ends the reply of the agent that is on
   that chat at its next chunk. An agent on no chat (never given `session=`, never moved with
-  `Agent.new_session` or `Agent.load_session_context`) has nothing to stop by id.
+  `Agent.new_session` or `Agent.load_session_context`) has nothing to stop by id: raise an
+  exception of your own from `on_token` and catch it around `run()` ("Streaming"). That works
+  for every agent, from the thread that runs the turn.
 - **A stop only reaches a reply that is running.** While nothing of the chat runs (no
   `run()`, no `CoreAgent.chat_step`, no turn a worker took from the queue), `stop_session`
   only drops the chat's queued turns, and the next `run()` starts normally. A stop that
@@ -3904,7 +3938,8 @@ vaf.stop_session(session_id)    # your Stop button for one chat
 
 - `stop_session(session_id, *, include_subagents=True)` stops the generation at the next
   check (of an agent on a stored chat: built with `session=`, moved with `new_session()` or
-  `load_session_context`; an agent on no chat has nothing to stop by id), drops the chat's
+  `load_session_context`; an agent on no chat has nothing to stop by id, it stops by an
+  exception out of its `on_token`, see "Streaming"), drops the chat's
   queued follow-ups, answers a waiting confirmation "cancel" and -
   unless you pass `include_subagents=False` while sub-agents run - ends the sub-agent
   processes and reports their tasks cancelled. Returns what it did; never raises. A listener
@@ -4978,13 +5013,15 @@ Stable public surface (safe to build on):
   that is not the path, and every other character are kept as written; `None` gives `""`.
   See "Showing text on a terminal".
 - `last_turn` on both `Agent` and `CoreAgent`, a frozen `vaf.TurnStatus(failed, failure,
-  rounds)` with `rounds` a tuple of frozen `vaf.TurnRound(round, tool_call_ids, answer)`
+  rounds, stopped)` with `rounds` a tuple of frozen `vaf.TurnRound(round, tool_call_ids, answer)`
   (outside equality, see "Streaming"),
   with `vaf.stored_turn_copy(stream, turn, clean=None) -> (copy, metadata)`,
   `vaf.returned_turn_copy(answer, turn, clean=None) -> (copy, metadata)` and
   `vaf.model_text(message) -> Optional[str]` - how the most recent turn ended, beside its
   text, and the rule for a transcript kept from the stream or from the return value. The
-  promise: the two fields and what they mean, `last_turn` is empty before the first turn and
+  promise: `failed`, `failure` and `stopped` and what they mean, an exception out of
+  `on_token` (`stream_callback`) comes out of `run()` (`chat_step`) unchanged after the turn is
+  put away and is never a failure, `last_turn` is empty before the first turn and
   reset by every turn, the stream copy keeps the whole stream, the return-value copy takes
   off only a leading `ASYNC_ACK` or `SYSTEM_LOG_ONLY` and marks the latter (and a
   `turn.failed` turn) failed, and `model_text` (a `{"role", "content", "metadata"}`

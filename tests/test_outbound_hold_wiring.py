@@ -544,7 +544,7 @@ def test_the_runner_shows_a_draft_turn_as_the_card():
     assert "final_text = response_text" in branch
     assert 'agent_events.publish(agent, "agent_message_update"' in branch
     assert "or _turn_ends_at_draft) else str(final_text)" in runner, "nothing to speak"
-    assert "and not _turn_ends_at_draft and not _turn_closed):" in runner, "no document editor for the sentence"
+    assert "and not _turn_ends_at_draft and not _turn_closed" in runner, "no document editor for the sentence"
     # The stored copy is the sentence, not what streamed before the draft.
     assert "ends_at_draft=_turn_ends_at_draft" in runner
     from vaf.core import headless_runner as hr

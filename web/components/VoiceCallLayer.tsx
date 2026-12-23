@@ -386,9 +386,12 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
         }
     }, [watchForBargeIn]);
 
-    // Hands-free listen loop: one utterance -> one voice_call_turn.
+    // Hands-free listen loop: one utterance -> one voice_call_turn. One recorder at a time: a
+    // timer that fires while something is being read out (holdLoopRef) starts none, because the
+    // end of that reading restarts the loop, and a second timer finds the first one's recorder.
     const listenLoop = useCallback(() => {
         if (stopFlag.current || !streamRef.current) return;
+        if (holdLoopRef.current || recorderRef.current?.state === 'recording') return;
         const st = useVoiceCallStore.getState();
         st.set({ speaker: null, agentMode: 'listening', statusKey: 'listening' });
 
@@ -549,14 +552,16 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
     // anything the main agent surfaces on this session. Sanitized, deduped (the same
     // text can arrive via both message_complete and agent_message_append), and played
     // through the hold/TTS machinery so the agent never transcribes its own voice.
-    const speakServerText = useCallback((raw: string) => {
-        if (!ws) return;
+    // `again` is the line for the second attempt when the first got no voice: by default that a
+    // result is there. Returns whether it speaks and so restarts the listen loop itself.
+    const speakServerText = useCallback((raw: string, again?: string): boolean => {
+        if (!ws) return false;
         const clean = String(raw || '');
-        if (!clean.trim() || clean.startsWith('[ASYNC_ACK]')) return;
+        if (!clean.trim() || clean.startsWith('[ASYNC_ACK]')) return false;
         const text = sanitizeForSpeech(clean).slice(0, 1200);
         const spoken = text || t('resultReady');
         const now = performance.now();
-        if (spoken === lastSpokenRef.current.text && now - lastSpokenRef.current.at < 8000) return;
+        if (spoken === lastSpokenRef.current.text && now - lastSpokenRef.current.at < 8000) return false;
         lastSpokenRef.current = { text: spoken, at: now };
         holdLoopRef.current = true;
         const rec = recorderRef.current;
@@ -579,7 +584,7 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 playAgentAudio(b64, resume);
             } else if (!retried) {
                 retried = true;
-                try { ws.send(JSON.stringify({ type: 'voice_call_speak', text: t('resultReady') })); }
+                try { ws.send(JSON.stringify({ type: 'voice_call_speak', text: again ?? t('resultReady') })); }
                 catch { pendingTts.current = null; resume(); }
             } else {
                 pendingTts.current = null;
@@ -588,7 +593,12 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
         };
         try { ws.send(JSON.stringify({ type: 'voice_call_speak', text: spoken })); }
         catch { pendingTts.current = null; resume(); }
+        return true;
     }, [ws, t, later, listenLoop, playAgentAudio]);
+    // The task this call handed over was dropped, or not taken up at all: the second attempt
+    // says the same, never that a result is there.
+    const speakTaskDropped = useCallback(
+        () => speakServerText(t('taskDropped'), t('taskDropped')), [speakServerText, t]);
 
     // WS replies for the call
     useEffect(() => {
@@ -665,11 +675,9 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                     }
                     playAgentAudio(data.audio, () => {
                         holdLoopRef.current = false;
-                        if (taskLeft === true) speakServerText(t('taskDropped')); else later(listenLoop, 300);
+                        if (taskLeft !== true || !speakTaskDropped()) later(listenLoop, 300);
                     });
-                } else if (taskLeft === true) {
-                    speakServerText(t('taskDropped'));
-                } else {
+                } else if (taskLeft !== true || !speakTaskDropped()) {
                     later(listenLoop, 600);
                 }
             }
@@ -755,7 +763,10 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 // are filtered in speakServerText; the pending-task belt is cleared
                 // when its result arrives.
                 if (!callSessionRef.current || String(data.sessionId || '') !== callSessionRef.current) return;
-                if (useVoiceCallStore.getState().mainTask) useVoiceCallStore.getState().set({ mainTask: '', mainTurnId: '' });
+                // Another turn of the chat can end while the task still waits: only the task's own
+                // end ends the waiting (any end, for a task whose turn is not known).
+                const stE = useVoiceCallStore.getState();
+                if (stE.mainTask && (!stE.mainTurnId || stE.mainTurnId === data.turnId)) stE.set({ mainTask: '', mainTurnId: '' });
                 speakServerText(String(data.content || ''));
             }
             else if (data.type === 'turn_left_queue') {
@@ -763,15 +774,16 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
                 // The task this call handed over was taken out of the line before it ran: the
                 // agent said it would do it, so it says that it will not. By the turn, because
                 // another message of the chat can be dropped while the task runs. `dropped`
-                // false is a turn that ended, which message_complete told.
+                // false is a turn that ended, which message_complete told; the waiting ends here
+                // all the same when that end named no turn, or came before the reply did.
                 if (!callSessionRef.current || String(data.sessionId || '') !== callSessionRef.current) return;
                 const turnId = data.turnId ?? '';
                 if (!turnId) return;
                 leftTurnsRef.current.set(turnId, data.dropped === true);
                 if (leftTurnsRef.current.size > 32) leftTurnsRef.current.delete(leftTurnsRef.current.keys().next().value as string);
-                if (data.dropped !== true || useVoiceCallStore.getState().mainTurnId !== turnId) return;
+                if (useVoiceCallStore.getState().mainTurnId !== turnId) return;
                 useVoiceCallStore.getState().set({ mainTask: '', mainTurnId: '' });
-                speakServerText(t('taskDropped'));
+                if (data.dropped === true) speakTaskDropped();
             }
             else if (data.type === 'agent_message_append' && data.role !== 'user') {
                 // Proactive / automation / reminder messages appended to the session
@@ -786,12 +798,15 @@ export function VoiceCallLayer({ ws, sessionId, onLocalMessage, mainBusy = false
         ws.addEventListener('message', handler);
         return () => ws.removeEventListener('message', handler);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [active, ws, listenLoop, playAgentAudio, speakServerText]);
+    }, [active, ws, listenLoop, playAgentAudio, speakServerText, speakTaskDropped]);
 
     // Call start / teardown
     useEffect(() => {
         if (!active) return;
         stopFlag.current = false;
+        // A call that ended while something was read out left the loop held.
+        holdLoopRef.current = false;
+        pendingTts.current = null;
         (async () => {
             try {
                 // echoCancellation is what makes barge-in possible: the browser

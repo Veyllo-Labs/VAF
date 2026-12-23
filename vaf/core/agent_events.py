@@ -505,10 +505,15 @@ def _hidden(agent, data, session_id):
         return {}
 
 
-def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple) -> None:
+def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple,
+             delivering: Optional[Callable] = None) -> None:
     for listener in listeners:
         try:
-            listener(AgentEvent(event_type, _copy(data), *stamp))
+            event = AgentEvent(event_type, _copy(data), *stamp)
+            if delivering is not None:
+                delivering()
+                delivering = None
+            listener(event)
         except Exception:
             _log.debug("event listener %r failed on %s", listener, event_type, exc_info=True)
 
@@ -579,14 +584,17 @@ def backend_emitter(agent) -> _BackendEmitter:
 
 
 def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope_id=_UNSET,
-            tool_call_id=_UNSET, turn_id=_UNSET) -> None:
+            tool_call_id=_UNSET, turn_id=_UNSET, delivering: Optional[Callable] = None) -> None:
     """One event only a UI wants (``tool_update``, ``context_status``, ...) to the listeners.
 
     The sink never hears it. ``session_id``, ``user_scope_id``, ``tool_call_id`` and
     ``turn_id`` default to the agent's chat, its account and the step and the turn the
     publishing thread declares; an explicit value, None included, is what the event carries.
     ``agent`` None is the producing agent (``producing``), if any, stamped with what it served
-    when its tool call started. Never raises; costs nothing when nobody listens."""
+    when its tool call started. ``delivering`` is called once, right before the first listener
+    gets the event: a publisher that must tell each event once and can be interrupted (a
+    KeyboardInterrupt) knows by it whether anybody can have heard it. Never raises; costs
+    nothing when nobody listens."""
     fields = None
     if agent is None:
         agent, fields = _producer.get() or (None, None)
@@ -599,7 +607,7 @@ def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope
     except Exception:
         _log.debug("event %s not stamped", event_type, exc_info=True)
         return
-    _deliver(listeners, str(event_type), snapshot, stamp)
+    _deliver(listeners, str(event_type), snapshot, stamp, delivering)
 
 
 def _declared_fields() -> tuple:

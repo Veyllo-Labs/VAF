@@ -1487,12 +1487,12 @@ def test_a_command_writes_no_chat_and_owns_none(world, monkeypatch, command, exi
     assert allowed is False, "the command made its sender the owner of the system chat"
 
 
-def test_a_failed_turn_narrates_its_failure_for_its_own_chat(world, monkeypatch):
+def test_a_failed_turn_narrates_its_failure_for_its_own_chat(world, monkeypatch, capsys):
     """The runner's lines are narration (`new_log` on the event port), each for the task's
     chat: the start of the turn, the memory hits and, when `chat_step` raises, the failure.
-    The stack trace is not a line: it is printed once to the service log. MUTATION: delete
-    the runner's "Chat_step failed" line, or address it to no chat - red; narrate the
-    traceback too - red."""
+    The failure is a plain sentence that says what to do; the error's own text and the stack
+    trace are printed once to the service log. MUTATION: delete the runner's failure line, or
+    address it to no chat - red; narrate the error's text or the traceback too - red."""
     from vaf.core import agent_events
     agent = world.make()
     heard = []
@@ -1505,8 +1505,12 @@ def test_a_failed_turn_narrates_its_failure_for_its_own_chat(world, monkeypatch)
     _run_loop(monkeypatch, agent, [_task(BOB_SESSION, BOB, "Und morgen?")], None, _Provider())
     lines = [(e.session_id, e.data["entry"]["source"], e.data["entry"]["level"],
               e.data["entry"]["message"]) for e in heard if e.type == "new_log"]
-    assert (BOB_SESSION, "System", "error",
-            f"Chat_step failed for session {BOB_SESSION}: BOB7QBOOM provider down") in lines
+    [failure] = [m for sid, source, level, m in lines
+                 if (sid, source, level) == (BOB_SESSION, "System", "error")]
+    assert failure.startswith("An unexpected error ended this turn.") and "send" in failure
+    assert not [m for *_, m in lines if "BOB7QBOOM" in m], "the error's own text reached the chat"
+    printed = capsys.readouterr()
+    assert f"{BOB_SESSION}: BOB7QBOOM provider down" in printed.out + printed.err
     assert (BOB_SESSION, "System", "info",
             f"Starting chat_step for session {BOB_SESSION}...") in lines
     assert not [m for *_, m in lines if "Traceback" in m], "a stack trace became a status line"

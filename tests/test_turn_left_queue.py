@@ -31,6 +31,7 @@ from vaf.core.task_queue import AgentTask, TaskQueue, enqueue_system_command
 
 from _value_types import assert_conforms
 from test_runner_turn_binding import (  # noqa: F401 - world is a fixture
+    OWNER,
     OWNER_SESSION,
     _heard,
     _Provider,
@@ -228,13 +229,15 @@ def test_a_failing_listener_keeps_no_chat_in_flight(tq, monkeypatch, error):
     assert not tq.is_busy_for_session(CHAT) and not tq.is_busy()
 
 
-def _interrupted_at(call, step):
-    """Run `call` with a KeyboardInterrupt at the `step`-th line of the queue's own code: where
-    a Ctrl+C can land. Returns whether the call got that far."""
+def _interrupted_at(call, step, files=("task_queue.py",)):
+    """Run `call` with a KeyboardInterrupt at the `step`-th line of the queue's own code (or of
+    `files`): where a Ctrl+C can land. Returns whether the call got that far. The call runs in
+    a context of its own: an interrupt between setting a context variable and resetting it (the
+    port's `producing`) must not leave the value to the tests after this one."""
     left = [step]
 
     def _trace(frame, event, _arg):
-        if not frame.f_code.co_filename.endswith("task_queue.py"):
+        if not frame.f_code.co_filename.endswith(files):
             return None
         if event == "line":
             left[0] -= 1
@@ -244,7 +247,7 @@ def _interrupted_at(call, step):
     before = sys.gettrace()
     sys.settrace(_trace)
     try:
-        call()
+        contextvars.copy_context().run(call)
     except KeyboardInterrupt:
         return True
     finally:
@@ -256,27 +259,54 @@ def _interrupted_at(call, step):
 def test_an_interrupt_anywhere_in_the_end_blocks_no_chat(tq, ends, ending):
     """A Ctrl+C on any line between the end of a turn and the release of its chat (a terminal
     whose person answers "Exit?" with no goes on): the worker's next `get` finishes what was
-    cut short, the chat's next turn is handed out, and no end is announced twice. MEASURED
-    BEFORE the holder record: 1,515 of 60,000 interrupts blocked the chat for good. MUTATION:
-    skip a task that is marked but not released (`_may_end_locked` only for a fresh one) -
-    red."""
+    cut short, the chat's next turn is handed out and not stopped by the first one's stop, and
+    both ends are heard, each once. MEASURED BEFORE the holder record: 1,515 of 60,000
+    interrupts blocked the chat for good; before an untold task stayed on the record, 19 of 62
+    lines lost its event. MUTATIONS: skip a task that is marked but not released
+    (`_may_end_locked` only for a fresh one) - red; take an untold task off the record - red;
+    disarm the stop only with the release - red."""
     step = 0
     while True:
         step += 1
         ends.clear()
         first, second = tq.add(CHAT, "one"), tq.add(CHAT, "two")
         assert tq.get(timeout=0, worker_id="w1") is first
+        tq.request_stop(CHAT)               # a stop nobody consumed
         call = ((lambda: tq.task_done(worker_id="w1")) if ending == "task_done"
                 else (lambda: tq._end_previous("w1")))
         hit = _interrupted_at(call, step)
         assert tq.get(timeout=0, worker_id="w1") is second, f"the chat stayed blocked, line {step}"
+        assert not tq.should_stop(CHAT), f"the next turn is stopped at once, line {step}"
         tq.task_done(worker_id="w1")
         assert not tq.is_busy() and not tq.is_busy_for_session(CHAT), step
         told = Counter(e.data["turnId"] for e in ends)
-        assert set(told.values()) == {1} and told[second.turn_id] == 1, step
+        assert told == {first.turn_id: 1, second.turn_id: 1}, step
         if not hit:
             break
     assert step > 20, "anchor lost: the end of a turn runs almost no line of the queue"
+
+
+def test_an_interrupt_before_a_listener_heard_it_is_made_good(tq, ends):
+    """Most of an announcement is the port's preparation (the stamp, the masking, the copy).
+    An interrupt there reached no listener, so the event is published again; only on the
+    lines that hand it to the listener does it count as told, and it is never told twice.
+    MEASURED with a timer signal: 14,156 of 27,499 interrupts lost the event when everything
+    inside `publish` counted as told, 189 of 25,411 now. MUTATION: count an event as told
+    before its delivery begins (call `delivering` first in `publish`) - red."""
+    step, unheard = 0, 0
+    while True:
+        step += 1
+        ends.clear()
+        task = _taken(tq)
+        hit = _interrupted_at(lambda: tq.task_done(worker_id="w1"), step,
+                              files=("task_queue.py", "agent_events.py"))
+        assert tq.get(timeout=0, worker_id="w1") is None and not tq.is_busy()
+        assert len(ends) <= 1, step
+        assert all(e.data["turnId"] == task.turn_id for e in ends)
+        unheard += not ends
+        if not hit:
+            break
+    assert step > 80 and unheard <= 2, f"{unheard} of {step} lines lose the event"
 
 
 def _during_the_announcement(tq, monkeypatch, turn, act):
@@ -455,6 +485,19 @@ def test_an_error_outside_the_turns_own_handler_closes_it(world, monkeypatch, tq
     assert line.startswith("An unexpected error ended this turn.") and "send" in line
     assert "/home/user" not in line and "denied" not in line
     assert not tq.is_busy()
+
+
+def test_a_task_of_a_live_call_ends_under_its_own_turn(world, monkeypatch, tq):
+    """The call waits for the turn its reply named (the queued task's): the real runner's
+    `message_complete` and the queue's departure both carry that id. MUTATION: bind the queued
+    turn without its id (`_task_turn_binding`) - red."""
+    heard = _heard(monkeypatch)
+    task = tq.add(OWNER_SESSION, "Ruf im Hotel an", source="web", metadata={
+        "user_scope_id": OWNER.scope, "origin_channel": "voice_call"})
+    _run_loop(monkeypatch, world.make(), [], None, _Provider("Gebucht."), queue=tq)
+    ends = [(e.type, e.turn_id) for e in heard if e.session_id == OWNER_SESSION
+            and e.type in ("message_complete", "turn_left_queue") and e.turn_id == task.turn_id]
+    assert ends == [("message_complete", task.turn_id), ("turn_left_queue", task.turn_id)]
 
 
 def test_a_failing_release_does_not_end_the_worker(world, monkeypatch, tq):
@@ -697,6 +740,14 @@ def test_a_message_is_answered_with_its_turn(live_service, monkeypatch):
                   editorDocument={"name": "a", "content": "b"})
         failed = _until_frame(sock, lambda f: f["type"] == "error" and f["code"] == "failed", seen)
         assert failed["command"] == "chat"
+        # Once the message is queued nothing turns its answer into an error any more: a client
+        # would end a message that runs.
+        monkeypatch.setattr(web_server.manager.live_view, "set_prompt", _damaged)
+        monkeypatch.setattr(web_server, "is_debug_logging_enabled", _damaged)
+        after: list = []
+        sock.send("chat", content="message", sessionId=chat, client_id=named)
+        _until_frame(sock, lambda f: f["type"] == "turn_left_queue", after)
+        assert [f["type"] for f in after if f["type"] in ("chat_queued", "error")] == ["chat_queued"]
         sock.send("get_sessions")
         _until_frame(sock, lambda f: f["type"] == "session_list", seen)
         assert not [f for f in seen if f["type"] == "chat_queued"], json.dumps(seen)[:500]

@@ -398,28 +398,34 @@ class TaskQueue:
         end before the thread declared it, while it still names the previous turn's account,
         turn and room. And as the event of no agent, also inside a tool call (a tool that
         stops another chat): that agent did not produce it. What a listener raises is logged
-        and skipped by the port; a KeyboardInterrupt ends the announcing of this task only and
-        is raised once the others are told."""
+        and skipped by the port. A KeyboardInterrupt is raised once the others are told. One
+        that came before the first listener got the event is made good at once; from then on
+        the event counts as told, since a listener may have heard it."""
         interrupted: Optional[BaseException] = None
+        again: List[AgentTask] = []
         with agent_events.producing(None):
             for task in tasks:
-                session_id = getattr(task, "session_id", None)
-                if not session_id or is_system_command(task):
-                    continue
-                with self._cv:
-                    if getattr(task, "announced", False):
-                        continue
-                    task.announced = True
-                turn_id = getattr(task, "turn_id", None)
+                handed: List[bool] = []
                 try:
+                    with self._cv:
+                        if getattr(task, "announced", False):
+                            continue
+                        task.announced = True
+                    if not task.session_id or is_system_command(task):
+                        continue            # nobody's turn: nothing to tell
                     agent_events.publish(
-                        None, "turn_left_queue", {"turnId": turn_id, "dropped": dropped},
-                        session_id=str(session_id), user_scope_id=None, tool_call_id=None,
-                        turn_id=turn_id)
+                        None, "turn_left_queue", {"turnId": task.turn_id, "dropped": dropped},
+                        session_id=str(task.session_id), user_scope_id=None, tool_call_id=None,
+                        turn_id=task.turn_id, delivering=lambda: handed.append(True))
                 except Exception:
                     pass
                 except BaseException as exc:
                     interrupted = exc
+                    if not handed:
+                        task.announced = False
+                        again.append(task)
+        if again:
+            self._announce_left(again, dropped=dropped)
         if interrupted is not None:
             raise interrupted
 
@@ -529,9 +535,8 @@ class TaskQueue:
         task_done() parks every later task for that session forever (_pop_next_task_locked
         skips in-flight sessions), and the caller then dereferences the None it gets back.
 
-        A task stays on the workers' record until its chat is free, so an interrupt on the way
-        leaves it to the next call, and the chat itself stays in flight until the end is
-        announced."""
+        A task stays on the workers' record until its chat is free and its end announced, so an
+        interrupt on the way leaves it to the next call."""
         with self._cv:
             ended = self._dead_workers_tasks_locked()
             previous = self._inflight_by_worker.get(worker_key)
@@ -546,8 +551,10 @@ class TaskQueue:
         """Announce the end of these tasks, then free the chats of ``holds`` and take the tasks
         off the workers' record, in this order whatever a listener does: the chat's next turn
         must not start before the event of this one was delivered, and an interrupted delivery
-        must not leave the chat in flight. ``holds``: each chat with who held it. A chat that
-        somebody else holds by now is theirs and stays in flight."""
+        must not leave the chat in flight. A task whose announcing was interrupted before it
+        began stays on the record: the worker's next ``get`` tells it, late and once.
+        ``holds``: each chat with who held it. A chat that somebody else holds by now is theirs
+        and stays in flight."""
         try:
             self._announce_left(tasks, dropped=False)
         finally:
@@ -555,8 +562,9 @@ class TaskQueue:
                 for session_id, holder in holds:
                     if self._session_inflight.get(session_id) is holder:
                         del self._session_inflight[session_id]
-                        self._disarm_if_idle_locked(session_id)
-                gone = {id(task) for task in tasks}
+                    # Whoever freed it: an interrupt can lie between the two lines.
+                    self._disarm_if_idle_locked(session_id)
+                gone = {id(task) for task in tasks if getattr(task, "announced", False)}
                 for key in [k for k, t in self._inflight_by_worker.items() if id(t) in gone]:
                     self._inflight_by_worker.pop(key, None)
                     self._inflight_since.pop(key, None)

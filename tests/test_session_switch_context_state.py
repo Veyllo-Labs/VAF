@@ -396,16 +396,19 @@ def test_a_rebuild_keeps_a_newer_live_state_over_the_chats_saved_one(make_agent)
 def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
     """The runner does not run a turn on a chat that did not load: the agent holds no chat
     then, and storing the exchange could replace a chat file that did not load because it
-    could not be read. It answers like a turn that raised: the error in the web UI's
-    timeline, the turn closed, and the usual failure reply on a messenger."""
+    could not be read. It answers like a turn that raised: a plain line in the web UI's
+    timeline that says what to do, without the error's own text (it can name a path), the turn
+    closed, and the usual failure reply on a messenger. MUTATION: put the error into the
+    line - red."""
     import vaf.core.headless_runner as hr
 
     from vaf.core import agent_events
 
-    seen = []
+    seen, said = [], []
 
     def _narration(event):
         if event.type == "new_log":
+            said.append(event.data["entry"]["message"])
             seen.append(("log", event.data["entry"]["level"], event.session_id))
 
     class _Web:
@@ -421,8 +424,10 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
     task = SimpleNamespace(session_id=CONTACT_SESSION, source="whatsapp", input_text="Hallo",
                            metadata={"from_contact": True})
 
-    hr.answer_failed_load(task, RuntimeError("the chat could not be read"))
+    hr.answer_failed_load(task, RuntimeError("no such file: /home/user/.vaf/chat.json"))
 
+    [line] = said
+    assert "/home/user" not in line and "backup" in line and "log" in line
     assert seen == [("log", "error", CONTACT_SESSION), ("complete", "", CONTACT_SESSION),
                     ("reply", CONTACT_SESSION)]
 

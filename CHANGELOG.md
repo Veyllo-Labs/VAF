@@ -610,14 +610,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   learns it: the web interface and the terminal attached to the VAF service
   (`vaf run --attach`) say that waiting messages were dropped, and no longer keep showing that
   VAF is working. In the browser tab that sent such a message its text goes back into the
-  message box when the box is empty, so it is not lost; images sent with it are not put back.
+  message box when the box is empty, so it is not lost; images sent with it are not put back,
+  and the web interface says so. A message the server refuses comes back the same way, and the
+  message box no longer stays blocked after it.
   In a live call the agent says when the task it took on was dropped. In the attached terminal,
   another person's or tab's reply that ends first no longer counts as the end of your message.
   A reply that VAF corrects by starting a tool also ends properly now, so the next reply can be
   stopped (wire contract `d67c68dbc0da`).
 - A message that VAF drops without an answer (the account lost its access, the chat belongs to
   a messenger, or an unexpected error) now says so in its chat instead of leaving the chat
-  waiting.
+  waiting. When a reply fails, the chat says so in a plain sentence; the technical text of the
+  error is in the log.
 - A message sent in the web interface while VAF was still finishing the reply before it keeps
   its loading dots and its Stop button until its own reply is done.
 - Applications built on VAF: an event listener now hears `turn_left_queue` for every chat turn

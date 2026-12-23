@@ -1383,9 +1383,13 @@ name the snapshot's digest.
   acts on the turn of the task it handed over (`voice_call_reply.delegatedTurnId`) alone: it
   stops waiting and says that the task was dropped. `dropped: false`: a turn that ran; its
   `message_complete` came first, so nothing changes on screen, and a client that still waits
-  for that turn (the end named no turn, or none came) stops waiting. A connection that showed another chat hears no drop: opening the chat
-  again with nothing running, the page treats its message whose turn the `history_update` does
-  not name as dropped (while something of the chat still runs, on the next such opening).
+  for that turn (the end named no turn, or none came) stops waiting. A connection that showed
+  another chat hears no drop: when it opens the chat again with nothing running, the page treats
+  its message whose turn the `history_update` does not name as dropped (while something of the
+  chat still runs, on the next such opening). Only the answer to its own load, which carries
+  `live`, settles that: the server handles one connection's frames in order, while a repaint for
+  every tab can be older than a message this tab has seen answered. A message refused with an
+  `error` is given back the same way, since no turn will end it.
   Named boundary: a running turn that has shown nothing yet is not seen, so a drop that spares
   it takes its stop button until its first frame.
 - `chat_wait`: a web chat turn (or a regenerate) waits in the TaskQueue. Payload: `{ sessionId,
@@ -1746,7 +1750,8 @@ If `agent_message_update` appears in WS frames but UI is empty:
 
 If only `stats` or `new_log` arrives:
 - The agent likely failed before streaming.
-- Check for `Chat_step failed` log in the WebUI timeline.
+- Check the timeline for "An unexpected error ended this turn" and the service log for
+  `Error during chat step`, which names the chat and the error.
 
 ### 3b) A reply followed by "Model health: no tool ran ..."
 
@@ -1767,7 +1772,7 @@ If the tool card expands but the panel does not open:
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
-| `Chat_step failed ... charmap` | Windows console encoding | Set `PYTHONIOENCODING=utf-8` and reconfigure stdout/stderr |
+| `Error during chat step ... charmap` in the service log | Windows console encoding | Set `PYTHONIOENCODING=utf-8` and reconfigure stdout/stderr |
 | `LLM Call Failed: HTTPConnectionPool(127.0.0.1:8080)` | Backend not running or duplicate server start | Restart tray; ensure only one `llama-server` is running |
 | Chat stuck after `calling_8080` (no `QUEUE_CHAT_END`) | Local server stopped sending stream data | Agent now times out after 5 min and ends the step. If it keeps happening, check model load and RAM; see **Local Server: Request Timeouts** in `docs/llm/API_INTEGRATION.md`. |
 | Prompt is processed (`QUEUE_CHAT_END`) but Web UI shows only loader/no live answer | Stale `_server_loop` in `web_interface` (pushes are dropped with `PUSH_DROP _server_loop is NOT RUNNING`) | `WebInterfaceManager.connect()` re-binds to the active loop, invalid loop refs are auto-cleared, and a HTTP fallback push path is used when no loop is available. Subprocess bridge events are also posted to the internal non-SSL API channel (`127.0.0.1:8005`) when TLS is enabled. When that fallback's connect fails (no web server), the local API counts as down for 10 s (the instance `LOCAL_API_DOWN` in `vaf/harness/web_interface.py`, an `OutageMemory` from `vaf/core/outage.py`) and events are dropped without a dial, logged `PUSH_DROP local API down, not dialed`. The CLI heartbeat still dials every 5 s and reports what it finds, so a heartbeat that gets through ends the pause early. Only the live view is affected: results arrive through the runner's queue drain. |

@@ -714,22 +714,29 @@ def _run_branches(path: Path, start: str, end: str, frames, known: str, more: st
 # What the page's two branches read; everything else they touch is recorded.
 _PAGE_KNOWN = """(() => {
   const state = {loading: {current: {"A": {isGenerating: true}, "B": {isGenerating: true}}},
-                 ended: {current: {}}, sounds: 0, box: "", notices: []};
+                 ended: {current: {}}, sounds: 0, box: "", notices: [], delays: [], autoSent: []};
   const turns = new m.ChatTurns(), box = {current: ""}, room = {current: null};
   const images = {current: []};
   const page = {state, sessionLoadingStates: state.loading, lastEndedTurnRef: state.ended,
     // What the person and other frames do in between.
-    acts: {send: (f) => { turns.sent(f.sessionId, f.id, f.text); box.current = state.box = ""; },
+    acts: {send: (f) => { turns.sent(f.sessionId, f.id, f.text, !!f.images); box.current = state.box = ""; },
            type: (f) => { box.current = state.box = f.text; },
            stage: () => { images.current = [{id: "i"}]; },
            room: (f) => { room.current = f.open ? {} : null; if (!f.open) page.land(); },
            stream: (f) => turns.frame("agent_message_update", f.sessionId, f.turnId),
            open: (f) => { turns.opened(f.sessionId, f.active, new Set(f.turns)); page.land(); }},
     chatTurnsRef: {current: turns}, restoreDropped: m.restoreDropped, roomViewRef: room,
+    holdsRestored: m.holdsRestored, historyMessage: m.historyMessage,
+    // A dictation spoken in the open view: its text is sent on its own after the pause.
+    sttViewsRef: {current: {shift: () => ({})}}, openView: () => ({}), dictationLanding: () => "send",
+    sameView: () => true, pendingSttSendRef: {current: null},
+    sendMessageRef: {current: (_e, text) => { state.autoSent.push(text); }},
     inputValueRef: box, restoredTextRef: {current: null}, insertedSelectionsRef: {current: []},
-    setInput: (t) => { state.box = t; }, setDroppedNotice: (n) => { state.notices.push(n); },
+    setInput: (t) => { box.current = state.box = t; },
+    setDroppedNotice: (n) => { state.notices.push(n); },
     attachedImagesRef: images, droppedNoticeTimerRef: {current: null},
-    setTimeout: () => 1, clearTimeout: () => undefined,
+    setTimeout: (fn, ms) => { state.delays.push(ms); if (ms === 500) fn(); return 1; },
+    clearTimeout: () => undefined,
     currentSessionIdRef: {current: "A"}, console,
     messagesRef: {current: [{role: "assistant", content: "Shall I go on?"}]},
     parseThinkBlocks: (t) => ({answer: String(t)}),
@@ -746,19 +753,47 @@ _PAGE_BRANCHES = ("else if (data.type === 'message_complete') {",
                   "else if (data.type === 'session_delete_result') {")
 
 
+def _body(src, start, end):
+    """The statements of one `else if` branch."""
+    branch = _between(src, start, end)
+    return branch[branch.index("{") + 1:branch.rindex("}")]
+
+
 def _page_frames_run(frames):
-    """The branches with the page's own `landDropped`, which they call."""
-    land = _between(_page(), "    const landDropped = () => {", "\n    };\n") + "\n    };\n"
-    return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _PAGE_KNOWN, more=land)
+    """The page's own code on `frames`: the branches above, the refusal of a message (`error`),
+    a dictation (`stt_result`), what `history_update` does for the dropped messages (a frame of
+    the type `history`), and the two functions they call."""
+    src = _page()
+    helpers = _between(src, "    const releaseChat = (chatId: string) => {", "    // Stats state")
+    error = _between(src, "const answers = data.command as ClientFrameType | undefined;",
+                     "// A refused or failed artifact save")
+    dictation = _body(src, "else if (data.type === 'stt_result') {",
+                      "else if (data.type === 'stt_error') {")
+    history = _between(src, "const serverMsgs: Array<", "// Best practice for reload/network stability")
+    more = (helpers + f"function onError(data: any) {{ {error} }}\n"
+            + f"function onDictation(data: any) {{ {dictation} }}\n"
+            + f"function onHistory(data: any) {{ const isActive = !!data.isActive; {history} }}\n"
+            + "function route(data: any) { return data.type === 'error' ? onError(data)"
+              " : data.type === 'stt_result' ? onDictation(data)"
+              " : data.type === 'history' ? onHistory(data) : handle(data); }\n")
+    return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _PAGE_KNOWN, more=more)
+
+
+def _notices(out):
+    """The notices, as short words."""
+    return [" ".join(filter(None, ("refused" if n["refused"] else "",
+                                   "restored" if n["restored"] else "send_again",
+                                   "images" if n["images"] else "")))
+            for n in out["state"]["notices"]]
 
 
 def _left(sid, turn, dropped=True):
     return {"type": "turn_left_queue", "sessionId": sid, "turnId": turn, "dropped": dropped}
 
 
-def _sent(sid, turn, text):
+def _sent(sid, turn, text, images=False):
     """This tab sends a message and the server answers it with its turn."""
-    return [{"type": "send", "sessionId": sid, "id": f"id-{turn}", "text": text},
+    return [{"type": "send", "sessionId": sid, "id": f"id-{turn}", "text": text, "images": images},
             {"type": "chat_queued", "sessionId": sid, "client_id": f"id-{turn}", "turnId": turn}]
 
 
@@ -784,7 +819,7 @@ def test_a_dropped_turn_clears_what_waited_and_says_so():
     assert here == [["clearChatWait", "A"], ["setLoading", False], ["setIsGenerating", False]]
     state = out["state"]
     assert state["loading"]["current"] == {"A": _QUIET, "B": _QUIET}
-    assert state["notices"] == ["send_again"] and state["box"] == ""
+    assert _notices(out) == ["send_again"] and state["box"] == ""
     assert state["sounds"] == 0 and "sent" not in state
 
 
@@ -814,7 +849,7 @@ def test_the_dropped_text_goes_back_into_an_empty_box():
                             *_sent("A", "t3", "third"), _left("A", "t1", dropped=False),
                             _left("A", "t2"), _left("A", "t3")])
     assert out["state"]["box"] == "second\nline\n\nthird"
-    assert out["state"]["notices"] == ["restored", "restored"]
+    assert _notices(out) == ["restored", "restored"]
 
 
 @pytest.mark.parametrize("between", ["typed", "typed after the first came back", "an image"])
@@ -827,15 +862,15 @@ def test_the_dropped_text_never_touches_what_the_person_writes(between):
     if between == "typed":
         out = _page_frames_run([*frames, typed, _left("A", "t1"), _left("A", "t2")])
         assert out["state"]["box"] == "my own words"
-        assert out["state"]["notices"] == ["send_again", "send_again"]
+        assert _notices(out) == ["send_again", "send_again"]
     elif between == "an image":
         out = _page_frames_run([*frames, {"type": "stage"}, _left("A", "t1")])
-        assert out["state"]["box"] == "" and out["state"]["notices"] == ["send_again"]
+        assert out["state"]["box"] == "" and _notices(out) == ["send_again"]
     else:
         edited = {"type": "type", "text": "one, but better"}
         out = _page_frames_run([*frames, _left("A", "t1"), edited, _left("A", "t2")])
         assert out["state"]["box"] == "one, but better"
-        assert out["state"]["notices"] == ["restored", "send_again"]
+        assert _notices(out) == ["restored", "send_again"]
 
 
 def test_a_drop_behind_an_open_room_waits_for_the_chat():
@@ -847,7 +882,7 @@ def test_a_drop_behind_an_open_room_waits_for_the_chat():
     assert held["state"]["box"] == "" and held["state"]["notices"] == []
     back = _page_frames_run([*_sent("A", "t1", "for the chat"), room, _left("A", "t1"),
                              {"type": "room", "open": False}])
-    assert back["state"]["box"] == "for the chat" and back["state"]["notices"] == ["restored"]
+    assert back["state"]["box"] == "for the chat" and _notices(back) == ["restored"]
 
 
 def test_a_drop_while_another_chat_was_open_is_found_on_return():
@@ -860,7 +895,7 @@ def test_a_drop_while_another_chat_was_open_is_found_on_return():
         return {"type": "open", "sessionId": "A", "active": active, "turns": turns}
     sent = [*_sent("A", "t1", "ran"), *_sent("A", "t2", "lost")]
     out = _page_frames_run([*sent, _back(False, ["t1"])])
-    assert out["state"]["box"] == "lost" and out["state"]["notices"] == ["restored"]
+    assert out["state"]["box"] == "lost" and _notices(out) == ["restored"]
     out = _page_frames_run([*sent, _back(True, ["t1"]), _end("A", "t1", "Done.")])
     assert out["state"]["box"] == "" and out["state"]["notices"] == []
     assert ["setIsGenerating", False] in out["calls"][5]
@@ -884,10 +919,12 @@ def test_the_end_of_one_turn_is_not_the_end_of_the_next_message():
     assert _set(out["calls"][6]) == done
     assert out["state"]["loading"]["current"]["A"] == _QUIET
     turns = """(() => { const t = new m.ChatTurns();
-        t.sent('A', 'x', 'refused'); t.sent('A', 'y', 'taken'); t.refused(); t.answered('y', 't9');
+        t.sent('A', 'x', 'refused'); t.sent('A', 'y', 'taken'); const at = t.refused(); t.answered('y', 't9');
         const waits = t.waits('A'); t.left('A', 't9', true);
-        return [waits, t.waits('A'), t.takeDropped('A'), t.takeDropped('A') ?? null]; })()"""
-    assert _run(LIVE, turns) == [True, False, {"texts": ["taken"]}, None]
+        return [at, waits, t.waits('A'), t.takeDropped('A'), t.takeDropped('A') ?? null]; })()"""
+    assert _run(LIVE, turns) == ["A", True, False,
+                                 {"texts": ["refused", "taken"], "images": False, "refused": False},
+                                 None]
 
 
 def test_a_turn_that_left_without_naming_its_end_frees_the_chat():
@@ -902,14 +939,125 @@ def test_a_turn_that_left_without_naming_its_end_frees_the_chat():
     assert out["state"]["notices"] == [] and out["state"]["box"] == ""
 
 
+_REFUSED = {"type": "error", "command": "chat", "code": "access_denied"}
+
+
+def _shown(calls):
+    return [c for c in calls if c[0] in ("setLoading", "setIsGenerating")]
+
+
+def test_a_refused_message_releases_its_chat_and_comes_back():
+    """The server did not take a message: no turn will end it, so the loader and the stop
+    button that `sendMessage` set go, the box is free again and holds the text, and the notice
+    says that VAF did not take it. While another turn is seen running they stay. A refusal of
+    something else changes nothing. MEASURED BEFORE: the composer stayed disabled. MUTATIONS:
+    do not release - red; release whatever runs - red; do not give the text back - red."""
+    send = {"type": "send", "sessionId": "A", "id": "x", "text": "hello", "images": False}
+    out = _page_frames_run([send, _REFUSED])
+    assert _shown(out["calls"][1]) == [["setLoading", False], ["setIsGenerating", False]]
+    assert out["state"]["loading"]["current"]["A"] == _QUIET
+    assert out["state"]["box"] == "hello" and _notices(out) == ["refused restored"]
+    out = _page_frames_run([{"type": "stream", "sessionId": "A", "turnId": "t1"}, send, _REFUSED])
+    assert _shown(out["calls"][2]) == [] and _notices(out) == ["refused restored"]
+    out = _page_frames_run([send, {**_REFUSED, "command": "load_session"}])
+    assert out["calls"][1] == [] and _notices(out) == []
+
+
+def test_a_late_end_leaves_the_turn_that_runs_now():
+    """A replayed frame can arrive behind newer live ones: the end of a turn that left, or that
+    ended already, comes while the next turn streams. That turn keeps its stop button and its
+    running step, and its own end takes them. MUTATION: end whatever runs - red."""
+    stream = {"type": "stream", "sessionId": "A", "turnId": "t2"}
+    for before in (_left("A", "t1", dropped=False), _end("A", "t1", "Done.")):
+        out = _page_frames_run([before, stream, _end("A", "t1", ""), _end("A", "t2", "Yes.")])
+        assert _shown(out["calls"][2]) == [["setLoading", False], ["setIsGenerating", True]]
+        assert not [c for c in out["calls"][2] if c[0] in ("setMessages", "clearChatWait")]
+        assert _shown(out["calls"][3]) == [["setLoading", False], ["setIsGenerating", False]]
+
+
+def _history(active, turns, live=True):
+    frame = {"type": "history", "sessionId": "A", "isActive": active, "messages": [
+        {"role": "user", "content": "q", "turnId": turn} for turn in turns]}
+    return {**frame, "live": active} if live else frame
+
+
+def test_a_missed_departure_is_forgotten_when_the_chat_is_opened():
+    """A turn was seen running, and it left while another chat was on screen, which only the
+    connections showing its chat are told. Back in the chat, the replay names the turn that
+    runs now; the old one holds no stop button. MUTATION: keep the turn seen running when an
+    active chat is opened - red."""
+    gone, waits = {"type": "stream", "sessionId": "A", "turnId": "t1"}, _left("A", "t2")
+    out = _page_frames_run([gone, _history(True, ["t2"]), waits])
+    assert _shown(out["calls"][2]) == [["setLoading", False], ["setIsGenerating", False]]
+    replayed = {"type": "stream", "sessionId": "A", "turnId": "t3"}
+    out = _page_frames_run([gone, _history(True, ["t2", "t3"]), replayed, waits])
+    assert _shown(out["calls"][3]) == []
+
+
+def test_an_old_picture_of_the_chat_drops_no_new_message():
+    """Two pictures say that nothing runs although a message was just sent: the answer to this
+    tab's own load, built before the server read the message (it has not answered it), and a
+    repaint for every tab, built before the message was queued and sent after it was
+    answered. Neither gives the text back or says that it was dropped; the answer to a load
+    that comes after the message does. MUTATIONS: settle an unanswered message - red; settle
+    from a repaint - red."""
+    send, answer = _sent("A", "t1", "just sent")
+    out = _page_frames_run([send, _history(False, []), answer])
+    assert _notices(out) == [] and out["state"]["box"] == ""
+    out = _page_frames_run([send, answer, _history(False, [], live=False)])
+    assert _notices(out) == [] and out["state"]["box"] == ""
+    out = _page_frames_run([send, answer, _history(False, [])])
+    assert _notices(out) == ["restored"] and out["state"]["box"] == "just sent"
+
+
+def test_the_notice_says_when_images_were_lost_and_stays_long_enough():
+    """Images that went with a message do not come back, and the notice says so. Text that is
+    back in the box is enough to see for eight seconds; a loss stays twelve. MUTATIONS: forget
+    the images - red; one delay for both - red; another delay - red."""
+    def _run_one(images, typed=False):
+        between = [{"type": "type", "text": "mine"}] if typed else []
+        out = _page_frames_run([*_sent("A", "t1", "look", images=images), *between,
+                                _left("A", "t1")])
+        return _notices(out), out["state"]["delays"]
+    assert _run_one(False) == (["restored"], [8000])
+    assert _run_one(True) == (["restored images"], [12000])
+    assert _run_one(False, typed=True) == (["send_again"], [12000])
+    src = _page()
+    shown = _between(src, "{droppedNotice && !roomView && (", "</ComposerNotice>")
+    for key in ("messageRefused", "droppedMessages", "droppedTextRestored", "droppedSendAgain"):
+        assert f"'{key}'" in shown
+    assert "{droppedNotice.images && <span>{tMain('droppedImagesLost')}</span>}" in shown
+
+
+def test_two_drops_told_at_once_are_joined_by_a_blank_line():
+    """Both are collected behind an open room and land together. MUTATION: join them without
+    the blank line - red."""
+    out = _page_frames_run([*_sent("A", "t1", "one"), *_sent("A", "t2", "two"),
+                            {"type": "room", "open": True}, _left("A", "t1"), _left("A", "t2"),
+                            {"type": "room", "open": False}])
+    assert out["state"]["box"] == "one\n\ntwo" and _notices(out) == ["restored"]
+
+
+def test_a_dictation_never_sends_a_message_that_came_back():
+    """A dictation is sent on its own after a pause. Behind a text that came back it only joins
+    the box, also the next segment: the old message goes out by the person's own press. In a
+    box of the person's own it is sent as before. MUTATION: send it whatever the box holds -
+    red."""
+    said = [{"type": "stt_result", "text": "and also"}, {"type": "stt_result", "text": "this"}]
+    out = _page_frames_run([*_sent("A", "t1", "old"), _left("A", "t1"), *said])
+    assert out["state"]["autoSent"] == [] and out["state"]["box"] == "old and also this"
+    out = _page_frames_run([{"type": "type", "text": "mine"}, *said])
+    assert out["state"]["autoSent"] == ["mine and also", "mine and also this"]
+
+
 def test_the_wiring_of_the_messages_ids():
     """Every `chat` the page sends is named, the answers and refusals reach the bookkeeping, and
     a closed socket forgets it. MUTATION: send one without `client_id` - red."""
     src = _page()
     sends = src.count("type: 'chat',")
     assert sends == 3 and src.count("client_id: nameMessage(") == sends
-    assert "chatTurnsRef.current.sent(chatId, clientId, text);" in src
-    assert "if (answers === 'chat') chatTurnsRef.current.refused();" in src
+    assert "chatTurnsRef.current.sent(chatId, clientId, text, images);" in src
+    assert "client_id: nameMessage(currentSessionId, textToSend, imagesToSend.length > 0)," in src
     closed = _between(src, "const forgetSocketAnswers = () => {", "const droppedSave")
     assert "chatTurnsRef.current.clear();" in closed
     hist = _between(src, "else if (data.type === 'history_update')", "if (!isActive && !hadLocalGenerating)")
@@ -965,11 +1113,14 @@ def test_a_live_call_says_that_its_task_was_dropped():
     branch = ("else if (data.type === 'turn_left_queue') {",
               "else if (data.type === 'agent_message_append' && data.role !== 'user') {")
     busy = {"mainTask": "book a table", "mainTurnId": "t1"}
-    kept = _run_branches(CALL, *branch, [_left("B", "t1"), _left("A", "t1", dropped=False),
-                                         _left("A", "t2")], _CALL_KNOWN)
+    kept = _run_branches(CALL, *branch, [_left("B", "t1"), _left("A", "t2", dropped=False),
+                                         _left("A", "t3")], _CALL_KNOWN)
     assert kept == {"calls": [[], [], []], "state": busy}
+    # The task's own turn left without an end that named it: nothing waits, nothing is said.
+    ran = _run_branches(CALL, *branch, [_left("A", "t1", dropped=False)], _CALL_KNOWN)
+    assert ran == {"calls": [[]], "state": {"mainTask": "", "mainTurnId": ""}}
     gone = _run_branches(CALL, *branch, [_left("A", "t1")], _CALL_KNOWN)
-    assert gone == {"calls": [[["speakServerText", "taskDropped"]]],
+    assert gone == {"calls": [[["speakTaskDropped"]]],
                     "state": {"mainTask": "", "mainTurnId": ""}}
 
 
@@ -994,11 +1145,122 @@ def test_a_task_that_ended_before_its_reply_was_spoken(left):
     # The reply's branch runs as a function of its own, behind the frames of the other branch.
     out = _run_branches(CALL, *branch, frames, known, more=more + (
         "function route(data: any) { return data.type === 'reply' ? onReply(data) : handle(data); }\n"))
-    said = [c for calls in out["calls"] for c in calls if c[0] == "speakServerText"]
-    assert said == ([["speakServerText", "taskDropped"]] if left else [])
+    said = [c for calls in out["calls"] for c in calls if c[0] == "speakTaskDropped"]
+    assert said == ([["speakTaskDropped"]] if left else [])
     waits = {"mainTask": "call the hotel", "mainTurnId": "t7"}
     assert {k: out["state"][k] for k in waits} == (waits if left is None
                                                    else {"mainTask": "", "mainTurnId": ""})
+
+
+# The call's listen loop, its speech lane and its frames, with a recorder, a player and timers
+# that the test moves.
+_LOOP_KNOWN = """(() => {
+  const state = {mainTask: "", mainTurnId: "", recorders: 0, asked: [], played: 0};
+  let timers = [], done = null;
+  const live = new Set();
+  class MediaRecorder {
+    static isTypeSupported() { return true; }
+    constructor() { this.state = "inactive"; state.recorders += 1; }
+    start() { this.state = "recording"; live.add(this); }
+    stop() { this.state = "inactive"; live.delete(this); if (this.onstop) this.onstop(); } }
+  class AudioContext {
+    constructor() { this.sampleRate = 48000; }
+    createMediaStreamSource() { return {connect() {}}; }
+    createAnalyser() { return {frequencyBinCount: 128}; }
+    close() {} }
+  return {state, MediaRecorder, AudioContext, useCallback: (f) => f, t: (k) => k, sessionId: "A",
+    ws: {send: (m) => state.asked.push(JSON.parse(m).text)}, sanitizeForSpeech: (x) => x,
+    stopFlag: {current: false}, streamRef: {current: {}}, recorderRef: {current: null},
+    holdLoopRef: {current: false}, discardNextRef: {current: false}, pendingTts: {current: null},
+    lastSpokenRef: {current: {text: "", at: 0}}, agentAudioRef: {current: {pause() {}}},
+    timeouts: {current: []}, callSessionRef: {current: "A"}, leftTurnsRef: {current: new Map()},
+    setTimeout: () => 1, clearTimeout: () => undefined, requestAnimationFrame: () => 1,
+    later: (f) => { timers.push(f); }, console,
+    playAgentAudio: (_b, f) => { state.played += 1; done = f; },
+    acts: {timers: () => { const due = timers; timers = []; due.forEach(f => f());
+                           state.live = live.size; },
+           heard: () => { const f = done; done = null; f(); }},
+    useVoiceCallStore: {getState: () => ({mainTask: state.mainTask, mainTurnId: state.mainTurnId,
+      set: (v) => Object.assign(state, v)})}};
+})()"""
+
+
+def _call_run(frames):
+    """The call's own listen loop and speech lane, and its reply, speech, end and departure
+    branches, on `frames`."""
+    src = CALL.read_text(encoding="utf-8")
+    loop = _between(src, "    const listenLoop = useCallback(() => {", "    // WS replies for the call")
+    reply = _body(src, "if (data.type === 'voice_call_reply') {",
+                  "else if (data.type === 'voice_call_started') {")
+    more = (loop + f"function onReply(data: any) {{ {reply} }}\n"
+            "function route(data: any) { return data.type === 'voice_call_reply' ? onReply(data)"
+            " : handle(data); }\n")
+    return _run_branches(CALL, "else if (data.type === 'speaker_enroll_tts') {",
+                         "else if (data.type === 'agent_message_append' && data.role !== 'user') {",
+                         frames, _LOOP_KNOWN, more=more)
+
+
+_TASK = {"type": "voice_call_reply", "reply": "I will do it.", "audio": "b64",
+         "delegated": "call the hotel", "delegatedTurnId": "t7"}
+_VOICE = {"type": "speaker_enroll_tts", "audio": "b64"}
+_NO_VOICE = {"type": "speaker_enroll_tts", "audio": None}
+_HEARD, _TIMERS = {"type": "heard"}, {"type": "timers"}
+
+
+def test_one_recorder_and_one_resume_around_an_announcement():
+    """The task is dropped while the call still says that it takes it on. The end of that reply
+    schedules the listen loop, and the announcement starts before the timer fires: the timer
+    starts no recorder, the end of the announcement does, and a second timer finds it. A reply
+    without a drop resumes once. MUTATIONS: start whatever is being read out - red; start beside
+    a live recorder - red."""
+    out = _call_run([_TASK, _left("A", "t7"), _HEARD, _VOICE, _TIMERS])
+    assert out["state"]["asked"] == ["taskDropped"] and out["state"]["played"] == 2
+    assert out["state"]["recorders"] == 0, "a recorder ran while the announcement was read out"
+    out = _call_run([_TASK, _left("A", "t7"), _HEARD, _VOICE, _TIMERS, _HEARD, _TIMERS])
+    assert (out["state"]["recorders"], out["state"]["live"]) == (1, 1)
+    out = _call_run([_TASK, _HEARD, _TIMERS, {**_TASK, "audio": None, "delegated": None}, _TIMERS])
+    assert (out["state"]["recorders"], out["state"]["live"]) == (1, 1)
+
+
+def test_a_second_attempt_says_the_same():
+    """The announcement got no voice: the second attempt says again that the task was dropped,
+    never that it is done; for a result that got none it still says that one is there.
+    MUTATION: one fallback for both - red."""
+    out = _call_run([_TASK, _left("A", "t7"), _NO_VOICE])
+    assert out["state"]["asked"] == ["taskDropped", "taskDropped"]
+    out = _call_run([_end("A", "t9", "The hotel is booked."), _NO_VOICE])
+    assert out["state"]["asked"] == ["The hotel is booked.", "resultReady"]
+
+
+def test_another_turns_end_does_not_end_the_calls_task():
+    """Another turn of the chat ends while the task still waits: it is read out, and the call
+    still knows its task, so its drop is said; the task's own end ends the waiting, and so does
+    any end when the task's turn is not known. MUTATION: clear the task on every end - red."""
+    other = _end("A", "t1", "Something else.")
+    out = _call_run([_TASK, other])
+    assert out["state"]["asked"] == ["Something else."]
+    assert out["state"]["mainTurnId"] == "t7"
+    assert _call_run([_TASK, other, _left("A", "t7")])["state"]["asked"][-1] == "taskDropped"
+    assert _call_run([_TASK, _end("A", "t7", "Booked.")])["state"]["mainTask"] == ""
+    unnamed = {key: value for key, value in _TASK.items() if key != "delegatedTurnId"}
+    assert _call_run([unnamed, other])["state"]["mainTask"] == ""
+
+
+def test_a_second_dropped_task_leaves_the_call_listening():
+    """The same line is not said twice in a row, and then nothing else would restart the listen
+    loop after the reply. MUTATION: rely on the line that was not said - red."""
+    out = _call_run([_left("A", "t7"), _TASK, _HEARD, _VOICE, _HEARD, _TIMERS,
+                     _left("A", "t8"), {**_TASK, "delegatedTurnId": "t8"}, _HEARD, _TIMERS])
+    assert out["state"]["asked"] == ["taskDropped"]
+    assert out["state"]["live"] == 1
+
+
+def test_a_new_call_starts_with_the_loop_free():
+    """A call that ended while something was read out leaves no hold for the next one, whose
+    listen loop would never start. MUTATION: keep the hold - red."""
+    start = _between(CALL.read_text(encoding="utf-8"), "    // Call start / teardown",
+                     "getUserMedia(")
+    assert "holdLoopRef.current = false;" in start and "pendingTts.current = null;" in start
 
 
 def test_a_deleted_chat_keeps_no_running_flag():

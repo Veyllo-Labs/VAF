@@ -399,21 +399,31 @@ def _send_turn_error_reply(task, error, contact=None) -> None:
         pass
 
 
+# What a chat reads when its turn ended with an error nobody foresaw. Neutral on purpose: the
+# error can come after the answer was sent. The error's own text goes to the log only, it can
+# name paths and internals.
+_UNEXPECTED_ERROR_LINE = ("An unexpected error ended this turn. If its answer is missing, send the "
+                          "message again; the details are in VAF's log.")
+
+
 def answer_failed_load(task, error, contact=None) -> None:
     """Close a chat turn whose chat could not be loaded, the way a turn that raised is closed.
 
     The turn does not run. The agent holds no chat after a failed load
     (`Agent.load_session_context` fails closed): no history to answer from, and no chat
     to store the exchange in. Storing it anyway could replace a chat file that did not
-    load because it could not be read, which is still recoverable. The web UI gets the
-    error in the chat's timeline and its turn closed; a messenger gets the usual failure
+    load because it could not be read, which is still recoverable. The web UI gets a plain
+    line in the chat's timeline (the error itself is in the log, the caller prints it) and its
+    turn closed; a messenger gets the usual failure
     reply (`_send_turn_error_reply`, the fixed sentence for a contact, in the language on
     `contact`, the record the turn was bound with, which is resolved before the load).
     The turn's close is an event of no agent (the agent holds no chat to stamp it with), so the
     process's listeners hear it. Never raises."""
     try:
         narrate_failed_turn(task.session_id,
-                            f"The chat could not be loaded for session {task.session_id}: {error}")
+                            "This message was not answered: the chat could not be opened. It is "
+                            "left as it is. Open another chat, or restore this one from a "
+                            "backup; the details are in VAF's log.")
     except Exception:
         pass
     _send_turn_error_reply(task, error, contact=contact)
@@ -3904,12 +3914,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                 f.write(f"{_dt.now().isoformat()} QUEUE_CHAT_FAIL session_id={task.session_id} duration_sec={_duration:.1f} error={repr(err_preview)}\n")
                     except Exception:
                         pass
-                    print(f"[Headless] Error during chat step: {e}")
+                    print(f"[Headless] Error during chat step for session {task.session_id}: {e}")
                     traceback.print_exc()
-                    # One line for the chat and the terminal; the stack trace is in the
-                    # service log once, from print_exc above.
-                    narrate("System", f"Chat_step failed for session {task.session_id}: {e}",
-                            "error", session_id=task.session_id)
+                    # One line for the chat and the terminal; the error and its stack trace are
+                    # in the service log once, from the two lines above.
+                    narrate("System", _UNEXPECTED_ERROR_LINE, "error",
+                            session_id=task.session_id)
                     try:
                         # Close the turn for the browser: without this, a failed
                         # chat_step leaves the stop button and loader armed until
@@ -4687,11 +4697,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
             # A chat turn that got here never reached an exit of its own: its chat would wait
             # for an end, and stay in flight until this worker asked for the next task.
             if taken is not None and not getattr(taken, "left_queue", False):
-                # Neutral on purpose: the error can come after the answer was sent. Its own
-                # text stays in the log line above, it can name paths and internals.
-                _close_unrun_turn(taken, "An unexpected error ended this turn. If its answer is "
-                                         "missing, send the message again; the details are in "
-                                         "VAF's log.")
+                _close_unrun_turn(taken, _UNEXPECTED_ERROR_LINE)
                 try:
                     tq.task_done(task=taken)
                 except Exception as _done_err:

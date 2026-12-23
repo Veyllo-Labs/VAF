@@ -299,7 +299,11 @@ speaker_ok=... text=... -> reply_len=... delegate=...`).
    `message_complete`: its own `turn_left_queue` with `dropped`, told by the
    turn the reply named (`delegatedTurnId`), clears the waiting task and the
    agent says that it was dropped (`voiceCall.taskDropped`), since it had said
-   it would do it. Another message of the chat that is dropped changes nothing.
+   it would do it; a second attempt after a TTS failure says the same line.
+   Another message of the chat that is dropped or ends changes nothing for the
+   task: its result is spoken, and the task stays pending until its own turn
+   ends. While something is read out no listen timer starts a recorder
+   (`holdLoopRef`), and only one recorder runs at a time.
 6. **Mute is real mute.** The audio track is disabled while muted (the
    recorder captures silence), toggling discards the in-flight utterance, and
    unmuting opens a 400 ms grace window that swallows the toggle click. A

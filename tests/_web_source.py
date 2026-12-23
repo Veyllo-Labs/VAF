@@ -271,10 +271,11 @@ def _scan(src: str, *, blank_literals: bool) -> str:
 # name, a lower-case word a render branch draws, a template tail.
 #
 # Named limits, each a shape no window that adopts the scan carries:
-# - JSX text holding `===`, `!==`, `&&` or `||`, an attribute run (`word=` before a quote or a
-#   brace), or starting with a declaration (`const x =`, `let {`) or `return (`, reads as code,
-#   because the `>`/`}` lookbehind also meets code there; prose holding the words "return",
-#   "let" or "const", or starting with `:`, `?` or `)` after a tag, is read;
+# - JSX text holding `===`, `!==`, `&&`, `||` or ` ? ` (a question mark with a space on each
+#   side), an attribute run (`word=` before a quote or a brace), or starting with a declaration
+#   (`const x =`, `let {`) or `return (`, reads as code, because the `>`/`}` lookbehind also
+#   meets code there; prose holding the words "return", "let" or "const", or starting with `:`,
+#   `?` or `)` after a tag, is read;
 # - an attribute in `_CODE_ATTRIBUTES` is never read (an unknown attribute is, so the set fails
 #   safe);
 # - a lower-case single word outside a render branch (a table value, a helper's return) reads
@@ -286,12 +287,17 @@ _ENTITIES = {"&quot;": '"', "&apos;": "'", "&amp;": "&", "&rarr;": "\u2192", "&n
 # character, and the text after an expression such as an icon ternary.
 _JSX_TEXT = re.compile(r"(?<=[>}])([^<>{}]+)(?=[<{])")
 # What JSX text never holds and code does where the lookbehind above meets it: a comparison
-# (`p.id === a.provider`), a condition (`0 && n.length`, `opt || Cloud`), the attribute run after a
-# `{...}` attribute (`className=`), and a callback body that starts with a declaration or its
-# `return (`. Each alternative is the one that holds a code shape of the six files that adopt the
-# scan; prose is never dropped for a word it shares with code.
+# (`p.id === a.provider`), a condition (`0 && n.length`, `opt || Cloud`), the `?` of a ternary
+# after a comparison's `>` (`items.length > 0 ? t('found', ...)`: a question mark with a space
+# on each side, which English and German prose never write; measured over every web .tsx, all
+# 328 readings that hold one are code), the attribute run after a `{...}` attribute
+# (`className=`), and a callback body that starts with a declaration or its `return (`. Each
+# alternative is the one that holds a code shape of the files that adopt the scan; prose is never
+# dropped for a word it shares with code. The text is whitespace-collapsed first, so prose after
+# an inline element (`<b>Ready</b>? Click`, read as "? Click") is still read.
 _CODE_SHAPE = re.compile(
-    r"[=!]==|&&|\|\||[\w-]+=\s*(?:[\"'{`]|$)|^[\s;]*(?:const|let|var)\s+(?:[\w$]+\s*=|[{\[])|^[\s;]*return\s*\("
+    r"[=!]==|&&|\|\||\s\?\s|[\w-]+=\s*(?:[\"'{`]|$)|^[\s;]*(?:const|let|var)\s+(?:[\w$]+\s*=|[{\[])"
+    r"|^[\s;]*return\s*\("
 )
 _LETTER = re.compile(r"[^\W\d_]")
 _STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
@@ -487,8 +493,12 @@ def keys_not_drawn(src, namespace_keys, handler_only=(), header_key=None):
 
 _COPY_ATTRIBUTE = re.compile(r'\b(?:placeholder|title|aria-label)="([^"]*)"')
 _WORD = re.compile(r"[A-Za-z]{4,}")
-# A placeholder, a rich tag and an identifier (`my_tool`) are no words of the sentence.
-_NOT_A_WORD = re.compile(r"\{\w+\}|</?\w+>|\b\w*_\w*\b")
+# A placeholder, a rich tag, an identifier (`my_tool`) and the frame of an ICU plural or select
+# (`{count, plural, one {` ... `other {`) are no words of the sentence.
+_NOT_A_WORD = re.compile(
+    r"\{\w+\}|</?\w+>|\b\w*_\w*\b"
+    r"|\{\w+,\s*(?:plural|selectordinal|select)\s*,|(?:\b(?:zero|one|two|few|many|other)|=\d+)\s*\{"
+)
 
 
 def reader_text(markup: str) -> str:
@@ -529,8 +539,8 @@ def values_left_in_english(values: dict, english: dict, words: set[str], same_va
 # Two node scripts for the i18n tests that render a window or format its catalogue with the
 # web's own packages (TypeScript, React, use-intl), run as `node -e <script> <web dir> ...`.
 # They live here once, so every test that renders with a catalogue transpiles and translates
-# the same way (the Cloud setup window, the tool cards, the skill and workflow editors, the
-# visibility picker and the custom tool editor). A test that uses them skips without node or
+# the same way (the Cloud setup window and dashboard, the tool cards, the skill and workflow
+# editors, the visibility picker and the custom tool editor). A test that uses them skips without node or
 # web/node_modules/typescript. Named boundary: 18 test files still transpile a module in node
 # with a hand-copied loader of their own. Sixteen do not use these scripts at all (three of
 # them render with React, without a catalogue, the rest run a plain module); the Cloud and tool
@@ -582,6 +592,37 @@ function translatorStubs(locale, messages) {
       onError: (e) => intlErrors.push(String(e.message || e))}),
     useLocale: () => locale,
   };
+}
+"""
+
+# Appended after `NODE_RENDER_PRELUDE` by a test that draws a window in states its handlers
+# reach (a popup open, a search answered). Defines `reactStub`, the `react` module to hand the
+# component as its stub, and `draw(C, props, states)`, which renders `C` with `props` and answers
+# the Nth `useState` call of that render with a chosen value: `states` maps N to `[start,
+# value]`. A call whose start value is not `start`, or a chosen call the render never reaches,
+# throws, so a reordered or changed state fails the render loudly instead of drawing another
+# state. Used by the visibility picker's and the Cloud dashboard's render tests.
+NODE_STATE_STUB = r"""
+let call = 0, chosen = {};
+const reactStub = Object.assign({}, React, {
+  useState(init) {
+    const at = call++;
+    const start = typeof init === 'function' ? init() : init;
+    if (!(at in chosen)) return [start, () => {}];
+    const [expected, value] = chosen[at];
+    if (JSON.stringify(start) !== JSON.stringify(expected)) {
+      throw new Error('useState #' + at + ' starts at ' + JSON.stringify(start) + ', not ' + JSON.stringify(expected));
+    }
+    delete chosen[at];
+    return [value, () => {}];
+  },
+});
+function draw(C, props, states) {
+  call = 0;
+  chosen = Object.assign({}, states || {});
+  const markup = renderToStaticMarkup(React.createElement(C, props));
+  if (Object.keys(chosen).length) throw new Error('useState calls never reached: ' + Object.keys(chosen));
+  return markup;
 }
 """
 

@@ -29,8 +29,8 @@ from pathlib import Path
 
 import pytest
 
-from _web_source import (ICU_FORMAT_SCRIPT, NODE_RENDER_PRELUDE, english_words, english_words_in, keys_not_drawn,
-                         reader_text, scan_copy, strip_js_comments, values_left_in_english)
+from _web_source import (ICU_FORMAT_SCRIPT, NODE_RENDER_PRELUDE, NODE_STATE_STUB, english_words, english_words_in,
+                         keys_not_drawn, reader_text, scan_copy, strip_js_comments, values_left_in_english)
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -302,27 +302,11 @@ def test_every_value_formats_in_every_language(namespace, locale):
 
 # ── the picker and both editors as the reader sees them ─────────────────────────────
 
-# The popup, the sidebar and the delete confirmation are each the component's own state. The
-# `react` stub answers `useState` with a chosen value at a numbered call of one render and
-# checks that the call starts where the test expects it to, so a reordered or changed state
-# makes the render fail loudly instead of drawing another state.
-_RENDER_SCRIPT = NODE_RENDER_PRELUDE + r"""
+# The popup, the sidebar and the delete confirmation are each the component's own state, drawn
+# through `NODE_STATE_STUB`'s numbered `useState` answers.
+_RENDER_SCRIPT = NODE_RENDER_PRELUDE + NODE_STATE_STUB + r"""
 const locale = process.argv[2];
 const messages = JSON.parse(fs.readFileSync(path.join(W, 'messages', locale + '.json'), 'utf8'));
-let call = 0, chosen = {};
-const reactStub = Object.assign({}, React, {
-  useState(init) {
-    const at = call++;
-    const start = typeof init === 'function' ? init() : init;
-    if (!(at in chosen)) return [start, () => {}];
-    const [expected, value] = chosen[at];
-    if (JSON.stringify(start) !== JSON.stringify(expected)) {
-      throw new Error('useState #' + at + ' starts at ' + JSON.stringify(start) + ', not ' + JSON.stringify(expected));
-    }
-    delete chosen[at];
-    return [value, () => {}];
-  },
-});
 const stubs = {
   'react': reactStub,
   'next-intl': translatorStubs(locale, messages),
@@ -339,13 +323,6 @@ const tool = load('components/settings/CustomToolEditor.tsx', stubs).default;
 const skills = load('components/settings/SkillsEditor.tsx', stubs).default;
 const users = [{id: '1', username: 'alice', user_scope_id: 's1', role: 'user'},
                {id: '2', username: 'bob', user_scope_id: 's2', role: 'user'}];
-function draw(C, props, states) {
-  call = 0;
-  chosen = Object.assign({}, states || {});
-  const markup = renderToStaticMarkup(React.createElement(C, props));
-  if (Object.keys(chosen).length) throw new Error('useState calls never reached: ' + Object.keys(chosen));
-  return markup;
-}
 const onChange = () => {};
 // The picker's own state: #0 open, #1 the draft, #2 the search. In the tool editor it follows
 // the editor's six: #0 name, #1 code, #2 sharedWith, #3 the delete confirmation, #4 the sidebar.

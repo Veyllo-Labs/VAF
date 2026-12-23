@@ -125,6 +125,8 @@ export default function Probe() {
             {items.map((m: { role?: 'gamma' }) => <A key={m.role} />)}
             {(() => { switch (k) { case a ?? b: 'delta'; case c?.d: 'epsilon'; } return null; })()}
             <span>{a ?? b ? 'kappa' : 'iota'}</span>
+            <p>{items.length > 0 ? `Found ${items.length}` : 'No results'}</p>
+            <p>{n > 0 ? t('found', { count: n }) : null}</p>
         </div>
     );
 }
@@ -153,7 +155,7 @@ _FLOOR_FINDS = (
     "Connect now", "name", "ready", "waiting", "Press Back to return to the list",
     "Please let us know what happened", "Keep the const value as it is", ": files are uploaded later",
     ") are available online", "? Click the button below", "Please set const x = 3 here",
-    "kappa", "iota",
+    "kappa", "iota", "Found 0", "No results",
 )
 # Code beside the copy above, which the scan must leave unread.
 _FLOOR_CODE = ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Type", "use client",
@@ -164,7 +166,8 @@ _FLOOR_CODE = ("flex items-center gap-2", "bg-gray-900 text-white", "Content-Typ
                "alpha", "beta", "gamma", "delta", "epsilon")
 # JSX-text-shaped code, one per alternative of `_CODE_SHAPE`: no reading may hold it.
 _FLOOR_CODE_TEXT = ("r.id === sel", "r.id !== sel", "r.open &&", "r.open ||", "aria-label=",
-                    "const Icon = m.icon", "return (", "r.open ?", ": null", ": 'waiting'")
+                    "const Icon = m.icon", "return (", "r.open ?", ": null", ": 'waiting'",
+                    "0 ? `Found", "0 ? t('found'")
 
 
 def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
@@ -178,7 +181,8 @@ def test_the_wider_scan_sees_every_shape_the_narrow_scans_skip():
     attributes; drop the `(c)` copy-prop pass (`name`); find the second branch only after a
     literal first branch (`ready`, `waiting`); count parentheses inside strings again (`Connect
     now`); match `return`, `let` or `const` anywhere, or a leading `:`, `?` or `)`, again (the
-    prose rows); drop any one alternative of `_CODE_SHAPE` (its code row is read); read the
+    prose rows); drop any one alternative of `_CODE_SHAPE` (its code row is read, the ternary's
+    ` ? ` after a comparison's `>` among them); read the
     text after an arrow's `>` again (`r.open ?`); drop the anchor of the declaration alternative
     (the `const x = 3` sentence); in the second-branch walk, step over a comma, an opening
     brace, the `?` of `?:`, of `?.` or either `?` of `??` (`alpha` to `epsilon`)."""

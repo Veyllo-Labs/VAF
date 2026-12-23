@@ -3120,10 +3120,11 @@ def answer(user_scope, prompt, show_place):
 - **One slot per queue per thread.** A thread that asks for a second slot of a queue
   it holds gets `RuntimeError`: with one slot it would wait on itself forever.
   Slots of different queues nest.
-- **A Ctrl+C in your main thread** leaves the queue's lock free, so your other threads go
-  on using the queue; a waiter it hits leaves the line. Named boundary: one that lands in the
-  moment a slot is being handed over (between the grant and the first line of your `with`
-  block, or as the block ends) can leave that slot taken for good; the queue's `running` in
+- **A Ctrl+C in your main thread** leaves the queue usable for your other threads: its lock
+  is free, a caller it hits is out of line, and a caller of another thread still gets its
+  turn. Named boundary: one that lands in the moment a slot is being
+  handed over (between the grant and the first line of your `with` block, or as the block
+  ends) can leave that one slot taken for good; the queue's `running` in
   `vaf.queue_metrics()` then never falls back to 0.
 - **One queue per name.** `vaf.resource_queue(name, ...)` creates the queue on first
   use and hands the same one out after. A second call with other numbers (`slots`,

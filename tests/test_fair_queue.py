@@ -15,6 +15,8 @@ import pytest
 from vaf.core import fair_queue
 from vaf.core.fair_queue import FairOrder, QueueBusy, ResourceQueue
 
+from interrupts import interrupted_at
+
 
 @pytest.fixture(autouse=True)
 def _fresh_registry(monkeypatch):
@@ -923,13 +925,13 @@ def _run_gate(seed, steps=200):
     fast = [False]
     real_start = q._start
 
-    def start(share):
+    def start(ticket, at):
         # Asked under the lock, before the grant: the condition must hold for this one.
         assert q._running < q.slots and q._running < limit[0], (seed, q._running, limit[0])
         if not fast[0]:
-            unassigned[share[0]].append(len(order_grants))
-            order_grants.append(share[0])
-        real_start(share)
+            unassigned[ticket.key].append(len(order_grants))
+            order_grants.append(ticket.key)
+        real_start(ticket, at)
 
     q._start = start
 
@@ -948,13 +950,12 @@ def _run_gate(seed, steps=200):
             if event[0] == "arrive":
                 arrivals += 1
                 fast[0] = True
-                try:
-                    ticket, _ = q._enter(event[1], (event[1], None))
-                except QueueBusy:
+                ticket = fair_queue._Ticket(event[1], (event[1], None))
+                refused = q._enter(ticket)
+                fast[0] = False
+                if refused is not None:
                     continue
-                finally:
-                    fast[0] = False
-                if ticket is None:
+                if ticket.granted:
                     grants.append((event[1], arrivals))
                     held.append(fair_queue.Lease(q, event[1], None, now[0]))
                 else:
@@ -1026,9 +1027,10 @@ def test_the_gate_takes_turns_across_keys():
                       admit=lambda running: running < limit[0], clock=lambda: now[0])
     order = []
     with q._cond:
-        first, _ = q._enter("a", ("a", None))
-        tickets = [q._enter(key, (key, None))[0] for key in ("a", "a", "b", "b", "c")]
-    assert first is None
+        first, *tickets = [fair_queue._Ticket(key, (key, None)) for key in "aaabbc"]
+        for ticket in (first, *tickets):
+            q._enter(ticket)
+    assert first.granted and not any(ticket.granted for ticket in tickets)
     lease = fair_queue.Lease(q, "a", None, 0.0)
     for _ in tickets:
         lease.release()
@@ -1102,3 +1104,137 @@ def test_a_timeout_says_to_try_again():
     busy = QueueBusy("workbook", "timeout", position=1, waited_s=15.0)
     assert str(busy) == ("workbook is busy: no free slot after waiting 15.0 s at place 1, "
                          "try again shortly.")
+
+
+# ── an interrupt in the middle of a step ─────────────────────────────────────
+
+def _orders():
+    """An order whose key `a` holds one item and `b` two, and what can be done to it."""
+    order = FairOrder()
+    for key, item in (("a", "a1"), ("b", "b1"), ("b", "b2")):
+        order.push(key, item)
+    return order
+
+
+@pytest.mark.parametrize("change", [
+    lambda order: order.push("c", "c1"), lambda order: order.push("b", "b3"),
+    lambda order: order.pop(), lambda order: order.pop(eligible=lambda it: it == "b2"),
+    lambda order: order.remove("a1"), lambda order: order.remove("b1"),
+    lambda order: order.remove_where(lambda it: it != "b2")])
+def test_an_interrupted_change_leaves_the_order_usable(change):
+    """An interrupt on any line of a change: the items that still wait are counted, placed and
+    taken as before, and an item that left can wait again. MEASURED BEFORE with a timer signal:
+    260 of 12,214 interrupts of `estimate` left a key with nobody behind it, and every later
+    caller got an IndexError. MUTATIONS: append to a deque made in the step before - red; empty
+    the deque before its key goes - red; index an item after it stands in the queue - red."""
+    step = 0
+    while True:
+        step += 1
+        order = _orders()
+        hit = interrupted_at(lambda: change(order), step, ("fair_queue.py",))
+        waiting = order.items()
+        assert len(order) == len(waiting) and bool(order) == bool(waiting), step
+        assert sorted(order.position(it) for it in waiting) == list(range(1, len(waiting) + 1))
+        for item in {"a1", "b1", "b2", "c1", "b3"} - set(waiting):
+            assert order.position(item) == 0 and not order.remove(item)
+            order.push("late", item)
+        taken = [order.pop() for _ in range(len(order))]
+        assert sorted(taken) == sorted({"a1", "b1", "b2", "c1", "b3"}), step
+        assert not order and order.keys_waiting() == 0
+        if not hit:
+            break
+    assert step > 4, "anchor lost: the change runs almost no line"
+
+
+def _let_go(q):
+    while q._mutex._is_owned():         # see `interrupted_at`: the closing line of a `with`
+        q._mutex.release()
+
+
+@pytest.mark.parametrize("what", ["estimate", "a refused caller", "a full queue",
+                                  "a caller that cancels"])
+def test_an_interrupted_caller_leaves_nobody_in_line(what):
+    """Whatever line of the attempt the interrupt hits, also while the caller already leaves:
+    the next one finds the line empty and the slot, once it is free. MEASURED BEFORE with a
+    timer signal: 971 of 12,863 interrupts of a refused caller left its ticket in line, and the
+    slot went to nobody. MUTATIONS: let the caller stand in line before the handler covers it -
+    red; take a refused one out in the handler alone - red; put the estimate's probe into the
+    real order - red."""
+    step = 0
+    while True:
+        step += 1
+        fair_queue._held.names = set()
+        q = ResourceQueue("line", slots=1, max_waiting=0 if what == "a full queue" else 12)
+        holder = q.lease("holder")
+
+        def _call():
+            if what == "estimate":
+                q.estimate("a")
+                return
+            with pytest.raises(QueueBusy):
+                q.lease("a", poll_s=0.001,
+                        deadline_s=0.0 if what == "a refused caller" else None,
+                        cancelled=(lambda: True) if what == "a caller that cancels" else None)
+        hit = interrupted_at(_call, step, ("fair_queue.py",))
+        _let_go(q)
+        assert len(q._order) == 0, (what, step)
+        holder.release()
+        q.lease("next", deadline_s=0.0).release()
+        if not hit:
+            break
+    assert step > 10, "anchor lost: the attempt runs almost no line"
+
+
+def test_a_slot_granted_to_a_refused_caller_is_given_back_once():
+    """The deadline passed, and in the instant before the caller is out of line the holder lets
+    go and the slot goes to it: it is handed on once, or one caller too many would get in.
+    MUTATION: keep the ticket granted after it was handed on - red."""
+    q = ResourceQueue("instant", slots=1)
+    holder, withdraw = q.lease("holder"), q._withdraw
+
+    def _late(ticket, held):
+        holder.release()                    # a second time it does nothing
+        withdraw(ticket, held)
+    q._withdraw = _late
+    with pytest.raises(QueueBusy):
+        q.lease("a", deadline_s=0.0)
+    assert q._running == 0 and len(q._order) == 0
+
+
+def test_an_interrupted_release_costs_no_waiter_its_place():
+    """The slot's holder is interrupted while it gives the slot back and a caller of another
+    thread waits: that one gets in, unless the slot was not given back at all (the lines before
+    it is counted free, the named boundary). Never more callers in than slots. MEASURED BEFORE:
+    of 63 timed interrupts, 20 left the waiter waiting beside a free slot, 10 ended it with a
+    KeyError, and 9 counted a caller too few, which lets one too many in. MUTATIONS: ask for
+    free room only with `admit` (`_tick`) - red; do not put a lost ticket back in line - red;
+    say `granted` before the slot is counted - red."""
+    step = taken = 0
+    while True:
+        step += 1
+        q = ResourceQueue("handover", slots=1)
+        holder, out = q.lease("holder"), []
+        waiter = _waiter(q, "b", out, "in", deadline_s=5.0)
+        assert _wait_until(lambda: len(q._order) == 1)
+
+        def _give_back():
+            holder.release()
+        given_up = threading.Event()
+
+        def _interrupted():
+            hit.append(interrupted_at(_give_back, step, ("fair_queue.py",)))
+            _let_go(q)
+            given_up.set()
+        hit = []
+        _interrupted()
+        # A slot that was never counted free stays taken: end that wait instead of sitting it out.
+        _wait_until(lambda: out or q._running == 1 and len(q._order) == 1, 1.0)
+        if not out and q._running == 1 and len(q._order) == 1:
+            taken += 1
+            q._release(0.0, ("holder", None))
+        waiter.join(5)
+        assert out == ["in"], (step, out)
+        assert q._running == 0, (step, q._running)
+        if not hit[0]:
+            break
+    assert step > 15 and taken < step // 2, (step, taken)

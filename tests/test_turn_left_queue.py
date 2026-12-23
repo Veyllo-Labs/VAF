@@ -31,6 +31,7 @@ from vaf.core import agent_events
 from vaf.core.task_queue import AgentTask, TaskQueue, enqueue_system_command
 
 from _value_types import assert_conforms
+from interrupts import interrupted_at
 from test_runner_turn_binding import (  # noqa: F401 - world is a fixture
     OWNER,
     OWNER_SESSION,
@@ -231,29 +232,7 @@ def test_a_failing_listener_keeps_no_chat_in_flight(tq, monkeypatch, error):
 
 
 def _interrupted_at(call, step, files=("task_queue.py",)):
-    """Run `call` with a KeyboardInterrupt at the `step`-th line of the queue's own code (or of
-    `files`): where a Ctrl+C can land. Returns whether the call got that far. The call runs in
-    a context of its own: an interrupt between setting a context variable and resetting it (the
-    port's `producing`) must not leave the value to the tests after this one."""
-    left = [step]
-
-    def _trace(frame, event, _arg):
-        if not frame.f_code.co_filename.endswith(files):
-            return None
-        if event == "line":
-            left[0] -= 1
-            if left[0] == 0:
-                raise KeyboardInterrupt
-        return _trace
-    before = sys.gettrace()
-    sys.settrace(_trace)
-    try:
-        contextvars.copy_context().run(call)
-    except KeyboardInterrupt:
-        return True
-    finally:
-        sys.settrace(before)
-    return False
+    return interrupted_at(call, step, files)
 
 
 @pytest.mark.parametrize("ending", ["task_done", "the next get"])

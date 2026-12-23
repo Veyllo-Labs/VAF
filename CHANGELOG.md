@@ -632,7 +632,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   that leaves VAF's task queue, whoever drains it, also for the turns `vaf.stop_session`
   dropped. The new field `dropped` tells the two apart.
 - Applications built on VAF: a Ctrl+C during `agent.run()` or while using a
-  `vaf.ResourceQueue` can no longer leave the queue locked for the application's other threads.
+  `vaf.ResourceQueue` can no longer leave the queue locked for the application's other threads,
+  or block a `vaf.ResourceQueue` with a request that was cut off.
 
 ### Security
 

@@ -253,20 +253,28 @@ def _conditions_and_entries(source: str) -> tuple:
     return built, entered
 
 
+def _entered_conditions(files: dict) -> tuple:
+    """Over `files` (path: source): the conditions they build, as (path, name), and every place
+    that enters one: in the file that built it, or an attribute of that name in any other
+    (`with queue._cv:`). A name is enough: an attribute called like one of them is one."""
+    read = {file: _conditions_and_entries(source) for file, source in files.items()
+            if "Condition(" in source}
+    built = {(file, name) for file, (names, _) in read.items() for name in names}
+    known = {name for _, name in built if name}
+    read.update({file: _conditions_and_entries(source) for file, source in files.items()
+                 if file not in read and any(name in source for name in known)})
+    return built, [f"{file}:{line} enters {name}" for file, (_, entered) in read.items()
+                   for name, line in entered if name in known or name == "Condition()"]
+
+
 def test_no_file_enters_a_condition():
-    """`with self._cond:` in the file that built it. MUTATIONS: enter `_cv`, `_cond` of the
-    resource queue or of the workbook store in one place - red; find no construction any more
-    (rename `threading` in one file) - red."""
-    built, wrong = set(), []
-    for path in sorted((ROOT / "vaf").rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if "Condition(" not in source:
-            continue
-        names, entered = _conditions_and_entries(source)
-        file = path.relative_to(ROOT).as_posix()
-        built |= {(file, name) for name in names}
-        wrong += [f"{file}:{line} enters {name}" for name, line in entered
-                  if name in names or name == "Condition()"]
+    """`with self._cond:`, in the file that built it or on somebody else's object. MUTATIONS:
+    enter `_cv`, `_cond` of the resource queue or of the workbook store in one place - red;
+    `with tq._cv:` in the runner - red; find no construction any more (rename `threading` in
+    one file) - red."""
+    built, wrong = _entered_conditions({
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "vaf").rglob("*.py"))})
     assert wrong == [], ("enter the lock the condition was built on: "
                          "`with self._lock:`, and wait and notify on the condition")
     assert built >= {("vaf/core/task_queue.py", "_cv"), ("vaf/core/fair_queue.py", "_cond"),
@@ -291,3 +299,23 @@ def test_the_guard_reads_every_spelling():
         "            pass\n")
     assert names == ["_a", "_b"]
     assert entered == [("_a", 9), ("_lock", 9), ("Condition()", 11)]
+    # Another file's object. Not found: a condition behind a local name (`c = q._cv`).
+    _, wrong = _entered_conditions({
+        "a.py": "import threading\nclass Q:\n    _cv = threading.Condition()\n",
+        "b.py": "def go(q):\n    with q._cv:\n        pass\n"})
+    assert wrong == ["b.py:2 enters _cv"]
+
+
+def test_nothing_raises_inside_a_hold():
+    """Python 3.10 takes an interrupt also between an exception that leaves a `with` body and
+    the release. MEASURED there: a bare lock stayed held after 1,932 of 3,000 interrupts of a
+    body that raises, 11 of 3,000 of a refused caller, 0 on 3.12 and 3.13. So the queues raise
+    what they refuse after the hold. MUTATION: raise the timeout inside it again - red."""
+    for file in ("task_queue.py", "fair_queue.py"):
+        tree = ast.parse((ROOT / "vaf" / "core" / file).read_text(encoding="utf-8"))
+        holds = [node for node in ast.walk(tree) if isinstance(node, ast.With) and any(
+            isinstance(item.context_expr, ast.Attribute) and item.context_expr.attr == "_mutex"
+            for item in node.items)]
+        assert len(holds) > 8, f"anchor lost: {file} takes its lock {len(holds)} times"
+        raising = [n.lineno for hold in holds for n in ast.walk(hold) if isinstance(n, ast.Raise)]
+        assert raising == [], f"{file} raises while it holds its lock: lines {raising}"

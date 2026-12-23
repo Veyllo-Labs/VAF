@@ -484,12 +484,14 @@ name the snapshot's digest.
   `success`), the union of what its producers send (`tests/test_payload_value_types.py` reads
   them). A few values are passed on as their source holds them (the model's document plan, the
   configuration, a stored message and its metadata, a room's manifest, a member's own file), and
-  the registry names them beside its tables: `document_state.docType` is `str|null` because a plan
-  the model writes may name its document type null, and a chat history message's `content`,
-  `timestamp`, `kind`, `toolName`, `toolId` and `toolStatus`, a Sub-Agent window's `model` and
-  `provider` and the room values from a manifest or a member's file are text (or a number) wherever
-  VAF writes them, so only a session, settings or room file edited by hand, or a settings save of
-  another client, can make one of them null or another type. What the compiler reports, and the
+  the registry names them beside its tables. `document_state.docType` is `str|null`: a plan the
+  model writes may name its document type null, and the repair does not coerce another value the
+  model wrote. A Sub-Agent window's `model` and `provider` (`subagent_update`) are `str|null`: they
+  are read from the configuration as stored, and a settings save over `/ws` or `PATCH
+  /api/config` stores a null as sent. A chat history message's `content`, `timestamp`, `kind`,
+  `toolName`, `toolId` and `toolStatus` and the room values from a manifest or a member's file are
+  text (or a number) wherever VAF writes them, so only a session or room file edited by hand can
+  make one of them null or another type. What the compiler reports, and the
   fix: TS2322 ("Type 'number' is not assignable to type 'string'") or TS2339 ("Property
   'toUpperCase' does not exist on type 'number'") on a declared value means the page reads it as
   another type than VAF sends: fix the value type where the field is declared and run

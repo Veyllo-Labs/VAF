@@ -152,11 +152,12 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # `VALUE_TYPE_NAMES`): `str`, `int`, `float`, `bool`, `list`, `dict`, `null` and their unions,
 # `json` for a value passed on as stored, a quoted literal for a closed set. A `list`'s elements
 # and a `dict`'s keys have no declared shape yet. `document_state.docType` is the model's
-# document plan's `document_type`, null when the plan writes null (the repair fills in only a
-# missing key); the plan's `title` must be text (the file name is built from it, so another value
-# falls back to a plan VAF writes itself), and its `format` is always the task's. Passed on as
-# the configuration holds them: `subagent_update`'s `model` and `provider`, text wherever VAF
-# writes them.
+# document plan's `document_type`: text, or null where the plan writes null; the repair fills in
+# only a missing key and does not coerce what the model wrote, so another JSON value is passed on
+# as written. The plan's `title` must be text (the file name is built from it, so another value
+# falls back to a plan VAF writes itself), and its `format` is always the task's.
+# `subagent_update`'s `model` and `provider` are passed on as the configuration holds them, and a
+# settings save stores a null as sent (no lane checks the value), so both are text or null.
 # `browser_interactive_state` is built by `lease_state` (vaf/core/browser_interactive.py),
 # whose result the lease manager both publishes and returns; the web server's direct reply
 # spreads that return, which tests/test_live_view_wire_types.py proves. The page's interactive
@@ -198,8 +199,8 @@ VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
         # window's status line (the chat runner, the spawn in the parent, the research agent's
         # progress and `vaf subagent run`).
         "subagent_update": {
-            "agentName": "str", "code": "str", "file": "str", "model": "str",
-            "presence": "str", "provider": "str", "status": "str", "steps": "list",
+            "agentName": "str", "code": "str", "file": "str", "model": "str|null",
+            "presence": "str", "provider": "str|null", "status": "str", "steps": "list",
             "taskId": "str",
         },
         # The hand-driven browser window's lease. `viewerConnected` rides on `active`,

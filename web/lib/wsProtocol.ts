@@ -933,9 +933,9 @@ export type PayloadValueTypes = {
         agentName: string;
         code: string;
         file: string;
-        model: string;
+        model: string | null;
         presence: string;
-        provider: string;
+        provider: string | null;
         status: string;
         steps: WireValue[];
         taskId: string;

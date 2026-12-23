@@ -709,9 +709,9 @@
    "agentName": "str",
    "code": "str",
    "file": "str",
-   "model": "str",
+   "model": "str|null",
    "presence": "str",
-   "provider": "str",
+   "provider": "str|null",
    "status": "str",
    "steps": "list",
    "taskId": "str"

@@ -129,10 +129,12 @@ to compile. These stay ``WireValue``: the routing keys (typed ``string``, the pa
 gave 18 compile errors, on keys whose presence depends on the lane), every field of an
 undeclared frame, a ``list``'s elements and a ``dict``'s keys until their shape is declared (the
 live views' objects first), and a ``json`` value. Passed on uncoerced, as their source holds them,
-and named beside their tables: values of the model's document plan (its document type is null where
-the plan writes null), of the configuration, of a stored message and its metadata, of a room's
-manifest and of its members' own files; each is declared as VAF writes it, and only a file edited
-by hand, or a settings save of another client, holds another type. Every declared field may be
+and named beside their tables: values of the model's document plan (its document type is text or
+null, and the repair does not coerce another value the model wrote), of the configuration (the
+Sub-Agent window's model and provider, text or null, because a settings save stores a null as
+sent), of a stored message and its metadata, of a room's manifest and of its members' own files;
+the last three are declared as VAF writes them, and only a file edited by hand holds another
+type. Every declared field may be
 absent from a frame: a masking failure sends an empty payload, and the sub-agent bridge drops a
 null value. The frames whose ``reason`` is already a token (``learn_denied``,
 ``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and

@@ -773,6 +773,27 @@ def test_the_spawn_feed_reaches_a_chat(web, world, monkeypatch, agent_type):
     assert all(None not in f.values() for f in got)
 
 
+def test_a_null_setting_reaches_the_window_as_null(web, world, monkeypatch):
+    """`model` and `provider` of the spawn's first window line are read from the configuration
+    as stored, and a settings save stores a null as sent (no lane checks the value). Through the
+    real piped spawn with a fake child, a null `provider` and `model` reach the chat's socket as
+    null, within their declared value types. No model, agent or child process starts.
+    MUTATIONS: declare `subagent_update.provider` as `str` - red; `model` as `str` - red."""
+    from vaf.core.config import Config
+
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    stored = {**Config.DEFAULTS, "provider": None, "model": None}
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls: dict(stored)))
+    assert _spawn(monkeypatch, {"VAF_SESSION_ID": CHAT_A, "VAF_TASK_ID": "t-1",
+                                "VAF_AGENT_TYPE": "coding_agent"}, lines=("fertig\n",))
+    got = [json.loads(x) for x in _take(web)["a"]]
+    first = got[0]
+    assert first["type"] == "subagent_update" and first["status"] == "Running sub-agent task..."
+    assert first["provider"] is None and first["model"] is None, first
+    for frame in got:
+        assert_conforms(frame)
+
+
 def test_the_spawn_feed_sends_each_line_as_written(web, world, monkeypatch):
     """No engine module paints a panel, so a child's stdout is lines: a line that starts like
     a box border or a side line, or reads like a scroll indicator, is a line the child said.

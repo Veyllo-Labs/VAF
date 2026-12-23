@@ -19,10 +19,13 @@
 #     up so a broken startup cannot crash-loop forever
 #   - before each restart, wait for the tray singleton port to be free
 #
-# Usage: tray_supervisor.sh <python-executable> [extra args for vaf.main tray]
+# Usage: tray_supervisor.sh <python-executable> [extra args for vaf tray]
 
 PY="$1"
 shift
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/scripts/clean_pythonpath.sh"
 
 MAX_RESTARTS=3
 WINDOW_S=600
@@ -45,7 +48,7 @@ while true; do
     # --no-top: the supervisor must watch the REAL tray process. Without it, an
     # interactive terminal would put the dashboard wrapper here and a GPU abort
     # in the actual tray (the reason this supervisor exists) went unseen.
-    "$PY" -m vaf.main tray --no-top "$@" &
+    "$PY" "$ROOT/vaf" tray --no-top "$@" &
     child=$!
     wait "$child"
     code=$?

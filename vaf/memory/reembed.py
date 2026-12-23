@@ -35,11 +35,12 @@ import json
 import logging
 import os
 import subprocess
-import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional
+
+from vaf.core.python_start import child_env, vaf_command
 
 logger = logging.getLogger(__name__)
 
@@ -439,13 +440,12 @@ def _spawn_worker() -> Optional[subprocess.Popen]:
     new model; the serving process keeps the old one until the flip (single-
     slot model global stays honest in both). Double-starts are prevented by
     the worker's own file lock."""
-    # Same spawn vector as the service wrapper (service.py): -m vaf.main.
-    cmd = [sys.executable, "-m", "vaf.main", "memory", "reembed", "--auto",
-           "--target-model", TARGET_EMBEDDING_MODEL,
-           "--status-file", str(status_file_path())]
+    cmd = vaf_command("memory", "reembed", "--auto",
+                      "--target-model", TARGET_EMBEDDING_MODEL,
+                      "--status-file", str(status_file_path()))
     try:
         return subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.DEVNULL, env=child_env())
     except Exception as e:
         logger.error(f"reembed hook: worker spawn failed: {e}")
         return None

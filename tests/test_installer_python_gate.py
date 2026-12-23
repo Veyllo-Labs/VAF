@@ -27,6 +27,7 @@ These guards pin three things:
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -183,9 +184,11 @@ def _has_filter(extra) -> bool:
 
 
 def _shell_function(path: Path, name: str) -> str:
+    """The function's own text, behind the one variable of the script it can read."""
     lines = path.read_text(encoding="utf-8").splitlines()
     start = lines.index(f"{name}() {{")
-    return "\n".join(lines[start:lines.index("}", start) + 1])
+    return "\n".join([f"PROJECT_ROOT={shlex.quote(ROOT.as_posix())}",
+                      *lines[start:lines.index("}", start) + 1]])
 
 
 def _exit_code(script: str, extra: dict, cwd=None) -> int:
@@ -242,6 +245,55 @@ def test_both_installers_ask_with_the_same_probe():
     MUTATION: drop `cd /` from setup_mac.sh's copy only - red."""
     assert _shell_function(ROOT / "install.sh", "python_unpacks_safely") == \
         _shell_function(ROOT / "scripts" / "setup_mac.sh", "python_unpacks_safely")
+
+
+@_needs_bash
+def test_every_shell_script_parses():
+    """`bash -n` reads one script and takes further names for its arguments, so the CI step
+    names one per call as well. MUTATIONS: a syntax error in any script; two scripts in one
+    call of the workflow - red."""
+    listed = subprocess.run(["git", "ls-files", "*.sh"], cwd=ROOT, capture_output=True, text=True)
+    if listed.returncode != 0:
+        pytest.skip("not a git checkout")
+    scripts = listed.stdout.split()
+    assert "scripts/clean_pythonpath.sh" in scripts and "run_vaf.sh" in scripts
+    bad = {s: r.stderr for s in scripts for r in
+           [subprocess.run(["bash", "-n", s], cwd=ROOT, capture_output=True, text=True)] if r.returncode}
+    assert bad == {}
+    workflow = (ROOT / ".github" / "workflows" / "_test.yml").read_text(encoding="utf-8")
+    assert re.findall(r"bash -n (?!reads)(.*)", workflow) == ['"$script"; done']
+
+
+def test_the_shell_filter_for_pythonpath_exists_once():
+    """The launchers and both installers source scripts/clean_pythonpath.sh, and each finds it
+    from any folder. MUTATION: write the loop into install.sh again - red."""
+    scripts = {"run_vaf.sh", "vaf.sh", "start_vaf.sh", "scripts/tray_supervisor.sh", "install.sh",
+               "scripts/setup_mac.sh"}
+    tracked = [ROOT / s for s in scripts] + [ROOT / "scripts" / "clean_pythonpath.sh",
+                                             ROOT / "packaging" / "install" / "bootstrap.sh"]
+    split = [p.name for p in tracked if re.search(r"IFS=: read", p.read_text(encoding="utf-8"))]
+    assert split == ["clean_pythonpath.sh"]
+    for script in scripts:
+        text = (ROOT / script).read_text(encoding="utf-8")
+        assert re.search(r'source "\$(PROJECT_ROOT|DIR|ROOT)/scripts/clean_pythonpath\.sh"', text), script
+    setup = (ROOT / "scripts" / "setup_mac.sh").read_text(encoding="utf-8")
+    assert setup.index('PROJECT_ROOT="$(cd') < setup.index("python_unpacks_safely() {")
+
+
+@_needs_bash
+def test_the_installer_says_when_the_repository_is_not_around_it(tmp_path):
+    """Before it detects or installs anything, and by its reason instead of an unfit Python.
+    Only that block runs here, never the installer. MUTATION: drop the check - red."""
+    src = (ROOT / "install.sh").read_text(encoding="utf-8")
+    start = src.index('if [ ! -f "$PROJECT_ROOT/scripts/clean_pythonpath.sh" ]; then')
+    assert start < src.index('print_step "Detecting System Configuration..."')
+    block = src[start:src.index("\nfi\n", start) + 4]
+    says = 'print_error() { echo "$1"; }\nprint_info() { :; }\n'
+    for root, code in ((tmp_path, 1), (ROOT, 0)):
+        done = subprocess.run(["bash", "-c", f"PROJECT_ROOT={shlex.quote(str(root))}\n{says}{block}"],
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == code, done.stderr
+        assert ("Files of the VAF repository are missing" in done.stdout) is bool(code)
 
 
 # Modules in the folder the installer is started from: tarfile.py, which claims the filter,

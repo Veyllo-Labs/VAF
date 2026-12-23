@@ -77,6 +77,7 @@ import pytest
 
 from vaf.core import local_engine as le
 from vaf.core import vllm_server as vs
+from vaf.core.python_start import neutral_folder
 
 REAL_BUILDABLE = vs.flashinfer_buildable
 SHAPE_4B = vs.ModelShape(weights_bytes=int(2.67e9), layers=36, kv_heads=8, head_dim=128,
@@ -169,6 +170,8 @@ def test_start_argv_and_env(config, monkeypatch, home):
     assert len(spawned) == 1
     argv, kw = spawned[0]
     assert argv[:3] == [str(vs.vllm_exe()), "serve", str(model_dir)]
+    # Nor does the server work there. MUTATION: drop it.
+    assert kw["cwd"] == neutral_folder()
 
     def value(flag):
         return argv[argv.index(flag) + 1]
@@ -378,8 +381,15 @@ def _fake_installing_run(home, calls, pip_code=0, probe_code=0, envs=None, recor
 
 def test_install_steps(config, monkeypatch, home):
     _supported(monkeypatch)
-    calls, records = [], []
-    assert vs.install(run=_fake_installing_run(home, calls, records=records)) == ""
+    calls, records, folders = [], [], []
+    inner = _fake_installing_run(home, calls, records=records)
+
+    def run(argv, env=None, **kw):
+        folders.append(kw["cwd"])
+        return inner(argv, env=env, **kw)
+    assert vs.install(run=run) == ""
+    # Not in the person's folder (vaf/core/python_start.py). MUTATION: drop `cwd` at one step - red.
+    assert folders == [neutral_folder()] * 3
     assert calls[0] == [sys.executable, "-m", "venv", str(vs.venv_dir())]
     # The hash-locked tree from PyPI only: no extra index, no unhashed file, no source build.
     assert calls[1] == [str(vs.venv_python()), "-m", "pip", "install", "--require-hashes",
@@ -782,7 +792,7 @@ def test_install_output_goes_to_file(config, monkeypatch, home):
     vs.uninstall()
     seen.clear()
     assert vs.install(run=run) == ""
-    assert seen == [{}, {}, {}], "without a file the steps print to the terminal"
+    assert [set(kw) for kw in seen] == [{"cwd"}] * 3, "without a file the steps print to the terminal"
 
 
 def test_ensure_model_broadcasts_and_closes(config, monkeypatch, home):
@@ -1277,3 +1287,18 @@ def test_no_tracked_file_says_flashinfer_builds_at_the_first_start():
         text = " ".join((root / rel).read_bytes().decode("utf-8").split())
         assert "FlashInfer builds the kernels it needs at the first start" not in text, rel
         assert "FlashInfer builds the kernels it needs at" not in text, rel
+
+
+def test_the_rocm_interpreter_is_named_absolutely(monkeypatch, tmp_path):
+    """A relative PATH entry gives a relative answer, and the environment is made in another
+    folder. An absolute one stays as it was found: behind a link, folding `..` away names
+    another file. MUTATIONS: return what shutil.which says; os.path.abspath - red."""
+    monkeypatch.setattr(le, "ROCM_PYTHON", (2, 0))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(vs.shutil, "which", lambda name: os.path.join("tools", name))
+    assert vs.rocm_python() == os.path.join(os.getcwd(), "tools", "python2.0")
+    found = os.path.join(str(tmp_path), "current", os.pardir, "bin", "python2.0")
+    monkeypatch.setattr(vs.shutil, "which", lambda name: found)
+    assert vs.rocm_python() == found
+    monkeypatch.setattr(vs.shutil, "which", lambda name: None)
+    assert vs.rocm_python() == ""

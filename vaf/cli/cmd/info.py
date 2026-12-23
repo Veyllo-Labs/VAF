@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from vaf.core.config import Config
 from vaf.cli.ui import UI
+from vaf.core.python_start import neutral_folder
 from vaf.core.gpu_detection import detect_all_gpus, get_primary_gpu, get_gpu_support_info
 from vaf.core.security_misconfig import collect_security_findings
 import importlib.metadata
@@ -232,7 +233,8 @@ def install_gpu():
     
     # 1. Uninstall
     UI.event("Setup", "Uninstalling existing llama-cpp-python...", style="dim")
-    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "llama-cpp-python"], capture_output=True)
+    subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "llama-cpp-python"],
+                   capture_output=True, cwd=neutral_folder())
     
     # 2. Reinstall with appropriate backend
     UI.event("Setup", "Installing Hardware-Accelerated llama-cpp-python...", style="highlight")
@@ -283,7 +285,7 @@ def install_gpu():
         else:
             UI.event("Warning", f"Unknown platform {system}, attempting standard install...", style="warning")
 
-        subprocess.check_call(pip_cmd, env=env)
+        subprocess.check_call(pip_cmd, env=env, cwd=neutral_folder())
         UI.event("Success", "GPU Setup Complete! Please restart vaf.", style="success")
         
         if primary_gpu and not primary_gpu.compute_available:

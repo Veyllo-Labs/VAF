@@ -22,7 +22,6 @@ import os
 import platform
 import signal
 import subprocess
-import sys
 from pathlib import Path
 from typing import List, Optional
 
@@ -31,6 +30,7 @@ import typer
 from vaf.cli.ui import UI
 from vaf.core import instance
 from vaf.core.instance import Instance
+from vaf.core.python_start import child_env, vaf_command
 
 app = typer.Typer(hidden=True)  # commands registered directly on main app, not as subgroup
 
@@ -130,10 +130,10 @@ def _surviving_the_shutdown():
     """Ignore SIGTERM while VAF shuts down, and restore the disposition after.
 
     A tray of an EARLIER version broadcasts `pkill -TERM -f "python.*vaf.main"`
-    on quit, and that pattern matches the process doing the stopping as well:
-    `vaf stop`, `vaf restart` and the self-updater are all `python -m vaf.main
-    <verb>`. Measured with pgrep against a process started the way the updater
-    is: it is on the list. Without this, the stop step would kill the updater
+    on quit, and that pattern matches the process doing the stopping as well
+    when an older launcher started it as `python -m vaf.main <verb>`: `vaf stop`,
+    `vaf restart` and the self-updater. Measured with pgrep against such a
+    process: it is on the list. Without this, the stop step would kill the updater
     in the middle of its own update, with VAF down and nothing left to start it
     again. The current tray stops only what it started (vaf/tray.py
     _stop_what_we_started); NAMED BOUNDARY: the shield stays anyway, because the
@@ -167,7 +167,7 @@ def start_instance(mode: str = instance.MODE_HEADLESS, python: Optional[str] = N
     headless is what `vaf start` documents: no window, no tray icon, the web UI
     in a browser. tray is the desktop app the way run_vaf.sh, the app shortcut
     and `vaf tray` start it: window plus tray icon. Both run the same entry
-    point (`vaf.main tray --no-top`); the environment variable decides, as it
+    point (`vaf tray --no-top`); the environment variable decides, as it
     does for the systemd unit and the native wrapper.
 
     The interpreter and working directory default to this process's. A relaunch
@@ -184,13 +184,13 @@ def start_instance(mode: str = instance.MODE_HEADLESS, python: Optional[str] = N
     log = _log_file()
     log.parent.mkdir(parents=True, exist_ok=True)
 
-    env = os.environ.copy()
+    env = child_env()
     if mode == instance.MODE_HEADLESS:
         env[instance.HEADLESS_ENV] = "1"
     else:
         env.pop(instance.HEADLESS_ENV, None)
 
-    argv = [python or sys.executable, "-m", "vaf.main", "tray", "--no-top"]
+    argv = vaf_command("tray", "--no-top", python=python)
     kwargs = {"stdin": subprocess.DEVNULL, "env": env}
     if cwd and os.path.isdir(cwd):
         kwargs["cwd"] = cwd
@@ -240,7 +240,7 @@ def stop_instance() -> Optional[Instance]:
     ran. Terminates, waits up to 10 s, then kills.
 
     Targets, in order: the recorded instance; without a record, every process
-    the finder returns (the singleton-port owner, or every `vaf.main tray` by
+    the finder returns (the singleton-port owner, or every `vaf tray` by
     argv); without either, the pid in the service pid file. A clean exit
     removes its records itself; a killed process cannot, so both records are
     dropped here for the pids that were stopped.

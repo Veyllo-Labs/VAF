@@ -204,14 +204,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return curl.terminationStatus == 0 && text.contains("\"version\"")
     }
 
-    /// Whether the process with this pid is one of VAF's, read from its command line: a Python
-    /// interpreter running the vaf.main module through interpreter options only (`python3.13
-    /// -u -m vaf.main tray`), or the vaf console script as the program or right behind a
-    /// Python interpreter (`/venv/bin/python /venv/bin/vaf tray`: ps shows a script behind its
-    /// shebang interpreter). `-m vaf.main` after a script or behind another program is an
-    /// argument, not VAF. The rule of is_vaf_command in vaf.sh (which also takes the llama
-    /// server), after the shapes of is_tray_entry in vaf/core/instance.py; a path with a
-    /// space in it is not recognised, as there.
+    /// Whether the process with this pid is one of VAF's, read from the line ps prints: a Python
+    /// interpreter with VAF's package folder (`/venv/bin/python /Users/user/VAF/vaf tray`) or
+    /// the vaf console script directly behind it, the console script as the program, or an
+    /// interpreter running the vaf.main module through interpreter options only (`python3.13 -u
+    /// -m vaf.main tray`, a VAF an older version started). `-m vaf.main` after a script or
+    /// behind another program is an argument, not VAF. Narrower than is_vaf_python in vaf.sh
+    /// and vaf_arguments in vaf/core/instance.py, which also take the package folder behind
+    /// interpreter options (nothing of VAF's starts it with any). A path with a space in it is
+    /// not recognised.
     func isVafProcess(_ pid: Int32) -> Bool {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")

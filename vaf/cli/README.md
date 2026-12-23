@@ -16,9 +16,10 @@ The `vaf.cli` module implements the user-facing terminal interface, including th
   explicitly, the coder's panel by its run's `start` event.
 - **reexec.py**: The process re-exec behind `restart` in both terminal lanes. It starts again
   exactly the command the interpreter was started with (`sys.orig_argv` behind this
-  interpreter), so `python -m vaf.main`, the console script, a script file and interpreter
-  options such as `-X utf8` all come back as they were; on Windows each argument is quoted
-  for the C runtime, which would otherwise split a path or an argument with a space.
+  interpreter), so the package folder (`python <checkout>/vaf`), `python -m vaf.main`, the
+  console script, a script file and interpreter options such as `-X utf8` all come back as
+  they were; on Windows each argument is quoted for the C runtime, which would otherwise
+  split a path or an argument with a space.
 - **cmd/**: Directory containing individual CLI command implementations.
 
 ## Usage

@@ -345,6 +345,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - For applications: an exception raised by `on_token` ends the turn and comes out of `run()`
   unchanged instead of being taken for a provider failure, and `last_turn.stopped` says that a
   turn was stopped.
+- VAF installed in a folder with a space, `&` or a quote in its name starts at login
+  once you turn the switch in Settings off and on, and `./vaf.sh stop` finds it there. That
+  command also looks at each program's own arguments now before it ends one, so another
+  program with a similar path is left alone.
 - The document window no longer fails while a section without a title is being written.
 - The Telegram and Discord setup windows now show all of their text in the interface
   language, not only the step titles, and their hints name the right step numbers: the
@@ -666,6 +670,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   project folder could decide which containers ran and what they could read. If you installed
   VAF with pip and started it inside VAF's own source checkout, install it from there with
   `pip install -e .` to keep the automatic start.
+- What VAF's own launchers and processes start no longer loads Python modules from the current
+  folder, and an entry of `PYTHONPATH` that is not an absolute path is not passed on. If you
+  set `PYTHONPATH` yourself, name absolute folders in it; if you wrote your own launcher for
+  VAF, let it call `run_vaf.sh` (`run_vaf.bat` on Windows). Restart a running VAF.
 - A signed-in account that sent its first message into a new chat with a document, a
   selection, the browser or an image open, opened a document into a new chat, or got a first
   Telegram message from the agent, could be locked out of that chat: while the message waited,

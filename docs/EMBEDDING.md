@@ -2177,7 +2177,10 @@ What to expect:
   spawn simply fails and falls back to inline, so leave
   `sub_agents_in_separate_terminals` at its default. Workflows
   (`execute_workflow`, `run_temp`) follow the same rule: a process of their own
-  where that infrastructure exists, inline where it does not.
+  where that infrastructure exists, inline where it does not. Such a child runs
+  the `vaf` package your process imported and gets only the absolute entries of
+  your `PYTHONPATH`. Your own process keeps its `sys.path` and environment as
+  they are: importing `vaf` changes neither.
 - **For a scoped caller, the coder works only in that caller's folders.** With
   `Agent(user_scope=...)` for any scope but the machine's local-admin scope,
   `coding_agent` works only in folders

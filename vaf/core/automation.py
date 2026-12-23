@@ -2503,7 +2503,6 @@ vaf automation delete <id>   # Delete task
         from vaf.core.narration import Narration as UI
         from vaf.core.platform import Platform
         from vaf.core.lock_manager import LockManager
-        import sys
         import subprocess
         
         # 🔒 SINGLETON PROTECTION: Prevent same automation from running twice
@@ -2539,7 +2538,9 @@ vaf automation delete <id>   # Delete task
         if new_terminal:
             # Build command to run automation
             # Use 'vaf automation run <id>' command
-            vaf_cmd = f'"{sys.executable}" -m vaf.main automation run {task.id}'
+            from vaf.core.python_start import vaf_command
+            from vaf.core.subagent_spawn import _escape_cmd
+            vaf_cmd = _escape_cmd(vaf_command("automation", "run", task.id), Platform.is_windows())
             
             # Try to open in new terminal
             title = f"VAF Automation: {task.name}"

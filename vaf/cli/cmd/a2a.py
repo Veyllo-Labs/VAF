@@ -1600,10 +1600,10 @@ def session(
 
     if background:
         import subprocess
-        import sys as _sys
-        argv = [_sys.executable, "-m", "vaf.main", "a2a", "session", room_id]
+        from vaf.core.python_start import child_env, vaf_command
+        argv = vaf_command("a2a", "session", room_id)
         kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-                        "stderr": subprocess.DEVNULL, "close_fds": True}
+                        "stderr": subprocess.DEVNULL, "close_fds": True, "env": child_env()}
         if os.name == "nt":
             flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
                      | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))

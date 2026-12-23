@@ -23,7 +23,8 @@ NAMED BOUNDARY, what it does not see, so an empty result is no proof that nobody
   (`Path("x").cwd()`), `getattr`, or this process's own entry in a process library
   (`psutil.Process().cwd()`);
 - a program's or Python's own search path, and the folder a started program works in, which
-  is the current one unless the call names another.
+  is the current one unless the call names another. For the Python processes VAF starts,
+  tests/test_python_child_starts.py and tests/test_start_folder_imports.py hold that.
 """
 import ast
 import warnings
@@ -73,17 +74,22 @@ READERS = {
     ("vaf/core/garbage_collector.py", "GarbageCollector._clean_old_session_persistence"):
         (1, "the working memory of old chats, .vaf/main/sessions, which is deleted here"),
     ("vaf/core/instance.py", "_safe_cwd"):
-        (1, "the folder VAF was started in, recorded; a restart starts it in that folder again"),
+        (1, "the folder VAF was started in, recorded; a restart starts it in that folder again, "
+            "and a VAF started there takes no module from it (vaf/core/python_start.py)"),
     ("vaf/core/log_helper.py", "get_app_log_dir"):
         (1, "the log folder when none of VAF's own can be created; only written to"),
     ("vaf/core/platform.py", "Platform.open_new_terminal"):
-        (2, "the folder a sub-agent or a workflow is started in, which is where its caller works"),
+        (2, "the folder a sub-agent or a workflow is started in, which is where its caller works; "
+            "the child takes no module from it (vaf_command and child_env)"),
     ("vaf/core/state_providers/sandbox_state.py", "PythonSandboxStateProvider.get_state"):
         (1, "a text field of the sandbox's saved state, when the sandbox names no folder"),
     ("vaf/core/system_prompt.py", "SystemPromptManager.__init__"): (1, _STORE),
     ("vaf/core/tool_dispatch.py", "ToolCaller._call"):
         (1, "the location is compared with the folders the person trusted, when the application "
             "named none; nothing there is opened"),
+    ("vaf/core/vllm_server.py", "_absolute"):
+        (1, "spells out a relative path the person set (an entry of PATH, the model folder) for a "
+            "program that runs in another folder"),
     ("vaf/core/workbook_pool.py", "_worker_path"):
         (1, "what an empty entry of this process's own import path means, spelled out, so the "
             "worker does not read it as its folder"),

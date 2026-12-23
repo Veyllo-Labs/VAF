@@ -7,15 +7,15 @@ The framework primitive (`set_account_allowlist_resolver`) is only as good as th
 registration that feeds it: a harness process that forgot to register silently serves
 every scoped tenant unrestricted. Registration lives at MODULE level in vaf/main.py
 because that module is the one convergence point of every product process - the console
-script, tray/web (`-m vaf.main tray`), and all subagent children (`-m vaf.main subagent
-run`) - while an embedder imports only `vaf` and correctly stays unregistered.
+script, tray/web (`vaf tray`), and all subagent children (`vaf subagent run`), both
+started through the package folder (vaf/__main__.py imports vaf.main) - while an embedder imports only `vaf` and correctly stays unregistered.
 
 THE LIBRARIAN-CHILD LANE is proven by composition, each conjunct mutation-tested on its
 own: (i) the funnel consults the registry (tests/test_tool_account_allowlist.py), (ii) any
 process that imports vaf.main has the registry populated (the subprocess test here - and
-`-m vaf.main` executes a strict superset of a plain import, so moving the registration
+an older `-m vaf.main` start executes a strict superset of a plain import, so moving the registration
 under `if __name__ == "__main__":` turns the plain-import test red), (iii) every subagent
-child is spawned through `-m vaf.main` (the spawn-shape test here), (iv) the child's
+child is spawned through the package folder (the spawn-shape test here), (iv) the child's
 ToolCaller carries scope and role from the env (tests/test_coder_identity_boundary.py and
 the librarian's own dispatch tests).
 """
@@ -68,14 +68,15 @@ def test_importing_vaf_main_registers_the_harness_resolver():
 
 def test_subagent_children_are_spawned_through_vaf_main():
     """The child lane inherits the registration only because every spawner goes through
-    `-m vaf.main`. That argv lives in ONE place now - vaf/core/subagent_spawn.py - so
-    the proof splits in two: the primitive builds the vaf.main entry, and every
+    vaf/main.py. That argv is built in ONE place - vaf_command, which runs the package
+    folder and with it vaf.main.main (tests/test_start_folder_imports.py) - so the proof
+    splits in two: the spawn primitive uses it (vaf/core/subagent_spawn.py), and every
     spawner file uses the primitive instead of a private terminal spawn (a private
     spawn with a different entry module would start children with an EMPTY
     registry - scoped tenants unrestricted inside that child)."""
     spawn_src = (ROOT / "vaf/core/subagent_spawn.py").read_bytes().decode("utf-8", errors="replace")
-    assert '"-m", "vaf.main"' in spawn_src or "'-m', 'vaf.main'" in spawn_src, (
-        "the spawn primitive no longer enters through `-m vaf.main` - children start "
+    assert "cmd_parts = vaf_command(*head)" in spawn_src, (
+        "the spawn primitive no longer enters through vaf/main.py - children start "
         "without the account-allowlist registration; register the resolver in the new "
         "entry module and update the module docstring's composition proof"
     )

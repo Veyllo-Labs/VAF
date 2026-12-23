@@ -98,6 +98,8 @@ class _Parent:
     (["/usr/lib/systemd/systemd", "--user"], False),                  # reparented / systemd
     ([sys.executable, "-m", "vaf.main", "start"], False),             # the `vaf start` launcher
     ([sys.executable, "/venv/bin/vaf", "tray"], True),                # a console-script dashboard
+    ([sys.executable, "/home/user/VAF/vaf", "tray"], True),           # the package folder
+    ([sys.executable, "/home/user/VAF/vaf", "tray", "--no-top"], False),
     # A test run in a checkout named VAF: both words, no tray start.
     ([sys.executable, "/venv/bin/pytest", "/home/user/VAF", "-k", "tray"], False),
 ])
@@ -124,3 +126,19 @@ def test_the_list_is_taken_before_the_docker_stop_starts():
     src = (REPO / "vaf" / "tray.py").read_text(encoding="utf-8")
     quit_fn = src[src.index("def quit_app("):]
     assert quit_fn.index("_own_children()") < quit_fn.index("target=_stop_docker")
+
+
+def test_the_quit_leaves_pythons_library_helper_alone(monkeypatch):
+    """The helper process of `multiprocessing` (vaf/core/python_start.py) ignores SIGTERM and
+    ends with this process: stopping it would hold up the quit for the grace period. MUTATION:
+    list every child - red."""
+    from vaf import tray
+    from vaf.core import python_start
+    children = [type("P", (), {"pid": pid})() for pid in (11, 12)]
+    me = type("Me", (), {"children": lambda self, recursive: children})()
+    monkeypatch.setattr(psutil, "Process", lambda *a, **k: me)
+    assert [c.pid for c in tray._own_children()] == [11, 12]
+    monkeypatch.setitem(sys.modules, "multiprocessing.resource_tracker",
+                        type("M", (), {"_resource_tracker": type("T", (), {"_pid": 12})()})())
+    assert python_start.library_helper_pid() == 12
+    assert [c.pid for c in tray._own_children()] == [11]

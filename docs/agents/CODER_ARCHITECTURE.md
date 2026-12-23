@@ -195,7 +195,7 @@ Inside the agentic loop the same two tools are registered as base_dir-wrapped lo
     admin's picker via `GET /api/users/tool-universe`.
 *   **IF NOT (Main Process):**
     *   Check `Config.sub_agents_in_separate_terminals`.
-    *   **Spawning:** Uses `sys.executable` to spawn a NEW process via `python -m vaf.main subagent run coding_agent`. The call's choices cross as arguments, never as environment variables: `--project-path`, `--environment`, `--deploy-to` and `--resume` (see "The plan store" below).
+    *   **Spawning:** Uses `sys.executable` to spawn a NEW process via `python <checkout>/vaf subagent run coding_agent` (`vaf_command` in `vaf/core/python_start.py`), so the child runs the parent's own code in whatever project folder it starts. The call's choices cross as arguments, never as environment variables: `--project-path`, `--environment`, `--deploy-to` and `--resume` (see "The plan store" below).
     *   **IPC:** Creates a task in `subagent_ipc` and passes the ID.
     *   **Return:** Returns a placeholder string `[SUBAGENT_ASYNC:...]` to the main agent.
 *   **IF YES (Sub-Agent Process):**

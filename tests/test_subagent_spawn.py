@@ -181,6 +181,22 @@ def test_windows_escaping_escapes_inner_quotes():
     assert "'say \"hi\" now'" in cmd_u
 
 
+def test_windows_escaping_quotes_what_cmd_would_act_on():
+    """A folder may be named `R&D`, without a space. MUTATION: quote for a space only - red."""
+    cmd = _escape_cmd(["C:\\R&D\\python.exe", "C:\\a^b\\vaf", "run", "--x"], windows=True)
+    assert cmd == '"C:\\R&D\\python.exe" "C:\\a^b\\vaf" run --x'
+
+
+def test_windows_escaping_keeps_a_folder_with_a_backslash_at_its_end():
+    """Read back as the C runtime reads it: the last backslash belongs to the folder, not to
+    the closing quote, and the next argument stays one of its own. MUTATION: do not double it -
+    red."""
+    from test_restart_reexec_argv import crt_parse
+    for folder in ("C:\\repo=demo\\", "C:\\my repo\\\\", "C:\\plain\\", "C:\\a b"):
+        parts = ["C:\\R&D\\python.exe", "--project-path", folder, "--task-id", "t1"]
+        assert crt_parse(_escape_cmd(parts, windows=True)) == parts
+
+
 def test_none_extra_env_values_are_dropped(rig):
     _, opened = rig
     spawn_subagent("librarian_agent", "t", extra_env={"VAF_USER_SCOPE_ID": None})

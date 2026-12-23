@@ -8,7 +8,8 @@ duplicate the install steps.
 ## Runtime stack on Linux
 
 - **Python.** VAF runs from a project-local virtualenv at `venv/`, launched as
-  `venv/bin/python -m vaf.main`. The installer requires Python 3.10-3.13 (the
+  `venv/bin/python <checkout>/vaf` ([SANDBOXING.md](../security/SANDBOXING.md#the-folder-vaf-is-started-in)).
+  The installer requires Python 3.10-3.13 (the
   CI-tested range; newer interpreters are rejected because brand-new releases
   lack prebuilt wheels for key packages) and provisions one via
   [uv](https://docs.astral.sh/uv/) when the system Python is missing or outside
@@ -43,7 +44,7 @@ duplicate the install steps.
   app and `vaf run`), never for a plain command such as `vaf --version` or `vaf stop`. Code runs in sandbox environments VAF starts itself, one per person, outside compose ([SANDBOXING.md](../security/SANDBOXING.md#sandbox-environments)). See
   [DOCKER_SERVICES.md](../setup/DOCKER_SERVICES.md).
 - **Launcher / entry point.** [run_vaf.sh](../../run_vaf.sh) activates `venv/`
-  and `exec`s `venv/bin/python -m vaf.main tray` (or
+  and `exec`s `venv/bin/python <checkout>/vaf tray` (or
   passes through any `vaf` subcommand). The installer also creates a freedesktop
   launcher at `~/.local/share/applications/vaf.desktop` (Exec = `run_vaf.sh`,
   `Terminal=false`) and a `vaf` shell alias.

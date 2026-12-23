@@ -11,10 +11,10 @@ and how to start it again so it comes back the way it was.
 
 WHICH process is answered by locate_processes(): the owner of the tray's
 singleton port (an identity no command line can fake), or failing that every
-process running `-m vaf.main tray`: `vaf.main` the module Python's `-m`
-selects, after interpreter options only, and `tray` the argv element directly
-after it. This is the one implementation of that rule; the CLI's finder reads
-through it. It is the answer for "what to stop", deliberately wide.
+process whose command line starts the tray (is_tray_entry): the package
+folder (`python <checkout>/vaf tray`), the console script, or `-m vaf.main`
+of an older start. This is the one implementation of that rule; the CLI's
+finder reads through it. It is the answer for "what to stop", deliberately wide.
 "Is VAF up?" is a different question with a strict answer, find_service():
 only the singleton port counts, because argv cannot tell the service from a
 terminal dashboard watching it.
@@ -54,7 +54,7 @@ MODE_TRAY = "tray"
 MODE_HEADLESS = "headless"
 MODES = (MODE_TRAY, MODE_HEADLESS)
 
-# The env var that turns `vaf.main tray` into the headless entry point
+# The env var that turns `vaf tray` into the headless entry point
 # (vaf/main.py); the same one the systemd unit and `vaf start` set.
 HEADLESS_ENV = "VAF_NATIVE_WRAPPER"
 
@@ -181,11 +181,11 @@ def locate_processes() -> list:
     The tray holds a singleton listener, so the process owning that port IS
     the service - an identity no command line can fake. Preferred over
     scanning argv, which cannot tell the service from a dashboard wrapper
-    watching it (both run "-m vaf.main tray"). The scan that follows matches
-    on exact argv ELEMENTS, not the joined string: a shell whose -c payload
-    merely QUOTES "vaf.main tray" (a supervisor line, a grep, a script
-    wrapper) must never count as VAF - stop would kill it and the dashboard
-    would "attach" to it. Deliberately tray-only: `vaf run` is somebody's
+    watching it (both run "vaf tray"). The scan that follows matches
+    on exact argv ELEMENTS (is_tray_entry), not the joined string: a shell
+    whose -c payload merely QUOTES "vaf tray" (a supervisor line, a grep, a
+    script wrapper) must never count as VAF - stop would kill it and the
+    dashboard would "attach" to it. Deliberately tray-only: `vaf run` is somebody's
     interactive session, not the background service, and stop must not end it.
     """
     try:
@@ -204,8 +204,7 @@ def locate_processes() -> list:
             try:
                 if proc.info["pid"] == me:
                     continue
-                parts = list(proc.info["cmdline"] or [])
-                if _runs_tray_module(parts):
+                if is_tray_entry(proc.info["cmdline"]):
                     found.append(proc)
             except Exception:
                 continue
@@ -249,7 +248,7 @@ def find_service() -> Optional[Instance]:
     wide net is right: `vaf stop` must also catch a hung tray that lost its
     port. As an answer to "is VAF up?" the same net is wrong, because its
     argv half cannot tell the service from a terminal dashboard watching it
-    (both run "-m vaf.main tray"), and a dashboard outlives its service - the
+    (both run "vaf tray"), and a dashboard outlives its service - the
     dashboard's loop has no reason to end. Measured on macOS: the service
     exited, its dashboard ran on for a day and a half, and every start from
     the app icon since then "attached" to that dashboard as if VAF were
@@ -258,7 +257,7 @@ def find_service() -> Optional[Instance]:
     So only the singleton port decides, the one identity no command line can
     fake: nothing accepts on it, nothing runs. While something does, a process
     is named only with EVIDENCE that it is the one listening, and it must run a
-    tray entry point: the recorded instance, the port's owner, or a `vaf.main
+    tray entry point: the recorded instance, the port's owner, or a `vaf
     tray` process - each only when its own sockets include the listener. A
     process's own sockets can be read without root on macOS too, where the
     machine-wide owner lookup cannot; a record or a command line alone proves
@@ -305,35 +304,70 @@ def port_held_by_another() -> bool:
 
 
 def is_tray_entry(argv) -> bool:
-    """True for a command line that STARTS the tray entry point. Validates a
-    record's pid, tells the tray whether its parent is the dashboard that
-    started it, and tells tooling whether VAF runs.
-
-    Two shapes, and nothing else:
-      module form     `<python> [options] -m vaf.main tray ...`: `vaf.main`
-                      is the module `-m` runs, and `tray` the element after it
-      console script  `vaf tray ...` with the script as the program: argv[0],
-                      or argv[1] after a Python interpreter (how the kernel
-                      runs a shebang script and how pip's Windows launcher
-                      starts its Python child), directly followed by `tray`
+    """True for a command line that STARTS the tray entry point: VAF
+    (vaf_arguments) with `tray` as its first argument. Finds the running tray,
+    validates a record's pid, tells the tray whether its parent is the
+    dashboard that started it, and tells tooling whether VAF runs.
 
     Positions matter because the words alone prove nothing: `pytest <checkout
     named VAF> -k tray`, `vaf run -p tray` (a chat whose prompt is the word), a
     sub-agent whose `--task` is `tray` and `python -c <code> vaf.main tray` all
-    carry the words. Anything after `tray` is free (`--no-top`). An interpreter
-    option before the script (`python -u <bin>/vaf tray`) does not match; no
-    launcher starts the console script that way. The process-table scan in
-    locate_processes() applies the module form only."""
+    carry the words. Anything after `tray` is free (`--no-top`)."""
+    args = vaf_arguments(argv)
+    return bool(args) and args[0] == "tray"
+
+
+def vaf_arguments(argv) -> Optional[List[str]]:
+    """What a command line passes to VAF, or None when it does not start VAF.
+
+    Three shapes, and nothing else:
+      package folder  `<python> [options] <checkout>/vaf ...`, how VAF starts
+                      itself (vaf/core/python_start.py vaf_command)
+      console script  `vaf ...` as the program, or behind a Python interpreter
+                      like the package folder: how the kernel runs a shebang
+                      script and pip's Windows launcher its Python child
+      module form     `<python> [options] -m vaf.main ...` (or joined,
+                      `-mvaf.main`): a VAF from before the package folder form,
+                      or an autostart entry or launcher written back then
+
+    The same words as arguments of something else are not a start: after `-c
+    <code>`, after another script, or further on. In the module form argv[0] is
+    not checked: the interpreter's name varies by platform and install, and the
+    option grammar alone already separates the shapes above."""
     try:
         parts = [str(a) for a in (argv or [])]
     except Exception:
-        return False
-    if _runs_tray_module(parts):
-        return True
-    if len(parts) >= 2 and _base(parts[0]) == "vaf" and parts[1] == "tray":
-        return True
-    return (len(parts) >= 3 and _INTERPRETER.fullmatch(_base(parts[0])) is not None
-            and _base(parts[1]) == "vaf" and parts[2] == "tray")
+        return None
+    if parts and _base(parts[0]) == "vaf":
+        return parts[1:]
+    i = 1
+    while i < len(parts):
+        tok = parts[i]
+        if tok in _PY_LONG_VALUE_OPTS:
+            i += 2
+            continue
+        if tok in ("-", "--"):
+            return None  # a program from stdin, or the end of the options
+        if not tok.startswith("-"):  # the script
+            started = _INTERPRETER.fullmatch(_base(parts[0])) and _base(tok) == "vaf"
+            return parts[i + 1:] if started else None
+        if tok.startswith("--"):
+            i += 1
+            continue
+        for j in range(1, len(tok)):
+            letter, rest = tok[j], tok[j + 1:]
+            if letter == "m":
+                module, after = (rest, i + 1) if rest else (
+                    parts[i + 1] if i + 1 < len(parts) else "", i + 2)
+                return parts[after:] if module == "vaf.main" else None
+            if letter in _PY_VALUE_OPTS:
+                if not rest:
+                    i += 1  # the value is the next element
+                break
+            if letter not in _PY_SWITCHES:
+                return None  # -c, or no interpreter option at all
+        i += 1
+    return None
 
 
 # ── internals ────────────────────────────────────────────────────────────────
@@ -359,42 +393,6 @@ def _base(token: str) -> str:
 _PY_SWITCHES = frozenset("bBdEhiIOPqRsSuvVx?")
 _PY_VALUE_OPTS = frozenset("WX")
 _PY_LONG_VALUE_OPTS = frozenset({"--check-hash-based-pycs"})
-
-
-def _runs_tray_module(parts: List[str]) -> bool:
-    """True when the argv runs the module form: `vaf.main` is the module that
-    Python's `-m` selects (`-m vaf.main`, or joined `-mvaf.main`), reached
-    through interpreter options only, and `tray` is the element directly after
-    it. Every launcher in the tree passes `<python> [options] -m vaf.main tray`.
-    The same words as arguments of something else are not a start: after `-c
-    <code>`, after a script, or further on (`run -p tray`, `--task tray`).
-    argv[0] is not checked: the interpreter's name varies by platform and
-    install, and the option grammar alone already separates the shapes above."""
-    i = 1
-    while i < len(parts):
-        tok = parts[i]
-        if tok in _PY_LONG_VALUE_OPTS:
-            i += 2
-            continue
-        if tok == "--" or not tok.startswith("-") or tok == "-":
-            return False  # the end of the options, a script or stdin: no -m
-        if tok.startswith("--"):
-            i += 1
-            continue
-        for j in range(1, len(tok)):
-            letter, rest = tok[j], tok[j + 1:]
-            if letter == "m":
-                module, after = (rest, i + 1) if rest else (
-                    parts[i + 1] if i + 1 < len(parts) else "", i + 2)
-                return module == "vaf.main" and after < len(parts) and parts[after] == "tray"
-            if letter in _PY_VALUE_OPTS:
-                if not rest:
-                    i += 1  # the value is the next element
-                break
-            if letter not in _PY_SWITCHES:
-                return False  # -c, or no interpreter option at all
-        i += 1
-    return False
 
 
 def _port_owner():

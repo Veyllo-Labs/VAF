@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-from typing import TYPE_CHECKING
-
 from .version import __version__
+
+# Not `from typing import ...`: VAF's entry points import this package before sys.path is put
+# right (vaf/core/python_start.py), so nothing from outside the package is imported here. Type
+# checkers read a variable of this name as true.
+TYPE_CHECKING = False
 
 if TYPE_CHECKING:
     # Static type-checkers only (mypy / Pyright / VS Code): resolve the lazy public

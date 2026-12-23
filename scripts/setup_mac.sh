@@ -19,6 +19,7 @@ brew install portaudio git ffmpeg || echo "⚠️  Brew finished with warnings."
 # Supported range, the CI-tested one; tests/test_installer_python_gate.py keeps it equal to
 # install.sh. A bare python3 is Homebrew's newest (3.14 and up), which the dependencies do
 # not ship wheels for yet, so the newest supported versioned interpreter is preferred.
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MIN_PYTHON_VERSION="3.10"
 MAX_PYTHON_VERSION="3.13"
 
@@ -34,17 +35,13 @@ python_in_range() {
 # install.sh (tests/test_installer_python_gate.py keeps the two equal), which says why the
 # current folder is kept off sys.path.
 python_unpacks_safely() {
-    local real keep="" part parts
+    local real
     real=$("$1" -I -c 'import sys; print(sys.executable)' 2>/dev/null) || return 1
     case "$real" in /*) ;; *) return 1 ;; esac
     [ -x "$real" ] || return 1
-    IFS=: read -r -a parts <<< "${PYTHONPATH:-}"
-    for part in "${parts[@]}"; do
-        case "$part" in /*) keep="${keep:+$keep:}$part" ;; esac
-    done
     (
         cd / || exit 1
-        if [ -n "$keep" ]; then export PYTHONPATH="$keep"; else unset PYTHONPATH; fi
+        source "$PROJECT_ROOT/scripts/clean_pythonpath.sh" || exit 1
         exec "$real" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)'
     ) 2>/dev/null
 }

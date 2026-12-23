@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import vaf.core.update_check as uc
+from vaf.core.python_start import package_folder
 
 
 @pytest.fixture
@@ -177,7 +178,7 @@ def spawned(monkeypatch, tmp_path):
 def test_the_updater_runs_the_cli_update_command(spawned, tmp_path):
     result = uc.spawn_update_process(log_path=tmp_path / "u.log")
     argv = spawned[0]["argv"]
-    assert argv[1:] == ["-m", "vaf.main", "update", "--yes"]
+    assert argv[1:] == [package_folder(), "update", "--yes"]
     assert result["pid"] == 4242
     assert result["via"] == "popen"
 
@@ -217,7 +218,7 @@ def test_server_mode_puts_the_updater_outside_the_service_cgroup(spawned, monkey
     argv = spawned[0]["argv"]
     assert argv[0] == "/usr/bin/systemd-run"
     assert "--user" in argv and any(a.startswith("--unit=vaf-update-") for a in argv)
-    assert argv[-4:] == ["-m", "vaf.main", "update", "--yes"]
+    assert argv[-3:] == [package_folder(), "update", "--yes"]
     assert result["via"] == "systemd-run"
 
 

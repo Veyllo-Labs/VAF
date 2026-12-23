@@ -41,10 +41,11 @@ from __future__ import annotations
 
 import contextvars
 import re
-import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Optional, Sequence, Tuple
+
+from vaf.core.python_start import vaf_command
 
 # The one reader of the marker's shape. Every consumer goes through delegated_task
 # (guarded by tests/test_subagent_spawn.py).
@@ -154,16 +155,19 @@ def _log(line: str) -> None:
 def _escape_cmd(cmd_parts: Sequence[str], windows: bool) -> str:
     """One escaping implementation for both platforms.
 
-    The Windows branch quotes any part carrying spaces or quotes and escapes
-    inner quotes - browser_agent's private copy quoted without escaping, so a
-    task containing a double quote broke the child's argv.
+    The Windows branch is made for paths: a part with a space or a character
+    cmd.exe acts on (a folder may be named `R&D`) is quoted, and a backslash
+    at its end doubled, so that it does not take the closing quote with it.
+    Inner quotes are escaped for the child's argv - browser_agent's private
+    copy did not, and a task containing a double quote broke it.
     """
     if windows:
         escaped = []
         for part in cmd_parts:
             part = str(part)
-            if " " in part or '"' in part:
-                escaped.append('"' + part.replace('"', '\\"') + '"')
+            if any(c in part for c in ' "&|<>^(),;='):
+                ends = len(part) - len(part.rstrip("\\"))
+                escaped.append('"' + part.replace('"', '\\"') + "\\" * ends + '"')
             else:
                 escaped.append(part)
         return " ".join(escaped)
@@ -201,7 +205,7 @@ def spawn_subagent(
         title: terminal window title; default "VAF <Agent Type> [<task_id>]".
         marker_note: text after the marker; default names the task's first 80 chars.
         session_id: session for the IPC record; default = the calling context's.
-        command: the child's CLI verb after `vaf.main`; default `subagent run <agent_type>`
+        command: the child's CLI verb after `vaf`; default `subagent run <agent_type>`
             (the dispatcher). A whole workflow runs as `workflow run <id>` instead
             (vaf/cli/cmd/workflow.py), which has its own lifecycle and the same IPC contract.
         exclusive: register-then-verify against a concurrent twin (`claim_task_slot`): after
@@ -271,7 +275,7 @@ def spawn_subagent(
         sub_env.update({str(k): str(v) for k, v in extra_env.items() if v is not None})
 
     head = [str(c) for c in command] if command else ["subagent", "run", agent_type]
-    cmd_parts = [sys.executable, "-m", "vaf.main", *head]
+    cmd_parts = vaf_command(*head)
     if include_task_arg:
         cmd_parts += ["--task", task]
     cmd_parts += [str(a) for a in args]

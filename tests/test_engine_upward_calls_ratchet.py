@@ -29,8 +29,8 @@ halves the engine reached into the bridges for moved into ``vaf.core.telegram_se
 
 And one hard zero, no baseline (``test_the_engine_imports_no_product_package``): no file under
 ``vaf/`` outside the product (``_PRODUCT``: ``vaf/harness``, ``vaf/api``, ``vaf/cli``,
-``vaf/tray.py``, ``vaf/main.py``) imports ``vaf.harness``, ``vaf.api``, ``vaf.tray`` or
-``vaf.main``, in any form. The scope is the product's complement, wider than the engine of
+``vaf/tray.py``, ``vaf/main.py`` and ``vaf/__main__.py``, which starts it) imports
+``vaf.harness``, ``vaf.api``, ``vaf.tray`` or ``vaf.main``, in any form. The scope is the product's complement, wider than the engine of
 measurement 2: it takes in the layers the engine imports (``vaf/network``, whose
 ``frontend_port`` once reached the frontend's port record through the product's frontend
 manager, a module since deleted with the frontend's server process) and every package added
@@ -103,7 +103,8 @@ _WEB_FILES = ("vaf/harness/web_interface.py", "vaf/harness/web_server.py")
 # VAF's own product on the framework. Everything else under vaf/ is engine or a layer the
 # engine imports, and may import none of the product modules below; vaf.cli is product too,
 # and the engine's imports of it are the counted baseline 2.
-_PRODUCT = ("vaf/harness/", "vaf/api/", "vaf/cli/", "vaf/tray.py", "vaf/main.py")
+_PRODUCT = ("vaf/harness/", "vaf/api/", "vaf/cli/", "vaf/tray.py", "vaf/main.py",
+            "vaf/__main__.py")
 _PRODUCT_MODULES = ("vaf.harness", "vaf.api", "vaf.tray", "vaf.main")
 # The modules that moved out of vaf/core into vaf/harness, under the same names.
 # (A sixth, the frontend's process manager, was deleted when the backend began to serve the
@@ -416,7 +417,7 @@ def test_no_new_upward_call():
 
 def test_the_engine_imports_no_product_package():
     """A hard zero over every vaf/**/*.py outside the product (vaf/harness, vaf/api, vaf/cli,
-    vaf/tray.py, vaf/main.py): nothing there imports vaf.harness, vaf.api, vaf.tray or vaf.main, at
+    vaf/tray.py, vaf/main.py, vaf/__main__.py): nothing there imports vaf.harness, vaf.api, vaf.tray or vaf.main, at
     module top or inside a function, statically or by a constant name. The scope is the
     product's complement, not a list of engine directories, so a layer the engine imports
     (vaf/network once read the frontend's port through the product's frontend manager) and a

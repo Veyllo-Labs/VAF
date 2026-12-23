@@ -42,7 +42,7 @@ the contract the foreground tray always had - while closing the terminal window
 leaves VAF running (`vaf stop` ends it). Attaching to an already running VAF
 only opens the dashboard and stops nothing on exit. "Already running" means the
 singleton port answers (`instance.find_service()`), never that some process runs
-`vaf.main tray`: a dashboard left open by an earlier start has exactly that command
+`vaf tray`: a dashboard left open by an earlier start has exactly that command
 line, and counting it made every later start attach to it and start nothing.
 
 Every non-interactive lane keeps the classic direct run: no TTY (the shell
@@ -232,14 +232,16 @@ not `build_app.sh`.
   and covers the launches that write none (the app shortcut, `run_vaf.sh`,
   `vaf tray --no-top`). `vaf stop`, `vaf status`, `vaf restart` and the
   self-updater address that process and start it again in the same mode. The
-  identity rule (the singleton-port owner, else a process whose argv runs
-  `-m vaf.main tray`: `vaf.main` the module Python's `-m` selects, after
-  interpreter options only, and `tray` the element directly after it) lives
-  in `vaf/core/instance.py` and serves the CLI's finder too; it is the wide
-  answer for "what to stop". Validating the record and recognising the
-  dashboard that started a tray also accept the console script `vaf` as the
-  program (argv[0], or argv[1] after a Python interpreter) directly followed by
-  `tray`. Both words elsewhere in a command line prove nothing: `pytest` in a
+  identity rule (the singleton-port owner, else a process whose argv starts
+  VAF with `tray` as its first argument) lives in `vaf/core/instance.py`
+  (`is_tray_entry`) and serves the CLI's finder, the record check and the
+  recognition of the dashboard that started a tray; it is the wide answer for
+  "what to stop". Three shapes start VAF, and only interpreter options may stand
+  between the interpreter and them: the package folder
+  (`python <checkout>/vaf tray`, what every launcher runs), the console script
+  `vaf` (also as the program itself), and `-m vaf.main` (a VAF started by an
+  older version, or an older autostart entry).
+  Both words elsewhere in a command line prove nothing: `pytest` in a
   checkout named VAF with `-k tray`, `vaf run -p tray`, a sub-agent whose task
   is `tray` or `python -c <code> vaf.main tray` is not VAF, and `vaf stop`
   leaves it alone. "Is VAF up?" has a strict one, `find_service()`: only the
@@ -323,14 +325,17 @@ covers the renderer child dying while the host survives. Mitigations shipped:
 - `scripts/tray_supervisor.sh`: the Linux shell launchers run the windowed tray
   under a bounded restart supervisor (restart only on abnormal exit; never on
   exit 0/130/143; at most 3 restarts per 10 minutes; waits for the singleton
-  port to free). It invokes `vaf.main tray --no-top` deliberately: without that
+  port to free). It invokes `vaf tray --no-top` deliberately: without that
   flag an interactive terminal would give it the dashboard wrapper to watch
   instead of the tray itself, and a host-process abort in the real tray - the
   very crash this supervisor exists for - would go unnoticed. Two launch paths
   run WITHOUT this supervision: a direct
-  `python -m vaf.main tray` invocation, and the freedesktop login-autostart
-  entry written by `Platform.set_tray_autostart` (its `Exec` line calls the
-  Python module directly). Only the shell launchers (`run_vaf.sh`,
+  `python <checkout>/vaf tray` invocation, and the freedesktop login-autostart
+  entry written by `Platform.set_tray_autostart` (its `Exec` line calls
+  Python directly; an entry written by an older version keeps
+  `-m vaf.main tray`, which still works, until the switch in Settings is turned
+  off and on again; do the same after going back to a version older than the
+  one that wrote the entry, which cannot start it). Only the shell launchers (`run_vaf.sh`,
   `start_vaf.sh`) and the installer's application desktop entry (which execs
   `run_vaf.sh`) go through the supervisor. A future fix is to point the
   autostart `Exec` at `run_vaf.sh` as well.

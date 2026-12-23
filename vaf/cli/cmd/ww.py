@@ -3,8 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """`vaf ww` -- Whare Wananga tool self-learning from the terminal.
 
-Thin Typer wrapper around vaf.whare_wananga.cli (which holds the actual logic and is also runnable
-standalone via `python -m vaf.whare_wananga.cli`)."""
+Thin Typer wrapper around vaf.whare_wananga.cli (which holds the actual logic)."""
 
 from typing import List, Optional
 

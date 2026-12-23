@@ -610,6 +610,35 @@ rule off exactly there.
 - An entry named only by dots (`~/...`) is folded away by the shared normaliser and is not a
   dot entry; no program reads configuration from such a name.
 
+## The folder VAF is started in
+
+What VAF's own launchers and processes start takes its Python modules from Python and from VAF,
+not from the folder a command is typed in or a sub-agent works in
+(`vaf/core/python_start.py`). A `PYTHONPATH` you set yourself should name absolute folders, and
+a launcher of your own calls `run_vaf.sh` (`run_vaf.bat` on Windows).
+
+- **One start form.** VAF runs through its package folder, `python <checkout>/vaf <command>`.
+  The launchers, the login autostart, the detached tray, the updater, the re-embedding worker,
+  room sessions, automations in a terminal of their own and every sub-agent use it
+  (`vaf_command`), so a child always runs the code of the process that started it. The
+  installers, the systemd unit and the Windows shortcuts work in the install folder.
+- **`PYTHONPATH` counts with its absolute entries only.** The shell launchers drop the others
+  (`scripts/clean_pythonpath.sh`), VAF does the same for itself, and every VAF process it
+  starts gets the cleaned value (`child_env`), also when a program that only imported `vaf`
+  starts it. The commands the agent runs inherit the cleaned value too.
+- **Other Python programs VAF needs** (pip, venv, the vLLM server, and on macOS the helper
+  process of Python's own `multiprocessing`) are started in the interpreter's own folder
+  (`neutral_folder`).
+- **A login autostart entry an older version wrote** is rewritten when you turn the switch in
+  Settings off and on.
+
+Absolute `PYTHONPATH` entries, the user site and `.pth` files are the person's own Python
+environment and stay in force. `python_exec` and `host_bash` run code in the current folder on
+purpose, after the confirmation described in their sections.
+
+`tests/test_python_child_starts.py` keeps a list of every place in `vaf/` that starts a Python
+process; a new one fails the suite until it is listed with its reason.
+
 ## Shell execution surfaces
 
 Beyond the Python sandbox there are several shell-execution surfaces (the coder's `bash`,

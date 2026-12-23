@@ -1148,10 +1148,14 @@ def toggle_persistence(icon=None, item=None):
         item.state = new_state
 
 def _own_children() -> list:
-    """This process's direct children (psutil.Process objects), or [] without psutil."""
+    """This process's direct children (psutil.Process objects), or [] without psutil. Not
+    Python's own library helper: it ignores SIGTERM and ends with this process, so stopping it
+    would only hold up the quit for the grace period."""
     try:
         import psutil
-        return psutil.Process().children(recursive=False)
+        from vaf.core.python_start import library_helper_pid
+        helper = library_helper_pid()
+        return [c for c in psutil.Process().children(recursive=False) if c.pid != helper]
     except Exception:
         return []
 

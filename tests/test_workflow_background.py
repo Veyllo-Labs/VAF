@@ -21,7 +21,8 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.workflows.background as bg
-from vaf.core.subagent_spawn import SpawnRefused, spawn_subagent
+from vaf.core.python_start import vaf_command
+from vaf.core.subagent_spawn import SpawnRefused, _escape_cmd, spawn_subagent
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -206,7 +207,8 @@ def test_a_temporary_plan_travels_as_the_payload(rig):
 def test_spawn_takes_a_command_and_refuses_a_lost_claim(rig):
     ipc, opened = rig
     out = spawn_subagent("workflow:x", "t", command=("workflow", "run", "x"), include_task_arg=False)
-    assert " -m vaf.main workflow run x --task-id tid1" in opened["calls"][0]["cmd"]
+    assert opened["calls"][0]["cmd"] == _escape_cmd(
+        vaf_command("workflow", "run", "x", "--task-id", "tid1"), windows=False)   # the rig's
     assert out.marker.startswith("[SUBAGENT_ASYNC:tid1:workflow:x]")
     ipc.win = False
     with pytest.raises(SpawnRefused):

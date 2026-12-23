@@ -73,6 +73,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from vaf.core.python_start import neutral_folder
+
 PIN = "0.32.0"
 # The CUDA version of PIN's PyPI wheel: the release table of vLLM v0.32.0 lists
 # "PyPI (CUDA 13.0) | pip install vllm", its METADATA requires nvidia-cutlass-dsl[cu13] and
@@ -240,11 +242,19 @@ def download_gb_at_least(build: Optional[str] = None) -> float:
 
 def rocm_python() -> str:
     """The Python 3.12 the ROCm environment is made with (its wheels are cp312 only): VAF's
-    own when it runs on 3.12, else ``python3.12`` on PATH; "" when there is none."""
+    own when it runs on 3.12, else ``python3.12`` on PATH; "" when there is none. Absolute,
+    also from a relative PATH entry: it is started in another folder (_absolute)."""
     from vaf.core.local_engine import ROCM_PYTHON
     if tuple(sys.version_info[:2]) == ROCM_PYTHON:
         return sys.executable
-    return shutil.which(f"python{ROCM_PYTHON[0]}.{ROCM_PYTHON[1]}") or ""
+    found = shutil.which(f"python{ROCM_PYTHON[0]}.{ROCM_PYTHON[1]}")
+    return _absolute(found) if found else ""
+
+
+def _absolute(path: str) -> str:
+    """``path`` for a program that runs in another folder. An absolute one unchanged and
+    nothing folded away: behind a symbolic link, dropping a ``..`` names another file."""
+    return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
 
 
 def _ui():
@@ -430,7 +440,7 @@ def _install_steps(say, run, step, env, root, streams, where, outcome, build=CUD
         step(code)
         say(label + "...")
         try:
-            result = run(argv, env=env, **streams)
+            result = run(argv, env=env, cwd=neutral_folder(), **streams)
         except Exception as e:      # noqa: BLE001 - reported to the caller
             uninstall()
             return f"{label} failed: {e}"
@@ -453,7 +463,7 @@ def _install_steps(say, run, step, env, root, streams, where, outcome, build=CUD
     say("Checking that vLLM loads on the GPU...")
     try:
         probe = run([str(venv_python()), "-c", _PROBE_ROCM if build == ROCM else _PROBE],
-                    env=env, **streams)
+                    env=env, cwd=neutral_folder(), **streams)
         code = getattr(probe, "returncode", 1)
     except Exception:
         code = None
@@ -1546,7 +1556,8 @@ def start(repo_id: str, n_ctx: int, port: int = 8080,
             else:
                 _remember(signature, "fit", result.reason.rstrip("."), retry=True)
             return False
-        argv = build_command(model_dir, repo_id, port, result, tool, reasoning)
+        # Absolute: the server does not run in this process's folder.
+        argv = build_command(_absolute(model_dir), repo_id, port, result, tool, reasoning)
         if not inference_profile.local_inference_allowed():
             UI.event("Backend", inference_profile.refuse("the local server"), style="dim")
             return False
@@ -1568,7 +1579,8 @@ def start(repo_id: str, n_ctx: int, port: int = 8080,
             log_file_path, log_handle = _open_log(previous_kept=(attempt == 1))
             out = log_handle if log_handle is not None else subprocess.DEVNULL
             try:
-                proc = popen(argv, stdout=out, stderr=out, env=child_env(),
+                # vLLM starts processes of its own, and they work in the folder it runs in.
+                proc = popen(argv, stdout=out, stderr=out, env=child_env(), cwd=neutral_folder(),
                              start_new_session=(os.name != "nt"))
             except Exception as e:      # noqa: BLE001 - reported
                 if log_handle is not None:

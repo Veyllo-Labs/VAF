@@ -7,7 +7,7 @@ PROJECT_ROOT="$SCRIPT_DIR"
 
 if [ -f "$PROJECT_ROOT/venv/bin/activate" ]; then
     source "$PROJECT_ROOT/venv/bin/activate"
-    export PYTHONPATH="$PROJECT_ROOT:$PYTHONPATH"
+    source "$PROJECT_ROOT/scripts/clean_pythonpath.sh"
 
     # The Docker services (database, cache, sandbox, speech, browser) are started by VAF
     # itself, by the lanes that need them (vaf/core/service_stack.py: the tray, the terminal
@@ -34,6 +34,7 @@ if [ -f "$PROJECT_ROOT/venv/bin/activate" ]; then
         exit 1
     fi
 
+    # VAF starts through its package folder, never with -m (vaf/core/python_start.py).
     echo "Starting VAF using venv Python: $VENV_PYTHON ($("$VENV_PYTHON" --version 2>&1))"
     # exec to keep the PID (matters for the app bundle / signal handling)
     if [ -z "$1" ]; then
@@ -44,9 +45,9 @@ if [ -f "$PROJECT_ROOT/venv/bin/activate" ]; then
         if [ "$(uname -s)" = "Linux" ]; then
             exec bash "$PROJECT_ROOT/scripts/tray_supervisor.sh" "$VENV_PYTHON"
         fi
-        exec "$VENV_PYTHON" -m vaf.main tray
+        exec "$VENV_PYTHON" "$PROJECT_ROOT/vaf" tray
     else
-        exec "$VENV_PYTHON" -m vaf.main "$@"
+        exec "$VENV_PYTHON" "$PROJECT_ROOT/vaf" "$@"
     fi
 else
     echo "Virtual environment not found."

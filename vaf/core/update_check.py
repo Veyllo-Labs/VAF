@@ -35,7 +35,6 @@ import json
 import os
 import platform
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
@@ -43,6 +42,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import requests
 
 from vaf import __version__
+from vaf.core.python_start import child_env, vaf_command
 
 GITHUB_REPO = "Veyllo-Labs/VAF"
 REPO_URL = f"https://github.com/{GITHUB_REPO}.git"
@@ -389,7 +389,7 @@ def spawn_update_process(extra_args: Sequence[str] = ("--yes",),
     except Exception:
         pass
 
-    argv = [sys.executable, "-m", "vaf.main", "update", *list(extra_args)]
+    argv = vaf_command("update", *extra_args)
     via = "popen"
     if _server_mode() and platform.system() == "Linux":
         systemd_run = _which("systemd-run")
@@ -407,6 +407,7 @@ def spawn_update_process(extra_args: Sequence[str] = ("--yes",),
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "cwd": str(Path.home()),
+        "env": child_env(),
         "close_fds": True,
     }
     if platform.system() == "Windows":

@@ -830,6 +830,7 @@ def _in_use_by_another_process(name: str) -> bool:
     mid-session costs the work."""
     try:
         import psutil
+        from vaf.core.instance import vaf_arguments
         r = containers.docker(["port", name], timeout=20)
         if r.returncode != 0:
             return False
@@ -844,7 +845,7 @@ def _in_use_by_another_process(name: str) -> bool:
         ours = {me} | {c.pid for c in psutil.Process(me).children(recursive=True)}
         for proc in psutil.process_iter(["pid", "cmdline"]):
             try:
-                if proc.info["pid"] in ours or "vaf.main" not in (proc.info["cmdline"] or []):
+                if proc.info["pid"] in ours or vaf_arguments(proc.info["cmdline"]) is None:
                     continue
                 for c in proc.net_connections(kind="tcp"):
                     if (c.status == psutil.CONN_ESTABLISHED and c.raddr

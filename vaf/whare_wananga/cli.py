@@ -8,19 +8,24 @@ Why a CLI (next to the web dashboard): it runs train_tool SYNCHRONOUSLY in the f
 full run (with the live phase/probe output) can be driven and read directly from a shell -- handy
 for testing the learner, re-training a single tool, or training every tool in one queue.
 
-    python -m vaf.whare_wananga.cli train create_contact          # train one tool (live)
-    python -m vaf.whare_wananga.cli train memory_search --quick   # small batches (fast smoke test)
-    python -m vaf.whare_wananga.cli train --all                   # queue: every not-yet-learned tool
-    python -m vaf.whare_wananga.cli retrain update_intent         # alias for train (a run is a fresh assessment)
-    python -m vaf.whare_wananga.cli retrain --pending             # drain the re-training queue (gate-failing records)
-    python -m vaf.whare_wananga.cli queue                         # show the re-training queue
-    python -m vaf.whare_wananga.cli queue --scan                  # seed the queue from gate-failing store records
-    python -m vaf.whare_wananga.cli list                          # learned tools + state
-    python -m vaf.whare_wananga.cli show create_contact           # the three baskets
-    python -m vaf.whare_wananga.cli delete create_contact         # drop the stored knowledge
+    vaf ww train create_contact          # train one tool (live)
+    vaf ww train memory_search --quick   # small batches (fast smoke test)
+    vaf ww train --all                   # queue: every not-yet-learned tool
+    vaf ww retrain update_intent         # alias for train (a run is a fresh assessment)
+    vaf ww retrain --pending             # drain the re-training queue (gate-failing records)
+    vaf ww queue                         # show the re-training queue
+    vaf ww queue --scan                  # seed the queue from gate-failing store records
+    vaf ww list                          # learned tools + state
+    vaf ww show create_contact           # the three baskets
+    vaf ww delete create_contact         # drop the stored knowledge
 """
 
 from __future__ import annotations
+
+# Before any import from outside VAF, as in vaf/main.py.
+if __name__ == "__main__":
+    from vaf.core.python_start import leave_start_folder
+    leave_start_folder()
 
 import argparse
 import sys

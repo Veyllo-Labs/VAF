@@ -4675,6 +4675,7 @@ class Agent:
             # Try using psutil if available (more reliable)
             try:
                 import psutil
+                from vaf.core.instance import vaf_arguments
                 for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'ppid']):
                     try:
                         if proc.info['pid'] == current_pid:
@@ -4693,7 +4694,9 @@ class Agent:
                         # Look for vaf commands: 'vaf run', 'vaf chat', or python scripts with vaf
                         # WICHTIG: Prüfe auch auf 'vaf' allein, da der Befehl variieren kann
                         is_vaf_process = False
-                        if any(keyword in cmdline_str for keyword in ['vaf run', 'vaf chat', 'vaf/main.py', '-m vaf', 'vaf\\main.py']):
+                        # vaf_arguments: every way VAF starts, an automation's own terminal
+                        # included (it may be using the local server right now).
+                        if vaf_arguments(cmdline) is not None or any(keyword in cmdline_str for keyword in ['vaf run', 'vaf chat', 'vaf/main.py', '-m vaf', 'vaf\\main.py']):
                             is_vaf_process = True
                         # Auch prüfen, ob 'vaf' im Pfad vorkommt (für verschiedene Installationsarten)
                         elif 'vaf' in cmdline_str and ('python' in cmdline_str or 'pythonw' in cmdline_str):
@@ -6615,7 +6618,8 @@ class Agent:
                         if system in ("Windows", "Linux"):
                             env["CMAKE_ARGS"] = "-DGGML_CUDA=on"
                             pip_cmd.extend(["--extra-index-url", "https://abetlen.github.io/llama-cpp-python/whl/cu124"])
-                        subprocess.check_call(pip_cmd, env=env)
+                        from vaf.core.python_start import neutral_folder
+                        subprocess.check_call(pip_cmd, env=env, cwd=neutral_folder())
                         UI.event("Success", "CUDA support installed -- restart VAF to use the GPU.", style="success")
                         primary_gpu = get_primary_gpu()
                     except Exception as e:

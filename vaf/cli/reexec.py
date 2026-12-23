@@ -10,7 +10,9 @@ The command started again is `sys.orig_argv`, the interpreter's own command line
 interpreter in front: `[sys.executable, *sys.orig_argv[1:]]`. Every start form therefore comes
 back exactly as it was started:
 
-- `python -m vaf.main` (the launchers run_vaf.sh and run_vaf.bat) and a wrapper package's
+- `python <checkout>/vaf` (the launchers run_vaf.sh and run_vaf.bat, and every VAF process
+  VAF starts) runs the package folder again, `vaf/__main__.py`.
+- `python -m vaf.main` (a launcher from before that form) and a wrapper package's
   `python -m mypkg` stay module starts. Running the module's file as a script instead would
   put its own directory first on sys.path, where `vaf/github` shadows the `github` package
   (PyGithub), and a relative import in a wrapper's `__main__` module would fail after the
@@ -38,14 +40,11 @@ Named boundaries:
 - VAF's frozen build runs only the tray (vaf/main.py) and never reaches this.
 - A relative script path or a module found through the working directory is found again
   only from the same directory, as at the first start; the terminal lanes never change
-  directory, and VAF's launchers export PYTHONPATH.
+  directory, and VAF's launchers name the package folder by its absolute path.
 - On Windows an exec starts the new process and then ends the old one, so the shell that
   waited for the old process gets its prompt back while the new one shares the console.
   What that does to the console has not been measured; the command that starts is the one
   above either way.
-
-The package `vaf` itself has no `__main__` module and nothing types `python -m vaf`, so the
-restart never produces it.
 """
 from __future__ import annotations
 

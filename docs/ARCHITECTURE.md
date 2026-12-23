@@ -93,7 +93,8 @@ the same framework.
 Lives in [vaf/harness/](../vaf/harness/__init__.py) (the web server, the web interface,
 the live chat record, the serving and the build of the web interface's files, the desktop
 window and the display check) + `web/` (web UI, a static export the web server serves), `vaf/cli/` (TUI), [vaf/tray.py](../vaf/tray.py) and
-[vaf/main.py](../vaf/main.py) (tray and entry point), `vaf/api/` (routes and the
+[vaf/main.py](../vaf/main.py) (tray and entry point, started through
+[vaf/\_\_main\_\_.py](../vaf/__main__.py)), `vaf/api/` (routes and the
 messenger bridges, whose send halves live in the engine: `vaf/core/telegram_send.py`,
 `vaf/core/whatsapp_send.py`, `vaf/core/discord_send.py`), and the integration modules.
 
@@ -272,7 +273,7 @@ runner's control agent reaches the web interface by a hook the web server passes
 (`composer_lane.set_local_model_loader`), pinned at zero by
 `tests/test_engine_upward_calls_ratchet.py`. The engine imports nothing from `vaf.harness`,
 `vaf.api`, `vaf.tray` or `vaf.main` either: the same test reads every module under `vaf/` outside the
-product (`vaf/harness`, `vaf/api`, `vaf/cli`, `vaf/tray.py`, `vaf/main.py`), the layers the
+product (`vaf/harness`, `vaf/api`, `vaf/cli`, `vaf/tray.py`, `vaf/main.py`, `vaf/__main__.py`), the layers the
 engine imports such as `vaf/network` included, and holds that count at zero. The engine's
 imports of `vaf.cli` are counted by the same test, and now zero: the last 5 were the coder's
 terminal panel, which VAF's CLI paints from the coder's `coder_output` events.

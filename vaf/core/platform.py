@@ -435,7 +435,23 @@ class Platform:
                 candidate = python_bin.with_name("pythonw.exe")
                 if candidate.exists():
                     python_bin = candidate
-        return [str(python_bin), "-m", "vaf.main", "tray"]
+        from vaf.core.python_start import vaf_command
+        return vaf_command("tray", python=str(python_bin))
+
+    @staticmethod
+    def _desktop_exec(args: list[str]) -> str:
+        """The value of a desktop entry's Exec key (freedesktop.org, Desktop Entry
+        Specification, "The Exec key"): every argument in double quotes, `"`, backtick, `$` and
+        the backslash escaped by a backslash, a literal `%` doubled; and on top the escape every
+        string value of the file has, which doubles each backslash once more. GLib and systemd
+        look the first argument up without undoubling its `%`: an interpreter in a folder with
+        a `%` in its name does not start at login."""
+        def quoted(arg: str) -> str:
+            for char in ("\\", '"', "`", "$"):
+                arg = arg.replace(char, "\\" + char)
+            return '"' + arg.replace("%", "%%") + '"'
+        value = " ".join(quoted(str(arg)) for arg in args)
+        return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")
 
     @staticmethod
     def set_tray_autostart(enable: bool) -> bool:
@@ -453,8 +469,10 @@ class Platform:
                 startup_dir.mkdir(parents=True, exist_ok=True)
                 entry_path = startup_dir / "VAF Tray.cmd"
                 if enable:
-                    python_cmd = f'"{cmd_args[0]}"' if " " in cmd_args[0] else cmd_args[0]
-                    cmd_line = " ".join([python_cmd] + cmd_args[1:])
+                    # Every part: the package folder lies in the same checkout as the
+                    # interpreter, so a space in one is a space in both. A batch file reads a
+                    # single % as the start of a variable.
+                    cmd_line = " ".join('"' + arg.replace("%", "%%") + '"' for arg in cmd_args)
                     entry_path.write_text(f"@echo off\nstart \"\" {cmd_line}\n", encoding="utf-8")
                 else:
                     if entry_path.exists():
@@ -466,23 +484,14 @@ class Platform:
                 agents_dir.mkdir(parents=True, exist_ok=True)
                 entry_path = agents_dir / "com.vaf.tray.plist"
                 if enable:
-                    args_xml = "\n".join([f"            <string>{arg}</string>" for arg in cmd_args])
-                    plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-    <dict>
-        <key>Label</key>
-        <string>com.vaf.tray</string>
-        <key>ProgramArguments</key>
-        <array>
-{args_xml}
-        </array>
-        <key>RunAtLoad</key>
-        <true/>
-    </dict>
-</plist>
-"""
-                    entry_path.write_text(plist, encoding="utf-8")
+                    # plistlib and the desktop entry's own quoting below: the paths are the
+                    # person's, and `&`, `%`, a quote or a space may be in them.
+                    import plistlib
+                    entry_path.write_bytes(plistlib.dumps({
+                        "Label": "com.vaf.tray",
+                        "ProgramArguments": cmd_args,
+                        "RunAtLoad": True,
+                    }))
                     if shutil.which("launchctl"):
                         try:
                             subprocess.run(["launchctl", "unload", str(entry_path)], check=False)
@@ -505,7 +514,7 @@ class Platform:
                 autostart_dir.mkdir(parents=True, exist_ok=True)
                 entry_path = autostart_dir / "vaf-tray.desktop"
                 if enable:
-                    exec_cmd = " ".join(shlex.quote(arg) for arg in cmd_args)
+                    exec_cmd = Platform._desktop_exec(cmd_args)
                     desktop_entry = "\n".join([
                         "[Desktop Entry]",
                         "Type=Application",
@@ -671,6 +680,11 @@ class Platform:
                 _ee.setdefault(_k, _v)
         except Exception:
             pass
+        # The child's PYTHONPATH: this process's, its absolute parts only (child_env). Set even
+        # when empty, which Python reads as unset, because a terminal window's shell brings an
+        # environment of its own.
+        from vaf.core.python_start import child_env
+        _ee["PYTHONPATH"] = child_env({**os.environ, **_ee}).get("PYTHONPATH", "")
         _eff_session = _ee.get("VAF_SESSION_ID") or os.environ.get("VAF_SESSION_ID", "")
         _eff_task = _ee.get("VAF_TASK_ID") or os.environ.get("VAF_TASK_ID", "")
         _eff_agent = _ee.get("VAF_AGENT_TYPE") or os.environ.get("VAF_AGENT_TYPE", "")
@@ -944,7 +958,7 @@ class Platform:
                     # Fallback: try without title
                     try:
                         cmd = f'start cmd /c "{command}"'
-                        subprocess.Popen(cmd, shell=True, cwd=cwd)
+                        subprocess.Popen(cmd, shell=True, cwd=cwd, env={**os.environ, **_ee})
                         return True
                     except:
                         return False

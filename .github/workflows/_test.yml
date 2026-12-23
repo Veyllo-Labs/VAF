@@ -112,7 +112,9 @@ jobs:
 
     - name: Lint install scripts (bash)
       if: runner.os != 'Windows'
-      run: bash -n install.sh packaging/install/bootstrap.sh run_vaf.sh start_vaf.sh
+      # One script per call: bash -n reads the first and takes the rest for its arguments.
+      run: |
+        git ls-files '*.sh' | while IFS= read -r script; do bash -n "$script"; done
 
     - name: Parse install scripts (PowerShell)
       if: runner.os == 'Windows'

@@ -4,7 +4,7 @@
 """The instance record: the running VAF says which process it is and how it
 was started; `vaf stop`, `vaf status`, `vaf restart`, `vaf top` and the
 self-updater read it, and fall back to the process table (the singleton-port
-owner, else `-m vaf.main tray` with `vaf.main` the module `-m` runs) for a VAF
+owner, else a command line that starts VAF with `tray` first) for a VAF
 that kept none.
 
 The record complements the service pid file a launcher writes: that file only
@@ -181,6 +181,17 @@ def test_live_check_wants_a_tray_entry_point(monkeypatch):
     (["/venv/bin/python", "-m", "vaf.main", "tray"], True),
     (["/venv/bin/python", "-m", "vaf.main", "tray", "--no-top"], True),
     (["/venv/bin/python", "/venv/bin/vaf", "tray"], True),                    # console script
+    # The package folder, how VAF starts itself.
+    (["/home/user/VAF/venv/bin/python", "/home/user/VAF/vaf", "tray"], True),
+    (["/home/user/VAF/venv/bin/python", "/home/user/VAF/vaf", "tray", "--no-top"], True),
+    (["/venv/bin/python", "-X", "utf8", "-u", "/home/user/VAF/vaf", "tray"], True),
+    (["C:\\My Apps\\VAF\\venv\\Scripts\\pythonw.exe", "C:\\My Apps\\VAF\\vaf", "tray"], True),
+    (["/venv/bin/python", "/home/user/VAF/vaf", "run", "-p", "tray"], False),
+    (["/venv/bin/python", "/home/user/VAF/vaf", "subagent", "run", "coder", "--task", "tray"], False),
+    (["/venv/bin/python", "/home/user/VAF/vaf"], False),
+    (["/venv/bin/python", "-c", "pass", "/home/user/VAF/vaf", "tray"], False),
+    (["/venv/bin/python", "/home/user/other.py", "/home/user/VAF/vaf", "tray"], False),
+    (["/bin/bash", "/home/user/VAF/vaf", "tray"], False),
     (["C:\\VAF\\venv\\Scripts\\pythonw.exe", "-m", "vaf.main", "tray"], True),
     (["C:\\VAF\\venv\\Scripts\\vaf.exe", "tray"], True),
     (["/venv/bin/python", "-X", "utf8", "-u", "-m", "vaf.main", "tray", "--no-top"], True),
@@ -233,6 +244,24 @@ def test_is_tray_entry(argv, expected):
     assert instance.is_tray_entry(argv) is expected
 
 
+@pytest.mark.parametrize("argv, args", [
+    (["/venv/bin/python", "/home/user/VAF/vaf", "run", "--web"], ["run", "--web"]),
+    (["/venv/bin/python", "/venv/bin/vaf", "stop"], ["stop"]),
+    (["C:\\VAF\\venv\\Scripts\\vaf.exe", "top"], ["top"]),
+    (["/venv/bin/python", "-u", "-m", "vaf.main", "update", "--yes"], ["update", "--yes"]),
+    (["/venv/bin/python", "/home/user/VAF/vaf"], []),
+    (["/venv/bin/python", "-m", "vaf.main"], []),
+    (["/venv/bin/python", "-m", "pytest", "vaf.main"], None),
+    (["/venv/bin/python", "/home/user/VAF/vaf/main.py", "run"], None),
+    (["vim", "/home/user/VAF/vaf"], None),
+    ([], None),
+    (None, None),
+])
+def test_vaf_arguments(argv, args):
+    """What a command line passes to VAF, for any command; None when it is not VAF."""
+    assert instance.vaf_arguments(argv) == args
+
+
 def test_scan_reads_the_mode_from_the_process_environment(monkeypatch):
     procs = [
         FakeProc(30, _TRAY, env={"VAF_NATIVE_WRAPPER": "1"}),
@@ -266,11 +295,12 @@ def test_scan_prefers_the_singleton_port_owner(monkeypatch):
     assert [(i.pid, i.mode) for i in found] == [(4242, "tray")]
 
 
-def test_scan_matches_only_the_tray_module_form(monkeypatch):
-    """Without a port owner the scan decides by argv, and only `-m vaf.main tray`
-    counts: a chat or a sub-agent with the word `tray` among its arguments, or
+def test_scan_matches_only_a_tray_start(monkeypatch):
+    """Without a port owner the scan decides by argv, and only VAF started with
+    `tray` counts, in every form it is started in (the running VAF can be older
+    than the tool that looks for it): a chat or a sub-agent with the word `tray` among its arguments, or
     a `-c` program that merely carries both words, is somebody's work that
-    `vaf stop` must not end."""
+    `vaf stop` must not end. MUTATION: match the module form only - red."""
     procs = [
         FakeProc(81, [sys.executable, "-m", "vaf.main", "run", "-p", "tray"], env={}),
         FakeProc(82, [sys.executable, "-m", "vaf.main", "subagent", "run", "coder",
@@ -278,16 +308,21 @@ def test_scan_matches_only_the_tray_module_form(monkeypatch):
         FakeProc(83, _TRAY, env={}),
         FakeProc(84, [sys.executable, "-c", "import time; time.sleep(600)", "vaf.main", "tray"],
                  env={}),
+        FakeProc(85, [sys.executable, "/home/user/VAF/vaf", "tray", "--no-top"], env={}),
+        FakeProc(86, [sys.executable, "/venv/bin/vaf", "tray"], env={}),
+        FakeProc(87, [sys.executable, "/home/user/VAF/vaf", "run", "-p", "tray"], env={}),
+        FakeProc(88, [sys.executable, "/home/user/VAF/vaf", "subagent", "run", "coder",
+                      "--task", "tray"], env={}),
     ]
     _fake_table(monkeypatch, procs)
-    assert [p.pid for p in instance.locate_processes()] == [83]
+    assert [p.pid for p in instance.locate_processes()] == [83, 85, 86]
 
 
-def test_the_scan_and_the_record_check_share_one_module_rule():
+def test_the_scan_and_the_record_check_share_one_rule():
     """One rule, not a second hand copy inside the scan."""
     import inspect
     src = inspect.getsource(instance.locate_processes)
-    assert "_runs_tray_module(" in src
+    assert "is_tray_entry(" in src
     assert '"vaf.main" in' not in src
 
 
@@ -442,3 +477,23 @@ def test_a_listener_on_another_address_is_not_the_probed_one(monkeypatch):
                         ("192.0.2.10", False), ("10.0.0.5", False)):
         laddr = type("A", (), {"ip": ip, "port": instance.TRAY_SINGLETON_PORT})()
         assert instance._answers_probe(laddr) is answers, ip
+
+
+# ── who else is VAF: the local server is stopped by the last one ─────────────
+
+@pytest.mark.parametrize("argv, counted", [
+    # An automation in a terminal of its own, in both forms: it may be using the server.
+    (["/venv/bin/python", "/home/user/VAF/vaf", "automation", "run", "ab12cd34"], 1),
+    (["/venv/bin/python", "-m", "vaf.main", "automation", "run", "ab12cd34"], 1),
+    (["/venv/bin/python", "/home/user/VAF/vaf", "subagent", "run", "coding_agent"], 1),
+    (["/venv/bin/python", "/home/user/VAF/vaf", "tray"], 1),
+    (["/usr/bin/python3", "/home/user/other.py"], 0),
+])
+def test_the_exit_check_counts_every_start_form(monkeypatch, argv, counted):
+    """An ending VAF stops the local model server only when no other VAF runs. MUTATION: ask
+    the words of the command line alone - red for the automation."""
+    from vaf.core.agent import Agent
+    proc = FakeProc(4242, argv)
+    proc.info.update(name="python", ppid=1)
+    _fake_table(monkeypatch, [proc])
+    assert Agent._check_other_vaf_processes(object()) == counted

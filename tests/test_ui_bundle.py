@@ -1818,6 +1818,15 @@ _VAF_COMMANDS = [
     ("/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/"
      "Python /Users/user/venv/bin/vaf tray", True),
     ("vaf tray", True),
+    # The package folder, how VAF starts itself.
+    ("/home/user/VAF/venv/bin/python /home/user/VAF/vaf tray --no-top", True),
+    ("/home/user/VAF/venv/bin/python3 /home/user/VAF/vaf subagent run coding_agent", True),
+    ("/usr/bin/python3 -X utf8 -u /home/user/VAF/vaf run", True),
+    ("/usr/bin/python3 -c pass /home/user/VAF/vaf tray", False),
+    ("/usr/bin/python3 /srv/tool.py /home/user/VAF/vaf tray", False),
+    ("/usr/bin/python3 -W /home/user/VAF/vaf tray", False),
+    ("/bin/bash /home/user/VAF/vaf tray", False),
+    ("/usr/bin/python3 /home/user/VAF/vaf/main.py run", False),
     # `-m vaf.main` as an argument: behind another program, after a script, after -c, or the
     # value of -W.
     ("/usr/bin/ruby /srv/app.rb -m vaf.main", False),
@@ -1842,8 +1851,25 @@ _VAF_COMMANDS = [
     ("/usr/bin/python3 -m vaf.mainline", False),
     ("/usr/bin/node /home/user/bin/vaf", False),
     ("/usr/bin/python3 /srv/run.py --config /home/user/vaf", False),
-    # Named boundary: ps does not quote, so a path with a space is not recognised.
-    ("/Users/user/Library/Application Support/vaf/venv/bin/python -m vaf.main tray", False),
+]
+_CHECKOUT = "/home/user/My Apps/VAF"
+# Arguments with a space in them, as (arguments, VAF by the exact ones, VAF by a joined line).
+_VAF_ARGUMENTS = [(row.split(" "), vaf, vaf) for row, vaf in _VAF_COMMANDS] + [
+    (["/usr/bin/python3", "/srv/vaf backup/run.py"], False, False),
+    (["/usr/bin/python3", "-u", "/srv/tools/vaf old/serve.py", "8005"], False, False),
+    (["/usr/bin/python3", "/srv/run.py", "a b /home/user/VAF/vaf tray"], False, False),
+    (["/usr/bin/python3", "-W", "ignore -m vaf.main", "/srv/run.py"], False, True),
+    # This checkout, with a space in its path, and what only looks like it.
+    ([f"{_CHECKOUT}/venv/bin/python", f"{_CHECKOUT}/vaf", "tray"], True, True),
+    (["/usr/bin/python3", f"{_CHECKOUT}/vaf", "run", "-p", "a * b"], True, True),
+    ([f"{_CHECKOUT}/venv/bin/python", "-m", "vaf.main", "tray"], True, True),
+    (["/usr/bin/python3", f"{_CHECKOUT}/tools/run.py", "tray"], False, False),
+    (["/usr/bin/python3", "/srv/run.py", f"{_CHECKOUT}/vaf", "tray"], False, False),
+    (["/usr/bin/vim", f"{_CHECKOUT}/vaf"], False, False),
+    # Named boundary of the joined line (macOS): another checkout with a space in its path.
+    (["/usr/bin/python3", "/home/user/Other Apps/VAF/vaf", "tray"], True, False),
+    (["/Users/user/Library/Application Support/vaf/venv/bin/python", "-m", "vaf.main", "tray"],
+     True, False),
 ]
 
 
@@ -1860,78 +1886,107 @@ def _vaf_sh_block(script: str, first: str, last: str) -> str:
     return script[start:script.index(last, start) + len(last)]
 
 
-@pytest.mark.parametrize("command,stopped", _VAF_COMMANDS + [
-    ("/opt/llama/llama-server -m model.gguf", True),
-    ("", False),
-])
-def test_vaf_sh_stops_only_vafs_own_listeners(command, stopped):
+def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
+    """vaf.sh's own reading of a process's arguments, over recorded ones ({pid: arguments}) in
+    place of the process table. exact: each argument by itself, as Linux tells them. Else the
+    joined line of `ps`, as on macOS, where every `.../vaf` the arguments name by itself
+    exists (the package folder, or the console script in a bin folder)."""
+    import shlex
+    script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
+    code = _vaf_sh_block(script, "process_arguments() {", "vaf_python_pids() {")
+    code += _vaf_sh_block(script, "vaf_python_pids() {", "\n}\n")[len("vaf_python_pids() {"):]
+    table, lines = tmp_path / "proc", []
+    for pid, arguments in processes.items():
+        if exact:
+            (table / str(pid)).mkdir(parents=True)
+            (table / str(pid) / "cmdline").write_bytes("".join(a + "\0" for a in arguments).encode())
+            continue
+        shown = []
+        for argument in arguments:
+            argument = argument.replace(_CHECKOUT, str(tmp_path / "files") + _CHECKOUT)
+            if argument.startswith("/") and argument.endswith("/vaf") and " " not in argument:
+                argument = str(tmp_path / "files") + argument
+                named = Path(argument)
+                if named.parent.name != "bin":
+                    named = named / "__main__.py"
+                named.parent.mkdir(parents=True, exist_ok=True)
+                named.touch()
+            shown.append(argument)
+        lines.append(f'"args= {pid}") echo {shlex.quote(" ".join(shown))} ;;')
+        lines.append(f'"comm= {pid}") echo {shlex.quote(arguments[0] if arguments else "")} ;;')
+    package = Path(f"{tmp_path}/files{_CHECKOUT}/vaf")
+    package.mkdir(parents=True)
+    (package / "__main__.py").touch()
+    if exact:
+        lines = [f'"comm= {pid}") echo {shlex.quote(a[0] if a else "")} ;;'
+                 for pid, a in processes.items()]
+    assert code.count("/proc/$1/cmdline") == 2
+    code = code.replace("/proc/", f"{table}/")
+    return (f"DIR={shlex.quote(str(package.parent))}\n"
+            'ps() { case "$2 $4" in\n' + "\n".join(lines) + "\nesac; }\n"
+            "ok() { :; }\nwarn() { echo \"$1\"; }\nsleep() { :; }\n" + code + "\n")
+
+
+def _in_bash(code: str) -> str:
+    import subprocess
+    done = subprocess.run([_bash(), "-eu", "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+@pytest.mark.parametrize("exact", [True, False], ids=["exact", "joined"])
+def test_vaf_sh_stops_only_vafs_own_listeners(tmp_path, exact):
     """`vaf.sh stop` frees a port only from VAF's own listener (8005 may be another program's
-    while VAF runs without TLS); "vaf" or "vaf.main" somewhere in a path, or `-m vaf.main` as
-    another program's argument, is not VAF. Another program is left running and named. The
-    script's own is_vaf_command and port block run, with ps, kill and the messages stubbed;
-    the name in the message is the process's own (`ps -o comm=`, on macOS its executable's
-    path), left out when ps has none. MUTATIONS: match `*vaf.main*` as a substring again;
-    accept `-m vaf.main` behind any program; accept it after a script; drop the
-    interpreter-and-script arm; accept any interpreter before a script named vaf; take any
-    name starting with python for an interpreter; leave the program out of the message; name
-    the first word of the command line - red."""
-    import subprocess
-    script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
-    function = _vaf_sh_block(script, "is_vaf_command() {", "\n}\n")
-    port_block = _vaf_sh_block(script, 'CMD_ON_PORT=$(ps -o args= -p "$PID_ON_PORT"',
-                               "\n            fi\n")
-    # What ps says: the whole command line for args=, the executable for comm=.
-    executable = _EXECUTABLES.get(command, command.split(" ")[0])
-    stubs = ('ps() { case "$2" in args=) printf "%s\\n" "$COMMAND" ;; '
-             'comm=) printf "%s\\n" "$EXECUTABLE" ;; esac; }\nkill() { echo STOP; }\n'
-             'ok() { :; }\nwarn() { echo "$1"; }\nPORT=8005\nPID_ON_PORT=4242\n')
-    probe = f'{stubs}{function}\n{port_block}\n'
-    out = subprocess.run([_bash(), "-c", probe], capture_output=True, text=True, timeout=10,
-                         env={**os.environ, "COMMAND": command,
-                              "EXECUTABLE": executable}).stdout.strip()
-    if stopped:
-        assert out == "STOP", (command, out)
-    elif executable:
-        name = executable.rsplit("/", 1)[-1]
-        assert out == (f"Port 8005 is held by another program (PID 4242, {name}), left "
-                       "running"), (command, out)
-    else:
-        assert out == "Port 8005 is held by another program (PID 4242), left running", out
+    while VAF runs without TLS). Another program is left running and named by its executable
+    (`ps -o comm=`), without a name when ps has none. The script's own port block runs over
+    recorded arguments. MUTATIONS: decide by the joined line on Linux too; accept a script
+    whose path merely begins like VAF's in the joined line; accept `-m vaf.main` behind any
+    program or after a script; take any name starting with python for an interpreter; leave the
+    program out of the message - red."""
+    rows = _VAF_ARGUMENTS + [(["/opt/llama/llama-server", "-m", "model.gguf"], True, True),
+                             ([], False, False)]
+    block = _vaf_sh_block((ROOT / "vaf.sh").read_text(encoding="utf-8"),
+                          'process_arguments "$PID_ON_PORT"', "\n            fi\n")
+    code = _vaf_sh_readers(tmp_path, {pid: row[0] for pid, row in enumerate(rows, 100)}, exact)
+    code += 'kill() { echo STOP; }\nPORT=8005\n'
+    for pid in range(100, 100 + len(rows)):
+        code += f"PID_ON_PORT={pid}\n{block}\n"
+    said = _in_bash(code).splitlines()
+    for pid, ((arguments, by_exact, by_line), line) in enumerate(zip(rows, said, strict=True), 100):
+        if by_exact if exact else by_line:
+            assert line == "STOP", arguments
+        elif arguments:
+            name = arguments[0].rsplit("/", 1)[-1]
+            assert line == (f"Port 8005 is held by another program (PID {pid}, {name}), left "
+                            "running"), arguments
+        else:
+            assert line == f"Port 8005 is held by another program (PID {pid}), left running"
 
 
-# The executable ps names where it is not the command line's first word: a path with a space.
-_EXECUTABLES = {
-    "/Users/user/Library/Application Support/vaf/venv/bin/python -m vaf.main tray":
-        "/Users/user/Library/Application Support/vaf/venv/bin/python",
-}
-
-
-@pytest.mark.parametrize("command,stopped", [
-    row for row in _VAF_COMMANDS if "/vaf " not in row[0] and not row[0].startswith("vaf ")
-])
-def test_vaf_sh_stops_only_the_vaf_main_module(command, stopped):
-    """`vaf.sh stop` stops every Python interpreter running the vaf.main module, found with
-    pgrep -f and the script's own extended regular expression (grep -E reads the same
-    syntax): anchored to the program word, with only interpreter options before `-m`.
-    MUTATIONS: the old `python.*vaf.main`; the unanchored `[Pp]ython[^ ]* (.* )?-m ?vaf` -
-    red."""
-    import shutil
-    import subprocess
-    grep = shutil.which("grep")
-    if grep is None:
-        pytest.skip("no grep on this machine")
-    script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
-    pattern = re.search(r"VAF_MAIN_PROCESS='([^']+)'", script).group(1)
-    assert script.count('pgrep -f "$VAF_MAIN_PROCESS"') == 2
-    found = subprocess.run([grep, "-E", "-q", pattern], input=command, text=True, timeout=10)
-    assert (found.returncode == 0) == stopped, (command, pattern)
+@pytest.mark.parametrize("exact", [True, False], ids=["exact", "joined"])
+def test_vaf_sh_stops_only_python_running_vaf(tmp_path, exact):
+    """`vaf.sh stop` ends every Python running VAF (its package folder, the vaf script, the
+    vaf.main module) and nothing else, whatever pgrep, which sees the joined line, proposes.
+    The script's own block runs with recorded arguments and a recorded kill. MUTATIONS: end
+    what pgrep names without looking at the arguments; the module form alone - red."""
+    rows = _VAF_ARGUMENTS
+    block = _vaf_sh_block((ROOT / "vaf.sh").read_text(encoding="utf-8"),
+                          "    # 4. Stop any remaining VAF Python processes", "\n    fi\n")
+    code = _vaf_sh_readers(tmp_path, {pid: row[0] for pid, row in enumerate(rows, 100)}, exact)
+    code += (f'pgrep() {{ seq 100 {99 + len(rows)}; }}\n'
+             'xargs() { echo "$*" $(cat); }\n' + block)
+    expected = [str(pid) for pid, (arguments, by_exact, by_line) in enumerate(rows, 100)
+                if (by_exact if exact else by_line) and arguments[0] != "vaf"]
+    assert _in_bash(code).splitlines() == [
+        " ".join(["kill", signal, *expected]) for signal in ("-TERM", "-KILL")]
+    assert "pgrep -f vaf " in (ROOT / "vaf.sh").read_text(encoding="utf-8")
 
 
 def test_the_mac_tray_matches_vafs_processes_by_whole_words():
-    """The Mac tray's isVafProcess follows vaf.sh's rule (no Swift compiler here, so its text
-    is read): a Python interpreter as the program before `-m vaf.main` is looked for, only
-    interpreter options between them, never `vaf.main` anywhere in the line; the console
-    script behind a Python interpreter. The quit's name-matching pkills carry their known-gap
+    """The Mac tray's isVafProcess, read as text (no Swift compiler here): a Python
+    interpreter as the program before `-m vaf.main` is looked for, only interpreter options
+    between them, never `vaf.main` anywhere in the line; the package folder or the console
+    script directly behind a Python interpreter. The quit's name-matching pkills carry their known-gap
     note. MUTATIONS: contains "vaf.main" again; look for `-m vaf.main` in any word; drop the
     interpreter arm - red."""
     source = (ROOT / "scripts" / "macos" / "VAFTray.swift").read_text(encoding="utf-8")

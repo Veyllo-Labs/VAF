@@ -60,39 +60,61 @@ backend_is_up() {
     fi
 }
 
-# Is this command line (ps -o args=) one of VAF's own processes? Three shapes, the ones
-# is_tray_entry in vaf/core/instance.py reads, for any VAF command rather than the tray alone:
-# - a Python interpreter running the vaf.main module, reached through interpreter options
-#   only (`/venv/bin/python3.13 -u -m vaf.main tray`, what 'vaf.sh start' and the tray launch);
-# - the vaf console script as the program (`vaf tray`), or right behind a Python interpreter
-#   (`/venv/bin/python /venv/bin/vaf run --web`: the kernel runs a script through its shebang
-#   interpreter, so ps shows the interpreter first);
-# - the llama server.
-# Positions matter: `-m vaf.main` after a script (`python3 /srv/other.py -m vaf.main`) or
-# behind another program (`ruby app.rb -m vaf.main`) is an argument, not VAF. Kept in the
-# shell so that stopping works without the Python environment. Named boundary: ps does not
-# quote its arguments, so an interpreter or script path with a space in it (a venv under
-# "Application Support") is not recognised; such a listener is left running and named.
-is_vaf_command() {
-    local cmd="$1" words prog i word switches='^-[bBdEhiIOPqRsSuvVx]*'
+# The arguments of process $1, one element each, in ARGV. Linux keeps them apart
+# (/proc/<pid>/cmdline) and ARGV_EXACT is 1. Elsewhere (macOS) ps joins them with spaces, and a
+# space inside an argument cannot be told from one between two: ARGV_EXACT is 0. The path of
+# this checkout is known, so a space in it is not taken for one between two arguments.
+process_arguments() {
+    local word line words stand_in=/this-checkout-of-vaf
+    ARGV=()
+    ARGV_EXACT=1
+    if [ -r "/proc/$1/cmdline" ]; then
+        while IFS= read -r -d '' word || [ -n "$word" ]; do
+            ARGV+=("$word")
+        done 2>/dev/null < "/proc/$1/cmdline" || true
+        return 0
+    fi
+    ARGV_EXACT=0
+    line=$(ps -o args= -p "$1" 2>/dev/null || true)
+    read -r -a words <<< "${line//"$DIR"/$stand_in}" || true
+    for word in ${words[@]+"${words[@]}"}; do
+        case "$word" in "$stand_in"*) word="$DIR${word#"$stand_in"}" ;; esac
+        ARGV+=("$word")
+    done
+}
+
+# Is $1, the script a Python interpreter runs, VAF: its package folder or the vaf console
+# script? With exact arguments its name says so. With words cut out of a joined line, the first
+# half of another program's path can end in /vaf too, so there it must also exist as one of the
+# two. Named boundary (macOS): a VAF of another checkout with a space in its path, or one
+# started by a relative path, is not recognised, and a listener among them is left running and
+# named; and a line that reads word for word like VAF's is taken for it.
+is_vaf_script() {
+    case "$1" in vaf|*/vaf) ;; *) return 1 ;; esac
+    [ "$ARGV_EXACT" = 1 ] && return 0
+    case "$1" in /*) [ -f "$1/__main__.py" ] || [ -f "$1" ] ;; *) return 1 ;; esac
+}
+
+# Is ARGV a Python interpreter running VAF? The shapes vaf_arguments in vaf/core/instance.py
+# reads: the package folder (`/venv/bin/python3 /home/user/VAF/vaf tray`, what 'vaf.sh start' and
+# the tray launch), the console script (`/venv/bin/python /venv/bin/vaf run --web`: the kernel
+# runs a script through its shebang interpreter), or the vaf.main module
+# (`/venv/bin/python3.13 -u -m vaf.main tray`, a VAF an older version started), each reached
+# through interpreter options only. Positions matter: `-m vaf.main` after a script
+# (`python3 /srv/other.py -m vaf.main`) or behind another program (`ruby app.rb -m vaf.main`) is
+# an argument, not VAF. Kept in the shell so that stopping works without the Python environment.
+is_vaf_python() {
+    local i word prog=${ARGV[0]-} switches='^-[bBdEhiIOPqRsSuvVx]*'
+    # python, python3, python3.13, python3.13t, pythonw, or the macOS framework binary Python
+    # (the shape of _INTERPRETER in instance.py).
     local interpreter='^(python[0-9.]*[tw]?|Python)$'
-    read -r -a words <<< "$cmd"
-    prog=${words[0]-}
-    case "${prog##*/}" in
-        vaf|llama-server) return 0 ;;
-    esac
-    # A Python interpreter as the program: python, python3, python3.13, python3.13t, pythonw,
-    # or the macOS framework binary Python (the shape of is_tray_entry's _INTERPRETER).
     [[ ${prog##*/} =~ $interpreter ]] || return 1
-    case "${words[1]-}" in
-        vaf|*/vaf) return 0 ;;
-    esac
-    # CPython's options up to -m: switches that may be clustered (-uB), -W and -X with a
-    # value joined or as the next word, and long options. -c, a script or `-` ends them.
-    for ((i = 1; i < ${#words[@]}; i++)); do
-        word=${words[i]}
+    # CPython's options up to -m or the script: switches that may be clustered (-uB), -W and -X
+    # with a value joined or as the next word, and long options. -c or `-` ends them.
+    for ((i = 1; i < ${#ARGV[@]}; i++)); do
+        word=${ARGV[i]}
         if [[ $word =~ ${switches}m$ ]]; then
-            [ "${words[i + 1]-}" = vaf.main ]
+            [ "${ARGV[i + 1]-}" = vaf.main ]
             return
         elif [[ $word =~ ${switches}m ]]; then
             [[ $word =~ ${switches}mvaf\.main$ ]]
@@ -100,10 +122,32 @@ is_vaf_command() {
         elif [[ $word =~ ${switches}[WX]$ ]] || [ "$word" = --check-hash-based-pycs ]; then
             i=$((i + 1))
         elif ! [[ $word =~ ${switches}[WX]. || $word =~ ^-[bBdEhiIOPqRsSuvVx]+$ || $word =~ ^--[a-z] ]]; then
-            return 1
+            is_vaf_script "$word"
+            return
         fi
     done
     return 1
+}
+
+# Is ARGV any program of VAF's: VAF in Python, the vaf script as the program itself, or the
+# llama server?
+is_vaf_command() {
+    local prog=${ARGV[0]-}
+    prog=${prog##*/}
+    case "$prog" in
+        vaf|llama-server) return 0 ;;
+    esac
+    is_vaf_python
+}
+
+# The pids of every Python running VAF, one per line. pgrep only narrows the search: it sees
+# the arguments joined, and what decides is each one by itself (is_vaf_python).
+vaf_python_pids() {
+    local pid
+    for pid in $(pgrep -f vaf 2>/dev/null || true); do
+        process_arguments "$pid"
+        if is_vaf_python; then echo "$pid"; fi
+    done
 }
 
 # ============================================================
@@ -220,9 +264,9 @@ cmd_start() {
     #   - The backend serves the web interface on the same port
     #   - Blocks on signal.pause() (SIGTERM-safe, no terminal needed)
     info "Starting VAF (headless mode)..."
-    export PYTHONPATH="$DIR:$PYTHONPATH"
+    source "$DIR/scripts/clean_pythonpath.sh"
     export VAF_NATIVE_WRAPPER=1
-    nohup "$PYTHON" -m vaf.main tray > "$LOG_DIR/vaf_run.log" 2>&1 &
+    nohup "$PYTHON" "$DIR/vaf" tray > "$LOG_DIR/vaf_run.log" 2>&1 &
     PID=$!
     echo "$PID" > "$PID_FILE"
 
@@ -291,16 +335,12 @@ cmd_stop() {
         echo "$NEXT_PIDS" | xargs kill -TERM 2>/dev/null || true
     fi
 
-    # 4. Stop any remaining VAF Python processes: a Python interpreter as the program running
-    # the vaf.main module through interpreter options only (is_vaf_command's first shape;
-    # pgrep reads an extended regular expression), never "vaf.main" as some other program's
-    # argument.
-    VAF_MAIN_PROCESS='^([^ ]*/)?(python[0-9.]*[tw]?|Python) ((-[bBdEhiIOPqRsSuvVx]+|-[bBdEhiIOPqRsSuvVx]*[WX] ?[^ ]+|--check-hash-based-pycs [^ ]+|--[a-z][^ ]*) )*-[bBdEhiIOPqRsSuvVx]*m ?vaf\.main( |$)'
-    PIDS=$(pgrep -f "$VAF_MAIN_PROCESS" 2>/dev/null || true)
+    # 4. Stop any remaining VAF Python processes.
+    PIDS=$(vaf_python_pids)
     if [ -n "$PIDS" ]; then
         echo "$PIDS" | xargs kill -TERM 2>/dev/null || true
         sleep 2
-        REMAINING=$(pgrep -f "$VAF_MAIN_PROCESS" 2>/dev/null || true)
+        REMAINING=$(vaf_python_pids)
         if [ -n "$REMAINING" ]; then
             echo "$REMAINING" | xargs kill -KILL 2>/dev/null || true
         fi
@@ -338,8 +378,8 @@ cmd_stop() {
         if [ -n "$PID_ON_PORT" ]; then
             # Only a listener of VAF's own (is_vaf_command): another program may hold the
             # port (8005 while VAF runs without TLS), and stopping VAF must not stop it.
-            CMD_ON_PORT=$(ps -o args= -p "$PID_ON_PORT" 2>/dev/null || true)
-            if is_vaf_command "$CMD_ON_PORT"; then
+            process_arguments "$PID_ON_PORT"
+            if is_vaf_command; then
                 kill -TERM "$PID_ON_PORT" 2>/dev/null || true
                 ok "Port $PORT released"
             else

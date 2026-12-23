@@ -476,7 +476,7 @@ reversible tools stay on the error path -- nothing send/irreversible is ever rea
 The web dashboard runs training as a background job; the CLI runs the same `train_tool` loop
 **synchronously in the foreground**, so a run (with its live phase/probe trace) can be driven and
 read straight from a shell -- for testing the learner, re-training a single tool, or training every
-tool in one queue. Both `vaf ww <cmd>` and `python -m vaf.whare_wananga.cli <cmd>` work:
+tool in one queue. The command is `vaf ww <cmd>`:
 
 ```
 vaf ww train create_contact          # train one tool (live trace, final summary)

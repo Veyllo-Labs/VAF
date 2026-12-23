@@ -16,6 +16,7 @@ import pytest
 
 from fake_clock import only_on_thread
 from vaf.core import instance
+from vaf.core.python_start import package_folder
 
 _DASHBOARD = [sys.executable, "-m", "vaf.main", "tray"]
 
@@ -78,7 +79,7 @@ def test_a_left_over_dashboard_does_not_count_as_a_running_vaf(mac_picture):
     dashboard: nothing is spawned."""
     main_mod, spawned, dashboards = mac_picture
     main_mod._run_tray_with_dashboard()
-    assert spawned and spawned[0][-3:] == ["vaf.main", "tray", "--no-top"], spawned
+    assert spawned and spawned[0][1:] == [package_folder(), "tray", "--no-top"], spawned
     assert len(dashboards) == 1
 
 

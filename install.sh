@@ -59,7 +59,7 @@ python_version_supported() {
 #      folder or PYTHONPATH (3.13 imports linecache for -c before any code runs; measured).
 #   2. The resolved absolute interpreter is asked from "/", a folder only root can write to,
 #      so the "" that -c puts first on sys.path names "/". Only the absolute PYTHONPATH
-#      entries are passed on, for this one call: a relative or empty one would resolve under
+#      entries are passed on (scripts/clean_pythonpath.sh), for this one call: a relative or empty one would resolve under
 #      "/" too (relative "tmp" is the world-writable /tmp) and sit before the standard
 #      library. Absolute entries stay, because a sitecustomize there is how a test, or the
 #      person, shapes this interpreter.
@@ -68,17 +68,13 @@ python_version_supported() {
 # install.ps1 needs no such check: every Windows asset is a zip (vaf/core/backend.py,
 # vaf/core/speech.py), and zipfile has no filter to lack.
 python_unpacks_safely() {
-    local real keep="" part parts
+    local real
     real=$("$1" -I -c 'import sys; print(sys.executable)' 2>/dev/null) || return 1
     case "$real" in /*) ;; *) return 1 ;; esac
     [ -x "$real" ] || return 1
-    IFS=: read -r -a parts <<< "${PYTHONPATH:-}"
-    for part in "${parts[@]}"; do
-        case "$part" in /*) keep="${keep:+$keep:}$part" ;; esac
-    done
     (
         cd / || exit 1
-        if [ -n "$keep" ]; then export PYTHONPATH="$keep"; else unset PYTHONPATH; fi
+        source "$PROJECT_ROOT/scripts/clean_pythonpath.sh" || exit 1
         exec "$real" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)'
     ) 2>/dev/null
 }
@@ -242,6 +238,14 @@ cat << 'EOF'
 
 EOF
 echo -e "${NC}"
+
+# The installer reads scripts and requirement files of the repository around it. Said before
+# anything is installed: without them every Python on the machine would look unfit.
+if [ ! -f "$PROJECT_ROOT/scripts/clean_pythonpath.sh" ]; then
+    print_error "Files of the VAF repository are missing in $PROJECT_ROOT."
+    print_info "Get all of it: git clone https://github.com/Veyllo-Labs/VAF.git && cd VAF && ./install.sh"
+    exit 1
+fi
 
 # ============================================================================
 # SYSTEM DETECTION

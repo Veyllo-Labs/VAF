@@ -25,6 +25,7 @@ import typer
 from vaf import __version__
 from vaf.cli.cmd import service
 from vaf.core import instance
+from vaf.core.python_start import child_env, vaf_command
 from vaf.cli.cmd.git import is_git_repo, run_git
 from vaf.cli.ui import UI
 # The check half of updating (is a newer release published, when was that last
@@ -290,7 +291,10 @@ def _run_migrations() -> None:
 
 
 def _verify(target_version: str) -> None:
-    r = subprocess.run([sys.executable, "-m", "vaf.main", "--version"], capture_output=True, text=True)
+    # In the checkout, not in the folder the update was typed in: an older version is started
+    # in another form (vaf_command) that looks for `vaf` there.
+    r = subprocess.run(vaf_command("--version"), capture_output=True, text=True, env=child_env(),
+                       cwd=str(Path(__file__).resolve().parents[3]))
     out = ((r.stdout or "") + (r.stderr or "")).strip()
     # Match the EXACT reported version, not a substring: '0.1.0' is contained in 'Version: 0.1.0a1',
     # so `target_version in out` would false-pass on an alpha->stable update or any tag/version.py

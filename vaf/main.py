@@ -2,6 +2,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import sys
+
+# Before any import from outside VAF: sys.path is put right first, for every way this module
+# is started or imported (vaf/core/python_start.py).
+from vaf.core.python_start import (child_env, drop_relative_pythonpath, leave_start_folder,
+                                   neutral_folder, start_library_helper, vaf_command)
+if __name__ == "__main__":
+    leave_start_folder()
+else:
+    drop_relative_pythonpath()
+
 import subprocess
 import importlib.util
 import os
@@ -164,7 +174,7 @@ def bootstrap():
                 # Install the requirements file (includes all packages and extras)
                 subprocess.check_call(
                     [sys.executable, "-m", "pip", "install", "-r", req_file, "-q"],
-                    stdout=subprocess.DEVNULL
+                    stdout=subprocess.DEVNULL, cwd=neutral_folder()
                 )
             else:
                 # Fallback: install missing packages directly
@@ -174,7 +184,7 @@ def bootstrap():
                     if sys.platform == "darwin":
                         cmd.append("--break-system-packages")
                     
-                    subprocess.check_call(cmd)
+                    subprocess.check_call(cmd, cwd=neutral_folder())
             print("  ✓ Installation complete!\n")
             importlib.invalidate_caches()
         except subprocess.CalledProcessError as e:
@@ -293,9 +303,9 @@ install_thread_excepthook()
 # The harness's account-allowlist resolvers (tools AND saved workflows), registered on
 # EVERY process lane that passes through this module: the console script (pyproject
 # [project.scripts] vaf = "vaf.main:main"), tray/web (tray_command below; systemd and
-# `vaf start` spawn `-m vaf.main tray`), and all subagent children (`-m vaf.main
-# subagent run`). Embedders import only `vaf` and never reach this line: unregistered =
-# unrestricted is the documented library default.
+# `vaf start` spawn `vaf tray`), and all subagent children (`vaf subagent run`; both built by
+# vaf_command in vaf/core/python_start.py). Embedders import only `vaf` and never reach this
+# line: unregistered = unrestricted is the documented library default.
 # Deliberately OUTSIDE bootstrap(): its early returns (VAF_SKIP_DEP_CHECK, missing
 # requirements.txt on pip installs) would silently skip registration exactly where
 # enforcement matters. No try/except: a failed registration must crash the process, not
@@ -660,9 +670,9 @@ def _run_tray_with_dashboard() -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a") as lf:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "vaf.main", "tray", "--no-top"],
+            vaf_command("tray", "--no-top"),
             stdout=lf, stderr=subprocess.STDOUT,
-            start_new_session=True,
+            start_new_session=True, env=child_env(),
         )
     try:
         _pid_file().write_text(str(proc.pid))
@@ -1162,12 +1172,13 @@ def callback(
 
 def main():
     """Entry point for console script."""
+    start_library_helper()
     # Log lines on this terminal carry no escape sequences: a record's arguments are often
     # somebody else's text (a sender, a subject, a URL, the browser agent's next goal). Here
     # and not at import: it is a decision for the process this entry point starts, and it
     # puts a handler on the root logger, which a module import must not do to its importer.
-    # Every lane VAF starts passes through here (console script, `-m vaf.main tray`, the
-    # sub-agent children, the frozen bundle).
+    # Every lane VAF starts passes through here (console script, the package folder,
+    # the sub-agent children, the frozen bundle).
     from vaf.core.terminal_text import install_terminal_logging
     install_terminal_logging()
     # VAF's narration (the router, the context, the runner's steps) reaches this terminal, and

@@ -20,6 +20,7 @@ import typer
 import vaf.cli.cmd.service as svc
 from vaf.core import instance
 from vaf.core.instance import Instance
+from vaf.core.python_start import package_folder
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +52,7 @@ def test_headless_sets_the_env_var_that_selects_run_headless(popen, desktop):
     pid = svc.start_instance(instance.MODE_HEADLESS)
     argv, kwargs = popen[0]
     assert pid == 4242
-    assert argv == [sys.executable, "-m", "vaf.main", "tray", "--no-top"]
+    assert argv == [sys.executable, package_folder(), "tray", "--no-top"]
     assert kwargs["env"][instance.HEADLESS_ENV] == "1"
     # The launcher's record, as `vaf start` and the tray dashboard write it.
     assert (desktop / "service.pid").read_text() == "4242"
@@ -339,8 +340,8 @@ def test_status_falls_back_to_the_service_pid_file(monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no pkill broadcast on Windows")
 def test_stop_ignores_sigterm_while_vaf_shuts_down(monkeypatch):
-    """The tray's quit runs pkill -f "python.*vaf.main", which matches the
-    stopping process itself. It must ignore SIGTERM for exactly the stop
+    """The quit of an older tray runs pkill -f "python.*vaf.main", which matches a
+    stopping process an older launcher started. It must ignore SIGTERM for exactly the stop
     window and restore the disposition afterwards."""
     import signal as _signal
     seen = []

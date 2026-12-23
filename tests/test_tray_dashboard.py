@@ -118,7 +118,7 @@ def test_the_crash_supervisor_watches_the_real_tray_not_the_dashboard():
     from pathlib import Path
     src = (Path(__file__).resolve().parent.parent / "scripts" / "tray_supervisor.sh") \
         .read_text(encoding="utf-8")
-    assert "vaf.main tray --no-top" in src, \
+    assert '"$PY" "$ROOT/vaf" tray --no-top "$@"' in src, \
         "the supervisor must run the real tray; a dashboard wrapper here hides GPU aborts"
 
 

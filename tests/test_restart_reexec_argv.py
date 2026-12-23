@@ -9,7 +9,8 @@ full-screen app (`_exec_restart` in vaf/cli/tui_app/app.py); both end in
 guide: pip's console-script wrapper strips `.exe` from argv[0] on Windows (a file that does not
 exist), `-c` and interpreter options such as `-X utf8` are missing from it, and a wrapper may
 rewrite it. `orig_argv[0]` is no guide either: it is the name as typed, a bare `python` under a
-PATH lookup. A `python -m <module>` start comes back as one, so `python -m vaf` is never produced.
+PATH lookup. A `python -m <module>` start comes back as one, and a package folder start (`python <checkout>/vaf`)
+comes back as that, never as `python -m vaf`, which would import from the current folder.
 
 On Windows the C runtime joins exec arguments with spaces and quotes nothing, so every argument
 is quoted with `subprocess.list2cmdline`. The quoting is checked against `crt_parse`, a
@@ -149,7 +150,9 @@ ARGV_TABLE = [
     # python -m mypkg run: a wrapper package's __main__ module.
     ("module-mypkg", ["/opt/app/mypkg/__main__.py", "run"], [PY, "-m", "mypkg", "run"],
      "mypkg.__main__"),
-    # python -m vaf.main run: run_vaf.sh, run_vaf.bat.
+    # python <checkout>/vaf run: run_vaf.sh, run_vaf.bat and every process VAF starts.
+    ("package-folder", ["/opt/app/vaf", "run"], [PY, "/opt/app/vaf", "run"], "__main__"),
+    # python -m vaf.main run: a launcher from before the package folder form.
     ("module-vaf-main", ["/opt/app/vaf/main.py", "run"], [PY, "-m", "vaf.main", "run"],
      "vaf.main"),
     # python -m pkg.sub run: a subpackage's __main__ module.
@@ -528,6 +531,7 @@ def probe_install(tmp_path_factory):
 
 START_FORMS = {
     "console-script": lambda p: [str(p.script)],
+    "package-folder": lambda p: [str(p.python), str(p.base / "restartprobe")],
     "module-package": lambda p: [str(p.python), "-m", "restartprobe"],
     "module": lambda p: [str(p.python), "-m", "restartprobe.main"],
     "script-file": lambda p: [str(p.python), os.path.join("restartprobe", "main.py")],

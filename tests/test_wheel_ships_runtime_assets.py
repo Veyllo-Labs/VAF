@@ -321,3 +321,18 @@ def test_installed_wheel_serves_the_packaged_bundle(staged_dist, tmp_path):
     assert seen["started"] is False and seen["state"] == "idle", seen
     assert pathlib.Path(seen["login"]).resolve() == root / "login.html", seen
     assert unbuilt == {"started": False, "state": "idle"}, unbuilt
+
+
+def test_the_wheels_package_folder_starts_vaf(plain_dist, tmp_path):
+    """VAF starts itself through its package folder (vaf/core/python_start.py), also when it
+    came as a wheel, with nothing else saying where `vaf` is and a stand-in module beside it.
+    MUTATION: leave vaf/__main__.py out of the wheel - red."""
+    target, folder = tmp_path / "site", tmp_path / "a project"
+    with zipfile.ZipFile(plain_dist["wheel"]) as wheel:
+        wheel.extractall(target)
+    folder.mkdir()
+    (folder / "typer.py").write_text("raise SystemExit('ran from the folder')\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(target / "vaf"), "--version"], capture_output=True,
+                       text=True, encoding="utf-8", errors="replace", timeout=300,
+                       env=_scratch_env(tmp_path), cwd=str(folder))
+    assert r.returncode == 0 and "Version: " in r.stdout, (r.stdout + r.stderr)[-2000:]

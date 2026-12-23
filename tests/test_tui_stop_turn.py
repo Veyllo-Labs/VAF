@@ -28,12 +28,12 @@ NOTICES = ("*[Generation stopped]*", "[Generation stopped by user]")
 _barriers = itertools.count(1)
 
 
-def _handled(service, events):
+def _handled(service, events, sid=CHAT):
     """Wait until the bridge has handled every frame pushed so far, to its last event: the
     reader takes frames one after another, so the note of a frame pushed now comes after all
-    of them."""
+    of them. `sid`: the chat on screen once those frames were handled."""
     mark = f"barrier {next(_barriers)}"
-    service.push({"type": "new_log", "sessionId": CHAT,
+    service.push({"type": "new_log", "sessionId": sid,
                   "entry": {"source": "test", "message": mark}})
     assert _until(lambda: any(note[1] == mark for note in events.of("event_note")))
 
@@ -273,6 +273,34 @@ def test_leaving_a_stopping_chat_resets_the_bar(boot):
     assert _until(lambda: events.of("presence")[-1:] == [("idle", "")])
 
 
+def test_a_stopped_chat_left_before_its_end_is_not_stopping_on_return(boot):
+    """Stop, acknowledged while the round streams, then another chat is opened and the
+    stopped round ends off the screen, where nothing waits for it: back in the chat, the bar
+    says it is idle and its next turn can be stopped. MUTATION: keep the chat stopping when it
+    is left (`_stop_sent` in `_on_history`) - red."""
+    other = "web_chat-other-0002"
+    boot.service.chats[other] = []
+    bridge, events = boot.run(CHAT)
+    _running(boot, bridge, events)
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "Hello"})
+    _handled(boot.service, events)
+    bridge.stop_turn()
+    _handled(boot.service, events)
+    assert events.of("presence")[-1] == ("stopping", "")
+    bridge.load_session(other)
+    _handled(boot.service, events, other)
+    boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "Hello"})
+    bridge.load_session(CHAT)
+    _handled(boot.service, events)
+    assert bridge.session.id == CHAT
+    assert events.of("presence")[-1] == ("idle", "")
+    bridge.submit_turn("go on")
+    assert events.of("presence")[-1] == ("thinking", "")
+    bridge.stop_turn(from_key=True)
+    assert len(_stops(boot.service)) == 2
+
+
 def test_a_stop_goes_only_to_the_chat_on_screen(boot):
     """The reader moved the bridge to another chat the screen does not show yet: a stop is not
     sent, the command says why, the key says nothing. MUTATION: drop the shown-chat check -
@@ -325,7 +353,8 @@ def test_acknowledgement_is_not_the_end(boot):
     acknowledgement; the reply is shown once, in one bubble, ended once; "Stopped." with the
     dropped clause is said after the bubble closed, never inside the round. MUTATION: map
     `generation_stopped` back to the turn's end; reset the feed on the acknowledgement; take
-    one turn off the count instead of all; say the note with the acknowledgement - red."""
+    one turn off the count instead of all; say the note with the acknowledgement; keep the
+    stopped messages' requests, which a later refusal would then be given to - red."""
     from vaf.cli.tui_app.service_bridge import STOPPED_DROPPED_NOTE, STOPPED_NOTE
     bridge, events = boot.run(CHAT)
     _running(boot, bridge, events)
@@ -334,7 +363,9 @@ def test_acknowledgement_is_not_the_end(boot):
                        "role": "assistant", "content": "Hello"})
     assert _until(lambda: events.of("agent_chunk"))
     bridge.stop_turn()
-    assert _until(lambda: not bridge.busy)
+    _handled(boot.service, events)
+    assert not bridge.busy
+    assert [a for a in bridge._asks if a["kind"] == "chat"] == []
     assert events.of("presence")[-1] == ("stopping", "")
     assert events.of("system_note") == []
     assert events.of("turn_finished") == [] and events.of("agent_message_done") == []

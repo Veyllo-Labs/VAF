@@ -47,7 +47,8 @@ NAMED BOUNDARIES (part 1 of the attach lane):
 - "Busy" counts this terminal's turns per chat and ends with each turn's end in that chat;
   the service's turn ends name no turn this terminal could tell apart, so a browser's turn in
   the same chat that ends first ends it early. A message still queued when a browser's Stop
-  drops it sends no frame at all and stays counted until a stop from here.
+  drops it sends no frame at all and stays counted until a stop from here: until then later
+  messages are called queued, and the bar stays on "working" after they have ended.
 - A turn a browser starts in the same chat streams here without the person's message above
   it, until the chat is opened again.
 - The chat's running turn when it is opened (`live_replay`) is not drawn; its next frame
@@ -85,6 +86,13 @@ the service runs it all the same, but the bar says "ready" and a stop finds noth
 until its first frame arrives. A turn that ends by itself while its stop is on the way does
 the same to a message sent in that moment. A press between that late notice and that end
 sends a second stop, which drops a message still waiting behind that turn.
+Named boundary, rare: the runner's correction pass (an answer that claimed a sub-agent runs
+is followed by a second, corrected turn; vaf/core/headless_runner.py) sends no
+`message_complete` when it only called a tool. The chat then looks as if a turn still ran,
+and a stop does not clear that but is held for an end that never comes: the bar says
+"stopping", a stop during the whole next reply sends nothing, and that reply's end leaves its
+count standing until one more stop. Opening another chat before that reply has ended clears
+it, and the web Stop works throughout.
 
 REFUSALS. Every `access_denied` the service sends names the client type it answers
 (`command`), and goes to the oldest outstanding request of that kind (`_on_denied`). A

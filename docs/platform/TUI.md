@@ -431,6 +431,14 @@ stopped. A turn that ends by itself while its stop is on the way does the same t
 sent in that moment. A press between that late notice and that turn's end sends a second stop,
 which drops a message still waiting behind it.
 
+Named boundary, rare: when an answer claimed that a sub-agent runs and none does, the service
+lets the agent correct itself in a second turn, and that turn sends no end when it only
+called a tool. The bar then keeps saying "working" though nothing runs. esc does not clear
+this, it makes it worse: the terminal waits for the end of the turn it stopped, the bar says
+"stopping", and during the whole next reply esc and `/interrupt` stop nothing. After that
+reply the bar says "working" until one more esc. Opening another chat before that reply has
+ended clears it too, and Stop in the web interface works throughout.
+
 **Named boundaries** (later parts of this lane): `model` and the engine and local-model
 switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
 `repair`, `tools`, voice input and `halt` have no wire equivalent yet and each answers "Not
@@ -448,8 +456,10 @@ again. "Busy" (the note that a message is queued behind a running turn) counts t
 terminal sent per chat and ends with each turn's end in that chat: the service's turn ends
 name no turn the terminal could tell apart, so a browser's turn in the same chat that ends
 first ends it early. A message of this terminal that a browser's Stop drops from the queue
-reaches it with no frame at all and stays counted until esc or `/interrupt`. `vaf run`
-without `--attach` stays the default; it starts no server either.
+reaches it with no frame at all and stays counted until esc or `/interrupt`. Until then every
+later message gets the note "queued, runs after the current turn", although the service runs
+it at once, and the bar stays on "working" after it has finished; one esc clears both.
+`vaf run` without `--attach` stays the default; it starts no server either.
 
 **The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the
 prompt interface) sweep the sub-agent queue of other chats' entries

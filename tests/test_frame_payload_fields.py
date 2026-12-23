@@ -1600,6 +1600,23 @@ def test_the_terminal_history_reads_declared_fields() -> None:
     assert {"autoLoad", "messages"} <= reads, "anchor lost: the terminal's history reads"
 
 
+def test_the_terminal_reads_the_queues_frames() -> None:
+    """The attached terminal ends its messages by `chat_queued` (which only it reads) and
+    `turn_left_queue`, so a renamed field would leave them counted for good: it reads every
+    field of the first and no undeclared one of either. `turnId` is read by `_turn_of`.
+    MUTATION: make _on_chat_queued read frame.get("clientId") - red."""
+    turn = _param_reads(SERVICE_BRIDGE, "_turn_of", 0)
+    assert turn == {"turnId"}, f"anchor lost: {turn}"
+    source = SERVICE_BRIDGE.read_text(encoding="utf-8")
+    for kind, name in (("chat_queued", "_on_chat_queued"), ("turn_left_queue", "_on_turn_left")):
+        body = source[source.index(f"def {name}("):]
+        assert "_turn_of(frame)" in body[:body.index("\n    def ", 1)], f"anchor lost: {name}"
+        reads = (_param_reads(SERVICE_BRIDGE, name, 1) | turn) - ROUTING_KEYS
+        assert reads == _declared(kind), (
+            f"vaf/cli/tui_app/service_bridge.py {name} reads {sorted(reads)} of {kind}, which "
+            f"declares {sorted(_declared(kind))}")
+
+
 def test_the_terminal_reads_declared_message_fields() -> None:
     """The attached terminal replays a chat's transcript from the history_update elements, and
     the in-process terminal from the framework's stored `Message` objects, through one reader

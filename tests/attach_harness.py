@@ -6,11 +6,15 @@
 `FakeService` has the surface `ServiceBridge` uses of a `ServiceSocket` (`send(type,
 **fields)`, `recv(timeout)`, `close()`) and answers the way `websocket_endpoint` in
 vaf/harness/web_server.py does for the frames a test sends: `new_session` with a chat list and
-an empty `history_update` of a new chat, `load_session` with the chat's `history_update` (or
-`access_denied`), `get_sessions` with the list, `stop_generation` with `generation_stopped`
-(or `access_denied`). A refusal names the client type it answers (`command`), as the server
-does; `legacy=True` plays a service started before that field and leaves it out. A test
-pushes any other frame with `push`. `Recorder` is an events object that records every call.
+an empty `history_update` of a new chat, `load_session` with the chat's `history_update` (its
+waiting messages with their turns, and whether any is left; or `access_denied`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
+became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
+dropped (or `access_denied`). A refusal names the client type it answers (`command`), as the
+server does; `legacy=True` plays a service started before that field, before `chat_queued` and
+before the `turn_left_queue` frame: it sends none of the three. A test pushes any other frame
+with `push`, which names a turn frame's turn as the server does (`turnId`): the chat's oldest
+waiting message, which counts as running from then on, else a turn of a browser's.
+`Recorder` is an events object that records every call.
 
 Not a test module: tests import it (`from attach_harness import FakeService, Recorder`), like
 auth_harness.
@@ -22,6 +26,8 @@ import threading
 from typing import Any, Dict, List, Optional
 
 _CLOSED = object()
+# The frames the server stamps with the turn they belong to.
+_TURN_FRAMES = ("agent_message_update", "tool_update", "message_complete")
 
 
 class FakeService:
@@ -46,6 +52,11 @@ class FakeService:
         self.on_send = None
         # Frame types the service answers nothing for (a chat it cannot load sends nothing).
         self.silent: set = set()
+        # The messages of each chat that have not ended, as turn ids, the one a worker has
+        # taken per chat (a stop does not drop it), and a browser's turn a frame was pushed of.
+        self.turns: Dict[str, List[str]] = {}
+        self.running: Dict[str, str] = {}
+        self._made = 0
         if autoload:
             # What every connection gets first: the list, the newest chat (autoLoad); for an
             # account with no chat the service creates an empty one (`autoload_messages=[]`).
@@ -62,7 +73,42 @@ class FakeService:
                 for sid, msgs in self.chats.items()]
 
     def push(self, frame: Dict[str, Any]) -> None:
+        if frame.get("type") in _TURN_FRAMES and "turnId" not in frame:
+            sid = str(frame.get("sessionId") or "")
+            frame = dict(frame, turnId=self.take(sid))
+            if frame["type"] == "message_complete":
+                self.end(sid)
         self._inbox.put(frame)
+
+    def _turn_id(self) -> str:
+        self._made += 1
+        return f"turn-{self._made}"
+
+    def take(self, sid: str) -> str:
+        """A worker runs a turn of this chat: the one it took, else the oldest message, else
+        one a browser started. Returns its id."""
+        if sid not in self.running:
+            waiting = self.turns.get(sid) or [self._turn_id()]
+            self.running[sid] = waiting[0]
+        return self.running[sid]
+
+    def end(self, sid: str) -> None:
+        """The running turn of this chat is over."""
+        turn = self.running.pop(sid, None)
+        self.turns[sid] = [t for t in self.turns.get(sid, []) if t != turn]
+
+    def left(self, sid: str, turn: str, dropped: bool = False) -> None:
+        """The queue's word that a turn left it."""
+        self.push({"type": "turn_left_queue", "sessionId": sid, "turnId": turn,
+                   "dropped": dropped})
+
+    def drop_waiting(self, sid: str) -> None:
+        """What a Stop of any client does to the chat's waiting turns."""
+        waiting = [t for t in self.turns.get(sid, []) if t != self.running.get(sid)]
+        self.turns[sid] = [t for t in self.turns.get(sid, []) if t not in waiting]
+        if not self.legacy:
+            for turn in waiting:
+                self.left(sid, turn, dropped=True)
 
     def denied_frame(self, command: str) -> Dict[str, Any]:
         """The server's `access_denied` for a refused `command` (`error_frame`)."""
@@ -98,7 +144,18 @@ class FakeService:
                 self.push(self.denied_frame(kind))
             else:
                 self.push({"type": "history_update", "sessionId": sid,
-                           "messages": list(self.chats[sid])})
+                           "isActive": bool(self.turns.get(sid)),
+                           "messages": [*self.chats[sid], *(
+                               {"role": "user", "content": "a message", "turnId": turn}
+                               for turn in self.turns.get(sid, []))]})
+        elif kind == "chat":
+            sid = fields.get("sessionId")
+            if sid not in self.denied:
+                turn = self._turn_id()
+                self.turns.setdefault(sid, []).append(turn)
+                if not self.legacy:
+                    self.push({"type": "chat_queued", "sessionId": sid, "turnId": turn,
+                               "client_id": fields.get("client_id", "")})
         elif kind == "stop_generation":
             sid = fields.get("sessionId")
             if sid in self.denied:
@@ -106,6 +163,7 @@ class FakeService:
             else:
                 self.push({"type": "generation_stopped", "sessionId": sid,
                            "subagentsKept": self.subagents_kept})
+                self.drop_waiting(sid)
         elif kind == "get_sessions":
             self.push({"type": "session_list", "sessions": self.rows()})
         if self.on_send is not None:

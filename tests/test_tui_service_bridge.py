@@ -16,6 +16,7 @@ import random
 import re
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -169,6 +170,8 @@ def test_new_chat_is_the_chat_frames_name(boot, autoload_messages):
     assert bridge.session.id == boot.service.new_id
     bridge.submit_turn("hello there")
     chat = [f for f in boot.service.sent if f["type"] == "chat"]
+    client_id = chat[0].pop("client_id")
+    assert str(uuid.UUID(client_id)) == client_id
     assert chat == [{"type": "chat", "content": "hello there", "sessionId": boot.service.new_id}]
     assert bridge.busy and events.of("turn_started") == [("hello there",)]
 
@@ -1016,7 +1019,7 @@ def test_the_turn_is_recorded_for_the_chat_it_was_sent_to(boot):
     assert made.messages == [{"role": "user", "content": "hello"}]
     assert other.messages == []
     assert made.id not in bridge._husks
-    assert bridge._pending == {made.id: 1}
+    assert list(bridge._unfinished) == [made.id] and len(bridge._unfinished[made.id]) == 1
 
 
 def test_an_answer_typed_at_once_names_the_question_on_screen(boot):
@@ -1145,6 +1148,7 @@ def test_a_refused_message_is_ended_whatever_was_sent_after_it(boot):
     message's turn ends. MUTATION: give the refusal to the latest frame sent - red."""
     bridge, events = boot.run(CHAT)
     _start(bridge)
+    boot.service.silent.add("chat")
     bridge.submit_turn("hello")
     bridge.request_session_list()
     boot.service.push({"type": "error", "code": "access_denied", "message": "Access denied"})
@@ -1185,7 +1189,7 @@ def test_refused_message_with_command_is_the_messages(boot):
     from vaf.cli.tui_app.service_bridge import SWITCHING_NOTE
     bridge, events = boot.run(CHAT)
     _start(bridge)
-    boot.service.silent.add("load_session")
+    boot.service.silent.update(("load_session", "chat"))
     bridge.submit_turn("hello")
     bridge.load_session("web_chat-foreign-0008")
     boot.service.push(_denied("chat"))
@@ -1249,6 +1253,7 @@ def test_unknown_command_consumes_nothing(boot):
     for an unknown `command` - red."""
     bridge, events = boot.run(CHAT)
     _start(bridge)
+    boot.service.silent.add("chat")
     bridge.submit_turn("hello")
     bridge.delete_session("web_chat-first-0011")
     boot.service.push(_denied("set_sidebar_documents"))

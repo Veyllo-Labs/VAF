@@ -403,15 +403,14 @@ show yet, nothing is sent and `/interrupt` says so. While the stop is under way 
 says "stopping" instead of "working", also when the same chat is opened again; no note is
 drawn inside the reply, because a note seals the bubble on screen and the rest of the round
 would open a second one. The service's answer (`generation_stopped`) is an acknowledgement,
-not the turn's end: it ends "busy" for the turns this terminal had sent when it pressed stop
-(the running one and the queued ones the service dropped). A message sent after the stop
-reaches the service after the stop was handled, so the service keeps it and the terminal
-keeps counting it. The stopped round's last text (with the stop notice) and its turn end
-still arrive in the same bubble; only what the round adds is shown, so nothing appears twice.
-"Stopped." is said below the closed bubble, with "Your messages sent after it were dropped
-too." when queued messages of this terminal went with it and "Its sub-agents keep running."
-when a sub-agent runs (no scope is sent, as with the web Stop); when no round of the stopped
-turn was streaming, it is said at once. Until the stopped round has ended, the chat counts as
+not the turn's end: a stop is over once every message this terminal had sent when it was
+pressed has ended and no turn of the chat is seen running. A message sent after the stop
+reaches the service after the stop was handled, so the service keeps it and it stays counted.
+The stopped round's last text (with the stop notice) and its turn end still arrive in the same
+bubble; only what the round adds is shown, so nothing appears twice. "Stopped." is said then,
+below the closed bubble, with "Your messages sent after it were dropped too." when messages of
+this terminal waiting behind the stopped turn went with it and "Its sub-agents keep running."
+when a sub-agent runs (no scope is sent, as with the web Stop). Until then the chat counts as
 stopping: a second press sends nothing (`/interrupt` says "Already stopping the reply." when
 no reply is open), since a second stop would drop a message sent after the first. Opening
 another chat ends what the bar showed for the one left: it shows the chat now on screen. esc
@@ -419,25 +418,17 @@ keeps every meaning it already has: it closes the completion menu, a modal scree
 focused sessions panel, and clears a text selection, and none of those presses stops the
 reply.
 
-The terminal reads the state of a turn from the frames' types and from what it sent itself,
-never from the reply's text, so a reply that quotes a stop notice changes nothing. Named
-boundary, for a stop pressed before the turn showed anything: the service's answer does not
-say whether that turn had already left the queue (its stop notice and its end still arrive) or
-was dropped from it (nothing arrives). "Stopped." is said at once; when the turn had left the
-queue, its notice opens a bubble below that line, and its end is taken for the end of a
-message sent in between. The service runs that message all the same, but until its first text
-or tool arrives the bar says "ready" and esc finds nothing to stop; from then on it can be
-stopped. A turn that ends by itself while its stop is on the way does the same to a message
-sent in that moment. A press between that late notice and that turn's end sends a second stop,
-which drops a message still waiting behind it.
-
-Named boundary, rare: when an answer claimed that a sub-agent runs and none does, the service
-lets the agent correct itself in a second turn, and that turn sends no end when it only
-called a tool. The bar then keeps saying "working" though nothing runs. esc does not clear
-this, it makes it worse: the terminal waits for the end of the turn it stopped, the bar says
-"stopping", and during the whole next reply esc and `/interrupt` stop nothing. After that
-reply the bar says "working" until one more esc. Opening another chat before that reply has
-ended clears it too, and Stop in the web interface works throughout.
+**Which turn is whose.** The terminal names each message it sends, and the service answers
+with the turn the message became (`chat_queued`). "Busy" (the top bar's "working" and the note
+"queued, runs after the current turn") means that a message of this terminal has not ended. It
+ends with its own turn: with that turn's `message_complete`, or with `turn_left_queue`, which
+the service sends for every turn that leaves its queue, also one that was dropped before it ran
+or that left without an answer. The end of a browser's turn or of a sub-agent's summary ends
+none of this terminal's messages. When a Stop pressed elsewhere drops a waiting message, the
+bar goes back to "ready" without an esc and the terminal says once "This chat was stopped
+elsewhere; your waiting message was dropped.", below the closed bubble. The state of a turn is
+read from the frames' types and ids and from what the terminal sent itself, never from the
+reply's text, so a reply that quotes a stop notice changes nothing.
 
 **Named boundaries** (later parts of this lane): `model` and the engine and local-model
 switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
@@ -452,13 +443,12 @@ a service started before refusals named their request, a message refused while a
 a rename, a delete or a stop also waits is taken for that request's refusal (the oldest of
 them). A turn a browser starts
 in the same chat streams here without the person's message above it until the chat is opened
-again. "Busy" (the note that a message is queued behind a running turn) counts the turns this
-terminal sent per chat and ends with each turn's end in that chat: the service's turn ends
-name no turn the terminal could tell apart, so a browser's turn in the same chat that ends
-first ends it early. A message of this terminal that a browser's Stop drops from the queue
-reaches it with no frame at all and stays counted until esc or `/interrupt`. Until then every
-later message gets the note "queued, runs after the current turn", although the service runs
-it at once, and the bar stays on "working" after it has finished; one esc clears both.
+again. A service started before it answered messages (`chat_queued`) names no turn: until the
+first such answer the terminal takes each `message_complete` of the chat for the end of its
+oldest message, so there a browser's turn that ends first ends it early. With more than 20
+messages waiting in one chat, opening another chat and coming back counts an older one as
+ended until its turn shows something (the service keeps the last 20 waiting messages of a
+chat).
 `vaf run` without `--attach` stays the default; it starts no server either.
 
 **The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the

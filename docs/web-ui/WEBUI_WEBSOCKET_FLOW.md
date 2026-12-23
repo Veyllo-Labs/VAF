@@ -1040,9 +1040,13 @@ name the snapshot's digest.
   `resumable`: `true` when the run evicted that session's own interactive lease at its
   start, `false` when it only tells the last window the browser is free; on `true` the
   frontend re-sends `browser_interactive_start` instead of letting the window close, which
-  is how a person's hand-opened browser survives an agent run that only borrowed it. Sent
-  as a direct reply to the requesting connection AND broadcast to the owning session;
-  declared in `VAF_LIVE_VIEW_TYPES` and `VAF_LIVE_VIEW_FIELDS` (`vaf/core/progress.py`), so
+  is how a person's hand-opened browser survives an agent run that only borrowed it. A state
+  that changes the lease (`active`, a `stopped` of a lease that existed, `superseded` to the
+  older window, the run's watch grant and its end) is broadcast to the session it concerns;
+  a start or a stop also answers the requesting connection directly. A refusal (every
+  `busy` and `error`, the `agent_active` and `account_revoked` answers of a start, a stop
+  with no lease) is only that direct reply, so no other window sees it. Declared in
+  `VAF_LIVE_VIEW_TYPES` and `VAF_LIVE_VIEW_FIELDS` (`vaf/core/progress.py`), so
   `tests/test_live_view_wire_types.py` pins the page.tsx handler, the fields it reads and
   the builder to it.
 

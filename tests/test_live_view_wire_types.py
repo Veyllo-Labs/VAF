@@ -699,9 +699,16 @@ def _interactive_keys() -> set:
     replies, each a `{"type", "sessionId", **_bi_result}`; (c) `_emit` hands its argument to
     the port as it is; (d) every `_emit` argument and every return of the lease methods is a
     lease value; (e) no other code under vaf/ builds a key only a lease state has; (f) only the
-    two methods that mint a ticket pass `stream_path`; (g) `_bi_result` is the lease manager's
-    verdict, as the start's executor function or the stop's lambda returns it. Named boundary:
-    the receiver of `.start`/`.stop` in (g) is not type-checked. MUTATIONS: a literal state with
+    two methods that mint a ticket pass `stream_path`, and each call of them names the grant it
+    mints from (`lease=` on an `active` state, the stream of a watch state), because without one
+    they read the current holder's; (g) `_bi_result` is the lease manager's verdict, as the
+    start's executor function or the stop's lambda returns it. Named boundaries: (f) pins the
+    keyword and the named grant, not who receives the ticket (a refusal handed
+    `self._payload("active", lease=prev)` passes it); who receives one is carried by the byte
+    pins (tests/test_browser_interactive.py `test_every_lease_state_keeps_its_bytes` and the
+    direct reply's in tests/test_live_view_server.py). The receiver of `.start`/`.stop` in (g)
+    is not type-checked. MUTATIONS: `return self._payload("active")` at the other_user refusal
+    - red (f); a literal state with
     `"owner": scope` back at the other_user refusal - red (d); a literal state in
     vaf/core/browser_pool.py - red (e); `state["x"] = 1` in the builder - red; decorate
     `lease_state` - red; `payload["saving"] = True` in `stop` - red (d);
@@ -792,6 +799,26 @@ def _interactive_keys() -> set:
     assert not ticket, (
         f"lease_state is handed a stream path (or a ** spread) at {ticket}; only _payload and "
         "_agent_payload mint the ticket the path carries")
+    # A minting call names its grant: without one, _payload("active") and _agent_payload()
+    # read the manager's current lease or watch grant, whoever holds it.
+    unnamed = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("_payload", "_agent_payload")):
+            continue
+        if node.func.attr == "_agent_payload":
+            named = len(node.args) == 1 and not node.keywords
+        else:
+            status = node.args[0] if node.args else None
+            named = not (isinstance(status, ast.Constant) and status.value == "active") or any(
+                kw.arg == "lease" for kw in node.keywords)
+            named = named and isinstance(status, ast.Constant)
+        if not named:
+            unnamed.append(f"line {node.lineno}: {ast.unparse(node)[:80]}")
+    assert not unnamed, (
+        f"{BI}: a state that may carry a ticket without naming the grant it is minted from: "
+        f"{unnamed}; hand _payload(\"active\", lease=...) the lease and _agent_payload the "
+        "stream it shows")
     # (g) The direct reply spreads the manager's verdict.
     web = _tree_of(WEB)
     replies = [node for node in ast.walk(web)
@@ -1006,9 +1033,10 @@ def test_the_bridge_model_overlap_is_pinned() -> None:
     nine fields of `subagent_update`, the model's own reason to exist: every producer that runs
     in a child (vaf/cli/cmd/subagent.py, vaf/tools/research_agent.py, vaf/tools/coder.py) sends
     strings, and `steps` as a list, and `browser_interactive_state.status`, a string literal at
-    every `lease_state` call (and at every call of `_payload`, which hands its own on). MUTATIONS: add `step: Optional[str] = None` or `frame:
-    Optional[str] = None` to SubAgentStreamUpdate - red; add `agentType` to the
-    subagent_update declaration and to a producer - red."""
+    every `lease_state` call (and at every call of `_payload`, which hands its own on).
+    MUTATIONS: add `step: Optional[str] = None` or `frame: Optional[str] = None` to
+    SubAgentStreamUpdate - red; add `agentType` to the subagent_update declaration and to a
+    producer - red; `lease_state(str("busy"), ...)` - red."""
     from vaf.harness.web_server import SubAgentStreamUpdate
 
     typed = set(SubAgentStreamUpdate.model_fields) - {"type"}

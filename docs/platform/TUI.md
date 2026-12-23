@@ -395,40 +395,41 @@ restarts, and the one the running agent holds as a snapshot (`persist_server`) s
 **Stopping the reply.** esc on the main screen and `/interrupt` send the service's
 `stop_generation` for the chat on screen, and only while a turn runs there: one this terminal
 sent, or one it sees streaming there from a browser. With nothing running, `/interrupt` says
-"Nothing is running in this chat." and esc says nothing; neither sends anything, because the
-service sets the chat's stop flag whether or not a turn runs and the next turn's start
-consumes it, so a stop sent then would stop the next message. A stop goes only to the chat
+"Nothing is running in this chat." and esc says nothing; neither sends anything. The service
+stops only a turn that runs, so such a stop would not reach the next message, but it drops
+everything queued for the chat, a browser's messages included. A stop goes only to the chat
 the screen shows: when the terminal has already moved to another chat the screen does not
 show yet, nothing is sent and `/interrupt` says so. While the stop is under way the top bar
-says "stopping" instead of "working"; no note is drawn inside the reply, because a note seals
-the bubble on screen and the rest of the round would open a second one. The service's answer
-(`generation_stopped`) is an acknowledgement, not the turn's end: it ends "busy" for the
-turns this terminal had sent when it pressed stop (the running one and the queued ones the
-service dropped). A message sent after the stop reaches the service after the stop was
-handled, so the service keeps it and the terminal keeps counting it. The stopped round's last
-text (with the stop notice) and its turn end still arrive in the same bubble; only what the
-round adds is shown, so nothing appears twice. "Stopped." is said below the closed bubble,
-with "Your messages sent after it were dropped too." when queued messages of this terminal
-went with it and "Its sub-agents keep running." when a sub-agent runs (no scope is sent, as
-with the web Stop); when no round of the stopped turn was streaming, it is said at once.
-Until the stopped round has ended, the chat counts as stopping: a second press sends nothing
-(`/interrupt` says "Already stopping the reply." when no reply is open), since a second stop
-after the service cleared the flag would set it again for the next message. A stop pressed
-before any text of its turn showed cannot know at the answer whether that turn had already
-left the service's queue (it still sends its stop notice and its end) or was dropped from it
-(it sends nothing): "Stopped." is said at once, and the turn's late frames are known by the
-stop notice they carry, which makes the chat stopping again until that turn's end; that end
-takes nothing off a later message's count. Opening another chat ends what the bar showed
-for the one left: it shows the chat now on screen. esc keeps every meaning it already has:
-it closes the completion menu, a modal screen and the focused sessions panel, and clears a
-text selection, and none of those presses stops the reply. Named boundaries: a stop that
-lands just after the turn ended still sets the flag and stops the next message, the same
-race the web Stop button has. For a stop pressed before any text showed, a second press in
-the moment between the service clearing its flag and the stop notice reaching the terminal
-can still send a second stop; a tool card of that turn before its notice (a tool the model
-called without writing text first) lets a second press through while the service's flag is
-still set, which only sets it again; and an end whose text the service withheld (a
-credential in it) carries no notice and is counted as the later message's.
+says "stopping" instead of "working", also when the same chat is opened again; no note is
+drawn inside the reply, because a note seals the bubble on screen and the rest of the round
+would open a second one. The service's answer (`generation_stopped`) is an acknowledgement,
+not the turn's end: it ends "busy" for the turns this terminal had sent when it pressed stop
+(the running one and the queued ones the service dropped). A message sent after the stop
+reaches the service after the stop was handled, so the service keeps it and the terminal
+keeps counting it. The stopped round's last text (with the stop notice) and its turn end
+still arrive in the same bubble; only what the round adds is shown, so nothing appears twice.
+"Stopped." is said below the closed bubble, with "Your messages sent after it were dropped
+too." when queued messages of this terminal went with it and "Its sub-agents keep running."
+when a sub-agent runs (no scope is sent, as with the web Stop); when no round of the stopped
+turn was streaming, it is said at once. Until the stopped round has ended, the chat counts as
+stopping: a second press sends nothing (`/interrupt` says "Already stopping the reply." when
+no reply is open), since a second stop would drop a message sent after the first. Opening
+another chat ends what the bar showed for the one left: it shows the chat now on screen. esc
+keeps every meaning it already has: it closes the completion menu, a modal screen and the
+focused sessions panel, and clears a text selection, and none of those presses stops the
+reply.
+
+The terminal reads the state of a turn from the frames' types and from what it sent itself,
+never from the reply's text, so a reply that quotes a stop notice changes nothing. Named
+boundary, for a stop pressed before the turn showed anything: the service's answer does not
+say whether that turn had already left the queue (its stop notice and its end still arrive) or
+was dropped from it (nothing arrives). "Stopped." is said at once; when the turn had left the
+queue, its notice opens a bubble below that line, and its end is taken for the end of a
+message sent in between. The service runs that message all the same, but until its first text
+or tool arrives the bar says "ready" and esc finds nothing to stop; from then on it can be
+stopped. A turn that ends by itself while its stop is on the way does the same to a message
+sent in that moment. A press between that late notice and that turn's end sends a second stop,
+which drops a message still waiting behind it.
 
 **Named boundaries** (later parts of this lane): `model` and the engine and local-model
 switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
@@ -446,8 +447,9 @@ in the same chat streams here without the person's message above it until the ch
 again. "Busy" (the note that a message is queued behind a running turn) counts the turns this
 terminal sent per chat and ends with each turn's end in that chat: the service's turn ends
 name no turn the terminal could tell apart, so a browser's turn in the same chat that ends
-first ends it early. `vaf run` without `--attach` stays the default; it starts no server
-either.
+first ends it early. A message of this terminal that a browser's Stop drops from the queue
+reaches it with no frame at all and stays counted until esc or `/interrupt`. `vaf run`
+without `--attach` stays the default; it starts no server either.
 
 **The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the
 prompt interface) sweep the sub-agent queue of other chats' entries
@@ -775,10 +777,10 @@ What it can change is decided by where a key is READ, not by how it looks:
   screen over whatever you are doing, and this lane has no way to stop a turn
   in flight: esc and `/interrupt` say "A reply in this terminal cannot be
   stopped yet" and change nothing (idle, `/interrupt` says nothing runs and esc
-  says nothing). NAMED BOUNDARY: the agent loop checks the stop flag only at
-  the top of each round, never inside the stream, and nothing in this lane
-  clears a flag, so a stop here would let the round on screen run on and could
-  stop the next turn instead (`AgentBridge.stop_turn`). In the previous prompt
+  says nothing). NAMED BOUNDARY: the engine could stop such a turn (it reads the
+  stop flag between stream chunks and before each tool call, and the flag ends
+  with the turn), but this lane does not ask it to yet
+  (`AgentBridge.stop_turn`). In the previous prompt
   interface (`tui_mode` modern, `--web`) and in `vaf run --classic`,
   `interrupt` can only arrive while nothing runs and says so (never as a
   message to the model), and Ctrl+C during a reply does not stop it either:

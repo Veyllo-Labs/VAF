@@ -110,7 +110,7 @@ claim, so a copy presented from another address is refused. It refuses a first f
 not `auth_state` with `authenticated: true` and its own `protocolVersion`, ignores the
 auto-loaded chat (`autoLoad: true`) and sends `load_session` or `new_session` for the chat it
 shows. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
-there, since the stop flag is set whether or not one runs and the next turn would consume it,
+there, since a stop also drops the messages queued for the chat, a browser's included,
 and it treats `generation_stopped` as the acknowledgement it is, not the turn's end: the
 stopped turn's own `message_complete` still follows. It matches an `access_denied` to its
 request by `command` (the oldest outstanding request of that type), and falls back to the

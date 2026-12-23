@@ -47,12 +47,14 @@ def test_speech_stop_runs_off_the_lane():
 def test_interrupt_runs_off_the_lane():
     """Stopping the reply acts WHILE a turn runs, so it never waits on the agent lane; it
     asks nothing and has no alias (`stop` is speech, `cancel` a likely answer to the
-    agent's own question)."""
+    agent's own question). The help names its key in the description, the one place on a
+    24-row terminal with room for it."""
     command = lookup("interrupt")
     assert command is not None and command.word == "interrupt"
     assert command.lane == "now"
     assert not command.confirm and command.aliases == ()
     assert "interrupt" in bare_words() and not command.args
+    assert "(esc)" in command.help
 
 
 def test_the_classic_lane_answers_interrupt_itself():

@@ -85,7 +85,9 @@ COMMANDS: Tuple[Command, ...] = (
             lane="now"),
     # No aliases on purpose: `stop` already stops speech, and `cancel` alone is a likely
     # answer to the agent's own question, which a bare command word would swallow.
-    Command("interrupt", "Stop the reply being written", lane="now"),
+    # Its key stands in the description: the help's Keys block cannot scroll and fills a
+    # 24-row terminal already, the command list can.
+    Command("interrupt", "Stop the reply being written (esc)", lane="now"),
     Command("restart", "Restart VAF in place", aliases=("reload", "r"),
             confirm="Restart VAF? The current session is saved first."),
     # "ui" lane on purpose: the handler returns at once and the repair runs on

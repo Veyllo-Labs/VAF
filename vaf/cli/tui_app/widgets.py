@@ -680,7 +680,7 @@ class TopBar(Horizontal):
         name that still does not fit is cut with an ellipsis. Before the first layout the
         width is unknown and nothing is cut."""
         name = str(self.session_name or "")
-        inner = self.size.width - 2          # `#topbar` has one cell of padding each side
+        inner = self.size.width              # the content width, without `#topbar`'s padding
         if inner <= 0:
             return name, True
         left = self._LEFT_FIXED + cell_len(name) + cell_len(word)

@@ -415,9 +415,11 @@ stores:
   reply started elsewhere in a chat that is not on screen, a sub-agent that works on after
   its reply has ended, and a reply that starts while the files are being rolled back, are not
   seen. When the connection ended while a reply was being written, or its chat was deleted
-  meanwhile (the chat list no longer has it), nothing is waited for and the question says that
-  the reply may still be writing there: the service goes on, and this terminal never hears the
-  end. Once the start folder itself was deleted, `undo` says so instead of asking.
+  meanwhile (the chat list no longer has it) and is no longer on screen, nothing is waited for
+  and the question says that the reply may still be writing there: the service goes on, and
+  this terminal never hears the end. A deleted chat that is still on screen is waited for;
+  open another one to get `undo` back. Once the start folder itself was deleted, `undo` says
+  so instead of asking.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
   note adds "The reply being written is not in it yet." while one runs, and a new chat says
@@ -436,8 +438,9 @@ with the rows, groups and audiences of the in-process list (`describe_entries` i
 `clear` opens a new chat, because an empty context is what a new chat has. Its question and its
 note say so, and that the chat before stays in the sessions panel (one nobody wrote in is
 removed, as always when it is left). A reply still running goes on in the old chat, which the
-note says too. After the connection ended it says that instead of asking. Until the service has opened the new chat nothing on screen changes, so a switch it
-does not answer leaves everything as it was.
+note says too. After the connection ended it says that instead of asking. Until the service
+has opened the new chat nothing on screen changes, so a switch it does not answer leaves
+everything as it was.
 
 **Stopping the reply.** esc on the main screen and `/interrupt` send the service's
 `stop_generation` for the chat on screen, and only while a turn runs there: one this terminal

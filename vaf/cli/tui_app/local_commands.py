@@ -274,7 +274,9 @@ class LocalCommands:
                     problem = ("the folder this terminal was started in no longer exists; "
                                "give a whole path")
                 else:
-                    target = Path(os.path.abspath(target))
+                    # Not `os.path.abspath`: it drops ".." before a link is followed, so
+                    # "link/../chat.md" would write another file than the one named.
+                    target = target.absolute()
                     problem = (f"{target} is a folder; give a file name" if target.is_dir()
                                else "" if target.parent.is_dir()
                                else f"the folder {target.parent} does not exist")

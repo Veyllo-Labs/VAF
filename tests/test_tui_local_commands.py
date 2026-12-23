@@ -607,6 +607,25 @@ def test_an_export_that_cannot_write_says_why(boot, stored_chat, tmp_path,  # no
     assert _until(lambda: (f"Exported to: {tmp_path / 'chat.md'}",) in events.of("system_note"))
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="Windows itself drops '..' before it follows a link")
+def test_an_export_through_a_link_writes_the_file_that_was_named(boot, stored_chat,  # noqa: F811
+                                                                 tmp_path, monkeypatch):
+    """`link/../chat.md` is the file beside the link's target, as every other program reads it,
+    and the one beside the link keeps its content. MUTATION: `os.path.abspath` - red."""
+    work, archive = tmp_path / "work", tmp_path / "archive"
+    (archive / "sub").mkdir(parents=True)
+    work.mkdir()
+    (work / "link").symlink_to(archive / "sub", target_is_directory=True)
+    (work / "chat.md").write_text("not this one", encoding="utf-8")
+    monkeypatch.chdir(work)
+    bridge, events = boot.run(CHAT)
+    bridge.export_session("link/../chat.md")
+    assert _until(lambda: (f"Exported to: {work}/link/../chat.md",) in events.of("system_note"))
+    assert "Kitchen plans" in (archive / "chat.md").read_text(encoding="utf-8")
+    assert (work / "chat.md").read_text(encoding="utf-8") == "not this one"
+
+
 _NOTHING = "Nothing to export yet: no message of this chat is stored."
 
 

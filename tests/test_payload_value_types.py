@@ -24,8 +24,10 @@ import pytest
 
 from _page_frames import _own_returns, frame_producer_values
 from _value_types import admits, assert_conforms, conformance_problems
-from test_frame_payload_fields import (_NESTED, _NOT_PRODUCERS, _SCAN, _SHAPE_NESTED,
+from test_frame_payload_fields import _DECLARED as _OTHER_LITERAL
+from test_frame_payload_fields import (_NESTED, _NOT_PRODUCERS, _SCAN, _SHAPE_NESTED, _SHAPES,
                                        _VIEW_ANCHORS)
+from test_live_view_wire_types import _DECLARED as _VIEW_LITERAL
 from test_live_view_wire_types import (_assigned_dict, _function, _publish_firsts,
                                        _publisher_of, _tree_of)
 from vaf.core.agent_events import VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS
@@ -66,7 +68,8 @@ def test_every_declared_field_has_one_value_type() -> None:
     wire = _wire()
     assert tuple(wire.VALUE_TYPE_TS) == VALUE_TYPE_NAMES
     tables = {"frame": PAYLOAD_FIELD_TYPES, "shape": PAYLOAD_SHAPE_TYPES}
-    names = {"frame": PAYLOAD_FIELDS, "shape": PAYLOAD_SHAPES}
+    # The field lists the guards pin as literals: a token deleted from a table deletes its field.
+    names = {"frame": {**_VIEW_LITERAL, **_OTHER_LITERAL}, "shape": _SHAPES}
     nests = {"frame": (PAYLOAD_NESTED, _NESTED), "shape": (SHAPE_NESTED, _SHAPE_NESTED)}
     for what, table in tables.items():
         assert isinstance(table, MappingProxyType)
@@ -93,6 +96,7 @@ def test_every_declared_field_has_one_value_type() -> None:
     for source in sources:
         for kind, types in source.items():
             assert PAYLOAD_FIELD_TYPES[kind] is types, f"PAYLOAD_FIELD_TYPES[{kind!r}] is a copy"
+    assert dict(PAYLOAD_FIELDS) == {k: frozenset(v) for k, v in PAYLOAD_FIELD_TYPES.items()}
     for typed, plain in ((VAF_LIVE_VIEW_FIELD_TYPES, VAF_LIVE_VIEW_FIELDS),
                          (VAF_EVENT_FIELD_TYPES, VAF_EVENT_FIELDS),
                          (ws_protocol.SERVER_OWN_PAYLOAD_FIELD_TYPES,

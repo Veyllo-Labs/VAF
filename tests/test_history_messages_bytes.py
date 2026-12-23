@@ -100,6 +100,17 @@ def render(server, prompt_entry) -> dict:
                 mock.patch.object(server, "_session_activity", lambda sid: dict(activity)):
             frame = server._live_history_update(_session(), SID, auto_load=auto_load)
         out[f"live{'_auto' if auto_load else ''}"] = json.dumps(frame)
+    # A thinking chat opened while a turn is queued: its reply goes before the prompts.
+    ledger = LiveViewLedger(owner_of=lambda sid: SCOPE)
+    ledger.set_prompt("thinking_abc", "t9", prompt_entry("queued q", "2026-03-01T14:00:00"),
+                      owner=SCOPE)
+    with mock.patch.object(server.manager, "live_view", ledger), \
+            mock.patch.object(server, "_session_activity", lambda sid: {
+                "isActive": True, "currentStatus": "working", "chatWait": None}), \
+            mock.patch("vaf.core.thinking_mode.pop_user_reply_for_session",
+                       lambda sid: {"reply": "yes", "at": "2026-03-01T13:00:00"}):
+        out["thinking_live"] = json.dumps(server._live_history_update(
+            _session("thinking_abc"), "thinking_abc"))
     out["prompt"] = json.dumps(prompt_entry("plain", "2026-03-01T15:00:00"))
     out["prompt_images"] = json.dumps(prompt_entry("with pictures", "2026-03-01T15:00:01",
                                                    _QUEUED_IMAGES + [{"data": "QUJD"}, 7]))
@@ -160,6 +171,34 @@ EXPECTED = {
         '"toolStatus": "unknown"}, {"role": "system", "content": "context row", '
         '"timestamp": "2026-03-01T12:00:07"}, {"role": "user", '
         '"content": "User replied: yes please", "timestamp": "2026-03-01T13:00:00"}]'
+    ),
+    'thinking_live': (
+        '{"type": "history_update", "messages": [{"role": "user", "content": "look", '
+        '"timestamp": "2026-03-01T10:00:00", '
+        '"images": [{"url": "/api/file?path=/home/user/a%20b.png", "name": "a b.png"}, '
+        '{"url": "data:image/png;base64,QUJD", "name": "c.png"}, '
+        '{"url": "data:image/jpeg;base64,REVG", "name": "image"}]}, {"role": "assistant", '
+        '"content": "Reading.", "timestamp": "2026-03-01T10:00:09", "round": 1, '
+        '"roundAnswer": false, "turnId": "t1"}, {"role": "tool", "content": "file text", '
+        '"timestamp": "2026-03-01T10:00:02", "toolName": "read_file", "toolId": "c1", '
+        '"toolStatus": "completed"}, {"role": "tool", "content": "", '
+        '"timestamp": "2026-03-01T10:00:03", "toolName": "bash", "toolId": "c2", '
+        '"toolStatus": "error"}, {"role": "assistant", "content": "All done.", '
+        '"timestamp": "2026-03-01T10:00:09.002000", "round": 3, "roundAnswer": true, '
+        '"turnId": "t1", "files": [{"path": "/home/user/out/report.md", "name": "report.md"}]}, '
+        '{"role": "assistant", "content": "I had a thought.", '
+        '"timestamp": "2026-03-01T11:00:00", "kind": "thinking"}, {"role": "user", '
+        '"content": "and now?", "timestamp": "2026-03-01T12:00:00"}, {"role": "assistant", '
+        '"content": "Now this.", "timestamp": "2026-03-01T12:00:05", "turnId": "t2", '
+        '"files": [{"path": "/home/user/out/chart.png", "name": "chart.png", "purpose": "chart", '
+        '"toolId": "c9"}, {"path": "/home/user/out/late.txt", "name": "late.txt", '
+        '"toolId": "c3"}]}, {"role": "tool", "content": "[VAF_TOOL_STOPPED] stopped", '
+        '"timestamp": "2026-03-01T12:00:06", "toolName": "web_fetch", "toolId": "c3", '
+        '"toolStatus": "unknown"}, {"role": "system", "content": "context row", '
+        '"timestamp": "2026-03-01T12:00:07"}, {"role": "user", "content": "User replied: yes", '
+        '"timestamp": "2026-03-01T13:00:00"}, {"role": "user", "content": "queued q", '
+        '"timestamp": "2026-03-01T14:00:00", "turnId": "t9"}], "sessionId": "thinking_abc", '
+        '"isActive": true, "currentStatus": "working", "chatWait": null, "live": true}'
     ),
     'live': (
         '{"type": "history_update", "messages": [{"role": "user", "content": "look", '
@@ -248,10 +287,9 @@ def rendered(server) -> dict:
 @pytest.mark.parametrize("case", sorted(EXPECTED))
 def test_the_history_messages_keep_their_bytes(rendered, case: str) -> None:
     """MUTATIONS: store `toolId` before `purpose` in `_file_chip` - chip_full, projection,
-    thinking and both live cases red; `out.extend(prompts)` before the thinking block - no
-    case of a thinking chat has prompts, so the order is pinned by the AST guard
-    (tests/test_frame_payload_fields.py); put `images` before `timestamp` in `_prompt_entry` -
-    prompt_images and both live cases red."""
+    thinking and both live cases red; `out.extend(prompts)` before the thinking block -
+    thinking_live red; put `images` before `timestamp` in `_prompt_entry` - prompt_images and
+    both live cases red."""
     assert rendered[case] == EXPECTED[case]
 
 

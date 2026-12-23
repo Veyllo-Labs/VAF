@@ -97,6 +97,9 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
     // having no match, and typing alone runs no search.
     const [searchRun, setSearchRun] = useState({ query: '', refused: 0, of: 0 });
     const pendingFolderRef = useRef<{ id: string; name: string } | null>(null);
+    // The number of the search that may still write its answer: Clear or a newer search moves
+    // it on, so the answers of a search left behind are dropped when they arrive.
+    const searchRunId = useRef(0);
 
     const fetchAccounts = async () => {
         try {
@@ -211,9 +214,11 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
 
     const handleSearchAll = async () => {
         const q = searchQuery.trim();
+        const runId = ++searchRunId.current;
         if (!q || accounts.length === 0) {
             setSearchResults([]);
             setSearchRun({ query: '', refused: 0, of: 0 });
+            setSearchLoading(false);
             return;
         }
         setSearchLoading(true);
@@ -240,16 +245,19 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                     });
                 }
             });
+            if (runId !== searchRunId.current) return;
             const refused = answers.filter((items) => items === null).length;
             setSearchResults(results);
             setSearchRun({ query: q, refused, of: answers.length });
             if (refused === answers.length) setError(t('searchFailed'));
         } finally {
-            setSearchLoading(false);
+            if (runId === searchRunId.current) setSearchLoading(false);
         }
     };
 
     const clearSearch = () => {
+        searchRunId.current += 1;
+        setSearchLoading(false);
         setSearchQuery('');
         setSearchResults([]);
         setSearchRun({ query: '', refused: 0, of: 0 });
@@ -281,8 +289,11 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                 setError(refusal);
                 return;
             }
-            await fetchAccounts();
+            // Gone from the list at once: a refresh that fails keeps the list shown, and that list
+            // must not offer the disconnected account any more.
+            setAccounts(prev => prev.filter(a => a.account_id !== accountId));
             if (selectedAccountId === accountId) setSelectedAccountId(null);
+            await fetchAccounts();
         } catch { setError(tWizard('removeFailed')); }
     };
 
@@ -393,6 +404,7 @@ export default function CloudDashboard({ isOpen, onClose, onOpenAddWizard, refre
                                                                                 <input
                                                                                     type="text"
                                                                                     placeholder={t('labelPlaceholder')}
+                                                                                    aria-label={t('labelPlaceholder')}
                                                                                     value={labelDrafts[id] ?? a.label ?? ''}
                                                                                     onChange={(e) => { e.stopPropagation(); setLabelDrafts(prev => ({ ...prev, [id]: e.target.value })); }}
                                                                                     onBlur={(e) => {

@@ -336,6 +336,7 @@ const out = {
   typing: draw(C, props, query),
   typingInFolder: draw(C, props, Object.assign({3: [null, 'a1'], 4: [[], [folder, file]]}, query)),
   searching: draw(C, props, Object.assign({11: [false, true], 13: [run0, {query: 'report', refused: 1, of: 2}]}, query)),
+  firstSearch: draw(C, props, Object.assign({11: [false, true]}, query)),
   results: draw(C, props, Object.assign({10: [[], hits], 13: [run0, {query: 'report', refused: 1, of: 2}]}, query)),
   // The field already holds a new query; the pane answers for the one that was searched.
   noMatch: draw(C, props, Object.assign({13: [run0, {query: 'report', refused: 0, of: 2}]}, list, {9: ['', 'repor']})),
@@ -447,8 +448,12 @@ def test_the_dashboard_renders_in_the_interface_language(locale):
     for name, markup in states.items():
         assert not re.search(r"<p[^>]*></p>", markup), (locale, name)
         assert not re.search(_SEARCH_STRIP + r"</div>", markup), (locale, name)
-    # The name of an account can always be read whole.
+    # The first search of the window, before any run answered, already draws its pane.
+    assert _flat(shown["searching"]) in _flat(_text(out["firstSearch"])), locale
+    assert _flat(keys["pickHeading"]) not in _flat(_text(out["firstSearch"])), locale
+    # The name of an account can always be read whole, and its label field is named.
     assert 'title="alice@mail.test"' in out["pick"]
+    assert out["pick"].count(f'aria-label="{keys["labelPlaceholder"]}"') == 2, locale
     assert "BANNER" in out["banner"]
     # Dates and sizes in the interface locale.
     assert out["fileDate"] in _text(out["browse"]) and out["fileDate"] in _text(out["results"])
@@ -500,7 +505,8 @@ const baseUseState = reactStub.useState;
 reactStub.useState = function (init) {
   const at = call;
   const [value] = baseUseState(init);
-  return [value, (next) => sets.push([at, typeof next === 'function' ? '<update>' : next])];
+  // A functional update is applied to the value this render drew, so its result is reported.
+  return [value, (next) => sets.push([at, typeof next === 'function' ? next(value) : next])];
 };
 reactStub.createElement = function (type, p, ...children) {
   const name = p && (p['aria-label'] || (typeof children[0] === 'string' ? children[0] : null));
@@ -515,16 +521,27 @@ globalThis.fetch = (url, opts) => {
   const where = url.split('?')[0];
   const key = Object.keys(answers).find((k) => k === method + ' ' + where || k === where);
   if (!key) throw new Error('no answer for ' + method + ' ' + url);
-  const answer = answers[key];
+  let answer = answers[key];
+  if (answer && answer.seq) answer = answer.seq.shift();  // one answer per call, in order
+  if (answer && answer.hold) {
+    // Held until release(): the answer of a request still in flight.
+    const later = answer.hold;
+    return new Promise((resolve) => { held.push(() => resolve(respond(later))); });
+  }
   if (answer === 'network') return Promise.reject(new TypeError('Failed to fetch'));
   if (answer === 'pending') {
     return new Promise((resolve) => { release = () => resolve({ok: true, json: async () => ({accounts: []})}); });
   }
-  return Promise.resolve({ok: answer[0] < 400, status: answer[0], json: async () => {
+  return Promise.resolve(respond(answer));
+};
+function respond(answer) {
+  return {ok: answer[0] < 400, status: answer[0], json: async () => {
     if (answer[1] === '<html>') throw new SyntaxError('Unexpected token <');
     return answer[1];
-  }});
-};
+  }};
+}
+const held = [];
+const releaseHeld = () => { held.splice(0).forEach((go) => go()); };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const s = {0: [[], accounts]};
 (async () => {
@@ -533,6 +550,26 @@ const s = {0: [[], accounts]};
     async openAgain() { draw(mod.default, props, s); effects[0](); await tick(); await tick(); return {}; },
     async browse() { draw(mod.default, props, Object.assign({3: [null, 'a1']}, s)); effects[1](); await tick(); await tick(); return {}; },
     async search() { draw(mod.default, props, Object.assign({9: ['', 'report']}, s)); await handlers[messages.common.search](); return {}; },
+    async clearWhileSearching() {
+      draw(mod.default, props, Object.assign({9: ['', 'report']}, s));
+      const running = handlers[messages.common.search]();
+      await tick();
+      const clearedAt = sets.length;
+      handlers[messages.settings.cloudDashboard.clearSearch]();
+      releaseHeld();
+      await running;
+      return {clearedAt};
+    },
+    async newerSearch() {
+      draw(mod.default, props, Object.assign({9: ['', 'report']}, s));
+      const older = handlers[messages.common.search]();
+      await tick();
+      await handlers[messages.common.search]();
+      const newerDoneAt = sets.length;
+      releaseHeld();
+      await older;
+      return {newerDoneAt};
+    },
     async sync() { draw(mod.default, props, s); handlers[messages.settings.cloudWizard.syncNow]({stopPropagation() {}}); await tick(); await tick(); return {}; },
     async remove() { draw(mod.default, props, Object.assign({3: [null, 'a1']}, s)); handlers[messages.settings.cloudWizard.disconnect]({stopPropagation() {}}); await tick(); await tick(); return {}; },
   };
@@ -622,6 +659,27 @@ def test_a_search_says_which_accounts_it_could_not_search():
     assert [13, {"query": "report", "refused": 0, "of": 2}] in empty["sets"] and _banners(empty) == [""]
 
 
+def test_a_search_left_behind_writes_nothing():
+    """Clear during a search ends it at once (no spinner, no pane), and its answers, arriving
+    later, restore nothing; of two searches only the newer one writes. MUTATIONS: let Clear keep
+    the running search, or let a stale search write its answers - red."""
+    held = {"hold": [200, {"items": [{"file_id": "f", "name": "report.pdf", "is_folder": False}]}]}
+    out = _act("clearWhileSearching", {f"{_A1}/search": held, f"{_A2}/search": held})
+    after = out["sets"][out["clearedAt"]:]
+    assert [11, False] in after and [13, {"query": "", "refused": 0, "of": 0}] in after, after
+    assert not [value for at, value in after if at == 10 and value], after
+    assert not [value for at, value in after if at == 13 and value["query"]], after
+    assert _banners(out) == [""]
+    one = [200, {"items": [{"file_id": "old", "name": "old.pdf", "is_folder": False}]}]
+    two = [200, {"items": [{"file_id": "a", "name": "a.pdf", "is_folder": False},
+                           {"file_id": "b", "name": "b.pdf", "is_folder": False}]}]
+    answers = {f"{_A1}/search": {"seq": [{"hold": one}, two]}, f"{_A2}/search": {"seq": [{"hold": one}, two]}}
+    out = _act("newerSearch", answers)
+    newer = out["sets"][:out["newerDoneAt"]]
+    assert any(at == 10 and len(value) == 4 for at, value in newer), newer
+    assert out["sets"][out["newerDoneAt"]:] == [], out["sets"][out["newerDoneAt"]:]
+
+
 def test_a_sync_answer_is_shown_and_the_list_follows_what_the_server_saved():
     """A sync that threw shows its sentence and keeps the list (no time was saved); a partial
     sync says so and reloads the list (its time was saved); a refusal that is no sentence gets
@@ -654,6 +712,11 @@ def test_a_refused_disconnect_is_shown_and_keeps_the_account():
     assert _banners(lost) == ["", _de("removeFailed", "settings.cloudWizard")]
     done = _act("remove", {delete: [200, {"ok": True}], _ACCOUNTS: [200, {"accounts": []}]})
     assert _banners(done) == [""] and _ACCOUNTS in done["requests"] and [3, None] in done["sets"]
+    # A refresh that fails keeps the list shown, so the account leaves it before the refresh.
+    stale = _act("remove", {delete: [200, {"ok": True}], _ACCOUNTS: "network"})
+    lists = [value for at, value in stale["sets"] if at == 0]
+    assert [[a["account_id"] for a in value] for value in lists] == [["a2"]], stale["sets"]
+    assert [3, None] in stale["sets"] and _banners(stale) == [""]
     cancelled = _act("remove", {delete: [200, {"ok": True}]}, confirm=False)
     assert cancelled["requests"] == [] and cancelled["sets"] == []
     unnamed = _act("remove", {delete: [200, {"ok": True}]}, confirm=False, unnamed=True)

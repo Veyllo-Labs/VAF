@@ -60,9 +60,9 @@ turn and drops everything queued for the chat, a browser's messages included. Wi
 running it sets no stop flag, so it never reaches a later message (`TaskQueue.stop_chat`,
 vaf/core/task_queue.py); a stop sent then would only take away what this terminal does not
 see (a browser's queued message, an attachment being indexed), so none is sent. No `scope` is
-sent, so a running sub-agent keeps running, as with the web Stop. While the stop waits the top bar says "stopping" (presence `stopping`); no
-transcript note is drawn inside the live round, since a note seals the bubble on screen and
-the round's rest would open a second one.
+sent, so a running sub-agent keeps running, as with the web Stop. While the stop waits the
+top bar says "stopping" (presence `stopping`); no transcript note is drawn inside the live
+round, since a note seals the bubble on screen and the round's rest would open a second one.
 
 The service answers `generation_stopped`, an acknowledgement and not the turn's end: the
 runner sees the flag later, and the stopped turn's own frames (the round's text with the stop

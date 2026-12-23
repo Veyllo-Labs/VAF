@@ -396,7 +396,7 @@ def test_no_second_coder_starts_after_a_workflows_last_line_raised(agent, monkey
     had raised on that step's line. The real `_try_workflow`, the engine's run scripted."""
     from vaf.core.agent import Agent
     from vaf.workflows.engine import WorkflowEngine
-    started = []
+    started, shown = [], []
 
     class Coder(vaf.BaseTool):
         name, description = "coding_agent", "writes code"
@@ -412,6 +412,10 @@ def test_no_second_coder_starts_after_a_workflows_last_line_raised(agent, monkey
                                final_output=f"Task Partially Complete\n**Full Path**: `{tmp_path}`")
     template = {"name": "Mini", "description": "", "variables": {}, "defaults": {},
                 "steps": [{"tool": "coding_agent", "description": "build", "args": {"task": "x"}}]}
+    # The lane shows a finished project in the machine's file manager: never from a test.
+    monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
+    monkeypatch.setattr("vaf.core.platform.Platform.open_path",
+                        staticmethod(lambda path: shown.append(path)))
     monkeypatch.setattr("vaf.tools.coder.CodingAgentTool", Coder)
     monkeypatch.setattr("vaf.workflows.templates.get_template", lambda wid: template)
     monkeypatch.setattr("vaf.workflows.background.enabled", lambda *a, **k: False)
@@ -428,6 +432,7 @@ def test_no_second_coder_starts_after_a_workflows_last_line_raised(agent, monkey
         step(agent, host)
         assert len(started) == 1, "the control: the coder continues incomplete work"
     assert host.chunks and "Step 1/1" in host.chunks[0] and log.requests == []
+    assert shown == []
 
 
 def test_an_agent_on_no_chat_stops_from_its_callback(monkeypatch, tmp_path):

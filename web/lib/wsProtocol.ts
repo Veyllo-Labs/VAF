@@ -828,7 +828,7 @@ export type PayloadValueTypes = {
         waited_ms: number;
     };
     document_state: {
-        docType: string;
+        docType: string | null;
         format: string;
         loop: number;
         placeholders: WireValue[];

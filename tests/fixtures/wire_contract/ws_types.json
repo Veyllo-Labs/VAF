@@ -604,7 +604,7 @@
    "waited_ms": "int"
   },
   "document_state": {
-   "docType": "str",
+   "docType": "str|null",
    "format": "str",
    "loop": "int",
    "placeholders": "list",

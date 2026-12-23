@@ -151,9 +151,12 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # The value is the field's value type in the /ws grammar (vaf/harness/ws_protocol.py,
 # `VALUE_TYPE_NAMES`): `str`, `int`, `float`, `bool`, `list`, `dict`, `null` and their unions,
 # `json` for a value passed on as stored, a quoted literal for a closed set. A `list`'s elements
-# and a `dict`'s keys have no declared shape yet. Passed on uncoerced, as their source holds
-# them: `document_state`'s `docType`, `format` and `title` (the model's document plan, each with
-# a string default) and `subagent_update`'s `model` and `provider` (the configuration).
+# and a `dict`'s keys have no declared shape yet. `document_state.docType` is the model's
+# document plan's `document_type`, null when the plan writes null (the repair fills in only a
+# missing key); the plan's `title` must be text (the file name is built from it, so another value
+# falls back to a plan VAF writes itself), and its `format` is always the task's. Passed on as
+# the configuration holds them: `subagent_update`'s `model` and `provider`, text wherever VAF
+# writes them.
 # `browser_interactive_state` is built by `lease_state` (vaf/core/browser_interactive.py),
 # whose result the lease manager both publishes and returns; the web server's direct reply
 # spreads that return, which tests/test_live_view_wire_types.py proves. The page's interactive
@@ -171,7 +174,7 @@ VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
             "stage": "str", "topic": "str", "wordsTarget": "int",
         },
         "document_state": {
-            "docType": "str", "format": "str", "loop": "int", "placeholders": "list",
+            "docType": "str|null", "format": "str", "loop": "int", "placeholders": "list",
             "savePath": "str", "sections": "list", "sectionsHtml": "list", "stage": "str",
             "title": "str", "wordsTarget": "int",
         },

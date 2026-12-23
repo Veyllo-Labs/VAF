@@ -333,6 +333,28 @@ def test_the_file_chip_builder_keeps_its_bytes(server) -> None:
     assert json.dumps([server._file_chip(_PLAIN_FILE)]) == EXPECTED["chip_plain"]
 
 
+def test_a_stored_chat_keeps_the_value_types_when_read_back(server) -> None:
+    """The fields the projection passes on as the stored message holds them (`content`,
+    `timestamp`, `kind`, `toolName`, `toolId`, `toolStatus`) are text wherever VAF writes them:
+    `Message.to_dict` writes no null, a message stored without a `timestamp` (an older file) is
+    read back with the time of reading, and a tool card without a stored name or id leaves the
+    key out. A chat written by VAF, saved and read back, projects within the declared value
+    types with nothing left out of the check. MUTATIONS: `entry["kind"] = _kind` without its
+    `if` in `_stored_entry` - red; `Message.to_dict` returning `asdict(self)` whole - red."""
+    s = _session()
+    s.add_message("tool", "no name, no id")
+    s.add_message("assistant", "plain", metadata={TURN_ID_KEY: "t7"})
+    stored = json.loads(json.dumps(s.to_dict()))
+    assert all(value is not None for message in stored["messages"] for value in message.values())
+    stored["messages"].append({"role": "user", "content": "an older line"})
+    loaded = Session.from_dict(stored)
+    entries = server._history_projection(loaded, SID)
+    assert len(entries) >= len(stored["messages"]) - 2
+    for entry in entries:
+        assert not [key for key, value in entry.items() if value is None], entry
+    assert_conforms({"messages": entries}, "history_update")
+
+
 # ── the seeded draw ─────────────────────────────────────────────────────────────────────
 
 _IDS = ("c1", "c2", "c3", "", None, 5)

@@ -483,16 +483,21 @@ name the snapshot's digest.
   closed set is declared as literals, `workflow_update.status` (`failed`, `running`, `skipped`,
   `success`), the union of what its producers send (`tests/test_payload_value_types.py` reads
   them). A few values are passed on as their source holds them (the model's document plan, the
-  configuration, a stored message and its metadata, a room's manifest, a member's own file); their
-  value type is what the producer's own default yields, and the registry names them beside its
-  tables. What the compiler reports, and the fix: TS2322 ("Type 'number' is not assignable to
-  type 'string'") or TS2339 ("Property 'toUpperCase' does not exist on type 'number'") on a
-  declared value means the page reads it as another type than VAF sends: fix the value type where
-  the field is declared and run `scripts/wire_contract.py --write`, or widen the page's own type
-  (`score?: number | null` where VAF sends null); never cast. TS2367 on a declared literal means
-  VAF never sends that value. The byte tests of the declared frames read every frame they capture
-  against the value types (`tests/_value_types.py`), and `tests/test_payload_value_types.py` pins
-  the tables against the grammar, the bridge models, the pure builders and the producers' own
+  configuration, a stored message and its metadata, a room's manifest, a member's own file), and
+  the registry names them beside its tables: `document_state.docType` is `str|null` because a plan
+  the model writes may name its document type null, and a chat history message's `content`,
+  `timestamp`, `kind`, `toolName`, `toolId` and `toolStatus`, a Sub-Agent window's `model` and
+  `provider` and the room values from a manifest or a member's file are text (or a number) wherever
+  VAF writes them, so only a session, settings or room file edited by hand, or a settings save of
+  another client, can make one of them null or another type. What the compiler reports, and the
+  fix: TS2322 ("Type 'number' is not assignable to type 'string'") or TS2339 ("Property
+  'toUpperCase' does not exist on type 'number'") on a declared value means the page reads it as
+  another type than VAF sends: fix the value type where the field is declared and run
+  `scripts/wire_contract.py --write`, or widen the page's own type (`score?: number | null` where
+  VAF sends null); never cast. TS2367 on a declared literal means VAF never sends that value. The
+  byte tests of the declared frames read every frame they capture against the value types
+  (`tests/_value_types.py`), and `tests/test_payload_value_types.py` pins the tables against the
+  grammar, the bridge models, the pure builders and the producers' own
   expressions.
 - **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
   frame that is not JSON, nests past the parser's limit or is not a JSON object is answered

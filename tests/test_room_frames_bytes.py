@@ -661,6 +661,29 @@ def _same(out: dict) -> None:
             f"{name}: the frame's bytes changed:\n{json.dumps(frames, indent=1)}")
 
 
+def test_a_closed_room_whose_handle_cannot_be_derived_names_no_viewer(base, monkeypatch) -> None:
+    """The view that answers the closing of a room: the room has left the viewer's rows, so
+    `role` is null, and when the viewer's handle cannot be derived either, `me` is null too. Both
+    are declared `str|null` (vaf/harness/ws_protocol.py). MUTATIONS: declare `room_view.me` as
+    `str` - red; `room_view.role` as `str` - red."""
+    import vaf
+
+    room = Room.create(kind="round", owner_scope=HOST, base=base, room_id="room-c", topic="Shut")
+    host = room.join(display="Alice", scope_id=HOST, peer_id=_cli(HOST, "room-c"),
+                     participant_key=participant_key("cli", HOST))
+    room.say(host, "bye")
+    room.close(host)
+
+    def _underivable(key, room_id):
+        raise ValueError("no handle")
+
+    monkeypatch.setitem(vars(vaf), "derive_peer_id", _underivable)
+    frames = _transcript("room-c", HOST, base=base)
+    assert len(frames) == 1 and frames[0]["room"]["closed"] is True
+    assert frames[0]["room"]["role"] is None and frames[0]["room"]["me"] is None
+    assert_conforms(frames[0])
+
+
 def test_the_agent_room_frames_keep_their_bytes(base, monkeypatch) -> None:
     """The member view with and without ack (`ack` last), a member whose agent is in the room
     with a mode and a worker, the door through the transcript with and without ack and through

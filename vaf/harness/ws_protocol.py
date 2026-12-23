@@ -128,13 +128,14 @@ one; a second surface that projects this element moves the projection into vaf/c
 to compile. These stay ``WireValue``: the routing keys (typed ``string``, the page's routing code
 gave 18 compile errors, on keys whose presence depends on the lane), every field of an
 undeclared frame, a ``list``'s elements and a ``dict``'s keys until their shape is declared (the
-live views' objects first), and a ``json`` value. Passed on uncoerced, as their source holds
-them, and named beside their tables: values of the model's document plan, of the configuration,
-of a stored message and its metadata, of a room's manifest and of its members' own files; the
-producer's own default decides their type. Every declared field may be absent from a frame: a
-masking failure sends an empty payload, and the sub-agent bridge drops a null value. The
-frames whose ``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
-``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
+live views' objects first), and a ``json`` value. Passed on uncoerced, as their source holds them,
+and named beside their tables: values of the model's document plan (its document type is null where
+the plan writes null), of the configuration, of a stored message and its metadata, of a room's
+manifest and of its members' own files; each is declared as VAF writes it, and only a file edited
+by hand, or a settings save of another client, holds another type. Every declared field may be
+absent from a frame: a masking failure sends an empty payload, and the sub-agent bridge drops a
+null value. The frames whose ``reason`` is already a token (``learn_denied``,
+``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
 ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry no
 ``code``, because a second name for the same answer would add nothing a client can decide on;
 the ``error`` of a ``mcp_server_test_result`` the server built from a connection test it
@@ -317,9 +318,12 @@ SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = _fields(SERVER_OWN_PAYLOAD_
 # value type, above). Passed on as their source holds them, uncoerced: a transcript element's
 # `content`, `timestamp`, `kind`, `toolName`, `toolId` and `toolStatus` and an image's `name`
 # (the stored message and its metadata), the room's `createdAt` (its manifest), a member's
-# `label` (its own file) and a Veyllo App line's `seconds` (the stored task result); and as
-# `json`, the values a room passes on as its store or its folds hold them (the module
-# docstring names them).
+# `label` (its own file) and a Veyllo App line's `seconds` (the stored task result); each is
+# text (a number for `createdAt` and `seconds`) wherever VAF writes it, and only a file edited
+# by hand holds anything else: `Message.to_dict` never writes a null, a missing `timestamp` is
+# read back as the time of reading, and a missing tool name, tool id or kind leaves the key out
+# of the element. As `json`, the values a room passes on as its store or its folds hold them
+# (the module docstring names them).
 PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
     shape: MappingProxyType(types) for shape, types in {
         # The place of a chat's first queued turn as a reload or a chat switch shows it: no
@@ -344,8 +348,9 @@ PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
         # The room object of `room_transcript`: the member view (`_send_room_transcript`), the
         # door (`_room_door_payload`, with `invited`) and the Veyllo App room (`view` in
         # vaf/core/app_link/room.py, with `appRoom`). `roomId` is the room's own id, data and no
-        # stamp (ROUTING_KEYS). `role` and `me` are null in the view that answers the closing of
-        # a room, which has left the viewer's room rows.
+        # stamp (ROUTING_KEYS). `role` is null in the view that answers the closing of a room,
+        # which has left the viewer's room rows; `me` only when, in addition, the viewer's handle
+        # cannot be derived.
         "room_view": {"agentMode": "str", "agentPeer": "str", "agentWorkers": "room_worker[]",
                       "appRoom": "app_room_state", "canInvite": "bool", "canManage": "bool",
                       "closed": "bool", "createdAt": "float", "id": "str",

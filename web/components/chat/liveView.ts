@@ -37,7 +37,8 @@ export type HistoryMessage = {
 /**
  * The files of a stored answer as chips, keeping the `purpose` and `toolId` fields of the file
  * event: the fields of the `history_file` shape (vaf/harness/ws_protocol.py). The value is still
- * checked here, because the shape declares names, not value types.
+ * checked here: the shape's value types are checked when the page is built, and nothing checks a
+ * frame when it arrives.
  */
 export function historyFiles(files: unknown): FileChip[] | undefined {
     if (!Array.isArray(files)) return undefined;

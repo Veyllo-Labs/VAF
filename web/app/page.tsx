@@ -6208,9 +6208,12 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'speaker_confirm_pending') {
                     // The fields are declared in vaf/core/agent_events.py (VAF_EVENT_FIELDS);
-                    // tests/test_frame_payload_fields.py fails when one is not read here.
-                    setPendingSpeakerConfirms(prev => [...prev.filter(p => p.confirmId !== data.confirmId), {
-                        confirmId: data.confirmId ?? '',
+                    // tests/test_frame_payload_fields.py fails when one is not read here. The
+                    // card is replaced and stored under the same id (the web listener sends no
+                    // card without one).
+                    const confirmId = data.confirmId ?? '';
+                    setPendingSpeakerConfirms(prev => [...prev.filter(p => p.confirmId !== confirmId), {
+                        confirmId,
                         question: data.question || '',
                         audioPath: data.audioPath || '',
                         score: data.score,

@@ -18,11 +18,12 @@ import ast
 import subprocess
 import typing
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType, SimpleNamespace, UnionType
 
 import pytest
 
-from _page_frames import _own_returns, frame_producer_values
+from _page_frames import _own_returns, _parents, frame_producer_values, name_bindings
+from _page_frames import _tree_of as _scanned_tree
 from _value_types import admits, assert_conforms, conformance_problems
 from test_frame_payload_fields import _DECLARED as _OTHER_LITERAL
 from test_frame_payload_fields import (_NESTED, _NOT_PRODUCERS, _SCAN, _SHAPE_NESTED, _SHAPES,
@@ -140,7 +141,11 @@ _ADMITTED = {str: {"str", "literal"}, int: {"int"}, float: {"float", "int"}, boo
 
 
 def _admitted(annotation) -> set:
-    args = [a for a in typing.get_args(annotation) if a is not type(None)] or [annotation]
+    """The grammar's alternatives an annotation admits. Only a union (`Optional[X]`, `X | None`)
+    is taken apart; `List[str]` is a list, whatever its elements."""
+    union = typing.get_origin(annotation) in (typing.Union, UnionType)
+    args = [a for a in typing.get_args(annotation) if a is not type(None)] if union else [
+        annotation]
     out = set()
     for arg in args:
         out |= _ADMITTED.get(typing.get_origin(arg) or arg, set())
@@ -169,7 +174,8 @@ def test_the_bridge_models_agree_with_the_value_types() -> None:
     "WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN"). So every alternative of its value type but
     `null` (which the bridge drops, `exclude_none`) is one the annotation admits. MUTATIONS:
     declare `workflow_update.progress` as `str` - red; type `SubAgentStreamUpdate.steps` as
-    `Optional[str]` - red."""
+    `Optional[str]` - red; type `SubAgentStreamUpdate.status` as `List[str]` - red (a list
+    annotation is no text, whatever its elements)."""
     overlap = _bridge_overlap()
     assert ("SubAgentStreamUpdate", "subagent_update", "steps") in overlap, "anchor lost"
     assert ("WorkflowUpdate", "workflow_done", "success") in overlap, "anchor lost"
@@ -205,9 +211,12 @@ def test_the_coder_window_builders_keep_their_value_types(tmp_path) -> None:
 
     repo = tmp_path / "proj"
     repo.mkdir()
-    env = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.invalid",
-           "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.invalid"}
+    # No global or system git configuration: a developer's `commit.gpgsign` or `core.hooksPath`
+    # must not decide whether the fixture commit works (as in tests/test_coder_enforcement.py).
     import os
+    env = {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.invalid",
+           "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     full = {**os.environ, **env}
     (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
     for args in (["init", "-q"], ["add", "a.py"], ["commit", "-q", "-m", "one"]):
@@ -224,6 +233,37 @@ def test_the_coder_window_builders_keep_their_value_types(tmp_path) -> None:
                "tasks": coder._task_rows(None)}
     assert payload["git"]["branch"] is not None and payload["fileTree"]
     assert_conforms(payload, "coder_state")
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("document_type", ["report", None])
+def test_the_document_window_keeps_its_value_types(document_type) -> None:
+    """The document window's state from a plan the model wrote, repaired by the agent's own
+    repair: a plan that names its document type null keeps that null (the repair fills in only a
+    missing key), so `docType` is declared `str|null`. MUTATION: declare `document_state.docType`
+    as `str` - red (the null plan)."""
+    from vaf.tools.document_agent import DocumentAgentTool
+
+    tool = DocumentAgentTool.__new__(DocumentAgentTool)
+    plan = tool._validate_and_repair_plan({"sections": [{"title": "Intro"}], "title": "Notes",
+                                           "document_type": document_type})
+    states = []
+
+    def emit(force=False):
+        states.append(dict(tool._doc_state))
+        if len(states) == 2:
+            raise _Stop()
+
+    tool._create_document_plan = lambda task: plan
+    tool._emit_doc_state = emit
+    with pytest.raises(_Stop):
+        tool._generate_document("write notes")
+    assert states[-1]["docType"] == document_type
+    for state in states:
+        assert_conforms(state, "document_state")
 
 
 def test_the_browser_dock_state_keeps_its_value_types() -> None:
@@ -295,12 +335,15 @@ def _literals(token: str) -> set:
 def _status_values(where: str, rel: str, value: ast.AST, tree: ast.Module) -> set:
     """The values one `status` expression can take: a constant; a `<map>.get(event, <default>)`
     of a dict literal bound in the same function; or a name every binding of which in the same
-    function is a constant."""
+    function (any form, `name_bindings`) is `<name> = <constant>`. `tree` is the scanner's own
+    parse, the one the value node belongs to."""
     # The innermost function holding the expression: a nested def starts after its parent.
     scope = max((node for node in ast.walk(tree)
                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and any(sub is value for sub in ast.walk(node))),
-                key=lambda node: node.lineno, default=tree)
+                key=lambda node: node.lineno, default=None)
+    assert scope is not None, (f"{where}: the status expression lies in no function of the tree "
+                               "it was read from")
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         return {value.value}
     if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
@@ -314,11 +357,19 @@ def _status_values(where: str, rel: str, value: ast.AST, tree: ast.Module) -> se
         assert all(isinstance(v, ast.Constant) for v in maps[0].values), where
         return {v.value for v in maps[0].values} | {value.args[1].value}
     if isinstance(value, ast.Name):
-        bound = [node.value for node in ast.walk(scope) if isinstance(node, ast.Assign)
-                 and [ast.unparse(t) for t in node.targets] == [value.id]]
-        assert bound and all(isinstance(v, ast.Constant) for v in bound), (
-            f"{where}: {value.id} is bound to something no constant")
-        return {v.value for v in bound}
+        parents = _parents(tree)
+        found, other = set(), []
+        for node, text in name_bindings(scope, value.id, defs=True):
+            assign = parents.get(node)
+            if (isinstance(node, ast.Name) and isinstance(assign, ast.Assign)
+                    and assign.targets == [node] and isinstance(assign.value, ast.Constant)):
+                found.add(assign.value.value)
+            else:
+                other.append(text)
+        assert found and not other, (
+            f"{where}: {value.id} is bound to something no constant ({'; '.join(other)}); bind "
+            "it only as `<name> = \"<status>\"`")
+        return found
     raise AssertionError(f"{where}: a workflow_update status the guard cannot read: "
                          f"{ast.unparse(value)}; send a constant, a dict literal's .get with a "
                          "constant default, or a name bound only to constants")
@@ -328,8 +379,10 @@ def test_the_literal_value_types_match_their_producers() -> None:
     """`workflow_update.status` is the one closed set of literals (the page passes it into the
     Workflow Runtime panel's step state): the union of what every producer of the frame sends,
     exactly. Read off the producers' own expressions: the two `_STATUS` maps with their `.get`
-    default, `vaf workflow run`'s if-chain and the builder's literal. MUTATION: add
-    `"pause": "paused"` to one `_STATUS` - red."""
+    default, `vaf workflow run`'s if-chain and the builder's literal. MUTATIONS: add
+    `"pause": "paused"` to one `_STATUS` - red; `status, _detail = "paused", None` in the
+    if-chain - red (a binding the guard does not read); read the status from a fresh parse of
+    the producer's file - red (the expression lies in no function of that tree)."""
     token = PAYLOAD_FIELD_TYPES["workflow_update"]["status"]
     values = frame_producer_values("workflow_update",
                                    _NOT_PRODUCERS | _VIEW_ANCHORS.get("workflow_update", set()),
@@ -339,7 +392,7 @@ def test_the_literal_value_types_match_their_producers() -> None:
         if key != "status":
             continue
         sites.add(rel)
-        sent |= _status_values(where, rel, value, _tree_of(rel))
+        sent |= _status_values(where, rel, value, _scanned_tree(rel)[0])
     assert sites >= {"vaf/tools/workflow_executor.py", "vaf/tools/agent_workflow_builder.py",
                      "vaf/cli/cmd/workflow.py"}, f"anchor lost: {sorted(sites)}"
     assert sent == _literals(token), (

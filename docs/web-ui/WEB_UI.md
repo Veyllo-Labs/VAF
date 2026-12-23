@@ -1260,9 +1260,10 @@ declared payload fields, reading a field VAF does not send or a key a declared n
 not have fails the build, also for an element of a declared list (a message of a chat's history,
 and its images and files); a registered type without declared fields stays open to any read.
 Handling a message type VAF never sends fails the build for every type. The values of declared
-fields are typed too, so reading a declared number as text, or comparing a status with a value
-VAF never sends, fails the build; a routing stamp, a field of an undeclared message and a value
-VAF passes on as it is stored stay open (`WireValue`).
+fields are typed too, so reading a declared number as text fails the build, and so does comparing
+a Workflow Runtime step's status (`workflow_update.status`, the one status declared as its values)
+with a value VAF never sends; every other status is typed as text. A routing stamp, a field of an
+undeclared message and a value VAF passes on as it is stored stay open (`WireValue`).
 
 ## Configuration
 

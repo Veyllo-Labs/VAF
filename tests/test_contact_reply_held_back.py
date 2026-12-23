@@ -25,6 +25,10 @@ MUTATIONS, each turns the named tests red:
 - drop `_drop_pending_voice_reply` -> test_a_late_end_holds_the_contacts_answer_back;
 - store the answer without `NOT_SENT_KEY`, or ignore it in `model_text`
   -> test_nobody_reads_a_held_answer_as_sent;
+- compare with a held copy when the same answer is stored again
+  -> test_the_same_answer_sent_after_a_held_one_is_an_answer;
+- keep the context state of a held turn, or put it back after the save
+  -> test_a_compression_inside_a_held_turn_keeps_nothing_of_it;
 - do not read the chat back -> test_nobody_reads_a_held_answer_as_sent[same-agent];
 - keep the text in front of a held turn's call -> test_nobody_reads_a_held_answer_as_sent[at-a-tool-*];
 - keep the rows of tool-call messages -> test_text_in_front_of_a_tool_is_no_outgoing_row;
@@ -270,6 +274,75 @@ def test_nobody_reads_a_held_answer_as_sent(world, monkeypatch, tq, sent, case, 
     said = [m for m in log.requests[1] if m["role"] == "assistant" and not m.get("tool_calls")]
     assert said == [], said
     assert "Wann ist der Termin?" in json.dumps(log.requests[1], ensure_ascii=False)
+
+
+def test_the_same_answer_sent_after_a_held_one_is_an_answer(world, monkeypatch, tq, sent):
+    """The contact asks the same question again, which is likely when nothing came, and the
+    model gives the same words. This time they go out: the index has one outgoing row and the
+    model knows it replied. The store skips an answer equal to the last one, and the last one
+    was the held copy."""
+    from vaf.core.channel_history import read_channel_session
+    agent = _agent(world, monkeypatch)
+    log = serve(agent, monkeypatch, "api", [[ANSWER], [ANSWER], ["Gern."]],
+                aside=_in_classifier(lambda: tq.request_stop(TELEGRAM_SESSION)))
+    for text in ("Wann ist der Termin?", "Wann ist der Termin?", "Danke dir."):
+        _ask(tq, text)
+    _run_loop(monkeypatch, agent, [], None, _Provider(), queue=tq)
+    assert sent == [ANSWER, "Gern."]
+    assert [(m.content, bool((m.metadata or {}).get(NOT_SENT_KEY))) for m in _answers()] == [
+        (ANSWER, True), (ANSWER, False), ("Gern.", False)]
+    assert sorted(r["body"] for r in read_channel_session("telegram", CHAT_ID)
+                  if r["direction"] == "out") == sorted([ANSWER, "Gern."])
+    assert [m["content"] for m in log.requests[2] if m["role"] == "assistant"] == [ANSWER]
+    # And read from the store by another worker.
+    agent = _agent(world, monkeypatch)
+    again = serve(agent, monkeypatch, "api", [["Bis dann."]])
+    _ask(tq, "Bis Freitag.")
+    _run_loop(monkeypatch, agent, [], None, _Provider(), queue=tq)
+    assert [m["content"] for m in again.requests[0] if m["role"] == "assistant"] == [ANSWER, "Gern."]
+
+
+def test_a_compression_inside_a_held_turn_keeps_nothing_of_it(world, monkeypatch, tq, sent):
+    """A compression copies sentences of the turn into the chat's context state, which goes
+    into later prompts and into the chat's file. Held, the state is the one from before the
+    turn, with what it knew then. The chat's FIRST turn, because a later one reads the state
+    its file already holds when it is saved, and hides the case."""
+    agent = _agent(world, monkeypatch)
+    secret = "Krankenhaus"
+    known = "Unsere Praxis hat am Montag von acht bis zwoelf geoeffnet"
+    noted = []
+
+    def compress_and_stop():
+        agent._compress_history_if_needed(force=True)
+        noted.extend(agent.context_manager.state.key_decisions)
+        tq.request_stop(TELEGRAM_SESSION)
+    real_listen = agent.add_event_listener
+
+    def listen(listener):           # the runner's last step before the engine is entered
+        if not noted and known not in agent.context_manager.state.key_decisions:
+            agent.context_manager.state.key_decisions.append(known)
+        return real_listen(listener)
+    monkeypatch.setattr(agent, "add_event_listener", listen)
+    log = serve(agent, monkeypatch, "api", [
+        [f"Der Termin im {secret} ist am Freitag um zehn. ", call("c1")],
+        ["Also ", compress_and_stop, "am Freitag."],
+        [lambda: agent._compress_history_if_needed(force=True), "Bitte."], ["Bis dann."]])
+    for text in ("Wann ist der Termin?", "Und?", "Danke dir."):
+        _ask(tq, text)
+    _run_loop(monkeypatch, agent, [], None, _Provider(), queue=tq)
+    assert any(secret in line for line in noted) and known in noted, (
+        f"the compression noted nothing of the turn, so this proves nothing: {noted}")
+    assert sent == ["Bitte.", "Bis dann."] and len(log.requests) == 4
+    for request in log.requests[2:]:
+        assert secret not in json.dumps(request, ensure_ascii=False)
+    state = agent.context_manager.state
+    assert secret not in json.dumps([state.key_decisions, state.narrative_summary])
+    assert known in state.key_decisions, "what the chat knew before the turn is gone"
+    session = SessionManager().load(TELEGRAM_SESSION, restore_state=False, repoint=False)
+    stored_state = json.dumps(session.runtime_state, ensure_ascii=False)
+    assert secret not in stored_state and known in stored_state
+    assert any(secret in str(m.content) or secret in json.dumps(m.metadata, ensure_ascii=False)
+               for m in session.messages), "the owner lost the text"
 
 
 def test_a_held_message_reads_as_nothing_and_only_an_answer_can_be_one():

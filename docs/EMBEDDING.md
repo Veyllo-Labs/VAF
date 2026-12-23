@@ -5028,7 +5028,8 @@ Stable public surface (safe to build on):
   off only a leading `ASYNC_ACK` or `SYSTEM_LOG_ONLY` and marks the latter (and a
   `turn.failed` turn) failed, and `model_text` (a `{"role", "content", "metadata"}`
   dict) returns None for a failed turn (an unmarked assistant message that begins with
-  `SYSTEM_LOG_ONLY` is one), the answer without its failure for a turn that
+  `SYSTEM_LOG_ONLY` is one) and for an answer that was stored but never sent (VAF's own
+  Front Office holds one back after a Stop), the answer without its failure for a turn that
   answered first, an assistant message without a leading `ASYNC_ACK`, and the content
   otherwise; a user message with `kind="app_agent"` comes back
   inside its fence (the fence's wording is not part of the promise). The metadata's keys are

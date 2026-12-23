@@ -11,6 +11,7 @@ import re
 import logging
 import uuid
 import contextvars
+import copy
 from dataclasses import replace
 from typing import Any, Callable, NamedTuple, Optional
 
@@ -3249,6 +3250,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         # A listener of this agent, not its sink: the sink stays the agent's
                         # one slot for whoever embeds it.
                         agent.add_event_listener(webui_stream_callback.on_event)
+                        # What the chat's context state knew before a contact's turn: a held
+                        # reply puts it back (below). A compression inside the turn copies
+                        # sentences of the reply into it.
+                        _state_before = (copy.deepcopy(agent.context_manager.state)
+                                         if (task.metadata or {}).get("from_contact") else None)
                         response = agent.chat_step(
                             user_input=effective_input,
                             stream_callback=webui_stream_callback,  # Stream to WebUI!
@@ -3576,6 +3582,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     # line another lane appended between this load and the save below was
                     # overwritten by this older copy. Held for the save only, never during the
                     # turn.
+                    if _held_from_contact and _state_before is not None:
+                        # Before the save, which writes the state into the chat's file. The
+                        # chat is read back whole below, so nothing older is lost with it.
+                        agent.context_manager.state = _state_before
                     _chat_save_lock = _chat_lock(task.session_id)
                     _chat_save_lock.acquire()
                     try:
@@ -3777,7 +3787,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                     if getattr(msg, "kind", None) in _room_kinds:
                                         continue
                                     if _msg_role(msg) == "assistant":
-                                        last_assistant_msg = _msg_content(msg)
+                                        # A held copy is no answer given: the same words sent
+                                        # now are stored, or nobody would know they went out.
+                                        if _held_from_contact or not (
+                                                getattr(msg, "metadata", None) or {}).get(NOT_SENT_KEY):
+                                            last_assistant_msg = _msg_content(msg)
                                         break
                                 if last_assistant_msg != _clean_response:
                                     session.add_message(role="assistant", content=_clean_response,

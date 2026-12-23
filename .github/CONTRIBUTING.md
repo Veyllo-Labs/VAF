@@ -209,7 +209,10 @@ remove or change a route, a request or response model or a message type on purpo
    is typed by the shape's name, from which `PAYLOAD_NESTED` is derived; the page reads it as
    `data.<field>?.<key>` (the generated frame type gives a nested field its shape or null). A
    nested field that holds a list of objects is typed `"<shape>[]"`, and a field of a shape that
-   holds an object or a list is typed by its shape the same way (`SHAPE_NESTED`). TS2322 or
+   holds an object or a list is typed by its shape the same way (`SHAPE_NESTED`). A shape's field
+   that some builder leaves out ends in `?` (`"bool?"`, `"history_file[]?"`), and only such a
+   field: the guards compare the declaration with every literal that builds the shape. A frame's
+   own field takes no `?`. TS2322 or
    TS2339 on a declared value (a number read as text) means the page reads another type than
    VAF declares: fix the value type where the field is declared, or widen the page's own type;
    never cast. A field of a room shape (the room view, a line,
@@ -229,8 +232,9 @@ remove or change a route, a request or response model or a message type on purpo
    TS2339 errors on type `never` inside that branch follow from it. TS2344 on a
    `DeclaredShape<'<shape>', ...>` means the page's type and the shape differ: a field is
    missing from the type, or the type names one the shape does not declare. TS18049 on a nested
-   object means it may be null: read it as `data.<field>?.<key>`. TS18048 on a list field, or on a
-   nested field of a shape, means it may be absent: read a list field as
+   object means it may be null: read it as `data.<field>?.<key>`. TS18048 on a frame's list field,
+   or on a field of a shape declared with a `?`, means it may be absent (TS2322 with
+   `undefined` says the same of a value): read a list field as
    `(data.<field> ?? [])`, and a list inside one element (`m`, one history message of
    `data.messages`) as `(m.<field> ?? [])`; `m.<field>?.[0]` reads only its first item, for a
    reader that wants just that one.
@@ -239,10 +243,10 @@ remove or change a route, a request or response model or a message type on purpo
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
    the handler dispatches on, a message the server no longer sends, an error code, a declared
    payload field, a declared nested field or shape nesting, a nested field whose container
-   changed, a routing key, or a removed or changed value type of a declared field, and when the
-   protocol version changed), a 12-character digest and
-   the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of each
-   change.
+   changed, a routing key, a removed or changed value type of a declared field, or a field of a
+   nested object that may now be missing, and when the protocol version changed), a 12-character
+   digest and the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of
+   each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
    "Breaking:".

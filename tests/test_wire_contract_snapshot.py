@@ -836,15 +836,13 @@ def test_the_snapshot_carries_the_declared_fields(built):
                                                       for field, ref in sorted(inner.items()))
                       + "    },\n" for shape, inner in shape_nested.items())
             + "} as const;\n") in text
-    # A reference types its container: `<shape>[]` a list, `<shape>` one object or null; inside
-    # a shape a nested field may be absent.
+    # A reference types its container: `<shape>[]` a list, `<shape>` one object or null; an object
+    # of a shape has the fields ShapeValueTypes writes, optional ones included.
     for block in ("type ShapeValue<R> = R extends `${infer S}[]`\n"
                   "    ? (S extends PayloadShape ? ShapeObject<S>[] : never)\n"
                   "    : R extends PayloadShape ? ShapeObject<R> | null : never;\n",
                   "export type ShapeObject<S extends PayloadShape> =\n"
-                  "    { [K in Exclude<typeof PAYLOAD_SHAPES[S][number], keyof ShapeNested<S>>]: "
-                  "K extends keyof ShapeValueTypes[S] ? ShapeValueTypes[S][K] : never }\n"
-                  "    & { [K in keyof ShapeNested<S>]?: ShapeValue<ShapeNested<S>[K]> };\n",
+                  "    { [K in keyof ShapeValueTypes[S]]: ShapeValueTypes[S][K] };\n",
                   "export type PayloadValue<T extends PayloadType, K extends PayloadField<T>> =\n"
                   "    [NestedShape<T, K>] extends [never]\n"
                   "        ? (K extends keyof PayloadValueTypes[T] ? PayloadValueTypes[T][K] : never)\n"
@@ -999,6 +997,8 @@ _NESTING_REGISTRY = {"protocol_version": 1, "client_types": ["chat"],
                                                                "more": "bool", "position": "int"},
                                            "history_message": {"role": "str"},
                                            "history_file": {"path": "str"}},
+                     "shape_required": {"chat_wait_place": ["eta_ms", "more", "position"],
+                                        "history_message": ["role"], "history_file": ["path"]},
                      "value_type_names": ["str", "int", "float", "bool", "list", "dict", "json",
                                           "null"]}
 
@@ -1029,16 +1029,25 @@ _NESTING_REGISTRY = {"protocol_version": 1, "client_types": ["chat"],
     ({"shape_nested": {"history_message": {"files": "other_file[]"}}}, "no declared shape"),
     ({"routing_keys": ["roomId", "session-id"]}, "routing key"),
     ({"routing_keys": ["roomId", 7]}, "routing key"),
+    ({"shape_required": {"chat_wait_place": ["more"], "history_file": ["path"]}},
+     "which fields of the shape history_message are always there"),
+    ({"shape_required": {**_NESTING_REGISTRY["shape_required"], "no_shape": []}},
+     "requires fields of the shape 'no_shape'"),
+    ({"shape_required": {**_NESTING_REGISTRY["shape_required"], "history_file": ["path", "size"]}},
+     "requires history_file.size, which history_file does not declare"),
 ], ids=["shape_name", "shape_underscore", "shape_field", "shape_field_type", "nesting_type",
         "nesting_field", "nesting_shape", "nesting_list_shape", "nesting_double_list",
         "nesting_bad_name", "nesting_not_text", "shape_nesting_owner", "shape_nesting_field",
-        "shape_nesting_reference", "shape_nesting_shape", "routing_key", "routing_key_type"])
+        "shape_nesting_reference", "shape_nesting_shape", "routing_key", "routing_key_type",
+        "required_missing", "required_owner", "required_field"])
 def test_the_typescript_refuses_a_nesting_it_cannot_carry(change, match):
     """A shape name is written as a bare object key, a shape field and a routing key into a
     string and a mapped type, and a nesting is resolved through PAYLOAD_FIELDS and
     PAYLOAD_SHAPES, a shape nesting through PAYLOAD_SHAPES, and a reference's container is read
     off its text: one that names a type, a field or a shape they lack, or a reference that is
-    neither `<shape>` nor `<shape>[]`, would type nothing. The valid registry renders.
+    neither `<shape>` nor `<shape>[]`, would type nothing. The same for the always present fields
+    of a shape: a shape without its entry would render every field optional. The valid registry
+    renders.
     MUTATION: drop each check in render_ts - red."""
     wire.render_ts(_NESTING_REGISTRY)
     with pytest.raises(wire.ExtractorError, match=match):
@@ -1134,35 +1143,57 @@ def test_the_snapshot_carries_the_value_types(built):
     """The value type of every plain declared field is in ws_types.json (so a change of it
     changes the digest) and in the TypeScript, one owner per block and one field per line,
     sorted, each rendered from its token; a nested field has none there (its shape reference is
-    its type). MUTATIONS: hand-edit `loop` of coder_state to `str` in ws_types.json - red;
+    its type). `ShapeValueTypes` is every field of a shape, a nested one by its shape, with `?`
+    where the shape does not require it, and the snapshot's `shape_required` holds the required
+    ones. MUTATIONS: hand-edit `loop` of coder_state to `str` in ws_types.json - red;
     render the fields of a block unsorted and write the file alike - red; drop
-    `value_type_names` from the child's dump - red."""
+    `value_type_names` from the child's dump - red; hand-delete `role` from `room_line` in its
+    `shape_required` - red; render every field without `?` and write the file alike - red."""
     from vaf.harness.ws_protocol import (PAYLOAD_FIELD_TYPES, PAYLOAD_NESTED,
-                                         PAYLOAD_SHAPE_TYPES, SHAPE_NESTED, VALUE_TYPE_NAMES)
+                                         PAYLOAD_SHAPE_TYPES, SHAPE_NESTED, SHAPE_REQUIRED,
+                                         VALUE_TYPE_NAMES)
     payload = {kind: {field: token for field, token in sorted(types.items())
                       if field not in PAYLOAD_NESTED.get(kind, {})}
                for kind, types in sorted(PAYLOAD_FIELD_TYPES.items())}
     shapes = {shape: {field: token for field, token in sorted(types.items())
                       if field not in SHAPE_NESTED.get(shape, {})}
               for shape, types in sorted(PAYLOAD_SHAPE_TYPES.items())}
+    required = {shape: sorted(fields) for shape, fields in sorted(SHAPE_REQUIRED.items())}
     assert payload["coder_state"]["loop"] == "int" and "chatWait" not in payload["history_update"]
+    assert "connected" not in required["librarian_drive"] and required["coder_git"] == [
+        "branch", "commits", "dirty"]
     for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
         assert source["payload_value_types"] == payload
         assert source["shape_value_types"] == shapes
+        assert source["shape_required"] == required
+        # The mark is in no table: the value types and the nestings stay as a client compares them.
+        for table in ("payload_value_types", "shape_value_types", "payload_nested", "shape_nested"):
+            assert not [token for types in source[table].values() for token in types.values()
+                        if "?" in token], table
     assert built[wire.REGISTRY]["value_type_names"] == list(VALUE_TYPE_NAMES)
     assert list(wire.VALUE_TYPE_TS) == list(VALUE_TYPE_NAMES), (
         "scripts/wire_contract.py renders another grammar than vaf/harness/ws_protocol.py "
         "declares (VALUE_TYPE_TS against VALUE_TYPE_NAMES)")
     generated = TS_FILE.read_text(encoding="ascii")
-    for name, table in (("PayloadValueTypes", payload), ("ShapeValueTypes", shapes)):
+    # Every field of a frame's table is written plain, and a shape's by whether it is required.
+    lines = {"PayloadValueTypes": {
+                 kind: [(field, wire.value_type_ts(kind, field, token))
+                        for field, token in types.items()] for kind, types in payload.items()},
+             "ShapeValueTypes": {
+                 shape: [(field if field in SHAPE_REQUIRED[shape] else f"{field}?",
+                          wire.value_type_ts(shape, field, token) if field in shapes[shape] else
+                          f"ShapeObject<'{token[:-2]}'>[]" if token.endswith("[]") else
+                          f"ShapeObject<'{token}'> | null")
+                         for field, token in sorted(types.items())]
+                 for shape, types in sorted(PAYLOAD_SHAPE_TYPES.items())}}
+    for name, table in lines.items():
         block = f"export type {name} = {{\n"
         for owner, types in table.items():
             if not types:
                 block += f"    {owner}: Record<never, never>;\n"
                 continue
             block += f"    {owner}: {{\n" + "".join(
-                f"        {field}: {wire.value_type_ts(owner, field, token)};\n"
-                for field, token in types.items()) + "    };\n"
+                f"        {field}: {ts};\n" for field, ts in types) + "    };\n"
         block += "};\n"
         assert f"\n{block}" in generated, f"the {name} block is not rendered as the registry declares"
     order = [generated.index(head) for head in (
@@ -1172,6 +1203,35 @@ def test_the_snapshot_carries_the_value_types(built):
     # The literal union is rendered as literals, a null alternative as null.
     assert "        status: 'failed' | 'running' | 'skipped' | 'success';\n" in generated
     assert "        eta_ms: number | null;\n" in generated
+    # One of each form by hand: a plain and a nested field, always there or not.
+    for line in ("connected?: boolean;", "kind: 'cloud' | 'disk' | 'home';",
+                 "files?: ShapeObject<'history_file'>[];", "commits: ShapeObject<'coder_commit'>[];",
+                 "appRoom?: ShapeObject<'app_room_state'> | null;"):
+        assert f"        {line}\n" in generated, line
+    assert "ShapeNested" not in generated
+
+
+def test_a_field_that_may_newly_be_missing_is_breaking():
+    """A client reads a field every object of a shape carries without a guard, so one a builder
+    may now leave out is a break; the other way is none, and neither is a new shape or a new
+    field that is always there. MUTATION: drop the shape_required. branch from the breaking
+    check - red."""
+    ws = {"note": "n", "websocket_paths": ["/ws"], "client_to_server": ["a"],
+          "server_to_client": {"handled_by_the_web_ui": ["s"], "handled_without_a_sender": [],
+                               "sent_without_a_handler": []},
+          "protocol_version": 1, "error_codes": ["access_denied"],
+          "shape_required": {"history_file": ["name", "path"]}}
+    optional = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_required": {"history_file": ["name"]}})
+    assert optional.startswith("BREAKING: ") and (
+        "shape_required.history_file: removed path" in optional)
+    required = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_required": {"history_file": ["name", "path", "purpose"],
+                                 "history_image": ["url"]}})
+    assert not required.startswith("BREAKING") and (
+        "shape_required.history_file: added purpose" in required) and (
+        "shape_required.history_image: added url" in required)
+    assert "shape_required.<shape>" in wire.WS_LEGEND and "shape_required" in wire.NOTE
 
 
 def test_a_changed_value_type_is_breaking():
@@ -1277,13 +1337,24 @@ _PLACE = {"eta_ms": "int|null", "more": "bool", "position": "int"}
      "a name of the value-type grammar"),
     ({"value_type_names": ["str", "int", "float", "bool", "list", "dict", "json", "null",
                            "date"]}, "grammar names"),
+    ({"payload_fields": {"history_update": ["chatWait", "live", "messages"]},
+      "payload_value_types": {"history_update": {"live": "bool?"}}},
+     "history_update.live as 'bool\\?': presence is declared for a shape's fields only"),
+    ({"payload_fields": {"history_update": ["chatWait", "live", "messages"]},
+      "payload_value_types": {"history_update": {"live": "history_file[]?"}}},
+     "presence is declared for a shape's fields only"),
+    ({"shape_value_types": {"chat_wait_place": _PLACE, "history_message": {"role": "bool?"},
+                            "history_file": {"path": "str"}}}, "by one trailing \\?"),
 ], ids=["missing", "undeclared", "nested_frame", "nested_shape", "owner", "order", "duplicate",
         "int_float", "unknown", "literal_chars", "literal_order", "json_union", "not_text",
-        "empty", "shape_named_list", "grammar_drift"])
+        "empty", "shape_named_list", "grammar_drift", "frame_presence", "frame_list_presence",
+        "second_presence"])
 def test_the_typescript_refuses_a_value_type_it_cannot_carry(change, match):
     """Every plain declared field has exactly one value type in the grammar's canonical form, a
     nested field none (its shape reference is its type), no shape is named like a grammar name,
-    and the generator renders the grammar the registry declares. The valid registry renders.
+    and the generator renders the grammar the registry declares. A `?` that reaches it is on a
+    frame's field or a second one on a shape's (`bool??` leaves `bool?`, a bare `?` leaves the
+    `empty` case). The valid registry renders.
     MUTATION: drop each check in render_ts or value_type_ts - red."""
     wire.render_ts(_NESTING_REGISTRY)
     with pytest.raises(wire.ExtractorError, match=match):

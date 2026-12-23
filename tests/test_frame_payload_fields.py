@@ -65,7 +65,8 @@ from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_STORED, PAGE_UNREAD, _bound_bu
                           page_unreadable, producer_callees, reader, shape_builder_keys,
                           shape_builder_literals, shape_builder_sources, shape_literals,
                           shape_values)
-from test_live_view_wire_types import _VIEW_NESTED, _VIEW_SHAPE_NESTED, _VIEW_SHAPES
+from test_live_view_wire_types import (_VIEW_ALWAYS, _VIEW_NESTED, _VIEW_SHAPE_NESTED,
+                                       _VIEW_SHAPES)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import (VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_SHAPE_TYPES,
                                VAF_LIVE_VIEW_TYPES)
@@ -162,7 +163,8 @@ _SHAPE_NESTED = {"history_message": {"files": "history_file[]", "images": "histo
                                "typing": "room_typing[]", "votes": "room_vote[]"},
                  "room_vote": {"ballots": "room_ballot[]"}}
 # The keys every object of a shape carries, whichever builder made it: each returned literal
-# holds them itself.
+# holds them itself. Literal beside `SHAPE_REQUIRED`, which the registry derives from the `?` of
+# its tables; the live views' are `_VIEW_ALWAYS`.
 _ALWAYS = {
     "chat_wait_place": {"eta_ms", "more", "position"},
     "history_message": {"content", "role", "timestamp"},
@@ -609,9 +611,12 @@ def test_the_declared_shapes_and_nesting() -> None:
     """The nested tables are read-only at both levels, equal the literal tables here and those of
     the live views, nest only declared fields of declared types and shapes, use every shape,
     follow the generator's name rules and hold no routing stamp. The shapes are the union of the
-    framework's and the server's own, each value its source's own map and no name in both.
-    MUTATIONS: derive PAYLOAD_NESTED from SERVER_OWN_PAYLOAD_FIELD_TYPES alone - red; copy the
-    maps into the union (`dict(fields)`) - red; move coder_git into SERVER_OWN_SHAPE_TYPES - red;
+    framework's and the server's own, no name in both, each its source's map with the `?` taken
+    off every value type, and SHAPE_REQUIRED holds the fields without one: 174 of the 223.
+    MUTATIONS: derive PAYLOAD_NESTED from SERVER_OWN_PAYLOAD_FIELD_TYPES alone - red; build the
+    union's maps writable (`dict(...)`) - red; keep the `?` in the union - red; drop the `?` of
+    room_line.verdict - red; write "str?" for room_ballot.label - red; move coder_git into
+    SERVER_OWN_SHAPE_TYPES - red;
     nest chatWait under chat_wait instead of history_update - red; add an unused shape - red; name
     a shape "ChatPlace" - red; name one "RoomBallot" - red; write messages as "history_message"
     (no `[]`) - red; nest a field the shape does not declare in SHAPE_NESTED - red; drop
@@ -629,10 +634,24 @@ def test_the_declared_shapes_and_nesting() -> None:
     assert isinstance(ws_protocol.PAYLOAD_SHAPE_TYPES, types.MappingProxyType)
     assert {shape: set(fields) for shape, fields in own.items()} == _SHAPES
     assert not set(own) & set(VAF_LIVE_VIEW_SHAPE_TYPES), "a shape declared in both tables"
-    for source in (VAF_LIVE_VIEW_SHAPE_TYPES, own):
-        for shape, fields in source.items():
-            assert ws_protocol.PAYLOAD_SHAPE_TYPES[shape] is fields, (
-                f"PAYLOAD_SHAPE_TYPES[{shape!r}] is a copy")
+    declared = {**VAF_LIVE_VIEW_SHAPE_TYPES, **own}
+    assert set(ws_protocol.PAYLOAD_SHAPE_TYPES) == set(declared)
+    for shape, fields in declared.items():
+        plain = ws_protocol.PAYLOAD_SHAPE_TYPES[shape]
+        assert isinstance(plain, types.MappingProxyType), f"{shape}'s value types are writable"
+        assert dict(plain) == {field: token.removesuffix("?") for field, token
+                               in fields.items()}, f"PAYLOAD_SHAPE_TYPES[{shape!r}]"
+    required = ws_protocol.SHAPE_REQUIRED
+    assert isinstance(required, types.MappingProxyType)
+    assert all(isinstance(fields, frozenset) for fields in required.values())
+    always = {**_VIEW_ALWAYS, **_ALWAYS}
+    assert set(required) == set(always)
+    off = {shape: sorted(fields ^ always[shape]) for shape, fields in required.items()
+           if fields != always[shape]}
+    assert not off, f"presence is declared otherwise than pinned here: {off}"
+    marked = {(shape, field) for shape, fields in declared.items()
+              for field, token in fields.items() if token.endswith("?")}
+    assert (len(required), sum(map(len, required.values())), len(marked)) == (39, 174, 49)
     assert {shape: set(fields) for shape, fields in shapes.items()} == {**_VIEW_SHAPES, **_SHAPES}
     assert {kind: dict(inner) for kind, inner in nested.items()} == {**_VIEW_NESTED, **_NESTED}
     assert {shape: dict(inner) for shape, inner in shape_nested.items()} == {
@@ -690,18 +709,33 @@ def _key_writes(func: ast.AST) -> list:
     return found
 
 
+def _requires_what_all_build(shape: str, literals: list) -> None:
+    """`literals`, `(where, keys)` of every literal that builds an object of `shape`: each holds
+    every field the shape requires, and a field they all hold is required."""
+    required = ws_protocol.SHAPE_REQUIRED[shape]
+    short = [f"{where}: {sorted(required - keys)}" for where, keys in literals if required - keys]
+    assert not short, (
+        f"a {shape} without a field the declaration says every one has: {short}; build it in the "
+        "literal, or end its value type in `?` in the shape's table "
+        "(vaf/harness/ws_protocol.py), which is a break for a client")
+    common = frozenset.intersection(*(frozenset(keys) for _, keys in literals))
+    assert common == required, (
+        f"every literal that builds a {shape} holds {sorted(common - required)}, declared as "
+        "optional; drop the `?` in the shape's table (vaf/harness/ws_protocol.py)")
+
+
 @pytest.mark.parametrize("shape", sorted(set(_SHAPES) - _INLINE_SHAPES))
 def test_every_shape_builder_builds_its_fields(shape: str) -> None:
     """The returns of the shape's builders (a dict literal, a name bound once to one and
-    stored into by literal keys only, or None) build only its fields, each returned literal
-    holds the keys every object of the shape carries (`_ALWAYS`), and the builders with the
-    writers that add a key afterwards (`_SHAPE_WRITERS`, each of which writes its key) build
-    every field. MUTATIONS: add "waited_ms" to _session_chat_wait's literal - red; a decorator
+    stored into by literal keys only, or None) build only its fields, the keys every returned
+    literal holds are exactly the ones the shape requires (`SHAPE_REQUIRED`), and the builders
+    with the writers that add a key afterwards (`_SHAPE_WRITERS`, each of which writes its key)
+    build every field. MUTATIONS: add "waited_ms" to _session_chat_wait's literal - red; a decorator
     on _session_chat_wait - red; `entry["x"] = 1` in _stored_entry - red; store a computed
     key in _file_chip - red (raises); drop `name` from _projected_image's first literal - red;
     drop `files` from _SHAPE_WRITERS - red; make _attach_created_files write the chips under
-    another key - red."""
-    built = set()
+    another key - red; `"purpose": ""` in _file_chip's literal - red (always there then)."""
+    built, literals = set(), []
     for rel, name in sorted(_SHAPE_BUILDERS[shape]):
         keys, _ = shape_builder_keys(rel, name)
         assert keys, f"anchor lost: {rel} {name} returns no dict literal"
@@ -710,12 +744,9 @@ def test_every_shape_builder_builds_its_fields(shape: str) -> None:
             f"{rel} {name} builds {sorted(beyond)} into {shape}, which the shape does not "
             "declare; declare the field in PAYLOAD_SHAPES (vaf/harness/ws_protocol.py) and read "
             "it in the page in the same change, or drop it")
-        for literal in shape_builder_literals(rel, name):
-            short = _ALWAYS[shape] - literal
-            assert not short, (
-                f"{rel} {name} returns a {shape} whose literal lacks {sorted(short)}, which "
-                "every object of the shape carries; build them in the literal")
+        literals += [(f"{rel} {name}", literal) for literal in shape_builder_literals(rel, name)]
         built |= keys
+    _requires_what_all_build(shape, literals)
     for key, (rel, name) in sorted(_SHAPE_WRITERS.get(shape, {}).items()):
         assert key in _SHAPES[shape], f"_SHAPE_WRITERS names {key!r}, no field of {shape}"
         written = {k for _, k in _key_writes(_any_def(rel, name))}
@@ -1714,13 +1745,14 @@ APP = ROOT / "vaf" / "cli" / "tui_app" / "app.py"
 @pytest.mark.parametrize("shape", sorted(_INLINE_SHAPES))
 def test_the_room_shapes_are_built_within_their_fields(shape: str) -> None:
     """Every object of a room shape, built inline where the frame is built (found from the
-    frames down by `shape_literals`) or by the shape's builder, has only the shape's fields and
-    at least those every object carries (`_ALWAYS`), and together with the writers that add a
-    key afterwards they build every field. MUTATIONS: add `"extra": 1` to the vote literal -
-    red; drop `"choice"` from the ballot literal - red; drop `type` again for shapes in
-    `_literal_keys` - red (room_worker); add a key to `_room_invitations`' literal without
+    frames down by `shape_literals`) or by the shape's builder, has only the shape's fields; the
+    keys they all hold are exactly the ones the shape requires (`SHAPE_REQUIRED`), and together
+    with the writers that add a key afterwards they build every field. MUTATIONS: add `"extra": 1`
+    to the vote literal - red; drop `"choice"` from the ballot literal - red; drop `type` again for
+    shapes in `_literal_keys` - red (room_worker); add a key to `_room_invitations`' literal without
     declaring it - red; append a literal with a new key in derive_room_presence - red;
-    `out.update({})` back in `_line` - red (raises)."""
+    `out.update({})` back in `_line` - red (raises); `"mission": ""` in the Veyllo App room's
+    `view` - red (always there then); `text` written after `_line`'s literal - red."""
     literals = list(shape_literals(shape, **_WALK))
     built = set()
     for rel, name in sorted(_SHAPE_BUILDERS.get(shape, ())):
@@ -1737,11 +1769,8 @@ def test_the_room_shapes_are_built_within_their_fields(shape: str) -> None:
             f"{where}: a {shape} with {beyond}, which the shape does not declare; declare the "
             "field in PAYLOAD_SHAPES (vaf/harness/ws_protocol.py) and name it in the page's "
             "DeclaredShape type in the same change, or drop it")
-        short = sorted(_ALWAYS[shape] - keys)
-        assert not short, (
-            f"{where}: a {shape} without {short}, which every object of the shape carries; "
-            "build them in the literal")
         built |= keys
+    _requires_what_all_build(shape, literals)
     for key, (rel, name) in sorted(_SHAPE_WRITERS.get(shape, {}).items()):
         assert key in _SHAPES[shape], f"_SHAPE_WRITERS names {key!r}, no field of {shape}"
         assert key in {k for _, k in _key_writes(_any_def(rel, name))}, (

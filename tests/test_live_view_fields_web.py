@@ -17,11 +17,11 @@ Every /ws listener types its frame as `ServerFrame`: a declared type's member ha
 declared fields and the routing keys, each optional, a plain field typed by its declared value
 type (`PayloadValueTypes`) and a routing key a `WireValue`, a declared nested field its shape or
 null (`<shape>`) or a list of its shape (`<shape>[]`), and every other registered type is open.
-Inside a shape a plain field has its value type (`ShapeValueTypes`) and a nested field is
-optional. The `frame_*` cases prove it accepts the reads the page makes and refuses a stray read,
-through an alias too, a stray nested key, an unguarded nested read and a head for a type the
-registry does not know; the `frame_message*` cases do the same for the list of a chat's
-transcript elements (`history_message[]`) and the lists inside an element.
+An object of a shape (`ShapeObject`) has each field as `ShapeValueTypes` writes it, optional
+exactly where the declaration ends in `?`. The `frame_*` cases prove it accepts the reads the page
+makes and refuses a stray read, through an alias too, a stray nested key, an unguarded nested read
+and a head for a type the registry does not know; the `frame_message*` cases do the same for the
+list of a chat's transcript elements (`history_message[]`) and the lists inside an element.
 
 MUTATIONS, each turns the named case red:
 - drop the `never` half of DeclaredView in the generated file -> the `extra` cases;
@@ -32,11 +32,13 @@ MUTATIONS, each turns the named case red:
   and `frame_nested_unguarded`;
 - drop the `| null` of a nested field -> `frame_nested_unguarded` (18048 instead of 18049);
 - make the declared fields required -> `frame_nested_unguarded` (18047);
-- make a shape's nested fields required in ShapeObject -> `frame_message_nested_unguarded`;
+- make every field of ShapeObject required (`-?`) -> `frame_message_nested_unguarded`, the four
+  `presence_*` cases that read a field VAF may leave out, `presence_drive_disk` and
+  `shape_assign_requires`;
 - render a `<shape>[]` reference as one object (ShapeValue without its list branch) ->
   `frame_messages_exact` and `frame_messages_unguarded`;
-- make every key of a shape optional -> `tsc` fails at web/components/chat/liveView.ts (TS2322,
-  an optional `url` is no `string`), measured with `npx tsc --noEmit -p web`;
+- make every field of ShapeObject optional (`?`) -> `presence_git_commits`, `presence_always`,
+  `view_list_always`, `view_element_exact` and `shape_assign`;
 - drop the missing-key half of DeclaredShape (`{ [K in Exclude<ShapeField<N>, keyof S>]: never }`)
   -> `shape_missing`;
 - drop its `never` half for a stray key -> `shape_extra`;
@@ -45,8 +47,8 @@ MUTATIONS, each turns the named case red:
 - drop the `| null` of a value type -> `value_null`;
 - render a literal union as `string` -> `value_literal`;
 - declare `fileTree`, `git` and `entries` as `list` and `dict` again (vaf/core/progress.py) and
-  regenerate -> `view_element_stray`, `view_object_stray`, `view_object_unguarded`,
-  `view_list_unguarded` and `view_element_wrong_type`.
+  regenerate -> `view_element_stray`, `view_object_stray`, `view_object_unguarded` and
+  `view_element_wrong_type`.
 
 The `value_*` cases prove a declared value is read as its type: a number read as text or with a
 text method, a value that may be null read as a plain number and a status VAF never sends each
@@ -54,8 +56,13 @@ fail to compile (TS2322, TS2339, TS2322, TS2367), and a read on an undeclared fr
 
 The `view_*` cases do the same for the objects inside a live view: a key VAF does not send, in a
 list's element or in one object (TS2339), an unguarded read of an object that may be null
-(TS18049) or of a list that may be absent (TS18048), a number read as text, a section title that
-may be null read as text (TS2322) and a drive kind VAF never sends (TS2367).
+(TS18049), a number read as text, a section title that may be null read as text (TS2322) and a
+drive kind VAF never sends (TS2367); a list every builder builds is read without a guard.
+
+The `presence_*` cases prove what a trailing `?` in a shape's table does: a drive's `connected`, a
+room line's `verdict` (TS2322) and a history message's `toolId` or a room's `votes` (TS18048) are
+refused where they are read as always there, the disk drive VAF sends without `connected` is a
+`librarian_drive`, and a `coder_git` without its `commits` is none (TS2741).
 
 The last test renders the Sub-Agent window itself, with React's server renderer.
 
@@ -63,7 +70,8 @@ The last test renders the Sub-Agent window itself, with React's server renderer.
 parts): exactly the shape's fields, each optional or not as the page needs. The `shape_*` cases
 prove a missing and a stray field are refused (TS2344), the exact and the all-optional type
 compile, and a received `ShapeObject<'room_view'>` assigns into a declared state whose object
-fields allow null, and not into one whose object field does not (TS2322).
+fields allow null, and not into one whose object field does not, nor into one that calls a field
+always there that VAF may leave out (TS2322).
 """
 import json
 import shutil
@@ -234,7 +242,7 @@ def _view_cases() -> dict:
         "view_object_stray": (of("coder_state", "show(data.git?.head);"), [2339]),
         "view_object_unguarded": (
             of("coder_state", "show(data.git.branch);"), [18049]),
-        "view_list_unguarded": (of("coder_state", "show(data.git?.commits.length);"), [18048]),
+        "view_list_always": (of("coder_state", "show(data.git?.commits.length);"), []),
         "view_element_wrong_type": (
             of("librarian_state", "(data.entries ?? []).map(e => "
                "{ const s: string = e.sizeBytes; show(s); });"), [2322]),
@@ -246,6 +254,31 @@ def _view_cases() -> dict:
             [2367]),
     }
     return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
+
+
+def _presence_cases() -> dict:
+    """Case name -> (TypeScript source, the diagnostic codes it must give)."""
+    head = ("import { type ShapeObject } from './wsProtocol';\n"
+            "declare function show(x: unknown): void;\n"
+            "declare const d: ShapeObject<'librarian_drive'>;\n"
+            "declare const l: ShapeObject<'room_line'>;\n"
+            "declare const m: ShapeObject<'history_message'>;\n"
+            "declare const r: ShapeObject<'room_view'>;\n")
+    cases = {
+        "presence_drive": ("const c: boolean = d.connected; show(c);\n", [2322]),
+        "presence_line": ("const v: string = l.verdict; show(v);\n", [2322]),
+        "presence_message": ("show(m.toolId.length);\n", [18048]),
+        "presence_votes": ("show(r.votes.length);\n", [18048]),
+        "presence_always": ("const k: string = l.text; show([k, r.members_list.length, "
+                            "m.role.length, r.votes?.[0].ballots.length]);\n", []),
+        "presence_drive_disk": (
+            "export const disk: ShapeObject<'librarian_drive'> = "
+            "{ name: '/', kind: 'disk', usedBytes: 1, totalBytes: 2 };\n", []),
+        "presence_git_commits": (
+            "export const git: ShapeObject<'coder_git'> = { branch: 'main', dirty: 0 };\n",
+            [2741]),
+    }
+    return {name: (head + body, codes) for name, (body, codes) in cases.items()}
 
 
 def _view_type(invited: str) -> str:
@@ -287,6 +320,11 @@ def _shape_cases() -> dict:
                         "{ label: string; choice: string; extra?: string }>;\n", [2344]),
         "shape_assign": (_view_type("Inv | null"), []),
         "shape_assign_no_null": (_view_type("Inv"), [2322]),
+        "shape_assign_requires": (
+            "type File = DeclaredShape<'history_file', { name: string; path: string; "
+            "purpose: string; toolId?: string }>;\n"
+            "declare const received: ShapeObject<'history_file'>;\n"
+            "export const file: File = received;\n", [2322]),
     }
     return {name: (head + body, codes) for name, (body, codes) in cases.items()}
 
@@ -303,6 +341,7 @@ def diagnostics(tmp_path_factory) -> dict:
     sources.update({name: source for name, (source, _codes) in _shape_cases().items()})
     sources.update({name: source for name, (source, _codes) in _value_cases().items()})
     sources.update({name: source for name, (source, _codes) in _view_cases().items()})
+    sources.update({name: source for name, (source, _codes) in _presence_cases().items()})
     for name, source in sources.items():
         path = folder / f"{name}.ts"
         path.write_bytes(source.encode("utf-8"))
@@ -353,7 +392,7 @@ def test_the_frame_type_accepts_and_refuses(diagnostics, name) -> None:
 def test_the_shape_type_accepts_and_refuses(diagnostics, name) -> None:
     """`shape_exact`, `shape_optional` and `shape_assign` compile; a missing and a stray field
     each give one TS2344, and a received room view assigned into a state whose `invited` does
-    not allow null one TS2322."""
+    not allow null, or a received file into one whose `purpose` is always there, one TS2322."""
     expected = _shape_cases()[name][1]
     assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
 
@@ -370,9 +409,17 @@ def test_the_value_types_accept_and_refuse(diagnostics, name) -> None:
 
 @pytest.mark.parametrize("name", sorted(_view_cases()))
 def test_the_view_objects_accept_and_refuse(diagnostics, name) -> None:
-    """`view_element_exact` compiles; each other case gives exactly its diagnostics (the module
-    docstring says which read each one is)."""
+    """`view_element_exact` and `view_list_always` compile; each other case gives exactly its
+    diagnostics (the module docstring says which read each one is)."""
     expected = _view_cases()[name][1]
+    assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
+
+
+@pytest.mark.parametrize("name", sorted(_presence_cases()))
+def test_a_field_vaf_may_leave_out_is_optional(diagnostics, name) -> None:
+    """`presence_always` and `presence_drive_disk` compile; each other case gives exactly its one
+    diagnostic (the module docstring says which read each one is)."""
+    expected = _presence_cases()[name][1]
     assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]
 
 

@@ -217,6 +217,10 @@ _VIEW_SHAPES = {
     "browser_action": {"status", "text", "verb"},
     "subagent_step": {"actions", "description", "id", "status", "title"},
 }
+# The keys every object of a shape carries: all of them, except a drive's `connected`, which only
+# the cloud drive has.
+_VIEW_ALWAYS = {**_VIEW_SHAPES,
+                "librarian_drive": _VIEW_SHAPES["librarian_drive"] - {"connected"}}
 _VIEW_NESTED = {
     "coder_state": {"fileTree": "coder_file[]", "git": "coder_git", "guards": "coder_guard[]",
                     "phases": "coder_phase[]", "tasks": "coder_task[]"},
@@ -262,10 +266,13 @@ def test_the_declared_fields_are_the_ten_views() -> None:
 
 
 def test_the_view_shapes_are_declared_beside_the_views() -> None:
-    """The framework declares the objects its views hold, field for field, and names no shape it
-    does not declare: a reference in a vaf/core table that only the harness declares would turn
-    the dependency round. MUTATIONS: drop `when` from `coder_commit` in vaf/core/progress.py -
-    red; move `coder_git` into `SERVER_OWN_SHAPE_TYPES` (vaf/harness/ws_protocol.py) - red."""
+    """The framework declares the objects its views hold, field for field and with the one field
+    a builder may leave out, and names no shape it does not declare: a reference in a vaf/core
+    table that only the harness declares would turn the dependency round. MUTATIONS: drop `when`
+    from `coder_commit` in vaf/core/progress.py - red; move `coder_git` into
+    `SERVER_OWN_SHAPE_TYPES` (vaf/harness/ws_protocol.py) - red; write `"str?"` for
+    `coder_commit.when` - red; write `"room_line[]?"` for it - red, and red as a foreign shape
+    too, because the `?` is taken off first."""
     import types
 
     import vaf
@@ -288,7 +295,7 @@ def test_the_view_shapes_are_declared_beside_the_views() -> None:
     for table in (VAF_LIVE_VIEW_FIELD_TYPES, VAF_EVENT_FIELD_TYPES, VAF_LIVE_VIEW_SHAPE_TYPES):
         for owner, fields in table.items():
             for field, token in fields.items():
-                name = token.removesuffix("[]")
+                name = token.removesuffix("?").removesuffix("[]")
                 if re.fullmatch(r"[a-z][a-z_0-9]*", name) and name not in VALUE_TYPE_NAMES:
                     named[(owner, field)] = name
     foreign = {where: name for where, name in named.items()
@@ -299,6 +306,11 @@ def test_the_view_shapes_are_declared_beside_the_views() -> None:
     assert {where: ref.removesuffix("[]") for table in (_VIEW_NESTED, _VIEW_SHAPE_NESTED)
             for owner, inner in table.items()
             for where, ref in (((owner, field), ref) for field, ref in inner.items())} == named
+    optional = {(shape, field) for shape, fields in VAF_LIVE_VIEW_SHAPE_TYPES.items()
+                for field, token in fields.items() if token.endswith("?")}
+    assert optional == {("librarian_drive", "connected")}, (
+        f"vaf/core/progress.py marks {sorted(optional)} with `?`; a field takes it exactly when "
+        "a builder of the shape leaves it out")
 
 
 def _tree_of(rel: str) -> ast.Module:
@@ -1033,7 +1045,7 @@ _RESEARCH = "vaf/tools/research_agent.py"
 _DOCUMENT = "vaf/tools/document_agent.py"
 _LIBRARIAN = "vaf/tools/librarian.py"
 _CODER = "vaf/tools/coder.py"
-_LOCAL_DRIVE = frozenset(_VIEW_SHAPES["librarian_drive"] - {"connected"})
+_LOCAL_DRIVE = frozenset(_VIEW_ALWAYS["librarian_drive"])
 _ELEMENT_BUILDERS = {
     (_RESEARCH, "run"): [
         "research_section", "research_source", frozenset(_DECLARED["research_state"]),
@@ -1211,6 +1223,26 @@ def test_the_view_elements_are_built_from_their_shapes() -> None:
     assert built == set(_VIEW_SHAPES), f"shapes nothing builds: {set(_VIEW_SHAPES) - built}"
 
 
+def test_a_view_shape_requires_what_every_builder_builds() -> None:
+    """A field of an object inside a live view is required exactly when every literal that builds
+    the object holds it: a reader may rely on it then, and must guard it otherwise. MUTATIONS:
+    `"connected": False` on both local drives in vaf/tools/librarian.py - red (it is always there
+    then); drop the `?` of `librarian_drive.connected` in vaf/core/progress.py - red; write
+    `"str?"` for `coder_task.title` - red."""
+    from vaf.harness.ws_protocol import SHAPE_REQUIRED
+
+    common: dict = {}
+    for where, shape, node in view_element_literals():
+        keys = _keys(node, where)
+        common[shape] = common.get(shape, keys) & keys
+    off = {shape: sorted(keys ^ SHAPE_REQUIRED[shape]) for shape, keys in common.items()
+           if keys != SHAPE_REQUIRED[shape]}
+    assert not off, (
+        f"presence declared and built differ: {off}; in VAF_LIVE_VIEW_SHAPE_TYPES "
+        "(vaf/core/progress.py) a field ends in `?` exactly when a literal that builds the "
+        "object leaves it out")
+
+
 def test_every_producer_site_of_a_declared_view_is_anchored() -> None:
     """A second producer of a declared view would send fields no anchor reads.
     MUTATION: add StatePublisher("research_state") to another module under vaf/tools - red."""
@@ -1321,10 +1353,11 @@ def _window_type(window: str, head: str) -> str:
 def test_the_state_types_are_declared_views() -> None:
     """The window's five state types and the page's learn state are DeclaredView, and the
     page keeps no inline copy of them. An object inside a view is typed `ShapeObject`, so the
-    web build reads its keys against the declaration too, and a nested list, which the generated
-    type calls absent, has its one fallback. MUTATIONS: turn CoderViewState back into a plain
+    web build reads its keys against the declaration too, and a nested list every builder builds is
+    read without a fallback. MUTATIONS: turn CoderViewState back into a plain
     object type - red; type `tasks` as `Array<{ title: string; status: string }>` again - red;
-    remove the `?? ''` of the section being written - red (and the web build fails)."""
+    remove the `?? ''` of the section being written - red (and the web build fails); write
+    `cf.types ?? []` again - red."""
     window = SUBAGENT_WINDOW.read_text(encoding="utf-8")
     blocks = {"subagent_update": _window_type(window, "export type SubAgentWindowProps = {")}
     for kind, name in _WINDOW_TYPES.items():
@@ -1345,10 +1378,11 @@ def test_the_state_types_are_declared_views() -> None:
     for kind, block in blocks.items():
         by_hand = re.findall(r"Array<\{[^\n]*", block)
         assert not by_hand, f"SubAgentWindow.tsx types objects of {kind} by hand: {by_hand}"
-    for fallback in ("escapeHtml(writingSec.title ?? '')", "coder.git.commits ?? []",
-                     "const cfEntries: FolderRow[] = cf.entries ?? [];",
-                     "const cfTypes = cf.types ?? [];"):
-        assert window.count(fallback) == 1, f"SubAgentWindow.tsx no longer reads `{fallback}`"
+    for read in ("escapeHtml(writingSec.title ?? '')", "const commits = coder.git.commits;",
+                 "const cfEntries: FolderRow[] = cf.entries;", "const cfTypes = cf.types;"):
+        assert window.count(read) == 1, (
+            f"SubAgentWindow.tsx no longer reads `{read}`; a list whose field has no `?` in its "
+            "shape is always there and needs no fallback, a title may be null and needs its one")
     page = PAGE.read_text(encoding="utf-8")
     assert "DeclaredView<'learn_state', {" in page
     assert "useState<LearnViewState | null>" in page

@@ -1628,8 +1628,8 @@ export default function SubAgentWindow({
         const lib = librarian;
         const idleMode = !lib?.currentFolder && !!idleFolder;
         const cf = (lib?.currentFolder ?? idleFolder)!;
-        const cfEntries: FolderRow[] = cf.entries ?? [];
-        const cfTypes = cf.types ?? [];
+        const cfEntries: FolderRow[] = cf.entries;
+        const cfTypes = cf.types;
         const fmtBytes = (b: number): string => {
             if (!b || b < 0) return '0 B';
             const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; let n = b;
@@ -2062,7 +2062,7 @@ export default function SubAgentWindow({
         const activeName = (displayFile || '').split('/').pop() || '';
         // Status badge for the Live tab (M/A) when the current file isn't actively streaming.
         const liveFileStatus = coder.fileTree.find(f => f.name === activeName)?.status || '';
-        const commits = coder.git.commits ?? [];
+        const commits = coder.git.commits;
         const headSha = commits[0]?.sha || '';
         // Editor shows either the live stream or an explorer-opened file
         const viewingName = openedFile?.name ?? activeName;

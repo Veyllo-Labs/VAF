@@ -391,8 +391,11 @@ def test_admits_reads_the_grammar(token, value, ok) -> None:
 
 
 def test_the_conformance_walks_the_shapes() -> None:
-    """A value off its type inside a nested list is found by its path; an undeclared frame
-    has nothing to check. MUTATION: declare `history_message.round` as `str` - red."""
+    """A value off its type inside a nested list is found by its path, and so is an object that
+    lacks a key every object of its shape has; an optional key (`images`, `kind`), a frame's own
+    missing field and an undeclared frame are nothing to report. MUTATIONS: declare
+    `history_message.round` as `str` - red; drop the missing keys from `_walk` - red; check a
+    frame's own fields too - red (the empty frame)."""
     good = {"type": "history_update", "sessionId": 7, "messages": [
         {"role": "user", "content": "hi", "timestamp": "t", "round": 2,
          "images": [{"name": "a.png", "url": "/u"}]}], "chatWait": None}
@@ -400,8 +403,21 @@ def test_the_conformance_walks_the_shapes() -> None:
     bad = {"type": "history_update", "messages": [{"role": "user", "round": True,
                                                    "images": [{"url": 3}]}]}
     assert conformance_problems(bad) == [
+        "history_update.messages[0]: no content, which every history_message has",
+        "history_update.messages[0]: no timestamp, which every history_message has",
         "history_update.messages[0].round: True (bool) is no int",
+        "history_update.messages[0].images[0]: no name, which every history_image has",
         "history_update.messages[0].images[0].url: 3 (int) is no str"]
+    # One object, not a list: a door's invitation inside the room object.
+    door = {"type": "room_transcript", "room": {
+        **{key: "x" for key in ("id", "roomId", "title", "roomKind", "me")}, "closed": False,
+        "members": 1, "canManage": False, "canInvite": False, "members_list": [],
+        "invited": {"by": "Alice", "expiresAt": 1.0}}}
+    assert conformance_problems(door) == [
+        "room_transcript.room.invited: no invitationId, which every room_invited has"]
+    assert conformance_problems({"type": "history_update"}) == []
+    with pytest.raises(AssertionError, match="no invitationId, which every room_invited has"):
+        assert_conforms(door)
     assert conformance_problems({"type": "no_such_frame", "x": object()}) == []
 
 

@@ -19,11 +19,11 @@ room's store is replaced by the sessions, queue and device state a test hands it
 projection (`_build` with `_line`) runs on lines of every form. The seeded draws generate rooms
 and Veyllo App sessions and check every frame against the declaration (`payload_violations` in
 tests/_page_frames.py); every frame pinned or drawn here is also read against its declared value
-types (`assert_conforms` in tests/_value_types.py); `_line` is drawn against the expression it
-replaced. The draws carry a fixed seed and a small count; `VAF_ROOM_FRAMES_FUZZ_LINES`,
-`VAF_ROOM_FRAMES_FUZZ_ROOMS` and `VAF_ROOM_FRAMES_FUZZ_SESSIONS` run larger counts outside the
-suite (names of this file's own: tests/test_room_residuals.py's `VAF_ROOM_FUZZ_*` count other
-draws).
+types and the keys its objects always carry (`assert_conforms` in tests/_value_types.py);
+`_line` is drawn against the expression it replaced. The draws carry a fixed seed and a small
+count; `VAF_ROOM_FRAMES_FUZZ_LINES`, `VAF_ROOM_FRAMES_FUZZ_ROOMS` and
+`VAF_ROOM_FRAMES_FUZZ_SESSIONS` run larger counts outside the suite (names of this file's own:
+tests/test_room_residuals.py's `VAF_ROOM_FUZZ_*` count other draws).
 """
 import asyncio
 import json
@@ -826,29 +826,18 @@ _DRAWN_STORED = frozenset({("room_line", "seconds")})
 
 def _check(kind, frame, seen, where, stored=frozenset()):
     import _page_frames as pf
-    from vaf.harness.ws_protocol import PAYLOAD_NESTED, SHAPE_NESTED
-    from test_frame_payload_fields import _ALWAYS
 
     violations = pf.payload_violations(kind, frame, seen)
     assert not violations, f"{where}: {violations}"
     assert_conforms(frame, kind, stored)
 
-    def _always(obj, nested):
-        for field, ref in (nested or {}).items():
-            shape = ref.removesuffix("[]")
-            value = obj.get(field)
-            items = value if isinstance(value, list) else [value] if value else []
-            for item in items:
-                assert _ALWAYS[shape] <= set(item), f"{where}: {shape} {item}"
-                _always(item, SHAPE_NESTED.get(shape))
-    _always(frame, PAYLOAD_NESTED.get(kind))
-
 
 def test_every_drawn_room_frame_has_its_shape(base, monkeypatch) -> None:
     """12 seeded rooms (seed 756; `VAF_ROOM_FRAMES_FUZZ_ROOMS` runs more), seen by their host
     (the transcript) and by an invitee (the door): every frame lies within the declaration
-    (`payload_violations`) and every object carries the keys its shape always has. MUTATION:
-    `"x": 1` in the member view's task literal - red (the AST guard names the same line)."""
+    (`payload_violations`) and every object carries the keys its shape always has. MUTATIONS:
+    `"x": 1` in the member view's task literal - red (the AST guard names the same line); drop
+    `"role"` from the member literal of `_room_door_payload` - red (and there too)."""
     import os
     import random
 

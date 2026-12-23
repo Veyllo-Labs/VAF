@@ -1260,7 +1260,9 @@ stores those objects whole. Every /ws listener of this UI types the frames it re
 the generated `ServerFrame`, checked when the UI is built, not at runtime. For a message type with
 declared payload fields, reading a field VAF does not send or a key a declared nested object does
 not have fails the build, also for an element of a declared list (a message of a chat's history,
-and its images and files); a registered type without declared fields stays open to any read.
+and its images and files). Reading a field of such an object that VAF may leave out (a room line's
+`verdict`, a history message's `toolId`) as if it were always there fails the build too. A
+registered type without declared fields stays open to any read.
 Handling a message type VAF never sends fails the build for every type. The values of declared
 fields are typed too, so reading a declared number as text fails the build, and so does comparing
 a Workflow Runtime step's status (`workflow_update.status`, the one status declared as its values)

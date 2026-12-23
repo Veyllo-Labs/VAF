@@ -127,7 +127,7 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room) and payload_value_types and shape_value_types (the value type of every plain declared field) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room), payload_value_types and shape_value_types (the value type of every plain declared field) and shape_required (the fields every object of a shape carries) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",
@@ -1195,6 +1195,260 @@
   "room_vote": {
    "ballots": "room_ballot[]"
   }
+ },
+ "shape_required": {
+  "app_room_state": [
+   "agentName",
+   "canWrite",
+   "connected",
+   "devices",
+   "handle",
+   "reason",
+   "sessions"
+  ],
+  "browser_action": [
+   "status",
+   "text",
+   "verb"
+  ],
+  "chat_wait_place": [
+   "eta_ms",
+   "more",
+   "position"
+  ],
+  "coder_commit": [
+   "msg",
+   "sha",
+   "when"
+  ],
+  "coder_file": [
+   "name",
+   "size",
+   "status"
+  ],
+  "coder_git": [
+   "branch",
+   "commits",
+   "dirty"
+  ],
+  "coder_guard": [
+   "detail",
+   "kind",
+   "label",
+   "loop"
+  ],
+  "coder_phase": [
+   "name",
+   "status"
+  ],
+  "coder_task": [
+   "status",
+   "title"
+  ],
+  "document_placeholder": [
+   "name",
+   "source",
+   "value"
+  ],
+  "document_section": [
+   "status",
+   "targetWords",
+   "title",
+   "words"
+  ],
+  "history_file": [
+   "name",
+   "path"
+  ],
+  "history_image": [
+   "name",
+   "url"
+  ],
+  "history_message": [
+   "content",
+   "role",
+   "timestamp"
+  ],
+  "librarian_activity": [
+   "cls",
+   "text"
+  ],
+  "librarian_drive": [
+   "kind",
+   "name",
+   "totalBytes",
+   "usedBytes"
+  ],
+  "librarian_file_type": [
+   "count",
+   "type"
+  ],
+  "librarian_folder": [
+   "entries",
+   "fileCount",
+   "folderCount",
+   "name",
+   "path",
+   "totalSize",
+   "types"
+  ],
+  "librarian_folder_entry": [
+   "isDir",
+   "match",
+   "modified",
+   "name",
+   "sizeBytes",
+   "type"
+  ],
+  "librarian_location": [
+   "items",
+   "name",
+   "sizeBytes",
+   "type"
+  ],
+  "librarian_search": [
+   "hits",
+   "query"
+  ],
+  "librarian_top_folder": [
+   "name",
+   "sizeBytes"
+  ],
+  "research_section": [
+   "status",
+   "targetWords",
+   "title",
+   "words"
+  ],
+  "research_source": [
+   "domain",
+   "title",
+   "url"
+  ],
+  "room_ballot": [
+   "choice",
+   "label"
+  ],
+  "room_invitation_brief": [
+   "briefing",
+   "display",
+   "expiresAt",
+   "id",
+   "role"
+  ],
+  "room_invitation_entry": [
+   "acceptedAs",
+   "decidedAt",
+   "display",
+   "expiresAt",
+   "id",
+   "invitedBy",
+   "kind",
+   "mintedAt",
+   "status"
+  ],
+  "room_invite_account": [
+   "expiresAt",
+   "online",
+   "state",
+   "username"
+  ],
+  "room_invited": [
+   "by",
+   "expiresAt",
+   "invitationId"
+  ],
+  "room_line": [
+   "id",
+   "kind",
+   "label",
+   "peer",
+   "role",
+   "text",
+   "to",
+   "ts"
+  ],
+  "room_member": [
+   "label",
+   "peer",
+   "role"
+  ],
+  "room_read_position": [
+   "label",
+   "peer",
+   "readAt",
+   "readTo"
+  ],
+  "room_task": [
+   "assignee",
+   "id",
+   "progress",
+   "quiet",
+   "reports",
+   "requester",
+   "result",
+   "silentFor",
+   "status",
+   "title",
+   "ts"
+  ],
+  "room_task_record": [
+   "assignee",
+   "id",
+   "reports",
+   "requester",
+   "result",
+   "started",
+   "status",
+   "title",
+   "ts"
+  ],
+  "room_typing": [
+   "kind",
+   "label",
+   "peer"
+  ],
+  "room_view": [
+   "canInvite",
+   "canManage",
+   "closed",
+   "id",
+   "me",
+   "members",
+   "members_list",
+   "roomId",
+   "roomKind",
+   "title"
+  ],
+  "room_vote": [
+   "askedBy",
+   "ballots",
+   "closed",
+   "deadline",
+   "everyoneVoted",
+   "id",
+   "mine",
+   "options",
+   "question",
+   "tally",
+   "voted",
+   "waitingFor"
+  ],
+  "room_worker": [
+   "done",
+   "started",
+   "status",
+   "task",
+   "total",
+   "type"
+  ],
+  "subagent_step": [
+   "actions",
+   "description",
+   "id",
+   "status",
+   "title"
+  ]
  },
  "shape_value_types": {
   "app_room_state": {

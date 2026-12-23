@@ -7,8 +7,9 @@
 // declared payload fields of the frames a page rebuilds field by field, the routing
 // stamps, the declared nested objects and the type of one object of a shape
 // (ShapeObject) with the helper for a state that stores one (DeclaredShape), the value
-// type of every plain declared field (PayloadValueTypes, ShapeValueTypes), the frame
-// type a /ws listener receives (ServerFrame) and the speakers of a step line.
+// type of every plain declared field of a frame (PayloadValueTypes) and of every field of
+// a shape (ShapeValueTypes, optional where VAF may leave the field out), the frame type a
+// /ws listener receives (ServerFrame) and the speakers of a step line.
 // The protocol and its version rule: docs/web-ui/WEBUI_WEBSOCKET_FLOW.md, "Message Types".
 
 export const WS_PROTOCOL_VERSION = 1 as const;
@@ -916,9 +917,9 @@ export type DeclaredShape<
 // A frame as a /ws listener receives it. Every plain declared field has its value type
 // (vaf/harness/ws_protocol.py, the `*_FIELD_TYPES` tables). A routing key, a field of an
 // undeclared frame, the elements of a list and an object without a declared shape, and a
-// value passed on as stored stay WireValue. A declared field may be absent.
+// value passed on as stored stay WireValue. A declared field of a frame may be absent.
 export type WireValue = any;
-// The value type of every plain declared field: payload type -> field, and shape -> field.
+// The value type of every plain declared field of a frame: payload type -> field.
 export type PayloadValueTypes = {
     browser_frame_update: {
         frame: string;
@@ -1102,6 +1103,8 @@ export type PayloadValueTypes = {
         stepId: string;
     };
 };
+// Every field of a shape: shape -> field. A field with `?` may be missing from an object;
+// every other one is always there (SHAPE_REQUIRED).
 export type ShapeValueTypes = {
     app_room_state: {
         agentName: string;
@@ -1134,6 +1137,7 @@ export type ShapeValueTypes = {
     };
     coder_git: {
         branch: string;
+        commits: ShapeObject<'coder_commit'>[];
         dirty: number;
     };
     coder_guard: {
@@ -1164,8 +1168,8 @@ export type ShapeValueTypes = {
     history_file: {
         name: string;
         path: string;
-        purpose: string;
-        toolId: string;
+        purpose?: string;
+        toolId?: string;
     };
     history_image: {
         name: string;
@@ -1173,22 +1177,24 @@ export type ShapeValueTypes = {
     };
     history_message: {
         content: string;
-        kind: string;
+        files?: ShapeObject<'history_file'>[];
+        images?: ShapeObject<'history_image'>[];
+        kind?: string;
         role: string;
-        round: number;
-        roundAnswer: boolean;
+        round?: number;
+        roundAnswer?: boolean;
         timestamp: string;
-        toolId: string;
-        toolName: string;
-        toolStatus: string;
-        turnId: string;
+        toolId?: string;
+        toolName?: string;
+        toolStatus?: string;
+        turnId?: string;
     };
     librarian_activity: {
         cls: string;
         text: string;
     };
     librarian_drive: {
-        connected: boolean;
+        connected?: boolean;
         kind: 'cloud' | 'disk' | 'home';
         name: string;
         totalBytes: number;
@@ -1199,11 +1205,13 @@ export type ShapeValueTypes = {
         type: string;
     };
     librarian_folder: {
+        entries: ShapeObject<'librarian_folder_entry'>[];
         fileCount: number;
         folderCount: number;
         name: string;
         path: string;
         totalSize: number;
+        types: ShapeObject<'librarian_file_type'>[];
     };
     librarian_folder_entry: {
         isDir: boolean;
@@ -1272,41 +1280,41 @@ export type ShapeValueTypes = {
         invitationId: string;
     };
     room_line: {
-        code: string;
-        device: string;
-        files: WireValue;
+        code?: string;
+        device?: string;
+        files?: WireValue;
         id: string;
         kind: string;
         label: string;
-        lamport: number;
-        msg: string;
+        lamport?: number;
+        msg?: string;
         peer: string;
-        pending: boolean;
-        reason: string;
-        reply_to: string;
-        resend_of: string;
-        resent: boolean;
+        pending?: boolean;
+        reason?: string;
+        reply_to?: string;
+        resend_of?: string;
+        resent?: boolean;
         role: string;
-        seconds: number;
-        state: string;
+        seconds?: number;
+        state?: string;
         text: string;
         to: WireValue;
-        toLabel: string;
+        toLabel?: string;
         ts: number;
-        verdict: string;
+        verdict?: string;
     };
     room_member: {
-        can: WireValue;
-        card: WireValue;
-        kind: string;
+        can?: WireValue;
+        card?: WireValue;
+        kind?: string;
         label: string;
-        lease: number;
-        partner: string;
-        partnerLabel: string;
+        lease?: number;
+        partner?: string;
+        partnerLabel?: string;
         peer: string;
-        protected: boolean;
+        protected?: boolean;
         role: string;
-        stale: boolean;
+        stale?: boolean;
     };
     room_read_position: {
         label: string;
@@ -1344,25 +1352,35 @@ export type ShapeValueTypes = {
         peer: string;
     };
     room_view: {
-        agentMode: string;
-        agentPeer: string;
+        agentMode?: string;
+        agentPeer?: string;
+        agentWorkers?: ShapeObject<'room_worker'>[];
+        appRoom?: ShapeObject<'app_room_state'> | null;
         canInvite: boolean;
         canManage: boolean;
         closed: boolean;
-        createdAt: number;
+        createdAt?: number;
         id: string;
+        invitations?: ShapeObject<'room_invitation_entry'>[];
+        invited?: ShapeObject<'room_invited'> | null;
         me: string | null;
         members: number;
-        mission: string;
-        role: string | null;
+        members_list: ShapeObject<'room_member'>[];
+        mission?: string;
+        readPositions?: ShapeObject<'room_read_position'>[];
+        role?: string | null;
         roomId: string;
         roomKind: string;
-        shared: boolean;
+        shared?: boolean;
+        tasks?: ShapeObject<'room_task'>[];
         title: string;
-        topic: string;
+        topic?: string;
+        typing?: ShapeObject<'room_typing'>[];
+        votes?: ShapeObject<'room_vote'>[];
     };
     room_vote: {
         askedBy: string;
+        ballots: ShapeObject<'room_ballot'>[];
         closed: boolean;
         deadline: number;
         everyoneVoted: boolean;
@@ -1394,12 +1412,10 @@ export type ShapeValueTypes = {
 type ShapeValue<R> = R extends `${infer S}[]`
     ? (S extends PayloadShape ? ShapeObject<S>[] : never)
     : R extends PayloadShape ? ShapeObject<R> | null : never;
-type ShapeNested<S extends PayloadShape> = S extends keyof typeof SHAPE_NESTED ? typeof SHAPE_NESTED[S] : Record<never, never>;
-// One object of a shape: a plain field has its value type, a nested field may be absent, so
-// a read into it is written with ?. and a read of a key the shape lacks fails to compile.
+// One object of a shape, its fields as ShapeValueTypes writes them: a read into a field that
+// may be missing is written with ?. and a read of a key the shape lacks fails to compile.
 export type ShapeObject<S extends PayloadShape> =
-    { [K in Exclude<typeof PAYLOAD_SHAPES[S][number], keyof ShapeNested<S>>]: K extends keyof ShapeValueTypes[S] ? ShapeValueTypes[S][K] : never }
-    & { [K in keyof ShapeNested<S>]?: ShapeValue<ShapeNested<S>[K]> };
+    { [K in keyof ShapeValueTypes[S]]: ShapeValueTypes[S][K] };
 type NestedShape<T extends PayloadType, K> = T extends keyof typeof PAYLOAD_NESTED
     ? K extends keyof typeof PAYLOAD_NESTED[T] ? typeof PAYLOAD_NESTED[T][K] : never
     : never;

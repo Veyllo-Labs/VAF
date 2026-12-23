@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Whether a real frame keeps the value types its declaration names (vaf/harness/ws_protocol.py,
-`PAYLOAD_FIELD_TYPES` and `PAYLOAD_SHAPE_TYPES`, the grammar at `VALUE_TYPE_NAMES`).
+`PAYLOAD_FIELD_TYPES` and `PAYLOAD_SHAPE_TYPES`, the grammar at `VALUE_TYPE_NAMES`) and whether its
+nested objects carry the fields every object of their shape has (`SHAPE_REQUIRED`).
 
 The byte tests of the declared frames call `assert_conforms` on the frames they already
 capture, so every value a producer really sends is read against its value type: `admits`
-decides one value, `conformance_problems` walks a frame through its shape references. A bool
+decides one value, `conformance_problems` walks a frame through its shape references and names
+each required key an object lacks. A frame's own field may always be missing. A bool
 is no number here, as in the grammar (`int`, `float`), because a bool is an int in Python and a
 number never is one in JSON. Keys a frame does not declare are left to `payload_violations`
 (tests/_page_frames.py); this module reads only the declared ones.
@@ -51,11 +53,14 @@ def _reference(token: str) -> Optional[str]:
 
 def _walk(path: str, obj: Any, owner: str, types, out: List[str], frame: bool,
           stored: frozenset) -> None:
-    from vaf.harness.ws_protocol import PAYLOAD_SHAPE_TYPES, ROUTING_KEYS
+    from vaf.harness.ws_protocol import PAYLOAD_SHAPE_TYPES, ROUTING_KEYS, SHAPE_REQUIRED
 
     if not isinstance(obj, dict):
         out.append(f"{path}: {type(obj).__name__}, no object")
         return
+    if not frame:
+        out += [f"{path}: no {field}, which every {owner} has"
+                for field in sorted(SHAPE_REQUIRED[owner] - set(obj))]
     for field, value in obj.items():
         if frame and (field == "type" or field in ROUTING_KEYS):
             continue
@@ -80,7 +85,8 @@ def _walk(path: str, obj: Any, owner: str, types, out: List[str], frame: bool,
 
 def conformance_problems(frame: Any, kind: Optional[str] = None,
                          stored: Iterable = ()) -> List[str]:
-    """Every declared value of `frame` its value type does not admit, as `path: what`. `kind`
+    """Every declared value of `frame` its value type does not admit, and every key an object of
+    a shape lacks although every object of the shape has it, as `path: what`. `kind`
     defaults to the frame's own `type`; a frame of a type without declared fields has none. A
     port event's `data` carries no type: name its `kind`. `stored`: the `(owner, field)` pairs
     left out (module docstring); each must be a declared field."""
@@ -102,9 +108,11 @@ def conformance_problems(frame: Any, kind: Optional[str] = None,
 
 
 def assert_conforms(frame: Any, kind: Optional[str] = None, stored: Iterable = ()) -> None:
-    """`conformance_problems`, as an assertion that names every value off its type."""
+    """`conformance_problems`, as an assertion that names every value off its type and every
+    missing key."""
     problems = conformance_problems(frame, kind, stored)
     assert not problems, (
-        f"values off their declared type (vaf/harness/ws_protocol.py, PAYLOAD_FIELD_TYPES): "
-        f"{problems}; fix the producer, or the value type where the field is declared, and "
-        "run scripts/wire_contract.py --write")
+        f"values off their declared type, or missing (vaf/harness/ws_protocol.py, "
+        f"PAYLOAD_FIELD_TYPES and SHAPE_REQUIRED): {problems}; fix the producer, or the value type "
+        "where the field is declared (a trailing ? for a shape's field a builder may leave out), "
+        "and run scripts/wire_contract.py --write")

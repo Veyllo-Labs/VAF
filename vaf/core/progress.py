@@ -227,14 +227,17 @@ VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
 })
 
 # The fields of the objects inside the live views, by shape name, each with its value type: what
-# a field above that names a shape holds. Every key of a shape is built by every builder of it,
-# except `librarian_drive.connected`, which only the cloud drive has. Passed on uncoerced:
+# a field above that names a shape holds. A trailing `?` marks a field a builder may leave out
+# (only the cloud drive has `connected`); every other key is built by every builder of the shape,
+# in the literal that makes the object. The mark belongs to a shape's fields only: a view's own
+# field may always be absent. Passed on uncoerced:
 # `document_section.title`, text, or null where the model's plan writes null (like `docType`
 # above, the repair does not coerce what the model wrote), and a cloud drive's `name`, the
 # account's label. A framework table names only shapes of this table, never one of the
 # harness's, which are declared beside the server's own frames (vaf/harness/ws_protocol.py,
 # `SERVER_OWN_SHAPE_TYPES`; its `PAYLOAD_SHAPE_TYPES` is the union of the two). A field removed,
-# renamed or retyped here is a break of the /ws protocol like one of the tables above.
+# renamed or retyped here is a break of the /ws protocol like one of the tables above, and so is a
+# field that gets the `?`: a client read it as always there.
 VAF_LIVE_VIEW_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
     shape: MappingProxyType(types) for shape, types in {
         # vaf/tools/research_agent.py: the outline (`_run_research_loop`) and `_rs_add_sources`.
@@ -249,7 +252,7 @@ VAF_LIVE_VIEW_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
         # counted.
         "librarian_location": {"items": "int", "name": "str", "sizeBytes": "int", "type": "str"},
         "librarian_top_folder": {"name": "str", "sizeBytes": "int"},
-        "librarian_drive": {"connected": "bool", "kind": "'cloud'|'disk'|'home'", "name": "str",
+        "librarian_drive": {"connected": "bool?", "kind": "'cloud'|'disk'|'home'", "name": "str",
                             "totalBytes": "int", "usedBytes": "int"},
         "librarian_search": {"hits": "int|null", "query": "str"},
         "librarian_activity": {"cls": "str", "text": "str"},

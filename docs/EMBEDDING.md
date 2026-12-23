@@ -3418,7 +3418,9 @@ with its fields and their value types (`vaf.core.progress.VAF_LIVE_VIEW_SHAPE_TY
 well), and described in
 [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client); a field removed from
 one or changed in type is a break like one of the view itself. A key of such an object is always
-there, except a drive's `connected`, which only the cloud drive has.
+there unless its value type ends in `?` in that declaration (`name?:` in the generated
+TypeScript); in the live views that is a drive's `connected`, which only the cloud drive has. A
+key that may newly be missing is a break too.
 `browser_interactive_state` always carries `status`, `reason`, `saving` and
 `streamPath`; `viewerConnected` comes with the `active`, `agent_active` and `error` states,
 and `resumable` with the `stopped` state a run's end sends (`reason` `agent_done`).

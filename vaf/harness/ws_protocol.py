@@ -64,6 +64,11 @@ The table, in one place:
   ``payload_nested``, ``shape_nested``), so a removed nested field or a changed container is a
   break too, and generated into the TypeScript, where a /ws listener's frame type gives a
   nested field its shape, its list or null.
+* ``SHAPE_REQUIRED``: the fields every object of a shape carries, whichever builder made it: the
+  ones whose value type has no trailing ``?`` in the two shape tables. Recorded in the snapshot
+  (``shape_required``), so a field that may newly be missing is a break and one that is newly
+  always there is not, and generated into the TypeScript, where a field that may be missing is
+  optional (``ShapeValueTypes``, ``ShapeObject``).
 * ``ROUTING_KEYS``: the stamps the web interface and the server write into a frame beside its
   payload, the chat (``sessionId``) and the room (``roomId``) it belongs to. Recorded in the
   snapshot (``routing_keys``), so a removed one is a break, and generated into the
@@ -75,7 +80,8 @@ The table, in one place:
   the union of ``VAF_LIVE_VIEW_SHAPE_TYPES`` and ``SERVER_OWN_SHAPE_TYPES``. A plain field's
   value type is a string of the grammar written at ``VALUE_TYPE_NAMES`` (``str``, ``int``,
   ``float``, ``bool``, ``list``, ``dict``, ``null``, a quoted literal, and ``json`` for a value
-  passed on as stored), a nested field's is its shape reference. Recorded in the snapshot
+  passed on as stored), a nested field's is its shape reference; the ``?`` of a shape table is
+  resolved into ``SHAPE_REQUIRED`` and is in none of these tables. Recorded in the snapshot
   (``payload_value_types``, ``shape_value_types``), so a removed or changed value type is a
   break, and generated into the TypeScript (``PayloadValueTypes``, ``ShapeValueTypes``), where a
   /ws listener's frame type gives every plain declared field its value type.
@@ -143,13 +149,20 @@ null, because a settings save stores a null as sent), of a stored message and it
 room's manifest and of its members' own files; the last three are declared as VAF writes them,
 and only a file edited by hand holds another type. Every declared field may be
 absent from a frame: a masking failure sends an empty payload, and the sub-agent bridge drops a
-null value. The frames whose ``reason`` is already a token (``learn_denied``,
-``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
+null value. Neither happens inside an object of a shape, so there the declaration says which
+fields may be missing (``SHAPE_REQUIRED``), with two boundaries. The masking replaces a credential
+in a key's name too (``_hidden_copy`` in vaf/core/forget_secrets.py: a forgotten value, or a typed
+one that is no plain word), so when a key's name contains one, a key every builder writes is
+missing. And a reference without ``[]`` is "an object or null" for each
+of its 8 fields, although 5 of them (``coder_state.git``, ``room_transcript.room``,
+``room_invitation.invitation``, ``room_view.appRoom``, ``room_view.invited``) never hold null: the
+key itself may be missing in all of these, so a reader needs its guard either way. The frames whose
+``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
+``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
 ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry no
-``code``, because a second name for the same answer would add nothing a client can decide on;
-the ``error`` of a ``mcp_server_test_result`` the server built from a connection test it
-carried out is that test's result, not a refusal; a type is registered once, not per direction
-of a reply.
+``code``, because a second name for the same answer would add nothing a client can decide on; the
+``error`` of a ``mcp_server_test_result`` the server built from a connection test it carried out is
+that test's result, not a refusal; a type is registered once, not per direction of a reply.
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the
@@ -255,9 +268,13 @@ SERVER_OWN_TYPES = frozenset({
 # the literals first and sorted, then the names in this tuple's order, `null` last, no duplicate
 # and never `int|float`. A nested field's value type is its shape reference instead: the shape's
 # name, an object of the shape or null, or the name followed by `[]`, a list of objects of the
-# shape; no shape is named after one of these names. scripts/wire_contract.py refuses any other
-# form and renders each into TypeScript (`str` string, `int` and `float` number, `bool` boolean,
-# `null` null, a literal itself, `list` WireValue[], `dict` and `json` WireValue).
+# shape; no shape is named after one of these names. In a shape's table one trailing `?` after the
+# whole value type (`bool?`, `str|null?`, `history_file[]?`) says that a builder may leave the
+# field out; without it every literal that builds the shape holds the key. It is no part of the
+# value type: `SHAPE_REQUIRED` below holds what it says and `PAYLOAD_SHAPE_TYPES` drops it. A
+# frame's own field takes none, because every one may be absent. scripts/wire_contract.py refuses
+# any other form and renders each into TypeScript (`str` string, `int` and `float` number, `bool`
+# boolean, `null` null, a literal itself, `list` WireValue[], `dict` and `json` WireValue).
 VALUE_TYPE_NAMES: Tuple[str, ...] = ("str", "int", "float", "bool", "list", "dict", "json", "null")
 
 _SHAPE_NAME = re.compile(r"[a-z][a-z_0-9]*")
@@ -327,7 +344,8 @@ SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = _fields(SERVER_OWN_PAYLOAD_
 # vaf/core/progress.py), and `PAYLOAD_SHAPE_TYPES` below is the union of the two. A shape is
 # an object whose keys are at most these. A shape name follows the type names' rule
 # (`[a-z][a-z_0-9]*`), a field the fields' rule. A nested field holds a shape reference (its
-# value type, above). Passed on as their source holds them, uncoerced: a transcript element's
+# value type, above), and a field some builder of its shape leaves out ends in `?`. Passed on as
+# their source holds them, uncoerced: a transcript element's
 # `content`, `timestamp`, `kind`, `toolName`, `toolId` and `toolStatus` and an image's `name`
 # (the stored message and its metadata), the room's `createdAt` (its manifest), a member's
 # `label` (its own file) and a Veyllo App line's `seconds` (the stored task result); each is
@@ -345,38 +363,36 @@ SERVER_OWN_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
         # message (`_stored_entry`), a round of a turn stored per round (`_round_entry`) or a
         # message the store does not hold yet (`_prompt_entry`). `files` is attached to an
         # answer afterwards (`_attach_created_files`), and the live record stamps a prompt's
-        # `turnId` (`LiveViewLedger.set_prompt`). Every key but `role`, `content` and
-        # `timestamp` is set only when it applies.
-        "history_message": {"content": "str", "files": "history_file[]",
-                            "images": "history_image[]", "kind": "str", "role": "str",
-                            "round": "int", "roundAnswer": "bool", "timestamp": "str",
-                            "toolId": "str", "toolName": "str", "toolStatus": "str",
-                            "turnId": "str"},
+        # `turnId` (`LiveViewLedger.set_prompt`).
+        "history_message": {"content": "str", "files": "history_file[]?",
+                            "images": "history_image[]?", "kind": "str?", "role": "str",
+                            "round": "int?", "roundAnswer": "bool?", "timestamp": "str",
+                            "toolId": "str?", "toolName": "str?", "toolStatus": "str?",
+                            "turnId": "str?"},
         # A user message's image as the chat shows it (`_projected_image`).
         "history_image": {"name": "str", "url": "str"},
-        # A file the chat announced, as the chip on its answer (`_file_chip`); `purpose` and
-        # `toolId` only when the file has them.
-        "history_file": {"name": "str", "path": "str", "purpose": "str", "toolId": "str"},
+        # A file the chat announced, as the chip on its answer (`_file_chip`).
+        "history_file": {"name": "str", "path": "str", "purpose": "str?", "toolId": "str?"},
         # The room object of `room_transcript`: the member view (`_send_room_transcript`), the
         # door (`_room_door_payload`, with `invited`) and the Veyllo App room (`view` in
         # vaf/core/app_link/room.py, with `appRoom`). `roomId` is the room's own id, data and no
         # stamp (ROUTING_KEYS). `role` is null in the view that answers the closing of a room,
         # which has left the viewer's room rows; `me` only when, in addition, the viewer's handle
         # cannot be derived.
-        "room_view": {"agentMode": "str", "agentPeer": "str", "agentWorkers": "room_worker[]",
-                      "appRoom": "app_room_state", "canInvite": "bool", "canManage": "bool",
-                      "closed": "bool", "createdAt": "float", "id": "str",
-                      "invitations": "room_invitation_entry[]", "invited": "room_invited",
+        "room_view": {"agentMode": "str?", "agentPeer": "str?", "agentWorkers": "room_worker[]?",
+                      "appRoom": "app_room_state?", "canInvite": "bool", "canManage": "bool",
+                      "closed": "bool", "createdAt": "float?", "id": "str",
+                      "invitations": "room_invitation_entry[]?", "invited": "room_invited?",
                       "me": "str|null", "members": "int", "members_list": "room_member[]",
-                      "mission": "str", "readPositions": "room_read_position[]",
-                      "role": "str|null", "roomId": "str", "roomKind": "str", "shared": "bool",
-                      "tasks": "room_task[]", "title": "str", "topic": "str",
-                      "typing": "room_typing[]", "votes": "room_vote[]"},
+                      "mission": "str?", "readPositions": "room_read_position[]?",
+                      "role": "str|null?", "roomId": "str", "roomKind": "str", "shared": "bool?",
+                      "tasks": "room_task[]?", "title": "str", "topic": "str?",
+                      "typing": "room_typing[]?", "votes": "room_vote[]?"},
         # One member, as the three room views list them; the door and the Veyllo App room only
         # name, label and role (and the app room the kind).
-        "room_member": {"can": "json", "card": "json", "kind": "str", "label": "str",
-                        "lease": "float", "partner": "str", "partnerLabel": "str",
-                        "peer": "str", "protected": "bool", "role": "str", "stale": "bool"},
+        "room_member": {"can": "json?", "card": "json?", "kind": "str?", "label": "str",
+                        "lease": "float?", "partner": "str?", "partnerLabel": "str?",
+                        "peer": "str", "protected": "bool?", "role": "str", "stale": "bool?"},
         # The invitation an invitee's door shows (`_room_door_payload`).
         "room_invited": {"by": "str", "expiresAt": "float", "invitationId": "str"},
         # Who is composing (`derive_room_presence`, and the Veyllo App room's turn).
@@ -409,15 +425,13 @@ SERVER_OWN_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
                            "devices": "int", "handle": "str", "reason": "str",
                            "sessions": "json"},
         # One line of a room: an agent room's line (the member view) or a line of the Veyllo App
-        # room (`_line` in vaf/core/app_link/room.py, `resent` written by its `_build`). Every
-        # key but `id`, `peer`, `label`, `role`, `kind`, `text`, `ts` and `to` is set only where
-        # it applies.
-        "room_line": {"code": "str", "device": "str", "files": "json", "id": "str",
-                      "kind": "str", "label": "str", "lamport": "int", "msg": "str",
-                      "peer": "str", "pending": "bool", "reason": "str", "reply_to": "str",
-                      "resend_of": "str", "resent": "bool", "role": "str", "seconds": "int",
-                      "state": "str", "text": "str", "to": "json", "toLabel": "str",
-                      "ts": "float", "verdict": "str"},
+        # room (`_line` in vaf/core/app_link/room.py, `resent` written by its `_build`).
+        "room_line": {"code": "str?", "device": "str?", "files": "json?", "id": "str",
+                      "kind": "str", "label": "str", "lamport": "int?", "msg": "str?",
+                      "peer": "str", "pending": "bool?", "reason": "str?", "reply_to": "str?",
+                      "resend_of": "str?", "resent": "bool?", "role": "str", "seconds": "int?",
+                      "state": "str?", "text": "str", "to": "json", "toLabel": "str?",
+                      "ts": "float", "verdict": "str?"},
         # One account a member could invite (`_room_invite_candidates`).
         "room_invite_account": {"expiresAt": "float", "online": "bool", "state": "str",
                                 "username": "str"},
@@ -431,10 +445,21 @@ SERVER_OWN_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
     }.items()
 })
 
-# Every declared shape, the framework's and the server's own, each value its declaration's own
-# map (the two key sets are disjoint).
-PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+# Every declared shape, the framework's and the server's own (the two key sets are disjoint), as
+# declared: a field's value type with its `?`, if it has one.
+_DECLARED_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = {
     **VAF_LIVE_VIEW_SHAPE_TYPES, **SERVER_OWN_SHAPE_TYPES,
+}
+# The same shapes with every field's plain value type. The `?` is resolved here, once, so no
+# reader of a value type meets it; one `?` only, so a second one stays and is refused.
+PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    shape: MappingProxyType({field: token.removesuffix("?") for field, token in types.items()})
+    for shape, types in _DECLARED_SHAPE_TYPES.items()
+})
+# The fields every object of a shape carries: shape -> its fields without the `?`.
+SHAPE_REQUIRED: Mapping[str, frozenset] = MappingProxyType({
+    shape: frozenset(field for field, token in types.items() if not token.endswith("?"))
+    for shape, types in _DECLARED_SHAPE_TYPES.items()
 })
 PAYLOAD_SHAPES: Mapping[str, frozenset] = _fields(PAYLOAD_SHAPE_TYPES)
 

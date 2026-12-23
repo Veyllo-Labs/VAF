@@ -43,12 +43,17 @@ The table, in one place:
   the TypeScript, where the web UI's state types are checked against it and the frame type of
   its /ws listeners (``ServerFrame``) is built from it, and recorded in the snapshot, so a
   removed field is a break by the version rule and is reported as one.
-* ``PAYLOAD_SHAPES`` and ``PAYLOAD_NESTED``: the declared nested objects of those frames. A
-  shape is the field set of one object, by shape name (``chat_wait_place``, the place of a
-  queued chat turn); the nesting names the frame field that holds an object of that shape or
-  null (``history_update.chatWait``). Recorded in the snapshot (``payload_shapes``,
-  ``payload_nested``), so a removed nested field is a break too, and generated into the
-  TypeScript, where a /ws listener's frame type gives a nested field its shape or null.
+* ``PAYLOAD_SHAPES``, ``PAYLOAD_NESTED`` and ``SHAPE_NESTED``: the declared nested objects of
+  those frames. A shape is the field set of one object, by shape name (``chat_wait_place``,
+  the place of a queued chat turn; ``history_message``, one element of a chat's transcript,
+  with its ``history_image`` and ``history_file`` lists). A nesting names the frame field
+  (``PAYLOAD_NESTED``) or the shape's field (``SHAPE_NESTED``) that holds a shape reference:
+  ``<shape>``, an object of the shape or null (``history_update.chatWait``), or
+  ``<shape>[]``, a list of objects of the shape (``history_update.messages``,
+  ``history_message.images``). Recorded in the snapshot (``payload_shapes``,
+  ``payload_nested``, ``shape_nested``), so a removed nested field or a changed container is a
+  break too, and generated into the TypeScript, where a /ws listener's frame type gives a
+  nested field its shape, its list or null.
 * ``ROUTING_KEYS``: the stamps the web interface and the server write into a frame beside its
   payload, the chat (``sessionId``) and the room (``roomId``) it belongs to. Recorded in the
   snapshot (``routing_keys``), so a removed one is a break, and generated into the
@@ -69,23 +74,30 @@ docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 Named boundaries: the payload fields of a type (``PAYLOAD_FIELDS``) are declared only for the
 frames a page rebuilds field by field whose producers build literal payloads, or spread the
 result of a builder the guard follows (``_wait_place`` and ``_session_activity`` in
-web_server.py), and, as speaker words, for ``new_log``; every other type's fields are
-described in the doc. Of the nested objects only ``history_update.chatWait`` is declared: the
-elements of ``history_update.messages`` and the nested shapes of the room frames are built by
-writers that copy or merge dicts (``dict(entry)``, ``setdefault``, a computed key), whose keys
-a guard cannot read. A framework live view's nested shapes, once declared, sit beside
+web_server.py), and, as speaker words, for ``new_log``; every other type's fields are described
+in the doc. The nested objects of ``history_update`` are declared: ``chatWait``, and the
+elements of ``messages`` with their images and files, each built by one builder in
+web_server.py (``_stored_entry``, ``_round_entry`` and ``_prompt_entry`` for an element,
+``_projected_image`` for an image, ``_file_chip`` for a file) that
+tests/test_frame_payload_fields.py reads. Of the nested objects only the room frames' shapes
+are left: they are built by writers that copy or merge dicts, whose keys a guard cannot read.
+The transcript element is the harness's display projection of the framework's stored
+``vaf.core.session.Message`` (renamed tool fields, the turn id and the images lifted out of the
+metadata, the rounds laid out, the created files attached), and this one projection is its only
+one; a second surface that projects this element moves the projection into vaf/core beside
+``Message``. A framework live view's nested shapes, once declared, sit beside
 ``VAF_LIVE_VIEW_FIELDS`` in vaf/core, and ``PAYLOAD_SHAPES`` becomes a union of the two, as
-``PAYLOAD_FIELDS`` is. The value types of a field (text, number) are not declared: a keyed
-type already turns a stray or a dropped read into an error, the class these declarations
-catch; the generated frame types carry every value as ``WireValue``, so a read of a field a
-declared frame does not carry fails to compile and a value stays the reader's to check. The
-frames whose ``reason`` is already a token (``learn_denied``,
-``regenerate_refused``, ``sidebar_documents_denied``, ``document_preview_busy``,
-``tts_state``, and ``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that
-token and carry no ``code``, because a second name for the same answer would add nothing a
-client can decide on; the ``error`` of a ``mcp_server_test_result`` the server built from a
-connection test it carried out is that test's result, not a refusal; a type is registered
-once, not per direction of a reply.
+``PAYLOAD_FIELDS`` is. The value types of a field (text, number) are not declared: a keyed type
+already turns a stray or a dropped read into an error, the class these declarations catch; the
+generated frame types carry every value as ``WireValue``, so a read of a field a declared frame
+does not carry fails to compile and a value stays the reader's to check. The frames whose
+``reason`` is already a token (``learn_denied``, ``regenerate_refused``,
+``sidebar_documents_denied``, ``document_preview_busy``, ``tts_state``, and
+``voice_turn_end``/``voice_call_started``, which refuse nothing) keep that token and carry no
+``code``, because a second name for the same answer would add nothing a client can decide on;
+the ``error`` of a ``mcp_server_test_result`` the server built from a connection test it
+carried out is that test's result, not a refusal; a type is registered once, not per direction
+of a reply.
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the
@@ -203,20 +215,42 @@ SERVER_OWN_PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
 })
 
 # The fields of a declared nested object, by shape name. A shape is an object whose keys are
-# exactly these; the value of a nested field (PAYLOAD_NESTED) is an object of its shape or
-# null. A shape name follows the type names' rule (`[a-z][a-z_0-9]*`), a field the fields'
-# rule. A list-valued nested field gets its container (one object or a list of them) with its
-# first instance.
+# at most these. A shape name follows the type names' rule (`[a-z][a-z_0-9]*`), a field the
+# fields' rule. A nested field (PAYLOAD_NESTED, SHAPE_NESTED) holds a shape reference: the
+# shape's name, an object of the shape or null, or the name followed by `[]`, a list of
+# objects of the shape.
 PAYLOAD_SHAPES: Mapping[str, frozenset] = MappingProxyType({
     # The place of a chat's first queued turn as a reload or a chat switch shows it: no
     # `waited_ms`, and `more` beyond the counted places (`_session_chat_wait`).
     "chat_wait_place": frozenset({"eta_ms", "more", "position"}),
+    # One element of a chat's transcript (`_history_projection` in web_server.py): a stored
+    # message (`_stored_entry`), a round of a turn stored per round (`_round_entry`) or a
+    # message the store does not hold yet (`_prompt_entry`). `files` is attached to an answer
+    # afterwards (`_attach_created_files`), and the live record stamps a prompt's `turnId`
+    # (`LiveViewLedger.set_prompt`). Every key but `role`, `content` and `timestamp` is set
+    # only when it applies.
+    "history_message": frozenset({"content", "files", "images", "kind", "role", "round",
+                                  "roundAnswer", "timestamp", "toolId", "toolName",
+                                  "toolStatus", "turnId"}),
+    # A user message's image as the chat shows it (`_projected_image`).
+    "history_image": frozenset({"name", "url"}),
+    # A file the chat announced, as the chip on its answer (`_file_chip`); `purpose` and
+    # `toolId` only when the file has them.
+    "history_file": frozenset({"name", "path", "purpose", "toolId"}),
 })
 
-# The nested fields of a declared frame: type -> field -> shape. The field is one of the
-# type's declared fields (PAYLOAD_FIELDS), the shape one of PAYLOAD_SHAPES.
+# The nested fields of a declared frame: type -> field -> shape reference. The field is one of
+# the type's declared fields (PAYLOAD_FIELDS), the reference names one of PAYLOAD_SHAPES.
 PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
-    "history_update": MappingProxyType({"chatWait": "chat_wait_place"}),
+    "history_update": MappingProxyType({"chatWait": "chat_wait_place",
+                                        "messages": "history_message[]"}),
+})
+
+# The nested fields of a declared shape: shape -> field -> shape reference, read like
+# PAYLOAD_NESTED. The field is one of the shape's fields (PAYLOAD_SHAPES).
+SHAPE_NESTED: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    "history_message": MappingProxyType({"files": "history_file[]",
+                                         "images": "history_image[]"}),
 })
 
 # The routing stamps the web interface and the server write into a frame beside its payload:

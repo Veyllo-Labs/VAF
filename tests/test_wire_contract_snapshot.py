@@ -778,21 +778,27 @@ def test_the_snapshot_carries_the_declared_fields(built):
     payload names and none of the live-view-only names they replaced; so are the declared
     nested objects and the routing keys, and the TypeScript builds the listeners' frame type
     from them. MUTATIONS: hand-edit one field out of ws_types.json - red; hand-delete `more`
-    from its payload_shapes - red; hand-delete `sessionId` from its routing_keys - red; render
-    the shape fields unsorted and write the file alike (the byte comparison stays green) -
-    red."""
+    from its payload_shapes - red; hand-delete `images` from its shape_nested - red;
+    hand-delete `sessionId` from its routing_keys - red; render the shape fields unsorted and
+    write the file alike (the byte comparison stays green) - red; render SHAPE_NESTED unsorted
+    and write the file alike - red."""
     from vaf.harness.ws_protocol import (PAYLOAD_FIELDS, PAYLOAD_NESTED, PAYLOAD_SHAPES,
-                                         ROUTING_KEYS)
+                                         ROUTING_KEYS, SHAPE_NESTED)
     expected = {kind: sorted(fields) for kind, fields in sorted(PAYLOAD_FIELDS.items())}
     assert built[wire.REGISTRY]["payload_fields"] == expected
     assert built["ws_types.json"]["payload_fields"] == expected
     assert _committed("ws_types.json")["payload_fields"] == expected
     shapes = {shape: sorted(fields) for shape, fields in sorted(PAYLOAD_SHAPES.items())}
     nested = {kind: dict(inner) for kind, inner in sorted(PAYLOAD_NESTED.items())}
-    assert shapes and nested, "anchor lost: the registry declares no nested object"
+    shape_nested = {shape: dict(inner) for shape, inner in sorted(SHAPE_NESTED.items())}
+    assert shapes and nested and shape_nested, (
+        "anchor lost: the registry declares no nested object or no shape nesting")
+    assert any(ref.endswith("[]") for inner in nested.values() for ref in inner.values()), (
+        "anchor lost: the registry nests no list")
     for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
         assert source["payload_shapes"] == shapes
         assert source["payload_nested"] == nested
+        assert source["shape_nested"] == shape_nested
     text = TS_FILE.read_text(encoding="ascii")
     assert "export const PAYLOAD_FIELDS = {" in text
     for line in ("export type PayloadType = keyof typeof PAYLOAD_FIELDS;",
@@ -824,8 +830,26 @@ def test_the_snapshot_carries_the_declared_fields(built):
                                                      for field, shape in sorted(inner.items()))
                       + "    },\n" for kind, inner in nested.items())
             + "} as const;\n") in text
+    assert ("} as const;\nexport const SHAPE_NESTED = {\n"
+            + "".join(f"    {shape}: {{\n" + "".join(f"        {field}: '{ref}',\n"
+                                                      for field, ref in sorted(inner.items()))
+                      + "    },\n" for shape, inner in shape_nested.items())
+            + "} as const;\n") in text
+    # A reference types its container: `<shape>[]` a list, `<shape>` one object or null; inside
+    # a shape a nested field may be absent.
+    for block in ("type ShapeValue<R> = R extends `${infer S}[]`\n"
+                  "    ? (S extends PayloadShape ? ShapeObject<S>[] : never)\n"
+                  "    : R extends PayloadShape ? ShapeObject<R> | null : never;\n",
+                  "export type ShapeObject<S extends PayloadShape> =\n"
+                  "    { [K in Exclude<typeof PAYLOAD_SHAPES[S][number], keyof ShapeNested<S>>]: "
+                  "WireValue }\n"
+                  "    & { [K in keyof ShapeNested<S>]?: ShapeValue<ShapeNested<S>[K]> };\n",
+                  "export type PayloadValue<T extends PayloadType, K extends PayloadField<T>> =\n"
+                  "    [NestedShape<T, K>] extends [never] ? WireValue : "
+                  "ShapeValue<NestedShape<T, K>>;\n"):
+        assert f"\n{block}" in text, block
     for line in ("export type WireValue = any;",
-                 "export type ShapeObject<S extends PayloadShape> = ",
+                 "export type ShapeObject<S extends PayloadShape> =",
                  "export type PayloadValue<T extends PayloadType, K extends PayloadField<T>> =",
                  "export type PayloadFrame<T extends PayloadType> = { type: T }",
                  "export type UndeclaredFrame = { type: Exclude<ServerFrameType, PayloadType> }",
@@ -860,16 +884,19 @@ def test_a_removed_payload_field_is_breaking():
 
 
 def test_a_removed_nested_field_is_breaking():
-    """A declared nested object is read by a client too: a removed shape field and a removed
-    or re-pointed nesting are breaks, an added one is listed. MUTATION: drop the
-    payload_shapes. branch from the breaking check - red."""
+    """A declared nested object is read by a client too: a removed shape field, a removed or
+    re-pointed nesting or shape nesting and a changed container are breaks, an added one is
+    listed. MUTATIONS: drop the payload_shapes. branch from the breaking check - red; drop the
+    shape_nested. branch - red; hand-write the legend without shape_nested - red."""
     ws = {"note": "n", "websocket_paths": ["/ws"], "client_to_server": ["a"],
           "server_to_client": {"handled_by_the_web_ui": ["s"], "handled_without_a_sender": [],
                                "sent_without_a_handler": []},
           "protocol_version": 1, "error_codes": ["access_denied"],
           "payload_fields": {"history_update": ["chatWait", "messages"]},
           "payload_shapes": {"chat_wait_place": ["eta_ms", "more", "position"]},
-          "payload_nested": {"history_update": {"chatWait": "chat_wait_place"}}}
+          "payload_nested": {"history_update": {"chatWait": "chat_wait_place"}},
+          "shape_nested": {"history_message": {"files": "history_file[]",
+                                               "images": "history_image[]"}}}
     field = wire.describe_drift("ws_types.json", ws, {
         **ws, "payload_shapes": {"chat_wait_place": ["eta_ms", "position"]}})
     assert field.startswith("BREAKING: ") and "payload_shapes.chat_wait_place: removed more" in field
@@ -889,13 +916,36 @@ def test_a_removed_nested_field_is_breaking():
                                  "chat_wait": {"place": "chat_wait_place"}}})
     assert not added_nesting.startswith("BREAKING") and (
         "payload_nested.chat_wait: added place:chat_wait_place" in added_nesting)
-    for name in ("payload_shapes.<shape>", "payload_nested.<type>", "field:shape"):
+    container = wire.describe_drift("ws_types.json", ws, {
+        **ws, "payload_nested": {"history_update": {"chatWait": "chat_wait_place[]"}}})
+    assert container.startswith("BREAKING: ") and (
+        "payload_nested.history_update: removed chatWait:chat_wait_place" in container) and (
+        "payload_nested.history_update: added chatWait:chat_wait_place[]" in container)
+    shape_gone = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_nested": {"history_message": {"files": "history_file[]"}}})
+    assert shape_gone.startswith("BREAKING: ") and (
+        "shape_nested.history_message: removed images:history_image[]" in shape_gone)
+    shape_container = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_nested": {"history_message": {"files": "history_file",
+                                                   "images": "history_image[]"}}})
+    assert shape_container.startswith("BREAKING: ") and (
+        "shape_nested.history_message: added files:history_file" in shape_container)
+    shape_added = wire.describe_drift("ws_types.json", ws, {
+        **ws, "shape_nested": {"history_message": {"files": "history_file[]",
+                                                   "images": "history_image[]"},
+                               "history_file": {"parts": "history_file[]"}}})
+    assert not shape_added.startswith("BREAKING") and (
+        "shape_nested.history_file: added parts:history_file[]" in shape_added)
+    for name in ("payload_shapes.<shape>", "payload_nested.<type>", "field:shape",
+                 "field:shape[]", "shape_nested.<shape>"):
         assert name in wire.WS_LEGEND, (
             f"WS_LEGEND (scripts/wire_contract.py) does not explain {name!r}; add one line for it "
             "to the legend, so a reader of the drift text knows what the list holds")
-    assert "payload_shapes" in wire.NOTE and "payload_nested" in wire.NOTE, (
-        "NOTE (scripts/wire_contract.py) does not name payload_shapes and payload_nested; say "
-        "there that both are the registry's declared nested objects")
+    for name in ("payload_shapes", "payload_nested", "shape_nested"):
+        assert name in wire.NOTE, (
+            f"NOTE (scripts/wire_contract.py) does not name {name}; say there that "
+            "payload_shapes, payload_nested and shape_nested are the registry's declared "
+            "nested objects")
 
 
 def test_a_removed_routing_key_is_breaking():
@@ -923,8 +973,12 @@ _NESTING_REGISTRY = {"protocol_version": 1, "client_types": ["chat"],
                      "server_types": ["error", "history_update"], "error_codes": [],
                      "step_list_source_words": ["System"],
                      "payload_fields": {"history_update": ["chatWait", "messages"]},
-                     "payload_shapes": {"chat_wait_place": ["eta_ms", "more", "position"]},
-                     "payload_nested": {"history_update": {"chatWait": "chat_wait_place"}},
+                     "payload_shapes": {"chat_wait_place": ["eta_ms", "more", "position"],
+                                        "history_message": ["files", "role"],
+                                        "history_file": ["path"]},
+                     "payload_nested": {"history_update": {"chatWait": "chat_wait_place",
+                                                           "messages": "history_message[]"}},
+                     "shape_nested": {"history_message": {"files": "history_file[]"}},
                      "routing_keys": ["roomId", "sessionId"]}
 
 
@@ -939,15 +993,32 @@ _NESTING_REGISTRY = {"protocol_version": 1, "client_types": ["chat"],
     ({"payload_nested": {"history_update": {"place": "chat_wait_place"}}},
      "does not declare that field"),
     ({"payload_nested": {"history_update": {"chatWait": "other_place"}}}, "no declared shape"),
+    ({"payload_nested": {"history_update": {"messages": "other_place[]"}}},
+     "no declared shape"),
+    ({"payload_nested": {"history_update": {"messages": "history_message[][]"}}},
+     "no shape reference"),
+    ({"payload_nested": {"history_update": {"messages": "Hist[]"}}}, "no shape reference"),
+    ({"payload_nested": {"history_update": {"messages": ["history_message"]}}},
+     "no shape reference"),
+    ({"shape_nested": {"no_shape": {"files": "history_file[]"}}},
+     "nests a field in the shape 'no_shape'"),
+    ({"shape_nested": {"history_message": {"parts": "history_file[]"}}},
+     "in the shape history_message, which does not declare"),
+    ({"shape_nested": {"history_message": {"files": "history_file[][]"}}}, "no shape reference"),
+    ({"shape_nested": {"history_message": {"files": "other_file[]"}}}, "no declared shape"),
     ({"routing_keys": ["roomId", "session-id"]}, "routing key"),
     ({"routing_keys": ["roomId", 7]}, "routing key"),
 ], ids=["shape_name", "shape_underscore", "shape_field", "shape_field_type", "nesting_type",
-        "nesting_field", "nesting_shape", "routing_key", "routing_key_type"])
+        "nesting_field", "nesting_shape", "nesting_list_shape", "nesting_double_list",
+        "nesting_bad_name", "nesting_not_text", "shape_nesting_owner", "shape_nesting_field",
+        "shape_nesting_reference", "shape_nesting_shape", "routing_key", "routing_key_type"])
 def test_the_typescript_refuses_a_nesting_it_cannot_carry(change, match):
     """A shape name is written as a bare object key, a shape field and a routing key into a
     string and a mapped type, and a nesting is resolved through PAYLOAD_FIELDS and
-    PAYLOAD_SHAPES: one that names a type, a field or a shape they lack would type nothing.
-    The valid registry renders. MUTATION: drop each check in render_ts - red."""
+    PAYLOAD_SHAPES, a shape nesting through PAYLOAD_SHAPES, and a reference's container is read
+    off its text: one that names a type, a field or a shape they lack, or a reference that is
+    neither `<shape>` nor `<shape>[]`, would type nothing. The valid registry renders.
+    MUTATION: drop each check in render_ts - red."""
     wire.render_ts(_NESTING_REGISTRY)
     with pytest.raises(wire.ExtractorError, match=match):
         wire.render_ts({**_NESTING_REGISTRY, **change})

@@ -127,7 +127,7 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes and payload_nested (their declared nested objects) and routing_keys (the stamps that route a frame to its chat or room) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects) and routing_keys (the stamps that route a frame to its chat or room) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",
@@ -316,7 +316,8 @@
  },
  "payload_nested": {
   "history_update": {
-   "chatWait": "chat_wait_place"
+   "chatWait": "chat_wait_place",
+   "messages": "history_message[]"
   }
  },
  "payload_shapes": {
@@ -324,6 +325,30 @@
    "eta_ms",
    "more",
    "position"
+  ],
+  "history_file": [
+   "name",
+   "path",
+   "purpose",
+   "toolId"
+  ],
+  "history_image": [
+   "name",
+   "url"
+  ],
+  "history_message": [
+   "content",
+   "files",
+   "images",
+   "kind",
+   "role",
+   "round",
+   "roundAnswer",
+   "timestamp",
+   "toolId",
+   "toolName",
+   "toolStatus",
+   "turnId"
   ]
  },
  "protocol_version": 1,
@@ -623,6 +648,12 @@
    "thinking_workspace_handoffs_list",
    "voice_call_ended"
   ]
+ },
+ "shape_nested": {
+  "history_message": {
+   "files": "history_file[]",
+   "images": "history_image[]"
+  }
  },
  "websocket_paths": [
   "/api/app-link",

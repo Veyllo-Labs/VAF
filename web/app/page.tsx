@@ -7466,8 +7466,8 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'history_update') {
                     // The fields are declared in vaf/harness/ws_protocol.py (SERVER_OWN_PAYLOAD_FIELDS, and
-                    // PAYLOAD_SHAPES for chatWait); tests/test_frame_payload_fields.py fails when one is not
-                    // read here.
+                    // PAYLOAD_SHAPES for chatWait and the messages); tests/test_frame_payload_fields.py fails
+                    // when one is not read here.
                     const prevSessionId = currentSessionIdRef.current;
                     // The connect-time auto-load is the server's pick (the newest chat). A view
                     // that already shows a chat - a reconnect - keeps it and asks for it again,
@@ -7540,9 +7540,9 @@ function VAFDashboardContent() {
                     // Parse server messages and preserve server order (index) so sort is stable.
                     // Rebuilt field by field in ONE helper (historyMessage), which also carries
                     // the answer's turn and its stored files.
-                    const serverMsgs: Array<Message & { _order: number }> = data.messages
-                        .filter((m: any) => m.role !== 'system') // Hide raw system prompts from server (we have better local logs)
-                        .map((m: any, idx: number) => historyMessage(m, idx, Date.now()) as Message & { _order: number });
+                    const serverMsgs: Array<Message & { _order: number }> = (data.messages ?? [])
+                        .filter((m) => m.role !== 'system') // Hide raw system prompts from server (we have better local logs)
+                        .map((m, idx: number) => historyMessage(m, idx, Date.now()) as Message & { _order: number });
 
                     // Best practice for reload/network stability:
                     // When no generation is active, treat backend history as source of truth.

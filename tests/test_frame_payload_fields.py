@@ -19,18 +19,21 @@ literal payloads:
   `maintenance_progress`, `workflow_run_state`, `workflow_error`, the four waiting places
   `chat_wait`, `stt_wait`, `voice_call_wait` and `document_preview_wait`, and
   `history_update`;
-- the nested objects, `PAYLOAD_SHAPES` and `PAYLOAD_NESTED` beside them: `history_update`'s
-  `chatWait`, of the shape `chat_wait_place`.
-
-Every copy is pinned to the declaration: the producers' literals with the builders they spread
-(`_SPREAD_BUILDERS`), the builder of each nested shape, the reader branch's reads (both ways,
-nested reads included, in the one /ws listener that handles the type), the page's maintenance
+- the nested objects, `PAYLOAD_SHAPES`, `PAYLOAD_NESTED` and `SHAPE_NESTED` beside them:
+  `history_update`'s `chatWait`, of the shape `chat_wait_place`, and its `messages`, a list of
+  `history_message` (a chat's transcript elements), each with its lists of `history_image` and
+  `history_file`.
+ Every copy is pinned to the declaration: the producers' literals with the builders they spread
+(`_SPREAD_BUILDERS`), the builder of each nested shape and of each list of one, the functions
+that lay out a chat's transcript (which build no element of their own), the live record's
+prompts, the reader branch's reads (both ways, nested reads included, in the one /ws listener
+that handles the type), the page's element rebuild (`historyMessage`), the page's maintenance
 banner type, the registry's union, the web listener's required fields, the terminal's gate
-screen and history reader, and the canonical doc row. The calls a payload reaches the port
-through are pinned too: the port's own `publish` and `announce_to_account`, or a wrapper that
-passes its `data` on unchanged (`_PASS_THROUGH`), so a wrapper cannot add a key the scan of
-its call sites does not see. The waiting places' sender hands its frame builder's payload on
-unchanged.
+screen, history reader and transcript replay, and the canonical doc row. The calls a payload
+reaches the port through are pinned too: the port's own `publish` and `announce_to_account`, or
+a wrapper that passes its `data` on unchanged (`_PASS_THROUGH`), so a wrapper cannot add a key
+the scan of its call sites does not see. The waiting places' sender hands its frame builder's
+payload on unchanged.
 """
 import ast
 import functools
@@ -41,11 +44,13 @@ from pathlib import Path
 
 import pytest
 
-from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _code_text, _module_def,
-                          _nested_reads_of, _nested_unreadable_of, _trees, followed_builders,
-                          frame_producers, nested_sources, page_nested_reads,
+from _page_frames import (PAGE, PAGE_EXTRAS, PAGE_UNREAD, _bound_builder, _code_text,
+                          _module_def, _nested_reads_of, _nested_unreadable_of, _trees,
+                          followed_builders, frame_producers, function_reads,
+                          function_unreadable, nested_sources, page_nested_reads,
                           page_nested_unreadable, page_reads, page_unreadable, producer_callees,
-                          reader, shape_builder_keys)
+                          reader, shape_builder_keys, shape_builder_literals,
+                          shape_builder_sources)
 from vaf.core.agent_events import UI_EVENT_TYPES, VAF_EVENT_FIELDS
 from vaf.core.progress import VAF_LIVE_VIEW_FIELDS, VAF_LIVE_VIEW_TYPES
 from vaf.harness import ws_protocol
@@ -55,6 +60,8 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT_BRIDGE = ROOT / "vaf" / "cli" / "tui_app" / "agent_bridge.py"
 SERVICE_BRIDGE = ROOT / "vaf" / "cli" / "tui_app" / "service_bridge.py"
 WEB_SERVER = "vaf/harness/web_server.py"
+LIVE_VIEW = "vaf/harness/live_view.py"
+LIVE_VIEW_TS = ROOT / "web" / "components" / "chat" / "liveView.ts"
 EMBEDDING_DOC = ROOT / "docs" / "EMBEDDING.md"
 OBSERVABILITY_DOC = ROOT / "docs" / "OBSERVABILITY.md"
 FLOW_DOC = ROOT / "docs" / "web-ui" / "WEBUI_WEBSOCKET_FLOW.md"
@@ -85,9 +92,25 @@ _SERVER_OWN = {
     "history_update": {"autoLoad", "chatWait", "currentStatus", "isActive", "live", "messages"},
 }
 _DECLARED = {**_EVENTS, **_SERVER_OWN}
-# The nested objects, literal for the same reason: shape -> fields, and type -> field -> shape.
-_SHAPES = {"chat_wait_place": {"eta_ms", "more", "position"}}
-_NESTED = {"history_update": {"chatWait": "chat_wait_place"}}
+# The nested objects, literal for the same reason: shape -> fields, type -> field -> shape
+# reference, and shape -> field -> shape reference.
+_SHAPES = {
+    "chat_wait_place": {"eta_ms", "more", "position"},
+    "history_message": {"content", "files", "images", "kind", "role", "round", "roundAnswer",
+                        "timestamp", "toolId", "toolName", "toolStatus", "turnId"},
+    "history_image": {"name", "url"},
+    "history_file": {"name", "path", "purpose", "toolId"},
+}
+_NESTED = {"history_update": {"chatWait": "chat_wait_place", "messages": "history_message[]"}}
+_SHAPE_NESTED = {"history_message": {"files": "history_file[]", "images": "history_image[]"}}
+# The keys every object of a shape carries, whichever builder made it: each returned literal
+# holds them itself.
+_ALWAYS = {
+    "chat_wait_place": {"eta_ms", "more", "position"},
+    "history_message": {"content", "role", "timestamp"},
+    "history_image": {"name", "url"},
+    "history_file": {"name", "path"},
+}
 
 # The builders whose `**` spread the producer scan follows into their dict-literal returns:
 # the waiting places' one projection of `vaf.WaitInfo`, and the activity fields every
@@ -98,7 +121,23 @@ _SPREAD_BUILDERS = frozenset({
     (WEB_SERVER, "_session_activity"),
 })
 # The builders of each nested shape: every value of a nested field is a call of one of them.
-_SHAPE_BUILDERS = {"chat_wait_place": {(WEB_SERVER, "_session_chat_wait")}}
+_SHAPE_BUILDERS = {
+    "chat_wait_place": {(WEB_SERVER, "_session_chat_wait")},
+    # A stored message, a round of a turn stored per round, a message the store does not hold.
+    "history_message": {(WEB_SERVER, "_stored_entry"), (WEB_SERVER, "_round_entry"),
+                        (WEB_SERVER, "_prompt_entry")},
+    "history_image": {(WEB_SERVER, "_projected_image")},
+    "history_file": {(WEB_SERVER, "_file_chip")},
+}
+# The keys written into an object of a shape after its builder made it, each by its one writer:
+# an answer's files (pinned by test_the_history_list_functions_build_no_element_of_their_own)
+# and a prompt's turn (pinned by test_the_prompts_keep_their_shape).
+_SHAPE_WRITERS = {"history_message": {"files": (WEB_SERVER, "_attach_created_files"),
+                                      "turnId": (LIVE_VIEW, "set_prompt")}}
+# The one builder of a list of a shape (`<shape>[]`): every value of a list field is a call of
+# it (a frame may also send `[]`).
+_LIST_BUILDERS = {"history_message": (WEB_SERVER, "_history_projection"),
+                  "history_image": (WEB_SERVER, "_projected_images")}
 
 # The calls that name a declared type with no payload after them, each with why it builds none.
 _NOT_PRODUCERS = frozenset({
@@ -438,27 +477,51 @@ _SHAPE_NAME = re.compile(r"[a-z][a-z_0-9]*")
 _FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
+_REFERENCE = re.compile(r"([a-z][a-z_0-9]*)(\[\])?")
+
+
+def _referenced(ref: str) -> str:
+    """The shape a reference names: `<shape>` or `<shape>[]`."""
+    match = _REFERENCE.fullmatch(ref) if isinstance(ref, str) else None
+    assert match is not None, f"{ref!r} is no shape reference (<shape> or <shape>[])"
+    return match.group(1)
+
+
 def test_the_declared_shapes_and_nesting() -> None:
     """The nested tables are read-only at both levels, equal the literal tables here, nest
-    only declared fields of declared types, use every shape, follow the generator's name rules
-    and hold no routing stamp. MUTATIONS: nest chatWait under chat_wait instead of
-    history_update - red; add an unused shape - red; name a shape "ChatPlace" - red."""
+    only declared fields of declared types and shapes, use every shape, follow the generator's
+    name rules and hold no routing stamp. MUTATIONS: nest chatWait under chat_wait instead of
+    history_update - red; add an unused shape - red; name a shape "ChatPlace" - red; write
+    messages as "history_message" (no `[]`) - red; nest a field the shape does not declare in
+    SHAPE_NESTED - red."""
     shapes, nested = ws_protocol.PAYLOAD_SHAPES, ws_protocol.PAYLOAD_NESTED
-    assert isinstance(shapes, types.MappingProxyType)
-    assert isinstance(nested, types.MappingProxyType)
-    assert all(isinstance(inner, types.MappingProxyType) for inner in nested.values()), (
-        "a nesting of PAYLOAD_NESTED is a plain dict; wrap it in MappingProxyType")
+    shape_nested = ws_protocol.SHAPE_NESTED
+    for table in (shapes, nested, shape_nested):
+        assert isinstance(table, types.MappingProxyType)
+    for name, table in (("PAYLOAD_NESTED", nested), ("SHAPE_NESTED", shape_nested)):
+        assert all(isinstance(inner, types.MappingProxyType) for inner in table.values()), (
+            f"a nesting of {name} is a plain dict; wrap it in MappingProxyType")
     assert all(isinstance(fields, frozenset) for fields in shapes.values())
     assert {shape: set(fields) for shape, fields in shapes.items()} == _SHAPES
     assert {kind: dict(inner) for kind, inner in nested.items()} == _NESTED
+    assert {shape: dict(inner) for shape, inner in shape_nested.items()} == _SHAPE_NESTED
     for kind, inner in nested.items():
         assert kind in ws_protocol.PAYLOAD_FIELDS, (
             f"PAYLOAD_NESTED names {kind!r}, no declared type")
-        for field, shape in inner.items():
+        for field, ref in inner.items():
             assert field in ws_protocol.PAYLOAD_FIELDS[kind], (
                 f"PAYLOAD_NESTED[{kind!r}] nests {field!r}, which is no declared field of it")
-            assert shape in shapes, f"{kind}.{field} names {shape!r}, which is no declared shape"
-    used = {shape for inner in nested.values() for shape in inner.values()}
+            assert _referenced(ref) in shapes, (
+                f"{kind}.{field} names {ref!r}, which is no declared shape")
+    for owner, inner in shape_nested.items():
+        assert owner in shapes, f"SHAPE_NESTED names {owner!r}, no declared shape"
+        for field, ref in inner.items():
+            assert field in shapes[owner], (
+                f"SHAPE_NESTED[{owner!r}] nests {field!r}, which is no field of the shape")
+            assert _referenced(ref) in shapes, (
+                f"{owner}.{field} names {ref!r}, which is no declared shape")
+    used = {_referenced(ref) for table in (nested, shape_nested) for inner in table.values()
+            for ref in inner.values()}
     assert used == set(shapes), f"shapes no nesting uses: {sorted(set(shapes) - used)}"
     for shape, fields in shapes.items():
         assert _SHAPE_NAME.fullmatch(shape), (
@@ -469,11 +532,40 @@ def test_the_declared_shapes_and_nesting() -> None:
             f"{shape} holds the routing stamps {sorted(fields & ROUTING_KEYS)}; remove them")
 
 
+def _any_def(rel: str, name: str) -> ast.AST:
+    """The one function or method named `name` anywhere in `rel`."""
+    defs = [node for node in ast.walk(_tree(rel))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name]
+    assert len(defs) == 1, f"anchor lost: {rel} has {len(defs)} `def {name}`"
+    return defs[0]
+
+
+def _key_writes(func: ast.AST) -> list:
+    """What `func` writes into a dict by key: `x["k"] = ...` stores and `x.setdefault("k",
+    ...)` calls, as `(receiver, key)`; a computed key is `(receiver, None)`."""
+    found = []
+    for node in ast.walk(func):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            key = node.slice.value if isinstance(node.slice, ast.Constant) else None
+            found.append((ast.unparse(node.value), key))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == "setdefault" and node.args):
+            key = node.args[0].value if isinstance(node.args[0], ast.Constant) else None
+            found.append((ast.unparse(node.func.value), key))
+    return found
+
+
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 def test_every_shape_builder_builds_its_fields(shape: str) -> None:
-    """The dict-literal returns of the shape's builders build exactly its fields; the other
-    returns are None. MUTATIONS: add "waited_ms" to _session_chat_wait's literal - red; a
-    decorator on _session_chat_wait - red."""
+    """The returns of the shape's builders (a dict literal, a name bound once to one and
+    stored into by literal keys only, or None) build only its fields, each returned literal
+    holds the keys every object of the shape carries (`_ALWAYS`), and the builders with the
+    writers that add a key afterwards (`_SHAPE_WRITERS`, each of which writes its key) build
+    every field. MUTATIONS: add "waited_ms" to _session_chat_wait's literal - red; a decorator
+    on _session_chat_wait - red; `entry["x"] = 1` in _stored_entry - red; store a computed
+    key in _file_chip - red (raises); drop `name` from _projected_image's first literal - red;
+    drop `files` from _SHAPE_WRITERS - red; make _attach_created_files write the chips under
+    another key - red."""
     built = set()
     for rel, name in sorted(_SHAPE_BUILDERS[shape]):
         keys, _ = shape_builder_keys(rel, name)
@@ -483,31 +575,183 @@ def test_every_shape_builder_builds_its_fields(shape: str) -> None:
             f"{rel} {name} builds {sorted(beyond)} into {shape}, which the shape does not "
             "declare; declare the field in PAYLOAD_SHAPES (vaf/harness/ws_protocol.py) and read "
             "it in the page in the same change, or drop it")
+        for literal in shape_builder_literals(rel, name):
+            short = _ALWAYS[shape] - literal
+            assert not short, (
+                f"{rel} {name} returns a {shape} whose literal lacks {sorted(short)}, which "
+                "every object of the shape carries; build them in the literal")
         built |= keys
+    for key, (rel, name) in sorted(_SHAPE_WRITERS.get(shape, {}).items()):
+        assert key in _SHAPES[shape], f"_SHAPE_WRITERS names {key!r}, no field of {shape}"
+        written = {k for _, k in _key_writes(_any_def(rel, name))}
+        assert key in written, (
+            f"{rel} {name} no longer writes {key!r} into a {shape}; adapt _SHAPE_WRITERS")
+        built.add(key)
     assert built == _SHAPES[shape], (
         f"{shape}: declared but built by no builder: {sorted(_SHAPES[shape] - built)}")
 
 
-@pytest.mark.parametrize("kind,field", sorted((kind, field) for kind, inner in _NESTED.items()
-                                              for field in inner))
-def test_the_nested_fields_come_from_their_shape_builders(kind: str, field: str) -> None:
-    """Every value of a nested field, in the type's site literals and the builders they
-    spread, is a call of a builder of its shape. MUTATION: set "chatWait": None in
-    _session_activity - red."""
-    sources = nested_sources(kind, field, _NOT_PRODUCERS, _SPREAD_BUILDERS)
-    assert sources, f"anchor lost: no producer of {kind} sets {field}"
-    shape = _NESTED[kind][field]
-    wrong = sorted((where, callee) for where, callee in sources
-                   if callee not in _SHAPE_BUILDERS[shape])
+_NESTINGS = sorted([("frame", kind, field) for kind, inner in _NESTED.items() for field in inner]
+                   + [("shape", shape, field) for shape, inner in _SHAPE_NESTED.items()
+                      for field in inner])
+
+
+@pytest.mark.parametrize("table,owner,field", _NESTINGS)
+def test_the_nested_fields_come_from_their_builders(table: str, owner: str, field: str) -> None:
+    """Every value of a nested field is a call of its builder: of a builder of its shape for
+    one object (`<shape>`), of the shape's list builder for a list (`<shape>[]`; a frame may
+    send `[]` too). A frame's field is read in the type's site literals and the builders they
+    spread, a shape's field in the shape's builders; a field a writer adds afterwards
+    (`_SHAPE_WRITERS`) is set by no builder. MUTATIONS: set "chatWait": None in
+    _session_activity - red; `"messages": list(_history_projection(...))` in the forget
+    repaint - red (raises); `entry["images"] = list(meta["images"])` in _stored_entry - red
+    (raises)."""
+    ref = (_NESTED if table == "frame" else _SHAPE_NESTED)[owner][field]
+    shape, is_list = ref.removesuffix("[]"), ref.endswith("[]")
+    if table == "frame":
+        sources = nested_sources(owner, field, _NOT_PRODUCERS, _SPREAD_BUILDERS,
+                                 empty_list=is_list)
+        assert sources, f"anchor lost: no producer of {owner} sets {field}"
+    else:
+        sources = set().union(*(shape_builder_sources(rel, name, field)
+                                for rel, name in sorted(_SHAPE_BUILDERS[owner])))
+        if field in _SHAPE_WRITERS.get(owner, {}):
+            assert not sources, (
+                f"{owner}.{field} is set by {sorted(sources)}, but its writer "
+                f"{_SHAPE_WRITERS[owner][field]} adds it; set it in one place")
+            return
+        assert sources, f"anchor lost: no builder of {owner} sets {field}"
+    if is_list:
+        allowed = {_LIST_BUILDERS[shape]} | ({(WEB_SERVER, None)} if table == "frame" else set())
+    else:
+        allowed = _SHAPE_BUILDERS[shape]
+    wrong = sorted((where, callee) for where, callee in sources if callee not in allowed)
     assert not wrong, (
-        f"{kind}.{field} is made by {wrong}, no builder of {shape} "
-        f"({sorted(_SHAPE_BUILDERS[shape])}); build the object there and call that builder")
+        f"{owner}.{field} is made by {wrong}, not by {sorted(allowed, key=str)}, the builder "
+        f"of {ref}; build the value there and call that builder")
+
+
+def _body(func: ast.AST) -> list:
+    """The statements of `func` without its docstring, as source text."""
+    return [ast.unparse(node) for node in func.body
+            if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))]
+
+
+def test_the_list_builders_build_from_their_element_builders() -> None:
+    """A user message's images are the objects `_projected_image` returns, in stored order, the
+    ones it refuses (None) left out; nothing else reaches the list. The transcript's list is
+    pinned by test_the_history_list_functions_build_no_element_of_their_own. MUTATION: filter
+    with `if image` - red."""
+    images = _function(WEB_SERVER, "_projected_images")
+    assert _body(images) == ["return [image for image in map(_projected_image, images or []) "
+                             "if image is not None]"], _body(images)
+    assert set(_LIST_BUILDERS) == {"history_message", "history_image"}
+
+
+# The functions that lay out a chat's transcript from the elements the builders make, and
+# every place they put a value into a list or write a key, as written. A value from an element
+# builder is written `<builder>(...)`: its arguments are the builder's business.
+_LIST_FUNCTIONS = ("_history_projection", "_expand_turn_rounds", "_attach_created_files")
+_ELEMENT_BUILDERS = frozenset(name for shape in ("history_message", "history_file")
+                              for _, name in _SHAPE_BUILDERS[shape])
+_LIST_PUTS = {
+    "_history_projection": ["aux.append({...})", "out.append(_prompt_entry(...))",
+                            "out.append(_stored_entry(...))", "out.extend(prompts)"],
+    "_expand_turn_rounds": ["head.append(prior)", "laid_out.append(_round_entry(...))",
+                            "laid_out.extend(tools.pop(call_id, []))", "result.append(entry)",
+                            "result.extend(laid_out)", "result_aux.append(info)",
+                            "result_aux.extend(({} for _ in laid_out))",
+                            "tools.setdefault(str(prior.get('toolId')), []).append(prior)"],
+    "_attach_created_files": ["assistants.append(i)", "files.append(chip)"],
+}
+_LIST_KEY_WRITES = {
+    "_history_projection": [],
+    "_expand_turn_rounds": [("tools", None)],
+    "_attach_created_files": [("last_of_turn", None), ("out[idx]", "files")],
+}
+
+
+def _puts(func: ast.AST) -> list:
+    out = []
+    for node in ast.walk(func):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("append", "extend", "insert")):
+            continue
+        value = node.args[-1] if node.args else None
+        receiver = ast.unparse(node.func.value)
+        if isinstance(value, ast.Dict) and receiver == "aux":
+            out.append(f"{receiver}.{node.func.attr}({{...}})")
+        elif _builder_name(value) in _ELEMENT_BUILDERS:
+            out.append(f"{receiver}.{node.func.attr}({_builder_name(value)}(...))")
+        else:
+            out.append(ast.unparse(node))
+    return sorted(out)
+
+
+def _builder_name(node) -> str:
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id
+    return ""
+
+
+def test_the_history_list_functions_build_no_element_of_their_own() -> None:
+    """The functions that lay out the transcript put into its lists only what an element
+    builder made, an element they already hold, or the live record's prompts, and build no
+    object of their own: their one non-empty dict literal is the per-entry bookkeeping beside
+    the list (`aux`), they copy no dict, and the only key they write into an element is
+    `files`, a list that receives only `_file_chip`'s chips. MUTATIONS:
+    `out.append({"role": "user", "content": "x"})` in _history_projection - red;
+    `out[idx]["y"] = 1` in _attach_created_files - red; `prior["z"] = 1` in
+    _expand_turn_rounds - red; `files.append(dict(chip))` - red; `out.extend(prompts)` before
+    the thinking block - red."""
+    for name in _LIST_FUNCTIONS:
+        func = _function(WEB_SERVER, name)
+        assert _puts(func) == sorted(_LIST_PUTS[name]), (
+            f"{name} puts {_puts(func)} into its lists, expected {sorted(_LIST_PUTS[name])}: "
+            "a transcript element comes from its builder (_SHAPE_BUILDERS); build a new element "
+            "there and append that builder's call")
+        dicts = [node for node in ast.walk(func) if isinstance(node, ast.Dict) and node.keys]
+        expected = 1 if name == "_history_projection" else 0
+        assert len(dicts) == expected, (
+            f"{name} builds {[ast.unparse(d)[:60] for d in dicts]}: an element is built by its "
+            "builder only")
+        if dicts:
+            assert {k.value for k in dicts[0].keys} == {"tool_call_ids", "rounds"}, (
+                ast.unparse(dicts[0]))
+        copies = [ast.unparse(node)[:60] for node in ast.walk(func)
+                  if isinstance(node, ast.DictComp)
+                  or (_builder_name(node) == "dict")]
+        assert not copies, f"{name} copies a dict ({copies}); build the element in its builder"
+        augmented = [ast.unparse(node) for node in ast.walk(func)
+                     if isinstance(node, ast.AugAssign) and isinstance(node.op, (ast.Add,
+                                                                                ast.BitOr))]
+        assert not augmented, f"{name} grows a list or a dict in place: {augmented}"
+        writes = sorted(_key_writes(func), key=str)
+        updates = [ast.unparse(node) for node in ast.walk(func)
+                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr in ("update", "__setitem__", "__ior__")]
+        assert writes == sorted(_LIST_KEY_WRITES[name], key=str) and not updates, (
+            f"{name} writes {writes} {updates}, expected {_LIST_KEY_WRITES[name]}: an element "
+            "gets its keys from its builder")
+    attach = _function(WEB_SERVER, "_attach_created_files")
+    assert _bound_builder(attach, "chip") == "_file_chip", (
+        "the chip _attach_created_files puts on an answer is no longer bound once to "
+        "_file_chip(...)")
+    bound = [ast.unparse(node) for node in ast.walk(attach)
+             if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "files"
+                                                     for t in node.targets)]
+    assert bound == ["files = out[idx].setdefault('files', [])"], bound
+    # The prompts go last, after the thinking chat's reply, as the live chat showed them.
+    projection = _function(WEB_SERVER, "_history_projection")
+    assert _body(projection)[-2:] == ["out.extend(prompts)", "return out"], (
+        _body(projection)[-2:])
 
 
 def test_the_followed_builders_are_still_there() -> None:
     """Every pinned spread builder is followed by some declared type's scan, and every shape
-    builder still exists. MUTATION: add an unused (web_server.py, "_x") to _SPREAD_BUILDERS -
-    red; drop _session_activity from it - red (the forget repaint's spread raises)."""
+    builder, list builder and writer still exists. MUTATION: add an unused (web_server.py,
+    "_x") to _SPREAD_BUILDERS - red; drop _session_activity from it - red (the forget
+    repaint's spread raises)."""
     followed = set().union(*(followed_builders(kind, _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
                              for kind in _DECLARED))
     assert followed == set(_SPREAD_BUILDERS), (
@@ -519,6 +763,11 @@ def test_the_followed_builders_are_still_there() -> None:
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                     and node.name == name]
             assert len(defs) == 1, f"anchor lost: {rel} has {len(defs)} `def {name}` ({shape})"
+    for rel, name in sorted(_LIST_BUILDERS.values()):
+        _function(rel, name)
+    for writers in _SHAPE_WRITERS.values():
+        for rel, name in writers.values():
+            _any_def(rel, name)
 
 
 # Synthetic modules for the rule a followed builder (and a shape's builder) obeys: its name is
@@ -622,6 +871,94 @@ def test_the_wait_sender_passes_the_frame_on() -> None:
             if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))]
     assert body == ["return manager.broadcast_to_session(session_id, payload)"], (
         f"_send_chat_wait changes the chat_wait frame on its way: {body}")
+
+
+def _calls(name: str) -> list:
+    """`(file, scope, call)` of every call of `name` under vaf/, as a plain name or a method."""
+    found = []
+    for path, tree in _trees():
+        rel = path.relative_to(ROOT).as_posix()
+        parents = {child: parent for parent in ast.walk(tree)
+                   for child in ast.iter_child_nodes(parent)}
+        for node in ast.walk(tree):
+            func = getattr(node, "func", None)
+            if isinstance(node, ast.Call) and (
+                    (isinstance(func, ast.Name) and func.id == name)
+                    or (isinstance(func, ast.Attribute) and func.attr == name)):
+                scope = parents.get(node)
+                while scope is not None and not isinstance(
+                        scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope = parents.get(scope)
+                found.append((rel, scope if scope is not None else tree, node))
+    return found
+
+
+def _is_prompt(scope: ast.AST, node: ast.AST) -> bool:
+    """A `_prompt_entry(...)` call, or a name bound once in its function to one."""
+    if _builder_name(node) == "_prompt_entry":
+        return True
+    return isinstance(node, ast.Name) and _bound_builder(scope, node.id) == "_prompt_entry"
+
+
+def test_the_prompts_keep_their_shape() -> None:
+    """A prompt of a running turn reaches the transcript through the live record: it is built
+    by `_prompt_entry`, the record stores it with only its turn id (and the bookkeeping keys a
+    snapshot strips), and `_history_projection` takes it as it is. MUTATIONS:
+    `stored["owner"] = owner` in set_prompt - red; drop the `_` strip in snapshot - red; pass
+    a literal dict to the typed prompt's set_prompt - red; `_unstored_prompts` returning
+    `dict(p)` copies - red."""
+    set_prompt = _any_def(LIVE_VIEW, "set_prompt")
+    writes = sorted(k for receiver, k in _key_writes(set_prompt) if receiver == "stored")
+    assert writes == ["_expires", "_size", "turnId"], (
+        f"LiveViewLedger.set_prompt writes {writes} into the stored prompt; a prompt is a "
+        "history_message: build its fields in _prompt_entry")
+    bound = [ast.unparse(node.value) for node in ast.walk(set_prompt)
+             if isinstance(node, ast.Assign) and any(
+                 isinstance(t, ast.Name) and t.id == "stored" for t in node.targets)]
+    assert bound == ["_cap(_scrub(dict(entry), env))"], bound
+    other = [ast.unparse(node) for node in ast.walk(set_prompt)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and node.func.attr in ("update", "setdefault")
+             and ast.unparse(node.func.value) == "stored"]
+    assert not other, other
+    comps = [ast.unparse(node) for node in ast.walk(_any_def(LIVE_VIEW, "snapshot"))
+             if isinstance(node, ast.DictComp)]
+    assert comps == ["{k: v for k, v in p.items() if not k.startswith('_')}"], comps
+    entries = []
+    for rel, scope, call in _calls("set_prompt"):
+        if rel == LIVE_VIEW:
+            continue
+        entry = call.args[2] if len(call.args) > 2 else next(
+            (kw.value for kw in call.keywords if kw.arg == "entry"), None)
+        entries.append(f"{rel}:{call.lineno}")
+        assert entry is not None and _is_prompt(scope, entry), (
+            f"{rel}:{call.lineno}: set_prompt is handed {ast.unparse(entry) if entry else None}, "
+            "no _prompt_entry(...) and no name bound once to one; build the prompt there")
+    assert len(entries) >= 2, f"anchor lost: the set_prompt calls {entries}"
+    projections = []
+    for rel, scope, call in _calls("_history_projection"):
+        projections.append(f"{rel}:{call.lineno}")
+        assert not call.keywords and len(call.args) <= 3, ast.unparse(call)
+        if len(call.args) < 3:
+            continue
+        prompts = call.args[2]
+        ok = _builder_name(prompts) == "_unstored_prompts" or (
+            isinstance(prompts, ast.List) and prompts.elts
+            and all(_is_prompt(scope, elt) for elt in prompts.elts))
+        assert ok, (f"{rel}:{call.lineno}: _history_projection is handed {ast.unparse(prompts)} "
+                    "as its prompts; hand it _unstored_prompts(...) or a list of "
+                    "_prompt_entry results")
+    assert len(projections) >= 3, f"anchor lost: the _history_projection calls {projections}"
+    unstored = _function(WEB_SERVER, "_unstored_prompts")
+    returns = [node.value for node in ast.walk(unstored) if isinstance(node, ast.Return)]
+    assert len(returns) == 1 and isinstance(returns[0], ast.ListComp), (
+        [ast.unparse(r) for r in returns])
+    comp = returns[0]
+    assert (len(comp.generators) == 1 and isinstance(comp.elt, ast.Name)
+            and isinstance(comp.generators[0].target, ast.Name)
+            and comp.elt.id == comp.generators[0].target.id), (
+        f"_unstored_prompts returns {ast.unparse(comp)}: it must hand on the record's prompts "
+        "as they are")
 
 
 @pytest.mark.parametrize("kind", sorted(ws_protocol.PAYLOAD_FIELDS))
@@ -768,7 +1105,57 @@ def test_the_page_reads_only_declared_fields(kind: str) -> None:
         "in vaf/harness/ws_protocol.py) and build it, or drop the read")
 
 
-_NESTED_FIELDS = sorted((kind, field) for kind, inner in _NESTED.items() for field in inner)
+# The nestings of one object (`<shape>`): the page reads `data.<field>.<key>`. A list's elements
+# are read by the helper the page hands each one to (test_the_element_reader_reads_...).
+_NESTED_FIELDS = sorted((kind, field) for kind, inner in _NESTED.items()
+                        for field, ref in inner.items() if not ref.endswith("[]"))
+
+
+def test_the_element_reader_reads_every_message_field() -> None:
+    """The page hands each element of `history_update.messages` to `historyMessage`
+    (web/components/chat/liveView.ts), which rebuilds it field by field: it reads every field
+    of `history_message` and no other, the chip reader takes the fields of `history_file`, and
+    the image type has the keys of `history_image`. MUTATIONS: delete the `kind:` line of
+    historyMessage - red; read `m.extra` there - red; `const mm = m;` there - red; drop
+    `toolId` from historyFiles's destructuring - red."""
+    shape = _SHAPES["history_message"]
+    reads = function_reads(LIVE_VIEW_TS, "export function historyMessage(", "m")
+    assert reads == shape, (
+        f"historyMessage misses {sorted(shape - reads)} and reads {sorted(reads - shape)}: it "
+        "rebuilds a transcript element field by field, so it reads every history_message "
+        "field (PAYLOAD_SHAPES in vaf/harness/ws_protocol.py) and no other")
+    unreadable = function_unreadable(LIVE_VIEW_TS, "export function historyMessage(", "m")
+    assert not unreadable, (
+        f"historyMessage reads m in a way whose field cannot be named: {unreadable}")
+    branch = _code_text(_page_branch_text("history_update"))
+    assert branch.count("data.messages") == 1, "the history_update branch reads data.messages again"
+    assert branch.count("historyMessage(m, idx, Date.now())") == 1, (
+        "the history_update branch no longer hands each element to historyMessage")
+    files = _code_text(LIVE_VIEW_TS.read_text(encoding="utf-8").split(
+        "export function historyFiles(", 1)[1].split("\n}", 1)[0])
+    destructured = re.findall(r"const \{([^}]*)\} = f\b", files)
+    assert len(destructured) == 1, "anchor lost: historyFiles's destructuring of a file"
+    assert {n.strip() for n in destructured[0].split(",")} == _SHAPES["history_file"]
+    message_type = LIVE_VIEW_TS.read_text(encoding="utf-8").split(
+        "export type HistoryMessage = {", 1)[1].split("\n};", 1)[0]
+    images = re.findall(r"\n    images\?: \{([^}]*)\}\[\];", message_type)
+    assert len(images) == 1, "anchor lost: HistoryMessage.images"
+    assert set(re.findall(r"([A-Za-z_]\w*)\s*:", images[0])) == _SHAPES["history_image"]
+
+
+def _page_branch_text(kind: str) -> str:
+    from _page_frames import _branch_of
+    return _branch_of(kind)
+
+
+def test_every_history_update_carries_messages() -> None:
+    """The page reads `(data.messages ?? [])`: a history_update without messages would show an
+    empty chat, so every producer sends them. MUTATION: drop "messages" from the new_session
+    literal - red."""
+    sites, _ = frame_producers("history_update", _NOT_PRODUCERS, builders=_SPREAD_BUILDERS)
+    assert len(sites) >= 4, f"anchor lost: the history_update producers {sites}"
+    missing = [where for where, keys in sites if "messages" not in keys]
+    assert not missing, f"history_update without messages at {missing}"
 
 
 @pytest.mark.parametrize("kind,field", _NESTED_FIELDS)
@@ -959,6 +1346,29 @@ def test_the_terminal_history_reads_declared_fields() -> None:
     assert {"autoLoad", "messages"} <= reads, "anchor lost: the terminal's history reads"
 
 
+def test_the_terminal_reads_declared_message_fields() -> None:
+    """The attached terminal replays a chat's transcript from the history_update elements, and
+    the in-process terminal from the framework's stored `Message` objects, through one reader
+    (`AgentBridge._transcript_entries`): each field it reads is a history_message field and a
+    `Message` field. MUTATION: make it read "text" - red."""
+    import dataclasses
+
+    from vaf.core.session import Message
+
+    func = _any_def("vaf/cli/tui_app/agent_bridge.py", "_transcript_entries")
+    reads = {node.args[1].value for node in ast.walk(func)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and node.func.attr == "_message_field" and len(node.args) > 1
+             and isinstance(node.args[1], ast.Constant)}
+    assert {"role", "content", "kind", "timestamp"} <= reads, f"anchor lost: {sorted(reads)}"
+    fields = {f.name for f in dataclasses.fields(Message)}
+    stray = reads - (_SHAPES["history_message"] & fields)
+    assert not stray, (
+        f"vaf/cli/tui_app/agent_bridge.py _transcript_entries reads {sorted(stray)}, which is "
+        "not both a history_message field (PAYLOAD_SHAPES) and a Message field "
+        "(vaf/core/session.py); the two lanes hand it one or the other")
+
+
 # The canonical doc of each declared type: the file and the start of its one row or line.
 _DOC_ROWS = {
     "gate_required": (OBSERVABILITY_DOC, "| `gate_required` |"),
@@ -979,7 +1389,9 @@ _DOC_ROWS = {
     "voice_call_wait": (FLOW_DOC, "- **Live call (voice agent):**"),
 }
 # The canonical doc of each declared shape: the row of the frame that nests it.
-_SHAPE_DOC_ROWS = {"chat_wait_place": (FLOW_DOC, "- `history_update`:")}
+_SHAPE_DOC_ROWS = {shape: (FLOW_DOC, "- `history_update`:")
+                   for shape in ("chat_wait_place", "history_message", "history_image",
+                                 "history_file")}
 
 
 def test_every_declared_type_has_a_doc_row() -> None:
@@ -1008,7 +1420,8 @@ def test_the_mirror_rows_name_every_declared_field(kind: str) -> None:
 
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
 def test_the_docs_name_every_shape_field(shape: str) -> None:
-    """MUTATION: delete `more` from the history_update bullet's chatWait passage - red."""
+    """MUTATIONS: delete `more` from the history_update bullet's chatWait passage - red;
+    delete `roundAnswer` from it - red."""
     _row_names_every_field(shape, *_SHAPE_DOC_ROWS[shape], fields=_SHAPES[shape])
 
 

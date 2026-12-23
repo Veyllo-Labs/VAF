@@ -1254,7 +1254,8 @@ its maintenance banner are checked against them (`DeclaredView`): a field VAF se
 does not pass on fails the build. Every /ws listener of this UI types the frames it receives with
 the generated `ServerFrame`, checked when the UI is built, not at runtime. For a message type with
 declared payload fields, reading a field VAF does not send or a key a declared nested object does
-not have fails the build; a registered type without declared fields stays open to any read.
+not have fails the build, also for an element of a declared list (a message of a chat's history,
+and its images and files); a registered type without declared fields stays open to any read.
 Handling a message type VAF never sends fails the build for every type. Values stay untyped
 (`WireValue`).
 

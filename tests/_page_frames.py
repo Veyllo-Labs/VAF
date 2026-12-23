@@ -17,8 +17,12 @@ tests/test_frame_payload_fields.py for the other frames) share this module:
 - the producer scan, ``frame_producers``: every site under vaf/ that builds a frame of a type,
   with the keys it builds, or the site's file and line when its keys cannot be read; the `**`
   spread of a builder the guard pins is followed into that builder's returns;
-- the nested scan, ``nested_sources`` and ``shape_builder_keys``: which builder makes the value
-  of a nested field, and the keys that builder returns.
+- the nested scan, ``nested_sources``, ``shape_builder_keys`` and ``shape_builder_sources``:
+  which builder makes the value of a nested field (of a frame, or of a shape inside another
+  shape), and the keys that builder returns;
+- the element scan, ``function_reads`` and ``function_unreadable``: the reads of one function's
+  parameter, for a helper the page hands each element of a list to (``historyMessage`` in
+  web/components/chat/liveView.ts, which rebuilds one transcript element field by field).
 """
 import ast
 import functools
@@ -88,21 +92,27 @@ def _branch_of(kind: str) -> str:
 
 # An index into the frame, or into one of its fields, that a string literal follows: `data[`,
 # `data?.[`, `data.<field>[`, `data.<field>?.[` and `data['<field>'][`, also after a spread's
-# `...` (so the refusal of `...data['<field>']` can name the field).
-_INDEX_OPEN = re.compile(r"(?<![\w$])(?:(?<=\.\.\.)|(?<!\.))data\s*"
-                         r"(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*"
-                         r"|(?:\?\.)?\[\s*(['\"`])[A-Za-z_$][\w$]*\1\s*\]\s*)?"
-                         r"(?:\?\.)?\[\s*$")
+# `...` (so the refusal of `...data['<field>']` can name the field). `data` is the object's
+# name: the element scan reads a function's parameter by its own name.
+@functools.lru_cache(maxsize=None)
+def _index_open(name: str = "data") -> "re.Pattern":
+    return re.compile(r"(?<![\w$])(?:(?<=\.\.\.)|(?<!\.))" + re.escape(name) + r"\s*"
+                      r"(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*\s*"
+                      r"|(?:\?\.)?\[\s*(['\"`])[A-Za-z_$][\w$]*\1\s*\]\s*)?"
+                      r"(?:\?\.)?\[\s*$")
+
+
 _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
 
 
-def _code_text(src: str) -> str:
+def _code_text(src: str, name: str = "data") -> str:
     """The code of TypeScript text, without what only looks like a read: `//` and `/* */`
     comments are dropped, and so is the text of every string and template literal, so a field
     named in a comment, a log line or a label is no read. Kept: the expressions inside a
     template's `${...}`, which are code, and a string that is the identifier index of
-    `data['x']`, which is a read. Named boundary: a regular expression literal that holds a
-    quote, `//` or `/*` is not recognised; the branches scanned here hold none.
+    `data['x']` (or of `<name>['x']`), which is a read. Named boundary: a regular expression
+    literal that holds a quote, `//` or `/*` is not recognised; the branches scanned here hold
+    none.
 
     The stack holds one frame per open literal or template expression: ("code", depth) for
     code (depth counts the braces opened inside a `${`), ("str", quote) and ("tmpl", None)."""
@@ -131,7 +141,8 @@ def _code_text(src: str) -> str:
                     j += 1
                 end = n if end is None else end
                 body = src[i + 1:end]
-                keep = bool(_INDEX_OPEN.search("".join(out[-40:]))) and _IDENTIFIER.fullmatch(body)
+                keep = (bool(_index_open(name).search("".join(out[-40:])))
+                        and _IDENTIFIER.fullmatch(body))
                 out.append(ch + (body if keep else "") + ch)
                 i = end + 1
             elif ch == "`":
@@ -169,25 +180,62 @@ def _code_text(src: str) -> str:
 
 
 # `data.x`, `data?.x`, `data['x']` and `data?.['x']`: every spelling of one field read.
-_READ = re.compile(r"(?<![\w$.])data\s*(?:\?\.\s*|\.\s*)([A-Za-z_$][\w$]*)"
-                   r"|(?<![\w$.])data\s*(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\]")
+@functools.lru_cache(maxsize=None)
+def _read(name: str = "data") -> "re.Pattern":
+    obj = re.escape(name)
+    return re.compile(r"(?<![\w$.])" + obj + r"\s*(?:\?\.\s*|\.\s*)([A-Za-z_$][\w$]*)"
+                      r"|(?<![\w$.])" + obj
+                      + r"\s*(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\]")
+
+
 # A read whose field cannot be named: a computed index, a spread, a destructuring, and an alias
 # of the frame (`const d = data`, `d = data`), whose reads `d.x` the scan would not follow. The
 # alias's lookahead holds its own whitespace, so `data === x`, `data ? a : b` and `data\n.x`
 # after an `=` are no alias (a greedy space before the lookahead would backtrack past it).
-_UNREADABLE = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
-                         r"|\.\.\.\s*data\b|\}\s*=\s*data\b"
-                         r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*data"
-                         r"(?!\s*[\w$.?\[!=])"
-                         r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*data(?!\s*[\w$.?\[!=])")
+@functools.lru_cache(maxsize=None)
+def _unreadable(name: str = "data") -> "re.Pattern":
+    obj = re.escape(name)
+    return re.compile(r"(?<![\w$.])" + obj
+                      + r"\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
+                      r"|\.\.\.\s*" + obj + r"\b|\}\s*=\s*" + obj + r"\b"
+                      r"|(?<![\w$.])(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*(?::[^=;]+)?=\s*" + obj
+                      + r"(?!\s*[\w$.?\[!=])"
+                      r"|(?<![\w$.=!<>])[A-Za-z_$][\w$]*\s*=\s*" + obj + r"(?!\s*[\w$.?\[!=])")
 
 
-def _reads_of(text: str) -> set:
-    return {match.group(1) or match.group(3) for match in _READ.finditer(_code_text(text))}
+def _reads_of(text: str, name: str = "data") -> set:
+    return {match.group(1) or match.group(3)
+            for match in _read(name).finditer(_code_text(text, name))}
 
 
-def _unreadable_of(text: str) -> list:
-    return [match.group(0) for match in _UNREADABLE.finditer(_code_text(text))]
+def _unreadable_of(text: str, name: str = "data") -> list:
+    return [match.group(0) for match in _unreadable(name).finditer(_code_text(text, name))]
+
+
+def _function_text(path: Path, head: str) -> str:
+    """The text of the one function of `path` that starts with `head`, up to its first line
+    that starts with `}`."""
+    src = path.read_text(encoding="utf-8")
+    assert src.count(head) == 1, (
+        f"anchor lost: {path.name} has {src.count(head)} `{head}`, expected exactly one")
+    start = src.index(head)
+    end = src.find("\n}", start)
+    assert end != -1, f"anchor lost: {path.name}'s `{head}` has no closing line"
+    return src[start + len(head):end]
+
+
+def function_reads(path: Path, head: str, param: str) -> set:
+    """The fields the function starting at `head` reads of its parameter `param`: `<param>.x`,
+    `<param>?.x` and `<param>['x']`, the page scanner's rules. The same named boundary as
+    ``page_reads``: a cast, a non-null assertion and a helper the object is handed to are not
+    seen, and can only ADD a read."""
+    return _reads_of(_function_text(path, head), param)
+
+
+def function_unreadable(path: Path, head: str, param: str) -> list:
+    """The reads of `param` in the function starting at `head` whose field cannot be named: a
+    computed index, a spread, a destructuring and an alias (``page_unreadable``'s rules)."""
+    return _unreadable_of(_function_text(path, head), param)
 
 
 # What a page branch may read beside the declared fields: the routing stamps of the web
@@ -584,15 +632,20 @@ def followed_builders(kind: str, not_producers=frozenset(), files=None,
 
 
 def nested_sources(kind: str, field: str, not_producers=frozenset(),
-                   builders=frozenset()) -> frozenset:
+                   builders=frozenset(), empty_list: bool = False) -> frozenset:
     """The `(where, (file, callee))` of every value of `field` the scan of `kind` met, in the
     site literals, their stored keys and the builders they spread: the plain name whose call
-    makes that value. A value that is no call of a plain name raises with its file and line,
-    because the shape of what it makes cannot be read."""
+    makes that value. With `empty_list` (a field that holds a list, `<shape>[]`), an empty list
+    display `[]` is a source too, with the callee None: it holds no object at all. A value that
+    is no call of a plain name raises with its file and line, because the shape of what it
+    makes cannot be read."""
     values = _scan(kind, *_args(not_producers, None, builders))[4]
     found, problems = set(), []
     for where, rel, key, value in values:
         if key != field:
+            continue
+        if empty_list and isinstance(value, ast.List) and not value.elts:
+            found.add((where, (rel, None)))
             continue
         name = _builder_call(value)
         if name is None:
@@ -605,29 +658,95 @@ def nested_sources(kind: str, field: str, not_producers=frozenset(),
     return frozenset(found)
 
 
-def shape_builder_keys(rel: str, name: str) -> tuple:
-    """`(keys, returns_none)` of a shape's builder, the module-level `def <name>` of `rel`: the
-    keys of its dict-literal returns (no spread, no computed key) and whether it also returns
-    None. Any other return raises with its file and line."""
+def _bound_literal(scope: ast.AST, var: str):
+    """The dict literal a plain name is bound to in `scope`: exactly one `var = {...}` and no
+    other binding of `var` (a store into a key is no binding: ``_stored_keys`` reads it); else
+    None."""
+    bound, other = [], 0
+    for node in ast.walk(scope):
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == var
+                and isinstance(node.value, ast.Dict)):
+            bound.append(node)
+        elif isinstance(node, ast.Name) and node.id == var and not isinstance(node.ctx, ast.Load):
+            other += 1
+        elif isinstance(node, ast.arg) and node.arg == var:
+            other += 1
+    # The one binding's own target is a store too.
+    return bound[0].value if len(bound) == 1 and other == 1 else None
+
+
+@functools.lru_cache(maxsize=None)
+def _shape_builder(rel: str, name: str) -> tuple:
+    """`(keys, returns_none, literal_keys, values)` of a shape's builder: see
+    ``shape_builder_keys``; `literal_keys` holds the keys of each returned literal itself
+    (without the keys stored into it later), `values` the `(where, rel, key, value node)` of
+    every key the builder sets."""
     tree = next((tree for path, tree in _trees() if path.relative_to(ROOT).as_posix() == rel),
                 None)
     assert tree is not None, f"anchor lost: {rel} is gone"
     reading = _Reading(frozenset())
     func = _module_def(tree, rel, name, f"{rel}", reading.problems)
     assert func is not None, "\n".join(reading.problems)
-    keys, returns_none = set(), False
+    keys, returns_none, literal_keys = set(), False, []
     for ret in _own_returns(func):
         at = f"{rel}:{ret.lineno}"
         if isinstance(ret.value, ast.Dict):
-            keys |= _literal_keys(ret.value, at, reading, rel)
+            own = _literal_keys(ret.value, at, reading, rel)
+            keys |= own
+            literal_keys.append(frozenset(own))
         elif ret.value is None or (isinstance(ret.value, ast.Constant) and ret.value.value is None):
             returns_none = True
+        elif isinstance(ret.value, ast.Name) and _bound_literal(func, ret.value.id) is not None:
+            own = _literal_keys(_bound_literal(func, ret.value.id), at, reading, rel)
+            keys |= own | _stored_keys(func, ret.value.id, at, reading, rel)
+            literal_keys.append(frozenset(own))
         else:
             reading.problems.append(f"{at}: {name}, the builder of a declared shape, returns "
-                                    f"{ast.unparse(ret.value)[:80]}, neither a dict literal nor "
-                                    "None; return the object as a literal")
+                                    f"{ast.unparse(ret.value)[:80]}, neither a dict literal, a "
+                                    "name bound once to one, nor None; return the object as a "
+                                    "literal, or bind it once and store each later key as "
+                                    "<name>[\"<key>\"]")
     assert not reading.problems, "\n".join(reading.problems)
-    return frozenset(keys), returns_none
+    return frozenset(keys), returns_none, tuple(literal_keys), tuple(reading.values)
+
+
+def shape_builder_keys(rel: str, name: str) -> tuple:
+    """`(keys, returns_none)` of a shape's builder, the module-level `def <name>` of `rel`: the
+    keys of its dict-literal returns (no spread, no computed key) and whether it also returns
+    None. A return of a name counts as its literal when the name is bound once in the builder
+    to a dict literal and changed only by stores of string-literal keys (`entry["k"] = ...`,
+    read like a frame site's stored keys: a computed key, `.update`, `.setdefault` and `|=`
+    raise). Any other return raises with its file and line. Named boundary: an alias of the
+    bound name (`other = entry; other["k"] = ...`) is not followed, as a frame site's copy is
+    not."""
+    keys, returns_none, _, _ = _shape_builder(rel, name)
+    return keys, returns_none
+
+
+def shape_builder_literals(rel: str, name: str) -> tuple:
+    """The keys of each object a shape's builder returns as built in the literal itself, one
+    set per return: the keys every object from that return carries."""
+    return _shape_builder(rel, name)[2]
+
+
+def shape_builder_sources(rel: str, name: str, field: str) -> frozenset:
+    """The `(where, (file, callee))` of every value of `field` a shape's builder sets, in its
+    returned literals and the keys stored into them: the plain name whose call makes that
+    value. A value that is no call of a plain name raises with its file and line."""
+    found, problems = set(), []
+    for where, file, key, value in _shape_builder(rel, name)[3]:
+        if key != field:
+            continue
+        callee = _builder_call(value)
+        if callee is None:
+            problems.append(f"{where}: {name} sets {field} to {ast.unparse(value)[:80]}, no call "
+                            "of the builder of its shape; build the nested value there and "
+                            "call it here")
+        else:
+            found.add((where, (file, callee)))
+    assert not problems, "\n".join(problems)
+    return frozenset(found)
 
 
 @functools.lru_cache(maxsize=None)

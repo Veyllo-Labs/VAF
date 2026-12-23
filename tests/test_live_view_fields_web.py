@@ -15,9 +15,12 @@ or web/node_modules/typescript (the pattern of tests/test_step_line_web.py).
 
 Every /ws listener types its frame as `ServerFrame`: a declared type's member has exactly its
 declared fields and the routing keys, each optional and untyped (`WireValue`), a declared nested
-field its shape or null, and every other registered type is open. The `frame_*` cases prove it
-accepts the reads the page makes and refuses a stray read, through an alias too, a stray nested
-key, an unguarded nested read and a head for a type the registry does not know.
+field its shape or null (`<shape>`) or a list of its shape (`<shape>[]`), and every other
+registered type is open. Inside a shape a plain field is a `WireValue` and a nested field is
+optional. The `frame_*` cases prove it accepts the reads the page makes and refuses a stray read,
+through an alias too, a stray nested key, an unguarded nested read and a head for a type the
+registry does not know; the `frame_message*` cases do the same for the list of a chat's
+transcript elements (`history_message[]`) and the lists inside an element.
 
 MUTATIONS, each turns the named case red:
 - drop the `never` half of DeclaredView in the generated file -> the `extra` cases;
@@ -27,7 +30,12 @@ MUTATIONS, each turns the named case red:
 - make UndeclaredFrame's `type` a plain `string` -> `frame_unknown_type`, `frame_nested_stray`
   and `frame_nested_unguarded`;
 - drop the `| null` of a nested field -> `frame_nested_unguarded` (18048 instead of 18049);
-- make the declared fields required -> `frame_nested_unguarded` (18047).
+- make the declared fields required -> `frame_nested_unguarded` (18047);
+- make a shape's nested fields required in ShapeObject -> `frame_message_nested_unguarded`;
+- render a `<shape>[]` reference as one object (ShapeValue without its list branch) ->
+  `frame_messages_exact` and `frame_messages_unguarded`;
+- make every key of a shape optional -> `tsc` fails at web/components/chat/liveView.ts (TS2322,
+  an optional `url` is no `string`), measured with `npx tsc --noEmit -p web`.
 """
 import json
 import shutil
@@ -126,6 +134,21 @@ def _frame_cases() -> dict:
         "frame_nested_unguarded": ("if (data.type === 'history_update') "
                                    "{ show(data.chatWait.position); }\n", [18049]),
         "frame_unknown_type": ("if (data.type === 'no_such_frame') { show(data); }\n", [2367]),
+        # The transcript's elements: a list of `history_message`, each with optional lists of
+        # `history_image` and `history_file`.
+        "frame_messages_exact": ("if (data.type === 'history_update') { (data.messages ?? [])"
+                                 ".map(m => show([m.role, m.images?.[0].url, "
+                                 "m.files?.[0].toolId])); }\n", []),
+        "frame_messages_unguarded": ("if (data.type === 'history_update') "
+                                     "{ show(data.messages.length); }\n", [18048]),
+        "frame_message_stray": ("if (data.type === 'history_update') "
+                                "{ show(data.messages?.[0].wrong); }\n", [2339]),
+        "frame_message_nested_unguarded": ("if (data.type === 'history_update') "
+                                           "{ (data.messages ?? []).map(m => show(m.images.length)); }\n",
+                                           [18048]),
+        "frame_message_nested_stray": ("if (data.type === 'history_update') "
+                                       "{ show(data.messages?.[0].files?.[0].wrong); }\n",
+                                       [2339]),
     }
     return {name: (_FRAME_HEAD + body, codes) for name, (body, codes) in cases.items()}
 
@@ -177,8 +200,9 @@ def test_a_setter_literal_that_drops_a_field_fails(diagnostics, name) -> None:
 
 @pytest.mark.parametrize("name", sorted(_frame_cases()))
 def test_the_frame_type_accepts_and_refuses(diagnostics, name) -> None:
-    """`frame_exact` compiles; each other case gives exactly its one diagnostic: a stray read
-    (TS2339, also through an alias and in a nested object), an unguarded read of a nested
-    object that may be null (TS18049), a head for an unregistered type (TS2367)."""
+    """`frame_exact` and `frame_messages_exact` compile; each other case gives exactly its one
+    diagnostic: a stray read (TS2339, also through an alias, in a nested object and in an
+    element of a list), an unguarded read of a nested object that may be null (TS18049) or of a
+    list that may be absent (TS18048), a head for an unregistered type (TS2367)."""
     expected = _frame_cases()[name][1]
     assert diagnostics[f"{name}.ts"] == expected, diagnostics[f"{name}.ts"]

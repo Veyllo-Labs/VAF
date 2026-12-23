@@ -153,7 +153,8 @@ def test_the_repaint_puts_the_question_back_and_reaches_every_view():
     on the same chat must not keep showing the reply that no longer exists."""
     src = _WEB_SERVER.read_bytes().decode("utf-8").replace("\r\n", "\n")
     body = src.split('elif type == "regenerate_last_reply":', 1)[1].split("elif type ==", 1)[0]
-    assert "_regen_msgs.append(_regen_ask)" in body, \
+    assert re.search(r"_history_projection\(_loaded_regen, str\(session_id\),\s*\[_regen_ask\]\)",
+                     body), \
         "the repaint no longer carries the re-asked question, so the new answer has nothing asking it"
     assert "broadcast_to_session" in body, \
         "only the tab that pressed is repainted; another window keeps the discarded reply on screen"

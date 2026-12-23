@@ -14,23 +14,8 @@
  * server's "not active" (one short window after a LOCAL send aside, the enqueue race).
  */
 
+import type { ShapeObject } from '@/lib/wsProtocol';
 import type { FileChip } from './workingShots';
-
-/** One message of a `history_update`, as the server sends it (`_history_projection`). */
-export type HistoryWireMessage = {
-    role: string;
-    content?: unknown;
-    timestamp?: string | number | null;
-    kind?: string;
-    images?: { url: string; name: string }[];
-    toolId?: string;
-    toolName?: string;
-    toolStatus?: string;
-    round?: unknown;
-    roundAnswer?: unknown;
-    turnId?: unknown;
-    files?: unknown;
-};
 
 /** The chat row the page builds from it. A subset of the page's Message type. */
 export type HistoryMessage = {
@@ -49,7 +34,11 @@ export type HistoryMessage = {
     _order: number;
 };
 
-/** The files of a stored answer as chips, keeping the `purpose` and `toolId` fields of the file event. */
+/**
+ * The files of a stored answer as chips, keeping the `purpose` and `toolId` fields of the file
+ * event: the fields of the `history_file` shape (vaf/harness/ws_protocol.py). The value is still
+ * checked here, because the shape declares names, not value types.
+ */
 export function historyFiles(files: unknown): FileChip[] | undefined {
     if (!Array.isArray(files)) return undefined;
     const out: FileChip[] = [];
@@ -72,7 +61,7 @@ export function historyFiles(files: unknown): FileChip[] | undefined {
  * so a field not named here is silently dropped (the class that cost `diffs`, `activity` and
  * the images before): every field the server projects is named here, and nowhere else.
  */
-export function historyMessage(m: HistoryWireMessage, idx: number, nowMs: number): HistoryMessage {
+export function historyMessage(m: ShapeObject<'history_message'>, idx: number, nowMs: number): HistoryMessage {
     return {
         role: m.role as HistoryMessage['role'],
         content: m.content as string,

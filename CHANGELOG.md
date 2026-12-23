@@ -160,6 +160,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `web/lib/wsProtocol.ts` also carries the routing stamps (`ROUTING_KEYS`, recorded in the /ws
   snapshot as `routing_keys`) and the declared nested objects for your own UI. Nothing visible
   changes (wire contract `df757582068a`).
+- A chat's history as the web UI receives it (each message, its images and its files) now
+  takes its fields from one declaration in VAF: the web build fails when the page reads a field
+  a history message does not have, the test suite fails when it drops one VAF sends, and the
+  generated `web/lib/wsProtocol.ts` carries the message, image and file shapes for your own UI
+  (`ShapeObject<'history_message'>`, and `SHAPE_NESTED` for the lists inside a message). The
+  /ws snapshot records them, and a nested field that turns from one object into a list, or back,
+  counts as a breaking change there. Nothing visible changes (wire contract `80b258c4a224`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

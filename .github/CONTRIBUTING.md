@@ -204,7 +204,9 @@ remove or change a route, a request or response model or a message type on purpo
    fails until it is. A field of a declared nested object goes into its shape
    (`PAYLOAD_SHAPES` in `vaf/harness/ws_protocol.py`; `PAYLOAD_NESTED` names the frame field
    that holds it) and is read by the page as `data.<field>?.<key>` (the generated frame type
-   gives a nested field its shape or null). The page's listeners type their frames from the
+   gives a nested field its shape or null). A nested field that holds a list of objects is
+   written `"<shape>[]"` in `PAYLOAD_NESTED`, and a field of a shape that holds an object or a
+   list goes into `SHAPE_NESTED` the same way. The page's listeners type their frames from the
    registry, so the web build names what is missing. TS2339
    ("Property 'x' does not exist on type ...") on a frame means the field is not declared for
    that type: declare it as above and run step 2. In `web/app/page.tsx` the type is printed
@@ -213,14 +215,17 @@ remove or change a route, a request or response model or a message type on purpo
    (read the field inside its type's branch). TS2367 on a `data.type === '...'` head means the
    type is not a registered server message type (a type only the browser sends fails too); the
    TS2339 errors on type `never` inside that branch follow from it. TS18049 on a nested object
-   means it may be null: read it as `data.<field>?.<key>`.
+   means it may be null: read it as `data.<field>?.<key>`. TS18048 on a list field, or on a
+   nested field of a shape, means it may be absent: read it as `(data.<field> ?? [])` or
+   `m.<field>?.[0]`.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
    the handler dispatches on, a message the server no longer sends, an error code, a declared
-   payload field, a declared nested field or a routing key, and when the protocol version
-   changed), a 12-character digest and the marker to add. Review
-   `git diff tests/fixtures/wire_contract/` for the details of each change.
+   payload field, a declared nested field or shape nesting, a nested field whose container
+   changed, or a routing key, and when the protocol version changed), a 12-character digest and
+   the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of each
+   change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
    "Breaking:".

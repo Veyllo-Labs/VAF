@@ -459,7 +459,7 @@ def test_history_update_keeps_its_bytes(monkeypatch, auto_load, tail):
     monkeypatch.setattr(server, "_session_activity", lambda sid: {
         "isActive": True, "currentStatus": "working",
         "chatWait": {"position": 2, "eta_ms": None, "more": False}})
-    monkeypatch.setattr(server, "_history_projection", lambda loaded, sid: [
+    monkeypatch.setattr(server, "_history_projection", lambda loaded, sid, prompts=(): [
         {"role": "user", "content": "hi", "timestamp": "t"}])
     monkeypatch.setattr(server, "_chat_owner", lambda loaded: "owner")
     monkeypatch.setattr(server.manager, "live_view", _LiveView())

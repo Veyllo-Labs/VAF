@@ -1408,6 +1408,21 @@ def _round_call_ids(r: dict) -> list:
     return [str(i) for i in ids if i is not None] if isinstance(ids, (list, tuple)) else []
 
 
+def _round_entry(answer: dict, text: str, number: int, is_answer: bool) -> dict:
+    """One round of a turn stored per round, as a transcript element (`history_message`): the
+    answer's timestamp moved by `number - 1` ms, and the answer's turn id when it has one."""
+    entry = {
+        "role": "assistant",
+        "content": text,
+        "timestamp": _round_timestamp(answer.get("timestamp"), max(number - 1, 0)),
+        "round": number,
+        "roundAnswer": is_answer,
+    }
+    if answer.get("turnId"):
+        entry["turnId"] = answer["turnId"]
+    return entry
+
+
 def _expand_turn_rounds(out: list, aux: list) -> list:
     """Lay out every turn whose stored answer carries its rounds (`TURN_ROUNDS_KEY`).
 
@@ -1452,16 +1467,7 @@ def _expand_turn_rounds(out: list, aux: list) -> list:
             number = _round_number(r)
             text = _stored_reply_text(str(r.get("text") or ""), entry.get("timestamp"))
             if text.strip():
-                round_entry = {
-                    "role": "assistant",
-                    "content": text,
-                    "timestamp": _round_timestamp(entry.get("timestamp"), max(number - 1, 0)),
-                    "round": number,
-                    "roundAnswer": bool(r.get("answer")),
-                }
-                if entry.get("turnId"):
-                    round_entry["turnId"] = entry["turnId"]
-                laid_out.append(round_entry)
+                laid_out.append(_round_entry(entry, text, number, bool(r.get("answer"))))
             for call_id in _round_call_ids(r):
                 laid_out.extend(tools.pop(call_id, []))
         del result[start:]
@@ -1471,22 +1477,49 @@ def _expand_turn_rounds(out: list, aux: list) -> list:
     return result
 
 
+def _projected_image(img) -> Optional[dict]:
+    """One stored image as the `{url, name}` entry the chat renders (`history_image`): a file
+    on disk through /api/file (per-user isolation enforced there), a legacy inline one as a
+    data URL; None for anything else."""
+    if not isinstance(img, dict):
+        return None
+    if img.get("path"):
+        from urllib.parse import quote as _urlquote
+        return {"url": f"/api/file?path={_urlquote(str(img['path']))}",
+                "name": img.get("name", "image")}
+    if img.get("data"):
+        return {"url": f"data:{img.get('mime_type', 'image/jpeg')};base64,{img['data']}",
+                "name": img.get("name", "image")}
+    return None
+
+
 def _projected_images(images) -> list:
-    """A user message's stored images as the `{url, name}` entries the chat renders: a file on
-    disk through /api/file (per-user isolation enforced there), a legacy inline one as a data
-    URL. One helper for the transcript, the regenerate repaint and the in-flight prompt."""
-    from urllib.parse import quote as _urlquote
-    out = []
-    for img in images or []:
-        if not isinstance(img, dict):
-            continue
-        if img.get("path"):
-            out.append({"url": f"/api/file?path={_urlquote(str(img['path']))}",
-                        "name": img.get("name", "image")})
-        elif img.get("data"):
-            out.append({"url": f"data:{img.get('mime_type', 'image/jpeg')};base64,{img['data']}",
-                        "name": img.get("name", "image")})
-    return out
+    """A user message's stored images as the `{url, name}` entries the chat renders, in stored
+    order, the ones `_projected_image` cannot show left out. One helper for the transcript, the
+    regenerate repaint and the in-flight prompt."""
+    return [image for image in map(_projected_image, images or []) if image is not None]
+
+
+def _file_chip(f: dict) -> dict:
+    """One file a chat announced, as the chip on its answer (`history_file`): `path`, `name`
+    (the file's own name when none was given), and `purpose` and `toolId` when the file has
+    them."""
+    chip = {"path": str(f["path"]), "name": str(f.get("name") or Path(str(f["path"])).name)}
+    if f.get("purpose"):
+        chip["purpose"] = str(f["purpose"])
+    if f.get("toolId"):
+        chip["toolId"] = str(f["toolId"])
+    return chip
+
+
+def _prompt_entry(content, timestamp, images=None) -> dict:
+    """A message of the person the stored transcript does not hold yet, as a transcript element
+    (`history_message`): a typed prompt of a queued turn, the question a regenerate asks again,
+    a thinking chat's reply. `images` are the stored images (`_projected_images`)."""
+    entry = {"role": "user", "content": content, "timestamp": timestamp}
+    if images:
+        entry["images"] = _projected_images(images)
+    return entry
 
 
 def _attach_created_files(out: list, created) -> list:
@@ -1524,17 +1557,49 @@ def _attach_created_files(out: list, created) -> list:
                     idx = i
         if idx is None:
             continue
-        chip = {"path": str(f["path"]), "name": str(f.get("name") or Path(str(f["path"])).name)}
-        for key in ("purpose", "toolId"):
-            if f.get(key):
-                chip[key] = str(f[key])
+        chip = _file_chip(f)
         files = out[idx].setdefault("files", [])
         if not any(c.get("path") == chip["path"] for c in files):
             files.append(chip)
     return out
 
 
-def _history_projection(loaded, sid) -> list:
+def _stored_entry(msg, role, content, timestamp, meta) -> dict:
+    """One stored message as a transcript element (`history_message`): `role`, `content` and
+    `timestamp`, the proactive bubble's `kind`, a user message's `images`, an answer's
+    `turnId`, and a tool card's `toolName`, `toolId` and `toolStatus`. `msg` is the stored
+    message (a dict or a `Message`), the other four already read off it."""
+    if role == "assistant":
+        content = _stored_reply_text(content, timestamp)
+    entry = {"role": role, "content": content, "timestamp": timestamp}
+    _kind = msg.get("kind") if isinstance(msg, dict) else getattr(msg, "kind", None)
+    if _kind:
+        entry["kind"] = _kind   # proactive bubble tag drives the avatar animation on reload
+    if role == "user" and meta and meta.get("images"):
+        entry["images"] = _projected_images(meta["images"])
+    if role == "assistant" and isinstance(meta, dict) and meta.get(TURN_ID_KEY):
+        # Which exchange produced this answer: live file events carry the same id.
+        entry["turnId"] = str(meta[TURN_ID_KEY])
+    if role == "tool":
+        # Metadata dict first, then the top-level keys the backend actually stores.
+        tool_name = (meta.get("toolName") if meta else None) or (
+            msg.get("name") if isinstance(msg, dict) else getattr(msg, "name", None))
+        tool_id = (meta.get("toolId") if meta else None) or (
+            msg.get("tool_call_id") if isinstance(msg, dict) else getattr(msg, "tool_call_id", None))
+        tool_status = (meta.get("toolStatus") if meta else None)
+        if tool_name is not None:
+            entry["toolName"] = tool_name
+        if tool_id is not None:
+            entry["toolId"] = tool_id
+        # Content present means the tool answered - unless the answer is a bounded run's
+        # abort sentinel: stopped or out of time, its outcome is unknown.
+        from vaf.core.tool_dispatch import abort_kind as _abort_kind
+        entry["toolStatus"] = tool_status or (
+            ("unknown" if _abort_kind(content) else "completed") if content else "running")
+    return entry
+
+
+def _history_projection(loaded, sid, prompts=()) -> list:
     """The stored session as the chat transcript the web UI renders.
 
     One function because there were two hand copies of this loop, and they had
@@ -1550,6 +1615,9 @@ def _history_projection(loaded, sid) -> list:
     the way it streamed: one entry per round, each followed by the tool cards of
     the calls it made (`_expand_turn_rounds`). Every other message projects as it
     always did.
+
+    `prompts` are messages the store does not hold yet (`_prompt_entry` results, or the live
+    record's prompts of running turns, `_unstored_prompts`); they go last.
     """
     out = []
     # Per entry of `out`: the ids of the tool calls a stored assistant message made, and the
@@ -1561,34 +1629,7 @@ def _history_projection(loaded, sid) -> list:
         content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", "")
         timestamp = msg.get("timestamp") if isinstance(msg, dict) else getattr(msg, "timestamp", None)
         meta = (msg.get("metadata") if isinstance(msg, dict) else getattr(msg, "metadata", None)) or {}
-        if role == "assistant":
-            content = _stored_reply_text(content, timestamp)
-        entry = {"role": role, "content": content, "timestamp": timestamp}
-        _kind = msg.get("kind") if isinstance(msg, dict) else getattr(msg, "kind", None)
-        if _kind:
-            entry["kind"] = _kind   # proactive bubble tag drives the avatar animation on reload
-        if role == "user" and meta and meta.get("images"):
-            entry["images"] = _projected_images(meta["images"])
-        if role == "assistant" and isinstance(meta, dict) and meta.get(TURN_ID_KEY):
-            # Which exchange produced this answer: live file events carry the same id.
-            entry["turnId"] = str(meta[TURN_ID_KEY])
-        if role == "tool":
-            # Metadata dict first, then the top-level keys the backend actually stores.
-            tool_name = (meta.get("toolName") if meta else None) or (
-                msg.get("name") if isinstance(msg, dict) else getattr(msg, "name", None))
-            tool_id = (meta.get("toolId") if meta else None) or (
-                msg.get("tool_call_id") if isinstance(msg, dict) else getattr(msg, "tool_call_id", None))
-            tool_status = (meta.get("toolStatus") if meta else None)
-            if tool_name is not None:
-                entry["toolName"] = tool_name
-            if tool_id is not None:
-                entry["toolId"] = tool_id
-            # Content present means the tool answered - unless the answer is a bounded run's
-            # abort sentinel: stopped or out of time, its outcome is unknown.
-            from vaf.core.tool_dispatch import abort_kind as _abort_kind
-            entry["toolStatus"] = tool_status or (
-                ("unknown" if _abort_kind(content) else "completed") if content else "running")
-        out.append(entry)
+        out.append(_stored_entry(msg, role, content, timestamp, meta))
         _calls = (msg.get("tool_calls") if isinstance(msg, dict) else getattr(msg, "tool_calls", None)) or []
         aux.append({
             "tool_call_ids": tuple(str(c.get("id")) for c in _calls if isinstance(c, dict) and c.get("id")),
@@ -1615,13 +1656,10 @@ def _history_projection(loaded, sid) -> list:
             if reply_data:
                 preview = (reply_data.get("reply") or "").strip()
                 if preview:
-                    out.append({
-                        "role": "user",
-                        "content": f"User replied: {preview}",
-                        "timestamp": reply_data.get("at"),
-                    })
+                    out.append(_prompt_entry(f"User replied: {preview}", reply_data.get("at")))
         except Exception:
             pass
+    out.extend(prompts)
     return out
 
 
@@ -1712,12 +1750,11 @@ def _live_history_update(loaded, sid: str, *, auto_load: bool = False) -> dict:
     events the `live_replay` sent right after it brings (`_send_live_view`). `auto_load` adds
     `autoLoad: true`, last: the server picked this chat at connect."""
     activity = _session_activity(sid)
-    messages = _history_projection(loaded, sid)
     snap = manager.live_view.snapshot(sid, active=bool(activity.get("isActive")),
                                       owner=_chat_owner(loaded))
-    messages.extend(_unstored_prompts(snap["prompts"], loaded))
-    frame = {"type": "history_update", "messages": messages, "sessionId": sid,
-             **activity, "live": bool(snap["turn"])}
+    frame = {"type": "history_update",
+             "messages": _history_projection(loaded, sid, _unstored_prompts(snap["prompts"], loaded)),
+             "sessionId": sid, **activity, "live": bool(snap["turn"])}
     if auto_load:
         frame["autoLoad"] = True
     return frame
@@ -7866,12 +7903,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # the chat before the turn ends (vaf/harness/live_view.py).
                         try:
                             from datetime import datetime as _dt_prompt
-                            _prompt = {"role": "user", "content": typed_content,
-                                       "timestamp": _dt_prompt.now().isoformat()}
-                            if attached_images:
-                                _prompt["images"] = _projected_images(attached_images)
+                            _live_prompt = _prompt_entry(typed_content, _dt_prompt.now().isoformat(),
+                                                         attached_images)
                             manager.live_view.set_prompt(
-                                str(session_id), getattr(_task, "turn_id", None), _prompt,
+                                str(session_id), getattr(_task, "turn_id", None), _live_prompt,
                                 owner=(manager._session_owner_scope(str(session_id))
                                        or (str(user_scope_id) if user_scope_id else None)))
                         except Exception as _lp_err:
@@ -10744,25 +10779,21 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # anything the server no longer sends as an "orphan". Without this
                     # the discarded answer comes straight back.
                     await websocket.send_json({"type": "context_checkpoint", "session_id": str(session_id)})
-                    _regen_msgs = _history_projection(_loaded_regen, str(session_id))
                     # The question goes back on screen right away. It was just removed
                     # from the record and the runner only writes it again when the turn
                     # ends, so without this the new answer would appear under the
                     # previous one with nothing asking it, and a turn that uses a tool
                     # would group the two answers into one bubble.
                     from datetime import datetime as _dt_regen
-                    _regen_ask = {"role": "user", "content": _user_text,
-                                  "timestamp": _dt_regen.now().isoformat()}
                     _regen_imgs = ((getattr(_removed_regen, "metadata", None) or {}).get("images")) or []
-                    if _regen_imgs:
-                        _regen_ask["images"] = _projected_images(_regen_imgs)
-                    _regen_msgs.append(_regen_ask)
+                    _regen_ask = _prompt_entry(_user_text, _dt_regen.now().isoformat(), _regen_imgs)
                     # Every view of this chat, not only the tab that pressed: a second
                     # window on the same session would otherwise keep showing the reply
                     # that no longer exists.
                     await manager.broadcast_to_session(str(session_id), {
                         "type": "history_update",
-                        "messages": _regen_msgs,
+                        "messages": _history_projection(_loaded_regen, str(session_id),
+                                                        [_regen_ask]),
                         "sessionId": str(session_id),
                         "isActive": True,
                         "currentStatus": "thinking",

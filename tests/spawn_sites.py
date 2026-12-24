@@ -17,9 +17,13 @@ Not a test module: tests/test_spawn_without_a_shell.py uses it in three ways.
   table, less than a second each.
 
     PROBE_DIR=<empty folder> HOME=<scratch> python tests/spawn_sites.py drive all
+
+No process of this file reaches a VAF that runs on the machine: `_refuse_vaf_ports`; ``dial``
+tries.
 """
 import json
 import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -388,7 +392,43 @@ AWKWARD = ("R & D report\nline two: say \"hi\" & it's 50% of %USERNAME% ^ | <x> 
            "tab\tback\\slash\\\" end\\\n\x15\x01\x7fÄÖÜ ß 日本 \U0001f600 -rf --task ")
 
 
+# ── VAF's own ports ─────────────────────────────────────────────────────────
+
+def _refuse_vaf_ports() -> tuple:
+    """Refuse the ports of a running VAF in this process: a finished sub-agent posts to the
+    server's, and the suite's guard (tests/conftest.py) holds in the pytest process only.
+    Returns the ports, the list of scripts/hostile_env.py."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        from hostile_env import _VAF_SERVICE_PORTS as ports, local_address
+    finally:
+        sys.path.pop(0)
+    plain = socket.socket.connect
+
+    def connect(self, address):
+        if (self.family in (socket.AF_INET, socket.AF_INET6) and address[1] in ports
+                and local_address(address)):
+            raise ConnectionRefusedError(f"never dialed: port {address[1]}")
+        return plain(self, address)
+    socket.socket.connect = connect
+    return tuple(ports)
+
+
+def _dial(spec_file, ports) -> None:
+    """What a connection to each of the ports ends in."""
+    said = []
+    for port in ports:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+            said.append("reached")
+        except OSError as exc:
+            said.append(str(exc))
+    Path(spec_file).with_name("report.json").write_text(json.dumps(said), encoding="utf-8")
+
+
 if __name__ == "__main__":
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+    refused = _refuse_vaf_ports()
     mode, rest = sys.argv[1], sys.argv[2:]
-    {"child": lambda: _child(rest), "batch": lambda: _batch(rest[0]), "drive": lambda: _drive(rest[0])}[mode]()
+    {"child": lambda: _child(rest), "batch": lambda: _batch(rest[0]), "drive": lambda: _drive(rest[0]),
+     "dial": lambda: _dial(rest[0], refused)}[mode]()

@@ -736,6 +736,18 @@ def test_each_start_says_its_own_lines(start, args, service, notes):
     assert [n for _a, n, _m in start.shown] == [notes]
 
 
+@pytest.mark.parametrize("which", ["account", "folder"])
+def test_local_beside_a_service_this_terminal_cannot_use(start, monkeypatch, which):
+    """`sudo vaf run --local` beside a user's service, or another data folder's: `vaf run` would
+    not use that service. MUTATION: say that it would - red."""
+    if which == "account":
+        _another_account(start, monkeypatch)
+    else:
+        start.record = None
+    start.invoke("--local")
+    assert start.shown == [(False, [_BESIDE.removesuffix(" `vaf run` uses the service.")], None)]
+
+
 @pytest.mark.parametrize("args, setup", [((), {}), ((), {"service": None}), (("--local",), {}),
                                          ((), {"alive": False}), ((), {"terminal": False})])
 def test_update_line_once(start, monkeypatch, args, setup):

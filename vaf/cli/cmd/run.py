@@ -1016,7 +1016,9 @@ ATTACHED_NOTE = ("Attached to the running VAF: a reply goes on after you quit. `
                  "runs the agent here.")
 LOCAL_BESIDE_SERVICE_NOTE = ("This terminal runs an agent of its own beside the VAF service. That "
                              "takes extra memory, and with a local model it can load the model "
-                             "twice. `vaf run` uses the service.")
+                             "twice.")
+# Behind it, when that is so: not beside the service of another account or data folder.
+RUN_USES_SERVICE_NOTE = " `vaf run` uses the service."
 VERBOSE_ATTACHED_NOTE = ("-v shows what an agent in this terminal does; use it with --local. "
                          "`vaf top` shows the service's log.")
 
@@ -1096,9 +1098,13 @@ def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
         if refused is not None:
             first = [f"{refused.reason} {LOCAL_INSTEAD}"]
     elif local:
-        from vaf.core.instance import find_service
-        if find_service() is not None:
-            first = [LOCAL_BESIDE_SERVICE_NOTE]
+        from vaf.core import instance
+        from vaf.network.binding import frontend_port
+        service = instance.find_service()
+        if service is not None:
+            usable = instance.wait_until_serving(service, frontend_port(), wait=False) not in (
+                instance.OTHER_ACCOUNT, instance.OTHER_FOLDER)
+            first = [LOCAL_BESIDE_SERVICE_NOTE + (RUN_USES_SERVICE_NOTE if usable else "")]
     if update is None:
         update = update_notice()
     run_tui(**chat, verbose=verbose, start_notes=[*first, update] if update else first)

@@ -44,4 +44,5 @@ def test_the_next_test_finds_the_suites_own_store(tmp_path):
          f"--rootdir={tmp_path}", f"--basetemp={tmp_path / 'tmp'}", str(tmp_path / "test_two.py")],
         cwd=tmp_path, env={**os.environ, "PYTHONPATH": path}, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=180)
-    assert "2 passed" in done.stdout, done.stdout[-3000:] + done.stderr[-1000:]
+    said = done.stdout[-3000:] + done.stderr[-1000:]
+    assert done.returncode == 0 and "2 passed" in done.stdout, f"exit {done.returncode}\n{said}"

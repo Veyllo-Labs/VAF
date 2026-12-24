@@ -66,7 +66,8 @@ nobody at it passes the door with `VAF_SKIP_PASSWORD_GATE=1` and then attaches l
 What a start has to tell the person stands in the transcript, below the opened conversation
 (`start_notes` on both bridges): a line printed before the app is behind its screen until the
 terminal is quit. An attached start says that it is attached and how to run the agent in the
-terminal, `--local` beside a running service says what a second agent costs, `-v` while attached
+terminal, `--local` beside a running service says what a second agent costs (and that `vaf run`
+uses the service, unless it belongs to another account or data folder), `-v` while attached
 says where the service's log is. The update line follows, and last what the bridge itself has to
 say (a folder the agent cannot work in, a service older than the terminal). A chat asked for with
 `--session` that the store does not hold opens a new one and is named there; with `--attach` the

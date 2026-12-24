@@ -503,6 +503,13 @@ def _probe(tmp_path, *arguments, timeout=240):
     return json.loads(report.read_text(encoding="utf-8"))
 
 
+def test_no_child_reaches_a_running_vaf(tmp_path):
+    """A sub-agent that ended posts to the server on this machine. MUTATION: do not call
+    `_refuse_vaf_ports` in tests/spawn_sites.py - red."""
+    said = _probe(tmp_path, "dial", {})
+    assert len(said) > 5 and all(line.startswith("never dialed") for line in said), said
+
+
 _AGENTS = ("coding_agent", "librarian_agent", "research_agent", "document_agent", "browser_agent",
            "learn_agent")
 _LONG = AWKWARD + "x" * 200_000

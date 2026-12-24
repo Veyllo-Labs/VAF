@@ -152,7 +152,9 @@ Debian alternatives symlink to an unknown emulator.
 Per-spawn values (`VAF_SESSION_ID`, `VAF_TASK_ID`, `VAF_AGENT_TYPE`) are embedded into the
 command as `env K=V ... <program>` rather than passed via `Popen(env=...)`, because
 `gnome-terminal` is a thin D-Bus client of a long-lived `gnome-terminal-server` and whether
-the client's environment reaches the new window is version dependent.
+the client's environment reaches the new window is version dependent. When the path of the Python
+interpreter contains a `=`, which `env` would read as one more value, `nice -n 0` stands between the
+two; it starts the program unchanged.
 
 Whether a spawn opens a window at all is decided per spawn: an explicit `VAF_SPAWN_MODE` in
 the spawn's own environment wins, otherwise `VAF_WEBUI_ACTIVE`. That flag means "this process

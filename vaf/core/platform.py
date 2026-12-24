@@ -1006,7 +1006,13 @@ class Platform:
                 # the client's environment reaches the new window is version dependent,
                 # and x-terminal-emulator is an alternatives symlink to an unknown
                 # emulator. env= on the Popen would therefore be unreliable here.
-                program = ["env", *(f"{k}={v}" for k, v in sorted(_ee.items()) if k), *argv]
+                program = ["env", *(f"{k}={v}" for k, v in sorted(_ee.items()) if k)]
+                if "=" in argv[0]:
+                    # `env` takes every word with a "=" for a value until the first without one,
+                    # so it would never reach a program in such a folder. `nice -n 0` only
+                    # starts what follows it, at the priority it already has.
+                    program += ["nice", "-n", "0"]
+                program += argv
                 terminals = [
                     ("gnome-terminal", [f"--title={title}"] if title else [], "--"),
                     ("xterm", ["-T", title] if title else [], "-e"),
@@ -1018,7 +1024,7 @@ class Platform:
                         subprocess.Popen([term_name, *title_args, run_option, *program])
                         return True
 
-                # No terminal emulator here: the caller runs the work itself.
+                # No terminal emulator here: nothing was started.
                 return False
 
         except Exception:
@@ -1031,7 +1037,7 @@ class Platform:
         For macOS, where Terminal starts a program only through a line typed into the person's
         shell. Such a line passes the shell's line editor, which acts on control characters
         and cuts long lines, so the values and arguments stay out of it. In the file every one
-        stands in single quotes, where a shell takes each byte as it is.
+        is quoted where it needs to be (shlex.quote), so the shell takes each byte as it is.
 
         Owner-only (mkstemp). Raises ValueError for a value no file or path can carry, and
         leaves no file behind when it raises.

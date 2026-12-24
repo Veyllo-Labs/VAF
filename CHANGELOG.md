@@ -336,6 +336,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - Spoken answers and VAF's sounds play on Windows when the Windows user name holds an
   apostrophe.
+- On Linux a sub-agent's window works when the folder VAF is installed in has a `=` in its name.
 - Stopping a reply while it is being written no longer shows an API error, and the chat keeps
   your question and the part of the answer you saw. Before, a stop could remove both from the
   stored chat. A stop now shows one notice, also when it is pressed while the model thinks or

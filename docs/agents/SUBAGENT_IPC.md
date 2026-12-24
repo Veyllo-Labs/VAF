@@ -519,13 +519,14 @@ rather than wedging a chat turn. New mutators MUST wrap their read-modify-write 
 this guard.
 
 **Task Payloads:** The text a child works on is stored in `task_payloads/{task_id}.txt`, for every
-task and whatever its length: the task or topic of a sub-agent, the job spec of the learn agent,
+task a child is started for and whatever its length: the task or topic of a sub-agent, the job spec of the learn agent,
 the values of a saved workflow, the plan of a temporary one. The child is started with
 `--task-id` and reads it with `ipc.get_task_payload(task_id)`. So it arrives whole (several lines,
 quotes, any character), has no length limit, and shows neither in a process list nor in VAF's
 start log. `spawn_subagent` is its one writer (`create_task` keeps the first 500 characters of the
-description in the record). A text that cannot be written starts nothing, and the caller does the
-work itself. A child that cannot read it fails its task and says so ("The task's text could not be
+description in the record). A text that cannot be written starts nothing, and the caller is told:
+most then do the work themselves, the web interface's learn button reports that nothing started.
+A child that cannot read it fails its task and says so ("The task's text could not be
 read. Start the task again."). An empty stored text is a text. These files are not deleted when the
 task ends.
 
@@ -638,7 +639,7 @@ so those three report nothing instead of inventing a denominator.
 Every spawner goes through `vaf.core.subagent_spawn.spawn_subagent(agent_type, task,
 ...)`: IPC task creation, the text into the task store, child env as data (never the parent's
 `os.environ`), the `[SUBAGENT_ASYNC:<task_id>:<agent_type>]` marker, and `cancel_task` when the
-text cannot be stored or the spawn fails (the caller then runs the work inline).
+text cannot be stored or the spawn fails (`None`: the caller decides what that means).
 Agent-specific behavior stays at the
 call site as DATA (extra env like the coder's `VAF_TURN_ID`/`VAF_TOOL_CALL_ID`/`VAF_ALLOWED_TOOLS`,
 extra argv like `--project-path`, or `payload=` for a machine-readable spec the child reads
@@ -655,8 +656,8 @@ own on Windows, through `env NAME=value ...` in a Linux terminal program. Two th
   arguments. `VAF_AGENT_TYPE` holds a temporary workflow's name (`workflow:temp:<name>`); the web
   interface's Sub-Agent window shows it.
 - **macOS uses a shell.** Terminal only types a line into one. That line is `/bin/sh` and the path of
-  a launch file (`Platform._launch_file`: owner-only, every value and argument in single quotes,
-  deletes itself).
+  a launch file (`Platform._launch_file`: owner-only, values and arguments quoted with
+  `shlex.quote`, deletes itself).
 
 A task, a topic or a value belongs in `task` or `payload=`. The nine places that spawn are run in
 `tests/test_spawn_without_a_shell.py`; `tests/test_shell_starts.py` lists the uses of a shell in

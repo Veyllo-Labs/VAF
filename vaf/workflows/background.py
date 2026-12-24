@@ -91,8 +91,8 @@ def _language_env(language: Optional[str]) -> Dict[str, str]:
 def spawn_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
                 session_id: Optional[str], task: str = "", language: Optional[str] = None):
     """Start a SAVED template as its own process: the SpawnedSubagent, or None when the
-    process could not be started (the IPC task is cancelled then). Raises SpawnRefused when a
-    twin of this workflow already holds this chat's slot. For a caller that words its own
+    process could not be started (its IPC task is cancelled, if there is one). Raises
+    SpawnRefused when a twin of this workflow already holds this chat's slot. For a caller that words its own
     answer (the router lane); a tool calls start_saved."""
     from vaf.core.subagent_spawn import spawn_subagent
     return spawn_subagent(
@@ -110,7 +110,8 @@ def start_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
                 language: Optional[str] = None) -> Optional[str]:
     """Start a SAVED template in the background. Returns the tool result to hand back, the
     already-running message when a twin holds the slot, or None when the process could not be
-    started (the IPC task is cancelled then; the caller runs the workflow inline as before)."""
+    started (its IPC task is cancelled, if there is one; the caller runs the workflow inline as
+    before)."""
     from vaf.core.subagent_spawn import SpawnRefused
     try:
         spawned = spawn_saved(workflow_id, variables, name=name, session_id=session_id,

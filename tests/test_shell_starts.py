@@ -16,6 +16,7 @@ the path in front of it, followed by an option.
 NAMED BOUNDARY, what it does not see, so an empty result is no proof that no shell runs:
 - a shell program or an option that comes from a variable or a call of its own, and a list put
   together from parts (``["bash"] + ["-c", text]``);
+- a path with spaces in front of the shell when it does not stand in quotes;
 - a shell with no option, which reads its commands from its input (``run(["bash"], input=text)``);
 - ``os.system`` reached by name (``getattr(os, "system")``), and ``shell`` set by any other way
   than the two above (``dict(options, **more)``, ``options["shell"] = True``);

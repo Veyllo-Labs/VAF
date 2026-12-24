@@ -19,8 +19,8 @@ What stays AT THE CALL SITE, deliberately, as data rather than knobs:
   `extra_env` - identity crosses the boundary as DATA, never ambient state;
 - agent-specific argv (--project-path, --format ...) via `args`: ids, paths and options;
 - what happens on spawn failure (most tools fall through to in-process
-  execution) - this module only guarantees the IPC record is cancelled so the
-  runner never waits on a task that was never started.
+  execution) - this module only cancels the IPC record, so that the runner does
+  not wait on a task that was never started.
 
 Contract points:
 - What a child works on never travels on the command line. A task, a topic or a workflow's
@@ -32,7 +32,8 @@ Contract points:
   each other's session (Rule 4.4).
 - On spawn failure the created IPC task is cancelled before returning None;
   a task left pending would count against `has_live_task` duplicate guards and
-  make the drain report a zombie that never lived.
+  make the drain report a zombie that never lived. The one exception is a queue
+  that cannot be written at that moment (`_drop`).
 - The marker string is the contract the agent loop keys on
   (`[SUBAGENT_ASYNC:<task_id>:<agent_type>]`, see markers.py) - format changes
   break async detection in agent.py. It is honoured only for a task THIS module
@@ -156,7 +157,18 @@ def _log(line: str) -> None:
         pass
 
 
-_NOT_SAVED = "The task's text could not be saved, running in current window"
+_NOT_SAVED = "The sub-agent was not started: its task's text could not be saved"
+_NOT_OPENED = "The sub-agent was not started: its window or process could not be opened"
+
+
+def _drop(ipc, task_id: str) -> None:
+    """Take a task whose child was never started out of the queue. Never raises: the queue may be
+    what cannot be written (a full disk), and the caller must hear about the start all the same.
+    A record that stays then is reported as never started by `check_zombies`."""
+    try:
+        ipc.cancel_task(task_id)
+    except Exception as exc:                                    # noqa: BLE001
+        _log(f"[SPAWN] task {task_id} could not be taken out of the queue: {type(exc).__name__}")
 
 
 def spawn_subagent(
@@ -197,8 +209,9 @@ def spawn_subagent(
             launched in the same instant.
 
     Returns SpawnedSubagent on success. Returns None when the child's text could not be
-    stored or the terminal could not be opened - no IPC task is left behind then, and the
-    caller decides what a failed spawn means (most tools fall through to in-process execution).
+    stored or the terminal could not be opened - the IPC task is cancelled then, if there is one
+    already, and the caller decides what a failed spawn means (most tools fall through to
+    in-process execution; the web interface's learn button reports it).
     """
     from vaf.core.narration import Narration as UI
     from vaf.core.config import subagent_provider_override
@@ -207,7 +220,7 @@ def spawn_subagent(
 
     ipc = get_ipc()
     # A text that cannot be written (a lone surrogate, a full disk) can fail at the record
-    # already. Both mean the same to the caller: nothing starts, and it does the work itself.
+    # already. Both mean the same to the caller: nothing starts.
     try:
         task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id)
     except Exception:
@@ -219,10 +232,7 @@ def spawn_subagent(
         except Exception:
             won = True     # a registry that cannot answer blocks nothing (the old lanes' rule)
         if not won:
-            try:
-                ipc.cancel_task(task_id)
-            except Exception:
-                pass
+            _drop(ipc, task_id)
             raise SpawnRefused(agent_type)
     try:
         stored = ipc.store_task_payload(task_id, task if payload is None else payload)
@@ -231,7 +241,7 @@ def spawn_subagent(
     if not stored:
         # The child would start with nothing to do.
         UI.warning(_NOT_SAVED)
-        ipc.cancel_task(task_id)
+        _drop(ipc, task_id)
         return None
 
     # Child env as DATA, never the parent's os.environ (Rule 4.4: concurrent
@@ -293,6 +303,6 @@ def spawn_subagent(
 
     # Failure guard every copy carried: without the cancel, the runner waits on
     # a task that never started and duplicate guards count a ghost.
-    UI.warning("Failed to open new terminal, running in current window")
-    ipc.cancel_task(task_id)
+    UI.warning(_NOT_OPENED)
+    _drop(ipc, task_id)
     return None

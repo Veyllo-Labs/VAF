@@ -27,7 +27,7 @@ from test_restart_reexec_argv import crt_parse
 from timing import wait_until
 from vaf.core.platform import Platform
 from vaf.core.python_start import vaf_command
-from vaf.core.subagent_spawn import spawn_subagent
+from vaf.core.subagent_spawn import SpawnRefused, spawn_subagent
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
 HELPER = ROOT / "tests" / "spawn_sites.py"
@@ -47,7 +47,7 @@ class _Process:
 @pytest.fixture
 def lane(monkeypatch, tmp_path):
     """`lane(system, mode)`: the real opener as on `system`; every start is recorded, none happens."""
-    started = []
+    started, real = [], subprocess.Popen
 
     def _popen(command, **kwargs):
         started.append((command, kwargs))
@@ -72,7 +72,7 @@ def lane(monkeypatch, tmp_path):
         assert len(started) == 1
         assert "shell" not in started[0][1]
         return started[0]
-    return SimpleNamespace(open=_open, folder=str(folder), logs=tmp_path / "logs", started=started)
+    return SimpleNamespace(open=_open, folder=str(folder), logs=tmp_path / "logs", started=started, real=real)
 
 
 # ── the opener, lane by lane ─────────────────────────────────────────────────
@@ -125,6 +125,22 @@ def test_a_linux_window_runs_the_program_itself(lane, emulator, before):
     assert values["VAF_SESSION_ID"] == 's "1" & $x' and values["VAF_TASK_ID"] == "t1"
     assert values["VAF_PARENT_CWD"] == lane.folder and values["VAF_SPAWN_MODE"] == "terminal"
     assert "PYTHONPATH" in values
+
+
+@posix_only
+@pytest.mark.parametrize("folder", ["v1", "v=1"])
+def test_a_linux_window_starts_a_program_in_any_folder(lane, tmp_path, folder):
+    """What the window runs, run by the real `env`: it reads every word with a "=" as a value
+    until the first without one. MUTATION: hand the program to `env` directly - red (`v=1`)."""
+    program = tmp_path / folder / "program"
+    program.parent.mkdir()
+    program.symlink_to("/bin/sh")
+    argv = [str(program), "-c", 'printf "%s\\0" "$VAF_SESSION_ID" "$@"', "x", "A=1", *V]
+    command, _ = lane.open("linux", argv, VAF_SESSION_ID="s = 1")
+    run = lane.real(command[command.index("env"):], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = run.communicate(timeout=60)
+    assert out.split(b"\0")[:-1] == [os.fsencode(w) for w in ("s = 1", "A=1", *V)], err
+    assert ("nice" in command) is ("=" in folder)
 
 
 def test_the_first_terminal_program_found_is_used(lane, monkeypatch):
@@ -404,7 +420,27 @@ def test_a_text_that_cannot_be_stored_starts_nothing(queue, monkeypatch, failure
     monkeypatch.setattr(queue.ipc, "store_task_payload", _store)
     assert spawn_subagent("coding_agent", "build it") is None
     assert _nothing_was_started(queue)
-    assert said == ["The task's text could not be saved, running in current window"]
+    assert said == ["The sub-agent was not started: its task's text could not be saved"]
+
+
+@pytest.mark.parametrize("failure", ["text", "window", "twin"])
+def test_a_queue_that_cannot_be_written_does_not_hide_the_failed_start(queue, monkeypatch, failure):
+    """A full disk fails the text and the cancel after it. The caller still hears that nothing
+    was started. MUTATION: let the cancel's exception out - red."""
+    def _full(*args, **kwargs):
+        raise OSError("no space left on device")
+    monkeypatch.setattr(queue.ipc, "cancel_task", _full)
+    if failure == "text":
+        monkeypatch.setattr(queue.ipc, "store_task_payload", lambda *a: False)
+    elif failure == "window":
+        monkeypatch.setattr(Platform, "open_new_terminal", staticmethod(lambda *a, **k: False))
+    else:
+        monkeypatch.setattr(queue.ipc, "claim_task_slot", lambda *a: False)
+        with pytest.raises(SpawnRefused):
+            spawn_subagent("coding_agent", "build it", session_id="green123456", exclusive=True)
+        return
+    assert spawn_subagent("coding_agent", "build it") is None
+    assert queue.opened == []
 
 
 @pytest.mark.parametrize("text", ["\ud800 a page", "x" * 600 + "\ud800"])

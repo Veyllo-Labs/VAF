@@ -663,8 +663,8 @@ works on (a task, a topic, a workflow's values) goes through the task store, enc
 ([SUBAGENT_IPC.md](../agents/SUBAGENT_IPC.md), "Task Payloads").
 
 - **A macOS window needs a shell**, because Terminal only types a line into one. The line is
-  `/bin/sh` and the path of a launch file VAF wrote for this one start: owner-only, every value and
-  argument in single quotes, deleted as its first step.
+  `/bin/sh` and the path of a launch file VAF wrote for this one start: owner-only, values and
+  arguments quoted so that the shell takes each as it is, deleted as its first step.
 - **The window title** carries the name of the automation or the workflow, as one line of plain
   text. On Linux it is an argument of the terminal program, as are the settings the window needs,
   so the name shows in the process list.

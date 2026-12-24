@@ -338,6 +338,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- On Windows, an MCP server given as `npx ...` now starts.
+- An MCP server that is switched on but not connected says why on its card in Settings and at
+  the top of its editor, a remote one too. For a local server the agent hears it as well: its
+  program is not on `PATH`, its command names a relative path or starts with a variable. On a
+  phone the result of the connection test has a row of its own.
 - The terminal app attached to the VAF service (`vaf run --attach`) always shows the chat it
   receives. After a chat took more than 10 seconds to open, it could show one chat while the
   replies of another arrived, and leave an unused empty chat in the list.
@@ -718,6 +723,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   every system they get a `PATH` without its empty and relative entries (with `~` written out on
   Linux and macOS), and on Windows a script of the current folder is called with its folder
   there, `.\build.bat` or `.\gradlew build`. Restart a running VAF.
+- Local MCP servers start in a folder of VAF's own, `mcp` in its data folder. If a server's
+  command names a relative path, write the full path; VAF tells you so when such a server does
+  not start. A server whose option names a file without its folder, such as `--db-path data.db`
+  or Docker's `-v ./data:/data`, starts with new, empty data in the new folder, which the agent's
+  file tools do not read. On Windows a command that runs a `.cmd` or `.bat` file may not hold
+  characters the command prompt acts on, such as `&` or `%`.
 - `undo` and `vaf snapshot` treat a folder's stored snapshots as untrusted. In a folder that
   came from somebody else, such as a cloned repository, `undo` could overwrite files outside
   it or its git configuration, and `vaf snapshot clean` could delete other folders. In a

@@ -35,6 +35,7 @@ INTERPRETER_USES = {
     "vaf/cli/cmd/subagent.py::run_subagent": "a recorded value",
     "vaf/core/code_audit.py::_ruff_findings": "looks for ruff beside it",
     "vaf/core/instance.py::register": "a recorded value",
+    "vaf/core/mcp_registry.py::local_start": "a server's `python`, looked for beside it on Windows",
     "vaf/startup_logger.py::clear_log": "a log line",
 }
 

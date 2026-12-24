@@ -25,6 +25,7 @@ import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useTranslations } from 'next-intl';
 import { AlertCircle, CheckCircle2, Loader2, Save, Trash2, Wifi, X } from 'lucide-react';
 import { getApiBase } from '@/lib/utils';
+import { mcpFailure } from '@/lib/mcpServer';
 
 export interface McpServerInfo {
   name: string;
@@ -169,6 +170,11 @@ export default function McpServerEditor({ server, isSaving = false, backendError
   const [jsonInvalid, setJsonInvalid] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const lastSource = useRef<'form' | 'json'>('form');
+  // The parent keeps the last test result, which may be another server's.
+  const [tested, setTested] = useState(false);
+  const result = tested ? testResult : null;
+  // The result of a test takes the place of what the list last knew.
+  const failure = result ? '' : mcpFailure(server);
 
   const isStdio = transport === 'stdio';
   const perAccount = !isStdio && auth === 'oauth';
@@ -231,6 +237,7 @@ export default function McpServerEditor({ server, isSaving = false, backendError
 
   const handleTest = () => {
     if (!validate()) return;
+    setTested(true);
     onTest?.({ name: isEdit ? server!.name : undefined, command: command.trim(), transport, url: url.trim(), env,
       token: isStdio || perAccount ? undefined : (token.trim() || undefined), auth: perAccount ? 'oauth' : '' });
   };
@@ -249,6 +256,16 @@ export default function McpServerEditor({ server, isSaving = false, backendError
             <X size={20} />
           </button>
         </div>
+
+        {/* Why the server is not connected, in full: its card in the list cuts it. */}
+        {failure && (
+          <div className="px-6 pt-4 max-md:px-4 shrink-0">
+            <div className="flex items-start gap-2 p-3 max-h-32 overflow-y-auto bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
+              <AlertCircle size={16} className="mt-0.5 shrink-0" />
+              <span className="min-w-0 break-words">{failure}</span>
+            </div>
+          </div>
+        )}
 
         {/* Body: form (left) + JSON block (right) */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 p-6 overflow-y-auto flex-1 min-h-0">
@@ -360,18 +377,28 @@ export default function McpServerEditor({ server, isSaving = false, backendError
 
         {(localError || backendError) && (
           <div className="px-6 pb-3">
-            <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-100 rounded-xl text-sm text-red-600">
+            <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
               <AlertCircle size={16} className="mt-0.5 shrink-0" />
               <span>{localError || backendError}</span>
             </div>
           </div>
         )}
 
+        {/* The result of a test: a row of its own, since beside the buttons a phone has no width
+            left for it, and never more than a few lines high, so no text can push Save away. */}
+        {!isTesting && result && (
+          <div role="status" className="border-t border-gray-100 px-6 py-3 max-md:px-4 shrink-0 max-h-28 overflow-y-auto">
+            {result.connected
+              ? <p className="flex items-start gap-1.5 text-sm text-green-600"><CheckCircle2 size={16} className="mt-0.5 shrink-0" /> <span className="min-w-0 break-words">{t('testOk', { count: result.tool_count })}</span></p>
+              : result.sign_in_required
+                ? <p className="flex items-start gap-1.5 text-sm text-amber-700"><CheckCircle2 size={16} className="mt-0.5 shrink-0" /> <span className="min-w-0 break-words">{t('testSignIn')}</span></p>
+                : <p className="flex items-start gap-1.5 text-sm text-red-600"><AlertCircle size={16} className="mt-0.5 shrink-0" /> <span className="min-w-0 break-words">{result.error || t('testFail')}</span></p>}
+          </div>
+        )}
+
         {/* Footer */}
-        <div className="border-t border-gray-100 p-4 flex items-center justify-between gap-3 shrink-0">
-          {/* Left: everything that acts ON this server. "Test connection" used to sit in a strip
-              of its own above the footer, which cost a row of height for one button and left an
-              empty band whenever there was nothing to report. */}
+        <div className="border-t border-gray-100 p-4 flex items-center justify-between gap-3 max-md:flex-wrap max-md:gap-y-2 shrink-0">
+          {/* Left: everything that acts ON this server. */}
           <div className="flex items-center gap-2 min-w-0">
             {isEdit && onDelete && (
               <button onClick={() => onDelete(server!.name)} disabled={isSaving} className="flex items-center gap-2 px-4 h-10 text-red-600 hover:bg-red-50 rounded-xl text-sm font-medium transition-colors disabled:opacity-50">
@@ -383,15 +410,8 @@ export default function McpServerEditor({ server, isSaving = false, backendError
                 {isTesting ? <Loader2 size={16} className="animate-spin" /> : <Wifi size={16} />} {isTesting ? t('testing') : t('test')}
               </button>
             )}
-            {!isTesting && testResult && (
-              testResult.connected
-                ? <span className="flex items-center gap-1.5 text-sm text-green-600 truncate"><CheckCircle2 size={16} className="shrink-0" /> {t('testOk', { count: testResult.tool_count })}</span>
-                : testResult.sign_in_required
-                  ? <span className="flex items-center gap-1.5 text-sm text-amber-700 truncate"><CheckCircle2 size={16} className="shrink-0" /> {t('testSignIn')}</span>
-                  : <span className="flex items-center gap-1.5 text-sm text-red-600 truncate"><AlertCircle size={16} className="shrink-0" /> {testResult.error || t('testFail')}</span>
-            )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 max-md:ml-auto">
             <button onClick={onClose} className="px-4 h-10 text-gray-600 hover:bg-gray-100 rounded-xl text-sm font-medium transition-colors">{t('cancel')}</button>
             <button onClick={handleSave} disabled={isSaving} className="flex items-center gap-2 px-5 h-10 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-sm font-medium transition-colors disabled:opacity-50 dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none">
               {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} {t('save')}

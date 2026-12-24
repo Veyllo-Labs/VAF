@@ -244,6 +244,8 @@ STORES: Tuple[Store, ...] = (
     _s("data", "last_interaction.json", RUNTIME, "vaf/core/last_interaction.py"),
     _s("data", "messaging_endpoints.json", DATA, "vaf/core/messaging_connections.py"),
     _s("data", "mcp_servers.json", DATA, "vaf/core/mcp_registry.py"),
+    _s("data", "mcp", DATA, "vaf/core/mcp_registry.py",
+       "the folder local MCP servers work in; a server may keep files there"),
     _s("data", "custom_tools", DATA, "vaf/core/custom_tools_registry.py",
        agent_readable=True),
     _s("data", "cloud_sync_*.db*", DERIVED, "vaf/cloud/sync_worker.py"),

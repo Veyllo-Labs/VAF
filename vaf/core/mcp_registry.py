@@ -28,6 +28,9 @@ secret of a hand-registered client and every account's sign-in live in the encry
 (vaf/core/mcp_secrets.py; the sign-in flow is vaf/core/mcp_oauth.py). A value written into this
 file by hand is moved there the next time the file is loaded; the file keeps the env NAMES.
 
+A local server is started by the full path of its program and in a folder of VAF's own
+(`local_start`, `server_folder`), so nothing in the folder VAF was started in decides what runs.
+
 Discovery is eager + parallel with a per-batch deadline: a server that is slow / hung / misconfigured
 is terminated and skipped — it never blocks VAF startup (same discipline as the bootstrap fix).
 """
@@ -37,11 +40,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -217,11 +222,177 @@ def _safe(name: str) -> str:
     return s or "x"
 
 
+# ── Starting a local server ──────────────────────────────────────────────────────────────────────
+
+def server_folder() -> str:
+    """The folder every local server is started in: VAF's own, never the one VAF was started in.
+
+    npx, bunx, `uv run` and `python -m` take programs, modules and settings from the folder they
+    run in. Its `package.json` makes npm take a scoped package from the registry, or from
+    here, instead of from a `node_modules` in a folder above."""
+    from vaf.core.platform import Platform
+    folder = Platform.data_dir() / "mcp"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = folder / "package.json"
+    if not marker.exists():
+        from vaf.core.secure_store import atomic_write_bytes
+        atomic_write_bytes(marker, b'{"private": true}\n')
+    return str(folder)
+
+
+_RELATIVE = ("{} is a relative path. VAF starts local MCP servers in a folder of its own, so "
+             "write the full path.")
+_MODULE = ("VAF starts local MCP servers in a folder of its own, so the module must be "
+           "installed.")
+# A server told its folder this way does not work in the one it starts in.
+_FOLDER_OPTIONS = frozenset({"--directory", "--cwd", "--prefix", "--project", "-C"})
+_SCRIPT_ENDINGS = (".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".jar")
+# The arguments of these name places on another system, not here.
+_ELSEWHERE = frozenset({"docker", "podman", "nerdctl", "kubectl", "ssh", "wsl"})
+_RUNS_MODULES = re.compile(r"(?:python|pypy)[\d.]*w?|py|uv")
+# The programs a sentence may name; any other word can be a secret in the wrong place.
+_LAUNCHERS = re.compile(r"(?:python|pypy)[\d.]*w?|py|uvx?|pipx|node|npm|npx|pnpm|pnpx|yarn|bunx?|"
+                        r"deno|tsx|ts-node|java|dotnet|go|ruby|php|perl|docker|podman|nerdctl|"
+                        r"kubectl|ssh|wsl|sh|bash|zsh|cmd|powershell|pwsh")
+# What cmd.exe acts on in the line it runs a .cmd with: in an argument, in one that is quoted
+# because it holds a space, and in the script's own path. A quoted path may hold a parenthesis,
+# as `C:\Program Files (x86)` does; its other signs stay out, since scripts hand their own
+# folder on without quotes. An unquoted one also ends at `,`, `;` and `=`.
+_CMD_SPECIAL, _CMD_QUOTED = '&|<>^()%!"\r\n', '%!"\r\n'
+_CMD_PATH, _CMD_QUOTED_PATH = _CMD_SPECIAL + ",;=", '&|<>^%!"\r\n'
+
+
+def start_env(env: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """A server's `env` as its process gets it. Windows reads names without regard to case and
+    `os.environ` has them in capitals there, so `Path` replaces PATH; of two spellings the last
+    one counts. The program is looked up on this PATH too (`local_start`)."""
+    windows = os.name == "nt"
+    return {str(k).upper() if windows else str(k): str(v) for k, v in (env or {}).items()}
+
+
+def _program_name(program: str) -> str:
+    """`npx` for `npx`, `/usr/bin/npx` and `C:\\nodejs\\npx.cmd`."""
+    name = os.path.basename(program)
+    return os.path.splitext(name)[0].lower() if os.name == "nt" else name
+
+
+def _named(program: str) -> str:
+    """How a sentence calls a program: `'npx'` for a known launcher, else `the program`."""
+    known = _LAUNCHERS.fullmatch(_program_name(program))
+    return f"'{os.path.basename(program)}'" if known else "the program"
+
+
+def _start_folder_in(arg: str) -> str:
+    """The `.` or `../..` of an argument that is one, or whose value is (`--root=..`): the
+    folder the server starts in, or one above it. "" for any other argument."""
+    path = arg.partition("=")[2] or arg
+    parts = re.split(r"[/\\]" if os.name == "nt" else "/", path)
+    return path if parts[0] and all(part in ("", ".", "..") for part in parts) else ""
+
+
+def _start_hint(argv: Sequence[str]) -> str:
+    """Why a server started with these arguments may have failed: one of them is right only in
+    some folder. "" when none is."""
+    dots = ("./", "../", ".\\", "..\\") if os.name == "nt" else ("./", "../")
+    modules = False     # an interpreter was named, and neither its script nor another word since
+    for at, arg in enumerate(argv):
+        if arg == "-m" and modules:
+            return _MODULE
+        if _RUNS_MODULES.fullmatch(_program_name(arg)):
+            modules = True
+        elif not arg.startswith("-") and arg != "run":
+            modules = False
+        if at and (arg.startswith(dots) or (not arg.startswith("-") and "://" not in arg
+                                            and not os.path.isabs(arg)
+                                            and arg.lower().endswith(_SCRIPT_ENDINGS))):
+            return _RELATIVE.format("a part of the command")
+    return ""
+
+
+def local_start(command: Union[str, Sequence[str]],
+                env: Optional[Dict[str, str]] = None) -> Tuple[Optional[List[str]], str]:
+    """How the local server `command` is started in `server_folder()`: ``(argv, reason)``.
+
+    `argv` names the program by its full path, looked up on the PATH of the server's own `env`
+    when that sets one, or is None when the server cannot be started; `reason` then says why. A
+    command that starts can carry a reason too: what to tell when it fails, never a refusal,
+    because a relative argument can be right: the server's own files lie in that folder.
+
+    The answer of a tool carries a reason to the model, and any word of a command can be a
+    secret in the wrong place. So a reason names a known launcher (`_named`) and dots, no other
+    word. A first word with `=` is a variable written the way a shell takes it.
+
+    On Windows a program can be a .cmd or .bat (npx is one). cmd.exe runs it and reads the line
+    once more, so a character it acts on is refused rather than quoted: such a file passes its
+    arguments on in ways of its own, and no quoting holds for all of them. `CreateProcess` puts
+    quotes of its own around a line that starts with one, which cmd.exe takes off again, so the
+    quotes around a script's path with a space arrive."""
+    from vaf.core.platform import Platform
+    from vaf.core.python_start import fixed_path
+    argv = _argv(command) if isinstance(command, str) else [str(a) for a in command]
+    if not argv:
+        return None, "the server has no command"
+    program, name = argv[0], _program_name(argv[0])
+    full = fixed_path(program)
+    if "=" in program and not full:
+        return None, ("the command starts with a variable. Enter it under the server's "
+                      "environment variables (`env`), not in the command.")
+    if not full and os.path.dirname(program):
+        return None, _RELATIVE.format("the program")
+    # Where the arguments are read against a folder that is not the one it starts in.
+    placed = name in _ELSEWHERE or any(a.partition("=")[0] in _FOLDER_OPTIONS for a in argv[1:])
+    here = next(filter(None, map(_start_folder_in, argv[1:])), "")
+    if here and not placed:     # it would start, and serve the wrong folder
+        return None, _RELATIVE.format(f"'{here}'")
+    path = start_env(env).get("PATH")
+    found = None
+    if os.name == "nt" and path is None and not full:
+        # Where Windows looks before PATH: beside the running interpreter. `python` is there
+        # also when it was never put on PATH.
+        own = os.path.dirname(getattr(sys, "_base_executable", None) or sys.executable)
+        found = Platform.which(program, path=own)
+    found = found or Platform.which(program, path=path)
+    if not found:
+        return None, (f"{_named(name)} was not found. Check its full path." if full
+                      else f"{_named(name)} was not found on PATH. Install it, or write its full path.")
+    argv[0] = found
+    if os.name == "nt" and found.lower().endswith((".cmd", ".bat")):
+        for at, arg in enumerate(argv):
+            quoted = " " in arg or "\t" in arg         # and so quoted by Popen
+            special = ((_CMD_QUOTED if quoted else _CMD_SPECIAL) if at
+                       else (_CMD_QUOTED_PATH if quoted else _CMD_PATH))
+            hit = next((c for c in arg if c in special), None)
+            if hit:
+                shown = f"the character '{hit}'" if hit.isprintable() else "a line break"
+                if at == 0:
+                    return None, (f"{_named(found)} sits in a folder whose name holds {shown}, which "
+                                  "the Windows command prompt acts on. Install it in a folder "
+                                  "without that character, or start node.exe with the full path "
+                                  "of its script.")
+                return None, (f"{_named(found)} is run by the Windows command prompt, and the "
+                              f"command holds {shown}, which has a meaning of its own there. Start "
+                              "the program behind it instead, such as node.exe with the full path "
+                              "of its script.")
+    return argv, "" if placed else _start_hint(argv)
+
+
+_NO_TOOLS = "the server did not answer, or it offers no tools."
+
+
+def _slow(seconds: float) -> str:
+    return f"The server did not answer within {max(1.0, float(seconds)):g} s."
+
+
+def _sentence(reason: str) -> str:
+    """A reason as the server list and the connection test show it, alone on its line."""
+    return reason[:1].upper() + reason[1:]
+
+
 # ── Registered servers: the only ones a model may reach ──────────────────────────────────────────
 
 def _argv(command: str) -> List[str]:
-    """A stdio command as the client starts it (split on whitespace, vaf/tools/mcp_client.py), so
-    two spellings that start the same process compare equal."""
+    """A stdio command as written, split on whitespace (`local_start` puts the program's full
+    path in), so two spellings that start the same process compare equal."""
     return str(command or "").split()
 
 
@@ -388,8 +559,11 @@ def discover_mcp_tools(timeout_seconds: float = 5.0):
     sign_in: Dict[str, bool] = {}
 
     def _discover(name: str, cfg: Dict[str, Any], listing: _Listing) -> None:
+        why: List[str] = []
         try:
-            discovered[name] = listing.run(lambda: _list_tools(name, cfg, client))
+            discovered[name] = listing.run(lambda: _list_tools(name, cfg, client, why=why))
+            if why:
+                reasons[name] = why[0]
         except Exception as exc:
             discovered[name] = []
             reasons[name] = str(exc)
@@ -419,7 +593,7 @@ def discover_mcp_tools(timeout_seconds: float = 5.0):
             # process it uses within `mcp_client._IO_POLL` seconds. Returns at once.
             listing.abandon()
             logger.warning("MCP server '%s' timed out during discovery — skipped", name)
-            status[name] = {"connected": False, "tool_count": 0, "error": "timeout"}
+            status[name] = {"connected": False, "tool_count": 0, "error": _slow(timeout_seconds)}
             continue
         count = 0
         skipped_task = 0
@@ -447,7 +621,7 @@ def discover_mcp_tools(timeout_seconds: float = 5.0):
             status[name] = {"connected": True, "tool_count": 0, "error": "all tools require the unsupported task layer"}
         else:
             status[name] = {"connected": False, "tool_count": 0,
-                            "error": reasons.get(name) or "no tools (unreachable or empty)"}
+                            "error": _sentence(reasons.get(name) or _NO_TOOLS)}
             if sign_in.get(name):
                 status[name]["sign_in_required"] = True
     if tools:
@@ -483,11 +657,12 @@ class _Listing:
 
 def _list_tools(name: str, cfg: Dict[str, Any], client, *, token: Optional[str] = None,
                 env: Optional[Dict[str, str]] = None, auth=None,
-                discover: bool = True) -> List[Dict[str, Any]]:
+                discover: bool = True, why: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """tools/list for one server entry, with its secrets from the key ring (or the ones given,
     for a server the editor is testing before it is saved). A server that signs every account
     in is asked as `auth`, or else (`discover`) as one signed-in account
-    (`mcp_oauth.discovery_auth`)."""
+    (`mcp_oauth.discovery_auth`). `why`, when given, gets the reason a local server did not
+    start; a remote one's is raised."""
     from vaf.core.mcp_oauth import discovery_auth, uses_sign_in
     from vaf.core.mcp_secrets import effective_env
     transport = str(cfg.get("transport", "stdio"))
@@ -503,7 +678,8 @@ def _list_tools(name: str, cfg: Dict[str, Any], client, *, token: Optional[str] 
         return client.list_server_tools("", transport, url, headers=headers, auth=auth,
                                         egress=registered_egress(url))
     return client.list_server_tools(str(cfg.get("command", "")), "stdio", "",
-                                    (env if env is not None else effective_env(name, cfg)) or None)
+                                    (env if env is not None else effective_env(name, cfg)) or None,
+                                    why=why)
 
 
 def probe_mcp_server(server_cfg: Dict[str, Any], timeout_seconds: float = 5.0, *, name: str = "",
@@ -557,12 +733,13 @@ def probe_mcp_server(server_cfg: Dict[str, Any], timeout_seconds: float = 5.0, *
     list_name = name if remote else stored_name
 
     listing = _Listing()
+    why: List[str] = []
 
     def _run() -> None:
         try:
             result["tools"] = listing.run(
                 lambda: _list_tools(list_name, server_cfg, client, token=token, env=env,
-                                    auth=auth, discover=False))
+                                    auth=auth, discover=False, why=why))
         except Exception as exc:
             result["error"] = str(exc)
             result["unauthorized"] = type(exc).__name__ == "RemoteMcpUnauthorized"
@@ -572,14 +749,15 @@ def probe_mcp_server(server_cfg: Dict[str, Any], timeout_seconds: float = 5.0, *
     th.join(max(1.0, float(timeout_seconds)))
     if th.is_alive():
         listing.abandon()
-        return {"connected": False, "tool_count": 0, "tools": [], "error": "timeout"}
+        return {"connected": False, "tool_count": 0, "tools": [], "error": _slow(timeout_seconds)}
     tools = result.get("tools") or []
     names = [t.get("name") for t in tools if isinstance(t, dict) and t.get("name")]
     out = {
         "connected": len(names) > 0,
         "tool_count": len(names),
         "tools": names,
-        "error": result.get("error") or (None if names else "no tools (unreachable or empty)"),
+        "error": _sentence(result.get("error") or ("" if names else why[0] if why
+                                                    else _NO_TOOLS)) or None,
     }
     if mcp_oauth.uses_sign_in(server_cfg) and auth is None and result.get("unauthorized"):
         out["sign_in_required"] = True

@@ -29,9 +29,11 @@ NAMED BOUNDARY, what it does not see, so an empty result is no proof that nobody
 - the folder asked for through a value: a class held in another name (`Q = Path`), an instance
   (`Path("x").cwd()`), an environment held in another name or copied, `getattr`, or this
   process's own entry in a process library (`psutil.Process().cwd()`);
-- a program's or Python's own search path, and the folder a started program works in, which
-  is the current one unless the call names another. For the Python processes VAF starts,
-  tests/test_python_child_starts.py and tests/test_start_folder_imports.py hold that.
+- Python's own search path and the folder a started program works in, which is the current
+  one unless the call names another. tests/test_python_child_starts.py and
+  tests/test_start_folder_imports.py hold that for the Python processes VAF starts,
+  tests/test_program_lookup.py how a program is found, and tests/test_mcp_server_folder.py
+  the folder of the local MCP servers.
 """
 import ast
 import warnings

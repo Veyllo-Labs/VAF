@@ -688,7 +688,7 @@ def test_the_connection_test_stops_a_server_that_never_answers(stub, monkeypatch
     status = reg.probe_mcp_server({"command": command, "transport": "stdio"},
                                   timeout_seconds=1)
     took = time.monotonic() - started
-    assert status["connected"] is False and status["error"] == "timeout"
+    assert status["connected"] is False and status["error"].startswith("The server did not answer within ")
     assert took < 2.0, f"the connection test took {took:.1f} s"
     # The listing's own thread retires the process once it sees it was given up on.
     assert _wait_until(lambda: command not in client._server_processes, seconds=1.0), (
@@ -702,7 +702,7 @@ def test_discovery_stops_a_server_that_never_answers(stub, monkeypatch):
     reg = _registry_on(client, monkeypatch, {"quiet": {"command": command, "enabled": True}})
 
     tools, status = reg.discover_mcp_tools(timeout_seconds=1)
-    assert tools == {} and status["quiet"]["error"] == "timeout"
+    assert tools == {} and status["quiet"]["error"].startswith("The server did not answer within ")
     assert _wait_until(lambda: command not in client._server_processes, seconds=1.0)
     assert len(stub.started) == 1
     assert _wait_until(lambda: stub.started[0].poll() is not None), "the server kept running"
@@ -731,7 +731,7 @@ def test_a_connection_test_queued_behind_a_call_stops_nothing(stub, monkeypatch)
     try:
         status = reg.probe_mcp_server({"command": command, "transport": "stdio"},
                                       timeout_seconds=1)
-        assert status["error"] == "timeout"
+        assert status["error"].startswith("The server did not answer within ")
         assert client._server_processes.get(command) is healthy and healthy.poll() is None
     finally:
         lock.release()
@@ -763,7 +763,7 @@ def test_a_remote_timeout_never_stops_a_local_server(stub, monkeypatch):
                                       timeout_seconds=1)
     finally:
         release.set()
-    assert status["error"] == "timeout"
+    assert status["error"].startswith("The server did not answer within ")
     assert client._server_processes.get(command) is healthy and healthy.poll() is None
 
 
@@ -1185,7 +1185,7 @@ def test_a_start_is_registered_before_it_stops_counting_as_under_way(monkeypatch
     previous = sys.gettrace()
     sys.settrace(lambda frame, event, arg: local if frame.f_code is code else None)
     try:
-        started = client._ensure_server("cmd")
+        started = client._ensure_server((sys.executable,))   # a tuple: its path can hold a space
     finally:
         sys.settrace(previous)
     assert isinstance(started, _Fake)

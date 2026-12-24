@@ -487,7 +487,12 @@ class MCPClientTool(BaseTool):
         given) gets "no answer within N s", built here once the deadline has passed. Nothing
         the server wrote is put there: a server may answer the handshake with the same error
         code (-32001) and words of its own, so the code alone does not say the deadline ran
-        out.
+        out. It also gets the reason a server was not started, or, for one that started and
+        then failed the handshake, what in its command only the folder it runs in makes right
+        (`mcp_registry.local_start`).
+
+        The program is started by its full path and in a folder of VAF's own
+        (`mcp_registry.server_folder`), never in the one VAF was started in.
 
         The pipes are binary and the output is decoded as UTF-8 (`_json_rpc`); stderr goes to
         the null device, since nothing reads it and a server whose log filled the pipe (64 KB
@@ -526,10 +531,11 @@ class MCPClientTool(BaseTool):
                 return None  # VAF is stopping its servers: no new one
             self._launching += 1
         # (Re)spawn the server process.
-        process = None
+        process, hint = None, ""
         try:
-            cmd_parts = server_command.split() if isinstance(server_command, str) else server_command
+            from vaf.core.mcp_registry import local_start, server_folder, start_env
             from vaf.core.processes import own_process_group
+            cmd_parts, hint = local_start(server_command, env)
             popen_kwargs = {
                 "stdin": subprocess.PIPE,
                 "stdout": subprocess.PIPE,
@@ -540,13 +546,17 @@ class MCPClientTool(BaseTool):
                 **own_process_group(),
             }
             if env:
-                popen_kwargs["env"] = {**os.environ, **{str(k): str(v) for k, v in env.items()}}
-            process = subprocess.Popen(cmd_parts, **popen_kwargs)
+                popen_kwargs["env"] = {**os.environ, **start_env(env)}
+            if cmd_parts:
+                process = subprocess.Popen(cmd_parts, cwd=server_folder(), **popen_kwargs)
             # The group the server leads, recorded now: after the leader has exited, only the
             # group is signalled, never its pid, which may belong to another process by then.
-            process._vaf_pgid = process.pid if os.name != "nt" else None
-        except Exception:
+            if process is not None:
+                process._vaf_pgid = process.pid if os.name != "nt" else None
+        except Exception as exc:
             process = None
+            hint = ("the server could not be started: "
+                    f"{getattr(exc, 'strerror', None) or type(exc).__name__}")
         finally:
             with self._state_lock:
                 closing, swept = self._closing, self._swept
@@ -573,6 +583,8 @@ class MCPClientTool(BaseTool):
                 with self._state_lock:
                     self._stopping.discard(process)
         if process is None or closing:
+            if why is not None and hint and not closing:
+                why.append(hint)
             return None
         # A caller that gave up while the server started gets no handshake: the fresh process
         # is retired before any I/O, so nothing waits on a server nobody asked for any more.
@@ -590,6 +602,8 @@ class MCPClientTool(BaseTool):
         if init is None or "error" in init:
             if why is not None and time.monotonic() >= deadline:
                 why.append(f"no answer within {timeout:g} s")
+            elif why is not None and hint and not cancel_requested():
+                why.append(hint)
             self._retire(process)
             return None
         # Per the MCP spec, signal initialized. A failed write is left to the request after
@@ -818,10 +832,12 @@ class MCPClientTool(BaseTool):
     def list_server_tools(self, server_command: str, transport: str = "stdio",
                           server_url: str = "", env: Optional[Dict[str, str]] = None,
                           headers: Optional[Dict[str, str]] = None, auth=None,
-                          egress=None, *, timeout: Optional[float] = None) -> List[Dict[str, Any]]:
+                          egress=None, *, timeout: Optional[float] = None,
+                          why: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """Discover the tools a server offers via tools/list. Returns a list of tool dicts (each
         with name / description / inputSchema), or [] when the server has none or could not be
-        asked. A remote server's reason is raised as RemoteMcpError for the caller to show.
+        asked. A remote server's reason is raised as RemoteMcpError for the caller to show; a
+        local one's is put into ``why`` (a list, when given), as `_ensure_server` does.
 
         A local listing has the deadline `call_stdio` has (``timeout``; None: the tool budget,
         ``tool_timeout_seconds``), counted from the moment it has the server's lock: the start,
@@ -847,7 +863,7 @@ class MCPClientTool(BaseTool):
                 if cancel_requested():
                     return []
                 process = self._ensure_server(server_command, env, deadline=deadline,
-                                              timeout=timeout)
+                                              timeout=timeout, why=why)
                 if process is None:
                     return []
                 # Asked again once the server is up: the caller may have given up on a cold
@@ -904,7 +920,7 @@ class MCPClientTool(BaseTool):
             process = self._ensure_server(server_command, env, deadline=deadline, timeout=timeout,
                                           why=why)
             if process is None:
-                # The handshake's deadline is named; any other failure keeps the plain line.
+                # The reason is named where there is one (`_ensure_server`).
                 return "Error: Failed to initialize MCP server" + (f" ({why[0]})" if why else "")
             if cancel_requested():
                 return cancelled

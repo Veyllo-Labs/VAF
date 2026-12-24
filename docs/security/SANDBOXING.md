@@ -646,6 +646,8 @@ a launcher of your own calls `run_vaf.sh` (`run_vaf.bat` on Windows).
   that Windows no longer searches the current folder for a program named without its folder
   (`programs_from_path_only`). Everything VAF starts inherits both, the agent's commands
   included. VAF's own lookup, `Platform.which`, follows the same rule on every supported Python.
+- **Local MCP servers start in a folder of VAF's own**, `mcp` in its data folder, by the full
+  path of their program ([MCP_INTEGRATION.md](../agents/MCP_INTEGRATION.md)).
 - **Other Python programs VAF needs** (pip, venv, the vLLM server, and on macOS the helper
   process of Python's own `multiprocessing`) are started in the interpreter's own folder
   (`neutral_folder`).
@@ -656,7 +658,9 @@ Absolute `PYTHONPATH` entries, the user site and `.pth` files are the person's o
 environment and stay in force. So are the absolute entries of `PATH`, also one that names a
 project's folder. A program that only imports `vaf` keeps its environment
 ([EMBEDDING.md](../EMBEDDING.md) names the call that cleans it), and the shell that looks up
-`vaf` itself reads `PATH` before VAF runs. `python_exec` and `host_bash` run code in the current folder on
+`vaf` itself reads `PATH` before VAF runs. An MCP server reads whatever folder its command
+gives it; name the version of a package npx runs (`npx -y some-server@1.2.3`), and npx takes
+exactly that one. `python_exec` and `host_bash` run code in the current folder on
 purpose, after the confirmation described in their sections.
 
 `tests/test_python_child_starts.py` keeps a list of every place in `vaf/` that starts a Python

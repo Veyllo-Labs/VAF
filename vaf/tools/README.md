@@ -230,7 +230,7 @@ If you have your own MCP server (Node.js, Go, Rust, Python, ...), register it in
 {
   "servers": {
     "my_server": {
-      "command": "python my_mcp_server.py",
+      "command": "python /home/me/servers/my_mcp_server.py",
       "transport": "stdio",
       "enabled": true
     }
@@ -238,13 +238,15 @@ If you have your own MCP server (Node.js, Go, Rust, Python, ...), register it in
 }
 ```
 
+Write the full path: VAF starts local servers in a folder of its own.
 Its tools appear as `mcp_my_server_<tool>` after the next startup or manifest reload.
 To test it before that, use the test button in the Settings editor, or call it from
 code of your own, which may start a command it chose itself:
 
 ```python
 from vaf.tools.mcp_client import get_mcp_client
-get_mcp_client().call_stdio("python my_mcp_server.py", "my_custom_tool", {"param1": "value1"})
+get_mcp_client().call_stdio("python /home/me/servers/my_mcp_server.py", "my_custom_tool",
+                            {"param1": "value1"})
 ```
 
 ### MCP Server Examples

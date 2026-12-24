@@ -30,6 +30,7 @@ import { SpeakerTest } from './SpeakerTest';
 import CustomToolEditor from './settings/CustomToolEditor';
 import McpServerEditor from './settings/McpServerEditor';
 import type { McpServerInfo, McpTestConfig, McpTestResult } from './settings/McpServerEditor';
+import { mcpFailure } from '@/lib/mcpServer';
 import WorkflowCreator from './settings/WorkflowCreator';
 import type { WorkflowSaveData } from './settings/WorkflowCreator';
 import SkillsEditor from './settings/SkillsEditor';
@@ -6933,6 +6934,9 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             </div>
                                             <h3 className="relative z-10 text-base font-bold text-gray-800 truncate">{srv.name}</h3>
                                             <p className="relative z-10 text-xs text-gray-400 mt-1 line-clamp-2 break-all">{srv.transport === 'stdio' ? srv.command : srv.url}</p>
+                                            {mcpFailure(srv) && (
+                                                <p className="relative z-10 text-[11px] leading-snug text-red-600 mt-1 line-clamp-4 break-words" title={mcpFailure(srv)}>{mcpFailure(srv)}</p>
+                                            )}
                                             {srv.auth === 'oauth' && (
                                                 <p className="relative z-10 text-[11px] text-gray-500 mt-1">{tModals('mcp.signInPerAccount', { count: srv.accounts_signed_in ?? 0 })}</p>
                                             )}

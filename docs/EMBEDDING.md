@@ -4494,7 +4494,10 @@ usable from an embedded engine too, documented in their own pages:
   (`vaf.core.mcp_registry.registered_server`), never a command from the model's
   arguments; code of your own that chose a command calls
   `vaf.tools.mcp_client.get_mcp_client().call_stdio(server_command, tool_name, arguments,
-  env=None, *, timeout=None)`. It returns the tool's text, an `Error:` line or an
+  env=None, *, timeout=None)`. A local server is started by the full path of its program,
+  found on `PATH` (the one in `env`, when it sets one), and in a folder of VAF's own, never
+  in your process's current one, so write full paths in its command; a command that cannot
+  start answers with the reason. It returns the tool's text, an `Error:` line or an
   `MCP Error:` line, and never raises for anything the server writes. Its deadline is
   `timeout` seconds (default `tool_timeout_seconds`; a value that is not a positive finite
   number means the default), counted from the moment it has the server's lock, and covers

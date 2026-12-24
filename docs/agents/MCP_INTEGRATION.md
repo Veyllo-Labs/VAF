@@ -83,7 +83,7 @@ A hot-reloadable manifest in the VAF data directory (next to the custom-tools da
 
 | Field | Meaning |
 |---|---|
-| `command` | command that starts the server (stdio transport) |
+| `command` | command that starts the server (stdio transport), split at white space; paths in it are full paths (below) |
 | `transport` | `stdio` (default): a local process VAF starts. `http`: a remote server over **Streamable HTTP**, the transport the specification defines today. `sse`: a remote server over the older HTTP+SSE transport. |
 | `url` | the remote server's endpoint (`http` / `sse`), e.g. `https://mcp.example.com/mcp` |
 | `enabled` | set `false` to keep the entry but not load it |
@@ -98,7 +98,57 @@ At startup VAF connects to every enabled server **in parallel** with a per-serve
 (`mcp_discovery_timeout_seconds`, default 5), lists its tools, and registers each as
 `mcp_<server>_<tool>`. A server that is slow, hung, or misconfigured is terminated and **skipped** -
 it never blocks startup. The server list in Settings shows why a server did not connect (a
-refused token reads "the server refused the access (401)").
+refused token reads "The server refused the access (401)").
+
+### Where a local server starts
+
+VAF finds the program of `command` in the absolute folders of `PATH` (the server's own, when its
+`env` sets one) and starts it by its full path, in a folder of VAF's own: `mcp` in the VAF data
+directory (`mcp_registry.server_folder`), the same however VAF itself was started. So npx,
+`uv run` and `python -m` start from that folder with their packages, settings and modules, and a
+server that writes a file without a full path writes it there. The folder is part of a backup. The
+agent's file tools neither read nor write it, as all of VAF's state: a server that is to share
+files with the agent gets a folder of yours in its command.
+
+Write the command so that it means the same everywhere:
+
+- **Full paths:** `python /home/me/servers/server.py`. That includes the files a container program
+  is given, as in `docker run -v /home/me/data:/data` or `--env-file /home/me/server.env`.
+- **The version of a package:** `npx -y some-server@1.2.3 --db-path /home/me/data.db`. npx then takes
+  exactly that package from the registry. (The `package.json` in the folder does the same for a
+  scoped name, `@scope/server`.)
+- **The project for `uv run`:** `uv --directory /home/me/project run server.py`. Without it, uv takes
+  the nearest project in the folders above.
+- **Secrets under `env`**, never in the command, also not as `NAME=value` in front of it.
+
+A server that does not start says why, in the server list, in the connection test and in the
+answer of its tools (`mcp_registry.local_start`). Any word of a command can be a secret in the
+wrong place, so the sentence names a program only when it is a known launcher such as `npx`,
+`python` or `docker`:
+
+| Case | Started | What it says |
+|---|---|---|
+| the program is not on `PATH` | no | `'npx' was not found on PATH. Install it, or write its full path.` |
+| the command starts with a variable (`NAME=value npx ...`) | no | ``The command starts with a variable. Enter it under the server's environment variables (`env`), not in the command.`` |
+| the program is a relative path, or an argument (or the value after its `=`) is only `.`, `..` or `../..` | no: it would serve the wrong folder | `The program is a relative path. VAF starts local MCP servers in a folder of its own, so write the full path.` |
+| an argument is a relative path (`./data`, `server.py`) | yes, it can be right | when the server then fails to start: the same sentence, about `a part of the command` |
+| `python -m <module>` | yes | when it then fails to start: `VAF starts local MCP servers in a folder of its own, so the module must be installed.` |
+
+The arguments of `docker`, `podman`, `nerdctl`, `kubectl`, `ssh` and `wsl` are not judged, since
+they name places on another system, and neither are those of a command that names its folder with
+`--directory`, `--cwd`, `--prefix`, `--project` or `-C`. A relative path the command does not
+show as one (`--db-path data.db`) is not recognised: the server works with a new file in the
+folder above.
+
+**On Windows** `npx` is a script, `npx.cmd`, and VAF starts it as such. The Windows command prompt
+runs a `.cmd` or `.bat` and reads its line once more, so an argument that holds one of
+`& | < > ^ ( ) % ! "` is refused there with a sentence that names the character. (An argument with a
+space, which only code of your own can pass, is quoted, and then only `%`, `!` and `"` count.) Start
+the program behind the script instead: `node.exe` with the full path of its script. The folder of
+the script may not hold these characters either, nor `, ; =`; parentheses are fine in a path with a
+space, such as `C:\Program Files (x86)`, and not in one without. A command that names `cmd /c`
+itself is started as written. `python` is taken from beside the Python VAF runs on, then from
+`PATH`.
 
 ### Remote servers
 

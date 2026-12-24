@@ -73,6 +73,8 @@ def boot(monkeypatch):
     def _connect(cls, token, **k):
         if state.refuses is not None:
             raise state.refuses
+        if k.get("look") is not None:
+            k["look"]()                     # the port has answered, nothing is sent yet
         state.tokens.append((token, k.get("base")))
         return state.service
     monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(_connect))
@@ -80,6 +82,7 @@ def boot(monkeypatch):
     monkeypatch.setattr(instance, "wait_until_serving", lambda service, port, **k: (
         state.looked.append((service.pid, port)), state.serving)[1])
     monkeypatch.setattr(sb, "_has_file", lambda sid: sid in state.service.chats)
+    monkeypatch.setattr(sb, "SAY_LOST_S", 0.0)          # its own test: test_the_pauses
     monkeypatch.setattr(sb, "RETRY_S", 0.02)
     monkeypatch.setattr(sb, "RETRY_LONG_S", 0.02)
     bridges = []
@@ -633,8 +636,9 @@ def test_start_notes_stand_below_the_conversation(attached_app):
 
 
 def test_restart_question(attached_app):
-    """Attached, `restart` ends no reply and leaves the service alone, and says so. MUTATION:
-    ask the registry's question - red."""
+    """Attached, `restart` ends no reply, leaves the service alone, asks for the password and comes
+    back to the chat, and says so. MUTATION: ask the registry's question; leave out the reply that
+    runs - red."""
     from vaf.cli.commands import parse
     from vaf.cli.tui_app.screens import ConfirmScreen
     app = attached_app.app
@@ -642,10 +646,17 @@ def test_restart_question(attached_app):
     async def drive(pilot):
         app.run_command(parse("/restart"))
         assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
-        assert app.screen._question == (
-            "Restart this terminal? The VAF service keeps running, and a reply being written "
-            "goes on there. `vaf restart` restarts the service.")
+        asked = ("Restart only this terminal, not VAF? It asks for the password and opens this "
+                 "chat again.")
+        assert app.screen._question == asked
         app.pop_screen()
+        app._send_user("a long task")
+        app.run_command(parse("/restart"))
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._question == asked + " The reply being written goes on."
+        app.pop_screen()
+        attached_app.bridge.session.messages.clear()
+        assert "opens a new chat" in attached_app.bridge.command_question("restart")
     _run(app, drive)
 
 

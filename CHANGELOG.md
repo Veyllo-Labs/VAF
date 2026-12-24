@@ -143,19 +143,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   terminal. Switching the engine or the local model file, `/context` and `/restore` are not
   available while attached. Scripts and pipes, `--web`, `--classic` and the `tui_mode` values
   `modern` and `classic` work as before.
-- A terminal attached to the VAF service connects again by itself after `vaf restart`,
-  `vaf update` or a lost connection, in the same chat. A message typed meanwhile goes back into
-  the input box; one that was cut off is named and never sent twice. `restart` in an attached
-  terminal comes back to the same chat.
-- The terminal app attached to the VAF service (`vaf run --attach`) switches the provider, the
-  model and API keys, and the running service uses them from the next message on. It asks before
-  a switch to the local model starts a download. The context limit, server persistence and the
-  input language also take effect there at once.
-- The terminal app attached to the VAF service (`vaf run --attach`) works in the folder it was
-  started in, like a terminal with its own agent: relative paths, commands, the coder and the
-  project's `VAF.md`. The confirmation, in the terminal and in the browser, names the folder
-  that "always" trusts. A timer or a sub-agent's summary has no such folder. Restart VAF once
-  after the update.
+  - It connects again by itself after `vaf restart`, `vaf update` or a lost connection, in the
+    same chat. What you type meanwhile stays in the input box; a message that was cut off is
+    named, and VAF does not send it again by itself. A terminal that was open for more than 12
+    hours has to be restarted then with its own `restart` command, which asks for the password
+    and opens the same chat.
+  - It switches the provider, the model and API keys, and the running service uses them from the
+    next message on. It asks before a switch to the local model starts a download. The context
+    limit, server persistence and the input language also take effect there at once.
+  - It works in the folder it was started in, like a terminal with its own agent: relative paths,
+    commands, the coder and the project's `VAF.md`. The confirmation, in the terminal and in the
+    browser, names the folder that "always" trusts. A timer or a sub-agent's summary has no such
+    folder. Restart VAF once after the update.
 - The coder now works in the folder you start VAF in whenever it can write there, also without
   git or another project file, and no longer picks a project folder it cannot write to. When
   you ask for a new website or project, in English or German, it makes a folder of its own.

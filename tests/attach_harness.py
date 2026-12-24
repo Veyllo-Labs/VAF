@@ -90,6 +90,8 @@ class FakeService:
         self.turns: Dict[str, List[str]] = {}
         self.running: Dict[str, str] = {}
         self._made = 0
+        # The account the greeting names.
+        self.account: Optional[str] = "ab12cd34"
         # What each turn asked.
         self.texts: Dict[str, str] = {}
         # The open confirmation per chat, as its frame.
@@ -111,7 +113,7 @@ class FakeService:
     def greeting(self) -> Dict[str, Any]:
         """As the server greets a connection from this machine."""
         first: Dict[str, Any] = {"type": "auth_state", "authenticated": True,
-                                 "protocolVersion": 1}
+                                 "accountId": self.account, "protocolVersion": 1}
         return first if self.legacy else dict(first, chatFields=["atFiles", "workFolder"])
 
     def rows(self) -> List[dict]:
@@ -342,6 +344,7 @@ class FakeService:
 async def press(pilot, key: str) -> None:
     """Press `key` on the confirmation on screen, some time after it was painted."""
     gate = pilot.app.screen
+    await pilot.pause()                     # what stood above it may have gone just now
     while gate._quiet_since is None:
         await pilot.pause()
     gate._quiet_since -= 60

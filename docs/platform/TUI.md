@@ -384,8 +384,10 @@ service's own process must be the one listening on the port (`wait_until_serving
 process's sockets). A port that answers says nothing about who answers. The process must run as the
 terminal's own user, since root's terminal can see every user's service, and its record must stand
 in the terminal's data folder: a terminal with another home folder has other keys, so a sign-in of
-it could not work. A server whose VAF runs as root is used by root's terminal. Named boundary: the
-last look and the connection are two moments, a few milliseconds apart.
+it could not work. A server whose VAF runs as root is used by root's terminal. The last look comes
+when the port has answered and before one byte is sent, so a program that took the port in between
+gets a connection and no token. Named boundary: a service that closes its port and opens it again
+within that moment, with another program on it in between, passes both looks.
 
 **The sign-in.** The service's `/ws` wants a token from this machine too. After the terminal
 door (`require_admin_password`, which refuses a command VAF started for the agent before
@@ -525,11 +527,11 @@ The terminal makes the switch itself with the one switch of every terminal
 (`provider_switch.switch_provider`: the key check, then the write) and then sends the written
 values to the service as `save_config`, never a key: the service reads the key from the shared
 store when its agents reload. A typed key is checked first, which the terminal says; a reply that
-starts during that check stops the switch before anything but the key is written. The confirmation comes after the service's answer. When the
-service refuses it, or does not answer within 10 seconds, the terminal says that the choice is
-saved and that `vaf restart` applies it. While a reply is being written in the chat on screen, or
-in another chat this terminal sent a message in, a switch is refused with a sentence, and so is
-a second switch while one runs.
+starts during that check stops the switch before anything but the key is written. The confirmation
+comes after the service's answer. When the service refuses it, or does not answer within 10
+seconds, the terminal says that the choice is saved and that `vaf restart` applies it. While a
+reply is being written in the chat on screen, or in another chat this terminal sent a message in,
+a switch is refused with a sentence, and so is a second switch while one runs.
 
 A switch to `local` keeps the engine in use, and the service loads the model, not the terminal.
 When the model is not on this machine (`backend.missing_local_model`), the terminal asks first,
@@ -575,13 +577,14 @@ stores:
   seen. When the connection ended while a reply was being written, or its chat was deleted
   meanwhile (the chat list no longer has it) and is no longer on screen, nothing is waited for
   and the question says that the reply may still be writing there. After a reconnect that is said
-  no longer, except when the same process answers and the reply was in a chat not on screen. A deleted chat that is still on screen is waited for;
-  open another one to get `undo` back. Once the start folder itself was deleted, `undo` says
-  so instead of asking. In a git project the note names the commit git went back to, or says
-  that git could not restore everything, with git's reason. In a folder without git it says
-  how many files it wrote, and what it does not restore it names, up to five files with the
-  reason: "Restored 2 files. Left alone: `a.json` (a link).". A stored snapshot whose list is
-  damaged or names something VAF never writes restores nothing, and the note says that instead.
+  no longer, except when the same process answers and the reply was in a chat not on screen. A
+  deleted chat that is still on screen is waited for; open another one to get `undo` back. Once
+  the start folder itself was deleted, `undo` says so instead of asking. In a git project the note
+  names the commit git went back to, or says that git could not restore everything, with git's
+  reason. In a folder without git it says how many files it wrote, and what it does not restore it
+  names, up to five files with the reason: "Restored 2 files. Left alone: `a.json` (a link).". A
+  stored snapshot whose list is damaged or names something VAF never writes restores nothing, and
+  the note says that instead.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
   note adds "The reply being written is not in it yet." while one runs, and a new chat says
@@ -648,25 +651,29 @@ reply's text, so a reply that quotes a stop notice changes nothing.
 alike: the terminal connects again by itself, at once, then every second, after a minute every five
 seconds, for as long as it takes. A connection that ends within a minute after its chat opened goes
 on with that wait. Meanwhile the top bar reads "connecting", the screen stays, and the person can
-type; a message sent then goes back into the input box, and other commands that need the service
-answer "Not connected to the VAF service; this terminal is connecting again.". Local commands and
-quitting work in every phase.
+type; a message sent then goes back into the input box, which is said once per wait, and other
+commands that need the service answer "Not connected to the VAF service; this terminal is connecting
+again.". Local commands and quitting work in every phase.
 
 | When | What the terminal says |
 |---|---|
-| The first try succeeds | nothing; the top bar goes back to "ready" or "working" |
-| It fails | The connection to the VAF service ended. This terminal connects again by itself; you can go on typing. |
+| It is back within ten seconds | nothing; the top bar goes back to "ready" or "working" |
+| After ten seconds | The connection to the VAF service ended. This terminal connects again by itself. You can type; send once it is back. |
 | After a minute | VAF is not back yet. ... (`vaf start` starts a VAF that was stopped, and `vaf run --local --session <id>` goes on without it) |
 | Connected, after one of these | Connected again. |
 | The sign-in was ended, its password changed or its account deactivated | This terminal was signed out. `restart` signs it in again and opens this chat. |
 | Its 12 hours are over | This terminal's sign-in lasts 12 hours and is over. `restart` signs it in again and opens this chat. |
 | The service speaks another protocol version | VAF was updated and no longer works with this older terminal. `restart` starts the new one and opens this chat. |
+| The service greets in a way this terminal does not know | VAF answered in a way this terminal does not understand. `restart` starts it anew and opens this chat. |
+| It answers for another account than on the first connection | VAF answered for another account, so this terminal stopped before it sent anything. `restart` signs it in again. |
 | VAF was updated and still works with it | VAF was updated. `restart` runs the new version in this terminal too; this chat stays. (once) |
 
-The three ends that name `restart` are final: the top bar reads "disconnected" and nothing is tried
+The five ends that name `restart` are final: the top bar reads "disconnected" and nothing is tried
 any more. Every try finds the service anew and looks at who listens, as at the start ("Whose port"
 above), and sends the token of the start, never a new one: the service judges it again, so a
-sign-in that was ended stays ended. The terminal itself stops using it a minute before its 12 hours
+sign-in that was ended stays ended. Named boundary: one that was ended while VAF was stopped is
+accepted when the account store does not answer as VAF starts, until the connection ends. The
+terminal itself stops using it a minute before its 12 hours
 are over, because with the local network on the service takes an expired token from this machine for
 the machine's own window.
 
@@ -677,9 +684,9 @@ The chat on screen is then opened again, and the service's answer decides about 
 | Nothing new | the screen stays |
 | A message of this terminal waits or runs | the reply goes on where the screen stopped |
 | The reply was finished meanwhile | the chat is drawn anew from the stored one, so it is there once and whole |
-| Others wrote in the chat meanwhile | their exchanges, below |
-| A reply is neither stored nor running (the service stores a message with its answer) | its bubble closes with what was shown, and a line names it: the up arrow brings the message back. It is never sent again by itself: the agent may have acted on it already |
-| The chat is gone | a new one, which is said when there was something on screen |
+| Others wrote in the chat meanwhile | their exchanges, below; a reply that still runs goes on in a new bubble under them |
+| A reply is neither stored nor running (the service stores a message with its answer) | its bubble closes with what was shown, and a line names it: the up arrow brings the message back, and part of it may have been done already when a tool had run. It is never sent again by itself: the agent may have acted on it already |
+| The chat is gone | a new one on an empty screen, which is said when there was something on it |
 
 A confirmation's window closes with the connection and comes again when the service still waits for
 it. A chat switch in progress ends with its note, a rename is decided by the first chat list of the

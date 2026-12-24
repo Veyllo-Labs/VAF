@@ -155,6 +155,8 @@ def _replaying_app():
     a._live_msg = "stale"
     a._avatar_host = "stale"
     a._open_cards = {}
+    a._gates = []
+    a._bridge = SimpleNamespace(session=SimpleNamespace(id="a chat"))
     a._mount_scrolled = lambda w: record["mounted"].append(w)
     a.add_system_note = lambda t: record["notes"].append(t)
     return a, record

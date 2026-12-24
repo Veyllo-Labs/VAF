@@ -238,9 +238,11 @@ class _Orders:
             return
         key, decision = self.rnd.choice([("y", "allow_once"), ("a", "allow_always"),
                                          ("escape", "cancel")])
+        gate = self.world.app.screen
         await press(self.pilot, key)
-        assert self.world.answers()[len(before):] == [(read, self.owner[read], decision)], (
-            read, self.world.answers()[len(before):])
+        said = self.world.answers()[len(before):]
+        # None only when the decision from elsewhere was read just before the key.
+        assert said == ([] if gate._over else [(read, self.owner[read], decision)]), (read, said)
 
     async def run(self, steps):
         for _ in range(steps):

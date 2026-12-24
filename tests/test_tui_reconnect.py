@@ -341,7 +341,8 @@ def test_the_service_is_found_anew(link, monkeypatch):
     base.now = "http://127.0.0.1:8005"
     link.lose()
     assert link.again()
-    assert link.looked == [(1, 8001), (1, 8001), (2, 8005)]
+    # Before the token is made, before the connection, and once the port has answered.
+    assert link.looked == [(1, 8001)] * 3 + [(2, 8005)] * 2
     assert link.tokens == [("tok", "http://127.0.0.1:8001"), ("tok", "http://127.0.0.1:8005")]
     assert link.minted == 1
 
@@ -355,11 +356,12 @@ def _refused(final="", code=0):
 
 @pytest.mark.parametrize("why, sentence", [
     ("signed out", sb.SIGNED_OUT_NOTE), ("other version", sb.OTHER_VERSION_NOTE),
+    ("no greeting", sb.NO_GREETING_NOTE),
     ("expired", sb.EXPIRED_NOTE), ("nobody answers", ""), ("web server silent", ""),
     ("other account", ""), ("other folder", ""), ("no service", ""), ("an error", ""),
     ("chat silent", "")])
 def test_what_is_final(link, monkeypatch, why, sentence):
-    """Three ends are final, each with its sentence and no later try; after anything else the
+    """Some ends are final, each with its sentence and no later try; after anything else the
     terminal goes on until the service is there. MUTATION: treat a refused port as final; go on
     after a final end - red."""
     import vaf.core.instance as instance
@@ -368,7 +370,7 @@ def test_what_is_final(link, monkeypatch, why, sentence):
     find = instance.find_service
     monkeypatch.setattr(instance, "find_service", lambda: (searches.append(1), find())[1])
     after = link.service.successor()
-    if why in ("signed out", "other version"):
+    if why in ("signed out", "other version", "no greeting"):
         link.refuses = _refused(final=why)
     elif why == "expired":
         bridge._token_ends = time.time() + 30
@@ -434,8 +436,10 @@ class _Clock:
 
 def test_the_pauses(link, monkeypatch):
     """At once, every second for a minute, then every five; a connection that ended within a
-    minute goes on with that wait, a longer one starts a new one. MUTATION: reset the wait at
-    every connection; pause before the first try; keep the short pause - red."""
+    minute goes on with that wait, a longer one starts a new one. The first line comes after ten
+    seconds. MUTATION: reset the wait at every connection; pause before the first try; keep the
+    short pause; say the line at the first failure - red."""
+    monkeypatch.setattr(sb, "SAY_LOST_S", 10.0)
     monkeypatch.setattr(sb, "RETRY_S", 1.0)
     monkeypatch.setattr(sb, "RETRY_LONG_S", 5.0)
     bridge, events = link.run(CHAT)
@@ -444,14 +448,19 @@ def test_the_pauses(link, monkeypatch):
     link.running = None
     old, link.service = link.service, link.service.successor()
     old.close()
-    clock.on_pause = lambda: setattr(link, "running", _instance(2) if len(clock.pauses) == 70
-                                     else None)
+    said_after = []
+
+    def _on_pause():
+        link.running = _instance(2) if len(clock.pauses) == 70 else None
+        if link.notes() and not said_after:
+            said_after.append(sum(clock.pauses[:-1]))
+    clock.on_pause = _on_pause
 
     def _ends():
         bridge._connection_ended()
         return bridge._connect_again()
     assert _ends()
-    assert clock.pauses == [1.0] * 60 + [5.0] * 10
+    assert clock.pauses == [1.0] * 60 + [5.0] * 10 and said_after == [10.0]
     assert link.notes() == [sb.LOST_NOTE, sb.STILL_AWAY_NOTE.format(chat=f" --session {CHAT}"),
                             sb.CONNECTED_NOTE]
     # It ends again after half a minute: no try at once, no line a second time.
@@ -507,6 +516,40 @@ def test_quitting_while_it_tries(link, monkeypatch, phase):
 
 
 # ── what it says ────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("answers_for", ["cd34ef56", None, "ab12cd34"])
+def test_another_account_gets_nothing(link, answers_for):
+    """The service answers a connection for another account than the first one (a sign-in it could
+    not read, with another local admin by now), or names none: it ends for good, and nothing went
+    out. MUTATION: drop the comparison; compare after the chat was asked for - red."""
+    bridge, events = link.opened()
+    after = link.lose(account=answers_for)
+    if answers_for == "ab12cd34":
+        assert link.again()
+        return
+    assert _until(lambda: not bridge._reader.is_alive())
+    assert link.notes() == [sb.OTHER_ACCOUNT_NOTE] and after.sent == []
+    assert after.closed.is_set() and events.of("presence")[-1] == ("disconnected", "")
+
+
+def test_a_service_that_named_no_account_is_not_compared(link):
+    """MUTATION: compare with nothing - red."""
+    link.service.account = None
+    link.opened()
+    link.lose(account="ab12cd34")
+    assert link.again()
+
+
+def test_a_restart_of_a_few_seconds_says_nothing(link, monkeypatch):
+    """The bar alone says it. MUTATION: say the line at the first failure - red."""
+    monkeypatch.setattr(sb, "SAY_LOST_S", 10.0)
+    _bridge, events = link.opened()
+    link.lose(back=False)
+    assert _until(lambda: len(events.of("presence")) == 1)
+    link.back()
+    assert link.again()
+    assert link.notes() == [] and events.of("presence") == [("connecting", ""), ("idle", "")]
+
 
 def test_a_short_loss_says_nothing(link):
     """The first try succeeds: the bar alone said so. MUTATION: say "Connected again." after it -
@@ -696,11 +739,101 @@ def test_a_reply_cut_off_is_named_and_not_sent_again(link):
     after = link.lose()
     assert link.again()
     assert events.of("tool_end") == [("web_search", False, "", "")]
-    assert events.of("turn_finished") == [(True,)] and link.notes() == [sb.CUT_OFF_NOTE]
+    assert events.of("turn_finished") == [(True,)]
+    assert link.notes() == [sb.CUT_OFF_NOTE + " Part of it may have been done already."]
     assert not bridge.busy and not bridge.turn_running and "chat" not in after.sent_types()
     assert "do it" not in [m["content"] for m in bridge.session.messages]
     assert [n for n in events.names() if n in ("tool_end", "agent_message_done", "system_note")
             ] == ["tool_end", "agent_message_done", "system_note"]
+
+
+def test_a_message_taken_for_ended_is_named(link):
+    """The end of a turn this terminal does not know came before the service's word on the
+    message, which was then taken for the ended one; the connection ends right after. MUTATION:
+    look at the open messages alone - red (it is gone without a word)."""
+    bridge, _events = link.opened()
+    link.service.hold = True                        # its `chat_queued` never comes
+    assert bridge.submit_turn("do it")
+    link.service.push({"type": "message_complete", "sessionId": CHAT, "content": "", "turnId": "b"})
+    assert _until(lambda: bridge._guessed)
+    after = link.lose()
+    assert link.again()
+    assert link.notes() == [sb.CUT_OFF_NOTE] and "chat" not in after.sent_types()
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_service_that_names_no_turns_ends_its_messages(link, stored):
+    """An older one: every message ends by such a guess, and its text in the chat is the proof.
+    MUTATION: name every guessed message - red."""
+    bridge, _events = link.opened()
+    link.service.legacy = True
+    assert bridge.submit_turn("do it")
+    link.service.push({"type": "message_complete", "sessionId": CHAT, "content": "done",
+                       "turnId": "b"})
+    assert _until(lambda: bridge._guessed)
+    if stored:
+        link.service.chats[CHAT] = [*link.service.chats[CHAT], {"role": "user", "content": "do it"},
+                                    {"role": "assistant", "content": "done"}]
+    link.lose()
+    assert link.again() and not bridge.busy
+    assert link.notes() == ([] if stored else [sb.CUT_OFF_NOTE])
+
+
+@pytest.mark.parametrize("running, answered, said", [
+    (False, True, True), (True, True, False), (True, False, True)])
+def test_a_message_in_another_chat_is_named(link, running, answered, said):
+    """After a restart it is lost, or was answered: the line says where to look. In the same
+    process a message the service had taken goes on, and one it had not may be lost. MUTATION:
+    say nothing; say it of a message that goes on - red."""
+    bridge, events = link.opened()
+    link.service.chats[OTHER] = []
+    link.service.titles[OTHER] = "Trip plans"
+    if answered:
+        _sent(link)
+    else:
+        link.service.legacy = True                  # no word on the message
+        assert bridge.submit_turn("do it")
+    bridge.load_session(OTHER)
+    assert _until(lambda: bridge.session.id == OTHER)
+    link.service.titles[CHAT] = "Work"
+    link.lose(running=running, legacy=False)
+    assert link.again()
+    assert link.notes() == ([sb.ELSEWHERE_NOTE.format(chat='chat "Work"')] if said else [])
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_another_turn_after_the_reconnect_gets_its_own_bubble(link, ends):
+    """The turn on screen ended while the terminal was away and left nothing in the chat (it was
+    stopped before a word, or could not be stored), and another one of the same process runs.
+    MUTATION: go on in the open bubble - red (the second one is not shown)."""
+    bridge, events = link.opened()
+    _stream(link.service, "Half", turn="turn-b")
+    assert _until(lambda: _said(events))
+    after = link.lose(running=True, turns={CHAT: ["turn-c"]})
+    assert link.again() and bridge.turn_running and link.notes() == []
+    if ends:
+        after.push({"type": "message_complete", "sessionId": CHAT, "content": "Other text.",
+                    "turnId": "turn-c"})
+    else:
+        _stream(after, "Other text.", turn="turn-c")
+    assert _until(lambda: _said(events) == ["Half", "Other text."])
+    assert link.notes() == [sb.REPLY_CUT_OFF_NOTE]
+    assert events.names().count("agent_message_start") == 2
+
+
+def test_a_message_kept_without_an_answer_does_not_stay_busy(link):
+    """The chat keeps this terminal's message and no answer to it, and another turn runs: the first
+    frame of that one ends it here. MUTATION: close the bubble alone - red (busy for good)."""
+    bridge, events = link.opened()
+    turn = _sent(link)
+    _streaming(link, "Half")
+    link.service.chats[CHAT] = [*link.service.chats[CHAT],
+                                {"role": "user", "content": "do it", "turnId": turn}]
+    after = link.lose(running=True, turns={CHAT: ["turn-c"]})
+    assert link.again() and bridge.busy
+    _stream(after, "Other text.", turn="turn-c")
+    assert _until(lambda: _said(events)[-1] == "Other text.")
+    assert not bridge.busy and link.notes() == [sb.REPLY_CUT_OFF_NOTE]
 
 
 def test_several_messages_cut_off_are_counted(link):
@@ -761,8 +894,9 @@ def test_what_others_wrote_meanwhile_stands_below(link):
 @pytest.mark.parametrize("why", ["no file", "refused"])
 @pytest.mark.parametrize("used", [True, False])
 def test_a_chat_that_is_gone(link, monkeypatch, why, used):
-    """A new chat opens, which is said only when there was something on screen. MUTATION: ask for
-    the missing chat (it is answered nothing); say it of an unused chat - red."""
+    """A new chat opens on an empty screen, which is said only when there was something on it.
+    MUTATION: ask for the missing chat (it is answered nothing); say it of an unused chat; leave
+    the old conversation there - red."""
     bridge, events = link.opened(CHAT if used else None)
     gone = bridge.session.id
     after = link.service.successor()
@@ -775,6 +909,7 @@ def test_a_chat_that_is_gone(link, monkeypatch, why, used):
     assert link.again()
     assert bridge.session.id == bridge._shown_id == after.new_id
     assert link.notes() == ([sb.CHAT_GONE_NOTE] if used else [])
+    assert events.of("transcript_replay") == ([([], True)] if used else [])
     assert ("load_session" in after.sent_types()) is (why == "refused")
     assert after.new_id in bridge._husks and gone not in bridge._husks
     assert bridge.submit_turn("hello") and after.sent[-1]["sessionId"] == after.new_id
@@ -794,8 +929,9 @@ def test_a_first_message_cut_off_leaves_an_unused_chat(link):
 
 def test_a_message_typed_meanwhile(attached_app, boot):  # noqa: F811
     """It is back in the input box, nothing goes out, and enter sends it once after the
-    reconnect. MUTATION: send while not connected; keep the refusal after it - red."""
-    from vaf.cli.tui_app.widgets import PromptBox, UserMessage
+    reconnect. That it came back is said once per wait. MUTATION: send while not connected; keep
+    the refusal after it; say it at every enter, or in the first wait only - red."""
+    from vaf.cli.tui_app.widgets import PromptBox, TopBar, UserMessage
     app, service = attached_app.app, attached_app.service
 
     async def drive(pilot):
@@ -808,12 +944,27 @@ def test_a_message_typed_meanwhile(attached_app, boot):  # noqa: F811
         await pilot.press("enter")
         assert await _settle(pilot, lambda: any(sb.CLOSED_NOTE in n for n in _notes(app)))
         assert box.text == "what did I ask?" and len(app.query(UserMessage)) == 1
+        said = len(_notes(app))
+        await pilot.press("enter")                      # again: it is back without another line
+        assert await _settle(pilot, lambda: box.text == "what did I ask?")
+        assert len(_notes(app)) == said
+        app._send_user("and this?")                     # the box is not free: this is said
+        assert await _settle(pilot, lambda: any(sb.NOT_SENT in n for n in _notes(app)))
         boot.service, boot.running = after, _instance(2)
         assert await _settle(pilot, lambda: not attached_app.bridge._closed)
         assert box.text == "what did I ask?" and "chat" not in after.sent_types()
         await pilot.press("enter")
         assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 2)
         assert after.sent_types().count("chat") == 1 and box.text == ""
+        # The next wait says it again, once.
+        bounced = lambda: sum(sb.CLOSED_NOTE in n for n in _notes(app))
+        before = bounced()
+        boot.running = None
+        after.close()
+        assert await _settle(pilot, lambda: app.query_one("#topbar", TopBar).connecting)
+        box.text = "one more"
+        await pilot.press("enter")
+        assert await _settle(pilot, lambda: bounced() == before + 1)
     _run(app, drive)
 
 
@@ -945,6 +1096,56 @@ def test_undo_warns_as_long_as_a_reply_may_still_write(link, running, elsewhere,
     link.lose(running=running)
     assert link.again()
     assert (sb.UNDO_CUT_OFF_NOTE in bridge.command_question("undo")) is warned
+
+
+def test_the_warning_of_undo_outlasts_a_second_loss(link):
+    """The reply in the other chat still runs in the same process after two losses; the warning
+    goes when its end is heard. MUTATION: look at the last loss alone; keep it after that end -
+    red."""
+    bridge, _events = link.opened()
+    turn = _sent(link)
+    link.service.chats[OTHER] = []
+    bridge.load_session(OTHER)
+    assert _until(lambda: bridge.session.id == OTHER)
+    for count in (2, 3):
+        after = link.lose(running=True)
+        assert _until(lambda: len(link.tokens) == count and not bridge._closed)
+        assert sb.UNDO_CUT_OFF_NOTE in bridge.command_question("undo")
+    after.push({"type": "message_complete", "sessionId": CHAT, "content": "done", "turnId": turn})
+    assert _until(lambda: sb.UNDO_CUT_OFF_NOTE not in bridge.command_question("undo"))
+
+
+def test_a_send_stays_on_the_connection_that_passed_the_look(link):
+    """A thread has seen that the terminal is connected and stops there; meanwhile the connection
+    ends and the next one is asked for the chat. Its frame does not go out on that one. MUTATION:
+    read the socket after the look - red."""
+    bridge, _events = link.opened()
+    looked, go_on, sender = threading.Event(), threading.Event(), []
+
+    class _Slow(type(bridge)):
+        @property
+        def _closed(self):
+            value = self.__dict__["closed"]
+            if threading.current_thread() in sender and not looked.is_set():
+                looked.set()
+                go_on.wait(10)
+            return value
+
+        @_closed.setter
+        def _closed(self, value):
+            self.__dict__["closed"] = value
+    bridge.__dict__["closed"] = bridge.__dict__.pop("_closed")
+    bridge.__class__ = _Slow
+    done = []
+    sender.append(threading.Thread(target=lambda: done.append(bridge._send(
+        "save_config", config={"language": "de"})), daemon=True))
+    sender[0].start()
+    assert looked.wait(5)
+    after = link.lose(silent={"load_session"})
+    assert _until(lambda: "load_session" in after.sent_types())
+    go_on.set()
+    sender[0].join(5)
+    assert done == [False] and after.sent_types() == ["load_session"]
 
 
 def test_a_final_end_leaves_nothing_running(link):

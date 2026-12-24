@@ -164,14 +164,19 @@ WHEN THE CONNECTION ENDS (a restart, an update, a lost connection: they look ali
 thread connects again by itself (`_connect_again`): at once, then every second, after a minute
 every five seconds, for as long as it takes. A connection that ends within a minute after its chat
 opened goes on with that wait, so a service that keeps ending is not asked at full speed. Each try
-finds the service anew and sends the token only where that service's own process listens
-(`_try_again`). While it is not connected nothing is sent, and a typed message goes back into the
-input box.
+finds the service anew and sends the token only where that service's own process listens, which is
+looked at before the connection and once more before anything goes out on it (`_try_again`). While
+it is not connected nothing is sent, and a typed message goes back into the input box. The top bar
+says all of it; a line comes once the wait has lasted SAY_LOST_S.
 - It is the old token, always. The service judges it anew at every handshake, so a sign-in that
-  was ended stays ended; a new token would need nobody's permission and walk around that. After
-  its 12 hours the terminal does not send it any more: with the local network on, the service
-  takes an expired token from this machine for the machine's own window. Signed out, too old and
-  another protocol version are final (`_end_for_good`); each names `restart`.
+  was ended stays ended; a new token would need nobody's permission and walk around that. Named
+  boundary: a sign-in ended while VAF was stopped is accepted when the account store does not
+  answer at that handshake (the service keeps a token it cannot check), until the connection ends.
+  After its 12 hours the terminal does not send the token any more: with the local network on, the
+  service takes an expired one from this machine for the machine's own window.
+- Final (`_end_for_good`), each with a sentence that names `restart`: signed out, too old, another
+  protocol version, a first frame that is none, and an answer for another account than the first
+  connection's (`accountId` in the greeting), before anything is asked on it.
 - The chat is then opened again, and its `history_update` says what became of the turns that were
   open (`_take_up`). The service stores a message with its answer, so a turn the stored chat has
   is shown from there, a turn that still runs in the same process goes on where the screen
@@ -179,7 +184,8 @@ input box.
   itself, since the agent may have acted on it already.
 Named boundaries: a message still in the old connection when it is judged as cut off may yet run.
 What a turn wrote while the connection was away is on the screen once its round's next frame or its
-end comes; a turn of a browser's that this terminal never saw running and that ended within a second
+end comes, and one that left nothing in the chat counts as running until another turn's frame
+shows that it is over (`_carried`); a turn of a browser's that this terminal never saw running and that ended within a second
 of the last frame shows when the chat is opened again. The text of a message not answered before
 the connection ended is compared with the chat's, so one that is longer than the service's live
 record keeps, or that repeats the chat's last question word for word, can count as cut off. A chat
@@ -259,8 +265,8 @@ TOOLS_FAILED_NOTE = "The VAF service could not list its tools."
 TOOLS_UNANSWERED_NOTE = "The VAF service did not answer with its tools. Try again."
 # While this terminal is not connected (module docstring, WHEN THE CONNECTION ENDS).
 CLOSED_NOTE = "Not connected to the VAF service; this terminal is connecting again."
-LOST_NOTE = ("The connection to the VAF service ended. This terminal connects again by itself; you "
-             "can go on typing.")
+LOST_NOTE = ("The connection to the VAF service ended. This terminal connects again by itself. You "
+             "can type; send once it is back.")
 STILL_AWAY_NOTE = ("VAF is not back yet. An update can take minutes. If VAF was stopped, `vaf "
                    "start` starts it. To go on without it, quit and run `vaf run --local{chat}`.")
 CONNECTED_NOTE = "Connected again."
@@ -270,6 +276,10 @@ EXPIRED_NOTE = ("This terminal's sign-in lasts 12 hours and is over. `restart` s
                 "and opens this chat.")
 OTHER_VERSION_NOTE = ("VAF was updated and no longer works with this older terminal. `restart` "
                       "starts the new one and opens this chat.")
+NO_GREETING_NOTE = ("VAF answered in a way this terminal does not understand. `restart` starts it "
+                    "anew and opens this chat.")
+OTHER_ACCOUNT_NOTE = ("VAF answered for another account, so this terminal stopped before it sent "
+                      "anything. `restart` signs it in again.")
 UPDATED_NOTE = ("VAF was updated. `restart` runs the new version in this terminal too; this chat "
                 "stays.")
 CUT_OFF_NOTE = ("The connection ended before your message was answered, and the chat does not "
@@ -278,13 +288,15 @@ CUT_OFF_MANY_NOTE = ("The connection ended before your last {n} messages were an
                      "chat does not keep them. The up arrow brings them back.")
 REPLY_CUT_OFF_NOTE = ("The connection ended while this reply was being written, and the chat does "
                       "not keep it.")
+# Behind one of the above when a tool of that turn ran: the agent may have acted.
+PART_DONE_NOTE = " Part of it may have been done already."
 ELSEWHERE_NOTE = ("Your last message in {chat} may have been cut off; open that chat to see whether "
                   "it was answered.")
 UNANSWERED_NOTE = ("Your last message was not answered here. The chat shows it if VAF kept it; the "
                    "up arrow brings it back.")
 CHAT_GONE_NOTE = "The chat that was open can no longer be opened; this is a new one."
-RESTART_QUESTION = ("Restart this terminal? The VAF service keeps running, and a reply being "
-                    "written goes on there. `vaf restart` restarts the service.")
+RESTART_QUESTION = "Restart only this terminal, not VAF? It asks for the password and {chat}."
+RESTART_REPLY_NOTE = " The reply being written goes on."
 GATE_GONE_NOTE = "That question is no longer open."
 SWITCHING_NOTE = "Still opening the chat you picked; send your message once it is open."
 OLDER_SERVICE_NOTE = ("The running VAF service is older than this terminal, so the agent works in "
@@ -323,6 +335,8 @@ QUIT_WAIT_S = 2.0
 # learn its id and remove it again.
 NEW_CHAT_GRACE_S = 1.0
 
+# How long a wait has lasted before a line says so; until then the top bar does.
+SAY_LOST_S = 10.0
 # Connecting again: the pause between two tries, the longer one after LONG_WAIT_S, which is also
 # how long a connection must have lasted for the next wait to start anew.
 RETRY_S, RETRY_LONG_S, LONG_WAIT_S = 1.0, 5.0, 60.0
@@ -585,15 +599,22 @@ class ServiceBridge(LocalCommands):
         self._socket = socket
         self._token, self._token_ends = token, token_ends
         self._service_pid = service.pid if service is not None else 0
+        # The account the service named on the first connection; it answers for no other one.
+        self._account = _account_of(socket)
         # While not connected: the wait of `_connect_again`, the turns that were open on screen
         # (`_connection_ended`), and the sentence of an end that is final. `_opened`: the
         # `history_update` that opened the chat; `_heard`: when the last frame came.
         self._wait: Any = None
-        self._open = SimpleNamespace(mine={}, seen=_NOTHING, elsewhere={}, heard=0.0)
+        self._open = SimpleNamespace(mine={}, guessed=set(), seen=_NOTHING, elsewhere={},
+                                     heard=0.0)
         self._ended_note = ""
         self._opened: Dict[str, Any] = {}
         self._opened_at = self._heard = 0.0
         self._told_update = False
+        # The turn seen running that a reconnect left open, by its id; and the turns of chats not
+        # on screen that were open when a connection to this process ended (`_undo_warning`).
+        self._carried: Optional[str] = None
+        self._left: set = set()
         self.events = events
         self._end_token = end_token
         self.session = SimpleNamespace(id="", name="", messages=[])
@@ -615,7 +636,7 @@ class ServiceBridge(LocalCommands):
         self._over: "OrderedDict[str, Tuple[bool, bool]]" = OrderedDict()
         self._tools_ran = False
         self._streaming = False
-        self._tool_starts: Dict[str, str] = {}
+        self._tool_starts: Dict[str, Tuple[str, str]] = {}     # call -> (tool, its start)
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
         # The open request for the tool list, with its timer. The service also sends a list on
@@ -788,11 +809,16 @@ class ServiceBridge(LocalCommands):
         with self._lock:
             if self._unfinished or self._running_seen:
                 self._undo_warning = UNDO_CUT_OFF_NOTE
+            waits = {chat: dict(turns) for chat, turns in self._unfinished.items()}
+            guessed = dict(self._guessed)
+            for client, chat in guessed.items():
+                # Taken for ended by the end of a turn that may not have been its own.
+                waits.setdefault(chat, {}).setdefault(client, None)
             self._open = SimpleNamespace(
-                mine=dict(self._unfinished.get(sid) or {}),
+                mine=waits.pop(sid, {}), guessed=set(guessed),
                 seen=self._running_seen.get(sid, _NOTHING),
-                elsewhere={chat: list(turns.values()) for chat, turns in self._unfinished.items()
-                           if chat != sid}, heard=self._heard)
+                elsewhere={chat: list(turns.values()) for chat, turns in waits.items()},
+                heard=self._heard)
         self._take_tools_wait()
         with self._save_lock:
             unanswered, self._saves = self._saves, []
@@ -821,7 +847,7 @@ class ServiceBridge(LocalCommands):
             for kept in (self._unfinished, self._running_seen, self._stops, self._drop_told,
                          self._drop_due, self._guessed):
                 kept.clear()
-            self._answers = False
+            self._carried = None
 
     def _connect_again(self) -> bool:
         """Try until the chat is open on a new connection (True), or until the terminal quits or
@@ -852,7 +878,7 @@ class ServiceBridge(LocalCommands):
             if final:
                 self._end_for_good(final)
                 return False
-            if not wait.lost:
+            if not wait.lost and time.monotonic() - ended >= SAY_LOST_S:
                 wait.lost = wait.said = True
                 self.events.system_note(LOST_NOTE)
             elif not wait.away and time.monotonic() - ended >= LONG_WAIT_S:
@@ -874,13 +900,17 @@ class ServiceBridge(LocalCommands):
         base = internal_api_base()
         _check_serving(service, base, wait=False)
         try:
-            socket = ws_client.ServiceSocket.connect(self._token, base=base)
+            socket = ws_client.ServiceSocket.connect(
+                self._token, base=base, look=lambda: _check_serving(service, base, wait=False))
         except ws_client.ServiceRefused as exc:
             if exc.final:
-                raise _Final(OTHER_VERSION_NOTE if exc.final == ws_client.OTHER_VERSION
-                             else SIGNED_OUT_NOTE) from None
+                raise _Final({ws_client.SIGNED_OUT: SIGNED_OUT_NOTE,
+                              ws_client.OTHER_VERSION: OTHER_VERSION_NOTE}.get(
+                                  exc.final, NO_GREETING_NOTE)) from None
             raise
         try:
+            if self._account and _account_of(socket) != self._account:
+                raise _Final(OTHER_ACCOUNT_NOTE)        # nothing was sent on this connection
             # `shutdown` closes this one from here on. It sets `_stopping` before it looks: a
             # socket that came too late for it is asked nothing (`open_chat`) and closed here.
             self._socket = socket
@@ -914,17 +944,23 @@ class ServiceBridge(LocalCommands):
         sid, stored = str(self.session.id), self.session.messages
         was, active = self._open, same and self._opened.get("isActive") is True
         mine, seen = dict(was.mine), was.seen
-        known = {_turn_of(m) for m in before.messages} | set(self._over)
+        known = {_turn_of(m) for m in before.messages}
         texts = {m["client_id"]: m["content"] for m in before.messages if "client_id" in m}
         # A message the service had not answered yet is found by its text.
         free = [m for m in stored if m.get("role") == "user" and _turn_of(m)
                 and _turn_of(m) not in known]
         for client, turn in mine.items():
-            found = next((m for m in free if turn is None and str(m.get("content") or "").strip()
-                          == texts.get(client, "").strip()), None)
+            found = next((m for m in free if turn is None and _says_same(
+                m, texts.get(client, ""))), None)
             if found is not None:
                 mine[client] = _turn_of(found)
                 free = [m for m in free if m is not found]
+        for client in was.guessed.intersection(mine):
+            # A service that names no turns stores none either: its text there is its end.
+            if mine[client] is None and any(m.get("role") == "user" and not _turn_of(m)
+                                            and _says_same(m, texts.get(client, ""))
+                                            for m in stored):
+                del mine[client]
         asked = {_turn_of(m) for m in stored if m.get("role") == "user"} - {None}
         answered = {_turn_of(m) for m in stored if m.get("role") == "assistant"} - {None}
         others = [m for m in stored if _stamp(m) > was.heard + 1.0
@@ -941,14 +977,19 @@ class ServiceBridge(LocalCommands):
         elif seen is not _NOTHING:
             reply_runs, reply_here = seen in runs.values(), seen in asked | answered
         reply_cut = seen is not _NOTHING and not reply_runs and not reply_here
-        redraw = (reply_here and not reply_runs) or len(runs) + len(cut) < len(mine)
+        redraw = ((reply_here and not reply_runs) or len(runs) + len(cut) < len(mine)
+                  or (gone and bool(before.messages)))
+        part_done = PART_DONE_NOTE if reply_cut and self._tools_ran else ""
 
         with self._lock:
             if runs:
                 self._unfinished[sid] = runs
             if reply_runs:
-                self._running_seen[sid] = seen
-            if not was.elsewhere or not same:
+                self._running_seen[sid] = self._carried = seen
+            # In another process none of them runs any more.
+            self._left = {turn for turns in was.elsewhere.values() for turn in turns
+                          } | self._left if same else set()
+            if not self._left:
                 self._undo_warning = ""
         self._streaming = False
         if redraw:
@@ -968,10 +1009,11 @@ class ServiceBridge(LocalCommands):
         if gone and before.messages:
             self.events.system_note(CHAT_GONE_NOTE)
         if cut:
-            self.events.system_note(CUT_OFF_NOTE if len(cut) == 1
-                                    else CUT_OFF_MANY_NOTE.format(n=len(cut)))
+            self.events.system_note((CUT_OFF_NOTE if len(cut) == 1
+                                     else CUT_OFF_MANY_NOTE.format(n=len(cut)))
+                                    + (part_done if seen in mine.values() else ""))
         if reply_cut and seen not in mine.values():
-            self.events.system_note(REPLY_CUT_OFF_NOTE)
+            self.events.system_note(REPLY_CUT_OFF_NOTE + part_done)
         self._say_elsewhere(same)
         if others and not redraw and not gone:
             from vaf.cli.tui_app.agent_bridge import AgentBridge
@@ -1013,12 +1055,12 @@ class ServiceBridge(LocalCommands):
     def _end_for_good(self, sentence: str) -> None:
         """No later try can help: `sentence` says why, now and to every later command."""
         self._ended_note = sentence
-        was = self._open
+        was, part_done = self._open, PART_DONE_NOTE if self._tools_ran else ""
         if was.seen is not _NOTHING or self._feed.any_bubble:
             self._close_turn("")
         self.events.system_note(sentence)
         if was.mine:
-            self.events.system_note(UNANSWERED_NOTE)
+            self.events.system_note(UNANSWERED_NOTE + part_done)
         self._say_elsewhere(False)
         self.events.presence("disconnected", "")
 
@@ -1427,6 +1469,10 @@ class ServiceBridge(LocalCommands):
             client = None
             if turn is not None:
                 _remember(self._over, turn, (dropped, left))
+                if turn in self._left:
+                    self._left.discard(turn)
+                    if not self._left and self._undo_warning == UNDO_CUT_OFF_NOTE:
+                        self._undo_warning = ""
                 client = next((c for c, t in (self._unfinished.get(sid) or {}).items()
                                if t == turn), None)
         if client is not None:
@@ -1502,6 +1548,13 @@ class ServiceBridge(LocalCommands):
     def _seen_running(self, frame, running: bool = True) -> None:
         """A frame of the chat on screen that shows a turn running there (or ended)."""
         sid, turn = str(frame.get("sessionId") or ""), _turn_of(frame)
+        if self._carried is not None and turn not in (None, self._carried):
+            # Another turn of the chat runs or ended, so the one a reconnect left open is over, and
+            # the stored chat did not have it: nothing of the new one may go into its bubble.
+            over, part_done = self._carried, PART_DONE_NOTE if self._tools_ran else ""
+            self._close_turn("")
+            self._end_turn(sid, over, left=True)
+            self.events.system_note(REPLY_CUT_OFF_NOTE + part_done)
         with self._lock:
             if not running:
                 self._running_seen.pop(sid, None)
@@ -1602,6 +1655,7 @@ class ServiceBridge(LocalCommands):
         self._feed.reset()
         self._tools_ran = False
         self._streaming = False
+        self._carried = None
 
     def _on_stopped(self, frame) -> None:
         """`generation_stopped`: the service's acknowledgement of a stop, never the turn's end
@@ -1782,10 +1836,13 @@ class ServiceBridge(LocalCommands):
 
     def _send(self, kind: str, **fields) -> bool:
         """Whether the frame went out; said when it did not. That the connection is over is the
-        reader's to find."""
+        reader's to find. The socket is read before the look at `_closed`: `_try_again` puts the
+        next one there while `_closed` is set, so a frame never goes out on a connection whose
+        chat is not open yet."""
+        socket = self._socket
         if not self._closed:
             try:
-                self._socket.send(kind, **fields)
+                socket.send(kind, **fields)
                 return True
             except Exception:
                 logger.debug("a frame did not go out", exc_info=True)
@@ -1821,10 +1878,13 @@ class ServiceBridge(LocalCommands):
         with self._state_lock:
             # One step with `_on_history`: from here on no answer to an earlier switch moves
             # the screen, since this message takes the service to the chat it is written in.
-            changed = self.session is not session
-            if not changed:
+            changed, closed = self.session is not session, self._closed
+            if not changed and not closed:
                 for request in self._switches:
                     request["passed"] = request["passed"] or client
+        if closed:                      # the request of `_open_again` is none a message overtakes
+            self.events.system_note(self._not_connected)
+            return False
         if changed:
             self.events.system_note(CHAT_CHANGED_NOTE)
             return False
@@ -2177,7 +2237,7 @@ class ServiceBridge(LocalCommands):
     def command_question(self, word: str) -> str:
         """What `undo`, `clear` and `restart` do while attached is not what the registry's
         question says: the folder is this terminal's own, `clear` opens another chat, and
-        `restart` ends no reply and leaves the service alone."""
+        `restart` ends no reply, leaves the service alone and signs in again."""
         if word == "undo":
             return (f"Undo the last snapshot{self._undo_place()}? Files there are rewritten."
                     + self._undo_warning)
@@ -2185,7 +2245,9 @@ class ServiceBridge(LocalCommands):
             return CLEAR_QUESTION + (
                 "" if str(self.session.id) in self._husks else CLEAR_KEPT_QUESTION)
         if word == "restart":
-            return RESTART_QUESTION
+            return RESTART_QUESTION.format(
+                chat="opens this chat again" if self.restart_chat else "opens a new chat"
+            ) + (RESTART_REPLY_NOTE if self.turn_running else "")
         return ""
 
     # ── what the service's agents take over (module docstring) ──────────────────────
@@ -2371,7 +2433,8 @@ class ServiceBridge(LocalCommands):
             except Exception:
                 pass
             if self._reader is not None:
-                # One that is connecting again ends by itself; nothing of it is waited for.
+                # One that is connecting again ends by itself, at the latest with the 10 s of a
+                # connection nobody answers; nothing of it is waited for.
                 self._reader.join(timeout=0.2 if self._closed else QUIT_WAIT_S)
             self.end_token()
 
@@ -2439,6 +2502,16 @@ def _fields_taken(socket) -> frozenset:
     greeting = getattr(socket, "greeting", None)
     taken = greeting.get("chatFields") if isinstance(greeting, dict) else None
     return frozenset(taken if isinstance(taken, list) else ())
+
+
+def _account_of(socket) -> str:
+    """The account the service answers this connection for, or "" when its greeting names none."""
+    greeting = getattr(socket, "greeting", None)
+    return str(greeting.get("accountId") or "") if isinstance(greeting, dict) else ""
+
+
+def _says_same(message, text: str) -> bool:
+    return str(message.get("content") or "").strip() == text.strip()
 
 
 def _stamp(message) -> float:
@@ -2835,7 +2908,8 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
             _load_for_later()
             _check_serving(service, base, wait=False)
         try:
-            socket = ServiceSocket.connect(token, base=base)
+            socket = ServiceSocket.connect(token, base=base, look=None if service is None else (
+                lambda: _check_serving(service, base, wait=False)))
         except ServiceRefused as exc:
             raise AttachRefused(exc.reason) from None
         bridge = ServiceBridge(socket, events, end_token=end_token, token=token,

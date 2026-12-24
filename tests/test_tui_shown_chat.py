@@ -652,16 +652,32 @@ class _Play:
         """The service ends with everything queued."""
         self._lose(running=False)
 
+    def foreign(self):
+        """A turn of a browser's in this chat ends, of which the terminal knows nothing: before the
+        service's word on a message it can be taken for that one's end."""
+        self.typed += 1
+        self.service.push({"type": "message_complete", "sessionId": self.service.subscribed,
+                           "content": "", "turnId": f"foreign-{self.typed}"})
+
+    def _too_early(self, _frame):
+        """While the chat is asked for on the new connection, nothing else goes out on it."""
+        self.typed += 1
+        before = len(self.world["service"].sent)
+        assert not self.bridge.submit_turn(f"message {self.typed}")
+        assert not self.bridge._send("get_sessions")
+        assert len(self.world["service"].sent) == before
+
     def _lose(self, running):
         bridge, before, sid = self.bridge, self.service, self.bridge._shown_id
         text = {f["client_id"]: f["content"] for f in [*self.sent, *before.sent]
                 if f["type"] == "chat"}
-        open_here = [text[c] for c in bridge._unfinished.get(sid, {})]
-        elsewhere = {s: [text[c] for c in turns] for s, turns in bridge._unfinished.items()
-                     if s != sid}
+        waiting = [(s, text[c]) for s, turns in bridge._unfinished.items() for c in turns] + [
+            (s, text[c]) for c, s in bridge._guessed.items()]
+        open_here = [t for s, t in waiting if s == sid]
+        elsewhere = {s: [t for other, t in waiting if other == s] for s, _t in waiting if s != sid}
         self.pid += not running
         after = before.successor(running=running)
-        after.on_send = None
+        after.on_send = self._too_early
         self.world.update(service=after, process=self._process(),
                           dead=self.rnd.randrange(3))      # tries that find a closed connection
         said = len(self.events.of("system_note"))
@@ -767,7 +783,8 @@ class _Play:
                 self.untold = True
 
     STEPS = ("message", "load", "load", "new", "serve", "serve", "serve", "deliver", "deliver",
-             "deliver", "deliver", "run_out", "repaint", "work", "drop", "hiccup", "restart")
+             "deliver", "deliver", "run_out", "repaint", "work", "drop", "foreign", "hiccup",
+             "restart")
 
     def step(self):
         name = self.rnd.choice(self.STEPS)

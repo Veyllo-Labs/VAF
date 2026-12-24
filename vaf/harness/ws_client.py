@@ -34,14 +34,16 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import threading
 import time
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
+from urllib.parse import urlsplit
 
 from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
 
-__all__ = ["OTHER_VERSION", "SIGNED_OUT", "ServiceRefused", "ServiceSocket", "check_greeting",
-           "service_ws_url"]
+__all__ = ["NO_GREETING", "OTHER_VERSION", "SIGNED_OUT", "ServiceRefused", "ServiceSocket",
+           "check_greeting", "service_ws_url"]
 
 # The cookie the server reads the token from (`VAF_TOKEN_COOKIE` in vaf/harness/web_server.py,
 # which this module may not import: that one needs fastapi).
@@ -59,16 +61,20 @@ CLOSE_REASONS = {
 }
 
 
+NO_ANSWER = "VAF's web server does not answer at {address}. `vaf health` shows why."
+
 # Why a refusal is final (`ServiceRefused.final`).
 SIGNED_OUT = "signed out"
 OTHER_VERSION = "other version"
+NO_GREETING = "no greeting"
 
 
 class ServiceRefused(Exception):
     """The service could not be reached, or refused this client. `reason` is a sentence for a
     person; `code` the close code (0 when there was none). Neither ever names the token.
     `final`: why another try with the same token changes nothing (SIGNED_OUT: the sign-in is not
-    accepted; OTHER_VERSION: the two speak no common protocol), "" when it may help."""
+    accepted; OTHER_VERSION: the two speak no common protocol; NO_GREETING: its first frame is
+    none this side knows), "" when it may help."""
 
     def __init__(self, reason: str, code: int = 0, final: str = "") -> None:
         super().__init__(reason)
@@ -105,7 +111,6 @@ def http_address(url: str) -> str:
     """The server's address a person can read, from its socket address: `wss` read as
     `https` and `ws` as `http`, and a path of `/ws` taken off. The path is read apart from
     the host, so a host named `ws` stays whole."""
-    from urllib.parse import urlsplit
     parts = urlsplit(str(url))
     scheme = {"wss": "https", "ws": "http"}.get(parts.scheme, parts.scheme)
     path = "" if parts.path in ("/ws", "/ws/") else parts.path
@@ -117,7 +122,7 @@ def check_greeting(frame: Any) -> None:
     `auth_state`, `authenticated` true, `protocolVersion` equal to `PROTOCOL_VERSION`."""
     if not isinstance(frame, dict) or frame.get("type") != "auth_state":
         raise ServiceRefused("The VAF service did not answer with its greeting.",
-                             final=OTHER_VERSION)
+                             final=NO_GREETING)
     if frame.get("authenticated") is not True:
         raise ServiceRefused("The VAF service did not sign this terminal in.", final=SIGNED_OUT)
     version = frame.get("protocolVersion")
@@ -137,8 +142,10 @@ class ServiceSocket:
         self._send_lock = threading.Lock()
 
     @classmethod
-    def connect(cls, token: str, *, base: Optional[str] = None,
-                open_timeout: float = 10.0) -> "ServiceSocket":
+    def connect(cls, token: str, *, base: Optional[str] = None, open_timeout: float = 10.0,
+                look: Optional[Callable[[], None]] = None) -> "ServiceSocket":
+        """`look` is asked once the port has answered and before anything is sent, the token
+        included: it raises when the port is not the service's any more."""
         from websockets.exceptions import InvalidHandshake
         from websockets.sync.client import connect
 
@@ -147,9 +154,23 @@ class ServiceSocket:
         # One limit for the handshake and the greeting together.
         deadline = time.monotonic() + open_timeout
         url = service_ws_url(base)
+        address = http_address(url)
+        try:
+            where = urlsplit(url)
+            opened = socket.create_connection((where.hostname, where.port), timeout=open_timeout)
+        except OSError:
+            raise ServiceRefused(NO_ANSWER.format(address=address)) from None
+        try:
+            if look is not None:
+                look()
+        except BaseException:
+            opened.close()
+            raise
+        opened.settimeout(None)
         try:
             connection = connect(
                 url,
+                sock=opened,
                 additional_headers={"Cookie": f"{TOKEN_COOKIE}={token}"},
                 # A program, not a page: no Origin, so the origin guard does not judge it.
                 origin=None,
@@ -157,7 +178,7 @@ class ServiceSocket:
                 # cookie, and has no business with a loopback connection.
                 proxy=None,
                 max_size=WS_MAX_SIZE_BYTES,
-                open_timeout=open_timeout,
+                open_timeout=max(0.0, deadline - time.monotonic()),
                 # A clean closing handshake is not needed on the way out: a service that does
                 # not answer it holds the quit at most this long.
                 close_timeout=2.0,
@@ -171,10 +192,7 @@ class ServiceSocket:
                 "The VAF service refused the connection"
                 + (f" (HTTP {status})." if status else ".")) from None
         except (OSError, TimeoutError):
-            address = http_address(url)
-            raise ServiceRefused(
-                f"VAF's web server does not answer at {address}. `vaf health` shows "
-                "why.") from None
+            raise ServiceRefused(NO_ANSWER.format(address=address)) from None
         try:
             greeting = json.loads(connection.recv(timeout=max(0.0, deadline - time.monotonic())))
         except TimeoutError:

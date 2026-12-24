@@ -137,8 +137,8 @@ client only from a server that closes after accepting.
 **When its connection ends** it connects again by itself, on its own rules rather than the browser's
 (below): at once, then every second, after a minute every five seconds, with the same token and only
 while the service's own process listens on the port. HTTP `403`, `4001`, `4003`, a first frame that
-is not a signed-in `auth_state` and another `protocolVersion` end that for good; every other failure
-is tried again. It sends `load_session` for the chat on its screen (the `autoLoad` one is ignored
+is not a signed-in `auth_state`, another `protocolVersion` and another `accountId` than the first
+connection's (or none any more) end that for good; every other failure is tried again. It sends `load_session` for the chat on its screen (the `autoLoad` one is ignored
 again) and reads from that `history_update` what became of its open messages, by `turnId`: answered
 when an `assistant` entry has it, still open when only a `user` entry has it and `isActive` is true
 in the same process, cut off when none has it. It sends no message a second time.

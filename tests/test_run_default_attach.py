@@ -638,9 +638,10 @@ def test_a_refusing_store_is_asked_for_one_limit(start, monkeypatch, args, code)
 
 
 def test_the_token_goes_to_the_address_that_was_looked_at(start, monkeypatch):
-    """The configuration is read once for both, and the client is loaded before the last look:
-    nothing slow stands between it and the connection. MUTATION: let the connection read the
-    address itself; import after the look - red."""
+    """The configuration is read once for all of it, and the client is loaded before the look:
+    nothing slow stands between it and the connection, which looks once more when the port has
+    answered and before the token goes out. MUTATION: let the connection read the address itself;
+    import after the look; leave out the last look - red."""
     from vaf.harness import ws_client
     seen = []
     checked = start.sb._check_serving
@@ -650,12 +651,14 @@ def test_the_token_goes_to_the_address_that_was_looked_at(start, monkeypatch):
         checked(service, base, wait=wait)
     monkeypatch.setattr(start.sb, "_check_serving", _check)
     monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(
-        lambda cls, token, base=None: (seen.append(("connect", base)), start.store.service)[1]))
+        lambda cls, token, base=None, look=None: (
+            seen.append(("connect", base)), look(), start.store.service)[2]))
     for name in [m for m in sys.modules if m.split(".")[0] == "websockets"]:
         monkeypatch.delitem(sys.modules, name)
     start.invoke()
     base = f"http://127.0.0.1:{start.port}"
-    assert seen == [("look", base, False), ("look", base, True), ("connect", base)]
+    assert seen == [("look", base, False), ("look", base, True), ("connect", base),
+                    ("look", base, True)]
 
 
 # ── the chat and the first message ──────────────────────────────────────────────────

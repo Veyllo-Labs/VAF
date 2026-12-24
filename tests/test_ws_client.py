@@ -85,7 +85,7 @@ def test_a_vaf_greeting_opens_and_the_token_is_a_cookie():
 
 
 @pytest.mark.parametrize("frame, words, final", [
-    ({"type": "session_list", "sessions": []}, "greeting", "other version"),
+    ({"type": "session_list", "sessions": []}, "greeting", "no greeting"),
     (_greeting(authenticated=False), "did not sign this terminal in", "signed out"),
     (_greeting(authenticated="yes"), "did not sign this terminal in", "signed out"),
     (_greeting(protocolVersion=2), "version 2", "other version"),
@@ -132,6 +132,31 @@ def test_a_service_that_stays_silent_did_not_answer_in_time():
                                    "why.")
 
 
+def test_the_look_comes_after_the_port_answered_and_before_the_token():
+    """Another program took the port between the first look and the connection: it gets the
+    connection and not one byte. MUTATION: look before connecting; send the handshake first -
+    red."""
+    from vaf.harness.ws_client import ServiceSocket
+    listener = socket.create_server(("127.0.0.1", 0))
+    listener.settimeout(5)
+    order = []
+
+    def _look():
+        peer, _ = listener.accept()             # it has answered by now
+        peer.settimeout(5)
+        order.append(peer)
+        raise RuntimeError("not the service's")
+    try:
+        with pytest.raises(RuntimeError) as _held:          # keeps the socket from the collector
+            ServiceSocket.connect(TOKEN, base=f"http://127.0.0.1:{listener.getsockname()[1]}",
+                                  open_timeout=5, look=_look)
+        assert order[0].recv(100) == b""
+    finally:
+        listener.close()
+        for peer in order:
+            peer.close()
+
+
 @pytest.mark.parametrize("status, final", [(403, "signed out"), (404, ""), (503, "")])
 def test_a_refused_handshake_is_final_only_for_the_sign_in(status, final):
     """A server that is still starting may answer anything; 403 is the handler's word on the
@@ -168,6 +193,8 @@ def test_the_handshake_and_the_greeting_share_one_limit(monkeypatch):
         waited.append(timeout)
         raise TimeoutError
     monkeypatch.setattr(ws_client, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(ws_client, "socket", SimpleNamespace(create_connection=(
+        lambda *a, **k: SimpleNamespace(settimeout=lambda s: None))))
     for handshake in (7.0, 12.0):
         def _connect(url, **k):
             clock.now += handshake

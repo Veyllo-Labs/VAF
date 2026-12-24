@@ -530,6 +530,8 @@ class VafApp(App):
         self._muted_turn = False
         self._presence_state = "idle"
         self._open_cards: dict = {}
+        # Whether this wait for a connection has said that a message came back (`_unsent`).
+        self._bounced = False
         # The open confirmation windows, oldest first (`show_gate`).
         self._gates: list = []
         self._tasks_stop = threading.Event()
@@ -724,6 +726,7 @@ class VafApp(App):
         # Attached and the service's connection ended: `connecting` while the terminal connects
         # again, `disconnected` for good.
         top.connecting, top.disconnected = state == "connecting", state == "disconnected"
+        self._bounced = self._bounced and top.connecting
         if state == "disconnected":
             state = "error"
         self._presence_state = state
@@ -1505,12 +1508,18 @@ class VafApp(App):
 
     def _unsent(self, text: str, reason: str) -> None:
         """A message that was not sent: back into the input box when the box is empty, and
-        said either way. A box the person typed into again keeps what they typed."""
+        said either way. A box the person typed into again keeps what they typed. While the
+        terminal connects again, that a message is back is said once: the next enter only brings
+        the text back."""
         from vaf.cli.tui_app.service_bridge import BACK_IN_BOX, NOT_SENT
         box = self.query_one("#promptbox", PromptBox)
         restored = not box.text.strip()
         if restored:
             box.text = text
+        connecting = self.query_one("#topbar", TopBar).connecting
+        if restored and connecting and self._bounced:
+            return
+        self._bounced = connecting
         self.add_system_note(" ".join(part for part in (
             reason, BACK_IN_BOX if restored else NOT_SENT) if part))
 

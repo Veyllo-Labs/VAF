@@ -60,6 +60,14 @@ def sanitize_inline_text(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def title_text(value: Any, fallback: str) -> str:
+    """A title as a model wrote it into JSON, as text: a number is written out, and what is no
+    title (null, an object, a list, blank) becomes the fallback."""
+
+    text = str(value) if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+    return text.strip() or fallback
+
+
 def _normalize_paragraph_text(lines: Iterable[str]) -> str:
     return sanitize_inline_text(" ".join(line.strip() for line in lines if line.strip()))
 
@@ -197,7 +205,7 @@ def coerce_section(payload: Any, fallback_title: str = "Section", default_level:
             blocks=[DocumentBlock(type="paragraph", text="Content unavailable.")],
         )
 
-    title = sanitize_inline_text(str(payload.get("title", fallback_title))) or fallback_title
+    title = sanitize_inline_text(title_text(payload.get("title"), fallback_title)) or fallback_title
 
     try:
         heading_level = int(payload.get("heading_level", default_level))

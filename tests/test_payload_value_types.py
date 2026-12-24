@@ -251,19 +251,23 @@ class _Stop(Exception):
     pass
 
 
-@pytest.mark.parametrize("document_type,section_title", [("report", "Intro"), (None, "Intro"),
-                                                         ("report", None)])
-def test_the_document_window_keeps_its_value_types(document_type, section_title) -> None:
-    """The document window's state from a plan the model wrote, repaired by the agent's own
-    repair: a plan that names its document type or a section's title null keeps that null (the
-    repair fills in only a missing key), so `docType` and the title are declared `str|null`.
-    MUTATIONS: declare `document_state.docType` as `str` - red (the null plan); declare
-    `document_section.title` as `str` - red (the null title)."""
+@pytest.mark.parametrize("wrote,section,title,document_type", [
+    ("Intro", "Intro", "Intro", "Intro"), (7, "7", "7", "7"), (2.5, "2.5", "2.5", "2.5"),
+    (None, "Section 1", "Document", "report"), ({"text": "Intro"}, "Section 1", "Document", "report"),
+    (["Intro"], "Section 1", "Document", "report"), (True, "Section 1", "Document", "report"),
+    (" ", "Section 1", "Document", "report")])
+def test_the_document_window_gets_text_for_every_title(wrote, section, title, document_type) -> None:
+    """The document window's state from a plan in which the model wrote the same JSON value for
+    the section's title, the document's title and its type: the window sets each into HTML as
+    text. MUTATIONS: `s.setdefault('title', ...)`, or `plan.setdefault` for the title or the type,
+    in `_validate_and_repair_plan` - red."""
     from vaf.tools.document_agent import DocumentAgentTool
 
     tool = DocumentAgentTool.__new__(DocumentAgentTool)
-    plan = tool._validate_and_repair_plan({"sections": [{"title": section_title}], "title": "Notes",
-                                           "document_type": document_type})
+    plan = tool._validate_and_repair_plan({"sections": [{"title": wrote}], "title": wrote,
+                                           "document_type": wrote, "filename": wrote})
+    assert isinstance(plan["filename"], str) and plan["filename"]
+    assert plan["sections"][0]["description"] == section
     states = []
 
     def emit(force=False):
@@ -275,8 +279,8 @@ def test_the_document_window_keeps_its_value_types(document_type, section_title)
     tool._emit_doc_state = emit
     with pytest.raises(_Stop):
         tool._generate_document("write notes")
-    assert states[-1]["docType"] == document_type
-    assert states[-1]["sections"][0]["title"] == section_title
+    assert (states[-1]["docType"], states[-1]["title"]) == (document_type, title)
+    assert states[-1]["sections"][0]["title"] == section
     for state in states:
         assert_conforms(state, "document_state")
 

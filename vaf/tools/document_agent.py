@@ -34,6 +34,7 @@ from vaf.core.document_formatting import (
     render_section_html,
     render_text,
     save_document_model_as_docx,
+    title_text,
 )
 
 class DocumentAgentTool(BaseTool):
@@ -456,6 +457,10 @@ Handles documents of any size using section-by-section generation (no context ov
         """
         Validate plan structure and repair missing fields.
         Returns repaired plan or None if beyond repair.
+
+        The one place where the model's JSON becomes the plan: every title, the document type and
+        the file name are text afterwards, for the window (`document_state`), the written document
+        and the closing report alike.
         """
         if not isinstance(plan, dict):
             return None
@@ -467,12 +472,14 @@ Handles documents of any size using section-by-section generation (no context ov
             if not isinstance(s, dict):
                 sections[i] = {"title": f"Section {i+1}", "description": "Content"}
             else:
-                s.setdefault('title', f"Section {i+1}")
-                s.setdefault('description', s.get('title', 'Content'))
-        plan.setdefault('document_type', 'report')
-        plan.setdefault('title', 'Document')
+                s['title'] = title_text(s.get('title'), f"Section {i+1}")
+                if s.get('description') is None:
+                    s['description'] = s['title']
+        plan['document_type'] = title_text(plan.get('document_type'), 'report')
+        plan['title'] = title_text(plan.get('title'), 'Document')
         plan.setdefault('format', 'docx')
-        plan.setdefault('filename', self._generate_filename(plan['title'], plan['format']))
+        plan['filename'] = (title_text(plan.get('filename'), '')
+                            or self._generate_filename(plan['title'], plan['format']))
         return plan
 
     def _create_document_plan(self, task: str) -> Optional[Dict]:

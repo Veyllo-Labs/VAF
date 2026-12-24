@@ -233,6 +233,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   are optional there, and every other field of such an object is always present. The /ws snapshot
   records it, and a field that may newly be missing is reported as a break. No message changes
   (wire contract `ef4fd77f7f80`).
+- For your own UI: the type and the section titles in the document window's `document_state` are
+  always text now and never null. The /ws snapshot reports the narrower types as a break
+  (wire contract `77bd521586aa`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of
@@ -372,6 +375,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The terminal app no longer ends when the stored API keys cannot be read; it says so.
 - Saving in the browser's Settings no longer brings back a provider that was changed in a
   terminal or another window before Settings was opened.
+- A document whose plan the model wrote with an empty or a numeric title no longer shows "null" in
+  the document window, breaks that window or ends in an error: the title is written out, or the
+  section is called "Section 2" and the document "Document".
 - When the web interface cannot reach VAF, the page names `vaf start`, the command that starts VAF
   with its web interface.
 - On Windows, an MCP server given as `npx ...` now starts.

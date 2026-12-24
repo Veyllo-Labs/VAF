@@ -982,7 +982,7 @@ export type PayloadValueTypes = {
         waited_ms: number;
     };
     document_state: {
-        docType: string | null;
+        docType: string;
         format: string;
         loop: number;
         savePath: string;
@@ -1180,7 +1180,7 @@ export type ShapeValueTypes = {
     document_section: {
         status: string;
         targetWords: number;
-        title: string | null;
+        title: string;
         words: number;
     };
     history_file: {

@@ -34,7 +34,7 @@ export type DocumentViewState = DeclaredView<'document_state', {
     format: string;       // docx | pdf | md | txt
     docType: string;      // contract | report | letter | …
     stage: string;
-    sections: ShapeObject<'document_section'>[];  // a title is null when the model's plan writes null
+    sections: ShapeObject<'document_section'>[];
     sectionsHtml: string[];
     placeholders: ShapeObject<'document_placeholder'>[];  // source: memory|chat|auto|open
     wordsTarget: number;
@@ -1201,7 +1201,7 @@ export default function SubAgentWindow({
         const filledCount = document.placeholders.filter(p => p.source !== 'open').length;
         const writingSec = document.sections.find(s => s.status === 'writing');
         const docNoticeHtml = !isLive ? '' : writingSec
-            ? `<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Writing &quot;${escapeHtml(writingSec.title ?? '')}&quot;…</div></div>`
+            ? `<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Writing &quot;${escapeHtml(writingSec.title)}&quot;…</div></div>`
             : (document.sectionsHtml.length === 0
                 ? '<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Planning sections…</div></div>'
                 : '');

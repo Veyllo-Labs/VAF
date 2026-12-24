@@ -101,3 +101,31 @@ def test_create_plan_uses_json_when_valid():
     plan = t._create_document_plan("write something as markdown")
     assert plan["format"] == "md"
     assert [s["title"] for s in plan["sections"]] == ["A", "B"]
+
+
+def test_a_title_that_is_no_text_never_reaches_the_document(tmp_path, monkeypatch):
+    """The whole run, from the plan to the saved file: the model gives a null, a numeric and an
+    object title, in the plan and again in the section it writes. MUTATION: `str(payload.get(
+    "title", ...))` in `coerce_section`, or `setdefault` for a title in the plan's repair - red."""
+    t = _bare()
+    plan = {"title": 2025, "document_type": None, "filename": None,
+            "sections": [{"title": None}, {"title": 2}, {"title": {"text": "x"}, "description": None}]}
+    asked = []
+
+    def model(messages, **_kw):
+        asked.append(messages[0]["content"])
+        if len(asked) == 1:
+            return json.dumps(plan)
+        return json.dumps({"title": None, "blocks": [{"type": "paragraph", "text": "Words."}]})
+
+    t.generate_text = model
+    t._resolve_placeholders = lambda task: []
+    monkeypatch.setattr("vaf.core.platform.Platform.open_path", lambda path: None)
+    monkeypatch.setattr("vaf.core.session.resolve_agent_output_dir", lambda *a, **k: tmp_path)
+    report = t._generate_document("write notes as markdown")
+    [saved] = tmp_path.iterdir()
+    text = saved.read_text(encoding="utf-8")
+    assert "Document Created Successfully" in report and saved.name.startswith("2025_")
+    assert [line for line in text.splitlines() if line.startswith("#")] == [
+        "# 2025", "## Section 1", "## 2", "## Section 3"]
+    assert "None" not in text + report + "".join(asked)

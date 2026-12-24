@@ -156,11 +156,9 @@ VAF_LIVE_VIEW_TYPES = frozenset({
 # object or a list of objects names its shape instead (`<shape>`, `<shape>[]`), one of
 # `VAF_LIVE_VIEW_SHAPE_TYPES` below. `coder_state.diffs` stays a `dict` (a map from file name to
 # diff text, which the grammar has no form for) and the lists of text (`sectionsHtml`, `history`)
-# stay `list`. `document_state.docType` is the model's document plan's `document_type`: text, or
-# null where the plan writes null; the repair fills in only a missing key and does not coerce what
-# the model wrote, so another JSON value is passed on as written. The plan's `title` must be text
-# (the file name is built from it, so another value falls back to a plan VAF writes itself), and
-# its `format` is always the task's.
+# stay `list`. `document_state.docType`, its `title` and the title of every section come from the
+# plan the model wrote; the plan's repair makes them text, whatever JSON value the model gave
+# (`DocumentAgentTool._validate_and_repair_plan`), and the plan's `format` is always the task's.
 # `subagent_update`'s `model` and `provider` are passed on as the configuration holds them, and a
 # settings save stores a null as sent (no lane checks the value), so both are text or null.
 # `browser_interactive_state` is built by `lease_state` (vaf/core/browser_interactive.py),
@@ -182,7 +180,7 @@ VAF_LIVE_VIEW_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
             "wordsTarget": "int",
         },
         "document_state": {
-            "docType": "str|null", "format": "str", "loop": "int",
+            "docType": "str", "format": "str", "loop": "int",
             "placeholders": "document_placeholder[]", "savePath": "str",
             "sections": "document_section[]", "sectionsHtml": "list", "stage": "str",
             "title": "str", "wordsTarget": "int",
@@ -230,14 +228,12 @@ VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
 # a field above that names a shape holds. A trailing `?` marks a field a builder may leave out
 # (only the cloud drive has `connected`); every other key is built by every builder of the shape,
 # in the literal that makes the object. The mark belongs to a shape's fields only: a view's own
-# field may always be absent. Passed on uncoerced:
-# `document_section.title`, text, or null where the model's plan writes null (like `docType`
-# above, the repair does not coerce what the model wrote), and a cloud drive's `name`, the
-# account's label. A framework table names only shapes of this table, never one of the
-# harness's, which are declared beside the server's own frames (vaf/harness/ws_protocol.py,
-# `SERVER_OWN_SHAPE_TYPES`; its `PAYLOAD_SHAPE_TYPES` is the union of the two). A field removed,
-# renamed or retyped here is a break of the /ws protocol like one of the tables above, and so is a
-# field that gets the `?`: a client read it as always there.
+# field may always be absent. Passed on uncoerced: a cloud drive's `name`, the account's label.
+# A framework table names only shapes of this table, never one of the harness's, which are declared
+# beside the server's own frames (vaf/harness/ws_protocol.py, `SERVER_OWN_SHAPE_TYPES`; its
+# `PAYLOAD_SHAPE_TYPES` is the union of the two). A field removed, renamed or retyped here is a
+# break of the /ws protocol like one of the tables above, and so is a field that gets the `?`: a
+# client read it as always there.
 VAF_LIVE_VIEW_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
     shape: MappingProxyType(types) for shape, types in {
         # vaf/tools/research_agent.py: the outline (`_run_research_loop`) and `_rs_add_sources`.
@@ -245,7 +241,7 @@ VAF_LIVE_VIEW_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
                              "words": "int"},
         "research_source": {"domain": "str", "title": "str", "url": "str"},
         # vaf/tools/document_agent.py: `_generate_document` and `_resolve_placeholders`.
-        "document_section": {"status": "str", "targetWords": "int", "title": "str|null",
+        "document_section": {"status": "str", "targetWords": "int", "title": "str",
                              "words": "int"},
         "document_placeholder": {"name": "str", "source": "str", "value": "str"},
         # vaf/tools/librarian.py, `_build_librarian_state`. `hits` is null while no hit is

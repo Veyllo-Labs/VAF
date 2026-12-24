@@ -748,7 +748,7 @@
    "waited_ms": "int"
   },
   "document_state": {
-   "docType": "str|null",
+   "docType": "str",
    "format": "str",
    "loop": "int",
    "savePath": "str",
@@ -1526,7 +1526,7 @@
   "document_section": {
    "status": "str",
    "targetWords": "int",
-   "title": "str|null",
+   "title": "str",
    "words": "int"
   },
   "history_file": {

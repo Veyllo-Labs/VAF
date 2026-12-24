@@ -616,7 +616,10 @@ The six now declare `user_scope_id`/`user_role`, and `tool_work_folder` asks
   snapshot can still hold any text for the project's own files, among them files other
   programs read as settings, so an `undo` in a folder from somebody else restores what they
   put there. In a folder without git it says how many files it wrote, in a git project which
-  commit git went back to; the names a commit holds are looked up by git alone.
+  commit git went back to; the names a commit holds are looked up by git alone. git gets 60
+  seconds. When it is ended there, or another git works in the project, `.git/index.lock` stays
+  or stands in the way: `undo` names that file and says when to delete it, and VAF never deletes
+  it, because another git may hold it.
 
 **git and the notes work on the folder that was checked.** A process of the account can
 swap its OWN project folder for a link into another account's project in the moment between

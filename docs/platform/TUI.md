@@ -565,9 +565,7 @@ stores:
   this terminal never hears the end. A deleted chat that is still on screen is waited for;
   open another one to get `undo` back. Once the start folder itself was deleted, `undo` says
   so instead of asking. In a git project the note names the commit git went back to, or says
-  that git could not restore everything, with git's reason. git gets 60 seconds; when it is
-  ended there, or another git works in the project, `.git/index.lock` stays or stands there, and
-  the note names that file and when to delete it (VAF never does). In a folder without git it says
+  that git could not restore everything, with git's reason. In a folder without git it says
   how many files it wrote, and what it does not restore it names, up to five files with the
   reason: "Restored 2 files. Left alone: `a.json` (a link).". A stored snapshot whose list is
   damaged or names something VAF never writes restores nothing, and the note says that instead.

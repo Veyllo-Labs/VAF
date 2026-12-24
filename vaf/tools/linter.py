@@ -11,7 +11,6 @@ Supports multiple languages: Python (ruff), JavaScript (eslint), etc.
 import os
 import sys
 import subprocess
-import shutil
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
@@ -112,17 +111,17 @@ class LinterTool(BaseTool):
             # and runs a package with this process's whole environment (the class comment), and
             # finding the installer's portable Node would hand that to servers that never had
             # a Node of their own.
-            if not shutil.which('node'):
+            if not Platform.which('node'):
                 return False, (
                     f"{linter_name} requires Node.js. "
                     f"Install: https://nodejs.org/ or use your system package manager"
                 )
-            if not shutil.which('npx'):
+            if not Platform.which('npx'):
                 return False, f"{linter_name} requires npx (comes with Node.js)"
 
         # Check if Java is required
         if linter_config.get('requires_java'):
-            if not shutil.which('javac'):
+            if not Platform.which('javac'):
                 return False, (
                     f"{linter_name} requires Java compiler (javac). "
                     f"Install JDK from: https://adoptium.net/"
@@ -131,21 +130,21 @@ class LinterTool(BaseTool):
         # Check if linter command exists
         if command == 'ruff':
             # Ruff is a CLI tool, check if it's available
-            if not shutil.which('ruff'):
+            if not Platform.which('ruff'):
                 return False, (
                     f"{linter_name} is not installed. "
                     f"Install: {linter_config['install']}"
                 )
         elif command in ['npx', 'javac']:
             # System commands
-            if not shutil.which(command):
+            if not Platform.which(command):
                 return False, (
                     f"{linter_name} is not available. "
                     f"Install: {linter_config['install']}"
                 )
         else:
             # Generic check
-            if not shutil.which(command):
+            if not Platform.which(command):
                 return False, (
                     f"{linter_name} is not available. "
                     f"Install: {linter_config['install']}"

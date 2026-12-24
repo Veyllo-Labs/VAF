@@ -1289,16 +1289,12 @@ def test_no_tracked_file_says_flashinfer_builds_at_the_first_start():
         assert "FlashInfer builds the kernels it needs at" not in text, rel
 
 
-def test_the_rocm_interpreter_is_named_absolutely(monkeypatch, tmp_path):
-    """A relative PATH entry gives a relative answer, and the environment is made in another
-    folder. An absolute one stays as it was found: behind a link, folding `..` away names
-    another file. MUTATIONS: return what shutil.which says; os.path.abspath - red."""
+def test_the_rocm_interpreter_is_named_as_it_was_found(monkeypatch, tmp_path):
+    """`Platform.which` gives a full path, and the environment is made in another folder.
+    Behind a link, folding `..` away names another file. MUTATION: os.path.abspath - red."""
     monkeypatch.setattr(le, "ROCM_PYTHON", (2, 0))
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(vs.shutil, "which", lambda name: os.path.join("tools", name))
-    assert vs.rocm_python() == os.path.join(os.getcwd(), "tools", "python2.0")
     found = os.path.join(str(tmp_path), "current", os.pardir, "bin", "python2.0")
-    monkeypatch.setattr(vs.shutil, "which", lambda name: found)
+    monkeypatch.setattr(vs.Platform, "which", lambda name: found if name == "python2.0" else None)
     assert vs.rocm_python() == found
-    monkeypatch.setattr(vs.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vs.Platform, "which", lambda name: None)
     assert vs.rocm_python() == ""

@@ -42,6 +42,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import requests
 
 from vaf import __version__
+from vaf.core.platform import Platform
 from vaf.core.python_start import child_env, vaf_command
 
 GITHUB_REPO = "Veyllo-Labs/VAF"
@@ -392,7 +393,7 @@ def spawn_update_process(extra_args: Sequence[str] = ("--yes",),
     argv = vaf_command("update", *extra_args)
     via = "popen"
     if _server_mode() and platform.system() == "Linux":
-        systemd_run = _which("systemd-run")
+        systemd_run = Platform.which("systemd-run")
         if not systemd_run:
             raise RuntimeError(
                 "In server mode an update must be started from a terminal "
@@ -445,11 +446,6 @@ def _server_mode() -> bool:
         return bool(Config.get("server_mode", False))
     except Exception:
         return False
-
-
-def _which(name: str) -> Optional[str]:
-    import shutil
-    return shutil.which(name)
 
 
 def is_source_tree(root: Path) -> bool:
@@ -506,7 +502,7 @@ def describe_update_ability(root: Optional[Path] = None) -> Tuple[bool, str]:
                        f"checkout. Run `{update_command_hint()}` in a terminal once: it "
                        "explains how it converts the folder into a checkout and asks "
                        "before touching your files. Updates work from here afterwards.")
-    if _server_mode() and platform.system() == "Linux" and not _which("systemd-run"):
+    if _server_mode() and platform.system() == "Linux" and not Platform.which("systemd-run"):
         return False, ("In server mode without systemd-run an update has to be started "
                        f"from a terminal: `{update_command_hint()}`.")
     return True, ""

@@ -641,6 +641,11 @@ a launcher of your own calls `run_vaf.sh` (`run_vaf.bat` on Windows).
   (`scripts/clean_pythonpath.sh`), VAF does the same for itself, and every VAF process it
   starts gets the cleaned value (`child_env`), also when a program that only imported `vaf`
   starts it. The commands the agent runs inherit the cleaned value too.
+- **Programs come from the absolute folders of `PATH`.** VAF takes the empty and relative
+  entries out of its own `PATH`, and on Windows sets `NoDefaultCurrentDirectoryInExePath`, so
+  that Windows no longer searches the current folder for a program named without its folder
+  (`programs_from_path_only`). Everything VAF starts inherits both, the agent's commands
+  included. VAF's own lookup, `Platform.which`, follows the same rule on every supported Python.
 - **Other Python programs VAF needs** (pip, venv, the vLLM server, and on macOS the helper
   process of Python's own `multiprocessing`) are started in the interpreter's own folder
   (`neutral_folder`).
@@ -648,7 +653,10 @@ a launcher of your own calls `run_vaf.sh` (`run_vaf.bat` on Windows).
   Settings off and on.
 
 Absolute `PYTHONPATH` entries, the user site and `.pth` files are the person's own Python
-environment and stay in force. `python_exec` and `host_bash` run code in the current folder on
+environment and stay in force. So are the absolute entries of `PATH`, also one that names a
+project's folder. A program that only imports `vaf` keeps its environment
+([EMBEDDING.md](../EMBEDDING.md) names the call that cleans it), and the shell that looks up
+`vaf` itself reads `PATH` before VAF runs. `python_exec` and `host_bash` run code in the current folder on
 purpose, after the confirmation described in their sections.
 
 `tests/test_python_child_starts.py` keeps a list of every place in `vaf/` that starts a Python

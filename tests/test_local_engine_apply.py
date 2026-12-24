@@ -601,7 +601,7 @@ def test_support_class_is_worked_out_once_and_never_raises(monkeypatch):
     the platform before the GPU, so the host is pinned: a macOS or Windows runner would answer
     apple or windows."""
     import platform
-    import shutil
+    from vaf.core.platform import Platform
 
     import vaf.core.gpu_detection as gd
     monkeypatch.setattr(platform, "system", lambda: "Linux")
@@ -619,7 +619,7 @@ def test_support_class_is_worked_out_once_and_never_raises(monkeypatch):
             raise OSError("nvidia-smi timed out")
         return gpu["value"]
     monkeypatch.setattr(gd, "get_primary_gpu", get_primary_gpu)
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(Platform, "which", lambda name: "/usr/bin/nvidia-smi")
     # The driver is still loading: the probe sees no GPU although nvidia-smi is there.
     assert le.support_class() is None
     assert le.support_class() is None and len(probes) == 1, "probed again inside the floor"
@@ -638,7 +638,7 @@ def test_support_class_is_worked_out_once_and_never_raises(monkeypatch):
     # Without nvidia-smi, "no GPU" is a conclusive answer and is kept.
     monkeypatch.setattr(le, "_SUPPORT_CLASS", None)
     monkeypatch.setattr(le, "_SUPPORT_RETRY_AT", 0.0)
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(Platform, "which", lambda name: None)
     monkeypatch.setattr(le, "support", lambda gpu=None, **kw: le.EngineSupport(
         le.UNSUPPORTED, "x", "no_gpu"))
     assert le.support_class() == ("unsupported", "no_gpu")

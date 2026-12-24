@@ -19,13 +19,13 @@ of this collector.
 """
 
 import os
-import shutil
 import subprocess
 import time
 import platform as _platform
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from vaf.core.platform import Platform
 # GPU inventory (names, vendors, total VRAM) spawns vendor tools, so it is read
 # once per process; only the live utilization query runs per snapshot.
 _gpu_inventory: Optional[List[Dict[str, Any]]] = None
@@ -98,7 +98,7 @@ def gpu_live() -> List[Dict[str, Any]]:
     """Live GPU utilization. NVIDIA via nvidia-smi; other vendors fall back to
     the static inventory with util/mem as None (AMD/Intel live counters are a
     known gap, not an error)."""
-    if shutil.which("nvidia-smi"):
+    if Platform.which("nvidia-smi"):
         try:
             out = subprocess.run(
                 ["nvidia-smi",

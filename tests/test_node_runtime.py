@@ -132,7 +132,7 @@ def test_the_folders_are_the_ones_the_installers_write():
     assert '"LOCALAPPDATA", "")) / "Veyllo" / "node"' in module
 
 
-_BARE_LOOKUP = re.compile(r"""shutil\.which\(\s*["'](?:node|npm|npx)["']""")
+_BARE_LOOKUP = re.compile(r"""(?:shutil|Platform)\.which\(\s*["'](?:node|npm|npx)["']""")
 # Files that look Node up on PATH alone on purpose, with the reason.
 _PATH_ONLY = {
     "vaf/tools/linter.py": "npx --yes eslint fetches and runs a package with the whole "
@@ -149,7 +149,7 @@ def test_no_lookup_of_node_skips_the_portable_install():
     """Five lookups in four files looked Node up on PATH alone (the web UI, the WhatsApp
     bridge and its QR login, `vaf update`); one knew the portable install, on Windows only.
     The linter stays on PATH by decision (_PATH_ONLY says why).
-    MUTATION: put `shutil.which("npm")` back into the frontend manager - red."""
+    MUTATION: put `Platform.which("npm")` into the frontend manager - red."""
     hits = []
     for path in (ROOT / "vaf").rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()

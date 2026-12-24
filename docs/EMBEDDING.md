@@ -2184,7 +2184,12 @@ What to expect:
   where that infrastructure exists, inline where it does not. Such a child runs
   the `vaf` package your process imported and gets only the absolute entries of
   your `PYTHONPATH`. Your own process keeps its `sys.path` and environment as
-  they are: importing `vaf` changes neither.
+  they are: importing `vaf` changes neither. Windows looks for a program named without its
+  folder in the current folder before `PATH`, and an empty or relative entry of `PATH` names
+  the current folder on every system, so a host that starts programs, or lets VAF do so, in
+  a folder it does not trust calls `vaf.core.python_start.programs_from_path_only()` first:
+  it takes such entries out of `PATH` and switches that search off, for your process and
+  all it starts. It decides where programs come from, nothing else.
 - **For a scoped caller, the coder works only in that caller's folders.** With
   `Agent(user_scope=...)` for any scope but the machine's local-admin scope,
   `coding_agent` works only in folders

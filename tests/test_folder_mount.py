@@ -281,11 +281,11 @@ def test_the_lane_is_a_real_start_probed_once(monkeypatch, fresh_probe):
 
     monkeypatch.setattr(folder_mount, "run_guarded", _counting)
     monkeypatch.setattr(folder_mount.sys, "platform", "linux")
-    monkeypatch.setattr(folder_mount.shutil, "which", lambda name: None)
+    monkeypatch.setattr(folder_mount.Platform, "which", lambda name: None)
     assert folder_mount.namespace_available() is False
     assert "not installed" in folder_mount.namespace_unavailable_reason()
     folder_mount._reset_probe()
-    monkeypatch.setattr(folder_mount.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(folder_mount.Platform, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(folder_mount, "namespace_argv", lambda *a, **k: ["false"])
     assert folder_mount.namespace_available() is False
     assert folder_mount.namespace_available() is False          # cached
@@ -309,7 +309,7 @@ def test_a_failed_start_is_probed_again_later_a_missing_bwrap_is_not(monkeypatch
 
     monkeypatch.setattr(folder_mount, "_probe", _counting)
     monkeypatch.setattr(folder_mount.sys, "platform", "linux")
-    monkeypatch.setattr(folder_mount.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(folder_mount.Platform, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(folder_mount, "namespace_argv", lambda *a, **k: ["false"])
     assert folder_mount.namespace_available() is False
     assert folder_mount.namespace_available() is False
@@ -318,7 +318,7 @@ def test_a_failed_start_is_probed_again_later_a_missing_bwrap_is_not(monkeypatch
     assert folder_mount.namespace_available() is False
     assert len(probes) == 2                                     # asked again
     folder_mount._reset_probe()
-    monkeypatch.setattr(folder_mount.shutil, "which", lambda name: None)
+    monkeypatch.setattr(folder_mount.Platform, "which", lambda name: None)
     assert folder_mount.namespace_available() is False
     assert folder_mount.namespace_available() is False
     assert len(probes) == 3                                     # final: not installed
@@ -330,7 +330,7 @@ def test_the_probe_reason_is_bwraps_own_line(monkeypatch, fresh_probe):
     sentence for a moved folder with VAF's own probe folder in it.
     MUTATION: take the last line of the refusal's stderr again - red."""
     monkeypatch.setattr(folder_mount.sys, "platform", "linux")
-    monkeypatch.setattr(folder_mount.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(folder_mount.Platform, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(folder_mount, "namespace_argv", lambda *a, **k: [
         "/bin/sh", "-c", "echo 'bwrap: No permissions to create new namespace' >&2; exit 1", "x"])
     assert folder_mount.namespace_available() is False
@@ -342,7 +342,7 @@ def test_the_probe_reason_is_bwraps_own_line(monkeypatch, fresh_probe):
 def test_a_probe_folder_that_cannot_be_made_is_an_answer_not_an_error(monkeypatch, fresh_probe):
     """MUTATION: make the folder outside the try - red (the OSError reaches every git call)."""
     monkeypatch.setattr(folder_mount.sys, "platform", "linux")
-    monkeypatch.setattr(folder_mount.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(folder_mount.Platform, "which", lambda name: "/usr/bin/" + name)
 
     def _full(*a, **k):
         raise OSError(28, "No space left on device")

@@ -500,10 +500,10 @@ def test_lane_order(monkeypatch, mode, image, soffice, lane):
     """``auto`` takes the container, else this computer's LibreOffice; ``container`` never
     falls back to the host; ``host`` never asks docker; ``off`` asks nobody; an unknown
     value is ``auto``. MUTATION: fall back to the host under ``container`` - red."""
-    import shutil
+    from vaf.core.platform import Platform
     calls = []
     _docker_stub(monkeypatch, image, calls)
-    monkeypatch.setattr(shutil, "which",
+    monkeypatch.setattr(Platform, "which",
                         lambda name: "/usr/bin/soffice" if soffice and name == "soffice"
                         else None)
     monkeypatch.setattr(workbook_recalc.os.path, "isfile", lambda path: False)

@@ -57,13 +57,14 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from vaf.core.platform import Platform
 
 NAMESPACE = "ssh"                 # the passphrase's namespace in the credential store
 _PASSPHRASE = "KEY_PASSPHRASE"
@@ -184,7 +185,6 @@ def account_dir(user_scope_id: Optional[str]) -> Path:
     purpose: the file tools refuse all of it for everyone (vaf/tools/filesystem.py), so no
     read_file reaches the key."""
     from vaf.core.path_jail import PathEscape, safe_entry_name
-    from vaf.core.platform import Platform
     from vaf.core.secure_store import harden_dir
     key = account_key(user_scope_id)
     try:
@@ -200,19 +200,17 @@ def account_dir(user_scope_id: Optional[str]) -> Path:
 
 
 def require_openssh() -> None:
-    from vaf.core.platform import Platform
     if Platform.is_windows():
         raise SshError("SSH to other machines is not available on Windows yet: the password "
                        "prompt answer needs a POSIX helper and OpenSSH 8.4 or newer")
     for binary in ("ssh", "ssh-keygen"):
-        if shutil.which(binary) is None:
+        if Platform.which(binary) is None:
             raise SshError(f"the OpenSSH client ('{binary}') is not installed on this computer")
 
 
 def askpass_helper() -> Path:
     """The prompt answerer, written at run time with 0700 (a packaged script can lose its
     executable bit on install)."""
-    from vaf.core.platform import Platform
     from vaf.core.secure_store import harden_dir
     root = Path(Platform.vaf_dir()) / "ssh"
     root.mkdir(parents=True, exist_ok=True)
@@ -505,7 +503,6 @@ def run(target: Target, remote_command: str, *, user_scope_id: Optional[str],
     state = {"timed_out": False, "too_large": False}
 
     def _stop() -> None:
-        from vaf.core.platform import Platform
         Platform.terminate_process_tree(proc.pid, grace=2.0,
                                         pgid=None if os.name == "nt" else proc.pid)
 

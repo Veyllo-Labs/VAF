@@ -213,7 +213,7 @@ def test_server_mode_puts_the_updater_outside_the_service_cgroup(spawned, monkey
     """The systemd user unit kills its whole control group on stop, and a plain
     child sits in it. systemd-run gives the updater a unit of its own."""
     monkeypatch.setattr(uc, "_server_mode", lambda: True)
-    monkeypatch.setattr(uc, "_which", lambda name: "/usr/bin/systemd-run")
+    monkeypatch.setattr(uc.Platform, "which", lambda name: "/usr/bin/systemd-run")
     result = uc.spawn_update_process(log_path=tmp_path / "u.log")
     argv = spawned[0]["argv"]
     assert argv[0] == "/usr/bin/systemd-run"
@@ -225,7 +225,7 @@ def test_server_mode_puts_the_updater_outside_the_service_cgroup(spawned, monkey
 @pytest.mark.skipif(platform.system() != "Linux", reason="systemd is a Linux lane")
 def test_server_mode_without_systemd_run_refuses_instead_of_being_shot(spawned, monkeypatch, tmp_path):
     monkeypatch.setattr(uc, "_server_mode", lambda: True)
-    monkeypatch.setattr(uc, "_which", lambda name: None)
+    monkeypatch.setattr(uc.Platform, "which", lambda name: None)
     with pytest.raises(RuntimeError) as excinfo:
         uc.spawn_update_process(log_path=tmp_path / "u.log")
     assert "terminal" in str(excinfo.value)
@@ -276,7 +276,7 @@ def test_server_mode_without_systemd_run_says_so_before_the_button_is_pressed(tm
     (tmp_path / "vaf" / "version.py").write_text("__version__ = '1.0'")
     (tmp_path / "requirements.txt").write_text("")
     monkeypatch.setattr(uc, "_server_mode", lambda: True)
-    monkeypatch.setattr(uc, "_which", lambda name: None)
+    monkeypatch.setattr(uc.Platform, "which", lambda name: None)
     ok, reason = uc.describe_update_ability(tmp_path)
     assert ok is False
     assert "terminal" in reason

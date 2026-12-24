@@ -131,13 +131,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from vaf.core.platform import Platform
 _GIT_EXE: Optional[str] = None
 
 
@@ -153,7 +153,7 @@ def resolve_git() -> str:
     global _GIT_EXE
     if _GIT_EXE:
         return _GIT_EXE
-    exe = shutil.which("git")
+    exe = Platform.which("git")
     if not exe and os.name == "nt":
         local = os.environ.get("LOCALAPPDATA", "")
         if local:
@@ -371,7 +371,6 @@ def empty_hooks_dir() -> str:
         return _HOOKS_DIR
     candidate = ""
     try:
-        from vaf.core.platform import Platform
         d = Path(Platform.data_dir()) / "git-no-hooks"
         d.mkdir(parents=True, exist_ok=True, mode=0o700)
         if _is_empty_dir(str(d)):

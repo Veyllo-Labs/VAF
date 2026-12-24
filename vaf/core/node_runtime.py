@@ -34,14 +34,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 from pathlib import Path
 from typing import Dict, List, Mapping, NamedTuple, Optional
+
+from vaf.core.platform import Platform
 
 
 def portable_dirs() -> List[Path]:
     """The folders the installers put a portable Node in, in the order they are tried."""
-    from vaf.core.platform import Platform
     if Platform.is_windows():
         root = Path(os.environ.get("LOCALAPPDATA", "")) / "Veyllo" / "node"
         if not root.is_dir():
@@ -61,11 +61,11 @@ def _version(folder: Path) -> tuple:
 
 def find(name: str) -> Optional[str]:
     """The path of ``name`` (``node``, ``npm``, ``npx``), or None when there is none."""
-    found = shutil.which(name)
+    found = Platform.which(name)
     if found:
         return found
     for folder in portable_dirs():
-        hit = shutil.which(name, path=str(folder))
+        hit = Platform.which(name, path=str(folder))
         if hit:
             return hit
     return None

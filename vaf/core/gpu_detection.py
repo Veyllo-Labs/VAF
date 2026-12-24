@@ -24,10 +24,10 @@ import os
 import re
 import sys
 import platform
-import shutil
 import subprocess
 from typing import Optional, Dict, List, Mapping, Tuple
 from pathlib import Path
+from vaf.core.platform import Platform
 
 
 # The names of the variables hide_gpu_from_inprocess_torch set itself (comma-separated). It is
@@ -99,7 +99,7 @@ class GPUInfo:
 
 def detect_nvidia_gpu() -> Optional[GPUInfo]:
     """Detect NVIDIA GPU via nvidia-smi."""
-    if not shutil.which("nvidia-smi"):
+    if not Platform.which("nvidia-smi"):
         return None
     
     try:
@@ -221,7 +221,7 @@ def _check_cuda_available() -> bool:
             return True
     elif system == "Linux":
         # Check for libcudart.so
-        if shutil.which("nvcc"):
+        if Platform.which("nvcc"):
             return True
         # Check common library paths
         lib_paths = [
@@ -406,7 +406,7 @@ def rocm_library_dir(env: Optional[Mapping[str, str]] = None, root: str = "/") -
 
 def _amd_smi_on_path() -> bool:
     """rocm-smi or its successor amd-smi (ROCm 7) is installed: the sign that ROCm is."""
-    return bool(shutil.which("rocm-smi") or shutil.which("amd-smi"))
+    return bool(Platform.which("rocm-smi") or Platform.which("amd-smi"))
 
 
 def detect_amd_gpu(sys_root: str = "/sys") -> Optional[GPUInfo]:
@@ -423,7 +423,7 @@ def detect_amd_gpu(sys_root: str = "/sys") -> Optional[GPUInfo]:
             model = "AMD GPU"
             vram_mb = 0
             smi_ok = False
-            if shutil.which("rocm-smi"):
+            if Platform.which("rocm-smi"):
                 result = subprocess.run(
                     ["rocm-smi", "--showid", "--showproductname", "--showmeminfo", "vram"],
                     capture_output=True,
@@ -565,7 +565,7 @@ def detect_intel_gpu() -> Optional[GPUInfo]:
     
     # Linux: Check via lspci
     elif system == "Linux":
-        if shutil.which("lspci"):
+        if Platform.which("lspci"):
             try:
                 result = subprocess.run(
                     ["lspci", "-v"],
@@ -655,7 +655,7 @@ def _check_rocm_available() -> bool:
             return True
     
     # Check if rocm-smi works
-    if shutil.which("rocm-smi"):
+    if Platform.which("rocm-smi"):
         try:
             result = subprocess.run(
                 ["rocm-smi", "--version"],

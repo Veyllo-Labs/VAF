@@ -73,6 +73,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from vaf.core.platform import Platform
 from vaf.core.python_start import neutral_folder
 
 PIN = "0.32.0"
@@ -242,13 +243,12 @@ def download_gb_at_least(build: Optional[str] = None) -> float:
 
 def rocm_python() -> str:
     """The Python 3.12 the ROCm environment is made with (its wheels are cp312 only): VAF's
-    own when it runs on 3.12, else ``python3.12`` on PATH; "" when there is none. Absolute,
-    also from a relative PATH entry: it is started in another folder (_absolute)."""
+    own when it runs on 3.12, else ``python3.12`` on PATH; "" when there is none. A full path
+    (`Platform.which`): it is started in another folder."""
     from vaf.core.local_engine import ROCM_PYTHON
     if tuple(sys.version_info[:2]) == ROCM_PYTHON:
         return sys.executable
-    found = shutil.which(f"python{ROCM_PYTHON[0]}.{ROCM_PYTHON[1]}")
-    return _absolute(found) if found else ""
+    return Platform.which(f"python{ROCM_PYTHON[0]}.{ROCM_PYTHON[1]}") or ""
 
 
 def _absolute(path: str) -> str:
@@ -1013,13 +1013,13 @@ def flashinfer_buildable(env: Optional[Dict[str, str]] = None) -> bool:
     path = source.get("PATH")
     cuda_home = source.get("CUDA_HOME") or source.get("CUDA_PATH")
     if not cuda_home:
-        nvcc_on_path = shutil.which("nvcc", path=path)
+        nvcc_on_path = Platform.which("nvcc", path=path)
         cuda_home = (os.path.dirname(os.path.dirname(nvcc_on_path)) if nvcc_on_path
                      else os.path.join(os.sep, "usr", "local", "cuda"))
     # The name with the folder as its PATH, never the joined path: Python before 3.12 checks
     # a command with a directory part literally on Windows, without PATHEXT, and misses nvcc.exe.
-    nvcc = shutil.which("nvcc", path=os.path.join(cuda_home, "bin"))
-    return bool(nvcc) and bool(shutil.which("ninja", path=path))
+    nvcc = Platform.which("nvcc", path=os.path.join(cuda_home, "bin"))
+    return bool(nvcc) and bool(Platform.which("ninja", path=path))
 
 
 def attention_plan(capability: Optional[tuple], buildable: bool) -> KvPlan:
@@ -1289,7 +1289,6 @@ def stop(wait: float = 15.0) -> str:
         if child is None or child.poll() is not None or not _looks_like_vllm_server(child.pid):
             return ""
         pid = child.pid
-    from vaf.core.platform import Platform
     _ui().event("Server", f"Stopping vLLM (PID {pid})...", style="dim")
     if pid == _loading_pid:
         with _lock:
@@ -1631,7 +1630,6 @@ def start(repo_id: str, n_ctx: int, port: int = 8080,
             return False
         # The API server died; an EngineCore child it left in its group would keep the GPU.
         try:
-            from vaf.core.platform import Platform
             Platform.terminate_process_group(proc.pid)
         except Exception:
             pass

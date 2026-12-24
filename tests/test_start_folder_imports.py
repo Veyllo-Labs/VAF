@@ -610,7 +610,7 @@ def awkward_paths(monkeypatch, tmp_path):
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setattr("vaf.core.platform.shutil.which", lambda name: None)     # no launchctl
+    monkeypatch.setattr("vaf.core.platform.Platform.which", lambda name: None)     # no launchctl
     return on
 
 

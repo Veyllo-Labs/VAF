@@ -97,13 +97,13 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from vaf.core.platform import Platform
 Ask = Callable[[List[dict], int], str]
 
 SEVERITIES = ("critical", "major", "minor", "trivial")
@@ -862,7 +862,7 @@ def _ruff_findings(top: str, files: Iterable[_File]) -> Tuple[List[AuditFinding]
     if not py:
         return [], "no Python files"
     import sys
-    exe = shutil.which("ruff")
+    exe = Platform.which("ruff")
     beside = Path(sys.executable).parent / ("ruff.exe" if os.name == "nt" else "ruff")
     if not exe and beside.is_file():
         exe = str(beside)                  # VAF's own environment, not on PATH from the tray

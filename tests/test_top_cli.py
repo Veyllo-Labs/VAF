@@ -112,7 +112,7 @@ def test_log_source_prefers_the_freshest_file(tmp_path, monkeypatch):
 def test_log_source_uses_the_journal_in_server_mode(monkeypatch):
     from vaf.core.config import Config
     monkeypatch.setattr(Config, "get", lambda key, default=None: key == "server_mode")
-    monkeypatch.setattr(top_mod.shutil, "which", lambda name: "/usr/bin/journalctl")
+    monkeypatch.setattr(top_mod.Platform, "which", lambda name: "/usr/bin/journalctl")
     monkeypatch.setattr(top_mod.subprocess, "run",
                         lambda *a, **k: type("R", (), {"returncode": 0})())
     assert top_mod._resolve_log_source() == {"kind": "journal"}

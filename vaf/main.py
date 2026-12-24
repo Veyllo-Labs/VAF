@@ -6,10 +6,12 @@ import sys
 # Before any import from outside VAF: sys.path is put right first, for every way this module
 # is started or imported (vaf/core/python_start.py).
 from vaf.core.python_start import (child_env, drop_relative_pythonpath, leave_start_folder,
-                                   neutral_folder, start_library_helper, vaf_command)
+                                   neutral_folder, programs_from_path_only,
+                                   start_library_helper, vaf_command)
 if __name__ == "__main__":
     leave_start_folder()
 else:
+    programs_from_path_only()
     drop_relative_pythonpath()
 
 import subprocess

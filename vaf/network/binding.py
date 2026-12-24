@@ -1168,8 +1168,9 @@ def lan_ip_is_dhcp() -> Optional[bool]:
     """
     import glob
     import os
-    import shutil
     import subprocess
+
+    from vaf.core.platform import Platform
 
     try:
         lan_ip = get_local_network_ip()
@@ -1180,7 +1181,7 @@ def lan_ip_is_dhcp() -> Optional[bool]:
     # address always carries DHCP4.OPTION entries in `nmcli device show`; a
     # manual address on the same device has none.
     try:
-        if shutil.which("nmcli"):
+        if Platform.which("nmcli"):
             result = subprocess.run(
                 ["nmcli", "-t", "device", "show"],
                 capture_output=True, text=True, timeout=5,

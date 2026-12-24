@@ -49,7 +49,7 @@ def test_network_rate_needs_two_snapshots(monkeypatch):
 
 
 def test_gpu_live_parses_the_nvidia_smi_csv(monkeypatch):
-    monkeypatch.setattr(stats.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(stats.Platform, "which", lambda name: "/usr/bin/nvidia-smi")
 
     def run(argv, **kw):
         assert argv[0] == "nvidia-smi"
@@ -63,7 +63,7 @@ def test_gpu_live_parses_the_nvidia_smi_csv(monkeypatch):
 
 
 def test_gpu_live_without_nvidia_falls_back_to_the_static_inventory(monkeypatch):
-    monkeypatch.setattr(stats.shutil, "which", lambda name: None)
+    monkeypatch.setattr(stats.Platform, "which", lambda name: None)
     monkeypatch.setattr(stats, "_gpu_inventory",
                         [{"vendor": "amd", "name": "Radeon", "vram_total_mb": 8192}])
     gpus = stats.gpu_live()

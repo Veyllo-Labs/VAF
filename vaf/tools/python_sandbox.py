@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from vaf.tools.base import BaseTool
 from vaf.core.channels import CHAT_CHANNELS
+from vaf.core.platform import Platform
 
 logger = logging.getLogger("vaf.python_sandbox")
 
@@ -213,7 +214,7 @@ class PythonSandboxTool(BaseTool):
         """Is there a docker daemon to run in? Returns (ok, the reason when not)."""
         try:
             from vaf.core.service_stack import is_docker_daemon_running, resolve_docker_exe
-            if not shutil.which(resolve_docker_exe()) and not os.path.isfile(resolve_docker_exe()):
+            if not Platform.which(resolve_docker_exe()) and not os.path.isfile(resolve_docker_exe()):
                 return False, "Docker is not installed. Please install Docker Desktop from https://docker.com"
             if not is_docker_daemon_running():
                 return False, "Docker daemon is not running. Please start Docker Desktop."
@@ -445,7 +446,6 @@ class PythonSandboxTool(BaseTool):
             if not container:
                 return ["[export failed: no sandbox container available]"]
             from vaf.core import containers
-            from vaf.core.platform import Platform
             from vaf.core.session import resolve_agent_output_dir
             dest_dir = resolve_agent_output_dir(
                 Platform.documents_dir() / "VAF_Projects", session_id=session_id

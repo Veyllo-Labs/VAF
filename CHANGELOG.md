@@ -713,6 +713,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   folder, and an entry of `PYTHONPATH` that is not an absolute path is not passed on. If you
   set `PYTHONPATH` yourself, name absolute folders in it; if you wrote your own launcher for
   VAF, let it call `run_vaf.sh` (`run_vaf.bat` on Windows). Restart a running VAF.
+- VAF looks up the programs it starts, such as git and Docker, only in the absolute folders of
+  `PATH`, no longer in the current folder. This also holds for the commands the agent runs: on
+  every system they get a `PATH` without its empty and relative entries (with `~` written out on
+  Linux and macOS), and on Windows a script of the current folder is called with its folder
+  there, `.\build.bat` or `.\gradlew build`. Restart a running VAF.
 - `undo` and `vaf snapshot` treat a folder's stored snapshots as untrusted. In a folder that
   came from somebody else, such as a cloned repository, `undo` could overwrite files outside
   it or its git configuration, and `vaf snapshot clean` could delete other folders. In a

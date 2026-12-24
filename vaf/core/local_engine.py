@@ -495,8 +495,8 @@ def support_class() -> Optional[Tuple[str, str]]:
             verdict = support(gpu=get_primary_gpu())
         except Exception:
             return None
-        import shutil
-        if verdict.code == "no_gpu" and any(shutil.which(tool) for tool in
+        from vaf.core.platform import Platform
+        if verdict.code == "no_gpu" and any(Platform.which(tool) for tool in
                                             ("nvidia-smi", "rocm-smi", "amd-smi")):
             # rocm-smi swallows a timeout the same way (gpu_detection.detect_amd_gpu).
             return None

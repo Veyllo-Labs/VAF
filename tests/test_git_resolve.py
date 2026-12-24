@@ -18,13 +18,13 @@ def _reset_cache():
 
 def test_prefers_git_on_path(monkeypatch):
     _reset_cache()
-    monkeypatch.setattr(g.shutil, "which", lambda name: "/usr/bin/git")
+    monkeypatch.setattr(g.Platform, "which", lambda name: "/usr/bin/git")
     assert g.resolve_git() == "/usr/bin/git"
 
 
 def test_falls_back_to_bundled_mingit_when_not_on_path(monkeypatch, tmp_path):
     _reset_cache()
-    monkeypatch.setattr(g.shutil, "which", lambda name: None)
+    monkeypatch.setattr(g.Platform, "which", lambda name: None)
     monkeypatch.setattr(g.os, "name", "nt")
     local = tmp_path
     monkeypatch.setenv("LOCALAPPDATA", str(local))
@@ -36,7 +36,7 @@ def test_falls_back_to_bundled_mingit_when_not_on_path(monkeypatch, tmp_path):
 
 def test_last_resort_is_plain_git(monkeypatch):
     _reset_cache()
-    monkeypatch.setattr(g.shutil, "which", lambda name: None)
+    monkeypatch.setattr(g.Platform, "which", lambda name: None)
     monkeypatch.setattr(g.os, "name", "posix")  # no Windows fallback paths
     assert g.resolve_git() == "git"
 
@@ -47,7 +47,7 @@ def test_result_is_memoized(monkeypatch):
     def which(name):
         calls["n"] += 1
         return "/usr/bin/git"
-    monkeypatch.setattr(g.shutil, "which", which)
+    monkeypatch.setattr(g.Platform, "which", which)
     g.resolve_git(); g.resolve_git()
     assert calls["n"] == 1  # resolved once, then cached
     _reset_cache()

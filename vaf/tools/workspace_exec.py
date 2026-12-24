@@ -52,12 +52,12 @@ from __future__ import annotations
 import os
 import platform
 import shlex
-import shutil
 import subprocess
 import uuid
 from typing import Tuple
 
 from vaf.core import folder_mount
+from vaf.core.platform import Platform
 
 # The workspace guard (VAF's code, VAF's state, the home directory's configuration, HOME and
 # / are refused) is the core one, shared with the sandbox environments' project mount.
@@ -78,7 +78,7 @@ def _bwrap_available() -> bool:
 
 
 def _docker_available() -> bool:
-    if not shutil.which("docker"):
+    if not Platform.which("docker"):
         return False
     try:
         r = subprocess.run(["docker", "info"], capture_output=True, timeout=8, **_docker_kwargs())

@@ -60,9 +60,9 @@ def test_kfd_node_without_memory_files_reads_zero(tmp_path):
 
 
 def _fake_rocm_smi(monkeypatch, stdout: str, tools=("rocm-smi",)):
-    import shutil
+    from vaf.core.platform import Platform
     monkeypatch.setattr(gd.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}" if name in tools else None)
+    monkeypatch.setattr(Platform, "which", lambda name: f"/usr/bin/{name}" if name in tools else None)
     monkeypatch.setattr(gd, "_check_rocm_available", lambda: True)
     monkeypatch.setattr(gd.subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
         argv, 0, stdout=stdout, stderr=""))

@@ -11,7 +11,6 @@ daemon is down), so it runs in a background thread on its own cadence and the
 render loop only ever shows the latest finished reading.
 """
 
-import shutil
 import subprocess
 import threading
 import time
@@ -22,6 +21,7 @@ from typing import Any, Dict, List, Optional
 import typer
 
 from vaf.cli.ui import UI
+from vaf.core.platform import Platform
 
 app = typer.Typer(hidden=True)  # registered directly on the main app
 
@@ -226,7 +226,7 @@ def _resolve_log_source(candidates: Optional[List[Path]] = None,
     """
     try:
         from vaf.core.config import Config
-        if Config.get("server_mode", False) and shutil.which("journalctl"):
+        if Config.get("server_mode", False) and Platform.which("journalctl"):
             probe = subprocess.run(["systemctl", "--user", "cat", "vaf"],
                                    capture_output=True, timeout=5)
             if probe.returncode == 0:

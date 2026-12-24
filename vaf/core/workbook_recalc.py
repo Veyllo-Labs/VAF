@@ -291,8 +291,8 @@ def find_soffice() -> Optional[str]:
     """LibreOffice's ``soffice`` on this computer: on PATH as ``soffice`` or
     ``libreoffice``, then the standard install folder on macOS and Windows; None when there
     is none. Run what it finds through `run_soffice`, never directly."""
-    import shutil
-    found = shutil.which("soffice") or shutil.which("libreoffice")
+    from vaf.core.platform import Platform
+    found = Platform.which("soffice") or Platform.which("libreoffice")
     if found:
         return found
     candidates = []

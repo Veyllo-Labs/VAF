@@ -158,11 +158,11 @@ def test_support_names_a_python_outside_vllms_range():
 
 def _fake_smi(monkeypatch, answers):
     """nvidia-smi on PATH; each query answered from `answers` by its --query-gpu value."""
-    import shutil
+    from vaf.core.platform import Platform
 
     from vaf.core import gpu_detection
     calls = []
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr(Platform, "which", lambda name: "/usr/bin/nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(gpu_detection, "_check_cuda_available", lambda: True)
 
     def run(argv, **kw):
@@ -726,7 +726,7 @@ def test_support_class_amd_no_gpu_is_inconclusive(monkeypatch):
     The verdict asserted is the Linux one, and support() decides the platform before the GPU,
     so the host is pinned: a macOS or Windows runner would answer apple or windows."""
     import platform
-    import shutil
+    from vaf.core.platform import Platform
 
     import vaf.core.gpu_detection as gd
     monkeypatch.setattr(platform, "system", lambda: "Linux")
@@ -735,12 +735,12 @@ def test_support_class_amd_no_gpu_is_inconclusive(monkeypatch):
     for tool in ("rocm-smi", "amd-smi"):
         monkeypatch.setattr(le, "_SUPPORT_CLASS", None)
         monkeypatch.setattr(le, "_SUPPORT_RETRY_AT", 0.0)
-        monkeypatch.setattr(shutil, "which", lambda name, tool=tool: f"/usr/bin/{tool}"
+        monkeypatch.setattr(Platform, "which", lambda name, tool=tool: f"/usr/bin/{tool}"
                             if name == tool else None)
         assert le.support_class() is None, tool
     monkeypatch.setattr(le, "_SUPPORT_CLASS", None)
     monkeypatch.setattr(le, "_SUPPORT_RETRY_AT", 0.0)
-    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(Platform, "which", lambda name: None)
     assert le.support_class() == (le.UNSUPPORTED, "no_gpu")
 
 

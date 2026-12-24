@@ -80,7 +80,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -88,6 +87,7 @@ import threading
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from vaf.core import path_jail
+from vaf.core.platform import Platform
 
 logger = logging.getLogger("vaf.core.folder_mount")
 
@@ -323,7 +323,7 @@ PROBE_RETRY_S = 300.0
 def _probe() -> Tuple[bool, str, bool]:
     if not sys.platform.startswith("linux"):
         return False, "only on Linux", True
-    if shutil.which("bwrap") is None:
+    if Platform.which("bwrap") is None:
         return False, "bubblewrap (bwrap) is not installed", True
     folder = None
     try:
@@ -379,7 +379,7 @@ def namespace_unavailable_reason() -> str:
 def bwrap_installed() -> bool:
     """bwrap is on PATH (Linux): whether a refusal should say "install it" or "it cannot start
     here"."""
-    return sys.platform.startswith("linux") and shutil.which("bwrap") is not None
+    return sys.platform.startswith("linux") and Platform.which("bwrap") is not None
 
 
 def _reset_probe() -> None:

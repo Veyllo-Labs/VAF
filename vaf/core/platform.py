@@ -8,7 +8,6 @@ Handles OS-specific differences for Windows, macOS, and Linux
 import os
 import sys
 import platform
-import shutil
 import re
 import shlex
 import subprocess
@@ -16,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Optional, Dict, Any, Sequence
 import webbrowser
+
+from vaf.core.python_start import absolute_path_parts, fixed_path
 
 # Sub-agent child markers that must never survive into the MAIN app's process.
 # The main entry points scrub them at birth via scrub_inherited_subagent_env().
@@ -274,7 +275,7 @@ class Platform:
             
             # Try each browser in order
             for browser_cmd, args in browsers:
-                browser_path = shutil.which(browser_cmd) if not browser_cmd.startswith("/") else (browser_cmd if os.path.exists(browser_cmd) else None)
+                browser_path = Platform.which(browser_cmd) if not browser_cmd.startswith("/") else (browser_cmd if os.path.exists(browser_cmd) else None)
                 
                 if browser_path:
                     try:
@@ -319,11 +320,11 @@ class Platform:
             # macOS/Linux: use open/xdg-open if available, else fall back to webbrowser
             import subprocess
 
-            if Platform.is_macos() and shutil.which("open"):
+            if Platform.is_macos() and Platform.which("open"):
                 subprocess.Popen(["open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
 
-            if Platform.is_linux() and shutil.which("xdg-open"):
+            if Platform.is_linux() and Platform.which("xdg-open"):
                 subprocess.Popen(["xdg-open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
 
@@ -494,7 +495,7 @@ class Platform:
                         "ProgramArguments": cmd_args,
                         "RunAtLoad": True,
                     }))
-                    if shutil.which("launchctl"):
+                    if Platform.which("launchctl"):
                         try:
                             subprocess.run(["launchctl", "unload", str(entry_path)], check=False)
                             subprocess.run(["launchctl", "load", str(entry_path)], check=False)
@@ -502,7 +503,7 @@ class Platform:
                             pass
                 else:
                     if entry_path.exists():
-                        if shutil.which("launchctl"):
+                        if Platform.which("launchctl"):
                             try:
                                 subprocess.run(["launchctl", "unload", str(entry_path)], check=False)
                             except Exception:
@@ -545,9 +546,9 @@ class Platform:
         """Get the default shell for the current platform."""
         if Platform.is_windows():
             # Prefer PowerShell if available
-            if shutil.which("pwsh"):
+            if Platform.which("pwsh"):
                 return "pwsh"  # PowerShell Core
-            elif shutil.which("powershell"):
+            elif Platform.which("powershell"):
                 return "powershell"
             return "cmd"
         elif Platform.is_macos():
@@ -593,10 +594,38 @@ class Platform:
         return "dir" if Platform.is_windows() else "ls -la"
     
     @staticmethod
-    def which(program: str) -> Optional[str]:
-        """Find a program in PATH (cross-platform which/where)."""
-        return shutil.which(program)
-    
+    def which(program: str, path: Optional[str] = None) -> Optional[str]:
+        """The full path of ``program`` in the absolute folders of PATH, or of ``path`` when
+        given; None when it is not there. Never one of the current folder, whatever PATH says.
+
+        VAF's one lookup of a program, and deliberately not `shutil.which`, whose answer
+        depends on more than PATH: it searches the current folder first on Windows (always on
+        Python 3.10 and 3.11, later until `python_start.programs_from_path_only` was called)
+        and takes one from there through a relative or empty part of PATH on every system; it
+        does not see a quoted part, which cmd.exe reads; Python 3.13.0 answers with a file
+        Windows cannot start; and before 3.12 a full path without its ending is not found.
+
+        A name with a folder in it has to be a full path. On Windows the endings of PATHEXT
+        are tried, and the name as written only when it carries one of them."""
+        folder, name = os.path.split(program)
+        if folder:
+            folders = [folder] if fixed_path(program) else []
+        else:
+            folders = absolute_path_parts(os.environ.get("PATH", os.defpath) if path is None else path)
+        endings = [""]
+        if os.name == "nt":
+            folders = [f.replace('"', "") for f in folders]
+            endings = [e.rstrip(".") for e in (os.environ.get("PATHEXT") or
+                                               ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e]
+            if name.lower().endswith(tuple(e.lower() for e in endings)):
+                endings.insert(0, "")
+        for folder in folders:
+            for ending in endings:
+                file = os.path.join(folder, name + ending)
+                if os.path.exists(file) and os.access(file, os.X_OK) and not os.path.isdir(file):
+                    return file
+        return None
+
     @staticmethod
     def has_command(program: str) -> bool:
         """Check if a command is available."""

@@ -152,8 +152,9 @@ def _ensure_macos_brew_path() -> None:
     if platform.system() != "Darwin":
         return
     for d in ("/opt/homebrew/bin", "/usr/local/bin"):
-        if os.path.isdir(d) and d not in os.environ.get("PATH", "").split(os.pathsep):
-            os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+        path = os.environ.get("PATH", "")
+        if os.path.isdir(d) and d not in path.split(os.pathsep):
+            os.environ["PATH"] = d + os.pathsep + path if path else d
 
 
 def resolve_docker_exe() -> str:
@@ -161,13 +162,13 @@ def resolve_docker_exe() -> str:
     lives in ~/.rd/bin and is added to PATH only during first-run, so a
     process started earlier won't see it - fall back to Rancher's known
     locations so we don't wait forever on a daemon that IS up."""
-    import shutil
+    from vaf.core.platform import Platform
     _ensure_macos_brew_path()
-    found = shutil.which("docker")
+    found = Platform.which("docker")
     if found:
         return found
     if platform.system() == "Windows":
-        rd = shutil.which("rdctl")
+        rd = Platform.which("rdctl")
         if rd:
             cand = os.path.join(os.path.dirname(rd), "docker.exe")
             if os.path.exists(cand):
@@ -256,7 +257,7 @@ def _is_container_runtime_running() -> bool:
 def attempt_docker_daemon_start(log: Optional[Callable[[str], None]] = None) -> bool:
     """Try to start the container engine (Windows/macOS) so the daemon
     becomes available. Returns True if a runtime was actually launched."""
-    import shutil
+    from vaf.core.platform import Platform
     _ensure_macos_brew_path()
     try:
         if platform.system() == "Darwin":
@@ -264,7 +265,7 @@ def attempt_docker_daemon_start(log: Optional[Callable[[str], None]] = None) -> 
                 os.path.exists("/Applications/Docker.app")
                 or os.path.exists(os.path.expanduser("~/Applications/Docker.app"))
             )
-            colima = shutil.which("colima")
+            colima = Platform.which("colima")
             if docker_desktop:
                 try:
                     _say(log, "Starting Docker Desktop (macOS)...")
@@ -292,7 +293,7 @@ def attempt_docker_daemon_start(log: Optional[Callable[[str], None]] = None) -> 
                 _say(log, "A container runtime (Rancher/Docker Desktop) is already running - waiting for its engine (no restart).")
                 return True
             _launched = False
-            _rdctl = shutil.which("rdctl")
+            _rdctl = Platform.which("rdctl")
             if _rdctl:
                 _say(log, "Starting Rancher headless via rdctl (dockerd/moby, Kubernetes off)...")
                 try:

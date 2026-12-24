@@ -105,6 +105,29 @@ never from the text, which the model writes: a reply that quotes a stop notice c
 nothing. A turn seen running ends with its `message_complete`, or with its `turn_left_queue`
 when it left without one.
 
+THE CHAT ON SCREEN is the chat the service sends this terminal and the one a message goes to.
+The service sends a connection one chat's frames: a chat opened, a new chat and a message each
+move it, in the order they were sent, and every `history_update` says where it is. An answer
+that comes after its wait ran out is shown while nothing overtook it. A message sent after the
+request takes the service to the chat it was written in, so that answer is not shown any more
+(`passed`); a new chat opened that late is removed again (`_unopened`). Once the service sent
+another chat than the one on screen (`_away`) and no switch is open that decides it, the
+terminal asks for the chat on screen again, without a word (`_keep_shown`). It does so after a
+message too, which has taken the service back already: a waiting message that a stop from
+elsewhere dropped in the meantime is told only to the chat's viewers, and the answer shows that
+it is gone.
+Named boundaries: when the chat on screen can no longer be loaded (deleted elsewhere,
+unreadable), that request opens nothing and the service may stay on the other chat until the
+next switch or message, which goes to the chat on screen and takes the service there. Refusals
+name no chat, so the late refusal of a load already given up is said of the load that waits,
+which still opens when its answer comes; and a refusal goes to the terminal's own request when
+that one got no answer, so the load a person waits for ends with the note of its wait. An
+unused empty chat can stay in the list. A service started before `live` in `history_update`
+does not tell a repaint from an answer, and one started before `chat_queued` does not say which
+requests a message overtook, so one it never answers stays on the list. While the service is on
+another chat, frames of a running reply are missed; the round's next frame carries its whole
+text.
+
 REFUSALS. Every `access_denied` the service sends names the client type it answers
 (`command`), and goes to the oldest outstanding request of that kind (`_on_denied`). A
 service started before that field sends none, at the same protocol version: then the
@@ -479,8 +502,19 @@ class ServiceBridge(LocalCommands):
         # The chat switches the service has not answered, in the order they were sent. The
         # service handles one connection's frames in order, so the answers come in that order,
         # also the late answer of a switch whose wait ran out (`expired`). A switch is matched
-        # by its answer (`_on_history`), never by being the latest.
+        # by its answer (`_on_history`), never by being the latest. `passed` is the
+        # `client_id` of the first message sent after the request: the message moves the
+        # service on, so the answer is not shown. `back` marks this terminal's own request
+        # for the chat on screen (`_keep_shown`).
         self._switches: List[Dict[str, Any]] = []
+        # Whether the service sent this connection another chat since it last answered for the
+        # one on screen (`_keep_shown`).
+        self._away = False
+        # Whether this service marks the answer to a load (`live`); the chat it opens at the
+        # connect shows it.
+        self._marks_live = False
+        # New chats whose answer came too late to be shown, until the service removed them.
+        self._unopened: set = set()
         # Requests the service may refuse and has not answered (`_asks`): an `access_denied`
         # goes to the oldest of the kind its `command` names (`_on_denied`). A message's entry
         # names it (`client_id`).
@@ -630,30 +664,50 @@ class ServiceBridge(LocalCommands):
             handler(self, frame)
 
     def _on_history(self, frame: Dict[str, Any], booting: bool) -> None:
+        self._marks_live = self._marks_live or "live" in frame
         # The chat the service opened on its own at connect (`autoLoad`) is never the one
         # this terminal chose.
         if frame.get("autoLoad"):
             return
         sid = str(frame.get("sessionId") or "")
+        messages = [m for m in (frame.get("messages") or []) if isinstance(m, dict)]
         with self._state_lock:
-            request, newer = self._answered_switch(sid, bool(frame.get("messages")))
-        if request is None:
-            return                       # no switch's answer (a repaint of the open chat)
-        mode = request["mode"]
-        if request["expired"] and newer:
-            # A late answer to a switch the person was told had failed, with a newer switch
-            # on its way: that one's answer follows and decides the chat on screen.
+            # One step with `submit_turn`'s check: a message either overtakes this answer, or
+            # finds another chat open and is not sent.
+            # A repaint of the chat answers no request and does not list the messages that wait.
+            # It has messages and no `live`: a load's answer has `live`, a new chat's no messages.
+            repaint = self._marks_live and "live" not in frame and bool(messages)
+            request, newer = ((None, False) if repaint
+                              else self._answered_switch(sid, bool(messages)))
+            # Not shown: no switch's answer (a repaint), this terminal's own request, one a message overtook, and a late answer to a switch the person was
+            # told had failed with a newer switch on its way, whose answer decides.
+            shown = (request is not None and not request["back"] and not request["passed"]
+                     and not (request["expired"] and newer))
+            previous = self.session
+            if shown:
+                name = next((r["name"] for r in self._rows if r.get("id") == sid), "") or ""
+                self.session = SimpleNamespace(id=sid, name=name, messages=messages)
+            if sid != str(self.session.id):
+                self._away = True
+            elif request is not None:
+                self._away = False
+        if not shown:
+            if request is not None and request["mode"] == "new":
+                self._unopened.add(sid)         # opened too late: it is removed again
+                self._remove_untouched(sid)
+            elif request is not None and sid == str(self.session.id):
+                # What ended here while the service was elsewhere; nothing is drawn.
+                self._match_history(sid, frame.get("isActive"), messages)
+                self._settle_stop(sid)
+                self._show_presence()
+            self._keep_shown()
             return
-        previous = self.session
         if str(previous.id) in self._husks:
             left = ""                    # nobody wrote in it: it is removed, it does not stay
         else:
             left = CLEARED_KEPT_NOTE + (
                 CLEARED_RUNNING_NOTE if self._turn_running_in(str(previous.id)) else "")
-        messages = [m for m in (frame.get("messages") or []) if isinstance(m, dict)]
-        name = next((r["name"] for r in self._rows if r.get("id") == sid), "") or ""
-        self.session = SimpleNamespace(id=sid, name=name, messages=messages)
-        if mode == "new":
+        if request["mode"] == "new":
             self._husks.add(sid)
         self._feed.reset()
         if booting:
@@ -681,6 +735,28 @@ class ServiceBridge(LocalCommands):
             self.events.system_note(f"{_chat_label(name, sid)} opened after all")
         if request["cleared"]:
             self.events.system_note(CLEARED_NOTE + left)
+
+    def _keep_shown(self) -> None:
+        """The service sent another chat than the one on screen and no switch is on its way
+        that decides it: ask for the chat on screen again. Nothing is said, and as an
+        `expired` request it holds up neither a message nor a switch. One at a time; one that
+        is refused or not answered is not repeated by itself."""
+        with self._state_lock:
+            sid = str(self.session.id)
+            if (not sid or not self._away or self._closed or self._stopping.is_set()
+                    or any(r["timer"] or not r["expired"] for r in self._switches)):
+                return
+            request = self._new_switch("load", sid, back=True)
+        if not self._send("load_session", id=sid):
+            self._end_switch(request)
+
+    def _ask_failed(self, request: Dict[str, Any]) -> None:
+        """`_keep_shown`'s request was refused or its wait ran out: it is not repeated by itself.
+        Another chat that opened since is asked for in its place."""
+        with self._state_lock:
+            if request["wanted"] == str(self.session.id):
+                self._away = False
+        self._keep_shown()
 
     def _drop_deleted(self) -> None:
         """This terminal's messages in a chat that was deleted, here or in the browser, have
@@ -731,7 +807,11 @@ class ServiceBridge(LocalCommands):
         the service cannot load sends no answer at all). Returns (request, newer switches
         left) or (None, False). A load is matched by its chat id. A new chat's answer is an
         empty chat that was in none of the lists known when it was asked for and is no chat
-        a load waits for: so an empty chat loaded late is never taken for the new one."""
+        a load waits for: so an empty chat loaded late is never taken for the new one. Of two
+        loads of one chat the first is taken: the last one would take the requests between
+        them off the list, whose answers may still come (a new chat's would stay unused in
+        the list). The terminal's own request is no newer switch: the person chose nothing by
+        it."""
         loads = {r["wanted"] for r in self._switches if r["mode"] == "load"}
         for index, request in enumerate(self._switches):
             if request["mode"] == "load" and sid == request["wanted"]:
@@ -741,17 +821,23 @@ class ServiceBridge(LocalCommands):
                 break
         else:
             return None, False
-        done = self._switches[:index + 1]
-        del self._switches[:index + 1]
-        for gone in done:
-            self._cancel_timer(gone)
-            if gone["mode"] == "load":
-                self._take_ask("load", gone["wanted"])
-        return request, bool(self._switches)
+        for gone in self._switches[:index + 1]:
+            self._end_switch(gone)
+        return request, any(not r["back"] for r in self._switches)
+
+    def _drop_overtaken(self, client: str) -> None:
+        """The service answered this message: every switch asked for before it was answered
+        nothing, since the answers come in order."""
+        with self._state_lock:
+            for request in [r for r in self._switches if client and r["passed"] == client]:
+                self._end_switch(request)
 
     def _on_deleted(self, frame: Dict[str, Any]) -> None:
         sid = str(frame.get("id") or "")
         self._take_ask("delete", sid)
+        if sid in self._unopened:
+            self._unopened.discard(sid)     # the person was told that it did not open
+            return
         if sid in self._husks:
             self._husks.discard(sid)
             self._husk_gone.set()
@@ -805,7 +891,7 @@ class ServiceBridge(LocalCommands):
                 self._asks.remove(entry)
             return entry
 
-    def _drop_ask(self, entry: Dict[str, Any]) -> None:
+    def _drop_ask(self, entry: Optional[Dict[str, Any]]) -> None:
         # By identity: two requests of one kind for one chat are equal as dicts.
         with self._state_lock:
             self._asks[:] = [a for a in self._asks if a is not entry]
@@ -837,11 +923,18 @@ class ServiceBridge(LocalCommands):
                 self._asks.remove(entry)
             request = None
             if entry is not None and entry["kind"] == "load":
-                request = next((r for r in self._switches if r["mode"] == "load"
-                                and r["wanted"] == entry["target"]), None)
-                if request is not None:
-                    self._switches.remove(request)
+                request = next((r for r in self._switches if r["ask"] is entry), None)
+                if request is not None and any(r["mode"] == "load" for r in
+                                               self._switches[:self._switches.index(request)]):
+                    # Maybe the late refusal of a load given up before it: this one may still
+                    # be answered, so it stays listed as given up too.
+                    request["expired"] = True
                     self._cancel_timer(request)
+                elif request is not None:
+                    self._end_switch(request)
+        if request is not None and request["back"]:
+            self._ask_failed(request)           # nobody waits for it: nothing is said
+            return
         kind = entry["kind"] if entry is not None else ""
         target = entry["target"] if entry is not None else ""
         if entry is None and wanted in ("stop", "gate"):
@@ -850,6 +943,7 @@ class ServiceBridge(LocalCommands):
             self.events.event_note(
                 "Session", f"cannot open {target[:12]}: this account may not open it; the "
                            "current chat stays", "error")
+            self._keep_shown()
         elif kind == "rename":
             if self._renaming is not None and self._renaming[0] == target:
                 self._renaming = None
@@ -903,6 +997,7 @@ class ServiceBridge(LocalCommands):
     def _message_refused(self, entry: Dict[str, Any]) -> None:
         """The service did not take this message (its request in `_asks`): it never runs, so no
         frame ends it. It ends here."""
+        self._drop_overtaken(entry["client_id"])
         self._end_message(entry["target"], entry["client_id"])
         if entry["target"] == str(self.session.id):
             self._settle_stop(entry["target"])
@@ -944,6 +1039,7 @@ class ServiceBridge(LocalCommands):
         again until its own answer; one whose turn has ended already ends."""
         turn, client = _turn_of(frame), str(frame.get("client_id") or "")
         sid = str(frame.get("sessionId") or "")
+        self._drop_overtaken(client)
         with self._lock:
             self._answers = True
             recounted, self._guessed = self._guessed, OrderedDict()
@@ -1286,7 +1382,15 @@ class ServiceBridge(LocalCommands):
             return False
         expanded = _inline_attachments(
             text, on_error=lambda msg: self.events.event_note("Error", msg, "error"))
-        if self.session is not session:
+        client = str(uuid.uuid4())
+        with self._state_lock:
+            # One step with `_on_history`: from here on no answer to an earlier switch moves
+            # the screen, since this message takes the service to the chat it is written in.
+            changed = self.session is not session
+            if not changed:
+                for request in self._switches:
+                    request["passed"] = request["passed"] or client
+        if changed:
             self.events.system_note(CHAT_CHANGED_NOTE)
             return False
         self.history.append((time.strftime("%H:%M"), text))
@@ -1294,7 +1398,6 @@ class ServiceBridge(LocalCommands):
         # Everything about the turn is recorded for the chat it is sent to, and before the
         # frame goes out: the reader may end the turn, or finish a switch, before `send`
         # returns.
-        client = str(uuid.uuid4())
         with self._lock:
             self._unfinished.setdefault(sid, {})[client] = None
         self._ask("chat", sid, client)
@@ -1322,16 +1425,13 @@ class ServiceBridge(LocalCommands):
     # before `send` returns.
     def load_session(self, session_id: str) -> None:
         request = self._begin_switch("load", str(session_id))
-        if request is not None:
-            ask = self._ask("load", str(session_id))
-            if not self._send("load_session", id=str(session_id)):
-                self._drop_ask(ask)
-                self._retire(request)
+        if request is not None and not self._send("load_session", id=str(session_id)):
+            self._end_switch(request)       # its frame never went out: no answer will come
 
     def new_session(self, *, cleared: bool = False) -> None:
         request = self._begin_switch("new", None, cleared=cleared)
         if request is not None and not self._send("new_session"):
-            self._retire(request)
+            self._end_switch(request)
 
     def clear_conversation(self) -> None:
         """`clear`: an empty context is a new chat, and the one on screen stays with the
@@ -1343,17 +1443,19 @@ class ServiceBridge(LocalCommands):
             return next((r for r in self._switches if not r["expired"]), None)
 
     def _new_switch(self, mode: str, wanted: Optional[str], *, timer: bool = True,
-                    cleared: bool = False) -> Dict[str, Any]:
+                    cleared: bool = False, back: bool = False) -> Dict[str, Any]:
         """A switch request, recorded before its frame goes out. `known`: every chat this
         terminal knows of now (the list, the chat on screen, the chats loads wait for), none
-        of which can be the answer to a new chat. `cleared`: `clear` asked for it, which is
-        said once the chat is on screen."""
+        of which can be the answer to a new chat. `ask`: a load's entry in `_asks`, by which a
+        refusal finds it. `cleared`: `clear` asked for it, which is said once the chat is on
+        screen. `back`: `_keep_shown` asked for it, so nobody waits for it."""
         with self._state_lock:
             known = {str(r.get("id")) for r in self._rows}
             known.add(str(self.session.id))
             known |= {str(r["wanted"]) for r in self._switches if r["mode"] == "load"}
-            request = {"mode": mode, "wanted": wanted, "known": known, "expired": False,
-                       "timer": None, "cleared": cleared}
+            request = {"mode": mode, "wanted": wanted, "known": known, "expired": back,
+                       "timer": None, "cleared": cleared, "passed": "", "back": back,
+                       "ask": self._ask("load", wanted) if mode == "load" else None}
             self._switches.append(request)
         if timer:
             # The service answers nothing for a chat it cannot load: the wait ends with a note.
@@ -1382,29 +1484,34 @@ class ServiceBridge(LocalCommands):
         if waiter is not None:
             waiter.cancel()
 
-    def _retire(self, request: Dict[str, Any]) -> None:
-        """A switch whose frame never went out: no answer will come."""
+    def _end_switch(self, request: Dict[str, Any]) -> None:
+        """Nothing waits for this switch any more: off the list, with its timer and the entry
+        a refusal would find. By identity: two requests for one chat can be equal as dicts."""
         with self._state_lock:
-            if request in self._switches:
-                self._switches.remove(request)
+            self._switches[:] = [r for r in self._switches if r is not request]
+            self._drop_ask(request["ask"])
         self._cancel_timer(request)
 
     def _switch_timed_out(self, request: Dict[str, Any]) -> None:
         """The wait for an answer ran out. The request stays on the list, marked expired, so
-        its late answer is still recognised as its own; the person may switch again."""
+        its late answer is still recognised as its own; the person may switch again. This
+        terminal's own request (`back`) is given up without a word and not sent again."""
         with self._state_lock:
-            if request not in self._switches or request["expired"] or self._stopping.is_set():
+            if not any(r is request for r in self._switches) or self._stopping.is_set():
                 return
             request["expired"] = True
             request["timer"] = None
-        if request["mode"] == "load":
             # The service answers a load at once, also a refusal: a load whose wait ran out
             # was a chat it could not load, which gets no answer at all. Its ask is settled,
             # so a later refusal is not taken for it (named boundary: a service slower than
-            # the wait that then refuses it gives that refusal to the next request).
-            self._take_ask("load", request["wanted"])
+            # the wait that then refuses it gives that refusal to the next request, `_on_denied`).
+            self._drop_ask(request["ask"])
+        if request["back"]:
+            self._ask_failed(request)
+            return
         title = next((r["name"] for r in self._rows if r.get("id") == request["wanted"]), "")
         self.events.event_note("Session", _not_opened(request["wanted"], title), "error")
+        self._keep_shown()
 
     def rename_session(self, session_id: str, new_name: str) -> None:
         """Rename a chat. Reported once the service's chat list shows the new name, never on
@@ -1654,10 +1761,16 @@ class ServiceBridge(LocalCommands):
         otherwise."""
         if session_id in self._husks:
             self._husk_gone.clear()
-            ask = self._ask("delete", str(session_id))
-            if not self._send("delete_session", id=str(session_id)):
-                self._drop_ask(ask)
+            if not self._remove_untouched(session_id):
                 self._husks.discard(session_id)
+
+    def _remove_untouched(self, session_id: str) -> bool:
+        """Ask the service to remove this chat if it is untouched; whether that went out."""
+        ask = self._ask("delete", str(session_id))
+        sent = self._send("delete_session", id=str(session_id))
+        if not sent:
+            self._drop_ask(ask)
+        return sent
 
     def shutdown(self) -> None:
         """Close the connection and end the token, whatever else fails."""

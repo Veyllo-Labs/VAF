@@ -109,7 +109,10 @@ the terminal's door (`sessions.mint_terminal_token`, 12 hours) and carries the `
 claim, so a copy presented from another address is refused. It refuses a first frame that is
 not `auth_state` with `authenticated: true` and its own `protocolVersion`, ignores the
 auto-loaded chat (`autoLoad: true`) and sends `load_session` or `new_session` for the chat it
-shows. It sends `get_tools` for its tool list and shows the `tools_list` that answers it, not
+shows. A client that asks for a new chat must not take the first `history_update` for the
+answer: that one is the auto-loaded chat. When any other `history_update` is of a chat it does
+not show and no switch is open, it asks for the chat on its screen again (see `history_update`).
+It sends `get_tools` for its tool list and shows the `tools_list` that answers it, not
 the one every connection gets first. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
 there, since a stop also drops the messages queued for the chat, a browser's included,
 and it treats `generation_stopped` as the acknowledgement it is, not the turn's end: the
@@ -1277,7 +1280,17 @@ name the snapshot's digest.
   { devices, connected, canWrite, reason } }` (`session_list_payload`); a chat row keeps its
   six keys.
 - `session_delete_result`: the answer to `delete_session` / `hide_session`. `{ id, deleted, needsConfirm }`. `needsConfirm: true` means the server refused because the chat is not untouched and nobody confirmed - the browser opens the delete dialog and asks again with `confirmed: true`. `deleted: true` means it is gone (a successful archive counts, the file moved) and the browser switches away from it. Both false means nothing was removed. Addressed by `id`, deliberately NOT `sessionId`: the cross-session filter above drops events stamped with a session that is not the open one, and the chat being deleted usually is not.
-- `history_update`: session history as `messages` (also sets active session). Each element
+- `history_update`: session history as `messages` (also sets active session). A connection
+  receives the events of one chat at a time, and the frames it sends are handled in the order
+  they arrive. `load_session`, `new_session`, `chat` and `regenerate_last_reply` each move it to
+  their chat, and every `history_update` it gets is of the chat it receives at that moment. So a
+  `chat` sent after a `load_session` moves the connection back to its own chat, whenever the
+  load's answer is read. The answers carry no request id. The answer to `new_session` is never
+  the frame with `autoLoad: true`, which comes first on every connection. A load that is refused
+  (`access_denied`) moves nothing: for an account that is no administrator also a missing chat
+  and one whose file cannot be read, whose owner nobody can tell. Neither does a load that fails
+  before its `history_update` is built, which is answered nothing: an administrator's load of
+  such a chat, or a history that cannot be built. Each element
   of `messages` is the declared shape `history_message`: `role`, `content`, `timestamp`,
   `kind` (a proactive bubble's tag), `images` (`[{url, name}]`, the shape `history_image`),
   `turnId`, `toolName`, `toolId` and `toolStatus` (a tool card), `round` and `roundAnswer` (a

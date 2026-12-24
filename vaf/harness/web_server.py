@@ -6626,9 +6626,6 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if loaded is None:
                             loaded = session_mgr.load(sid)
 
-                        # Subscribe this connection to the session for scoped updates
-                        manager.subscribe_to_session(websocket, sid)
-                        
                         # Push command to main loop to switch session. With the
                         # connection's scope: a terminal lane (vaf run --web) follows only
                         # its owner's chats, and the scope is how it tells.
@@ -6642,6 +6639,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Then the live record of the chat, right behind it: what the running
                         # turn and its workers did while this connection was not subscribed.
                         _history_frame = _live_history_update(loaded, sid)
+                        # Subscribe this connection to the session for scoped updates: once its
+                        # history is built, so a load that fails and is answered nothing leaves
+                        # the connection where the client believes it is. No await in between:
+                        # an event of this chat reaches the connection behind its history.
+                        manager.subscribe_to_session(websocket, sid)
                         frontend_messages = _history_frame["messages"]
                         await websocket.send_json(_history_frame)
                         await _send_live_view(websocket, sid, loaded)

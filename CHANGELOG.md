@@ -338,6 +338,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The terminal app attached to the VAF service (`vaf run --attach`) always shows the chat it
+  receives. After a chat took more than 10 seconds to open, it could show one chat while the
+  replies of another arrived, and leave an unused empty chat in the list.
 - Spoken answers and VAF's sounds play on Windows when the Windows user name holds an
   apostrophe.
 - On Linux a sub-agent's window works when the folder VAF is installed in has a `=` in its name.

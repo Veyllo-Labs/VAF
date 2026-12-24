@@ -363,8 +363,24 @@ request, but it handles one connection's frames in order, so each answer is matc
 switch it belongs to: a chat loaded by its id, a new chat by being empty and in none of the
 lists known when it was asked for. A late answer to a switch whose wait ran out is therefore
 never taken for a later new chat (an empty chat opened late was once taken for one, and marked
-for removal as untouched), and when nothing newer was asked for, the chat the service opened
-after all is shown with a note saying its title. A message goes only to the chat on screen:
+for removal as untouched).
+
+The chat on screen is always the one the service sends this terminal: a chat opened, a new chat
+and a message each move the service, and every `history_update` says where it is. When nothing
+newer was asked for and no message was sent since, a chat that opened late is shown with a note
+saying its title. After a message it is not shown any more, because the message took the service
+back to the chat it was written in; a new chat that opened that late is removed again if it is
+untouched. Once the service sent another chat than the one on screen and no switch is open, the
+terminal asks for the chat on screen again, once and without a note: that brings the service
+back when the switch after a late answer opened nothing, and shows which waiting messages were
+dropped while the service was on the other chat. Named boundaries: when the
+chat on screen can no longer be loaded (deleted elsewhere, unreadable), that request gets no
+answer and the service may stay on the other chat until the next switch or message; a message
+still goes to the chat on screen and takes the service there. A refusal names no chat, so one
+that comes after its wait ran out is said of the next load; that chat still opens when its
+answer comes. An unused empty chat can stay in the list.
+
+A message goes only to the chat on screen:
 when the terminal has moved to another chat the screen does not show yet (a late answer), the
 message is not sent and comes back. One rename at a time, reported once the service's chat
 list shows the new name. A refusal (`access_denied`) names the client type it answers

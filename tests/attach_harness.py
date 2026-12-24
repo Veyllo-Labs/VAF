@@ -11,9 +11,14 @@ waiting messages with their turns, and whether any is left; or `access_denied`),
 became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
 dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`). A refusal names the client type it answers (`command`), as the
 server does; `legacy=True` plays a service started before that field, before `chat_queued` and
-before the `turn_left_queue` frame: it sends none of the three. A test pushes any other frame
+before the `turn_left_queue` frame: it sends none of the three, and no `live` with a chat. A test pushes any other frame
 with `push`, which names a turn frame's turn as the server does (`turnId`): the chat's oldest
 waiting message, which counts as running from then on, else a turn of a browser's.
+`subscribed` is the chat the connection gets the frames of: a load that is answered, a new chat
+and a message the service takes move it, a refused or failed one does not (`unloadable`: chats
+whose load fails, which is answered nothing). With `hold` the frames sent wait until `serve()`
+handles the next one, so a test decides when the service gets to it; `delete_session` is then
+answered too. `store_files=False` stores no chat file for a new chat.
 `Recorder` is an events object that records every call.
 
 Not a test module: tests import it (`from attach_harness import FakeService, Recorder`), like
@@ -36,7 +41,7 @@ class FakeService:
                  denied: tuple = (), new_id: str = "web_chat-new-0001",
                  autoload: Optional[str] = "web_chat-auto-0009",
                  autoload_messages: Optional[List[dict]] = None,
-                 legacy: bool = False) -> None:
+                 legacy: bool = False, store_files: bool = True) -> None:
         self.sent: List[Dict[str, Any]] = []
         self.legacy = legacy
         # What `generation_stopped` says about the chat's sub-agents.
@@ -58,6 +63,14 @@ class FakeService:
         self.on_send = None
         # Frame types the service answers nothing for (a chat it cannot load sends nothing).
         self.silent: set = set()
+        # The chat whose frames this connection gets, and the chats whose load fails.
+        self.subscribed = autoload or ""
+        self.unloadable: set = set()
+        # Whether frames wait for `serve()`, and those that wait.
+        self.hold = False
+        self.waiting: List[Dict[str, Any]] = []
+        self.store_files = store_files
+        self._new_made = 0
         # The messages of each chat that have not ended, as turn ids, the one a worker has
         # taken per chat (a stop does not drop it), and a browser's turn a frame was pushed of.
         self.turns: Dict[str, List[str]] = {}
@@ -70,6 +83,7 @@ class FakeService:
                 autoload_messages = [{"role": "user", "content": "not this chat"}]
             self.push({"type": "session_list", "sessions": self.rows()})
             self.push({"type": "history_update", "sessionId": autoload, "autoLoad": True,
+                       "live": False,
                        "messages": list(autoload_messages)})
 
     def rows(self) -> List[dict]:
@@ -130,6 +144,30 @@ class FakeService:
             raise OSError("closed")
         frame = dict(fields, type=kind)
         self.sent.append(frame)
+        if self.hold:
+            self.waiting.append(frame)
+        else:
+            self._answer(kind, fields)
+        if self.on_send is not None:
+            self.on_send(frame)
+
+    def serve(self) -> bool:
+        """The service handles the next frame that waits (`hold`); False when none does."""
+        if not self.waiting:
+            return False
+        frame = self.waiting.pop(0)
+        self._answer(frame["type"], frame)
+        return True
+
+    def history(self, sid: str) -> Dict[str, Any]:
+        """The `history_update` that answers a load of a stored chat."""
+        return {"type": "history_update", "sessionId": sid,
+                "isActive": bool(self.turns.get(sid)), "live": False,
+                "messages": [*self.chats[sid], *(
+                    {"role": "user", "content": "a message", "turnId": turn}
+                    for turn in self.turns.get(sid, []))]}
+
+    def _answer(self, kind: str, fields: Dict[str, Any]) -> None:
         if kind in self.silent:
             pass
         elif kind == "rename_session":
@@ -141,24 +179,36 @@ class FakeService:
                     self.titles[sid] = fields.get("newName")
                 self.push({"type": "session_list", "sessions": self.rows()})
         elif kind == "new_session":
-            self.chats[self.new_id] = []
-            from vaf.core.session import Session, SessionManager
-            self._stored.append(Path(SessionManager().save(Session(id=self.new_id))))
+            self._new_made += 1
+            made = self.new_id if self._new_made == 1 else f"{self.new_id}-{self._new_made}"
+            self.chats[made] = []
+            self.subscribed = made
+            if self.store_files:
+                from vaf.core.session import Session, SessionManager
+                self._stored.append(Path(SessionManager().save(Session(id=made))))
             self.push({"type": "session_list", "sessions": self.rows()})
-            self.push({"type": "history_update", "sessionId": self.new_id, "messages": []})
+            self.push({"type": "history_update", "sessionId": made, "messages": []})
         elif kind == "load_session":
             sid = fields.get("id")
-            if sid in self.denied or sid not in self.chats:
+            if sid in self.unloadable:
+                pass
+            elif sid in self.denied or sid not in self.chats:
                 self.push(self.denied_frame(kind))
             else:
-                self.push({"type": "history_update", "sessionId": sid,
-                           "isActive": bool(self.turns.get(sid)),
-                           "messages": [*self.chats[sid], *(
-                               {"role": "user", "content": "a message", "turnId": turn}
-                               for turn in self.turns.get(sid, []))]})
+                self.subscribed = sid
+                self.push(self.history(sid))
+        elif kind == "delete_session" and self.hold:
+            sid = fields.get("id")
+            gone = bool(fields.get("confirmed") or not self.chats.get(sid))
+            if gone:
+                self.chats.pop(sid, None)
+            self.push({"type": "session_delete_result", "id": sid, "deleted": gone,
+                       "needsConfirm": not gone})
+            self.push({"type": "session_list", "sessions": self.rows()})
         elif kind == "chat":
             sid = fields.get("sessionId")
             if sid not in self.denied:
+                self.subscribed = sid
                 turn = self._turn_id()
                 self.turns.setdefault(sid, []).append(turn)
                 if not self.legacy:
@@ -177,8 +227,6 @@ class FakeService:
                        **({"error": self.tools_error} if self.tools_error else {})})
         elif kind == "get_sessions":
             self.push({"type": "session_list", "sessions": self.rows()})
-        if self.on_send is not None:
-            self.on_send(frame)
 
     def recv(self, timeout: Optional[float] = None):
         try:
@@ -188,6 +236,8 @@ class FakeService:
         if frame is _CLOSED:
             self._inbox.put(_CLOSED)
             return None
+        if self.legacy and "live" in frame:
+            frame = {key: value for key, value in frame.items() if key != "live"}
         return frame
 
     def close(self) -> None:

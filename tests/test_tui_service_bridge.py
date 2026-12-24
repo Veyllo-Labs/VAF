@@ -1120,8 +1120,7 @@ def test_a_late_answer_alone_is_shown_after_all(boot, monkeypatch):
     boot.service.silent.add("load_session")
     bridge.load_session(other)
     assert _until(lambda: bridge.send_refusal() == "")
-    boot.service.push({"type": "history_update", "sessionId": other,
-                       "messages": [{"role": "user", "content": "older"}]})
+    boot.service.push(boot.service.history(other))
     # The chat's title, not the start of its id: the person knows chats by their titles.
     assert _until(lambda: ('chat "Chat 0002" opened after all',) in events.of("system_note"))
     assert bridge.session.id == other

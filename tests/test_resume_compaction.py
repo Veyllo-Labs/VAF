@@ -70,6 +70,30 @@ def test_build_resume_block_has_stable_fields(resume_enabled):
     assert block.endswith("=== END RESUME ===")
 
 
+def _now_and_next(*said) -> list:
+    """The two lines of the block that name the last request."""
+    history = [{"role": "system", "content": "s"}] + [
+        {"role": "user", "content": text} for text in said]
+    block = ContextManager(max_tokens=8192).build_resume_block(history)
+    return [line.split(": ", 1)[1] for line in block.splitlines()
+            if line.startswith(("CURRENT_WORK", "NEXT_ACTION"))]
+
+
+def test_the_last_request_is_what_the_person_said(resume_enabled):
+    """MUTATION: read the raw message in `_latest_user_message` - red; let a checkpoint's
+    restored context count as a request - red."""
+    from vaf.core.at_files import inline_at_files
+    secret = {"n.txt": "SECRET\n----------------\nSECRET"}
+    asked = inline_at_files("look at @n.txt and the plan", secret)
+    only_a_file = inline_at_files("@n.txt", secret)
+    named = ["look at and the plan", "Continue the previous request: look at and the plan"]
+    nothing = ["Continuing the previous task.", "continue previous task"]
+    assert _now_and_next(asked) == named
+    assert _now_and_next(asked, only_a_file) == named
+    assert _now_and_next(only_a_file) == nothing
+    assert _now_and_next("[CONTEXT RESTORED]\nold state", only_a_file) == nothing
+
+
 def test_compress_appends_resume_block(resume_enabled):
     cm = ContextManager(max_tokens=8192)
     cm.state.narrative_summary = "Implemented the first pass of resume compaction."

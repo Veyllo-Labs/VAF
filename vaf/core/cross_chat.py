@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from vaf.core.agent_origin import APP_AGENT_KIND
+from vaf.core.at_files import without_file_blocks
 from vaf.core.channels import CHAT_SESSION_PREFIXES
 from vaf.core.session import model_text
 from vaf.core.text_match import fold, fold_all
@@ -115,10 +116,6 @@ def _stopwords() -> frozenset:
 
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
-# The TUI's @file inliner writes the WHOLE file into the user's message and that
-# expanded text used to be what got persisted. Anything inside the fence is file
-# content, not something this user said, so it is cut out before scoring.
-_INLINED_FILE_RE = re.compile(r"---\s*FILE:.*?---.*?(?:\n-{4,}\n|\Z)", re.DOTALL)
 # Machine-written turns that are stored under role "user" but nobody typed.
 _NON_TYPED_KINDS = {"timer", "voice_delegation", APP_AGENT_KIND}
 _DEFAULT_NAME_RE = re.compile(r"^Session \d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
@@ -307,10 +304,6 @@ def _room_corpus(user_scope_id: Optional[str], *,
     return out
 
 
-def _clean_for_scan(content: str) -> str:
-    return _INLINED_FILE_RE.sub(" ", content)
-
-
 def _excerpt(content: str, terms: Sequence[str]) -> str:
     """A single-line window around the first matching word."""
     flat = " ".join(content.split())
@@ -353,8 +346,7 @@ def _display_name(data: Dict[str, Any], mask=None) -> str:
         return mask(name)
     for msg in data.get("messages", []) or []:
         if isinstance(msg, dict) and msg.get("role") == "user":
-            first = " ".join(str(mask(msg.get("content") or "")).split())
-            first = _INLINED_FILE_RE.sub(" ", first).strip()
+            first = " ".join(str(mask(without_file_blocks(str(msg.get("content") or "")))).split())
             if first:
                 return (first[:60] + "...") if len(first) > 60 else first
     return name or "untitled chat"
@@ -444,7 +436,9 @@ def find_hints(
             # apart for exactly the measured reason recorded on it).
             union, candidates = _match_contents(
                 terms,
-                [_clean_for_scan(str(msg.get("content") or ""))
+                # A stored message can hold whole files (vaf/core/at_files.py): their text is
+                # nothing this user said, so it is neither scored nor quoted.
+                [without_file_blocks(str(msg.get("content") or ""))
                  for msg in _scannable_messages(data)])
             if union:
                 try:

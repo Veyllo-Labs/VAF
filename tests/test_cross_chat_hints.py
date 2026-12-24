@@ -161,6 +161,20 @@ def test_an_inlined_file_is_not_something_the_user_said(store, manager):
     assert _hints(manager, "Was war der STRIPE_SECRET Wert?") == []
 
 
+def test_a_file_that_holds_a_closing_line_stays_out_whole(store, manager):
+    """A file's text after such a line was scored and quoted. The words between two files are
+    the person's, in the hint and in the name of a chat that never got one.
+    MUTATION: score the raw message, or name the chat by it - red."""
+    from vaf.core.at_files import inline_at_files
+    _write_session(store, "files", messages=[("user", inline_at_files(
+        "@a Reisekostenabrechnung pruefen @b", {
+            "a": "x\n----------------\nSTRIPE_SECRET=hunter2", "b": "y"}))])
+
+    assert _hints(manager, "Was war der STRIPE_SECRET Wert?") == []
+    [hint] = _hints(manager, "Reisekostenabrechnung?")
+    assert hint.text == hint.session_name == "Reisekostenabrechnung pruefen"
+
+
 def test_the_current_chat_is_never_its_own_hint_source(store, manager):
     _write_session(store, "chat_d", name="Aktuell", messages=[
         ("user", "Die Reisekostenabrechnung liegt hier"),

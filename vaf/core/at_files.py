@@ -35,6 +35,8 @@ AT_FILES_LIMIT = 16 * 1024 * 1024
 
 
 _OPENS, _CLOSES = "--- FILE: ", "\n----------------"
+_OPENING_LINE = re.compile("^" + _OPENS, re.MULTILINE)
+_CLOSING_LINE = re.compile("^" + _CLOSES.strip() + "$", re.MULTILINE)
 
 
 def _block(path: str, content: str) -> str:
@@ -42,15 +44,38 @@ def _block(path: str, content: str) -> str:
 
 
 def without_file_blocks(text: str) -> str:
-    """A message without the texts of the files put into it: what is left are the person's
-    words. From the first block's head to the LAST line that closes one, because a file can
-    hold such a line itself; words typed between two files go with them."""
-    start = text.find(_OPENS)
-    if start < 0:
+    """A message without the texts of the files put into it: the person's words before,
+    between and after them, joined by blanks. A message that holds no block comes back as it is.
+
+    A block starts at a line that begins with its head and ends at the LAST closing line before
+    the next head (or before the end of the message), because a file can hold a closing line
+    itself. Without a closing line it goes up to the next head. The head inside a line of
+    ordinary text cuts nothing. The text alone does not say everything:
+
+    - A file that holds a line beginning with a head reads as two blocks. All of it still goes,
+      unless it also holds a closing line above that head: then the text between those two lines
+      stays, as if a person had typed it between two files.
+    - Words typed below the last file go too when a line of 16 dashes follows them.
+
+    NAMED BOUNDARY: this is the block of `inline_at_files` and of a file a client sends with a
+    chat message (`process_uploaded_files`). Other lanes put a document into the message under
+    marks of their own, and their text is not cut: an attachment of the document panel, which
+    is how VAF's own page sends a document (``[Attachment 1]``,
+    vaf/core/headless_runner.py), a document sent over Telegram or Discord
+    (``--- Document content ---``, the two bridges) and the document open in the editor
+    (``--- CURRENT DOCUMENT (Editor)``, vaf/harness/web_server.py). None but the last of them
+    marks where its text ends, so cutting them needs such a mark from the builder first."""
+    heads = [match.start() for match in _OPENING_LINE.finditer(text)]
+    if not heads:
         return text
-    end = text.rfind(_CLOSES)
-    rest = text[end + len(_CLOSES):] if end > start else ""
-    return f"{text[:start].rstrip()} {rest.lstrip()}".strip()
+    words = [text[:heads[0]]]
+    for head, end in zip(heads, heads[1:] + [len(text)]):
+        closing = None
+        for closing in _CLOSING_LINE.finditer(text, head, end):
+            pass
+        if closing:
+            words.append(text[closing.end():end])
+    return " ".join(part.strip() for part in words if part.strip())
 
 
 def read_at_files(text: str, on_error: Optional[Callable[[str], None]] = None) -> Dict[str, str]:

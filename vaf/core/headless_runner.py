@@ -1208,18 +1208,6 @@ def _user_asked_for_text(user_input: str) -> bool:
     return any(t in lower for t in triggers)
 
 
-def _format_sidebar_doc(d: dict) -> str:
-    """Format one sidebar document for the agent: --- FILE: name (Speicherort: path) ---\\ncontent\\n----------------"""
-    name = d.get("name", "")
-    content = d.get("content", "")
-    path = d.get("path")
-    header = f"--- FILE: {name}"
-    if path:
-        header += f" (Speicherort: {path})"
-    header += " ---"
-    return f"{header}\n{content}\n----------------"
-
-
 def _maybe_open_draft_in_editor(
     session_id: str,
     user_input: str,

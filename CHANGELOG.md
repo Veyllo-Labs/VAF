@@ -358,6 +358,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Naming a file as `@path` in a terminal attached to the VAF service no longer puts the whole
   file into the chat: the chat keeps the line you typed, and the agent still reads the file. In
   every terminal the chat's goal keeps the line too, and no longer the file's text.
+- The text of a file you attach with `@path` no longer gets into the chat's topics, the last
+  request named in the summary of a shortened chat, or a hint in another chat. What you write
+  before, between and after the files counts.
 - "Always (tool + this folder)" answered in a terminal attached to the VAF service trusts the
   terminal's folder and no longer the one the service runs in. `vaf trust` shows and removes an
   earlier answer.

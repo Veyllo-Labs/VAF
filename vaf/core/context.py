@@ -1018,11 +1018,14 @@ class ContextManager:
 
     @staticmethod
     def _latest_user_message(history: List[Dict]) -> str:
-        """Return the latest user message for deterministic fallback logic."""
+        """What the person said last, for deterministic fallback logic: without the text of a
+        file in the message. A message that is only a file says nothing and the one before it
+        counts; a checkpoint's restored context was never said by anybody."""
         for msg in reversed(history):
             if msg.get("role") == "user":
-                content = ContextManager._resume_text(msg.get("content", ""))
-                if content:
+                content = ContextManager._resume_text(
+                    without_file_blocks(str(msg.get("content") or "")))
+                if content and not content.startswith(CONTEXT_RESTORED_PREFIX):
                     return content
         return ""
 

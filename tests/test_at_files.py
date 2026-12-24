@@ -1,12 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""`@path` in a typed message: one expansion (vaf/core/at_files.py), in two halves.
+"""`@path` in a typed message: one expansion (vaf/core/at_files.py), in two halves, and the way
+back to the person's words.
 
 The oracle is the expansion as the terminal had it, which read each file while it replaced the
 token (`_as_before`): reading first and putting the contents in later, in another process,
 must give the agent the same text.
 """
+import asyncio
+import base64
 import random
 import re
 from pathlib import Path
@@ -15,7 +18,7 @@ import pytest
 
 from vaf.core import at_files
 from vaf.core.at_files import (AT_FILE_RE, check_at_files, inline_at_files, inlined_size,
-                               read_at_files)
+                               read_at_files, without_file_blocks)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -74,17 +77,20 @@ def test_a_windows_path_is_one_token():
 
 def test_one_home():
     """MUTATION: write the token's expression or the block's wrapper into a second module -
-    red. The two other builders of such a block name an uploaded file, not a typed token."""
-    allowed = {"vaf/core/at_files.py", "vaf/core/headless_runner.py", "vaf/harness/web_server.py"}
-    wrapper, token = set(), set()
+    red. The other builder of such a block names an uploaded file, not a typed token. The way back
+    has one home too. MUTATION: cut the blocks with an expression of its own in
+    vaf/core/cross_chat.py again - red."""
+    wrapper, token, cutter = set(), set(), set()
     for path in sorted((REPO / "vaf").rglob("*.py")):
         source, rel = path.read_bytes(), path.relative_to(REPO).as_posix()
         if b"--- FILE: {" in source:
             wrapper.add(rel)
         if rb"@((?:[A-Za-z]:)?[\w\./" in source:
             token.add(rel)
-    assert token == {"vaf/core/at_files.py"}
-    assert wrapper <= allowed, wrapper - allowed
+        if re.search(rb"compile\([^\n]*FILE:|find\([^\n]*FILE:", source):
+            cutter.add(rel)
+    assert token == {"vaf/core/at_files.py"} and cutter == set()
+    assert wrapper == {"vaf/harness/web_server.py"}
 
 
 # ── what a client sends ─────────────────────────────────────────────────────────────
@@ -146,14 +152,36 @@ def test_a_text_too_long_or_without_files_is_not_read(monkeypatch):
     assert contents == {} and "too large" in problem and read == [0]
 
 
-def test_the_persons_words_without_the_files():
-    """From the first block to the last closing line: a file can hold such a line itself.
-    MUTATION: end at the first closing line - red."""
-    from vaf.core.at_files import without_file_blocks
-    text = inline_at_files("first @a then @b last", {"a": "A\n----------------\nstill A", "b": "B"})
-    assert without_file_blocks(text) == "first last"
-    assert without_file_blocks("no file") == "no file"
-    assert without_file_blocks("x --- FILE: cut off") == "x"
+CLOSING = "\n----------------\n"
+
+
+@pytest.mark.parametrize("text, words", [
+    # A file can hold a closing line itself, and words typed between two files stay.
+    (inline_at_files("first @a then @b last", {"a": f"A{CLOSING}still A", "b": "B"}),
+     "first then last"),
+    (inline_at_files("Review @a, fix the login. Then review @b!", {"a": "A", "b": "B"}),
+     "Review , fix the login. Then review !"),
+    (inline_at_files("@a @b", {"a": "A", "b": CLOSING}), ""),
+    (inline_at_files("see @a now", {"a": "A\r\n----------------\r\nB\r\n"}), "see now"),
+    # A longer line of dashes in a file ends nothing.
+    ("x\n--- FILE: a ---\nA\n--------------------\nB", "x"),
+    ("no file", "no file"),
+    ("  two\n\nlines ", "  two\n\nlines "),
+    # The head inside a line is text; without a closing line a block goes to its end.
+    ("why '--- FILE: x ---' in a diff? Create a test.",
+     "why '--- FILE: x ---' in a diff? Create a test."),
+    ("x\n--- FILE: cut off", "x"),
+    ("x\n--- FILE: a ---\nA\n--- FILE: b ---\nB\n----------------\ny", "x y"),
+    # The two limits its docstring names: a file with a head below a closing line keeps the
+    # text between the two, and a line of 16 dashes typed below the files takes what is above.
+    (inline_at_files("see @a now", {"a": f"A{CLOSING}kept\n--- FILE: b ---\nB"}), "see kept now"),
+    (inline_at_files("see @a now", {"a": "A"}) + CLOSING + "end", "see end"),
+])
+def test_the_persons_words_without_the_files(text, words):
+    """MUTATION: end a block at its first closing line - red; at the last one of the whole
+    message - red; take a head inside a line - red; let a longer line of dashes end a block -
+    red."""
+    assert without_file_blocks(text) == words
 
 
 # ── fuzz ────────────────────────────────────────────────────────────────────────────
@@ -178,6 +206,52 @@ def fuzz_messages(draws, seed) -> list:
         if problem or built != _as_before(text) or inlined_size(text, taken) != len(built):
             wrong.append(text)
     return wrong
+
+
+WORDS = ("please", "sum up", "ü-Wort", "比較して", "a --- FILE: in a line", "@anna", "a\nb",
+         "with - dashes ---", "----", "?")
+LINES = ("text", "----------------", "----------------", "", "--------------------", "@note.txt",
+         " ----------------", "ตาราง", "please do SECRET", "\r", "x --- FILE: y ---")
+
+
+def fuzz_blocks(draws, seed, build) -> list:
+    """The messages whose words `without_file_blocks` does not give back. The oracle never
+    looks at the message: it knows which words were put between the files."""
+    rng, wrong = random.Random(seed), []
+    for _ in range(draws):
+        words = [" ".join(rng.choices(WORDS, k=rng.randint(0, 3)))
+                 for _ in range(rng.randint(0, 4) + 1)]
+        texts = ["\n".join(rng.choices(LINES, k=rng.randint(0, 6))) for _ in words[1:]]
+        message = build(words, texts)
+        expected = " ".join(w for w in words if w) if texts else words[0]
+        if without_file_blocks(message) != expected:
+            wrong.append(message)
+    return wrong
+
+
+def typed_in_a_terminal(words, texts):
+    names = [f"f{i}.txt" for i in range(len(texts))]
+    line = words[0] + "".join(f" @{n} {w}" for n, w in zip(names, words[1:]))
+    return inline_at_files(line, dict(zip(names, texts)))
+
+
+def sent_with_a_message(words, texts):
+    """As the "chat" command puts it together: the files follow the text."""
+    from vaf.harness.web_server import process_uploaded_files
+    for at in range(1, len(words)):
+        words[at] = ""
+    files = asyncio.run(process_uploaded_files(
+        [{"name": f"f{i}.txt", "mimeType": "text/plain",
+          "data": base64.b64encode(t.encode("utf-8")).decode()} for i, t in enumerate(texts)],
+        user_scope_id=None))
+    return (words[0] + "\n\n" + files if words[0] else files) if files else words[0]
+
+
+@pytest.mark.parametrize("build, draws", [(typed_in_a_terminal, 2000),
+                                          (sent_with_a_message, 40)])
+def test_the_words_come_back_from_the_real_builders(build, draws):
+    """MUTATION: end a block at its first closing line, or at the message's last - red."""
+    assert fuzz_blocks(draws, 788, build) == []
 
 
 def test_the_two_halves_equal_the_one_step(files):

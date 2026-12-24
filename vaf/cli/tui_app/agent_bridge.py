@@ -28,12 +28,12 @@ recorder, so nothing here needs a running app).
 """
 import contextlib
 import queue
-import re
 import threading
 import time
 from typing import Optional
 
 from vaf.cli.tui_app.local_commands import LocalCommands, check_microphone
+from vaf.core.at_files import inline_at_files, read_at_files
 
 
 class _StreamSurface:
@@ -104,35 +104,9 @@ class _DrainSurface:
         self._bridge.events.event_note("Warning", str(message), "warning")
 
 
-# The classic lane's @file inliner, ported byte-faithfully (source of truth:
-# the "File attachments" block in run.py's interactive loop, directly above the
-# _process_agent_message call): same regex, same wrapper text with the full
-# user-typed path, any file size, strict utf-8, and a visible error with the
-# literal token kept when the read fails.
-# The optional drive-letter group is what makes a Windows absolute path work:
-# without it "@C:\\Users\\me\\note.txt" matched only "C", because the colon is not
-# in the character class. A single letter before the colon is required, so an
-# ordinary "@name:value" still captures just "name" as it always did.
-_ATTACH_RE = re.compile(r"@((?:[A-Za-z]:)?[\w\./\\-]+)")
-
 # The line before a request the agent of the user's Veyllo App wrote, in a replayed
 # transcript (`_transcript_entries`).
 APP_AGENT_TUI_LABEL = "[from the Veyllo agent of your app]"
-
-
-def _inline_attachments(text: str, on_error=None) -> str:
-    def _read(match):
-        path = match.group(1)
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                content = f.read()
-            return f"\n\n--- FILE: {path} ---\n{content}\n----------------\n"
-        except Exception as exc:
-            if on_error is not None:
-                on_error(f"Failed to attach {path}: {exc}")
-            return match.group(0)
-
-    return _ATTACH_RE.sub(_read, text) if "@" in text else text
 
 
 def tool_args_preview(args) -> str:
@@ -161,12 +135,16 @@ def show_gate_event(events, evt: dict) -> str:
         notes.append("truncated")
     if evt.get("command_categories"):
         notes.append(", ".join(evt["command_categories"]))
+    offers, trusts = (evt.get(key) is not False
+                      for key in ("offer_standing", "always_trusts_folder"))
     events.gate_required(str(evt.get("tool", "")),
                          str(evt.get("reason", "")),
                          str(evt.get("args_preview", "") or ""),
                          "; ".join(notes),
-                         offer_standing=evt.get("offer_standing") is not False,
-                         trusts_folder=evt.get("always_trusts_folder") is not False)
+                         offer_standing=offers, trusts_folder=trusts,
+                         # Which folder "always" trusts: attached, a question can be of a
+                         # browser's turn, which works in another one than this terminal.
+                         folder=str(evt.get("cwd") or "") if offers and trusts else "")
     return gate_id
 
 
@@ -310,8 +288,8 @@ class AgentBridge(LocalCommands):
         self._drain_once()
 
         expanded = (
-            _inline_attachments(
-                text, on_error=lambda msg: self.events.event_note("Error", msg, "error"))
+            inline_at_files(text, read_at_files(
+                text, lambda msg: self.events.event_note("Error", msg, "error")))
             if inline_attachments else text
         )
         # Caller-side contract, exactly like the classic loop: the USER message

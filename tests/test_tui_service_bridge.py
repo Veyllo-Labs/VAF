@@ -175,18 +175,82 @@ def test_new_chat_is_the_chat_frames_name(boot, autoload_messages):
     chat = [f for f in boot.service.sent if f["type"] == "chat"]
     client_id = chat[0].pop("client_id")
     assert str(uuid.UUID(client_id)) == client_id
-    assert chat == [{"type": "chat", "content": "hello there", "sessionId": boot.service.new_id}]
+    assert chat == [{"type": "chat", "content": "hello there", "sessionId": boot.service.new_id,
+                     "workFolder": os.getcwd()}]
     assert bridge.busy and events.of("turn_started") == [("hello there",)]
 
 
-def test_at_file_inlines_like_the_in_process_lane(boot, tmp_path):
-    note = tmp_path / "note.txt"
-    note.write_text("the file's words", encoding="utf-8")
-    bridge, _events = boot.run(None)
-    bridge.submit_turn(f"read @{note}")
-    sent = [f for f in boot.service.sent if f["type"] == "chat"][0]["content"]
-    assert "the file's words" in sent and sent.startswith("read ")
-    assert bridge.history[-1][1] == f"read @{note}"
+def _sent_chat(boot):
+    return [f for f in boot.service.sent if f["type"] == "chat"][-1]
+
+
+def test_a_message_carries_its_folder_and_its_files(boot, tmp_path, monkeypatch):
+    """The line goes out as typed, with the folder the terminal was started in and the text of
+    the file it names, read here. MUTATION: send the expanded text as `content`; leave out
+    either field - red."""
+    (tmp_path / "note.txt").write_text("the file's words", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    assert bridge.submit_turn("read @note.txt and @missing.txt")
+    sent = _sent_chat(boot)
+    assert sent["content"] == bridge.history[-1][1] == "read @note.txt and @missing.txt"
+    assert sent["atFiles"] == [{"path": "note.txt", "content": "the file's words"}]
+    assert sent["workFolder"] == os.getcwd()
+    assert [n for n in events.of("event_note") if "Failed to attach missing.txt" in n[1]]
+    assert bridge.submit_turn("nothing attached") and "atFiles" not in _sent_chat(boot)
+    assert events.of("system_note") == []
+
+
+def test_an_older_service_gets_the_expanded_text(boot, tmp_path, monkeypatch):
+    """A service that names no `chatFields` would drop both fields without a word: the agent
+    still gets the file, no folder is sent, and the terminal says once what helps. MUTATION:
+    ignore `chatFields` - red."""
+    from vaf.cli.tui_app.service_bridge import OLDER_SERVICE_NOTE
+    from vaf.core.at_files import inline_at_files
+    (tmp_path / "note.txt").write_text("the file's words", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    boot.service.legacy = True
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    for _ in range(2):
+        bridge.request_transcript_replay()
+        bridge.submit_turn("read @note.txt")
+    sent = _sent_chat(boot)
+    assert sent["content"] == inline_at_files("read @note.txt", {"note.txt": "the file's words"})
+    assert "atFiles" not in sent and "workFolder" not in sent
+    assert events.of("system_note") == [(OLDER_SERVICE_NOTE,)]
+    names = [c[0] for c in events.calls]
+    assert names.index("transcript_replay") < names.index("system_note"), "below the chat"
+
+
+@pytest.mark.parametrize("folder, why", [("", "it does not exist"),
+                                         ("/srv/a\nb", "characters that cannot be shown")])
+def test_a_folder_the_agent_cannot_work_in_is_said_once(boot, monkeypatch, folder, why):
+    """MUTATION: send the folder without judging it - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    monkeypatch.setattr(sb, "start_folder", lambda: folder)
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.request_transcript_replay()
+    bridge.submit_turn("hello")
+    [(note,)] = events.of("system_note")
+    assert why in note and "Use absolute paths." in note
+    assert "workFolder" not in _sent_chat(boot)
+
+
+def test_files_too_large_to_send_stay_with_the_person(boot, tmp_path, monkeypatch):
+    """The message is not sent and comes back into the box. MUTATION: drop the check - red."""
+    from vaf.cli.tui_app.service_bridge import FILES_TOO_LARGE_NOTE
+    from vaf.core import at_files
+    monkeypatch.setattr(at_files, "AT_FILES_LIMIT", 1000)
+    (tmp_path / "big.txt").write_text("x" * 600, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    bridge, events = boot.run(CHAT)
+    assert bridge.submit_turn("@big.txt @big.txt") is False
+    assert not [f for f in boot.service.sent if f["type"] == "chat"] and not bridge.busy
+    assert events.of("system_note") == [(FILES_TOO_LARGE_NOTE,)]
+    assert bridge.submit_turn("@big.txt")
 
 
 # ── a turn ──────────────────────────────────────────────────────────────────────────
@@ -303,6 +367,23 @@ def test_narration_and_the_context_gauge(boot):
 
 # ── the gate ────────────────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("offers, trusts, shown", [
+    (True, True, "/srv/typed-in"), (False, True, ""), (True, False, "")])
+def test_the_gate_names_the_folder_always_trusts(boot, offers, trusts, shown):
+    """The question can be of a browser's turn, which works in another folder than this
+    terminal: the one named is the question's. MUTATION: hand over the terminal's folder, or
+    the question's when "always" would not trust it - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.push({"type": "gate_required", "sessionId": CHAT, "gate_id": "g-8",
+                       "tool": "host_bash", "reason": "runs on the host", "args_preview": "ls",
+                       "cwd": "/srv/typed-in", "offer_standing": offers,
+                       "always_trusts_folder": trusts})
+    assert _until(lambda: events.of("gate_required"))
+    i = [c[0] for c in events.calls].index("gate_required")
+    assert events.kwargs[i]["folder"] == shown
+
+
 def test_gate_round_trip(boot):
     """The question's choices as in-process (the same branch), the answer with ITS id, the
     decision closes the screen, an expired question says so. MUTATION: send the answer
@@ -317,7 +398,7 @@ def test_gate_round_trip(boot):
     i = [c[0] for c in events.calls].index("gate_required")
     assert events.calls[i] == ("gate_required", "host_bash", "runs on the host", "ls",
                                "1 secret(s) redacted")
-    assert events.kwargs[i] == {"offer_standing": False, "trusts_folder": False}
+    assert events.kwargs[i] == {"offer_standing": False, "trusts_folder": False, "folder": ""}
     bridge.answer_gate("once")
     assert boot.service.sent[-1] == {"type": "gate_response", "decision": "allow_once",
                                      "gate_id": "g-7", "sessionId": CHAT}
@@ -1343,16 +1424,16 @@ def test_a_message_goes_only_to_the_chat_on_screen(boot, monkeypatch):
     """The bridge has moved to another chat the screen does not show yet (a late switch's
     answer), or moves while the message's files are read: the message is not sent, and the
     app gets it back. MUTATION: send to whatever chat the bridge holds - red."""
-    from vaf.cli.tui_app import agent_bridge
     from vaf.cli.tui_app.service_bridge import CHAT_CHANGED_NOTE
+    from vaf.core import at_files
     bridge, events = boot.run(CHAT)
     other = SimpleNamespace(id="web_chat-other-0002", name="", messages=[])
     bridge.session = other                          # held, not shown yet
     assert bridge.submit_turn("to A") is False
     assert not [f for f in boot.service.sent if f["type"] == "chat"]
     bridge.session = SimpleNamespace(id=CHAT, name="", messages=[])
-    monkeypatch.setattr(agent_bridge, "_inline_attachments",
-                        lambda text, on_error=None: (setattr(bridge, "session", other), text)[1])
+    monkeypatch.setattr(at_files, "read_at_files",
+                        lambda text, on_error=None: (setattr(bridge, "session", other), {})[1])
     assert bridge.submit_turn("read @x") is False
     assert not [f for f in boot.service.sent if f["type"] == "chat"]
     assert events.of("system_note").count((CHAT_CHANGED_NOTE,)) == 2

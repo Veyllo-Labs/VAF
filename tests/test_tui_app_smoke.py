@@ -1561,3 +1561,28 @@ def test_a_forced_question_offers_only_once_and_cancel(smoke_app):
 
     asyncio.run(_drive())
     bridge.shutdown()
+
+
+@pytest.mark.parametrize("size", [(110, 32), (80, 24)])
+@pytest.mark.parametrize("folder", ["/home/user/projects/site", "/srv/[bold]x\x1b[31m/" + "deep/" * 200])
+def test_the_gate_shows_the_folder_always_trusts(smoke_app, size, folder):
+    """Above the keys, as text and never as markup, and a very long path leaves the keys on
+    the screen. MUTATION: drop the line in `GateScreen.compose`, or its cut - red."""
+    app, bridge = smoke_app.app, smoke_app.bridge
+
+    async def _drive():
+        async with app.run_test(size=size) as pilot:
+            _ask(bridge, {"type": "gate_required", "tool": "host_bash", "reason": "runs here",
+                          "args_preview": "ls", "cwd": folder})
+            assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
+            await pilot.pause()
+            body = [str(w.render()) for w in app.screen.query("Static")]
+            [line] = [text for text in body if text.startswith("this folder:")]
+            assert line.startswith("this folder: " + folder[:10]) and "\x1b" not in line
+            assert len(line) < 300 and line.endswith(folder[-9:])
+            keys = app.screen.query(".modal-keys").first()
+            assert keys.region.bottom <= size[1] and keys.region.height >= 1
+            await pilot.press("escape")
+
+    asyncio.run(_drive())
+    bridge.shutdown()

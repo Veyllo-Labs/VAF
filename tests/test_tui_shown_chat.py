@@ -386,11 +386,11 @@ def test_a_late_answer_while_the_message_goes_out(held):
 def test_a_late_answer_before_the_message_is_accepted(held, monkeypatch):
     """The late answer is read while the message's files are: the other chat opens and the
     message is not sent. MUTATION: drop the check before the marking - red."""
-    from vaf.cli.tui_app import agent_bridge
+    from vaf.core import at_files
     held.bridge.load_session(OTHER)
     held.expire()
-    monkeypatch.setattr(agent_bridge, "_inline_attachments",
-                        lambda text, on_error=None: (held.answer(), text)[1])
+    monkeypatch.setattr(at_files, "read_at_files",
+                        lambda text, on_error=None: (held.answer(), {})[1])
     assert held.bridge.submit_turn("read @x") is False
     assert held.sent("chat") == [] and _notes(held)[-1] == held.sb.CHAT_CHANGED_NOTE
     _on_one_chat(held, OTHER)

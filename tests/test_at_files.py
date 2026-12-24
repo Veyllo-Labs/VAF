@@ -9,12 +9,15 @@ must give the agent the same text.
 """
 import random
 import re
+from pathlib import Path
 
 import pytest
 
 from vaf.core import at_files
 from vaf.core.at_files import (AT_FILE_RE, check_at_files, inline_at_files, inlined_size,
                                read_at_files)
+
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _as_before(text):
@@ -67,6 +70,21 @@ def test_a_windows_path_is_one_token():
     assert AT_FILE_RE.search("@./docs/README.md").group(1) == "./docs/README.md"
     # The colon without a drive letter stays outside the token.
     assert AT_FILE_RE.search("ping @alice:bob").group(1) == "alice"
+
+
+def test_one_home():
+    """MUTATION: write the token's expression or the block's wrapper into a second module -
+    red. The two other builders of such a block name an uploaded file, not a typed token."""
+    allowed = {"vaf/core/at_files.py", "vaf/core/headless_runner.py", "vaf/harness/web_server.py"}
+    wrapper, token = set(), set()
+    for path in sorted((REPO / "vaf").rglob("*.py")):
+        source, rel = path.read_bytes(), path.relative_to(REPO).as_posix()
+        if b"--- FILE: {" in source:
+            wrapper.add(rel)
+        if rb"@((?:[A-Za-z]:)?[\w\./" in source:
+            token.add(rel)
+    assert token == {"vaf/core/at_files.py"}
+    assert wrapper <= allowed, wrapper - allowed
 
 
 # ── what a client sends ─────────────────────────────────────────────────────────────

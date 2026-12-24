@@ -15,6 +15,7 @@ import subprocess
 from datetime import datetime
 from rich.panel import Panel
 from vaf import CoreAgent as Agent
+from vaf.core.at_files import inline_at_files, read_at_files
 from vaf.core.completion import split_control_head
 from vaf import list_sessions, returned_turn_copy, stored_turn_copy
 from vaf.markers import ASYNC_ACK
@@ -2702,19 +2703,7 @@ Created: {current_session.created_at}
 
             # File attachments
             typed_input = user_input
-            if "@" in user_input:
-                import re
-                def replace_file(match):
-                    path = match.group(1)
-                    try:
-                        with open(path, "r", encoding="utf-8") as f:
-                            content = f.read()
-                        return f"\n\n--- FILE: {path} ---\n{content}\n----------------\n"
-                    except Exception as e:
-                        tui.error(f"Failed to attach {path}: {e}")
-                        return match.group(0)
-
-                user_input = re.sub(r'@((?:[A-Za-z]:)?[\w\./\\-]+)', replace_file, user_input)
+            user_input = inline_at_files(user_input, read_at_files(user_input, tui.error))
 
             # Add to session: what the user TYPED, not the @file expansion. The web
             # lane makes the same split (plain input stored, enriched copy passed on).
@@ -3327,19 +3316,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
             # (fall through to chat)
 
         # File Attachments (@filename)
-        if "@" in user_input:
-            import re
-            def replace_file(match):
-                path = match.group(1)
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        content = f.read()
-                    return f"\n\n--- FILE: {path} ---\n{content}\n----------------\n"
-                except Exception as e:
-                    UI.error(f"Failed to attach {path}: {e}")
-                    return match.group(0) 
-            
-            user_input = re.sub(r'@((?:[A-Za-z]:)?[\w\./\\-]+)', replace_file, user_input)
+        user_input = inline_at_files(user_input, read_at_files(user_input, UI.error))
 
         agent.chat_step(user_input, stream_callback=lambda x: output_stream(x))
         

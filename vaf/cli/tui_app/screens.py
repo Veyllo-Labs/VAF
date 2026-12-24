@@ -28,8 +28,10 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Input, ListItem, ListView, Static
 
+from vaf import terminal_text
 from vaf.cli.themes import THEMES
 from vaf.core.local_engine import LABELS as ENGINE_LABELS
+from vaf.core.tool_dispatch import clip_middle
 from vaf.cli.tui_app.theme_bridge import THEME_ORDER, persist_theme
 
 
@@ -60,7 +62,9 @@ class GateScreen(ModalScreen[str]):
     "always" is labelled for what it does: it allows the tool for this user
     everywhere AND trusts the current folder for every gated tool, not only
     this tool in this folder - or only the tool, when the gate says the tool's
-    effect is not in a folder (`always_trusts_folder`). A question that ignores
+    effect is not in a folder (`always_trusts_folder`). `folder` is that folder, shown above
+    the keys: attached to the service it is not always the one this terminal was started in.
+    A question that ignores
     standing answers (`offer_standing` false) offers "once" and "cancel" only,
     and the keys for the other two do nothing there.
     """
@@ -73,7 +77,8 @@ class GateScreen(ModalScreen[str]):
     ]
 
     def __init__(self, tool: str, reason: str, preview: str = "", notes: str = "", *,
-                 offer_standing: bool = True, trusts_folder: bool = True) -> None:
+                 offer_standing: bool = True, trusts_folder: bool = True,
+                 folder: str = "") -> None:
         super().__init__()
         self._tool = tool
         self._reason = reason
@@ -81,6 +86,7 @@ class GateScreen(ModalScreen[str]):
         self._notes = notes
         self._offer_standing = offer_standing
         self._trusts_folder = trusts_folder
+        self._folder = folder
 
     def compose(self) -> ComposeResult:
         with Vertical(id="gate-box", classes="modal-box"):
@@ -92,6 +98,12 @@ class GateScreen(ModalScreen[str]):
                 yield Static(f"[$text]{_esc(self._preview)}[/]", classes="modal-body")
             if self._notes:
                 yield Static(f"[$vaf-muted]({_esc(self._notes)})[/]", classes="modal-body")
+            if self._folder and self._offer_standing and self._trusts_folder:
+                # Start and end of a very long path: the keys below stay on the screen.
+                shown = clip_middle(" ".join(terminal_text(self._folder).split()), 240,
+                                    marker=" ... ")
+                yield Static(f"[$vaf-muted]this folder:[/] [$text]{_esc(shown)}[/]",
+                             classes="modal-body")
             keys = "[$text][bold]y[/bold][/] [$vaf-muted]allow once[/]   "
             if self._offer_standing:
                 always = "always (tool + this folder)" if self._trusts_folder else "always (tool)"

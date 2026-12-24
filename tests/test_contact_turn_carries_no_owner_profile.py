@@ -153,7 +153,7 @@ def test_a_contacts_turn_gets_no_project_folder_and_no_workspace_note():
     the turn's note and the engine's VAF.md lookup would print the owner's paths.
     MUTATION: bind the folder for a contact, or build the note under Front Office - red."""
     src = (ROOT / "vaf" / "core" / "headless_runner.py").read_bytes().decode("utf-8")
-    assert 'project_dir=("" if from_contact else _folder\n' in src
+    assert 'project_dir=("" if from_contact else _folder' in src
     note = src[src.index("_proj = _chat_project_paths(session_mgr, task.session_id)"):]
     note = note[:note.index("[SESSION WORKSPACE]")]
     assert 'if getattr(agent, "_front_office_mode", False):' in note

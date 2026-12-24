@@ -39,7 +39,18 @@ terminal lane's own turns) is fed the same way under a key of its own. `clear_la
 (the engine's retraction before a retry) takes nothing off the screen: the round's next text
 starts a bubble of its own below.
 
+THE FOLDER. The service runs in a folder of its own, so every message carries the one this
+terminal was started in (`workFolder`), and the agent works there for that turn: relative
+paths, commands, the coder, the project's VAF.md and the folder "always" trusts. A file named
+as `@path` is read here and sent beside the message (`atFiles`), so the chat stores what was
+typed (vaf/core/at_files.py). The service says in its greeting which of the two it takes
+(`chatFields`). One started before that takes neither: the files then go into the message
+itself, no folder is sent, and the terminal says once what helps (`OLDER_SERVICE_NOTE`).
+
 NAMED BOUNDARIES (part 1 of the attach lane):
+- A turn VAF starts itself (the summary of a sub-agent, a timer, the end of a background
+  command) and an answer regenerated in the browser do not work in this terminal's folder, only
+  with the chat's own project; a regenerated answer has no `@path` files either.
 - The provider, model and engine switches, `restore` and `context` act on the service's agent
   and have no way there from here yet, and `halt` has nothing to stop: each answers its own
   sentence (`command_refusal`, before any confirmation). Settings writes the configuration
@@ -146,6 +157,7 @@ from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from vaf.core import at_files
 from vaf.cli.tui_app.local_commands import (
     LocalCommands, NothingToExport, check_microphone, emit_optional as _optional, start_folder)
 
@@ -184,6 +196,11 @@ CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run -
                "again to reconnect.")
 GATE_GONE_NOTE = "That question is no longer open."
 SWITCHING_NOTE = "Still opening the chat you picked; send your message once it is open."
+OLDER_SERVICE_NOTE = ("The running VAF service does not know this terminal's folder yet. "
+                      "`vaf restart` updates it.")
+NO_FOLDER_NOTE = ("The agent cannot work in the folder this terminal was started in: {why}. "
+                  "Use absolute paths.")
+FILES_TOO_LARGE_NOTE = "The files named in this message are too large to send together."
 # How a message that was not sent ends: back in the input box when the box was empty, else
 # only said (the app never replaces what the person typed again).
 BACK_IN_BOX = "Your message is back in the input box."
@@ -541,6 +558,26 @@ class ServiceBridge(LocalCommands):
         self._stopping = threading.Event()
         self._reader: Optional[threading.Thread] = None
         self._feed = StreamFeed(events, on_text=self.note_streaming_started)
+        # Which optional fields of `chat` the service takes, and the folder this terminal's
+        # messages work in (module docstring, THE FOLDER).
+        greeting = getattr(socket, "greeting", None)
+        taken = greeting.get("chatFields") if isinstance(greeting, dict) else None
+        self._chat_fields = frozenset(taken if isinstance(taken, list) else ())
+        self.work_folder = ""
+        self._start_note = "" if "workFolder" in self._chat_fields else OLDER_SERVICE_NOTE
+
+    def take_folder(self, folder: str) -> None:
+        """Work in ``folder``, the one this terminal was started in, when the account it acts as
+        may write there; said once at the start when it may not. The service judges it again
+        for every message."""
+        if "workFolder" not in self._chat_fields:
+            return
+        from vaf.core.config import get_local_admin_scope_id
+        from vaf.core.workspace_guard import claimed_work_folder
+        self.work_folder, why = claimed_work_folder(
+            folder, user_scope_id=get_local_admin_scope_id(), user_role="admin")
+        if why:
+            self._start_note = NO_FOLDER_NOTE.format(why=why if folder else "it does not exist")
 
     # ── opening the chat (boot, before the reader runs) ─────────────────────────────
     def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S,
@@ -1368,10 +1405,9 @@ class ServiceBridge(LocalCommands):
 
     def submit_turn(self, text: str) -> bool:
         """A typed message, as a `chat` frame for the open chat. A second one while a turn runs
-        is queued by the service behind it, as in the browser. `@path` inlines a file as the
-        in-process lane does. Returns whether the frame went out: the app takes the message
+        is queued by the service behind it, as in the browser. `@path` gives the agent the file's
+        text as the in-process lane does (module docstring, THE FOLDER). Returns whether the frame went out: the app takes the message
         off the screen when it did not."""
-        from vaf.cli.tui_app.agent_bridge import _inline_attachments
         # The message goes to the chat the person sees, or nowhere: the reader can take the
         # bridge to another chat (a late switch's answer) before the screen shows it, and
         # while the file reads below run.
@@ -1380,8 +1416,18 @@ class ServiceBridge(LocalCommands):
         if sid != self._shown_id:
             self.events.system_note(CHAT_CHANGED_NOTE)
             return False
-        expanded = _inline_attachments(
-            text, on_error=lambda msg: self.events.event_note("Error", msg, "error"))
+        files = at_files.read_at_files(
+            text, lambda msg: self.events.event_note("Error", msg, "error"))
+        if at_files.inlined_size(text, files) > at_files.AT_FILES_LIMIT:
+            self.events.system_note(FILES_TOO_LARGE_NOTE)
+            return False
+        fields: Dict[str, Any] = {"content": text}
+        if "atFiles" not in self._chat_fields:
+            fields["content"] = at_files.inline_at_files(text, files)
+        elif files:
+            fields["atFiles"] = [{"path": p, "content": c} for p, c in files.items()]
+        if self.work_folder:
+            fields["workFolder"] = self.work_folder
         client = str(uuid.uuid4())
         with self._state_lock:
             # One step with `_on_history`: from here on no answer to an earlier switch moves
@@ -1406,7 +1452,7 @@ class ServiceBridge(LocalCommands):
         was_husk = sid in self._husks
         self._husks.discard(sid)
         self._presence("thinking")
-        if not self._send("chat", content=expanded, sessionId=sid, client_id=client):
+        if not self._send("chat", sessionId=sid, client_id=client, **fields):
             self._end_message(sid, client)
             if message in session.messages:
                 session.messages.remove(message)
@@ -1595,6 +1641,9 @@ class ServiceBridge(LocalCommands):
         entries = self.transcript_entries()
         if entries:
             _optional(self.events, "transcript_replay", entries, False)
+        note, self._start_note = self._start_note, ""
+        if note:
+            self.events.system_note(note)       # below the conversation, where it is read
 
     def note_streaming_started(self) -> None:
         if not self._streaming:
@@ -2132,6 +2181,7 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         except ServiceRefused as exc:
             raise _fail(exc.reason) from None
         bridge = ServiceBridge(socket, events, end_token=end_token)
+        bridge.take_folder(start_folder())
         if session_id:
             # The service says nothing about a chat it cannot load, so the wait below is
             # silent; this line says what it waits for.

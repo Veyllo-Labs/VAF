@@ -394,10 +394,36 @@ also with a refusal, so a load it never answered was a chat it could not load. N
 a service slower than the 10-second wait that then refuses that load gives the refusal to the
 next request.
 
-**What works.** Typed messages (`@path` inlines a file, as in-process), the streamed reply
+**The folder.** The agent works in the folder the terminal was started in, as in plain
+`vaf run`: relative paths, commands, the coder (also in a process of its own), the project's
+`VAF.md` and the folder "always" trusts. The service runs in a folder of its own, so the terminal
+sends the folder with every message (`workFolder`) and the service binds it for that turn
+(`vaf/core/work_folder.py`). Any existing folder the account may write in counts, the home
+directory included; the coder and the project tools still say themselves what may be a project.
+A folder that cannot be used is said once at the start, in the transcript. One that is gone
+when a message's turn starts is said there too ("The folder ... cannot be used: it does not
+exist. This message ran without it."), and the agent is told the same.
+
+`@path` gives the agent the file's text, as in process. The terminal reads the file, in its own
+folder, and sends the text beside the message (`atFiles`), so the chat, the memory search and
+the suggestions keep the line as it was typed (`vaf/core/at_files.py`, the one home of the
+expansion for every terminal lane). Files that would make a message of more than 16 million
+characters are not sent, and the message comes back into the input box.
+
+Named boundaries: a turn VAF starts itself (the summary of a sub-agent, a timer, the end of a
+background command) and an answer regenerated in the browser do not work in the terminal's
+folder, only with the chat's own project, and a regenerated answer has no `@path` files. A
+relative path for `write_file`, `download_file`, `analyze_image` or a transfer lands in the
+chat's workspace, as in process. A service started before this (updated, not restarted) takes
+neither field: the file's text then goes into the message itself, no folder is sent, and the
+terminal says once "The running VAF service does not know this terminal's folder yet.
+`vaf restart` updates it.".
+
+**What works.** Typed messages (with their folder and `@path` files, above), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation
-gate with the same choices (its answer names the question's id, and a question that is no
-longer open says so), the narration lines, the context gauge, the sessions panel and
+gate with the same choices (it names the folder "always" would trust, which for a question of
+a browser's turn is not this terminal's; its answer names the question's id, and a question
+that is no longer open says so), the narration lines, the context gauge, the sessions panel and
 `/session` (list, open, new, rename, delete; the chat on screen cannot be deleted),
 standalone messages and wake cards. A round's text arrives whole in every frame; the app is
 fed what it adds, and a frame that does not extend what was shown feeds nothing, so text
@@ -627,7 +653,8 @@ The prompt carries the affordances the classic one had, from the same code:
   closes the menu and keeps the draft. A candidate that would add nothing is
   not offered, or the menu would swallow the Enter meant to submit.
 
-`@path/to/file` still inlines a file into the message, as in the classic lane.
+`@path/to/file` still gives the agent the file's text, as in the classic lane; the chat keeps the
+line as typed.
 
 Ctrl+S opens the sessions panel: arrows walk it, enter loads the highlighted
 session (through the complete context swap, so tool calls and images survive),

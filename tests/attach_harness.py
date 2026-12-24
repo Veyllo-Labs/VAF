@@ -19,6 +19,8 @@ and a message the service takes move it, a refused or failed one does not (`unlo
 whose load fails, which is answered nothing). With `hold` the frames sent wait until `serve()`
 handles the next one, so a test decides when the service gets to it; `delete_session` is then
 answered too. `store_files=False` stores no chat file for a new chat.
+`greeting` is what a `ServiceSocket` keeps of the first frame: which optional fields of `chat`
+the service takes (`chatFields`), none of them with `legacy=True`.
 `Recorder` is an events object that records every call.
 
 Not a test module: tests import it (`from attach_harness import FakeService, Recorder`), like
@@ -85,6 +87,13 @@ class FakeService:
             self.push({"type": "history_update", "sessionId": autoload, "autoLoad": True,
                        "live": False,
                        "messages": list(autoload_messages)})
+
+    @property
+    def greeting(self) -> Dict[str, Any]:
+        """As the server greets a connection from this machine."""
+        first: Dict[str, Any] = {"type": "auth_state", "authenticated": True,
+                                 "protocolVersion": 1}
+        return first if self.legacy else dict(first, chatFields=["atFiles", "workFolder"])
 
     def rows(self) -> List[dict]:
         return [{"id": sid, "title": self.titles.get(sid, f"Chat {sid[-4:]}"),

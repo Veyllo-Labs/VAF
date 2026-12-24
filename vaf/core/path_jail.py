@@ -1043,9 +1043,9 @@ def open_for_read(path, *, expect_folder=None):
     NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: no module outside
     ``vaf/core`` calls it; the public lane that carries it is ``vaf.code_audit(expect_folder=)``.
     It joins the facade with its first caller outside the core (the file tools' read is the
-    named candidate). Its users are the project notes (`vaf.core.persistence`), the code
-    audit (`vaf.core.code_audit`), the office reader (`vaf.core.office_package`) and the
-    snapshots (`vaf.core.snapshot`)."""
+    named candidate). Its users are the project notes (`vaf.core.persistence`), the project's
+    VAF.md (`vaf.core.project_context`), the code audit (`vaf.core.code_audit`), the office
+    reader (`vaf.core.office_package`) and the snapshots (`vaf.core.snapshot`)."""
     import errno
     import stat as _stat
     raw = os.path.abspath(os.fspath(path))

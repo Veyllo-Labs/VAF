@@ -17,13 +17,15 @@ two-chats test goes red; drop `stop_at` in `_project_context_block` and the shar
 goes red; read `os.getcwd()` for the runner lane and the no-project test goes red.
 """
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from vaf import ScriptedBackend
+from vaf.core import path_jail
 from vaf.core.platform import Platform
-from vaf.core.project_context import find_project_context_file
+from vaf.core.project_context import find_project_context_file, load_project_context
 
 
 def test_the_walk_never_climbs_above_its_ceiling(tmp_path):
@@ -123,73 +125,91 @@ def test_the_next_chat_does_not_inherit_the_last_ones(agent, tmp_path):
     assert json.dumps(last_prompt).count("PROJECT CONTEXT") == 1
 
 
-def test_a_link_out_of_the_ceiling_is_not_read(tmp_path):
-    """A VAF.md that is a link to someone else's file would be read for the person who made
-    it. MUTATION: drop the resolved-path check in find_project_context_file - red."""
-    import os
-    secret = tmp_path / "owner" / "notes.md"
-    secret.parent.mkdir()
-    secret.write_text("OWNER ONLY")
-    mine = tmp_path / "tenant" / "proj"
-    mine.mkdir(parents=True)
+@pytest.fixture
+def folders(tmp_path):
+    """(a project, a file that is not part of it); skips where links are not available."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "VAF.md").write_text("OUTSIDE")
+    project = tmp_path / "work" / "project"
+    project.mkdir(parents=True)
     try:
-        os.symlink(secret, mine / "VAF.md")
+        os.symlink(outside, tmp_path / "probe", target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available here")
-    assert find_project_context_file(mine, stop_at=tmp_path / "tenant") is None
-    (mine / "own.md").write_text("mine")
-    (mine / "VAF.md").unlink()
-    os.symlink(mine / "own.md", mine / "VAF.md")
-    assert find_project_context_file(mine, stop_at=tmp_path / "tenant") == mine / "VAF.md"
+    return project, outside
 
 
-def test_the_file_read_is_the_file_checked(tmp_path, monkeypatch):
-    """A link swapped between the check and the read must not be read: the loader checks the
-    file it has OPEN. Simulated by an open that lands on a foreign file while the path still
-    resolves inside the tree. MUTATION: check the path and not the open file - red."""
-    import builtins
-    from vaf.core.project_context import load_project_context
-    foreign = tmp_path / "owner" / "notes.md"
-    foreign.parent.mkdir()
-    foreign.write_text("OWNER ONLY")
-    mine = _project(tmp_path / "tenant" / "proj", "MINE")
-    real_open = builtins.open
-
-    def swapped(file, *a, **kw):
-        if str(file).endswith("VAF.md"):
-            return real_open(foreign, *a, **kw)
-        return real_open(file, *a, **kw)
-
-    assert load_project_context(mine, stop_at=tmp_path / "tenant").content == "MINE"
-    monkeypatch.setattr(builtins, "open", swapped)
-    assert load_project_context(mine, stop_at=tmp_path / "tenant") is None
+def _planted(project: Path, outside: Path, how: str) -> None:
+    if how == "file":
+        os.symlink(outside / "VAF.md", project / "VAF.md")
+    elif how == "hidden file":
+        (project / ".vaf").mkdir()
+        os.symlink(outside / "VAF.md", project / ".vaf" / "VAF.md")
+    else:
+        os.symlink(outside, project / ".vaf", target_is_directory=True)
 
 
-def test_the_open_file_is_located_by_its_descriptor(tmp_path, monkeypatch):
-    """The double race: the path resolves inside the tree and statting it finds the very file
-    that was opened - because a directory was swapped for a link between the two steps. Only
-    asking the descriptor where the open file lives sees through it. MUTATION: fall back to
-    the path check where the kernel can answer (make _fd_path return None) - red."""
-    import os
-    import sys
-    import builtins
-    import vaf.core.project_context as pc
-    if not (os.path.islink("/proc/self/fd/0") or sys.platform == "darwin"):
-        pytest.skip("the kernel cannot name an open file's location here")
-    foreign = tmp_path / "owner" / "notes.md"
-    foreign.parent.mkdir()
-    foreign.write_text("OWNER ONLY")
-    mine = _project(tmp_path / "tenant" / "proj", "MINE")
-    real_open, real_stat = builtins.open, os.stat
+@pytest.mark.parametrize("how", ["file", "hidden file", "hidden folder"])
+@pytest.mark.parametrize("ceiling", [False, True])
+def test_a_link_out_of_the_folder_is_not_read(folders, how, ceiling):
+    """The text of a VAF.md goes into the prompt, so it must be the folder's own, with a
+    ceiling (a chat's project) and without one (a terminal). The search goes on as if there
+    were no file. MUTATION: drop the parents check in `_own_file` - red."""
+    project, outside = folders
+    _planted(project, outside, how)
+    stop_at = project.parent if ceiling else None
+    assert find_project_context_file(project, stop_at=stop_at) is None
+    assert load_project_context(project, stop_at=stop_at) is None
+    (project.parent / "VAF.md").write_text("ABOVE")
+    assert load_project_context(project, stop_at=stop_at).content == "ABOVE"
 
-    def swapped(file, *a, **kw):
-        return real_open(foreign if str(file).endswith("VAF.md") else file, *a, **kw)
 
-    monkeypatch.setattr(builtins, "open", swapped)
-    # The raced path answers: resolving lands inside the tree, and the stat there is the
-    # foreign file's - exactly what the swapped directory would show.
-    real_realpath = os.path.realpath
-    monkeypatch.setattr(pc.os.path, "realpath", lambda p, *a, **kw: str(mine / "VAF.md")
-                        if str(p).endswith("VAF.md") else real_realpath(p, *a, **kw))
-    monkeypatch.setattr(pc.os, "stat", lambda p, *a, **kw: real_stat(foreign) if str(p).endswith("VAF.md") else real_stat(p, *a, **kw))
-    assert pc.load_project_context(mine, stop_at=tmp_path / "tenant") is None
+def test_a_link_inside_the_folder_is_read(folders):
+    """`VAF.md` kept as a link to the project's own rules is an ordinary setup."""
+    project, _outside = folders
+    (project / "RULES.md").write_text("OWN RULES")
+    os.symlink("RULES.md", project / "VAF.md")
+    found = load_project_context(project)
+    assert (found.path, found.content) == (project / "VAF.md", "OWN RULES")
+
+
+def test_a_link_to_a_file_the_file_tools_refuse_is_not_read(folders):
+    """MUTATION: drop the `is_safe_path` question in `_own_file` - red."""
+    project, _outside = folders
+    (project / ".env").write_text("KEY=1")
+    os.symlink(".env", project / "VAF.md")
+    assert load_project_context(project) is None
+
+
+@pytest.mark.parametrize("name", ["VAF.md", ".vaf/VAF.md"])
+@pytest.mark.parametrize("swapped", ["file", "folder"])
+def test_a_link_swapped_in_after_the_check_is_not_read(folders, monkeypatch, name, swapped):
+    """The file or its folder becomes a link between the check and the open. MUTATION: read
+    the judged path with `open` - red; drop `expect_folder` - the folder rows are red."""
+    project, outside = folders
+    target = project / name
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("MINE")
+    real_open = path_jail.open_for_read
+
+    def swap(path, **kw):
+        if swapped == "file":
+            target.unlink()
+            os.symlink(outside / "VAF.md", target)
+        else:
+            target.parent.rename(project.parent / "moved")
+            os.symlink(outside, target.parent, target_is_directory=True)
+        return real_open(path, **kw)
+
+    assert load_project_context(project).content == "MINE"
+    monkeypatch.setattr(path_jail, "open_for_read", swap)
+    assert load_project_context(project) is None
+
+
+def test_the_terminal_lane_reads_no_linked_text_from_outside(agent, folders, monkeypatch):
+    project, outside = folders
+    _planted(project, outside, "file")
+    monkeypatch.chdir(project)
+    agent._current_chat_source = None
+    assert agent._project_context_block() == ""

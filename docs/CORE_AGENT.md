@@ -84,6 +84,9 @@ agent.shutdown()       # idempotent cleanup; safe to call manually
   from the chat's own project folder the runner hands over per turn
   (`_chat_project_dir`), never climbing above the person's own
   `VAF_Projects/<uid8>` - the server's working directory is nobody's project.
+  The text must be the folder's own: a `VAF.md`, or a `.vaf`, that is a link is
+  followed only to a file inside the same folder that the file tools may read
+  (`vaf/core/project_context.py`).
 - `load_model()` is NOT lazy-called by `chat_step`: in local mode you (or the
   facade, which does this for you) must call it before chatting, else the
   turn aborts with "Agent not initialized". Caveat: it reuses ANY healthy

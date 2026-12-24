@@ -690,6 +690,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to
   a relative path, set it to the full path of the folder VAF used until now; the log of the start
   names a variable that is ignored.
+- VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when its text is the project's own. A
+  link is followed to a file in the same folder that the file tools may read, and nowhere else.
 - VAF hands a sub-agent or a background workflow its task privately instead of on the command
   line, so nobody else on the machine can read it there, and a task with several lines or
   special characters arrives complete on Windows. The folder it works in may have any

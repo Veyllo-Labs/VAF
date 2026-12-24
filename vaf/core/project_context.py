@@ -35,17 +35,31 @@ class ProjectContext:
     truncated: bool = False
 
 
-def find_project_context_file(start_dir: Path, filenames: tuple[str, ...] = DEFAULT_CONTEXT_FILENAMES,
-                              *, stop_at: Optional[Path] = None) -> Optional[Path]:
-    """
-    Search upwards from start_dir for a VAF context file.
-    Returns the first match found, preferring nearest parent.
+def _own_file(folder: Path, name: str) -> Optional[Path]:
+    """The real path of ``name`` in ``folder`` (itself a real path), or None when there is no
+    such file or its text is not this folder's own.
 
-    `stop_at` is the highest folder searched: a chat's project inside a person's own tree
-    must not pick up a VAF.md above it, which belongs to someone else (the owner's home, the
-    shared projects root). Without it the walk goes to the filesystem root, which is right
-    for a terminal started in the person's own directory.
-    """
+    The text goes into the prompt, and a project's files are often somebody else's work. So a
+    link is followed only to a file inside the same folder that the file tools may read
+    (`is_safe_path`): one that leads out of the folder, over a linked ``.vaf`` too, is
+    treated as no file."""
+    candidate = os.path.join(folder, name)
+    try:
+        real = os.path.realpath(candidate)
+        if folder not in Path(real).parents:
+            return None
+        if os.path.normcase(real) != os.path.normcase(candidate):
+            from vaf.tools.filesystem import is_safe_path
+            if not is_safe_path(real, read_only=True)[0]:
+                return None
+        return Path(real) if os.path.isfile(real) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _find(start_dir: Path, filenames: tuple[str, ...],
+          stop_at: Optional[Path]) -> Optional[tuple[Path, Path]]:
+    """(the file as named, its real path) of the nearest context file, or None."""
     cur = start_dir.resolve()
     ceiling = stop_at.resolve() if stop_at is not None else None
     if ceiling is not None and cur != ceiling and ceiling not in cur.parents:
@@ -54,66 +68,29 @@ def find_project_context_file(start_dir: Path, filenames: tuple[str, ...] = DEFA
     # Walk upwards until the ceiling or the filesystem root
     while True:
         for name in filenames:
-            candidate = cur / name
-            if candidate.exists() and candidate.is_file():
-                # A link that leads out of the ceiling is not this tree's file: a person
-                # could otherwise point VAF.md at someone else's and have it read for them.
-                if ceiling is not None:
-                    real = candidate.resolve()
-                    if real != ceiling and ceiling not in real.parents:
-                        continue
-                return candidate
+            real = _own_file(cur, name)
+            if real is not None:
+                return cur / name, real
 
         if cur.parent == cur or cur == ceiling:
             return None
         cur = cur.parent
 
 
-def _fd_path(fd: int) -> Optional[str]:
-    """Where the OPEN file lives, as the kernel knows it - anchored to the descriptor, not to a
-    path that can change underneath: /proc/self/fd on Linux, F_GETPATH on macOS. None where
-    neither exists."""
-    proc = f"/proc/self/fd/{fd}"
-    if os.path.islink(proc):
-        try:
-            return os.readlink(proc)
-        except OSError:
-            return None
-    try:
-        import fcntl
-        if hasattr(fcntl, "F_GETPATH"):
-            raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
-            return os.fsdecode(raw.split(b"\0", 1)[0])
-    except (ImportError, OSError):
-        pass
-    return None
+def find_project_context_file(start_dir: Path, filenames: tuple[str, ...] = DEFAULT_CONTEXT_FILENAMES,
+                              *, stop_at: Optional[Path] = None) -> Optional[Path]:
+    """
+    Search upwards from start_dir for a VAF context file.
+    Returns the first match found, preferring nearest parent. A link out of the folder it
+    lies in is no match (`_own_file`), and the search goes on.
 
-
-def _inside(location: str, ceiling: Path) -> bool:
-    where = Path(location)
-    return where == ceiling or ceiling in where.parents
-
-
-def _opened_within(fd: int, path: Path, ceiling: Path) -> bool:
-    """Does the file open on `fd` lie INSIDE `ceiling`?
-
-    Asked of the descriptor itself (`_fd_path`): resolving or statting the path again would
-    follow whatever it points at by then, and a directory swapped for a link between two such
-    steps could make a foreign file pass. NAMED BOUNDARY: where the kernel cannot name an open
-    file's location (neither /proc nor F_GETPATH), the path is resolved and the open file must
-    be the very file found there (same device and inode) - a check a double race could still
-    slip past, on platforms VAF does not run a multi-user server on."""
-    located = _fd_path(fd)
-    if located is not None:
-        return _inside(located, ceiling)
-    try:
-        real = os.path.realpath(path)
-        if not _inside(real, ceiling):
-            return False
-        opened, there = os.fstat(fd), os.stat(real)
-    except OSError:
-        return False
-    return (opened.st_dev, opened.st_ino) == (there.st_dev, there.st_ino)
+    `stop_at` is the highest folder searched: a chat's project inside a person's own tree
+    must not pick up a VAF.md above it, which belongs to someone else (the owner's home, the
+    shared projects root). Without it the walk goes to the filesystem root, which is right
+    for a terminal started in the person's own directory.
+    """
+    found = _find(start_dir, filenames, stop_at)
+    return found[0] if found else None
 
 
 def load_project_context(start_dir: Path, max_chars: int = 12_000,
@@ -122,18 +99,16 @@ def load_project_context(start_dir: Path, max_chars: int = 12_000,
     Load context from VAF.md if present (searching upwards, never above `stop_at`).
     Content is truncated to max_chars to avoid context overflow.
     """
-    path = find_project_context_file(start_dir, stop_at=stop_at)
-    if not path:
+    found = _find(start_dir, DEFAULT_CONTEXT_FILENAMES, stop_at)
+    if not found:
         return None
+    path, real = found
 
-    # Opened ONCE, and the open file itself is what is checked against the ceiling: a check on
-    # the path followed by a second open would read whatever the link points at by then, and
-    # a link can be swapped in between.
-    ceiling = stop_at.resolve() if stop_at is not None else None
+    # Opened without following a link, in the very folder that was judged: a file or a folder
+    # swapped for a link since then is refused.
+    from vaf.core.path_jail import open_for_read
     try:
-        with open(path, "rb") as fh:
-            if ceiling is not None and not _opened_within(fh.fileno(), path, ceiling):
-                return None
+        with open_for_read(real, expect_folder=real.parent) as fh:
             text = fh.read().decode("utf-8", errors="replace").strip()
     except Exception:
         return None

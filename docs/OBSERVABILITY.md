@@ -178,7 +178,8 @@ Flags:
 strings, nothing blocks on stdin. It uses the same `~/.vaf/config.json` as the
 rest of VAF (env overrides `VAF_PROVIDER` / `VAF_MODEL_OVERRIDE` apply), and it
 is cwd-sensitive: a `VAF.md` found from the current directory upward (nearest
-parent wins; `.vaf/VAF.md` works too) is loaded as project context. `vaf run prompt` is the
+parent wins; `.vaf/VAF.md` works too; a link to a file outside its folder does not count) is
+loaded as project context. `vaf run prompt` is the
 same command (one implementation, `prompt_once` in `vaf/cli/cmd/run.py`). Both bind the
 local-admin identity like every other CLI lane (memory/RAG read and write the same scope
 the Web UI uses), never play audio, and silence HTTP client logs. `vaf run` takes an

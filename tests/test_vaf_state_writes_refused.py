@@ -287,6 +287,8 @@ def test_an_ordinary_project_is_still_accepted(roots):
 # (module, enclosing function, the read_only expression) -> why it reads. A new reader is
 # added here deliberately; a writer added here is the bug this file exists for.
 READ_ONLY_CALLERS = {
+    ("vaf/core/project_context.py", "_own_file", "True"):
+        "where a VAF.md that is a link leads, whose text goes into the prompt",
     ("vaf/tools/cloud_storage.py", "_action_save", "True"): "the local file it copies from",
     ("vaf/tools/codesearch.py", "CodeSearchTool.run", "True"): "searches",
     ("vaf/tools/coder.py", "_live_view_target", "True"):

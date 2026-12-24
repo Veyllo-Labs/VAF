@@ -1204,7 +1204,8 @@ def _fresh_step_line_windows():
     import sys
 
     web_interface = sys.modules.get("vaf.harness.web_interface")
-    if web_interface is not None:
+    # A thread of the test before can be importing it right now: no window is taken then.
+    if hasattr(web_interface, "_log_windows_lock"):
         with web_interface._log_windows_lock:
             web_interface._log_windows.clear()
     yield

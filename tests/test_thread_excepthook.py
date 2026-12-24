@@ -212,3 +212,14 @@ def test_no_hand_rolled_crash_log_writers_outside_log_helper():
         if 'get_dated_log_path("crash"' in content or "get_dated_log_path('crash'" in content:
             hits.append(rel)
     assert hits == [], f"hand-rolled crash-log writer(s); use append_crash_log: {hits}"
+
+
+def test_a_tail_that_begins_a_line_is_kept_whole():
+    """The cut fell right behind a line break: nothing is half, so nothing more goes. One
+    character further, the rest of that line does. MUTATION: look for the break in the tail
+    itself - red."""
+    from vaf.core.log_helper import _cut_middle
+    lines = "aaaa\n" * 20                       # the head takes 30 of 40, the tail 10: two lines
+    assert _cut_middle(lines, 40, 100, whole_lines=True).endswith(" ...]\naaaa\naaaa\n")
+    assert _cut_middle("x" + lines[:-1], 40, 100, whole_lines=True).endswith(" ...]\naaaa\naaaa")
+    assert _cut_middle("x" * 100, 40, 100, whole_lines=True).endswith(" ...]\n")

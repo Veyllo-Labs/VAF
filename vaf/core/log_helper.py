@@ -293,7 +293,8 @@ def _cut_middle(text: str, limit: int, total: int, whole_lines: bool = False) ->
     head = limit * 3 // 4
     tail = text[head - limit:]
     if whole_lines:
-        tail = tail.partition("\n")[2]
+        # From the character before it: a tail that begins right behind a break is whole.
+        tail = text[head - limit - 1:].partition("\n")[2]
     return f"{text[:head]}\n[... the middle of {total} characters is left out ...]\n{tail}"
 
 

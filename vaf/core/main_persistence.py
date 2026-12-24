@@ -122,11 +122,14 @@ class MainPersistenceManager:
     """
 
     def __init__(self, *, session_id: Optional[str] = None,
-                 conversation: Optional[str] = None):
+                 conversation: Optional[str] = None, account: Any = None):
         """``session_id`` names a chat, ``conversation`` a conversation of its own that is no
         chat (an agent room's turn); at most one of them. With neither (an automation, an
         embedded agent without a stored chat, a one-shot prompt) the store is the start
-        folder's.
+        folder's and the ``account``'s, whose scope the caller runs for: the service runs the
+        automations of every account from one folder. No account (an application that names
+        none) is a store of its own as well. A chat and a conversation belong to one account
+        already, so ``account`` changes nothing there.
 
         Chats and conversations live in two folders on purpose. A chat id is chosen by the
         client (a web chat names its own id, and a chat with no file yet passes the ownership
@@ -138,6 +141,7 @@ class MainPersistenceManager:
         "red654321" (see `_safe_session_dir`). Empty or blank means none."""
         self.session_id = self._exact_key(session_id)
         self.conversation = self._exact_key(conversation)
+        self.account = "" if account is None else str(account)
         if self.session_id and self.conversation:
             raise ValueError("a store belongs to a chat or to a conversation of its own, not both")
         if self.session_id:
@@ -149,28 +153,36 @@ class MainPersistenceManager:
         else:
             # Per start folder, so one application's agent does not read another's goal. Only
             # the folder's path is used, as a hashed name; nothing in it is opened. The real
-            # path, so a link to the folder is the same folder.
+            # path, so a link to the folder is the same folder. No path holds a NUL, so no
+            # folder's name can read like another one's with an account behind it.
             folder, key = FOLDERS_DIR, os.path.normcase(os.path.realpath(os.getcwd()))
+            if self.account:
+                key = f"{key}\0{self.account}"
         self.context_dir = store_dir() / folder / self._safe_session_dir(key)
         self.context_dir.mkdir(parents=True, exist_ok=True)
 
         self._init_files()
 
     @classmethod
-    def for_current_context(cls) -> "MainPersistenceManager":
+    def for_current_context(cls, *, account: Any = None) -> "MainPersistenceManager":
         """The store of the conversation this context serves: its chat (the session context
         variable), else the conversation of its own an agent room's turn declares, else the
-        store of "no session known". The one door for every reader that has only the
-        context - the system prompt and the working-memory tools - so a note is written
-        where the next prompt looks. A declared session always wins, so every lane that has
-        one is unchanged."""
+        store of "no session known", which is ``account``'s. The one door for every reader
+        that has only the context - the system prompt and the working-memory tools - so a note
+        is written where the next prompt looks. A declared session always wins, so every lane
+        that has one is unchanged."""
         try:
             from vaf.core.subagent_ipc import get_current_conversation_id, get_current_session_id
             session_id = get_current_session_id()
             conversation = None if session_id else get_current_conversation_id()
         except Exception:
             session_id, conversation = None, None
-        return cls(session_id=session_id, conversation=conversation)
+        return cls(session_id=session_id, conversation=conversation, account=account)
+
+    @property
+    def is_of_a_folder(self) -> bool:
+        """Neither a chat's nor a conversation's: the account's store in the start folder."""
+        return not self.session_id and not self.conversation
 
     @staticmethod
     def _exact_key(key: Optional[str]) -> Optional[str]:

@@ -1350,7 +1350,7 @@ def get_current_room_id() -> Optional[str]:
 # account (`MainPersistenceManager(conversation=)`, a folder no chat id reaches). The
 # working-memory tools used to key their store on the session alone, so without this
 # declaration a note written in a room turn went into the store of "no session known",
-# the one every sessionless lane of every account reads (an automation's prompt included).
+# the one the account's lanes without a chat read (an automation's prompt included).
 _conversation_ctx: "contextvars.ContextVar[Any]" = contextvars.ContextVar(
     "vaf_current_conversation_id", default=_UNSET
 )

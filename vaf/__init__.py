@@ -334,9 +334,10 @@ def __getattr__(name):
         # A value declared on one thread is invisible to threads started elsewhere, and a
         # host that drives agents from threads of its own (a worker pool, a borrowed thread
         # for one session-scoped read) must declare them, or session-scoped writes go to the
-        # store every agent without a chat shares and events carry no turn. Exported because docs/EMBEDDING.md
-        # obliges a stranger to call them and VAF's own CLI, terminal app and web interface
-        # import them at nine sites. The same objects as in vaf.core.subagent_ipc, no wrapper.
+        # account's store without a chat and events carry no turn. Exported because
+        # docs/EMBEDDING.md obliges a stranger to call them and VAF's own CLI, terminal app and
+        # web interface import them at nine sites. The same objects as in
+        # vaf.core.subagent_ipc, no wrapper.
         from .core.subagent_ipc import (get_current_turn_id, session_context,
                                         set_current_session_id, set_current_turn_id)
         return {"set_current_session_id": set_current_session_id,

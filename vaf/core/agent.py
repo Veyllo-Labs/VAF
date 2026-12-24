@@ -2309,6 +2309,7 @@ class Agent:
             if self.verbose:
                 print(f"[WARN] Failed to init main persistence: {e}")
             self.main_persistence = None
+            self._folder_store_failed = True    # tried again by _keep_store_with_account
         
         # Determine appropriate context limit
         context_limit = max(self.config.get("n_ctx", 32768), 32768)  # 32768 minimum
@@ -6801,7 +6802,8 @@ class Agent:
                  n_ctx = 128000
                  
         self.prompt_manager = SystemPromptManager(list(self.tools.values()), model_name=self.model_display_name, agent_instance=self, max_tokens=n_ctx)
-                
+        self._keep_store_with_account()
+
         # Build initial prompt (Core + Base Rules)
         # The running model (the vLLM repo under vLLM, else the GGUF) and the current user for
         # the User identity block. build_prompt reads the model's identity from the agent
@@ -6889,16 +6891,44 @@ class Agent:
         chat's (whose plan and tasks the plan gate and the auto-continue read). Every reader
         tolerates None, as after a failed session load."""
         self.main_persistence = None
+        self._folder_store_failed = False
         if getattr(self, "prompt_manager", None) is not None:
             self.prompt_manager.mpm = None
         try:
             from vaf.core.main_persistence import MainPersistenceManager
             self.main_persistence = MainPersistenceManager(
-                session_id=session_id, conversation=conversation)
+                session_id=session_id, conversation=conversation,
+                account=getattr(self, "_current_user_scope_id", None))
             if getattr(self, "prompt_manager", None) is not None:
                 self.prompt_manager.mpm = self.main_persistence
         except Exception:
             pass
+
+    def _keep_store_with_account(self) -> None:
+        """An agent without a chat keeps the working memory of the account it runs for. The
+        store is opened when the agent is built, before anybody said for whom, so it is
+        opened again once that is known: with the prompt, and at the start of a turn for a
+        host that binds the identity later. Fails closed like `_bind_session_persistence`, no
+        store rather than another account's, and tries again at the next call."""
+        store = getattr(self, "main_persistence", None)
+        if store is None:
+            # None is also what a chat whose load failed leaves, and that one stays closed.
+            if not getattr(self, "_folder_store_failed", False):
+                return
+        elif not store.is_of_a_folder:
+            return
+        scope = getattr(self, "_current_user_scope_id", None)
+        if store is None or store.account != ("" if scope is None else str(scope)):
+            try:
+                from vaf.core.main_persistence import MainPersistenceManager
+                store = MainPersistenceManager(account=scope)
+            except Exception:
+                store = None
+            self.main_persistence = store
+            self._folder_store_failed = store is None
+        prompt = getattr(self, "prompt_manager", None)
+        if prompt is not None and (prompt.mpm is None or prompt.mpm.is_of_a_folder):
+            prompt.mpm = store
 
     def load_session_context(self, session_id: str, *, force: bool = False,
                              keep_identity: bool = False):
@@ -11050,6 +11080,7 @@ class Agent:
         # working-memory note firewall and the deterministic grounding rule
         # (self-poisoning guards). Reset per user turn.
         self._turn_ran_progress_tool = False
+        self._keep_store_with_account()
         # The model-health reading of this turn (vaf/core/model_health.py), opened before phase
         # 1 overwrites the stored intent, which holds the person's previous message.
         self._model_health_begin(user_input, skip_input, thinking_mode, raw_user_input)

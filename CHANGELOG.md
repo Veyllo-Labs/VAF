@@ -694,6 +694,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
     old files there.
   - The service deletes the working memory of a chat after 48 idle hours. This now also covers
     chats you use in a terminal, in any folder. The chat itself stays.
+- An automation reads and writes only the working memory of its own account. An application's
+  agents without a stored chat have one per `user_scope`.
 - VAF starts, stops and removes its Docker services only with the compose file of its own
   installation. Before, a compose file in the folder VAF was started in was used instead, so a
   project folder could decide which containers ran and what they could read. If you installed

@@ -264,8 +264,8 @@ def spawn_subagent(
         pass
     # ...and the conversation of its own such a turn runs in, so the child's working-memory
     # tools (a coder's request_clarification) write into that room's store. With neither a
-    # session nor this, they wrote into the store of "no session known", which every
-    # sessionless lane of every account reads.
+    # session nor this, they wrote into the store of "no session known", which the
+    # account's automations read.
     try:
         from vaf.core.subagent_ipc import get_current_conversation_id
         _conversation = None if effective_session else get_current_conversation_id()

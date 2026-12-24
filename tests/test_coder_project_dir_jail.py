@@ -1049,7 +1049,7 @@ def test_the_store_tools_take_no_folder_from_the_model(main_world, monkeypatch, 
     assert out.startswith("✅"), out
     assert not (w.b_proj / ".vaf").exists()
     from vaf.core.main_persistence import MainPersistenceManager
-    store = MainPersistenceManager()
+    store = MainPersistenceManager(account=scope)
     assert store.get_user_intent() == "probe intent"
     assert [t.get("text") for t in store.get_working_memory().get("tasks", [])] == [
         "probe task", "probe task two"]

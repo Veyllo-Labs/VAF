@@ -8,6 +8,7 @@ That folder is whatever the person was standing in, often a repository somebody 
 So nothing below its `.vaf/main` is read, written, encrypted, deleted or created, a link
 there leads nowhere, and a chat has the same goal, plan, tasks and notes from every folder.
 """
+import itertools
 import os
 import stat
 import time
@@ -296,6 +297,183 @@ def test_a_folder_in_the_call_is_refused_not_taken_for_a_chat(lab):
         MainPersistenceManager(str(lab.project))
     with pytest.raises(TypeError):
         MainPersistenceManager.for_current_context(str(lab.project))
+
+
+# ── an agent without a chat works for one account ─────────────────────────────────────────
+
+OTHER_SCOPE = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+
+
+def test_each_account_has_its_own_without_a_chat(lab):
+    """MUTATION: leave the account out of the folder's name - red."""
+    stores = [MainPersistenceManager(account=a) for a in (None, SCOPE, OTHER_SCOPE)]
+    assert len({s.context_dir for s in stores}) == 3
+    assert {s.context_dir.parent for s in stores} == {lab.store / "folders"}
+    assert MainPersistenceManager().context_dir == stores[0].context_dir
+    # A chat and a room belong to an account by themselves: named with one, they stay put.
+    for which in ({"session_id": CHAT}, {"conversation": "room-x.p-0123"}):
+        assert MainPersistenceManager(**which, account=SCOPE).context_dir == \
+            MainPersistenceManager(**which).context_dir
+
+
+@pytest.fixture
+def run_automation(lab, tmp_path):
+    """Runs one automation of an account through the real `run_task`, in the folder every
+    account's automations share, and returns what its model was sent."""
+    import vaf.core.agent as agent_mod
+    from vaf.core import automation
+    from vaf.core.automation import AutomationManager, AutomationTask
+    from vaf.core.lock_manager import LockManager
+    patch = lab.monkeypatch
+    patch.setattr("vaf.memory.rag.turn_memory_context", lambda *a, **k: "")
+    patch.setattr("vaf.core.revocation.account_stands", lambda scope: True)
+    patch.setattr(LockManager, "acquire", lambda lock_id: True)
+    patch.setattr(LockManager, "release", lambda lock_id: None)
+    patch.setattr(automation, "_push_result_to_web_ui", lambda *a, **k: None)
+    patch.setattr(AutomationManager, "_sync_workspace_automation_state", lambda *a, **k: None)
+    patch.setenv("VAF_IN_AUTOMATION", "1")
+    real, tasks, numbers = agent_mod.Agent, tmp_path / "tasks", itertools.count()
+
+    def _run(scope, replies=("Done, the report is written.",), steps=None):
+        task_id, made, ended, prompts = f"0c0e{next(numbers):04d}", [], [], []
+
+        def _make(*args, **kwargs):
+            agent = real(*args, **{**kwargs, "register_signals": False,
+                                   "backend": ScriptedBackend(
+                                       [*replies, *replies[-1:] * 5], aside="no")})
+            patch.setattr(agent, "_try_workflow", lambda *a, **k: None)
+            patch.setattr(agent, "load_model", lambda *a, **k: None)
+            build = agent.init_chat
+
+            def _first_prompt(**kw):
+                build(**kw)
+                prompts.append(agent.history[0]["content"])
+
+            patch.setattr(agent, "init_chat", _first_prompt)
+            made.append(agent)
+            return agent
+
+        with pytest.MonkeyPatch.context() as inner:
+            inner.setattr(agent_mod, "Agent", _make)
+            AutomationManager(storage_dir=str(tasks)).create(AutomationTask(
+                id=task_id, name=f"report {task_id}", prompt="Write the report.",
+                frequency="daily", time="06:00", user_scope_id=scope, workflow_steps=steps or []))
+            manager = AutomationManager(storage_dir=str(tasks))
+            manager.run_task(manager.get(task_id), new_terminal=False, on_outcome=ended.append)
+        assert [outcome.status for outcome in ended] == ["ok"], ended
+        assert made[0].main_persistence.account == (scope or "")
+        # Bound before the prompt is built, not only before the model reads one.
+        assert f"scope_{scope[:8]}" in prompts[0] if scope else "scope_" not in prompts[0]
+        return "\n".join(str(r.messages) for r in made[0].api_backend.requests)
+    return _run
+
+
+NOTE = "ALICE7QNOTE the contract ends in March"
+
+
+@pytest.mark.parametrize("lane", ["prompt", "workflow"])
+def test_an_automation_reads_its_own_accounts_notes_only(run_automation, lane):
+    """MUTATION: leave the account out of the folder's name, or out of what the prompt, the
+    agent or the store tools open - red."""
+    change = {"add_notes": [NOTE]}
+    if lane == "prompt":
+        run_automation(SCOPE, [ScriptedBackend.tool_call("update_working_memory", change),
+                               "Done, the report is written."])
+    else:
+        run_automation(SCOPE, steps=[{"tool": "update_working_memory", "args": change}])
+    other = run_automation(OTHER_SCOPE)
+    assert "<working_memory>" in other and "MAIN AGENT CONTEXT" in other
+    assert NOTE not in other, "another account's automation was sent the note"
+    assert NOTE not in run_automation(None)
+    assert NOTE in run_automation(SCOPE), "the account's own next run has lost it"
+
+
+def test_the_store_follows_an_account_named_after_the_prompt_was_built(lab):
+    """An application may bind the identity late, or another one for the next turn.
+    MUTATION: drop `_keep_store_with_account` from the start of a turn - red."""
+    from vaf.core.identity_binding import Identity, bind_identity
+    MainPersistenceManager(account=SCOPE).update_working_memory(add_notes=[NOTE])
+    agent = _agent(lab.monkeypatch)
+    for scope, sees in ((SCOPE, True), (OTHER_SCOPE, False), (None, False)):
+        bind_identity(agent, Identity(scope=scope, username="u"))
+        before = len(agent.api_backend.requests)
+        agent.chat_step(user_input="Hallo", raw_user_input="Hallo",
+                        stream_callback=lambda t: None)
+        sent = "\n".join(str(r.messages) for r in agent.api_backend.requests[before:])
+        assert (NOTE in sent) is sees, scope
+        assert agent.prompt_manager.mpm is agent.main_persistence
+        assert agent.main_persistence.account == (scope or "")
+
+
+def test_every_door_opens_the_accounts_store(lab):
+    """MUTATION: leave the account out in `SystemPromptManager` or in
+    `_bind_session_persistence` - red."""
+    from vaf.core.identity_binding import Identity, bind_identity
+    from vaf.core.system_prompt import SystemPromptManager
+    agent = _agent(lab.monkeypatch)
+    bind_identity(agent, Identity(scope=SCOPE, username="u"))
+    assert SystemPromptManager([], agent_instance=agent).mpm.account == SCOPE
+    agent._bind_session_persistence(None)
+    assert agent.main_persistence.account == SCOPE
+    assert agent.prompt_manager.mpm is agent.main_persistence
+
+
+def test_an_account_whose_store_cannot_open_gets_nobodys(lab):
+    """...and its own as soon as it opens again. MUTATION: keep the store that was open, or
+    do not try again - red."""
+    from vaf.core.identity_binding import Identity, bind_identity
+    agent = _agent(lab.monkeypatch)
+    bind_identity(agent, Identity(scope=SCOPE, username="u"))
+
+    def _full(self, **kw):
+        raise OSError("no space left on device")
+
+    with pytest.MonkeyPatch.context() as full:
+        full.setattr(MainPersistenceManager, "__init__", _full)
+        for _ in range(2):
+            agent._keep_store_with_account()
+            assert agent.main_persistence is None and agent.prompt_manager.mpm is None
+    # Another account's turn comes first: it gets its own as well.
+    for scope in (OTHER_SCOPE, SCOPE):
+        bind_identity(agent, Identity(scope=scope, username="u"))
+        agent._keep_store_with_account()
+        assert agent.main_persistence.account == scope
+        assert agent.prompt_manager.mpm is agent.main_persistence
+
+
+def test_a_store_that_could_not_open_when_the_agent_was_built_opens_later(lab):
+    """MUTATION: do not mark the failure in `Agent.__init__` - red."""
+    def _full(self, **kw):
+        raise OSError("no space left on device")
+
+    with pytest.MonkeyPatch.context() as full:
+        full.setattr(MainPersistenceManager, "__init__", _full)
+        agent = _agent(lab.monkeypatch)
+        assert agent.main_persistence is None
+    agent._keep_store_with_account()
+    assert agent.main_persistence.is_of_a_folder
+
+
+def test_a_chat_whose_store_did_not_open_gets_no_other(lab):
+    """The binder leaves none, and the next turn does not fill it with the folder's.
+    MUTATION: do not take the mark back in `_bind_session_persistence` - red."""
+    agent = _agent(lab.monkeypatch)
+    agent._folder_store_failed = True
+
+    def _full(self, **kw):
+        raise OSError("no space left on device")
+
+    with pytest.MonkeyPatch.context() as full:
+        full.setattr(MainPersistenceManager, "__init__", _full)
+        agent._bind_session_persistence(CHAT)
+    agent._keep_store_with_account()
+    assert agent.main_persistence is None and agent.prompt_manager.mpm is None
+
+
+def test_the_account_is_not_taken_for_the_task(lab):
+    """MUTATION: leave `user_scope_id` in the arguments of `add_task` - red."""
+    from vaf.tools.context_tools import AddTaskAliasTool
+    assert "No task text was provided" in AddTaskAliasTool().run(user_scope_id=SCOPE)
 
 
 # ── the sweep and the collector work where the store is ───────────────────────────────────

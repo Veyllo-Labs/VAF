@@ -63,7 +63,7 @@ KWARGS_BASELINE = {
     # +user_role/+user_scope_id with the folder rule: the four git tools and the two
     # project notes tools judge the model's base_dir for the caller (tool_work_folder).
     "add_memory":                ("chat", ["user_role", "user_scope_id"]),
-    "add_task":                  ("chat", []),
+    "add_task":                  ("chat", ["user_scope_id"]),
     # +user_role with the file_access declaration: image_path is looked at under the
     # read jail read_file has, which the role resolves for a second admin.
     "analyze_image":             ("chat", ["_agent", "session_id", "user_role", "user_scope_id"]),
@@ -231,7 +231,7 @@ KWARGS_BASELINE = {
     "replace_editor_text":       ("chat", []),
     "reply_mail":                ("chat", ["hold", "hold_session", "user_scope_id", "username"]),
     "report_filename":           ("chat", []),
-    "request_clarification":     ("chat", []),
+    "request_clarification":     ("chat", ["user_scope_id"]),
     "research_agent":            ("chat", []),
     "restore_automation":        ("chat", ["user_role", "user_scope_id"]),
     # +user_scope_id: the run goes into the CALLER's own scratch environment, not one

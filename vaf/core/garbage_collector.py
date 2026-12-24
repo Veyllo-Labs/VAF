@@ -16,8 +16,8 @@ Runs as a daemon thread every gc_interval_hours (default 12).
   agent room's turn): one accumulates per chat and per room and account; deleted by the
   newest-file mtime (gc_max_age_hours), skipping the currently-live one. A room's store is
   kept while its room exists and is not closed, and ages out like a chat's after that.
-  NAMED BOUNDARY: ~/.vaf/main/folders/ is never collected. It holds one small store per folder
-  an agent without a chat was started in, and an age limit would empty the memory of an
+  NAMED BOUNDARY: ~/.vaf/main/folders/ is never collected. It holds one small store per account
+  and folder an agent without a chat was started in, and an age limit would empty the memory of an
   application's agent that is asked once a week.
 Controlled via config: gc_enabled, gc_interval_hours, gc_max_age_hours, thinking_gc_hours,
 security_log_retention_days.

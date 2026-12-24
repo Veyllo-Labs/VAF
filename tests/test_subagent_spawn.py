@@ -109,7 +109,7 @@ def test_a_room_turns_conversation_rides_into_the_child_env(rig, monkeypatch, tm
 
     A room turn runs with no session and in a conversation of its own. Without the key a
     coder child's working-memory tools (request_clarification) wrote into the store of "no
-    session known", which every sessionless lane of every account reads.
+    session known", which the account's automations read.
     """
     import vaf.core.subagent_ipc as ipc_mod
     from vaf.core.main_persistence import MainPersistenceManager

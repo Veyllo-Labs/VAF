@@ -9,11 +9,11 @@ Two properties this endpoint got wrong and now enforces, both worth stating
 because they look like details and are not:
 
 **It answers for the session the caller names, and for nothing else.** The
-working memory is stored per session (`~/.vaf/main/sessions/<id>/`), and lanes that
-have no session share one store per start folder - scheduled automations declare
-exactly that. Resolving the session from process state inside an HTTP request
-always found "no session", so the panel served that shared store: a chat displayed a scheduled automation's goal beside an unrelated
-lane's plan. A request-scoped view must be built from the request, never from
+working memory is stored per session (`~/.vaf/main/sessions/<id>/`), and a lane that
+has no session, such as a scheduled automation, uses its account's store for the
+start folder. Resolving the session from process state inside an HTTP request
+always finds "no session", so the panel would show an automation's goal and plan
+beside a chat they have nothing to do with. A request-scoped view must be built from the request, never from
 whatever the process last did.
 
 **It checks who is asking.** The route was mounted with no auth dependency at

@@ -112,9 +112,9 @@ separate, under `~/.vaf/main/sessions/<folder>/`, where the folder is the
 session id when it is a plain name and `_` plus 40 hex digits otherwise (find it with
 `python -I -c "from vaf.core.main_persistence import MainPersistenceManager as M; print(M._safe_session_dir('<id>'))"`; an agent room's turn:
 `~/.vaf/main/conversations/<room_id>.<peer_id>/`; without a chat or a room,
-such as an automation: `~/.vaf/main/folders/<hash of the start folder>/`; run in that folder,
-`python -I -c "from vaf.core.main_persistence import MainPersistenceManager as M; print(M().context_dir)"`
-prints it (`-I` keeps Python from loading modules out of that folder)). Sub-agent
+such as an automation: `~/.vaf/main/folders/<hash of the start folder and the account>/`; run in that folder,
+`python -I -c "from vaf.core.main_persistence import MainPersistenceManager as M; print(M(account='<scope id>').context_dir)"`
+prints it (`-I` keeps Python from loading modules out of that folder), without `account=` for an agent that names none). Sub-agent
 IPC state (pending/completed tasks) is under `~/.vaf/subagent_queue/`, task
 instructions in its `task_payloads/*.txt`. Both go through the same at-rest
 encryption as the session files, so read them with

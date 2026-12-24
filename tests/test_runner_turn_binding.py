@@ -23,7 +23,7 @@ MUTATIONS, each turns the named tests red:
 - skip `init_chat` in an own conversation -> test_room_turn_carries_nothing_of_the_last_chat;
 - drop `set_current_conversation_id` from `bind_turn`, or read the session alone in the
   working-memory tools -> test_room_working_memory_is_per_room_and_account (the note went to
-  the store of "no session known", which every sessionless lane of every account reads);
+  the store of "no session known", which the account's automations read);
 - bind the room's source from the agent instead of "web" -> test_room_tools_see_no_chat;
 - the drain's role always None or always "admin", or its source from the agent
   -> test_the_drain_runs_as_the_chats_owner;
@@ -311,9 +311,10 @@ def test_room_working_memory_is_per_room_and_account(world):
     chat = _queue_turn(agent, _task(OWNER_SESSION, OWNER, "Wann endet der Vertrag?"))
     assert "OWNER7QNOTE" in "\n".join(chat.texts)
     assert note not in "\n".join(chat.texts), "the room's note reached the owner's chat"
-    shared = MainPersistenceManager(session_id=None).get_working_memory()
-    assert note not in json.dumps(shared), (
-        "the room's note went to the store every sessionless lane reads")
+    for account in (None, OWNER_SCOPE, BOB_SCOPE):
+        store = MainPersistenceManager(account=account).get_working_memory()
+        assert note not in json.dumps(store), (
+            "the room's note went to a store the lanes without a chat read")
 
 
 def test_room_tools_see_no_chat(world):

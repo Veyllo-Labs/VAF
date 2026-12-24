@@ -2633,13 +2633,14 @@ vaf automation delete <id>   # Delete task
                 # Initialize agent to get tools
                 agent = Agent(verbose=False, run_kind="automation")
                 agent.load_model()
+                # User isolation: the run adopts the task owner's scope and account name, before
+                # the prompt is built from them.
+                bind_identity(agent, resolve_scope_identity(task.user_scope_id))
                 agent.init_chat()
                 # Background run: this agent must stay SILENT — its tool_update emits must never broadcast
                 # into a live user's chat (a scheduled automation has no own web session, so the global
                 # session fallback would otherwise route its tool bubbles to whoever is the active web user).
                 agent._background_run = True
-                # User isolation: the run adopts the task owner's scope and account name.
-                bind_identity(agent, resolve_scope_identity(task.user_scope_id))
 
                 # Get all available tools
                 all_tools = {**agent.tools}
@@ -2822,6 +2823,9 @@ vaf automation delete <id>   # Delete task
                     bind_turn(agent, _room_trigger_binding(task, trigger))
                     _room_bound_agent = agent
                 else:
+                    # So the prompt, the working memory and the calendar and create_automation
+                    # tools use the task's account. The room's turn is bound to it already.
+                    bind_identity(agent, resolve_scope_identity(task.user_scope_id))
                     agent.init_chat()
                 # RUNAWAY GUARD: a prompt-based automation fallback must NOT recursively spawn workflows or
                 # more automations — that is what flooded /api/subagent/stream and required a process kill.
@@ -2837,10 +2841,6 @@ vaf automation delete <id>   # Delete task
                 # chat (no own web session -> the global session fallback would route tool bubbles to the
                 # active web user; observed as an automation leaking into a LAN client's chat).
                 agent._background_run = True
-                # So calendar and create_automation tools use the correct user (same scope as this task).
-                # A room-triggered run is already bound to it, with the room's markers.
-                if trigger is None:
-                    bind_identity(agent, resolve_scope_identity(task.user_scope_id))
 
                 # Tell the agent it is the same agent, just running an automation in the background.
                 if os.environ.get("VAF_IN_AUTOMATION", "").strip() in ("1", "true", "yes"):

@@ -141,9 +141,11 @@ class SystemPromptManager:
         # <working_memory>/<team_state>/<user_intent> belong to THIS chat, not a shared global
         # store. The agent also re-points this on session switch (_bind_session_persistence).
         # A turn in a conversation of its own (an agent room's) names that conversation
-        # instead; the same rule the working-memory tools write with.
+        # instead; the same rule the working-memory tools write with. Without either it is the
+        # store of the account the agent runs for.
         try:
-            self.mpm = MainPersistenceManager.for_current_context()
+            self.mpm = MainPersistenceManager.for_current_context(
+                account=getattr(agent_instance, "_current_user_scope_id", None))
         except Exception:
             self.mpm = None
         

@@ -19,17 +19,18 @@ from vaf.core.bounded_run import run_coroutine_on_new_loop as _run_async_in_new_
 from vaf.core.main_persistence import MainPersistenceManager
 
 
-def _current_store() -> MainPersistenceManager:
+def _current_store(account) -> MainPersistenceManager:
     """The store the persistence writes land in: the chat this context serves, else the
     conversation of its own an agent room's turn declares (`MainPersistenceManager.
     for_current_context`, the rule the system prompt reads with), so a note goes where the
     next prompt looks and never into the shared global store by accident. Sub-agents inherit
     the parent's chat via VAF_SESSION_ID, or its room conversation via VAF_CONVERSATION_ID.
-    Neither -> the store of the folder VAF was started in.
+    Neither -> the store ``account`` has in the folder VAF was started in. It is the
+    ``user_scope_id`` the dispatcher assigned to the call, never a value the model wrote.
 
     Where the stores lie is `main_persistence.store_dir`'s answer and no caller's, so a
     folder in the call's arguments (a model once wrote ``base_dir``) reaches nothing."""
-    return MainPersistenceManager.for_current_context()
+    return MainPersistenceManager.for_current_context(account=account)
 
 class UpdateIntentTool(BaseTool):
     """
@@ -75,7 +76,7 @@ class UpdateIntentTool(BaseTool):
             return "Noted (intent not changed: a background run does not modify the main chat's user intent)."
 
         try:
-            mpm = _current_store()
+            mpm = _current_store(kwargs.get("user_scope_id"))
             mpm.update_user_intent(intent)
             return "✅ User Intent updated successfully."
         except Exception as e:
@@ -173,7 +174,7 @@ class UpdateWorkingMemoryTool(BaseTool):
         mark_all_done = bool(mark_all_done)
 
         try:
-            mpm = _current_store()
+            mpm = _current_store(kwargs.get("user_scope_id"))
             pre_tasks = mpm.get_working_memory().get("tasks", [])
 
             # Overwrite guard: replacing the whole task list (tasks=[...]) while steps are still
@@ -326,6 +327,7 @@ class AddTaskAliasTool(BaseTool):
     """
     name = "add_task"
     category    = "context"
+    identity_kwargs = ("user_scope_id",)
     permission_level = "system"
     side_effect_class = "reversible"
     description = (
@@ -349,6 +351,7 @@ class AddTaskAliasTool(BaseTool):
     }
 
     def run(self, **kwargs) -> str:
+        account = kwargs.pop("user_scope_id", None)     # not a text the search below may find
         task_text = (
             kwargs.get("task") or
             kwargs.get("text") or
@@ -362,7 +365,7 @@ class AddTaskAliasTool(BaseTool):
                 "No task text was provided, so nothing was saved."
             )
         try:
-            mpm = _current_store()
+            mpm = _current_store(account)
             mpm.update_working_memory(add_task=task_text.strip())
             return (
                 f"✅ Task added: \"{task_text.strip()}\"\n\n"
@@ -385,6 +388,7 @@ class RequestClarificationTool(BaseTool):
     """
     name = "request_clarification"
     category    = "context"
+    identity_kwargs = ("user_scope_id",)
     permission_level = "system"
     side_effect_class = "reversible"
     description = "Signal a blocker and ask the Main Agent/User for clarification."
@@ -423,7 +427,7 @@ class RequestClarificationTool(BaseTool):
             return "Error: Question and Task ID are required."
         
         try:
-            mpm = _current_store()
+            mpm = _current_store(kwargs.get("user_scope_id"))
             mpm.update_subagent_status(
                 task_id=task_id,
                 agent_type=agent_type,

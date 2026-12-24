@@ -197,7 +197,7 @@ STORES: Tuple[Store, ...] = (
     # The files directly in it are an earlier layout's; nothing reads them, and they are
     # working memory all the same.
     _s("vaf", "main", RUNTIME, "vaf/core/main_persistence.py",
-       "the working memory of the chats, the agent rooms and the start folders",
+       "the working memory of the chats, the agent rooms, and per account and start folder",
        sealed=("main/*.json", "main/*.md", "main/sessions/*/*", "main/conversations/*/*",
                "main/folders/*/*")),
     _s("vaf", "backup_schedule.json", RUNTIME, "vaf/core/backup_schedule.py",

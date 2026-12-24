@@ -12,7 +12,9 @@ in none of the texts such a failure is narrated, logged or answered with.
 MUTATIONS, each turns the named test red:
 - `return len(answer) > 0` for the verdict -> test_a_rejected_key_is_rejected,
   test_an_answer_is_an_answer[empty];
-- judge 401 and 403 only -> test_a_rejected_key_is_rejected[google-400];
+- judge 401 only -> test_a_rejected_key_is_rejected[google-400];
+- take every 403 for a rejected key -> test_a_403_is_no_verdict_on_the_key;
+- ask for the configured model always -> test_the_check_asks_for_the_given_model;
 - one verdict for every failure -> test_a_failure_that_says_nothing_against_the_key;
 - leave failover on -> test_no_backup_answers_for_the_provider;
 - send a key no header can carry -> test_a_key_no_request_can_carry_is_not_sent;
@@ -40,12 +42,13 @@ _GOOGLE_STATUS = {400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISS
 def provider_server(tmp_path, monkeypatch):
     """Every provider's address is this server, which answers `body` with `status` and counts the
     requests; `anthropic`, when set, is what that provider alone answers."""
-    state = SimpleNamespace(status=200, body={}, anthropic=None, seen=0)
+    state = SimpleNamespace(status=200, body={}, anthropic=None, seen=0, models=[])
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             state.seen += 1
-            self.rfile.read(int(self.headers.get("content-length") or 0))
+            asked = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)))
+            state.models.append(asked.get("model"))
             backup = state.anthropic if self.path.endswith("/messages") else None
             body = json.dumps(backup or state.body).encode()
             self.send_response(200 if backup else state.status)
@@ -128,8 +131,8 @@ def test_an_answer_is_an_answer(provider_server, provider, kind):
 
 
 @pytest.mark.parametrize("provider, status, reason",
-                         [(p, s, "invalid") for p in PROVIDERS for s in (401, 403)]
-                         + [("google", 400, "API_KEY_INVALID")])
+                         [(p, 401, "invalid") for p in PROVIDERS]
+                         + [("google", 400, "API_KEY_INVALID"), ("google", 403, "API_KEY_INVALID")])
 def test_a_rejected_key_is_rejected(provider_server, provider, status, reason):
     provider_server.status = status
     provider_server.body = _error(provider, status, "Incorrect API key provided", reason)
@@ -139,6 +142,35 @@ def test_a_rejected_key_is_rejected(provider_server, provider, status, reason):
     result = provider_switch.switch_provider(provider, new_key=KEY)
     assert (result.status, result.code) == ("refused", "key_unverified")
     assert Config.get("provider") == before
+
+
+@pytest.mark.parametrize("message, verdict", [
+    ("Project `p` does not have access to model `m`", "unknown_model"),
+    ("Country, region, or territory not supported", "forbidden"),
+    ("Key limit exceeded (total limit)", "forbidden"),
+    ("Generative Language API has not been used in this project or it is disabled", "forbidden")])
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_403_is_no_verdict_on_the_key(provider_server, provider, message, verdict):
+    """A right key meets one too. A model it may not use is said as that; any other reason leaves
+    the provider unchanged, with a sentence that does not blame the key."""
+    provider_server.status, provider_server.body = 403, _error(provider, 403, message)
+    assert APIBackendManager.check_connection(provider) == verdict
+    result = provider_switch.switch_provider(provider, new_key=KEY)
+    if verdict == "unknown_model":
+        assert result.status == "done" and "does not offer the model" in result.note
+    else:
+        assert result.code == "key_unverified" and "Check the key" not in result.text
+
+
+def test_the_check_asks_for_the_given_model(provider_server):
+    provider_server.body = _answer("openai", "text")
+    Config.set("api_model_openai", "gpt-stored")
+    for model in ("gpt-picked", ""):
+        assert APIBackendManager.check_connection("openai", model) == "ok"
+    assert provider_server.models == ["gpt-picked", "gpt-stored"]
+    # The switch hands on the picked one: the key may be meant for that model alone.
+    assert provider_switch.switch_provider("openai", "gpt-new", new_key=KEY).status == "done"
+    assert provider_server.models[2:] == ["gpt-new"]
 
 
 @pytest.mark.parametrize("status, message, verdict", [
@@ -220,6 +252,20 @@ def test_the_key_is_in_no_text_about_the_failure(provider_server, monkeypatch, p
     assert [i for i, text in enumerate(texts) if key in text or json.dumps(key)[1:-1] in text
             or repr(key)[1:-1] in text] == []
     assert all("[API key]" in text for text in texts)
+
+
+def test_the_speech_lanes_log_hides_the_key(monkeypatch):
+    """Before it is cut: the key stands across the 200th character. MUTATIONS: log the raw
+    detail; cut first - red."""
+    from vaf.core import speech_api
+    said = []
+    monkeypatch.setattr(speech_api._log, "warning", lambda text, *a: said.append(text % a))
+    monkeypatch.setattr(speech_api, "_domain_log", said.append)
+    Config.set_api_key("openai", KEY)
+    speech_api._warn_api("openai", "TTS", SimpleNamespace(
+        status_code=401, json=lambda: {"error": "x" * 190 + KEY}))
+    assert len(said) == 2 and [i for i, text in enumerate(said) if KEY[:8] in text] == []
+    assert all("HTTP 401 xxx" in text for text in said)
 
 
 def test_the_local_servers_stand_in_key_is_no_secret():

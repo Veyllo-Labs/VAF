@@ -385,18 +385,15 @@ class BaseAIProvider(ABC):
 
     def _failed(self, e: Exception) -> str:
         """The one way a provider reports a failed request: narrated, logged and returned as the
-        `[API Error from ...]` text the stream carries in place of an answer. The key is hidden
-        in all three, in every form it can take in a JSON body: a provider or a proxy may
-        repeat what it was sent, and the text reaches the transcript and the logs."""
+        `[API Error from ...]` text the stream carries in place of an answer, with the key
+        hidden in all three (`api_keys.hide_key`)."""
+        from vaf.core.api_keys import hide_key
         from vaf.core.provider_registry import get_spec
         text = str(e)
         self.last_failure = self._failure_verdict(e, text)
         spec = get_spec(self.provider_name)
         if spec is None or spec.needs_api_key:      # the local server's stand-in key is no secret
-            from vaf.core.forget_secrets import scrub_text, usable
-            key = str(self.api_key or "")
-            for form in (key, repr(key)[1:-1]):     # the SDKs print an error body as a dict
-                text = scrub_text(text, usable({"API key": form}))
+            text = hide_key(text, self.api_key)
         UI.error(f"{self.provider_name.upper()} Provider Error: {text}")
         try:
             from vaf.core.log_helper import append_domain_log
@@ -406,14 +403,19 @@ class BaseAIProvider(ABC):
         return f"[API Error from {self.provider_name}: {text}]"
 
     def _failure_verdict(self, e: Exception, text: str) -> str:
-        """What this failure means for `check_connection`: rejected, no_credit, rate_limited,
-        unknown_model, unreachable or failed. The HTTP status decides where there is one
+        """What this failure means for `check_connection`: rejected, forbidden, no_credit,
+        rate_limited, unknown_model, unreachable or failed. A 403 is no verdict on the key by
+        itself: providers also send it for a model the account may not use, a region, a used-up
+        limit or an API that is switched off. The HTTP status decides where there is one
         (openai and anthropic carry it as `status_code`, google-genai as `code`); the provider's
         words only separate what several of them send under one status."""
         from vaf.core.api_keys import key_rejected
         status = next((v for v in (getattr(e, name, None) for name in ("status_code", "code"))
                        if isinstance(v, int)), 0)
         low = text.lower()
+        if status == 403 and "API_KEY_INVALID" not in text:
+            return "unknown_model" if any(w in low for w in (
+                "model_not_found", "access to model", "access to the model")) else "forbidden"
         if key_rejected(status, text):
             return "rejected"
         if status == 402 or (400 <= status < 500 and any(w in low for w in (
@@ -2289,13 +2291,15 @@ class APIBackendManager:
         return []
 
     @staticmethod
-    def check_connection(provider: str) -> str:
-        """What one short completion with the STORED key says about ``provider``:
+    def check_connection(provider: str, model: str = "") -> str:
+        """What one short completion with the STORED key, on ``model`` (else the configured one),
+        says about ``provider``:
 
         - ``ok``: it answered. Judged by the absence of a failure, never by the text: with five
           tokens a reasoning model answers nothing at all, or its reasoning only;
-        - ``rejected``: the provider refuses this key (``api_keys.key_rejected``), or the key
-          holds a character no request can carry, which is not sent;
+        - ``rejected``: the provider refuses this key (a 401, or Google's 400 for a bad key), or
+          the key holds a character no request can carry, which is not sent;
+        - ``forbidden``: a 403 that names no model. The key may be right;
         - ``no_credit``, ``rate_limited``, ``unknown_model``, ``unreachable`` (no connection, a
           timeout, a 5xx), ``failed`` (anything else): the request failed and says nothing
           against the key;
@@ -2311,7 +2315,8 @@ class APIBackendManager:
             return "rejected"
         try:
             answer = "".join(mgr.chat_completion([{"role": "user", "content": "hi"}],
-                                                 max_tokens=5, stream=False))
+                                                 max_tokens=5, stream=False,
+                                                 model=model or None))
         except Exception:
             logger.warning("connection check of %s failed", provider, exc_info=True)
             return "failed"

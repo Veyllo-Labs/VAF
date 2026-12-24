@@ -19,7 +19,9 @@ The order, and why:
    ``api`` inference profile with the profile's own sentence.
 2. An API provider needs a key. A typed key is stored first, then checked with one
    real request (``verify``, ``check_key`` by default). A key the provider REJECTS is
-   kept, so it can be looked at and replaced, and the provider stays where it was. A
+   kept, so it can be looked at and replaced, and the provider stays where it was; so it
+   does when the provider refuses the request with this key for a reason of its own (a
+   403: a region, a limit), and the text then does not blame the key. A
    request that failed for another reason (no connection, a rate limit, no credit, an
    unknown model) says nothing against the key: the switch goes on and the result's
    ``note`` says what happened. Without a typed key nothing is checked: re-testing a
@@ -71,13 +73,14 @@ CHECKING_KEY_NOTE = "Checking the API key ..."
 
 # The verdicts of ``check_key`` that refuse the switch; plain False is one too. Every other
 # one but ``ok`` becomes the result's ``note``.
-_REFUSED_KEY = (False, "rejected", "no_backend")
+_REFUSED_KEY = (False, "rejected", "no_backend", "forbidden")
 _KEY_NOTES = {
     "unreachable": "The API key could not be checked: {label} could not be reached.",
     "rate_limited": "The API key could not be checked: {label} takes no more requests right now.",
     "failed": "The API key could not be checked: the test request to {label} ended in an error.",
     "no_credit": "{label} says that the account has no credit left. Messages fail until you add some.",
-    "unknown_model": "{label} does not offer the model {model}. Choose another model.",
+    "unknown_model": "{label} does not offer the model {model} for this key. Choose another "
+                     "model.",
 }
 
 
@@ -102,22 +105,14 @@ class ProviderSwitch:
     note: str = ""
 
 
-def check_key(provider: str) -> str:
-    """One real request against ``provider`` with its stored key; the verdict of
-    ``APIBackendManager.check_connection``.
+def check_key(provider: str, model: str = "") -> str:
+    """One real request against ``provider`` with its stored key, on ``model``; the verdict
+    of ``APIBackendManager.check_connection``.
 
     It performs a chat completion, so a UI calls it off its own thread.
     """
     from vaf.core.api_backend import APIBackendManager
-    return APIBackendManager.check_connection(provider)
-
-
-def _key_note(verdict: Any, provider: str, chosen: str) -> str:
-    if verdict == "unknown_model" and chosen:
-        return ""               # the check asked for the model before this choice
-    from vaf.core.config import Config
-    model = Config.get(f"api_model_{provider}", "") or Config.get_default_model(provider)
-    return _KEY_NOTES.get(verdict, "").format(label=_label(provider), model=model)
+    return APIBackendManager.check_connection(provider, model)
 
 
 def _label(provider: str) -> str:
@@ -143,13 +138,14 @@ def _reload_live_agents() -> int:
 
 
 def switch_provider(provider: str, model: str = "", *, new_key: str = "",
-                    verify: Optional[Callable[[str], Any]] = check_key,
+                    verify: Optional[Callable[[str, str], Any]] = check_key,
                     before_write: Optional[Callable[[], str]] = None) -> ProviderSwitch:
     """Make ``provider`` the main provider (and ``model`` its API model), then move the
     live agents of this process onto it. See the module docstring for the order.
 
-    ``new_key`` is a key the person just typed: stored, then checked with ``verify`` (a
-    verdict of ``check_key``, or a plain bool; None skips the check). ``before_write``
+    ``new_key`` is a key the person just typed: stored, then checked with ``verify``, which
+    is given the provider and the model the switch leads to (a verdict of ``check_key``, or a
+    plain bool; None skips the check). ``before_write``
     returns why nothing may be written now, or "". ``model`` is ignored for ``local``,
     whose model is the engine's (``model`` / ``vllm_model``).
     """
@@ -187,12 +183,20 @@ def switch_provider(provider: str, model: str = "", *, new_key: str = "",
                             f"There is no API key for {label}, so the provider was not "
                             f"changed. Add the key in vaf settings first.", name)
         if typed and verify is not None:
-            verdict = verify(name)
+            # The model the switch leads to, read once: what is asked for and what the note names.
+            asked = (chosen or str(Config.get(f"api_model_{name}", "") or "")
+                     or Config.get_default_model(name))
+            verdict = verify(name, asked)
+            if verdict == "forbidden":
+                return _refused("key_unverified",
+                                f"The API key for {label} was saved, but {label} refused the "
+                                f"request with it, so the provider was not changed. The reason "
+                                f"it gave stands above.", name)
             if verdict in _REFUSED_KEY:
                 return _refused("key_unverified",
                                 f"The API key for {label} was saved but did not verify, so the "
                                 f"provider was not changed. Check the key and try again.", name)
-            note = _key_note(verdict, name, chosen)
+            note = _KEY_NOTES.get(verdict, "").format(label=label, model=asked)
 
     busy = before_write() if before_write is not None else ""
     if busy:

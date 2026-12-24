@@ -64,7 +64,7 @@ class _Rig:
         monkeypatch.setattr(config_mod.Config, "set_api_key",
                             classmethod(lambda cls, p, k: self.keys_set.append((p, k))))
 
-        def _verify(provider):
+        def _verify(provider, model):
             self.verified.append(provider)
             self.verify_thread.append(threading.current_thread())
             return verifies

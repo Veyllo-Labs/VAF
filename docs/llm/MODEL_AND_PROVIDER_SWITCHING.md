@@ -41,8 +41,9 @@ provider`. In this order it:
    `local` under the `api` inference profile with the profile's sentence;
 2. refuses an API provider without a key, or with a stored key that cannot be read; a key
    typed in that moment is stored first and checked with one real request
-   (`APIBackendManager.check_connection`). A key the provider rejects (401, 403, Google's 400
-   for a bad key) is kept while the provider stays. A request that failed for another reason
+   (`APIBackendManager.check_connection`) for the model the switch leads to. A key the provider
+   rejects (401, Google's 400 for a bad key) is kept while the provider stays, and so is one
+   whose request it refuses with a 403 that names no model. A request that failed for another reason
    says nothing against the key: the switch goes on, and the result's `note` says what
    happened (table below). A stored key is not re-tested;
 3. asks the caller once more whether it may write (`before_write`: the attached terminal
@@ -54,9 +55,10 @@ provider`. In this order it:
 |---|---|---|
 | An answer, also an empty one or reasoning only (the check asks for five tokens) | switched | the confirmation |
 | The provider rejects the key | not switched | "... was saved but did not verify, so the provider was not changed. Check the key and try again." |
+| A 403 that names no model (a region, a limit, an API that is switched off) | not switched | "... was saved, but ... refused the request with it, so the provider was not changed. The reason it gave stands above." |
 | No connection, a timeout, a server error | switched | "The API key could not be checked: ... could not be reached." |
 | No credit | switched | "... says that the account has no credit left. Messages fail until you add some." |
-| The configured model is unknown there | switched | "... does not offer the model ... Choose another model." |
+| The model is unknown there, or the account may not use it | switched | "... does not offer the model ... for this key. Choose another model." |
 | A rate limit, any other error | switched | "The API key could not be checked: ..." |
 
 A refusal writes no config key (a typed key that was rejected stays in the key store),

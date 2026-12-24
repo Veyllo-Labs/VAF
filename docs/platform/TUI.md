@@ -765,7 +765,9 @@ What it can change is decided by where a key is READ, not by how it looks:
   answers are distinct on purpose - a typed key, empty for "keep the stored one", escape
   for "change nothing". A typed key is stored and then checked with one real request
   before the provider moves ("Checking the API key ..."). A key the provider rejects is kept
-  while the provider stays put. A check that failed for another reason (no connection, a
+  while the provider stays put, and so is one whose request the provider refuses for a reason
+  of its own (a region, a limit); the note then does not blame the key. The check asks for the
+  model the switch leads to. A check that failed for another reason (no connection, a
   rate limit, no credit, an unknown model) says nothing against the key: the provider
   moves, and a note says what happened. The check
   runs on the agent lane, never on the UI thread, and the key value never reaches a

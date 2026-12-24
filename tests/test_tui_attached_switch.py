@@ -50,10 +50,11 @@ def config_file(tmp_path, monkeypatch):
 def key_check(monkeypatch):
     """The request that checks a typed key: recorded and answered here, never sent."""
     from vaf.core import provider_switch
-    state = SimpleNamespace(asked=[], answer="ok", during=lambda: None)
+    state = SimpleNamespace(asked=[], models=[], answer="ok", during=lambda: None)
 
-    def check(provider):
+    def check(provider, model):
         state.asked.append(provider)
+        state.models.append(model)
         state.during()
         return state.answer
     monkeypatch.setattr(provider_switch, "check_key", check)
@@ -199,13 +200,14 @@ def test_a_failed_key_check_sends_nothing(boot, key_check):  # noqa: F811
 
 
 def test_a_check_that_settles_nothing_is_said(boot, key_check):  # noqa: F811
-    """No network, no credit: the switch goes on, with the reason. MUTATION: drop the note -
-    red."""
+    """No network, no credit: the switch goes on, with the reason. MUTATION: drop the note; do
+    not hand on the picked model - red."""
     key_check.answer = "unreachable"
     bridge, events = boot.run(CHAT)
     _start(bridge)
-    bridge.apply_provider_change("openai", new_key=KEY)
+    bridge.apply_provider_change("openai", "gpt-picked", new_key=KEY)
     assert _until(lambda: _said(events, "from the next message on"))
+    assert key_check.models == ["gpt-picked"]
     assert events.of("event_note") == [
         ("Provider", "The API key could not be checked: OpenAI could not be reached.", "warning")]
 
@@ -481,16 +483,24 @@ def test_foreign_downloads_stay_silent(boot, target):  # noqa: F811
         _progress("owner/one"), {"type": "model_download_done", "success": True}]) == []
 
 
-def test_no_download_is_awaited_after_a_switch_the_service_did_not_take(  # noqa: F811
-        boot, missing):
-    """MUTATION: keep the awaited model - red."""
+@pytest.mark.parametrize("answer", ["error", "none"])
+def test_a_download_after_a_switch_the_service_did_not_confirm(  # noqa: F811
+        boot, missing, monkeypatch, answer):
+    """Refused, no download follows from it; unanswered, the service may still read `local` from
+    the file and download the model, which is named. MUTATIONS: keep the awaited model after an
+    error; drop it after no answer - red."""
     missing.name = GGUF
-    boot.service.save_error = "disk full"
+    if answer == "error":
+        boot.service.save_error = "disk full"
+    else:
+        monkeypatch.setattr(sb, "SAVE_TIMEOUT_S", 0.05)
+        boot.service.silent.add("save_config")
     bridge, events = boot.run(CHAT)
     _start(bridge)
     bridge.apply_provider_change("local", ask=False)
     assert _until(lambda: events.of("event_note")) and _switched(bridge)
-    assert _download_notes(bridge, events, [_progress("owner/one")]) == []
+    assert len(_download_notes(bridge, events, [_progress("owner/one")])) == (
+        0 if answer == "error" else 1)
 
 
 # ── the service's answer ────────────────────────────────────────────────────────────

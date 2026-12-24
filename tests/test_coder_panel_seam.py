@@ -555,6 +555,45 @@ _INTERLEAVED_ANSWER = [{
 }]
 
 
+@pytest.mark.parametrize("status, body", [
+    (401, "Incorrect API key provided: {key}"),
+    (401, "x" * 190 + "{key}"),                         # across the cut of the panel's line
+    (401, "x" * 590 + "{key}"),                         # and of the event log's body
+    (429, "Rate limit reached for {key}"),
+    (429, "x" * 290 + "{key}"),
+    (400, "This model's maximum context length is exceeded, {key}")])
+def test_a_refusal_shows_logs_and_returns_no_key(rig, monkeypatch, tmp_path, status, body):
+    """A provider, or a proxy before it, may repeat the key it was sent. MUTATIONS: use the raw
+    body for the panel, the event log or the result; cut it before the key is hidden - red."""
+    from vaf.core.config import Config
+    key = "sk-synthetic-coder-0001"
+    real = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, k, d=None: 0 if k == "api_rate_limit_wait_max" else real(cls, k, d)))
+    monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, p: key))
+    monkeypatch.setenv("VAF_PROVIDER", "openai")
+    # The run waits a second between two compressions; nothing here depends on it.
+    monkeypatch.setattr(coder, "time", SimpleNamespace(
+        **{**{n: getattr(coder.time, n) for n in dir(coder.time) if not n.startswith("_")},
+           "sleep": lambda _s: None}))
+    text = body.format(key=key)
+    sent = []
+
+    def _post(url, *a, **k):
+        sent.append(k["headers"]["Authorization"])
+        return SimpleNamespace(status_code=status, text=text, headers={},
+                               json=lambda: {"error": {"message": text}})
+    monkeypatch.setattr(coder.requests, "post", _post)
+    result = rig.run(**rig.task)
+    assert sent and set(sent) == {f"Bearer {key}"}
+    logs = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "debug").rglob("*")
+                   if p.is_file())
+    assert "llm_request_failed" in logs and "Error" in result
+    # Without the values, so a failure of this test prints no key.
+    assert [name for name, shown in (("panel", json.dumps(rig.events)), ("result", result),
+                                     ("logs", logs)) if key[:9] in shown] == []
+
+
 def test_a_line_broken_by_reasoning_is_answered_once(rig):
     """Content, reasoning, content inside one unfinished line. The answer has the line once;
     the code before the seam sent it back twice.

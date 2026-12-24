@@ -357,7 +357,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   check fails for another reason (no connection, no credit, an unknown model), VAF switches and
   says which one it was. A correct key is no longer refused because the model's short test answer
   was empty.
-- An API key that a provider repeats in an error message is hidden in the chat and in the logs.
+- An API key that a provider repeats in an error message is hidden in the chat, in the coder's
+  output and in the logs.
 - The terminal app no longer ends when the stored API keys cannot be read; it says so.
 - Saving in the browser's Settings no longer brings back a provider that was changed in a
   terminal or another window before Settings was opened.

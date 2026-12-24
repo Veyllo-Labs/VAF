@@ -4018,6 +4018,7 @@ Thumbs.db
         # _llm_chat_url goes through send_gated, which holds while the window is closed
         # and feeds each answer back. None in local mode and for every provider without
         # request-limit headers, and send_gated then just sends.
+        from vaf.core.api_keys import hide_key
         from vaf.core.rate_limit_gate import RateLimitHeld, rate_limit_gate, send_gated
         _rate_gate = rate_limit_gate(_provider, _llm_api_key) if _is_api_mode else None
         _rate_budget = max(0.0, float(Config.get("api_rate_limit_wait_max", 60) or 0))
@@ -6877,6 +6878,15 @@ Task {task_idx + 1}: {current_task}
                             f"{_held.seconds:.0f}s, past the {_rate_budget:.0f}s budget; "
                             "nothing was sent.")
                 
+                # What a refusal said, for the panel, the event log and the result: without the
+                # key, which a provider or a proxy may repeat. Read before anything is cut.
+                _refusal = ""
+                if stream_response.status_code != 200:
+                    try:
+                        _refusal = hide_key(stream_response.text or "", _llm_api_key)
+                    except Exception:
+                        pass
+
                 # Show request status immediately
                 if stream_response.status_code == 200:
                     append_with_context(f"[OK] Request successful (Status: {stream_response.status_code}) - Streaming response...")
@@ -6887,11 +6897,7 @@ Task {task_idx + 1}: {current_task}
                     # about which parameter the provider rejected: a live run spent
                     # 67 loops on one 400 whose text was never written down anywhere,
                     # so the artifact could not answer the only question asked of it.
-                    _err_body = ""
-                    try:
-                        _err_body = stream_response.text[:600]
-                    except Exception:
-                        pass
+                    _err_body = _refusal[:600]
                     append_with_context(
                         f"[WARN] Request returned status {stream_response.status_code}: {_err_body[:200]}")
                     _trace(f"LLM request failed ({stream_response.status_code})")
@@ -6907,7 +6913,8 @@ Task {task_idx + 1}: {current_task}
                 if stream_response.status_code == 400:
                     try:
                         error_data = stream_response.json()
-                        error_msg = str(error_data) # Convert full JSON to string to search
+                        # Convert full JSON to string to search
+                        error_msg = hide_key(str(error_data), _llm_api_key)
 
                         # A model family released after the seed table was written can
                         # refuse function tools unless reasoning_effort is "none". Record
@@ -7043,7 +7050,7 @@ Task {task_idx + 1}: {current_task}
                             f"({loop.rate_limit_waited:.0f}s/{_rl_budget:.0f}s used)")
                         time.sleep(_wait)
                         continue
-                    _rl_text = (stream_response.text or "")[:300]
+                    _rl_text = _refusal[:300]
                     append_with_context(f"[ERROR] Rate limit persisted past {_rl_budget:.0f}s: {_rl_text}")
                     try:
                         if lg:
@@ -7066,7 +7073,7 @@ Task {task_idx + 1}: {current_task}
                     loop.rate_limit_waited = 0.0
 
                 if stream_response.status_code != 200:
-                    error_text = stream_response.text[:200] if stream_response.text else "No error details"
+                    error_text = _refusal[:200] or "No error details"
                     append_with_context(f"[ERROR] Server returned {stream_response.status_code}: {error_text}")
                     return f"Error: Server {stream_response.status_code} - {error_text}"
                 

@@ -513,7 +513,8 @@ answer crosses instead).
     live run re-sent an identical 75-character request 64 times). The word test over-matches
     deliberately survivable-ly: e.g. OpenAI's tools-array-too-long 400 contains "length" and
     "maximum". The response body is logged as `llm_request_failed` in `events.jsonl` - the
-    status alone answers nothing.
+    status alone answers nothing. The body is shown, logged and returned without the API key
+    (`api_keys.hide_key`, as in the SDK lane), hidden before anything is cut.
 *   **Idle watchdog (`AgenticLoop.should_continue`):** a run ends after two minutes without activity. Activity is the model's reply AND every tool result (recorded where all results are appended): only the reply used to count, so a five-minute `browser_agent` call read as a model that had stopped responding and the next loop start ended the run as PARTIAL.
 *   **Zombie Detection:**
     *   Tracks `idle_loop_count` (loops with text but no tool calls).

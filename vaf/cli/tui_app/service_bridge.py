@@ -1934,7 +1934,8 @@ class ServiceBridge(LocalCommands):
             values[f"api_model_{result.provider}"] = result.model
         why = self._save_config(values)
         if why:
-            self._awaited_model = ""
+            if why != NOT_CONFIRMED:        # unanswered, the service may still download the model
+                self._awaited_model = ""
             self.events.event_note("Provider", SAVED_BUT_NOTE.format(why=why), "warning")
         elif result.provider == provider_switch.LOCAL:
             # The result's text names the provider only; what runs is the engine in use.

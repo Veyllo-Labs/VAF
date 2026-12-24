@@ -467,8 +467,9 @@ from vaf.core.api_backend import APIBackendManager
 result = APIBackendManager.test_connection("anthropic")
 print(f"Connection test: {'✓ Success' if result else '✗ Failed'}")
 
-# Why not: "rejected" (the key), "no_credit", "rate_limited", "unknown_model",
-# "unreachable", "failed" or "no_backend" (no key stored); "ok" when it answered.
+# Why not: "rejected" (the key), "forbidden" (a 403 that names no model), "no_credit",
+# "rate_limited", "unknown_model", "unreachable", "failed" or "no_backend" (no key stored);
+# "ok" when it answered. A second argument names the model to ask, else the configured one.
 print(APIBackendManager.check_connection("anthropic"))
 ```
 

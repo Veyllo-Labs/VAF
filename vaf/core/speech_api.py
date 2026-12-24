@@ -427,9 +427,14 @@ def _warn_api(provider: str, kind: str, resp) -> None:
     detail = ""
     try:
         payload = resp.json()
-        detail = str((payload.get("detail") or {}).get("code") or payload.get("error") or "")[:200]
+        detail = str((payload.get("detail") or {}).get("code") or payload.get("error") or "")
     except Exception:
-        detail = (getattr(resp, "text", "") or "")[:200]
+        detail = getattr(resp, "text", "") or ""
+    try:
+        from vaf.core.api_keys import hide_key
+        detail = hide_key(detail, _api_key(provider))[:200]
+    except Exception:                       # the key cannot be read now: the status has to do
+        detail = ""
     _log.warning("[SPEECH_API] %s %s failed: HTTP %s %s", provider, kind, resp.status_code, detail)
     _domain_log(f"{provider} {kind} failed: HTTP {resp.status_code} {detail}")
 

@@ -70,9 +70,22 @@ class ApiKeyUnavailable(RuntimeError):
 def key_rejected(status: int, body: str = "") -> bool:
     """Whether a provider's error answer is a verdict on the KEY: 401 or 403, or Google's 400
     for a bad key, which only its body tells from a malformed request (``"reason":
-    "API_KEY_INVALID"``). Every other failure says nothing about what the person typed. The one
-    rule of the browser's key check and of ``APIBackendManager.check_connection``."""
+    "API_KEY_INVALID"``). Every other failure says nothing about what the person typed. Shared by
+    the browser's key check, which asks for the model list, and
+    ``APIBackendManager.check_connection``, which asks a model and therefore reads a 403 on its
+    own (``BaseAIProvider._failure_verdict``)."""
     return status in (401, 403) or (status >= 400 and "API_KEY_INVALID" in (body or ""))
+
+
+def hide_key(text: str, key: str) -> str:
+    """``text`` with ``key`` replaced by ``[API key]``, in every form an error answer shows it
+    (plain, inside JSON, inside a printed dict). For every lane that sends a key and shows,
+    logs or returns what came back: a provider or a proxy may repeat what it was sent. Hide
+    first and shorten after, or a cut through the key leaves a part of it."""
+    from vaf.core.forget_secrets import scrub_text, usable
+    for form in (str(key or ""), repr(str(key or ""))[1:-1]):
+        text = scrub_text(text, usable({"API key": form}))
+    return text
 
 
 class ApiKeyRevocationFailed(RuntimeError):

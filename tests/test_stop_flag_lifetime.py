@@ -45,6 +45,7 @@ import vaf
 from vaf.core.platform import Platform
 from vaf.core.task_queue import TaskQueue
 
+from interrupts import interrupted_at
 from test_runner_turn_binding import (  # noqa: F401 - world is a fixture
     OWNER,
     OWNER_SESSION,
@@ -152,6 +153,35 @@ def test_turns_nest_and_the_last_exit_disarms(tq):
     with tq.turn_running(None), tq.turn_running(""):
         assert tq.stop_chat("") == (0, False)
     assert tq._turns == {}
+
+
+def test_an_interrupted_turn_counts_as_running_no_longer(tq):
+    """A Ctrl+C on any line of the declaration, also between counting the turn and its `try`:
+    a Stop later finds nothing running and arms nothing, and the chat's next turn is stopped
+    like any other. MEASURED BEFORE: after 6 of 15 lines the chat counted as running for good.
+    With a Stop pressed meanwhile, its flag outlived the turn after 12 of 25 lines; the ones
+    left are a named boundary. MUTATIONS: keep the turn itself (`lambda: mine` for
+    `weakref.ref(mine)`) - red; end the turn's own end at the interrupt - red."""
+    step = kept = 0
+    while True:
+        step += 1
+
+        def _call():
+            with tq.turn_running("chat-int"):
+                tq.request_stop("chat-int")
+        hit = interrupted_at(_call, step, ("task_queue.py",))
+        while tq._mutex._is_owned():        # see `interrupted_at`
+            tq._mutex.release()
+        kept += tq.should_stop("chat-int")
+        tq.clear_stop("chat-int")
+        assert tq.stop_chat("chat-int") == (0, False), step
+        with tq.turn_running("chat-int"):
+            assert tq.stop_chat("chat-int") == (0, True), step
+        assert not tq.should_stop("chat-int") and tq._turns == {}, step
+        if not hit:
+            break
+    print(f"the flag outlives the turn after {kept} of {step} lines")
+    assert step > 15 and kept <= 4, (step, kept)
 
 
 # ── the real runner ─────────────────────────────────────────────────────────────────────────

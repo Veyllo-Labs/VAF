@@ -312,6 +312,39 @@ def test_an_interrupt_before_the_mark_loses_no_dropped_turn(tq, ends, monkeypatc
     assert len(entered) == 2 and _told(ends) == [(CHAT, task.turn_id, True)]
 
 
+def test_an_interrupted_stop_tells_the_turns_it_dropped(tq, ends):
+    """A Ctrl+C on any line of a stop: each queued turn of the chat either still runs or is told
+    as dropped, once, and the other chat's turn is untouched. Named boundary: the few lines
+    between taking the turns out and announcing them. MEASURED BEFORE: 71 of 141 lines lost
+    both ends. MUTATIONS: end the taking out at the interrupt - red; end the announcing there -
+    red."""
+    step = lost = 0
+    while True:
+        step += 1
+        ends.clear()
+        running, first = _taken(tq), tq.add(CHAT, "one", on_wait=lambda info: None)
+        other, second = tq.add("chat-b", "other"), tq.add(CHAT, "two")
+        hit = _interrupted_at(lambda: tq.stop_chat(CHAT), step, ("task_queue.py", "fair_queue.py"))
+        while tq._mutex._is_owned():        # see `interrupted_at`
+            tq._mutex.release()
+        tq.task_done(worker_id="w1")
+        ran = []
+        while (task := tq.get(timeout=0, worker_id="w1")) is not None and len(ran) < 9:
+            ran.append(task.turn_id)
+            tq.task_done(worker_id="w1")
+        dropped = [e.data["turnId"] for e in ends if e.data["dropped"]]
+        assert other.turn_id in ran and running.turn_id not in ran + dropped, step
+        fates = [(ran + dropped).count(turn.turn_id) for turn in (first, second)]
+        assert fates in ([1, 1], [0, 0]), (step, fates)
+        lost += fates == [0, 0]
+        assert not tq.pending_for_session(CHAT) and not tq.should_stop(CHAT), step
+        assert not tq._watch and lost <= 8, (step, lost)
+        if not hit:
+            break
+    print(f"{lost} of {step} lines lose the ends")
+    assert step > 80, "anchor lost: a stop runs almost no line of the queue"
+
+
 def test_an_interrupted_second_end_tells_no_turn_again(tq, ends):
     """The runner ends a turn twice (`try: task_done(task) except: task_done()`), and the turn
     was told the first time. An interrupt on any line of the second end leaves it told once:

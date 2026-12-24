@@ -3216,7 +3216,8 @@ def answer(user_scope, prompt, show_place):
   `slot()` and returns a lease object instead of a `with` block, for a holder that
   outlives the call that took it (a session, a stream your caller reads later).
   `lease.release()` gives the slot back once; a second call, from any thread, a finalizer's
-  included, does nothing, and `lease.released` says whether it has been. It is also a
+  included, does nothing, and `lease.released` says whether it has been. Keep the object for
+  as long as you need the slot: one that nobody has any more holds nothing. It is also a
   context manager. The rule against a second slot of the same queue in one thread does not
   apply, because the object holds the slot: you avoid waiting on your own lease.
   `lease.admitted` is what `admit` answered when it let the lease in (`True` without one).
@@ -3239,13 +3240,13 @@ def answer(user_scope, prompt, show_place):
 - **One slot per queue per thread.** A thread that asks for a second slot of a queue
   it holds gets `RuntimeError`: with one slot it would wait on itself forever.
   Slots of different queues nest.
-- **A Ctrl+C in your main thread** leaves the queue usable for your other threads: its lock
-  is free, a caller it hits is out of line, and a caller of another thread keeps its place.
-  Named boundary: one that lands while a slot changes hands can leave that one slot taken
-  for good. That is from the moment the slot is counted until your `with` block begins or
-  you hold the lease, and from the end of the block (or `release()`) until it is counted
-  free. The queue's `running` in `vaf.queue_metrics()` then never falls back to 0, and with
-  `one_key_at_a_time` every other key waits for the key that slot was given to.
+- **A Ctrl+C in your main thread** leaves the queue usable for everybody: its lock is free, a
+  caller it hits is out of line, a caller of another thread keeps its place, and no slot stays
+  taken that nobody holds. One that lands while a slot changes hands frees that slot as soon as
+  you have handled the `KeyboardInterrupt` (its traceback still holds the call); a waiting
+  caller gets it on its next poll. When it lands in `release()` itself, `lease.released` says
+  whether there is still something to release. Named boundary: a second Ctrl+C while the first
+  one takes a waiting caller out of the line can leave that caller in it.
 - **One queue per name.** `vaf.resource_queue(name, ...)` creates the queue on first
   use and hands the same one out after. A second call with other numbers (`slots`,
   `max_waiting`, `max_waiting_per_key`, `listed`, `one_key_at_a_time`, and `admit`,

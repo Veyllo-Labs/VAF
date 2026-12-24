@@ -57,10 +57,12 @@ is worse than a wait, and the round robin already bounds one person's cost to an
 turn per round per band); channel turns get the fair order but no waiting message (that would
 be an extra outbound message on someone's messenger); thinking and automation runs, the
 voice call reply, sub-agents and the coder do not wait here (see ``fair_queue``). A Ctrl+C in
-the main thread leaves the queue's lock free, with two residues: one that lands inside the wait
+the main thread leaves the queue's lock free, no chat counted as running that does not run, and
+the turns a Stop drops with their ends announced. Two residues: one that lands inside the wait
 of ``get`` can surface as ``RuntimeError`` ("cannot release un-acquired lock") instead of
-``KeyboardInterrupt``, and one between ``turn_running``'s count and its ``try`` leaves the chat
-counted as running, so a later Stop arms the flag for an idle chat.
+``KeyboardInterrupt``; and one in the few lines between two steps (`_finished`) can lose the ends
+of the turns a Stop just took out, or leave the flag of a Stop armed whose turn has just ended,
+which then stops the chat's next turn.
 """
 import contextlib
 import itertools
@@ -68,6 +70,7 @@ import math
 import threading
 import time
 import uuid
+import weakref
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Hashable, Iterable, List, Optional, Tuple
@@ -141,6 +144,11 @@ class _Watch:
         self.delivered_seq = -1
 
 
+class _RunningTurn:
+    """One turn declared with `TaskQueue.turn_running`, for as long as its block is alive."""
+    __slots__ = ("__weakref__",)
+
+
 class _DrainClaim:
     """Holds a chat for work outside the queue (``TaskQueue.try_claim_session``)."""
     __slots__ = ()
@@ -190,8 +198,9 @@ class TaskQueue:
                     # (try_claim_session). A release names its holder, so one that comes late
                     # never frees the turn that started after it.
                     cls._instance._session_inflight = {}
-                    # session -> how many turns of it run in this process outside a worker's
-                    # task (turn_running): a stop is armed for them too.
+                    # session -> the turns of it that run in this process outside a worker's
+                    # task (turn_running): a stop is armed for them too. Held weakly: a turn
+                    # that an interrupt ended before it could take itself off counts no longer.
                     cls._instance._turns = {}
                     cls._instance._inflight_by_worker = {}
                     cls._instance._inflight_since = {}
@@ -260,16 +269,7 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return 0, False
-        with self._mutex:
-            taken, deliveries = self._drop_queued_locked(sid, None)
-            armed = self._running_locked(sid)
-            if armed:
-                self._stop_requests.add(sid)
-        try:
-            self._announce_left(taken, dropped=True)
-        finally:
-            self._deliver(deliveries)
-        return len(taken), armed
+        return self._drop_queued(sid, None, stop=True)
 
     @contextlib.contextmanager
     def turn_running(self, session_id: Optional[str]):
@@ -282,23 +282,31 @@ class TaskQueue:
         if not sid:
             yield
             return
-        with self._mutex:
-            self._turns[sid] = self._turns.get(sid, 0) + 1
-        try:
-            yield
-        finally:
+        mine = _RunningTurn()
+
+        def _over():
             with self._mutex:
-                left = self._turns.get(sid, 0) - 1
-                if left > 0:
+                left = [turn for turn in self._turns.get(sid, ()) if turn() not in (mine, None)]
+                if left:
                     self._turns[sid] = left
                 else:
                     self._turns.pop(sid, None)
                 self._disarm_if_idle_locked(sid)
 
+        with self._mutex:
+            self._turns.setdefault(sid, []).append(weakref.ref(mine))
+        try:
+            yield
+        finally:
+            interrupted = self._finished(_over)
+            if interrupted is not None:
+                raise interrupted
+
     def _running_locked(self, session_id) -> bool:
         """Whether something of this chat runs: a worker's task or a drain claim
         (``_session_inflight``) or a turn declared with ``turn_running``. Caller holds _mutex."""
-        return session_id in self._session_inflight or self._turns.get(session_id, 0) > 0
+        return (session_id in self._session_inflight
+                or any(turn() is not None for turn in self._turns.get(session_id, ())))
 
     def _disarm_if_idle_locked(self, session_id) -> None:
         """Take the chat's stop request away unless something of it still runs: called after
@@ -322,25 +330,17 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return 0
-        with self._mutex:
-            taken, deliveries = self._drop_queued_locked(sid, where)
-        try:
-            self._announce_left(taken, dropped=True)
-        finally:
-            self._deliver(deliveries)
-        return len(taken)
+        return self._drop_queued(sid, where)[0]
 
-    def _drop_queued_locked(self, sid: str, where: Optional[Callable[[AgentTask], bool]]
-                            ) -> Tuple[List[AgentTask], List[Tuple[_Watch, int, WaitInfo]]]:
-        """The body of ``drop_queued_tasks_for_session`` under a hold the caller already has:
-        the removed tasks, oldest first, to announce (``_announce_left``), and the place
-        reports to deliver, both once the lock is released."""
-        if not self._queued_by_session.get(sid):
-            return [], []
+    def _drop_queued(self, sid: str, where: Optional[Callable[[AgentTask], bool]],
+                     stop: bool = False) -> Tuple[int, bool]:
+        """Drop these queued turns of a chat, with ``stop`` arm its stop flag if something of
+        it runs, both in one hold; then announce the ends. ``(dropped, armed)``.
 
-        def _drop(task: AgentTask) -> bool:
-            if str(task.session_id) != sid:
-                return False
+        An interrupt does not end the call half-way, or a turn that is out of one list and
+        still in another would neither run nor be announced: both steps are finished first
+        (`_finished`), then it is raised."""
+        def _wanted(task: AgentTask) -> bool:
             if where is None:
                 return True
             try:
@@ -348,18 +348,50 @@ class TaskQueue:
             except Exception:
                 return False
 
-        deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
         taken: List[AgentTask] = []
+        deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
+        armed = False
+
+        def _take_out():
+            nonlocal deliveries, armed
+            if taken:
+                deliveries = self._take_out_locked(sid, {id(t) for t in taken})
+            armed = stop and self._running_locked(sid)
+            if armed:
+                self._stop_requests.add(sid)
+            for task in taken:
+                self._leaves_now_locked(task)
+
+        with self._mutex:
+            taken += filter(_wanted, self._queued_by_session.get(sid, ()))
+            interrupted = self._finished(_take_out)
+        interrupted = self._finished(
+            lambda: self._announce_left(taken, dropped=True)) or interrupted
+        self._deliver(deliveries)
+        if interrupted is not None:
+            raise interrupted
+        return len(taken), armed
+
+    @staticmethod
+    def _finished(step: Callable[[], None]) -> Optional[BaseException]:
+        """Run a step whose every part does only what is left to do, to its end: an interrupt
+        in it runs it once more and is handed back, for the caller to raise."""
+        try:
+            step()
+        except BaseException as exc:
+            step()
+            return exc
+        return None
+
+    def _take_out_locked(self, sid: str, gone: set) -> List[Tuple[_Watch, int, WaitInfo]]:
+        """Take these queued tasks (by ``id``) of a chat out of every list; the place reports
+        to deliver once the lock is released. Caller holds _mutex, and may call it again."""
         for band in list(self._orders):
             order = self._orders[band]
-            taken += order.remove_where(_drop)
+            order.remove_where(lambda task: id(task) in gone)
             if not order:
                 del self._orders[band]
-        gone = {id(t) for t in taken}
-        # In arrival order: the bands above were walked one after another.
-        arrived = self._queued_by_session.get(sid, ())
-        taken = [t for t in arrived if id(t) in gone and self._leaves_now_locked(t)]
-        kept = deque(t for t in arrived if id(t) not in gone)
+        kept = deque(t for t in self._queued_by_session.get(sid, ()) if id(t) not in gone)
         if kept:
             self._queued_by_session[sid] = kept
         else:
@@ -372,10 +404,9 @@ class TaskQueue:
         else:
             self._watch.pop(sid, None)
             self._shown.discard(sid)
-        if taken:
-            deliveries = self._recompute_locked(touched=(sid,) if watchers else ())
-            self._cv.notify_all()
-        return taken, deliveries
+        deliveries = self._recompute_locked(touched=(sid,) if watchers else ())
+        self._cv.notify_all()
+        return deliveries
 
     @staticmethod
     def _leaves_now_locked(task: AgentTask) -> bool:

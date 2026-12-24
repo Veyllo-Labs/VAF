@@ -740,7 +740,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the terminal that wanted to show something there, and no longer ends that terminal's heartbeat.
 - Applications built on VAF: a Ctrl+C during `agent.run()` or while using a
   `vaf.ResourceQueue` can no longer leave the queue locked for the application's other threads,
-  or block a `vaf.ResourceQueue` with a request that was cut off.
+  block a `vaf.ResourceQueue` with a request that was cut off, or keep a slot of it taken. A
+  chat whose reply was cut off no longer counts as running, and the turns a Stop drops from the
+  queue are announced also when the Stop itself is interrupted. A slot of `queue.lease()` is
+  free once nobody has the lease object any more, so keep the object while you need the slot.
 
 ### Security
 

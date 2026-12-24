@@ -942,7 +942,7 @@ def _run_gate(seed, steps=200):
                 grants.append((ticket.key, number))
                 lifetimes.append((ticket.key, began.pop(id(ticket)),
                                   unassigned[ticket.key].popleft()))
-                held.append(fair_queue.Lease(q, ticket.key, None, ticket.granted_at))
+                held.append(fair_queue.Lease(q, ticket))
 
     for event in _gate_schedule(rng, steps):
         now[0] += 0.01
@@ -957,7 +957,7 @@ def _run_gate(seed, steps=200):
                     continue
                 if ticket.granted:
                     grants.append((event[1], arrivals))
-                    held.append(fair_queue.Lease(q, event[1], None, now[0]))
+                    held.append(fair_queue.Lease(q, ticket))
                 else:
                     waiting.append((ticket, arrivals))
                     began[id(ticket)] = len(order_grants)
@@ -969,11 +969,9 @@ def _run_gate(seed, steps=200):
                 ticket, number = waiting[int(event[1] * len(waiting))]
                 # Taken before it leaves: leaving lets the ones behind it in at once.
                 left_at = len(order_grants)
-                if q._leave(ticket):
-                    collect()
-                else:
-                    waiting.remove((ticket, number))
-                    lifetimes.append((ticket.key, began.pop(id(ticket)), left_at))
+                q._withdraw(ticket)
+                waiting.remove((ticket, number))
+                lifetimes.append((ticket.key, began.pop(id(ticket)), left_at))
         if event[0] == "release" and held:
             lease = held[int(event[1] * len(held))]
             lease.release()
@@ -1031,14 +1029,14 @@ def test_the_gate_takes_turns_across_keys():
         for ticket in (first, *tickets):
             q._enter(ticket)
     assert first.granted and not any(ticket.granted for ticket in tickets)
-    lease = fair_queue.Lease(q, "a", None, 0.0)
+    lease = fair_queue.Lease(q, first)
     for _ in tickets:
         lease.release()
         with q._cond:
             granted = [t for t in tickets if t.granted and t not in order]
         assert len(granted) == 1
         order.append(granted[0])
-        lease = fair_queue.Lease(q, granted[0].key, None, granted[0].granted_at)
+        lease = fair_queue.Lease(q, granted[0])
     lease.release()
     # The fast-path grant is no turn in the order: a's first waiter arrived first.
     assert [t.key for t in order] == ["a", "b", "c", "a", "b"]
@@ -1163,7 +1161,6 @@ def test_an_interrupted_caller_leaves_nobody_in_line(what):
     step = 0
     while True:
         step += 1
-        fair_queue._held.names = set()
         q = ResourceQueue("line", slots=1, max_waiting=0 if what == "a full queue" else 12)
         holder = q.lease("holder")
 
@@ -1192,9 +1189,9 @@ def test_a_slot_granted_to_a_refused_caller_is_given_back_once():
     q = ResourceQueue("instant", slots=1)
     holder, withdraw = q.lease("holder"), q._withdraw
 
-    def _late(ticket, held):
+    def _late(ticket):
         holder.release()                    # a second time it does nothing
-        withdraw(ticket, held)
+        withdraw(ticket)
     q._withdraw = _late
     with pytest.raises(QueueBusy):
         q.lease("a", deadline_s=0.0)
@@ -1203,15 +1200,13 @@ def test_a_slot_granted_to_a_refused_caller_is_given_back_once():
 
 def test_an_interrupted_release_costs_no_waiter_its_place():
     """The slot's holder is interrupted while it gives the slot back, and two callers of one key
-    wait in other threads: both get in, in the order they came, unless the slot stayed taken
-    (the lines before it is counted free, and those between counting it for the next one and
-    telling that one: the named boundary). Never more callers in than slots. MEASURED BEFORE:
-    of 63 timed interrupts, 20 left the waiter waiting beside a free slot, 10 ended it with a
-    KeyError, and 9 counted a caller too few, which lets one too many in; and as long as a
-    ticket left the line before its grant and was put back, 13 of 55 lines let the second
-    caller in first. MUTATIONS: ask for free room only with `admit` (`_tick`) - red; take the
-    head out of line before it is granted - red."""
-    step = taken = 0
+    wait in other threads: both get in, in the order they came. Never more callers in than
+    slots. MEASURED BEFORE: of 63 timed interrupts, 20 left the waiter waiting beside a free
+    slot, 10 ended it with a KeyError, and 9 counted a caller too few, which lets one too many
+    in; and as long as a ticket left the line before its grant and was put back, 13 of 55 lines
+    let the second caller in first. MUTATIONS: ask for free room only with `admit` (`_tick`) -
+    red; take the head out of line before it is granted - red."""
+    step = 0
     while True:
         step += 1
         q = ResourceQueue("handover", slots=1)
@@ -1222,23 +1217,16 @@ def test_an_interrupted_release_costs_no_waiter_its_place():
             assert _wait_until(lambda: len(q._order) == len(waiters))
         hit = interrupted_at(holder.release, step, ("fair_queue.py",))
         _let_go(q)
-
-        def _nobody_has_it():
-            with q._mutex:
-                return (q._running == 1 and len(q._order) == 2
-                        and not q._order.head().granted)
-        # A slot that stayed taken: end that wait instead of sitting it out.
-        _wait_until(lambda: out or _nobody_has_it(), 1.0)
-        if not out and _nobody_has_it():
-            taken += 1
-            q._release(0.0, next(iter(q._running_shares)))
+        if holder._lock.locked():           # for the same reason
+            holder._lock.release()
+        holder.release()                    # when `released` says it is still to do
         for waiter in waiters:
             waiter.join(5)
         assert out == ["first", "second"], (step, out)
         assert q._running == 0 and len(q._order) == 0, (step, q._running)
         if not hit:
             break
-    assert step > 15 and taken < step // 2, (step, taken)
+    assert step > 15, "anchor lost: the release runs almost no line"
 
 
 def _cut_short(q, give_back):
@@ -1254,10 +1242,10 @@ def _cut_short(q, give_back):
 
 def test_a_grant_cut_short_is_finished_once():
     """The head was granted and still stands in line. The next grant goes to the one behind it,
-    not to it a second time; its own call takes it out of line; and one that leaves instead
-    hands the slot on and stands in line no more. MUTATIONS: grant the head whatever it says -
-    red; keep it in line in `_acquire` - red; look at `granted` before the line in `_leave` -
-    red."""
+    not to it a second time; its own call takes it out of line, with its turn counted like
+    after any grant; and one that leaves instead hands the slot on and stands in line no more.
+    MUTATIONS: keep it in line in `_acquire` - red; take it out there without its turn
+    (`remove`) - red."""
     q = ResourceQueue("cut", slots=2)
     one, two = q.lease("holder"), q.lease("holder")
     first, second = (fair_queue._Ticket(key, (key, None)) for key in "ab")
@@ -1267,63 +1255,73 @@ def test_a_grant_cut_short_is_finished_once():
     assert first.granted and q._order.position(first) == 1
     two.release()
     assert second.granted and len(q._order) == 0
-    assert q._running_shares == {("a", None): 1, ("b", None): 1}
+    assert {holder.key for holder in q._holders()} == {"a", "b"}
 
     q = ResourceQueue("cut", slots=1)
     holder = q.lease("holder")
     with q.slot("a", on_wait=lambda info: info.position and _cut_short(q, holder.release)):
         assert q._running == 1 and len(q._order) == 0
 
+    # The turn of a: b, who came later than a's next one, is before it.
+    holder, order, told = q.lease("holder"), [], []
+
+    def _grant_a(info):
+        if info.position:
+            for key in "ab":
+                order.append(_waiter(q, key, told, key, deadline_s=5.0))
+                assert _wait_until(lambda: len(q._order) == len(order) + 1)
+            _cut_short(q, holder.release)
+    with q.slot("a", on_wait=_grant_a):
+        assert q._running == 1 and len(q._order) == 2
+    for waiter in order:
+        waiter.join(5)
+    assert told == ["b", "a"]
+
     holder, leaving = q.lease("holder"), fair_queue._Ticket("a", ("a", None))
     with q._mutex:
         q._enter(leaving)
     _cut_short(q, holder.release)
-    q._withdraw(leaving, set())
+    q._withdraw(leaving)
     assert q._running == 0 and len(q._order) == 0
 
 
-def test_nobody_is_told_of_a_slot_that_is_not_counted():
-    """An interrupt on any line of a grant: a caller that reads `granted` is counted, or its
-    slot would be given to somebody else too. MUTATION: say `granted` first - red."""
+@pytest.mark.parametrize("what", ["slot", "lease"])
+@pytest.mark.parametrize("one_key", [False, True])
+def test_an_interrupted_caller_leaves_no_slot_taken(what, one_key):
+    """Whatever line the interrupt hits, from the request to the release: once it has been
+    handled nobody holds a slot, another key gets in, and the interrupted thread may ask again.
+    MEASURED BEFORE with a timer signal: a slot stayed taken for good after 438 of 5,999
+    interrupts of a `slot`, after 202 of them the thread was refused ever after, and after 560
+    of 6,000 of a `lease`. MUTATIONS: keep the tickets themselves (`lambda: ticket` for
+    `weakref.ref(ticket)`) - red; remember the thread's queues in a set - red."""
     step = 0
     while True:
         step += 1
-        q = ResourceQueue("counted", slots=1)
-        ticket = fair_queue._Ticket("a", ("a", None))
-        hit = interrupted_at(lambda: q._start(ticket, 0.0), step, ("fair_queue.py",))
-        assert q._running >= ticket.granted, step
-        if not hit:
-            break
-    assert step > 3 and ticket.granted
-
-
-@pytest.mark.parametrize("what", ["slot", "lease"])
-def test_an_interrupt_leaves_a_slot_taken_or_free_never_half(what):
-    """On a queue that serves one key at a time, whatever line the interrupt hits: either
-    nothing is counted and another key gets in, or one slot is, as `running` says, and once
-    that one is given back another key gets in. MEASURED BEFORE with a timer signal: 88 of
-    7,839 interrupts left `running` at 0 and every other key refused for good. MUTATION: give a
-    share back in two steps - red."""
-    step = taken = 0
-    while True:
-        step += 1
-        fair_queue._held.names = set()
-        q = ResourceQueue("one-key", slots=3, one_key_at_a_time=True)
+        q = ResourceQueue("left", slots=3 if one_key else 1, one_key_at_a_time=one_key)
 
         def _call():
             if what == "lease":
                 q.lease("a").release()
                 return
             with q.slot("a"):
-                pass
+                assert q._running == 1
         hit = interrupted_at(_call, step, ("fair_queue.py",))
         _let_go(q)
-        if q.metrics()["running"]:
-            taken += 1
-            assert q._running == 1 and list(q._running_shares) == [("a", None)], step
-            q._release(0.0, ("a", None))
-        q.lease("b", deadline_s=0.0).release()
-        assert q._running == 0 and len(q._order) == 0, step
+        assert q.metrics()["running"] == 0, step
+        with q.slot("b", deadline_s=0.0):
+            assert q._running == 1 and len(q._order) == 0, step
         if not hit:
             break
-    assert step > 15 and 0 < taken < step // 2, (step, taken)
+    assert step > 15, "anchor lost: the call runs almost no line"
+
+
+def test_a_lease_nobody_has_any_more_holds_nothing():
+    """A waiter hears of it on its next poll tick. MUTATION: `lambda: ticket` for
+    `weakref.ref(ticket)` - red."""
+    q, out = ResourceQueue("dropped", slots=1), []
+    lease = q.lease("a")
+    waiter = _waiter(q, "b", out, "b", deadline_s=5.0)
+    assert _wait_until(lambda: len(q._order) == 1) and q._running == 1
+    del lease
+    waiter.join(5)
+    assert out == ["b"] and q._running == 0

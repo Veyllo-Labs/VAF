@@ -124,6 +124,7 @@ import itertools
 import math
 import threading
 import time
+import weakref
 from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable, Deque, Dict, Hashable, List, Optional, Tuple
@@ -381,7 +382,9 @@ class QueueBusy(Exception):
 
 
 class _Ticket:
-    __slots__ = ("key", "share", "enqueued", "granted", "granted_at", "admitted")
+    """One caller of a queue. ``granted`` is the one record of who holds a slot: it is true from
+    the grant to the release, and a ticket nobody has any more holds nothing (`_running`)."""
+    __slots__ = ("key", "share", "enqueued", "granted", "granted_at", "admitted", "__weakref__")
 
     def __init__(self, key: str, share: Tuple[str, Any]) -> None:
         self.key = key
@@ -415,6 +418,8 @@ def _ms(value: Optional[float]) -> Optional[int]:
     return None if value is None else int(round(value * 1000))
 
 
+# Per thread: queue id -> its last ticket of that queue (weakly), for the rule against a second
+# slot. The ticket says itself whether it still holds one, so nothing has to be taken back.
 _held = threading.local()
 
 
@@ -443,11 +448,12 @@ class ResourceQueue:
     answer is what a `Lease` keeps as ``admitted``.
 
     A Ctrl+C in the main thread never leaves the lock held, a caller in line that nobody is,
-    or a waiter of another thread without its place. Named boundary: one that lands while a
-    slot changes hands (from the moment it is counted until the ``with`` body begins or the
-    caller holds its lease, and from the end of either until it is counted free) can leave
-    that one slot taken for good, in ``running`` and, with ``one_key_at_a_time``, as its
-    key's: every other key then waits for it."""
+    a waiter of another thread without its place, or a slot taken that nobody holds. A slot
+    counts for as long as its ``with`` block or its lease has its ticket, so one whose caller an
+    interrupt ended while it changed hands is free once that interrupt has been handled (its
+    traceback still has the ticket), and a waiter gets it on its next poll tick. So is the slot
+    of a lease that is dropped without a release. Named boundary: a second Ctrl+C while the
+    first one takes a waiting caller out can leave that caller in line."""
 
     def __init__(self, name: str, *, slots: Optional[int] = 1, max_waiting: int = 12,
                  max_waiting_per_key: Optional[int] = None,
@@ -475,22 +481,36 @@ class ResourceQueue:
         self._order = FairOrder()
         # What ``admit`` answered for the caller let in last (see _has_room).
         self._admitted: Any = True
-        # Running callers per (key, group): what `one_key_at_a_time` admits against, and the
-        # one record of who runs, so that a start and a release are one step each.
-        self._running_shares: Dict[Tuple[str, Any], int] = {}
+        # Every caller in line or running, by the id of its ticket. Weakly: a ticket that an
+        # interrupted caller never got, or never gave back, goes with that call.
+        self._tickets: Dict[int, "weakref.ref[_Ticket]"] = {}
         self._waits: Deque[Tuple[float, float]] = deque(maxlen=_MAX_SAMPLES)
         self._services: Deque[Tuple[float, float]] = deque(maxlen=_MAX_SAMPLES)
         self._refusals: Deque[Tuple[float, str]] = deque(maxlen=_MAX_SAMPLES)
 
     # ── internals (caller holds the condition) ──────────────────────────────
 
+    def _holders(self) -> List[_Ticket]:
+        """The callers that hold a slot."""
+        found = []
+        for number, ref in list(self._tickets.items()):
+            ticket = ref()
+            if ticket is None:
+                del self._tickets[number]
+            elif ticket.granted:
+                found.append(ticket)
+        return found
+
     @property
     def _running(self) -> int:
-        return sum(self._running_shares.values())
+        return len(self._holders())
 
     def _has_room(self) -> bool:
         """Room for one more; ``admit``'s answer is kept in ``_admitted`` for the caller
         that is let in next, under the same lock."""
+        if self.admit is None and self.slots is None:
+            self._admitted = True
+            return True
         running = self._running
         if self.slots is not None and running >= self.slots:
             return False
@@ -509,15 +529,11 @@ class ResourceQueue:
 
     def _fits(self, share: Tuple[str, Any]) -> bool:
         """Whether a caller of this (key, group) may run beside the running ones."""
-        if not self.one_key_at_a_time or not self._running_shares:
-            return True
-        return share in self._running_shares and len(self._running_shares) == 1
+        return (not self.one_key_at_a_time
+                or all(holder.share == share for holder in self._holders()))
 
     def _start(self, ticket: _Ticket, now: float) -> None:
-        """Give this caller a slot. ``granted`` comes last: an interrupt before it can leave a
-        slot nobody holds, never a holder nobody counts."""
-        share = ticket.share
-        self._running_shares[share] = self._running_shares.get(share, 0) + 1
+        """Give this caller a slot, with the last line."""
         ticket.granted_at = now
         ticket.admitted = self._admitted
         ticket.granted = True
@@ -545,13 +561,12 @@ class ResourceQueue:
         while self._order and self._has_room():
             # The head is granted when it fits, and nobody behind it is while it does not. It
             # leaves the line last: an interrupt before that costs it neither its place nor,
-            # once granted, its slot.
+            # once granted, its slot, and being granted once more changes nothing.
             head = self._order.head()
-            if not head.granted:
-                if not self._fits(head.share):
-                    break
-                self._start(head, now)
-                granted += 1
+            if not self._fits(head.share):
+                break
+            self._start(head, now)
+            granted += 1
             self._order.pop()
         if granted or not quiet:
             self._cond.notify_all()
@@ -576,6 +591,7 @@ class ResourceQueue:
         full for it, the refusal, to raise once the lock is released."""
         key = ticket.key
         now = ticket.enqueued = self._clock()
+        self._tickets[id(ticket)] = weakref.ref(ticket)
         if not self._order and self._fits(ticket.share) and self._has_room():
             self._start(ticket, now)
             self._waits.append((now, 0.0))
@@ -599,39 +615,25 @@ class ResourceQueue:
         if not ticket.granted:
             self._grant_waiting(quiet=True)
 
-    def _leave(self, ticket: _Ticket) -> bool:
-        """A caller gives up (refused, timeout, cancel, failure): its ticket leaves the order,
-        if it stood there, and the ones behind it move up. True when it was granted in that
-        instant, once: the caller hands that slot on."""
-        waited = self._order.remove(ticket)
-        if ticket.granted:
+    def _withdraw(self, ticket: _Ticket) -> None:
+        """Take a caller out that leaves without its slot (refused, timeout, cancel, failure):
+        out of the order, if it stood there, and a slot it was granted in that instant is handed
+        on. Called again when an interrupt cut it short, it does what is left."""
+        with self._mutex:
+            waited, granted = self._order.remove(ticket), ticket.granted
             ticket.granted = False
-            return True
-        if waited:
-            # A head that did not fit may have held back a caller behind it that does
-            # (one_key_at_a_time); without it, this only wakes.
-            self._grant_waiting()
-        return False
+            self._tickets.pop(id(ticket), None)
+            if waited or granted:
+                # A head that did not fit may have held back a caller behind it that does
+                # (one_key_at_a_time); without it, this only wakes.
+                self._grant_waiting()
 
-    def _withdraw(self, ticket: _Ticket, held: set) -> None:
-        """Take a caller out that leaves without its slot. Called again when an interrupt cut
-        it short, it does what is left."""
+    def _release(self, ticket: _Ticket) -> None:
         with self._mutex:
-            granted = self._leave(ticket)
-        if granted:
-            # Granted, and the caller will never know: hand the slot on.
-            self._release(ticket.granted_at, ticket.share)
-        held.discard(id(self))
-
-    def _release(self, granted_at: float, share: Tuple[str, Any]) -> None:
-        with self._mutex:
+            ticket.granted = False
+            self._tickets.pop(id(ticket), None)
             now = self._clock()
-            left = self._running_shares.get(share, 0) - 1
-            if left > 0:
-                self._running_shares[share] = left
-            else:
-                self._running_shares.pop(share, None)
-            self._services.append((now, max(0.0, now - granted_at)))
+            self._services.append((now, max(0.0, now - ticket.granted_at)))
             self._grant_waiting()
 
     # ── public ──────────────────────────────────────────────────────────────
@@ -674,39 +676,34 @@ class ResourceQueue:
         caller avoids waiting on its own lease. Raises `QueueBusy` like `slot`."""
         self._check_group(group)
         key = _canonical_key(key)
-        granted_at, admitted = self._acquire(key, group, deadline_s, cancelled, on_wait,
-                                             poll_s, per_thread=False)
-        return Lease(self, key, group, granted_at, admitted)
+        return Lease(self, self._acquire(key, group, deadline_s, cancelled, on_wait, poll_s,
+                                         per_thread=False))
 
     def _acquire(self, key: str, group: Any, deadline_s: Optional[float],
                  cancelled: Optional[Callable[[], bool]],
                  on_wait: Optional[Callable[[WaitInfo], None]], poll_s: float,
-                 per_thread: bool = True) -> float:
-        if per_thread:
-            held = getattr(_held, "names", None)
-            if held is None:
-                held = _held.names = set()
-            if id(self) in held:
-                raise RuntimeError(
-                    f"this thread already holds a slot of the {self.name!r} queue")
-        else:
-            # A lease: the object holds the slot, so no thread's set records it.
-            held = set()
+                 per_thread: bool = True) -> _Ticket:
         # The caller's own ticket exists before the queue knows it, and one handler takes it
         # out again from wherever the attempt ends: before it stood in line, in line, granted.
         ticket = _Ticket(key, (key, group))
+        if per_thread:              # a lease is held by its object, not by a thread
+            mine = _held.__dict__.setdefault("tickets", {})
+            last = mine[id(self)]() if id(self) in mine else None
+            if last is not None and last.granted:
+                raise RuntimeError(
+                    f"this thread already holds a slot of the {self.name!r} queue")
+            mine[id(self)] = weakref.ref(ticket)
         last_position: Optional[int] = None
         try:
             with self._mutex:
                 busy = self._enter(ticket)
                 if ticket.granted:
-                    held.add(id(self))
-                    return ticket.granted_at, ticket.admitted
+                    return ticket
             while True:
                 if busy is not None:
                     # Out of line before it raises: an interrupt during this ends in the
                     # handler below, which does the rest.
-                    self._withdraw(ticket, held)
+                    self._withdraw(ticket)
                     raise busy
                 with self._mutex:
                     if ticket.granted:
@@ -738,15 +735,15 @@ class ResourceQueue:
                         self._cond.wait(max(step, 0.001))
             waited = ticket.granted_at - ticket.enqueued
             with self._mutex:
-                self._order.remove(ticket)      # still there when its grant was cut short
+                if self._order.position(ticket):        # its grant was cut short: finish it,
+                    self._order.pop(lambda waiting: waiting is ticket)      # turn included
                 self._waits.append((ticket.granted_at, max(0.0, waited)))
-            held.add(id(self))
             _call_quietly(on_wait, WaitInfo(self.name, 0, None, waited))
-            return ticket.granted_at, ticket.admitted
+            return ticket
         except BaseException:
             # Whatever ends the attempt, an interrupt included, takes the ticket out, and the
             # ones behind it move up: left in line it would be granted a slot nobody takes.
-            self._withdraw(ticket, held)
+            self._withdraw(ticket)
             raise
 
     def metrics(self) -> Dict[str, Any]:
@@ -787,45 +784,41 @@ class _Slot:
         self._key = key
         self._group = group
         self._args = (deadline_s, cancelled, on_wait, poll_s)
-        self._granted_at: Optional[float] = None
+        self._ticket: Optional[_Ticket] = None
 
     def __enter__(self) -> "_Slot":
-        self._granted_at = self._queue._acquire(self._key, self._group, *self._args)[0]
+        self._ticket = self._queue._acquire(self._key, self._group, *self._args)
         return self
 
     def __exit__(self, *exc) -> None:
-        names = getattr(_held, "names", None)
-        if names is not None:
-            names.discard(id(self._queue))
-        if self._granted_at is not None:
-            self._queue._release(self._granted_at, (self._key, self._group))
-            self._granted_at = None
+        ticket, self._ticket = self._ticket, None
+        if ticket is not None:
+            self._queue._release(ticket)
 
 
 class Lease:
     """One slot of a `ResourceQueue`, held by this object until `release()` (see
-    `ResourceQueue.lease`). Usable as a context manager as well."""
+    `ResourceQueue.lease`), or until nobody has the object any more. Usable as a context
+    manager as well."""
 
-    def __init__(self, queue: ResourceQueue, key: str, group: Any, granted_at: float,
-                 admitted: Any = True) -> None:
+    def __init__(self, queue: ResourceQueue, ticket: _Ticket) -> None:
         self._queue = queue
-        self._share = (key, group)
-        self._granted_at: Optional[float] = granted_at
+        self._ticket: Optional[_Ticket] = ticket
         # What the queue's ``admit`` answered when it let this lease in (True without one):
         # a condition that decided on a snapshot of its settings hands that snapshot over.
-        self.admitted = admitted
+        self.admitted = ticket.admitted
         self._lock = threading.Lock()
 
     @property
     def released(self) -> bool:
-        return self._granted_at is None
+        return self._ticket is None
 
     def release(self) -> None:
         """Give the slot back; a second call, from any thread, does nothing."""
         with self._lock:
-            granted_at, self._granted_at = self._granted_at, None
-        if granted_at is not None:
-            self._queue._release(granted_at, self._share)
+            ticket, self._ticket = self._ticket, None
+        if ticket is not None:
+            self._queue._release(ticket)
 
     def __enter__(self) -> "Lease":
         return self

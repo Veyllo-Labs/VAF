@@ -452,8 +452,9 @@ def _isolated_config_and_kek(tmp_path_factory):
             mod = sys.modules.get(mod_name)
             existing = getattr(mod, attr, None) if mod else None
             if existing is not None:
-                existing.storage_dir = target
-                target.mkdir(parents=True, exist_ok=True)
+                if str(existing.storage_dir) != str(target):
+                    existing.storage_dir = target
+                    target.mkdir(parents=True, exist_ok=True)
 
     _repoint_existing_managers(sessions_root)
 
@@ -461,12 +462,22 @@ def _isolated_config_and_kek(tmp_path_factory):
     orig_file, orig_marker = ss._kek_file_path, ss._kek_marker_path
     ss._kek_file_path = lambda: root / "secure_store.kek"
     ss._kek_marker_path = lambda: root / "secure_store.kek.where"
-    yield
+    yield lambda: _repoint_existing_managers(sessions_root)
     session_module.default_sessions_dir = orig_sessions_dir
     _repoint_existing_managers(orig_sessions_dir())
     Config.APP_DIR, Config.CONFIG_FILE = orig_app_dir, orig_config_file
     ss._kek_file_path, ss._kek_marker_path = orig_file, orig_marker
     ss._KEYRING_AVAILABLE = None
+
+
+@pytest.fixture(autouse=True)
+def _no_session_manager_of_an_earlier_test(_isolated_config_and_kek):
+    """The web server makes its session manager at import, `vaf.core.session` at first use. A
+    test that patches `default_sessions_dir` and is the first to need one made it on its own
+    folder, and every later test file of the process had the server on that store. At the start
+    of a test, not at its end: every patch of the one before is undone by then, and this runs
+    before the test's own fixtures patch anything."""
+    _isolated_config_and_kek()
 
 
 @pytest.fixture

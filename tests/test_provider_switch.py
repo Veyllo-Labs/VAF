@@ -15,6 +15,9 @@ MUTATIONS, each turns the named test red:
 - add a `Config.set("subagent_model", "")` -> test_no_lane_key_is_written_by_the_switch;
 - remove each refusal guard -> test_refusals_write_nothing[...];
 - call `verify` without a typed key -> test_no_verify_without_typed_key;
+- refuse (or stay silent) for a verdict that says nothing against the key ->
+  test_a_check_that_settles_nothing_switches_and_says_so;
+- write before `before_write` was asked, or do not ask it -> test_before_write_has_the_last_word;
 - put the key into the `key_unverified` text -> test_key_never_in_text;
 - a direct `Config.set("provider", ...)` in vaf/cli -> test_cli_writes_provider_only_through_the_switch;
 - the settings menu writing by hand -> test_settings_menu_switches_through_core.
@@ -192,6 +195,52 @@ def test_unverified_key_is_kept_provider_unchanged(stored, keys):
     assert "did not verify" in result.text
 
 
+@pytest.mark.parametrize("verdict, note", [
+    ("ok", ""), (True, ""),
+    ("unreachable", "The API key could not be checked: Anthropic could not be reached."),
+    ("rate_limited", "The API key could not be checked: Anthropic takes no more requests right "
+                     "now."),
+    ("failed", "The API key could not be checked: the test request to Anthropic ended in an "
+               "error."),
+    ("no_credit", "Anthropic says that the account has no credit left. Messages fail until you "
+                  "add some."),
+    ("unknown_model", "Anthropic does not offer the model old-model. Choose another model."),
+])
+def test_a_check_that_settles_nothing_switches_and_says_so(stored, keys, verdict, note):
+    stored.write({"provider": "local", "api_model_anthropic": "old-model"})
+    result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
+                                             verify=lambda p: verdict)
+    assert result.status == "done" and stored.raw()["provider"] == "anthropic"
+    assert result.note.replace("Anthropic (Claude)", "Anthropic") == note
+
+
+@pytest.mark.parametrize("verdict", ["rejected", "no_backend"])
+def test_a_rejected_key_is_refused(stored, keys, verdict):
+    result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
+                                             verify=lambda p: verdict)
+    assert (result.code, stored.raw()["provider"]) == ("key_unverified", "local")
+
+
+def test_no_note_about_the_model_before_this_choice(stored, keys):
+    result = provider_switch.switch_provider("anthropic", "new-model", new_key="sk-typed-key-value",
+                                             verify=lambda p: "unknown_model")
+    assert result.status == "done" and result.note == ""
+
+
+@pytest.mark.parametrize("typed", ["", "sk-typed-key-value"])
+def test_before_write_has_the_last_word(stored, keys, typed):
+    """Asked after the key check, with nothing written yet."""
+    keys["anthropic"] = "sk-stored-key-value"
+    order = []
+    result = provider_switch.switch_provider(
+        "anthropic", new_key=typed, verify=lambda p: order.append("check") or "ok",
+        before_write=lambda: order.append(stored.raw()["provider"]) or "Not now.")
+    assert (result.status, result.code) == ("refused", "busy")
+    assert order == (["check"] if typed else []) + ["local"]
+    assert result.text == "Not now." + (" The API key is saved." if typed else "")
+    assert stored.raw()["provider"] == "local" and stored.reloads == []
+
+
 def test_no_verify_without_typed_key(stored, keys):
     keys["anthropic"] = "sk-stored-key-value"
     asked = []
@@ -289,6 +338,29 @@ def test_settings_menu_switches_through_core(monkeypatch):
     answers[:] = [{"model": "claude-b"}]
     settings.select_api_model_menu()
     assert calls[-1] == ("anthropic", "claude-b", "")
+
+
+@pytest.mark.parametrize("note", ["", "The key could not be checked."])
+def test_settings_menu_says_verified_only_when_it_was(monkeypatch, note):
+    """MUTATION: print "API key verified!" for every switch; drop the note - red."""
+    from vaf.cli.cmd import settings
+    said = []
+    monkeypatch.setattr(provider_switch, "switch_provider",
+                        lambda p, m="", *, new_key="": provider_switch.ProviderSwitch(
+                            "done", "stored", "ok", p, m, note=note))
+    for name in ("clear", "panel", "event", "print"):
+        monkeypatch.setattr(settings.UI, name, lambda *a, **k: None)
+    monkeypatch.setattr(settings.UI, "success", lambda text: said.append(text))
+    monkeypatch.setattr(settings.UI, "warning", lambda text: said.append(text))
+    monkeypatch.setattr(settings.UI.console, "input", lambda *a, **k: "")
+    monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, p: ""))
+    monkeypatch.setattr(settings, "_select_api_model", lambda p: None)
+    monkeypatch.setattr(settings.inquirer, "prompt", lambda q: {"provider": "openai"})
+    import getpass
+    monkeypatch.setattr(getpass, "getpass", lambda *a: "sk-typed-key-value")
+    settings.api_provider_menu()
+    assert said == ([note, "✓ Provider set to: OPENAI"] if note else
+                    ["✓ API key verified! Provider set to: OPENAI"])
 
 
 def test_refusal_texts_say_what_to_do(stored, keys):

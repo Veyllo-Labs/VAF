@@ -18,15 +18,18 @@ The order, and why:
    ``provider_registry.api_provider_names``); ``local`` is refused under the
    ``api`` inference profile with the profile's own sentence.
 2. An API provider needs a key. A typed key is stored first, then checked with one
-   real request (``verify``, ``key_verifies`` by default). A key that fails is KEPT,
-   because the request can fail on the network as easily as on the key, and the
-   provider stays where it was. Without a typed key nothing is verified: re-testing
-   a stored key would spend a request on every switch.
+   real request (``verify``, ``check_key`` by default). A key the provider REJECTS is
+   kept, so it can be looked at and replaced, and the provider stays where it was. A
+   request that failed for another reason (no connection, a rate limit, no credit, an
+   unknown model) says nothing against the key: the switch goes on and the result's
+   ``note`` says what happened. Without a typed key nothing is checked: re-testing a
+   stored key would spend a request on every switch.
 3. ``provider`` and the model are written through ``Config.set`` (so the change
    observers fire) under one hold of the config lock, together with the read that
    names the lane models the new provider resets. The reset itself is
    ``Config.save``'s rule, applied on every write path; this module never writes a
-   lane model.
+   lane model. ``before_write`` is asked right before: the key check can take seconds,
+   and a caller whose agents may have started a reply meanwhile refuses here.
 4. ``reload_all_api_backends(force=True)`` moves every live agent of this process.
    ``force``: a key or model may have changed while the provider name stayed.
 
@@ -60,7 +63,22 @@ from typing import Any, Callable, Dict, Optional, Tuple
 LOCAL = "local"
 
 # What a refusal is, by code: the result's text says it in English.
-REFUSALS = ("unknown_provider", "profile_api", "no_key", "key_unavailable", "key_unverified")
+REFUSALS = ("unknown_provider", "profile_api", "no_key", "key_unavailable", "key_unverified",
+            "busy")
+
+# What a terminal says before a typed key is checked.
+CHECKING_KEY_NOTE = "Checking the API key ..."
+
+# The verdicts of ``check_key`` that refuse the switch; plain False is one too. Every other
+# one but ``ok`` becomes the result's ``note``.
+_REFUSED_KEY = (False, "rejected", "no_backend")
+_KEY_NOTES = {
+    "unreachable": "The API key could not be checked: {label} could not be reached.",
+    "rate_limited": "The API key could not be checked: {label} takes no more requests right now.",
+    "failed": "The API key could not be checked: the test request to {label} ended in an error.",
+    "no_credit": "{label} says that the account has no credit left. Messages fail until you add some.",
+    "unknown_model": "{label} does not offer the model {model}. Choose another model.",
+}
 
 
 @dataclass(frozen=True)
@@ -71,6 +89,7 @@ class ProviderSwitch:
     process moved) or ``stored`` (written, no live agent moved) when done, else one of
     ``REFUSALS``. ``changed`` counts the agents that moved; ``resets`` names the lane
     models ``Config.save`` reset with the switch (key -> (old value, lane provider)).
+    ``note`` is what the check of a typed key could not settle, or "".
     """
 
     status: str
@@ -80,18 +99,25 @@ class ProviderSwitch:
     model: str = ""
     changed: int = 0
     resets: Dict[str, Tuple[Any, str]] = field(default_factory=dict)
+    note: str = ""
 
 
-def key_verifies(provider: str) -> bool:
-    """One real request against ``provider`` with its stored key; False on any error.
+def check_key(provider: str) -> str:
+    """One real request against ``provider`` with its stored key; the verdict of
+    ``APIBackendManager.check_connection``.
 
     It performs a chat completion, so a UI calls it off its own thread.
     """
-    try:
-        from vaf.core.api_backend import APIBackendManager
-        return bool(APIBackendManager.test_connection(provider))
-    except Exception:
-        return False
+    from vaf.core.api_backend import APIBackendManager
+    return APIBackendManager.check_connection(provider)
+
+
+def _key_note(verdict: Any, provider: str, chosen: str) -> str:
+    if verdict == "unknown_model" and chosen:
+        return ""               # the check asked for the model before this choice
+    from vaf.core.config import Config
+    model = Config.get(f"api_model_{provider}", "") or Config.get_default_model(provider)
+    return _KEY_NOTES.get(verdict, "").format(label=_label(provider), model=model)
 
 
 def _label(provider: str) -> str:
@@ -117,13 +143,15 @@ def _reload_live_agents() -> int:
 
 
 def switch_provider(provider: str, model: str = "", *, new_key: str = "",
-                    verify: Optional[Callable[[str], bool]] = key_verifies) -> ProviderSwitch:
+                    verify: Optional[Callable[[str], Any]] = check_key,
+                    before_write: Optional[Callable[[], str]] = None) -> ProviderSwitch:
     """Make ``provider`` the main provider (and ``model`` its API model), then move the
     live agents of this process onto it. See the module docstring for the order.
 
-    ``new_key`` is a key the person just typed: stored, then verified with ``verify``
-    (None skips the check). ``model`` is ignored for ``local``, whose model is the
-    engine's (``model`` / ``vllm_model``).
+    ``new_key`` is a key the person just typed: stored, then checked with ``verify`` (a
+    verdict of ``check_key``, or a plain bool; None skips the check). ``before_write``
+    returns why nothing may be written now, or "". ``model`` is ignored for ``local``,
+    whose model is the engine's (``model`` / ``vllm_model``).
     """
     from vaf.core import inference_profile
     from vaf.core.config import Config
@@ -131,6 +159,7 @@ def switch_provider(provider: str, model: str = "", *, new_key: str = "",
     name = str(provider or "").strip().lower()
     chosen = str(model or "").strip()
     typed = str(new_key or "").strip()
+    note = ""
 
     if name == LOCAL:
         if not inference_profile.local_inference_allowed():
@@ -157,10 +186,17 @@ def switch_provider(provider: str, model: str = "", *, new_key: str = "",
             return _refused("no_key",
                             f"There is no API key for {label}, so the provider was not "
                             f"changed. Add the key in vaf settings first.", name)
-        if typed and verify is not None and not verify(name):
-            return _refused("key_unverified",
-                            f"The API key for {label} was saved but did not verify, so the "
-                            f"provider was not changed. Check the key and try again.", name)
+        if typed and verify is not None:
+            verdict = verify(name)
+            if verdict in _REFUSED_KEY:
+                return _refused("key_unverified",
+                                f"The API key for {label} was saved but did not verify, so the "
+                                f"provider was not changed. Check the key and try again.", name)
+            note = _key_note(verdict, name, chosen)
+
+    busy = before_write() if before_write is not None else ""
+    if busy:
+        return _refused("busy", busy + (" The API key is saved." if typed else ""), name)
 
     updates = {"provider": name}
     if chosen:
@@ -176,6 +212,6 @@ def switch_provider(provider: str, model: str = "", *, new_key: str = "",
     shown = _label(name) + (f" ({chosen})" if chosen else "")
     if changed:
         return ProviderSwitch("done", "switched", f"Switched to {shown}.", name, chosen,
-                              changed, resets)
+                              changed, resets, note)
     return ProviderSwitch("done", "stored", f"The provider is set to {shown}.", name, chosen,
-                          0, resets)
+                          0, resets, note)

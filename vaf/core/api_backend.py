@@ -379,6 +379,60 @@ class BaseAIProvider(ABC):
         # Set once a provider has refused the configured cap, so the lost round
         # trip is paid once per process instead of on every later call.
         self.output_cap_refused = False
+        # What the last failed request says about the connection (`_failure_verdict`), "" while
+        # none failed. Read by `APIBackendManager.check_connection`.
+        self.last_failure = ""
+
+    def _failed(self, e: Exception) -> str:
+        """The one way a provider reports a failed request: narrated, logged and returned as the
+        `[API Error from ...]` text the stream carries in place of an answer. The key is hidden
+        in all three, in every form it can take in a JSON body: a provider or a proxy may
+        repeat what it was sent, and the text reaches the transcript and the logs."""
+        from vaf.core.provider_registry import get_spec
+        text = str(e)
+        self.last_failure = self._failure_verdict(e, text)
+        spec = get_spec(self.provider_name)
+        if spec is None or spec.needs_api_key:      # the local server's stand-in key is no secret
+            from vaf.core.forget_secrets import scrub_text, usable
+            key = str(self.api_key or "")
+            for form in (key, repr(key)[1:-1]):     # the SDKs print an error body as a dict
+                text = scrub_text(text, usable({"API key": form}))
+        UI.error(f"{self.provider_name.upper()} Provider Error: {text}")
+        try:
+            from vaf.core.log_helper import append_domain_log
+            append_domain_log("backend", f"{self.provider_name}_api_error: {text}")
+        except Exception:
+            pass
+        return f"[API Error from {self.provider_name}: {text}]"
+
+    def _failure_verdict(self, e: Exception, text: str) -> str:
+        """What this failure means for `check_connection`: rejected, no_credit, rate_limited,
+        unknown_model, unreachable or failed. The HTTP status decides where there is one
+        (openai and anthropic carry it as `status_code`, google-genai as `code`); the provider's
+        words only separate what several of them send under one status."""
+        from vaf.core.api_keys import key_rejected
+        status = next((v for v in (getattr(e, name, None) for name in ("status_code", "code"))
+                       if isinstance(v, int)), 0)
+        low = text.lower()
+        if key_rejected(status, text):
+            return "rejected"
+        if status == 402 or (400 <= status < 500 and any(w in low for w in (
+                "insufficient_quota", "insufficient balance", "insufficient credit",
+                "credit balance"))):
+            return "no_credit"
+        if status == 429:
+            return "rate_limited"
+        if status in (400, 404) and any(w in low for w in (
+                "model not", "model_not_found", "not a valid model", "no endpoints found")) or (
+                status == 404 and "model" in low):
+            return "unknown_model"
+        if status == 400 and "max_tokens or model output limit was reached" in low:
+            return "ok"         # OpenAI's reasoning models: it was answering, in too few tokens
+        import httpx
+        if status >= 500 or (not status and (self._is_retryable_error(e) or isinstance(
+                e, (OSError, httpx.TransportError)))):
+            return "unreachable"
+        return "failed"
 
     def _capped_output(self, max_tokens: int) -> int:
         """The figure to actually send, after any earlier refusal."""
@@ -753,13 +807,7 @@ class OpenAIProvider(BaseAIProvider):
                                                 self.SAFE_RESPONSE_TOKENS, stream,
                                                 model, tools, tool_choice)
                 return
-            UI.error(f"{self.provider_name.upper()} Provider Error: {err_str}")
-            try:
-                from vaf.core.log_helper import append_domain_log
-                append_domain_log("backend", f"{self.provider_name}_api_error: {err_str}")
-            except Exception:
-                pass
-            yield f"[API Error from {self.provider_name}: {err_str}]"
+            yield self._failed(e)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # ANTHROPIC PROVIDER
@@ -1008,13 +1056,7 @@ class AnthropicProvider(BaseAIProvider):
                                                 self.SAFE_RESPONSE_TOKENS, stream,
                                                 model, tools, tool_choice)
                 return
-            UI.error(f"Anthropic Provider Error: {err_str}")
-            try:
-                from vaf.core.log_helper import append_domain_log
-                append_domain_log("backend", f"anthropic_api_error: {err_str}")
-            except Exception:
-                pass
-            yield f"[API Error from anthropic: {err_str}]"
+            yield self._failed(e)
 
     def _emit_final(self, final_msg, thinking_active: bool) -> Generator[str, None, None]:
         """Shared finalize step for streaming and non-streaming: usage, stop_reason,
@@ -1321,13 +1363,7 @@ class GoogleProvider(BaseAIProvider):
                                                 self.SAFE_RESPONSE_TOKENS, stream,
                                                 model, tools, tool_choice)
                 return
-            UI.error(f"Google Provider Error: {err_str}")
-            try:
-                from vaf.core.log_helper import append_domain_log
-                append_domain_log("backend", f"google_api_error: {err_str}")
-            except Exception:
-                pass
-            yield f"[API Error from google: {err_str}]"
+            yield self._failed(e)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # FACTORY & MANAGER
@@ -2253,12 +2289,37 @@ class APIBackendManager:
         return []
 
     @staticmethod
-    def test_connection(provider: str) -> bool:
-        """Test API connectivity."""
+    def check_connection(provider: str) -> str:
+        """What one short completion with the STORED key says about ``provider``:
+
+        - ``ok``: it answered. Judged by the absence of a failure, never by the text: with five
+          tokens a reasoning model answers nothing at all, or its reasoning only;
+        - ``rejected``: the provider refuses this key (``api_keys.key_rejected``), or the key
+          holds a character no request can carry, which is not sent;
+        - ``no_credit``, ``rate_limited``, ``unknown_model``, ``unreachable`` (no connection, a
+          timeout, a 5xx), ``failed`` (anything else): the request failed and says nothing
+          against the key;
+        - ``no_backend``: no backend could be built (no key, an unreadable key store).
+
+        Asked of this provider alone: with failover on, a backup would answer in its place."""
+        from vaf.core.completion import is_error_reply
         try:
-            mgr = APIBackendManager(provider)
-            # Short test call
-            res = list(mgr.chat_completion([{"role": "user", "content": "hi"}], max_tokens=5, stream=False))
-            return len(res) > 0
+            mgr = APIBackendManager(provider, config={**Config.load(), "failover_level": "off"})
         except Exception:
-            return False
+            return "no_backend"
+        if not (mgr.api_key.isascii() and mgr.api_key.isprintable()):
+            return "rejected"
+        try:
+            answer = "".join(mgr.chat_completion([{"role": "user", "content": "hi"}],
+                                                 max_tokens=5, stream=False))
+        except Exception:
+            logger.warning("connection check of %s failed", provider, exc_info=True)
+            return "failed"
+        if not is_error_reply(answer):
+            return "ok"
+        return mgr.provider.last_failure or "failed"
+
+    @staticmethod
+    def test_connection(provider: str) -> bool:
+        """Whether ``provider`` answered one short request (``check_connection``)."""
+        return APIBackendManager.check_connection(provider) == "ok"

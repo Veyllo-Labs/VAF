@@ -67,6 +67,14 @@ class ApiKeyUnavailable(RuntimeError):
     """
 
 
+def key_rejected(status: int, body: str = "") -> bool:
+    """Whether a provider's error answer is a verdict on the KEY: 401 or 403, or Google's 400
+    for a bad key, which only its body tells from a malformed request (``"reason":
+    "API_KEY_INVALID"``). Every other failure says nothing about what the person typed. The one
+    rule of the browser's key check and of ``APIBackendManager.check_connection``."""
+    return status in (401, 403) or (status >= 400 and "API_KEY_INVALID" in (body or ""))
+
+
 class ApiKeyRevocationFailed(RuntimeError):
     """An explicit deletion did not remove the key from everywhere it can be answered from.
 

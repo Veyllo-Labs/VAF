@@ -69,7 +69,7 @@ class _Rig:
             self.verify_thread.append(threading.current_thread())
             return verifies
 
-        monkeypatch.setattr(AgentBridge, "_api_key_verifies", staticmethod(_verify))
+        monkeypatch.setattr(AgentBridge, "_check_key", staticmethod(_verify))
 
         events = SimpleNamespace(
             system_note=lambda t: self.notes.append(("note", t)),
@@ -144,9 +144,8 @@ def test_a_typed_key_is_stored_and_verified_before_the_switch(monkeypatch):
 
 
 def test_a_key_that_fails_to_verify_is_kept_but_the_provider_stays(monkeypatch):
-    """Parity with `vaf settings`, and the reason is not politeness: the request
-    can fail on the network as easily as on the key, and re-typing a correct key
-    because a wifi drop discarded it is worse than keeping it."""
+    """Parity with `vaf settings`: a rejected key stays where it can be looked at and
+    replaced, instead of being discarded with whatever was mistyped in it."""
     rig = _Rig(monkeypatch, stored_key="", verifies=False)
     rig.apply("anthropic", new_key="sk-typed-key-value")
     assert rig.keys_set == [("anthropic", "sk-typed-key-value")], "the key was discarded"
@@ -156,7 +155,7 @@ def test_a_key_that_fails_to_verify_is_kept_but_the_provider_stays(monkeypatch):
 
 
 def test_the_verification_runs_off_the_ui_thread(monkeypatch):
-    """`test_connection` performs a real chat completion. On the UI thread the
+    """`check_key` performs a real chat completion. On the UI thread the
     whole app freezes for as long as the provider takes to answer."""
     rig = _Rig(monkeypatch, stored_key="")
     rig.apply("anthropic", new_key="sk-typed-key-value")
@@ -268,7 +267,7 @@ def test_the_app_asks_for_a_key_instead_of_only_refusing():
 
     src = (Path(__file__).resolve().parents[1] / "vaf" / "cli" / "tui_app"
            / "app.py").read_text(encoding="utf-8")
-    tail = src.split("def _model_chosen", 1)[1][:900]
+    tail = src.split("def _model_chosen", 1)[1].split("\n    def ", 1)[0]
     assert "ApiKeyScreen(provider, stored)" in tail
     assert "new_key=key" in tail
     assert "if key is None" in tail, "a cancelled field must change nothing"

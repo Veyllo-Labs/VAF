@@ -179,7 +179,7 @@ def test_bridge_delegates_to_core(monkeypatch):
     assert len(seen) == 1
     args, kwargs = seen[0]
     assert args == ("anthropic", "m") and kwargs["new_key"] == "sk-typed-key-value"
-    assert kwargs["verify"] is AgentBridge._api_key_verifies
+    assert kwargs["verify"] == bridge._check_key
 
 
 def _to_local(monkeypatch, agent):

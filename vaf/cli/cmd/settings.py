@@ -701,12 +701,14 @@ def show_automations_menu():
 def _switch(provider: str, model: str = "", new_key: str = ""):
     """The provider switch every terminal route shares (``provider_switch``): key gate,
     a typed key checked with one request, the write, the reload of live agents. Prints
-    the refusal and returns None, else the result."""
+    the refusal and returns None, else the result, after what its key check left open."""
     from vaf.core.provider_switch import switch_provider
     result = switch_provider(provider, model, new_key=new_key)
     if result.status != "done":
         UI.error(result.text)
         return None
+    if result.note:
+        UI.warning(result.note)
     return result
 
 
@@ -843,11 +845,13 @@ def api_provider_menu():
                 UI.console.input("[dim]Press Enter to continue...[/dim]")
                 return
             
-            # Stored, then verified with one real request before the provider moves; a
-            # key that fails is kept and the provider stays.
+            # Stored, then checked with one real request before the provider moves; a key
+            # the provider rejects is kept and the provider stays.
             UI.event("Testing", "Verifying API key...", style="dim")
-            if _switch(selected, new_key=key_input.strip()):
-                UI.success(f"✓ API key verified! Provider set to: {selected.upper()}")
+            switched = _switch(selected, new_key=key_input.strip())
+            if switched:
+                verified = "" if switched.note else "API key verified! "
+                UI.success(f"✓ {verified}Provider set to: {selected.upper()}")
                 # Offer to select model
                 _select_api_model(selected)
         elif _switch(selected):

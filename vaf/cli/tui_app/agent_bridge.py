@@ -797,8 +797,8 @@ class AgentBridge(LocalCommands):
         terminal app, `vaf settings` and `vaf models config provider` share: the key
         gate (a provider without a key is REFUSED and nothing is written, or the next
         start would boot into a backend that cannot be built), the check of a typed
-        key with one real request (`_api_key_verifies`, on this lane and never on the
-        UI thread; a key that fails is kept and the provider stays), the write and
+        key with one real request (`_check_key`, on this lane and never on the UI
+        thread; a key the provider rejects is kept and the provider stays), the write and
         `reload_all_api_backends(force=True)`, which re-reads the config, rebuilds the
         backend under a lock and RE-ATTACHES the event sink. The gate is reached from
         here because every route converges here: the model overlay, the settings rows
@@ -821,13 +821,15 @@ class AgentBridge(LocalCommands):
             try:
                 result = provider_switch.switch_provider(
                     target, model if provider else "", new_key=new_key,
-                    verify=self._api_key_verifies)
+                    verify=self._check_key)
             except Exception:
                 self._switch_error()
                 return
             if result.status != "done":
                 self.events.event_note("Provider", result.text, "warning")
                 return
+            if result.note:
+                self.events.event_note("Provider", result.note, "warning")
             agent = self.agent
             if result.provider == "local" and getattr(agent, "provider", None) == "local":
                 self._serve_local(moved=result.code == "switched")
@@ -846,14 +848,6 @@ class AgentBridge(LocalCommands):
                                    "warning")
             return
         self._submit(_run)
-
-    def _switch_error(self) -> None:
-        """An exception inside the switch: the detail goes to the log, the note says what to
-        do, without an exception text that means nothing to the person reading it."""
-        import logging
-        logging.getLogger(__name__).warning("provider switch failed", exc_info=True)
-        self.events.event_note("Provider", "the provider switch failed on an internal "
-                                           "error; try again", "error")
 
     @staticmethod
     def _log_failure(what: str) -> None:
@@ -1083,19 +1077,6 @@ class AgentBridge(LocalCommands):
             self.events.event_note("Engine", "not while a turn is running", "warning")
             return
         self._submit(_run)
-
-    @staticmethod
-    def _api_key_verifies(provider: str) -> bool:
-        """One real request against the provider, on the lane thread.
-
-        Its own method so a test can drive the refusal without going near the
-        network - and so the reason it must not run on the UI thread has one
-        place to be written down: `test_connection` performs an actual chat
-        completion, so on the UI thread it freezes the whole app for as long as
-        the provider takes to answer.
-        """
-        from vaf.core.provider_switch import key_verifies
-        return key_verifies(provider)
 
     def stop_speech(self, *, announce: bool = True) -> None:
         """`halt`/`stop`: silence the agent WHILE it is speaking.

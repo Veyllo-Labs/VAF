@@ -463,10 +463,17 @@ OpenAI reasoning-model gating is intentionally applied only to the direct OpenAI
 ```python
 from vaf.core.api_backend import APIBackendManager
 
-# Test specific provider
+# One short request with the stored key: did the provider answer?
 result = APIBackendManager.test_connection("anthropic")
 print(f"Connection test: {'✓ Success' if result else '✗ Failed'}")
+
+# Why not: "rejected" (the key), "no_credit", "rate_limited", "unknown_model",
+# "unreachable", "failed" or "no_backend" (no key stored); "ok" when it answered.
+print(APIBackendManager.check_connection("anthropic"))
 ```
+
+Only `rejected` says something about the key. The request asks for five tokens, so a reasoning
+model may answer it with nothing at all; that is `ok`.
 
 ### Check Current Provider
 

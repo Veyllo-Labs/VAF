@@ -284,14 +284,14 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     name = local_engine.label(engine)
 
     def _provider_only() -> None:
-        if getattr(bridge, "attached", False):
-            bridge.apply_provider_change("local")
-            return
-        if getattr(bridge, "busy", False):
+        attached = getattr(bridge, "attached", False)
+        if not attached and getattr(bridge, "busy", False):
             app.notify("not while a turn is running", severity="warning", timeout=2.5)
             return
         bridge.apply_provider_change("local")
-        app.notify(f"local · {name} - see the chat for progress", timeout=2.5)
+        if after is not None or not attached:
+            # Attached, the bridge says everything in the chat, which only Settings covers.
+            app.notify(f"local · {name} - see the chat for progress", timeout=2.5)
         if after is not None:
             after()
 
@@ -488,10 +488,13 @@ class SettingsScreen(ModalScreen[None]):
 
     @classmethod
     def saved_toast(cls, key, value, note: str = "") -> str:
-        """What the toast says once a value is stored."""
-        if key in cls.TOGGLES:
-            return f"{cls.TOGGLES[key][0]}: {'on' if value else 'off'}"
-        return f"{key}: {value}" + (f" ({note})" if note else "")
+        """What the toast says once a value is stored, under the row's own name."""
+        shown = ("on" if value else "off") if key in cls.TOGGLES else value
+        return f"{cls.row_name(key)}: {shown}" + (f" ({note})" if note else "")
+
+    @classmethod
+    def row_name(cls, key) -> str:
+        return (cls.TOGGLES.get(key) or cls.CHOICES[key])[0]
 
     def __init__(self) -> None:
         super().__init__()
@@ -1130,8 +1133,14 @@ class SettingsScreen(ModalScreen[None]):
             self.app.post_message(SettingsChanged())
             return
         if kind == "subagent_provider":
+            from vaf.core.api_keys import ApiKeyUnavailable
             from vaf.core.config import Config, set_subagent_provider
-            if arg not in ("inherit", "local") and not Config.get_api_key(arg):
+            try:
+                keyless = arg not in ("inherit", "local") and not Config.get_api_key(arg)
+            except ApiKeyUnavailable as exc:
+                self.app.notify(str(exc), severity="warning", timeout=8.0)
+                return
+            if keyless:
                 # What `vaf settings` does: refuse rather than store a provider
                 # nothing can reach. Every sub-agent would spawn onto a backend
                 # that cannot build, one process away from any error message.
@@ -1327,7 +1336,7 @@ class ApiKeyScreen(ModalScreen[str]):
                 masked = Config.mask_api_key(self._current)
                 yield Static(f"[$vaf-muted]stored:[/] [$text]{_esc(masked)}[/]",
                              classes="modal-body")
-                hint = "enter an new key, or leave empty to keep the stored one"
+                hint = "enter a new key, or leave empty to keep the stored one"
             else:
                 yield Static("[$vaf-muted]no key stored for this provider[/]",
                              classes="modal-body")

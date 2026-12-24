@@ -440,7 +440,8 @@ Settings) works as in process, and the running service uses the choice from the 
 The terminal makes the switch itself with the one switch of every terminal
 (`provider_switch.switch_provider`: the key check, then the write) and then sends the written
 values to the service as `save_config`, never a key: the service reads the key from the shared
-store when its agents reload. The confirmation comes after the service's answer. When the
+store when its agents reload. A typed key is checked first, which the terminal says; a reply that
+starts during that check stops the switch before anything but the key is written. The confirmation comes after the service's answer. When the
 service refuses it, or does not answer within 10 seconds, the terminal says that the choice is
 saved and that `vaf restart` applies it. While a reply is being written in the chat on screen, or
 in another chat this terminal sent a message in, a switch is refused with a sentence, and so is
@@ -462,7 +463,9 @@ The Web UI switch needs a restart of VAF, as in process.
 Named boundaries: a reply that a browser started in a chat that is not on screen is not seen; it
 goes on with the provider it began with when the service has one chat worker (the default). A
 browser whose Settings were open during the switch shows the old values until they are opened
-again.
+again. The service's answers name no request, so one it never sent would leave every later
+switch and setting "not confirmed" until the terminal is started again; the service has no such
+path.
 
 **What the terminal does itself.** Some commands never need the agent, so the attached
 terminal runs them in its own process, with the same code as in process (`LocalCommands`,
@@ -760,9 +763,11 @@ What it can change is decided by where a key is READ, not by how it looks:
   opens a masked field, and `k` on a provider row opens it for one that already has a
   key, which is the only way a wrong or expired key can be replaced. The field's three
   answers are distinct on purpose - a typed key, empty for "keep the stored one", escape
-  for "change nothing". A typed key is stored and then verified with one real request
-  before the provider moves; a key that fails to verify is kept (the request can fail on
-  the network as easily as on the key) while the provider stays put. The verification
+  for "change nothing". A typed key is stored and then checked with one real request
+  before the provider moves ("Checking the API key ..."). A key the provider rejects is kept
+  while the provider stays put. A check that failed for another reason (no connection, a
+  rate limit, no credit, an unknown model) says nothing against the key: the provider
+  moves, and a note says what happened. The check
   runs on the agent lane, never on the UI thread, and the key value never reaches a
   note, an event or the transcript. The Settings main row reads "AI Provider: LOCAL ·
   llama.cpp" (or "· vLLM") on the local provider.

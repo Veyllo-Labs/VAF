@@ -40,13 +40,26 @@ provider`. In this order it:
 1. checks the name against the provider registry (`local` or an API provider) and refuses
    `local` under the `api` inference profile with the profile's sentence;
 2. refuses an API provider without a key, or with a stored key that cannot be read; a key
-   typed in that moment is stored first and checked with one real request, and a key that
-   fails is kept while the provider stays (the request can fail on the network as easily
-   as on the key); a stored key is not re-tested;
-3. writes `provider` and `api_model_<provider>` under one hold of the config lock;
+   typed in that moment is stored first and checked with one real request
+   (`APIBackendManager.check_connection`). A key the provider rejects (401, 403, Google's 400
+   for a bad key) is kept while the provider stays. A request that failed for another reason
+   says nothing against the key: the switch goes on, and the result's `note` says what
+   happened (table below). A stored key is not re-tested;
+3. asks the caller once more whether it may write (`before_write`: the attached terminal
+   refuses when a reply started during the check), then writes `provider` and
+   `api_model_<provider>` under one hold of the config lock;
 4. calls `reload_all_api_backends(force=True)` for the live agents of the process.
 
-A refusal writes no config key (a typed key that failed its check stays in the key store),
+| What the check of a typed key met | What happens | What a person reads |
+|---|---|---|
+| An answer, also an empty one or reasoning only (the check asks for five tokens) | switched | the confirmation |
+| The provider rejects the key | not switched | "... was saved but did not verify, so the provider was not changed. Check the key and try again." |
+| No connection, a timeout, a server error | switched | "The API key could not be checked: ... could not be reached." |
+| No credit | switched | "... says that the account has no credit left. Messages fail until you add some." |
+| The configured model is unknown there | switched | "... does not offer the model ... Choose another model." |
+| A rate limit, any other error | switched | "The API key could not be checked: ..." |
+
+A refusal writes no config key (a typed key that was rejected stays in the key store),
 and no result text carries the key. The switch never resets a
 lane model itself: `Config.save` does (see "Lane models" above), and the result only names
 what it reset, which `vaf models config provider` prints.

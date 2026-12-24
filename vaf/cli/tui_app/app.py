@@ -901,12 +901,18 @@ class VafApp(App):
         bridge refuses a keyless switch, and asking is the help."""
         if not choice:
             return
+        from vaf.core.api_keys import ApiKeyUnavailable
         from vaf.core.config import Config
         provider, model, want_key, engine = (tuple(choice) + (None,))[:4]
         if provider == "local":
             self.choose_local_engine(engine or "llama")
             return
-        stored = Config.get_api_key(provider) if provider else ""
+        try:
+            stored = Config.get_api_key(provider) if provider else ""
+        except ApiKeyUnavailable as exc:
+            # A key store that cannot be read: raised here, on the UI thread, it ends the app.
+            self.add_event_note("Provider", str(exc), "warning")
+            return
         if provider and (want_key or not stored):
             def _keyed(key) -> None:
                 if key is None:          # cancelled: change nothing at all
@@ -925,7 +931,8 @@ class VafApp(App):
         """What became of a setting the VAF service writes, as a toast: Settings covers the
         transcript. An open Settings shows what is stored now."""
         if problem:
-            self.notify(problem, severity="warning", timeout=6.0)
+            self.notify(f"{SettingsScreen.row_name(key)}: {problem}", severity="warning",
+                        timeout=6.0)
         else:
             note = ""
             if key == "n_ctx":

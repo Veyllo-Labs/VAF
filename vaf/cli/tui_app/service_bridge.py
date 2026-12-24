@@ -153,6 +153,10 @@ again after a `save_config` (the service queues `RELOAD_CONFIG` for it):
 `config_saved` names no request, and one connection's frames are answered in order, so an answer
 belongs to the oldest request (`_saves`); one whose wait ran out stays listed until then. The
 service answers success to an account whose keys it dropped, so the file is read after it.
+Named boundary: a request the service never answered while the connection stays would leave every
+later answer one request behind, each said as not confirmed until the terminal is started again;
+the service has no such path (it answers every `save_config` that holds a key, or the socket
+ends).
 A switch to `local` loads nothing here: the service does. When that downloads the model, the
 terminal asks first, and the frames of that download, which name no chat, give one line at its
 start and one at its end (`_on_download`).
@@ -1888,15 +1892,18 @@ class ServiceBridge(LocalCommands):
             try:
                 question = self._switch_provider(provider, model, new_key, ask)
             except Exception:
-                from vaf.cli.tui_app.agent_bridge import AgentBridge
-                AgentBridge._switch_error(self)
+                self._switch_error()
             finally:
                 self._switching = False
             if question:
                 self.events.ask_yes(question, lambda: self.apply_provider_change(
                     provider, model, new_key=new_key, ask=False))
 
-        threading.Thread(target=_run, daemon=True, name="vaf-attach-provider").start()
+        try:
+            threading.Thread(target=_run, daemon=True, name="vaf-attach-provider").start()
+        except Exception:                   # no thread left: on the UI thread it ends the app
+            self._switching = False
+            self._switch_error()
 
     def _switch_provider(self, provider: str, model: str, new_key: str, ask: bool) -> str:
         """`apply_provider_change`'s work, off the UI thread; returns the question to ask
@@ -1913,17 +1920,21 @@ class ServiceBridge(LocalCommands):
         # Before the write: the service may start the download as soon as the file says `local`.
         awaited, self._awaited_model = self._awaited_model, missing
         result = provider_switch.switch_provider(
-            target, model if provider else "", new_key=new_key,
-            verify=provider_switch.key_verifies)        # one real request, for a typed key
+            target, model if provider else "", new_key=new_key, verify=self._check_key,
+            # Again: the key check takes seconds, and a message may have gone out meanwhile.
+            before_write=lambda: self._reply_refusal("switch"))
         if result.status != "done":
             self._awaited_model = awaited
             self.events.event_note("Provider", result.text, "warning")
             return ""
+        if result.note:
+            self.events.event_note("Provider", result.note, "warning")
         values = {"provider": result.provider}
         if result.model:
             values[f"api_model_{result.provider}"] = result.model
         why = self._save_config(values)
         if why:
+            self._awaited_model = ""
             self.events.event_note("Provider", SAVED_BUT_NOTE.format(why=why), "warning")
         elif result.provider == provider_switch.LOCAL:
             # The result's text names the provider only; what runs is the engine in use.
@@ -1957,7 +1968,7 @@ class ServiceBridge(LocalCommands):
         """Have the service write a setting its agents hold as a copy, and tell the app what
         became of it (`setting_saved`)."""
         problem = CLOSED_NOTE if self._closed else (
-            self._reply_refusal("change the context limit") if key == "n_ctx" else "")
+            self._reply_refusal("change it") if key == "n_ctx" else "")
         if problem:
             self.events.setting_saved(key, value, problem)
             return
@@ -1967,9 +1978,13 @@ class ServiceBridge(LocalCommands):
             why = self._save_config({key: value})
             if not why and Config.get(key) != value:
                 why = NOT_TAKEN
-            self.events.setting_saved(key, value, f"The VAF service {why}." if why else "")
+            self.events.setting_saved(key, value, f"the VAF service {why}." if why else "")
 
-        threading.Thread(target=_run, daemon=True, name="vaf-attach-setting").start()
+        try:
+            threading.Thread(target=_run, daemon=True, name="vaf-attach-setting").start()
+        except Exception:
+            logger.warning("the setting was not sent", exc_info=True)
+            self.events.setting_saved(key, value, "it could not be sent; try again.")
 
     apply_engine = _says(ENGINE_NOTE)
     apply_local_model = _says(ENGINE_NOTE)

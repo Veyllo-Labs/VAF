@@ -254,7 +254,7 @@ def test_tui_provider_change_resets(stored, monkeypatch):
     stored.write(_STALE)
     monkeypatch.setattr(agent_mod, "reload_all_api_backends", lambda **kw: 1)
     monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, p: "sk-test"))
-    monkeypatch.setattr(AgentBridge, "_api_key_verifies", staticmethod(lambda p: True))
+    monkeypatch.setattr(AgentBridge, "_check_key", staticmethod(lambda p: True))
     events = SimpleNamespace(system_note=lambda t: None, event_note=lambda *a: None,
                              presence=lambda *a, **k: None, context=lambda *a: None)
     bridge = AgentBridge(

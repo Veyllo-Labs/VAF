@@ -98,6 +98,21 @@ class LocalCommands:
         rather than raising into a command."""
         emit_optional(self.events, name, *args)
 
+    def _check_key(self, provider: str):
+        """The check of a typed key (`provider_switch.check_key`), said before it starts. It is
+        a real request, so it never runs on the UI thread; it is its own method so a test can
+        answer it without going near the network."""
+        from vaf.core import provider_switch
+        self.events.system_note(provider_switch.CHECKING_KEY_NOTE)
+        return provider_switch.check_key(provider)
+
+    def _switch_error(self) -> None:
+        """An exception inside a switch: the detail goes to the log, the note says what to
+        do, without an exception text that means nothing to the person reading it."""
+        logger.warning("provider switch failed", exc_info=True)
+        self.events.event_note("Provider", "the provider switch failed on an internal "
+                                           "error; try again", "error")
+
     def on_console_event(self, event) -> None:
         """A listener of the event port (`vaf.add_event_listener`, added by `run_tui`): the
         Router/Context/Memory narration, one `new_log` line as an event note, and the coder's

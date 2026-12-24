@@ -1,0 +1,229 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The check of an API key (`APIBackendManager.check_connection`) through the real SDK clients,
+against a server on this machine that answers as the providers do. No request leaves it.
+
+A provider's failure comes back as text in the stream, so "something came back" took a rejected
+key for a good one; and a reasoning model answers a five-token request with nothing at all, so
+"nothing came back" is no failure. The verdict therefore comes from the failure itself. The key is
+in none of the texts such a failure is narrated, logged or answered with.
+
+MUTATIONS, each turns the named test red:
+- `return len(answer) > 0` for the verdict -> test_a_rejected_key_is_rejected,
+  test_an_answer_is_an_answer[empty];
+- judge 401 and 403 only -> test_a_rejected_key_is_rejected[google-400];
+- one verdict for every failure -> test_a_failure_that_says_nothing_against_the_key;
+- leave failover on -> test_no_backup_answers_for_the_provider;
+- send a key no header can carry -> test_a_key_no_request_can_carry_is_not_sent;
+- narrate, log or return the raw error -> test_the_key_is_in_no_text_about_the_failure.
+"""
+import dataclasses
+import http.server
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from vaf.core import provider_registry, provider_switch
+from vaf.core.api_backend import APIBackendManager
+from vaf.core.config import Config
+
+KEY = "sk-synthetic-check-0001"
+PROVIDERS = provider_registry.api_provider_names()
+_GOOGLE_STATUS = {400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED",
+                  404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED"}
+
+
+@pytest.fixture
+def provider_server(tmp_path, monkeypatch):
+    """Every provider's address is this server, which answers `body` with `status` and counts the
+    requests; `anthropic`, when set, is what that provider alone answers."""
+    state = SimpleNamespace(status=200, body={}, anthropic=None, seen=0)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            state.seen += 1
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            backup = state.anthropic if self.path.endswith("/messages") else None
+            body = json.dumps(backup or state.body).encode()
+            self.send_response(200 if backup else state.status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.send_header("x-should-retry", "false")     # the SDKs' own word for "no retry"
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "_filelock", None)
+    Config.save({**Config.load(), "api_retry_attempts": 0, "api_rate_limit_wait_max": 0,
+                 "veyllo_base_url": base + "/v1"})
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", base)
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", base)
+    for name, spec in list(provider_registry.PROVIDER_SPECS.items()):
+        if name not in ("anthropic", "google", "local"):
+            monkeypatch.setitem(provider_registry.PROVIDER_SPECS, name,
+                                dataclasses.replace(spec, sdk_base_url=base + "/v1"))
+    for name in PROVIDERS:
+        Config.set_api_key(name, KEY)
+
+    def stop():
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    state.stop = stop
+    yield state
+    stop()
+
+
+def _answer(provider, kind):
+    """A 200 of this provider that ran out of tokens: with a word, reasoning only, or nothing."""
+    if provider == "anthropic":
+        blocks = {"text": [{"type": "text", "text": "Hi"}], "empty": [],
+                  "reasoning": [{"type": "thinking", "thinking": "hm", "signature": "s"}]}[kind]
+        return {"id": "m", "type": "message", "role": "assistant", "model": "m",
+                "content": blocks, "stop_reason": "max_tokens", "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 5}}
+    if provider == "google":
+        candidate = {"finishReason": "MAX_TOKENS", "index": 0}
+        if kind != "empty":
+            candidate["content"] = {"role": "model", "parts": [
+                {"text": "Hi"} if kind == "text" else {"text": "hm", "thought": True}]}
+        return {"candidates": [candidate],
+                "usageMetadata": {"promptTokenCount": 1, "totalTokenCount": 6}}
+    message = {"role": "assistant", "content": "Hi" if kind == "text" else None}
+    if kind == "reasoning":
+        message["reasoning_content"] = "hm"
+    return {"id": "x", "object": "chat.completion", "created": 1, "model": "m",
+            "choices": [{"index": 0, "message": message, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 5, "total_tokens": 6}}
+
+
+def _error(provider, status, message, reason="other"):
+    if provider == "google":
+        return {"error": {"code": status, "message": message, "details": [{"reason": reason}],
+                          "status": _GOOGLE_STATUS.get(status, "INTERNAL")}}
+    if provider == "anthropic":
+        return {"type": "error", "error": {"type": reason, "message": message}}
+    return {"error": {"message": message, "type": reason, "code": reason}}
+
+
+@pytest.mark.parametrize("kind", ["text", "reasoning", "empty"])
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_an_answer_is_an_answer(provider_server, provider, kind):
+    provider_server.body = _answer(provider, kind)
+    assert APIBackendManager.check_connection(provider) == "ok"
+    assert APIBackendManager.test_connection(provider) is True
+    assert provider_server.seen == 2
+
+
+@pytest.mark.parametrize("provider, status, reason",
+                         [(p, s, "invalid") for p in PROVIDERS for s in (401, 403)]
+                         + [("google", 400, "API_KEY_INVALID")])
+def test_a_rejected_key_is_rejected(provider_server, provider, status, reason):
+    provider_server.status = status
+    provider_server.body = _error(provider, status, "Incorrect API key provided", reason)
+    assert APIBackendManager.check_connection(provider) == "rejected"
+    assert APIBackendManager.test_connection(provider) is False
+    before = Config.get("provider")
+    result = provider_switch.switch_provider(provider, new_key=KEY)
+    assert (result.status, result.code) == ("refused", "key_unverified")
+    assert Config.get("provider") == before
+
+
+@pytest.mark.parametrize("status, message, verdict", [
+    (402, "Insufficient Balance", "no_credit"),
+    (404, "The model `m` does not exist", "unknown_model"),
+    (429, "Rate limit reached", "rate_limited"),
+    (429, "You exceeded your current quota (insufficient_quota)", "no_credit"),
+    (500, "server error", "unreachable"),
+    (404, "Not Found", "failed"),
+    (400, "Bad request", "failed"),
+    (400, "Could not finish the message because max_tokens or model output limit was reached. "
+          "Please try again with higher max_tokens.", "ok")])
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_failure_that_says_nothing_against_the_key(provider_server, provider, status, message,
+                                                     verdict):
+    provider_server.status = status
+    provider_server.body = _error(provider, status, message)
+    assert APIBackendManager.check_connection(provider) == verdict
+    assert APIBackendManager.test_connection(provider) is (verdict == "ok")
+
+
+@pytest.mark.parametrize("message", ["Your credit balance is too low to access the API."])
+def test_a_provider_says_no_credit_with_a_400(provider_server, message):
+    provider_server.status, provider_server.body = 400, _error("anthropic", 400, message)
+    assert APIBackendManager.check_connection("anthropic") == "no_credit"
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "google"])
+def test_nobody_listening_is_unreachable_and_the_switch_says_so(provider_server, provider):
+    """One provider of each SDK."""
+    provider_server.stop()
+    assert APIBackendManager.check_connection(provider) == "unreachable"
+
+
+def test_no_backup_answers_for_the_provider(provider_server, monkeypatch):
+    """MUTATION: build the manager with the stored failover level - the backup's answer reads as
+    the key's."""
+    from vaf.core import inference_profile
+    monkeypatch.setenv(inference_profile.NO_LOCAL_ENV, "1")     # the chain's local link stays out
+    Config.set("failover_level", "balanced")
+    Config.set("failover_backup_provider", "anthropic")
+    provider_server.status = 503
+    provider_server.body = _error("openai", 503, "overloaded")
+    provider_server.anthropic = _answer("anthropic", "text")
+    assert APIBackendManager.check_connection("openai") == "unreachable"
+    assert provider_server.seen == 1
+
+
+@pytest.mark.parametrize("key", ["sk-schlüssel-0001", "sk-one\nsk-two", "sk-nul\x00-0001"])
+def test_a_key_no_request_can_carry_is_not_sent(provider_server, key):
+    Config.set_api_key("openai", key)
+    provider_server.body = _answer("openai", "text")
+    assert APIBackendManager.check_connection("openai") == "rejected"
+    assert provider_server.seen == 0
+
+
+def test_no_backend_is_no_connection(monkeypatch):
+    monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, p: ""))
+    assert APIBackendManager.check_connection("openai") == "no_backend"
+    assert APIBackendManager.test_connection("openai") is False
+
+
+@pytest.mark.parametrize("key", [KEY, 'sk-quote"back\\slash-0001'], ids=["plain", "escaped"])
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_the_key_is_in_no_text_about_the_failure(provider_server, monkeypatch, provider, key):
+    """A provider, or a proxy before it, may repeat the key it was sent."""
+    from vaf.core import log_helper
+    from vaf.core.narration import Narration
+    texts = []
+    monkeypatch.setattr(Narration, "error", staticmethod(lambda *a, **k: texts.append(a[0])))
+    monkeypatch.setattr(log_helper, "append_domain_log", lambda _d, text: texts.append(text))
+    Config.set_api_key(provider, key)
+    provider_server.status = 401
+    provider_server.body = _error(provider, 401, f"Incorrect API key provided: {key}.")
+    texts += APIBackendManager(provider).chat_completion([{"role": "user", "content": "hi"}],
+                                                         stream=False)
+    assert len(texts) == 3
+    # Without the values, so a failure of this test prints no key either.
+    assert [i for i, text in enumerate(texts) if key in text or json.dumps(key)[1:-1] in text
+            or repr(key)[1:-1] in text] == []
+    assert all("[API key]" in text for text in texts)
+
+
+def test_the_local_servers_stand_in_key_is_no_secret():
+    """MUTATION: scrub for every provider - "ollama" vanishes from the local server's errors."""
+    from vaf.core.api_backend import OpenAIProvider
+    provider = OpenAIProvider("local", "ollama", base_url="http://127.0.0.1:9/v1")
+    assert "ollama" in provider._failed(RuntimeError("the ollama server said no"))

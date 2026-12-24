@@ -50,13 +50,13 @@ def config_file(tmp_path, monkeypatch):
 def key_check(monkeypatch):
     """The request that checks a typed key: recorded and answered here, never sent."""
     from vaf.core import provider_switch
-    state = SimpleNamespace(asked=[], answer=True, during=lambda: None)
+    state = SimpleNamespace(asked=[], answer="ok", during=lambda: None)
 
     def check(provider):
         state.asked.append(provider)
         state.during()
         return state.answer
-    monkeypatch.setattr(provider_switch, "key_verifies", check)
+    monkeypatch.setattr(provider_switch, "check_key", check)
     return state
 
 
@@ -186,7 +186,7 @@ def test_the_key_reaches_no_frame_note_or_log(attached_app, config_file, key_che
 
 def test_a_failed_key_check_sends_nothing(boot, key_check):  # noqa: F811
     """MUTATION: send after a refusal - red."""
-    key_check.answer = False
+    key_check.answer = "rejected"
     bridge, events = boot.run(CHAT)
     _start(bridge)
     bridge.apply_provider_change("anthropic", new_key=KEY)
@@ -195,6 +195,90 @@ def test_a_failed_key_check_sends_nothing(boot, key_check):  # noqa: F811
     assert note[0] == "Provider" and "did not verify" in note[1] and note[2] == "warning"
     assert Config.get("provider") == "openai" and _saves(boot.service) == []
     assert not any(KEY in str(call) for call in events.calls)
+    assert events.of("system_note") == [("Checking the API key ...",)]
+
+
+def test_a_check_that_settles_nothing_is_said(boot, key_check):  # noqa: F811
+    """No network, no credit: the switch goes on, with the reason. MUTATION: drop the note -
+    red."""
+    key_check.answer = "unreachable"
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.apply_provider_change("openai", new_key=KEY)
+    assert _until(lambda: _said(events, "from the next message on"))
+    assert events.of("event_note") == [
+        ("Provider", "The API key could not be checked: OpenAI could not be reached.", "warning")]
+
+
+def test_a_reply_that_starts_during_the_key_check_stops_the_switch(  # noqa: F811
+        boot, key_check):
+    """Nothing is written then, and the typed key stays stored. MUTATION: ask no `before_write` -
+    red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    key_check.during = lambda: bridge.submit_turn("one more question")
+    bridge.apply_provider_change("anthropic", new_key=KEY)
+    assert _until(lambda: events.of("event_note"))
+    assert events.of("event_note") == [("Provider", (
+        "A reply is being written; switch once it has ended (esc stops it). The API key is "
+        "saved."), "warning")]
+    assert Config.get("provider") == "openai" and _saves(boot.service) == []
+    assert Config.get_api_key("anthropic") == KEY
+
+
+@pytest.mark.parametrize("what", ["switch", "setting"])
+def test_no_thread_left_is_said_and_frees_the_switch(boot, monkeypatch, what):  # noqa: F811
+    """`Thread.start` raises on the UI thread, whose crash report would print the typed key.
+    MUTATION: start without the guard; leave `_switching` set - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+
+    class NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    fake = SimpleNamespace(**{name: getattr(threading, name) for name in (
+        "Event", "Lock", "RLock", "Timer")}, Thread=NoThread)
+    monkeypatch.setattr(sb, "threading", fake)
+    if what == "switch":
+        bridge.apply_provider_change("anthropic", new_key=KEY)
+        assert events.of("event_note") == [
+            ("Provider", "the provider switch failed on an internal error; try again", "error")]
+        assert bridge.command_refusal("model") == ""
+    else:
+        bridge.save_service_setting("persist_server", True)
+        assert events.of("setting_saved") == [
+            ("persist_server", True, "it could not be sent; try again.")]
+    assert _saves(boot.service) == []
+
+
+@pytest.mark.parametrize("where", ["picker", "sub-agents"])
+def test_an_unreadable_key_store_is_said(attached_app, monkeypatch, where):  # noqa: F811
+    """Asked on the UI thread, where the exception ends the app. MUTATION: do not catch it -
+    red."""
+    from vaf.core.api_keys import ApiKeyUnavailable
+    app, service = attached_app.app, attached_app.service
+    said = _toasts(app)
+
+    def unreadable(cls, provider):
+        raise ApiKeyUnavailable("The stored API key could not be read.")
+    monkeypatch.setattr(Config, "get_api_key", classmethod(unreadable))
+
+    async def drive(pilot):
+        from vaf.cli.tui_app.widgets import EventNote
+        await pilot.pause()
+        if where == "picker":
+            app._model_chosen(("anthropic", "", False, None))
+            assert await _settle(pilot, lambda: len(app.query(EventNote)) == 1)
+            return
+        app.push_screen(SettingsScreen())
+        assert await _settle(pilot, lambda: isinstance(app.screen, SettingsScreen)
+                             and app.screen._rows)
+        app.screen._stack.append("subagent_provider")
+        app.screen._rebuild()
+        app.screen._activate([r[1] for r in app.screen._rows].index("anthropic"))
+        assert said == ["The stored API key could not be read."]
+    _run(app, drive)
+    assert Config.get("provider") == "openai" and _saves(service) == []
 
 
 def test_a_replaced_key_reloads(boot):  # noqa: F811
@@ -238,7 +322,8 @@ def test_no_switch_while_a_reply_runs(attached_app, place):  # noqa: F811
         assert all("; switch once it has ended (esc " in n for n in _notes(app) if where in n)
         bridge.save_service_setting("n_ctx", 65536)
         assert await _settle(pilot, lambda: toasts)
-        assert where in toasts[0] and "change the context limit once it has ended" in toasts[0]
+        assert toasts[0].startswith("Context Limit: " + where)
+        assert "change it once it has ended" in toasts[0]
     _run(app, drive)
     assert Config.get("provider") == "openai" and Config.get("n_ctx") == 32768
     assert _saves(service) == []
@@ -329,6 +414,25 @@ def test_another_engine_stays_refused(attached_app, monkeypatch):  # noqa: F811
     assert Config.get("local_engine", "llama") != "vllm"
 
 
+@pytest.mark.parametrize("after", [False, True])
+def test_the_local_engine_from_settings_ends_as_in_process(attached_app, after):  # noqa: F811
+    """From Settings, which covers the chat, a toast names the switch and the menu goes back;
+    from the picker the chat says everything. MUTATION: return without the toast and `after` -
+    red."""
+    from vaf.cli.tui_app.screens import choose_local_engine
+    app = attached_app.app
+    said, back = _toasts(app), []
+
+    async def drive(pilot):
+        await pilot.pause()
+        choose_local_engine(app, "llama", from_settings=after,
+                            after=(lambda: back.append(1)) if after else None)
+        assert await _settle(pilot, lambda: Config.get("provider") == "local")
+    _run(app, drive)
+    assert back == ([1] if after else [])
+    assert said == (["local · llama.cpp - see the chat for progress"] if after else [])
+
+
 def _progress(repo, pct=0.0):
     return {"type": "model_download_progress", "repo_id": repo, "progress_pct": pct,
             "bytes_done": 0, "bytes_total": 0, "speed_str": ""}
@@ -375,6 +479,18 @@ def test_foreign_downloads_stay_silent(boot, target):  # noqa: F811
         assert _until(lambda: _said(events, "from the next message on"))
     assert _download_notes(bridge, events, [
         _progress("owner/one"), {"type": "model_download_done", "success": True}]) == []
+
+
+def test_no_download_is_awaited_after_a_switch_the_service_did_not_take(  # noqa: F811
+        boot, missing):
+    """MUTATION: keep the awaited model - red."""
+    missing.name = GGUF
+    boot.service.save_error = "disk full"
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.apply_provider_change("local", ask=False)
+    assert _until(lambda: events.of("event_note")) and _switched(bridge)
+    assert _download_notes(bridge, events, [_progress("owner/one")]) == []
 
 
 # ── the service's answer ────────────────────────────────────────────────────────────
@@ -436,9 +552,9 @@ def test_a_late_answer_is_not_the_next_ones(boot, monkeypatch):  # noqa: F811
 # Key -> (new value, its toast, its row before and after).
 _HELD = {
     "persist_server": (True, "Server Persistence: on", "off", "on"),
-    "n_ctx": (65536, "n_ctx: 65536 (for the local engine)", "32768 (minimum / balanced)",
+    "n_ctx": (65536, "Context Limit: 65536 (for the local engine)", "32768 (minimum / balanced)",
               "65536 (large)"),
-    "speech_language": ("de-DE", "speech_language: de-DE", "▍English (US)", "▍German (DE)"),
+    "speech_language": ("de-DE", "Input Language: de-DE", "▍English (US)", "▍German (DE)"),
 }
 
 
@@ -515,7 +631,7 @@ def test_the_context_limit_restarts_the_local_engine(attached_app):  # noqa: F81
         await _change(pilot, app, "n_ctx", 65536)
         assert await _settle(pilot, lambda: said)
     _run(app, drive)
-    assert said == ["n_ctx: 65536 (the VAF service restarts the local engine with it)"]
+    assert said == ["Context Limit: 65536 (the VAF service restarts the local engine with it)"]
 
 
 @pytest.mark.parametrize("key, value", [("ux_auto_open_links", None), ("ux_voice_review", None),
@@ -559,13 +675,13 @@ def test_in_process_the_terminal_writes_every_setting(monkeypatch, key):
         screen._write_choice(key, value)
         assert bridge.agent.config == {}
     assert Config.get(key) == value
-    assert said == ["n_ctx: 65536 (applies at the next start)" if key == "n_ctx" else toast]
+    assert said == ["Context Limit: 65536 (applies at the next start)" if key == "n_ctx" else toast]
 
 
 @pytest.mark.parametrize("what, sentence", [
-    ("drop", "The VAF service did not take it over."),
-    ("error", "The VAF service did not take it over: disk full."),
-    ("silence", "The VAF service did not confirm it."),
+    ("drop", "the VAF service did not take it over."),
+    ("error", "the VAF service did not take it over: disk full."),
+    ("silence", "the VAF service did not confirm it."),
     ("closed", sb.CLOSED_NOTE)])
 def test_a_silent_drop_is_said(attached_app, monkeypatch, what, sentence):  # noqa: F811
     """`success` is what an account hears whose key was dropped, so the file decides; and every
@@ -586,4 +702,5 @@ def test_a_silent_drop_is_said(attached_app, monkeypatch, what, sentence):  # no
         await _change(pilot, app, "persist_server", True)
         assert await _settle(pilot, lambda: said)
     _run(app, drive)
-    assert said == [sentence] and Config.get("persist_server") is False
+    assert said == ["Server Persistence: " + sentence]
+    assert Config.get("persist_server") is False

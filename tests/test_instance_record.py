@@ -190,8 +190,31 @@ def test_one_failed_look_does_not_cost_a_running_service_its_record(home, monkey
     assert found is not None and found.pid == os.getpid()
 
 
-@pytest.mark.parametrize("raw", ["garbage", "[]", json.dumps({"pid": "x", "mode": "tray"}),
-                                 json.dumps({"pid": 5, "mode": "run"})])
+_UNUSABLE = ["garbage", "[]", json.dumps({"pid": "x", "mode": "tray"}),
+             json.dumps({"pid": 5, "mode": "run"}), json.dumps({"pid": -1, "mode": "tray"})]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+@pytest.mark.parametrize("raw", _UNUSABLE)
+def test_an_unusable_record_stays_while_a_vaf_answers_or_replaced_it(home, monkeypatch, raw,
+                                                                     answers):
+    """One rule for whatever names no running VAF: nothing answers on the port, and it is still
+    the same one. MUTATION: drop either half - red."""
+    path = home / ".vaf" / "instance.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(raw, encoding="utf-8")
+    new = json.dumps({"pid": 777, "mode": "tray"})
+
+    def _listening(timeout=0.5):
+        if not answers:
+            path.write_text(new, encoding="utf-8")      # the VAF that starts writes its own
+        return answers
+    monkeypatch.setattr(instance, "singleton_listening", _listening)
+    assert instance.read_record() is None
+    assert path.read_text(encoding="utf-8") == (raw if answers else new)
+
+
+@pytest.mark.parametrize("raw", _UNUSABLE)
 def test_an_unusable_record_is_removed(home, monkeypatch, raw):
     path = home / ".vaf" / "instance.json"
     path.parent.mkdir(parents=True)

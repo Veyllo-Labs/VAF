@@ -153,30 +153,27 @@ def forget(pid: int) -> None:
 
 def read_record() -> Optional[Instance]:
     """The recorded instance while its process is alive and runs a tray entry
-    point, else None. A record whose process is gone, or whose pid now belongs
-    to something else, is removed too, but only while nothing answers on the
-    singleton port: one look can miss a service that runs (a command line that
-    could not be read once, another process namespace over the same home), and
+    point, else None. Anything else that stands there (a process that is gone,
+    a pid that belongs to something else now, no record at all) is removed too,
+    but only while nothing answers on the singleton port and only while it is
+    still the same. One look can miss a service that runs (a command line that
+    could not be read once, another process namespace over the same home), a
+    VAF that just started may have written its own record since the look, and
     a terminal attaches only to the service its record names. Never raises."""
     try:
         path = record_path()
         if not path.exists():
             return None
-        raw = _load_raw(path)
-        if raw is None:                 # unreadable or not a record: stale
-            path.unlink(missing_ok=True)
-            return None
+        seen = path.read_bytes()
+        raw = _parse_raw(seen) or {}
         try:
             pid = int(raw.get("pid"))
             mode = str(raw.get("mode") or "")
         except Exception:
             pid, mode = -1, ""
-        if pid <= 0 or mode not in MODES:
-            path.unlink(missing_ok=True)
-            return None
-        if not _is_live_vaf_pid(pid):
-            if not singleton_listening():
-                forget(pid)     # not the record a VAF that just started may have written since
+        if pid <= 0 or mode not in MODES or not _is_live_vaf_pid(pid):
+            if not singleton_listening() and path.read_bytes() == seen:
+                path.unlink(missing_ok=True)
             return None
         return Instance(
             pid=pid, mode=mode,
@@ -620,9 +617,14 @@ def _is_live_vaf_pid(pid: int) -> bool:
 
 def _load_raw(path: Path) -> Optional[dict]:
     try:
-        if not path.exists():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return _parse_raw(path.read_bytes())
+    except Exception:
+        return None
+
+
+def _parse_raw(text: bytes) -> Optional[dict]:
+    try:
+        data = json.loads(text.decode("utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:
         return None

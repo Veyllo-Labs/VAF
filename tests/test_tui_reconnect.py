@@ -149,7 +149,7 @@ def real(monkeypatch, tmp_path):
                             manager=manager, bridges=[])
     monkeypatch.setattr(instance, "find_service", lambda: world.service)
     monkeypatch.setattr(instance, "read_record", lambda: world.service)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: pid == os.getpid())
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: pid == os.getpid())
     monkeypatch.setattr(parent_relay, "internal_api_base", lambda: world.base)
     monkeypatch.setattr(sb, "RETRY_S", 0.05)
     connect = ServiceSocket.connect.__func__
@@ -299,7 +299,7 @@ def test_no_token_for_a_foreign_port(boot, monkeypatch):  # noqa: F811
         boot.running = me = _instance(os.getpid())
         bridge, _events = boot.run(CHAT)
         monkeypatch.undo_look()
-        monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+        monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
         monkeypatch.setattr(instance, "read_record", lambda: me)
         monkeypatch.setattr(parent_relay, "internal_api_base",
                             lambda: f"http://127.0.0.1:{port.now}")

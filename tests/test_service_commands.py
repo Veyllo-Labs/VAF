@@ -12,7 +12,10 @@ to refuse every desktop launch.
 import inspect
 import json
 import os
+import re
+import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 import typer
@@ -143,13 +146,13 @@ def test_relaunch_in_server_mode_is_systemds(monkeypatch, popen):
 
 def test_running_pid_reads_a_live_service_pid_file(desktop, monkeypatch):
     (desktop / "service.pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: pid == os.getpid())
     monkeypatch.setattr(instance, "read_record", lambda: None)
     assert svc._running_pid() == os.getpid()
 
 
 def test_running_pid_drops_a_stale_file_and_asks_the_record(desktop, monkeypatch):
     (desktop / "service.pid").write_text("999999")
-    monkeypatch.setattr(svc, "_alive", lambda pid: False)
     monkeypatch.setattr(instance, "read_record", lambda: Instance(pid=77, mode="tray"))
     assert svc._running_pid() == 77
     assert not (desktop / "service.pid").exists()
@@ -158,6 +161,66 @@ def test_running_pid_drops_a_stale_file_and_asks_the_record(desktop, monkeypatch
 def test_running_pid_without_any_record_is_none(monkeypatch):
     monkeypatch.setattr(instance, "read_record", lambda: None)
     assert svc._running_pid() is None
+
+
+@pytest.fixture
+def bystander(desktop, monkeypatch):
+    """A living program of this user that is not VAF, under the number service.pid still holds
+    after a crash or a reboot, and no VAF. The real check and the real psutil; only the machine's
+    own VAF is out of sight, and a start is recorded (`started`)."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                             stdin=subprocess.DEVNULL)
+    (desktop / "service.pid").write_text(str(child.pid))
+    monkeypatch.setattr(instance, "read_record", lambda: None)
+    monkeypatch.setattr(instance, "find_running", lambda: None)
+    monkeypatch.setattr(svc, "_find_vaf_processes", lambda: [])
+    started = []
+    monkeypatch.setattr(svc, "start_instance", lambda mode, **k: started.append(mode) or 4242)
+    said = []
+    for name in ("success", "warning", "info", "error"):
+        monkeypatch.setattr(svc.UI, name, lambda msg, *a, **k: said.append(msg))
+    yield SimpleNamespace(child=child, started=started, said=said, file=desktop / "service.pid")
+    child.kill()
+    child.wait()
+
+
+@pytest.mark.parametrize("command, starts, words", [
+    ("cmd_stop", [], "VAF is not running"),
+    ("cmd_status", [], "VAF is not running"),
+    ("cmd_restart", ["headless"], "VAF was not running; starting it"),
+    ("cmd_start", ["headless"], "VAF started (PID 4242)"),
+    ("start_service", ["headless"], ""),             # what `vaf run --web` starts with
+])
+def test_another_program_under_the_old_number_is_left_alone(bystander, command, starts, words):
+    """It is not signalled, not named as VAF and does not keep VAF from starting; the stale file
+    goes. MUTATION: trust any living process the file names - red."""
+    assert not getattr(svc, command)()              # None, or start_service's ""
+    assert bystander.child.poll() is None, "the other program was ended"
+    assert bystander.started == starts and not bystander.file.exists()
+    assert words in bystander.said or not words
+    assert not [m for m in bystander.said if re.search(rf"PID {bystander.child.pid}\b", m)]
+
+
+@pytest.mark.parametrize("code", [0, 5])
+@pytest.mark.parametrize("watch", [True, False])
+def test_start_in_server_mode_is_the_units(monkeypatch, popen, code, watch):
+    """The unit is started, by the one start; a refusal is said and is exit 1, and the dashboard
+    opens only over a start. MUTATION: launch a process beside the unit; open the dashboard over
+    a refusal - red."""
+    asked, opened, said = [], [], []
+    monkeypatch.setattr(svc, "_is_server_mode", lambda: True)
+    monkeypatch.setattr(svc.subprocess, "run", lambda argv, **k: (
+        asked.append(argv), SimpleNamespace(returncode=code))[1])
+    monkeypatch.setattr(svc, "_open_dashboard", lambda: opened.append(1))
+    monkeypatch.setattr(svc.UI, "error", lambda msg: said.append(msg))
+    if code:
+        with pytest.raises(typer.Exit) as ei:
+            svc.cmd_start(watch=watch)
+        assert ei.value.exit_code == 1
+    else:
+        svc.cmd_start(watch=watch)
+    assert asked == [["systemctl", "--user", "start", "vaf"]] and popen == []
+    assert opened == ([1] if watch and not code else []) and len(said) == bool(code)
 
 
 def test_the_liveness_probe_never_signals():

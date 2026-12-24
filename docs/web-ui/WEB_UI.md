@@ -1280,7 +1280,7 @@ undeclared message and a value VAF passes on as it is stored stay open (`WireVal
 
 ## Configuration
 
-### Enabling/Disabling Web UI
+### Starting the Web UI
 
 The web interface is there while VAF runs (`vaf start`, `vaf tray`, the app shortcut). From a
 terminal:

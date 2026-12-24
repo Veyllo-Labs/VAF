@@ -96,6 +96,10 @@ any other process is left alone. The rule: the process name or its argv[0] must 
 `llama-server` or `llama-server.exe` as a whole name, so a process that only
 mentions it in its arguments (an editor, `tail -f` of the server log) is refused.
 
+A number in `service.pid` counts only while that process runs VAF (`is_live_vaf_pid` in
+`vaf/core/instance.py`). The file outlives a crash and a reboot, and the system then gives the
+number to another program: `vaf stop` must not end it, and `vaf start` must not take it for VAF.
+
 ### 5. **Session Management**
 
 VAF tracks active sessions to determine when to stop the server:

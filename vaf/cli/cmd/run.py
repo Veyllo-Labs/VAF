@@ -802,7 +802,7 @@ def run(
                                   "interface's address"),
     attach: bool = typer.Option(False, "--attach",
                                 help="Use the running VAF service or stop; never run the agent "
-                                     "in this terminal"),
+                                     "in this terminal (with --web, VAF is started first)"),
     local: bool = typer.Option(False, "--local",
                                help="Run the agent in this terminal, also while the VAF "
                                     "service runs"),
@@ -812,7 +812,8 @@ def run(
 
     Opens the full-screen terminal app by default. Use --classic for the plain
     prompt, or set the tui_mode config key to "modern" for the previous lane;
-    those two and a start without a terminal always run the agent here.
+    those two and a start without a terminal always run the agent here. Only
+    --web never does without a terminal: it prints the address and ends.
 
     Examples:
         vaf run                      Chat with the running VAF (full-screen app)
@@ -926,7 +927,8 @@ LOCAL_INSTEAD = "The agent runs in this terminal instead."
 LOCAL_HINT = "`vaf run --local` runs the agent in this terminal."
 
 # What the start tells the person in the transcript, one per way the app can start.
-# The first stands at every attached start: one line at 110 columns.
+# The first stands at every attached start but one that started VAF (WEB_STARTED_NOTE, which says
+# the same): one line at 110 columns.
 ATTACHED_NOTE = ("Attached to the running VAF: a reply goes on after you quit. `vaf run --local` "
                  "runs the agent here.")
 LOCAL_BESIDE_SERVICE_NOTE = ("This terminal runs an agent of its own beside the VAF service. That "
@@ -937,13 +939,16 @@ RUN_USES_SERVICE_NOTE = " `vaf run` uses the service."
 VERBOSE_ATTACHED_NOTE = ("-v shows what an agent in this terminal does; use it with --local. "
                          "`vaf top` shows the service's log.")
 
-# `--web`, each one line at 110 columns: behind ATTACHED_NOTE when VAF ran already or was started
-# for it, the last line of the terminal after a start, and why there is none.
+# `--web`, each one line at 110 columns: behind ATTACHED_NOTE when VAF ran already, in place of it
+# after a start, the last line of the terminal after a start (`at`: the address, while VAF serves
+# it), and why there is no VAF to use. The address ends its line, so a terminal takes nothing else
+# into the link and a script can cut it out.
 WEB_NOTE = "The running VAF serves the web interface: {url}"
-WEB_STARTED_NOTE = ("VAF started; its web interface: {url}. It keeps running after you quit; "
-                    "`vaf stop` ends it.")
-KEEPS_RUNNING = "VAF keeps running; `vaf stop` ends it."
-VAF_NOT_UP = "VAF did not come up; its log: {log}."
+WEB_STARTED_NOTE = "VAF started and keeps running until `vaf stop`. Web interface: {url}"
+KEEPS_RUNNING = "VAF keeps running{at}; `vaf stop` ends it."
+VAF_ENDED = "VAF ended while it was starting. Its log says why: {log}. `vaf start` tries again."
+VAF_SLOW = ("VAF is still starting. `vaf run --web` uses it once it answers; `vaf top` shows its "
+            "log.")
 WEB_MESSAGE_NEEDS_TERMINAL = ("`vaf run --web` sends a message only from a terminal; in a script "
                               "use `vaf prompt`.")
 
@@ -984,7 +989,8 @@ class _WebStart:
     """What `vaf run --web` does before the start `vaf run` has: the running VAF service, started
     as `vaf start` does it when none runs. The service outlives this terminal, because browsers,
     the Veyllo App, messengers or a second terminal may use it by then; on every way out after
-    the start the last line says so (`KEEPS_RUNNING`), while the process it started is alive."""
+    the start the last line says so (`KEEPS_RUNNING`), while the process it started is alive, and
+    names the address, which stood only in the app."""
 
     def __init__(self) -> None:
         self.started = False
@@ -995,9 +1001,12 @@ class _WebStart:
 
     def __exit__(self, *_exc) -> None:
         if self.started and not self.said:
-            from vaf.cli.cmd.service import _running_pid
+            from vaf.cli.cmd.service import _running_pid, _web_ui_url
+            from vaf.core import instance
             if _running_pid():
-                UI.info(KEEPS_RUNNING)
+                print()                 # apart from the app's own last lines, which end in a command
+                UI.info(KEEPS_RUNNING.format(
+                    at=f" at {_web_ui_url()}" if _service_state() == instance.SERVING else ""))
 
     def service(self):
         """The service, looked for before anything is asked or started. Raises `AttachRefused`
@@ -1006,7 +1015,7 @@ class _WebStart:
         service = _service_to_attach_to()
         if service is not None:
             return service
-        from vaf.cli.cmd.service import log_place, start_service
+        from vaf.cli.cmd.service import _running_pid, log_place, start_service
         from vaf.cli.tui_app.service_bridge import (STARTING_NOTE, AttachRefused, _say_once,
                                                     open_the_door)
         from vaf.core import instance
@@ -1018,7 +1027,7 @@ class _WebStart:
             raise AttachRefused(why)
         service = instance.await_service(on_wait=lambda: _say_once(STARTING_NOTE))
         if service is None:
-            raise AttachRefused(VAF_NOT_UP.format(log=log_place()))
+            raise AttachRefused(VAF_SLOW if _running_pid() else VAF_ENDED.format(log=log_place()))
         return service
 
     def note(self) -> str:
@@ -1084,7 +1093,8 @@ def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
                     update = update_notice()
                     run_tui(**chat, attach=True, service=service, new_if_missing=not attach,
                             start_notes=[note for note in (
-                                ATTACHED_NOTE, web.note() if web else "",
+                                "" if web and web.started else ATTACHED_NOTE,
+                                web.note() if web else "",
                                 VERBOSE_ATTACHED_NOTE if verbose is True else "",
                                 update) if note])
                     return

@@ -25,11 +25,13 @@ from test_run_default_attach import (  # noqa: F401 - start, crash_log, real_doo
     _no_account, _stop_at_the_door, _store_chat, _wrong_password, crash_log, real_door, start,
     stored_chat)
 
+from vaf.cli.cmd.run import _require_server_extra as _server_extra_gate
 from vaf.core.parent_relay import internal_api_base as _internal_api_base
 
 ROOT = Path(__file__).resolve().parents[1]
-KEEPS = "VAF keeps running; `vaf stop` ends it."
-NOT_UP = "VAF did not come up; its log: the-log."
+KEEPS = "VAF keeps running"
+ENDED = "VAF ended while it was starting. Its log says why: the-log. `vaf start` tries again."
+SLOW = ("VAF is still starting. `vaf run --web` uses it once it answers; `vaf top` shows its log.")
 
 
 def _running_note(world):
@@ -37,8 +39,13 @@ def _running_note(world):
 
 
 def _started_note(world):
-    return (f"VAF started; its web interface: http://localhost:{world.port}. It keeps running "
-            "after you quit; `vaf stop` ends it.")
+    return ("VAF started and keeps running until `vaf stop`. Web interface: "
+            f"http://localhost:{world.port}")
+
+
+def _last_line(world, serves=True):
+    return (KEEPS + (f" at http://localhost:{world.port}" if serves else "")
+            + "; `vaf stop` ends it.")
 
 
 @pytest.fixture
@@ -93,21 +100,23 @@ def test_a_running_service_is_used(web, monkeypatch, tls, port):
 
 
 def test_without_a_service_one_is_started_and_attached_to(web, stored_chat, monkeypatch):  # noqa: F811
-    """Started once, waited for, attached, with the message and `--session`; the terminal's last
-    line says that VAF stays. MUTATION: drop the wait after the start; leave the last line out -
-    red."""
+    """Started once, waited for, attached, with the message and `--session`. The transcript says
+    once that VAF stays; the terminal's last line does, apart from the app's own, with the
+    address the app took with it. MUTATION: drop the wait after the start; leave the last line
+    out, or the address in it; keep the note of a running VAF too - red."""
     _store_chat(web)
     web.looks = 2                       # its process is young and holds no port yet
     monkeypatch.setattr(web.instance, "_POLL_S", 0.01)
     monkeypatch.setattr(web.instance, "_vaf_starting", lambda: bool(web.started))
-    assert _run(web, "--session", CHAT, "do this").exit_code == 0
-    assert web.started == [1] and web.boots == []
-    assert _attached(web) == [[_ATTACHED, _started_note(web)]]
+    result = _run(web, "--session", CHAT, "do this")
+    assert result.exit_code == 0 and web.started == [1] and web.boots == []
+    assert _attached(web) == [[_started_note(web)]]
     sent = web.store.service.sent
     assert sent[0] == {"type": "load_session", "id": CHAT}
     assert [f["content"] for f in sent if f["type"] == "chat"] == ["do this"]
     assert web.output.count("The VAF service is starting; waiting for it ...") == 1
-    assert web.output.endswith(KEEPS)
+    assert web.output.endswith(_last_line(web))
+    assert result.output.rstrip().splitlines()[-2].strip() == ""
 
 
 def test_a_service_ended_meanwhile_is_not_said_to_run(web):
@@ -121,7 +130,7 @@ def test_attach_and_web_go_together(web):
     """`--attach` keeps meaning "never an agent here". MUTATION: refuse the pair; end without
     starting VAF - red."""
     assert _run(web, "--attach").exit_code == 0
-    assert web.started == [1] and _attached(web) == [[_ATTACHED, _started_note(web)]]
+    assert web.started == [1] and _attached(web) == [[_started_note(web)]]
 
 
 @pytest.mark.parametrize("mode", ["modern", "classic", "app"])
@@ -152,6 +161,23 @@ def test_without_textual_nothing_is_started(web, monkeypatch):
 
 
 # ── nothing is started ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("missing", ["fastapi", "uvicorn", "websockets"])
+@pytest.mark.parametrize("terminal", [True, False])
+def test_an_install_without_the_server_extra_starts_nothing(web, monkeypatch, missing, terminal):
+    """The real gate, one package missing at a time: named, with the way to install it, before
+    anything is looked for. MUTATION: drop one of the three packages; drop the gate for `--web` -
+    red."""
+    import importlib.util
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a, **k: None if name == missing else real(name, *a, **k))
+    monkeypatch.setattr(web.run_mod, "_require_server_extra", _server_extra_gate)
+    web.terminal = terminal
+    assert _run(web).exit_code == 1
+    assert f"(missing: {missing})" in web.output and 'pip install "vaf[server]"' in web.output
+    assert web.started == web.boots == web.shown == [] and web.searches == 0
+
 
 def _port_taken(world, monkeypatch):
     world.taken = True
@@ -185,8 +211,15 @@ def _does_not_answer(world, monkeypatch):
     world.why = "A VAF process (PID 7) runs but does not answer; `vaf restart` starts it again."
 
 
-def _does_not_come_up(world, monkeypatch):
+def _ends_while_starting(world, monkeypatch):
     world.comes_up = False
+
+
+def _is_slow(world, monkeypatch):
+    """Its process lives and holds no port when the wait ends."""
+    import vaf.cli.cmd.service as service
+    world.comes_up = False
+    monkeypatch.setattr(service, "_running_pid", lambda: 4242 if world.started else None)
 
 
 def _strangers(world, monkeypatch):
@@ -204,7 +237,8 @@ _FAILS = [
     (_port_taken, _TAKEN, 0, False),
     (_does_not_answer, "A VAF process (PID 7) runs but does not answer; `vaf restart` starts it "
                        "again.", 1, False),
-    (_does_not_come_up, NOT_UP, 1, False),
+    (_ends_while_starting, ENDED, 1, False),
+    (_is_slow, SLOW, 1, True),
     (_strangers, _STRANGER, 0, False),
     (_no_account, _NO_ACCOUNT, 1, True),
 ]
@@ -221,9 +255,10 @@ def test_the_terminal_runs_its_own_agent_and_says_why(web, monkeypatch, wrong, r
     assert _run(web).exit_code == 0, web.output
     assert web.boots == [("app", None, False)] and len(web.started) == starts
     [notes] = _in_process(web)
-    assert notes == [reason + INSTEAD] + ([_started_note(web)] if stays else [])
-    assert (KEEPS in web.output) is stays
-    assert "localhost" not in web.output
+    serves = wrong is _no_account
+    assert notes == [reason + INSTEAD] + ([_started_note(web)] if serves else [])
+    assert web.output.endswith(_last_line(web, serves)) if stays else KEEPS not in web.output
+    assert ("localhost" in web.output) is serves
 
 
 @pytest.mark.parametrize("wrong, reason, starts, stays", _FAILS, ids=_IDS)
@@ -240,16 +275,18 @@ def test_ctrl_c_during_the_wait_says_that_vaf_stays(web, monkeypatch, terminal):
     """The service was started and runs on. MUTATION: print the line only on the normal way out -
     red."""
     web.terminal = terminal
-    real = web.instance.find_service
+    real, pressed = web.instance.find_service, []
 
     def _find():
-        if web.started:
+        if web.started and not pressed:
+            pressed.append(1)
+            web.comes_up = False                    # it serves nothing yet
             _handler()(signal.SIGINT, None)
         return real()
     monkeypatch.setattr(web.instance, "find_service", _find)
     assert _run(web).exit_code == 1
     assert web.started == [1] and web.boots == web.shown == []
-    assert web.output.endswith(KEEPS)
+    assert web.output.endswith(_last_line(web, serves=False))
 
 
 # ── no terminal ─────────────────────────────────────────────────────────────────────
@@ -264,17 +301,20 @@ def test_without_a_terminal_the_address_is_the_answer(web, runs, args):
     assert _run(web, *args).exit_code == 0
     assert web.output.endswith(_running_note(web) if runs else _started_note(web))
     assert web.output.count("http") == 1 and KEEPS not in web.output
+    # The address ends the line: nothing sticks to it in a terminal or a script.
+    assert re.findall(r"http\S*", web.output) == [f"http://localhost:{web.port}"]
     assert web.started == ([] if runs else [1])
     assert web.boots == web.shown == [] and web.store.minted == []
 
 
-@pytest.mark.parametrize("wrong, reason, starts, stays", _FAILS[:4], ids=_IDS[:4])
+@pytest.mark.parametrize("wrong, reason, starts, stays", _FAILS[:-1], ids=_IDS[:-1])
 def test_without_a_terminal_a_refusal_is_one_line(web, monkeypatch, wrong, reason, starts, stays):
     """MUTATION: print the address of a VAF nobody asked whose it is; exit 0 - red."""
     web.terminal = False
     wrong(web, monkeypatch)
     assert _run(web).exit_code == 1
-    assert web.output.endswith(reason) and "localhost" not in web.output
+    assert reason in web.output and "localhost" not in web.output
+    assert web.output.endswith(_last_line(web, serves=False) if stays else reason)
     assert web.boots == web.shown == []
 
 
@@ -285,7 +325,7 @@ def test_without_a_terminal_a_silent_web_server_is_no_address(web):
     web.listener.close()
     assert _run(web).exit_code == 1
     assert "its web server does not answer" in web.output and "localhost" not in web.output
-    assert web.output.endswith(KEEPS)
+    assert web.output.endswith(_last_line(web, serves=False))
 
 
 @pytest.mark.parametrize("runs", [True, False])
@@ -324,7 +364,7 @@ def launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "_is_server_mode", lambda: rec.server)
     monkeypatch.setattr(service, "_pid_file", lambda: rec.pid_file)
     monkeypatch.setattr(service.instance, "read_record", lambda: None)
-    monkeypatch.setattr(service, "_alive", lambda pid: pid == 7)
+    monkeypatch.setattr(service.instance, "is_live_vaf_pid", lambda pid: pid == 7)
     monkeypatch.setattr(service, "subprocess", SimpleNamespace(run=_systemctl))
     return rec
 

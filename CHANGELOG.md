@@ -153,8 +153,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
     VAF keeps running after you quit; `vaf stop` ends it. Messengers, mail, timers and every
     account are served then, as with `vaf start`. In a script it prints the address and ends.
     `web_ui_enabled` no longer affects the flag, and `--web` is refused together with
-    `--classic` or `--local`.
-    Quit a `vaf run --web` that is still open before you restart VAF.
+    `--classic` or `--local`, or with a message in a script (`vaf prompt` is for that).
+    Quit a `vaf run --web` left open from before this update: it still runs its own web server on
+    port 8001, and VAF's web interface cannot open until it is gone.
   - A confirmation in the attached terminal belongs to its chat: when you open another chat, the
     question closes and comes back with the chat it was asked in.
   - The attached terminal switches the provider, the model and API keys, and the running service
@@ -562,6 +563,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Resetting the owner's password in Settings changes the password the terminal asks for only once
   the account has it: when the database refused the reset, the terminal used to ask for the new
   password all the same.
+- `vaf stop` and `vaf restart` no longer end another program, and `vaf start` and `vaf status` no
+  longer take it for VAF, when it runs under the process number VAF had before a crash or a reboot.
 - `vaf start` typed in a terminal a sub-agent ran in no longer starts a VAF that takes itself for a
   sub-agent.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be

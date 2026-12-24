@@ -232,8 +232,9 @@ def admin_established() -> bool:
     """Whether this installation has had an admin, by the keyring (fail closed: an
     unreadable keyring counts as yes, so the web setup stays shut)."""
     try:
+        from vaf.auth import owner_password
         from vaf.core.data_keyring import peek_data_secret
-        return peek_data_secret(_ESTABLISHED) == "1" or bool(peek_data_secret("admin_password_hash"))
+        return peek_data_secret(_ESTABLISHED) == "1" or bool(peek_data_secret(owner_password.RING_KEY))
     except Exception:
         return True
 

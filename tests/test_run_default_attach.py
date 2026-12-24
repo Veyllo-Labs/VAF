@@ -68,7 +68,7 @@ def start(monkeypatch, store):  # noqa: F811
     monkeypatch.setattr(instance, "_vaf_starting", lambda: False)
     monkeypatch.setattr(instance, "read_record", lambda: world.record)
     monkeypatch.setattr(instance, "port_held_by_another", lambda: world.taken)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: world.alive)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: world.alive)
     monkeypatch.setattr(instance, "startup_left", lambda pid: world.left)
     monkeypatch.setattr(instance, "SERVE_GRACE_S", 0.05)
     monkeypatch.setattr(parent_relay, "internal_api_base",
@@ -466,7 +466,7 @@ def _stop_in_the_search(world, monkeypatch):
 
 def _stop_in_the_wait(world, monkeypatch):
     world.listener.close()
-    monkeypatch.setattr(world.instance, "_is_live_vaf_pid",
+    monkeypatch.setattr(world.instance, "is_live_vaf_pid",
                         lambda pid: _handler()(signal.SIGINT, None))
 
 

@@ -138,7 +138,7 @@ def test_a_stale_record_never_takes_the_new_one_with_it(home, monkeypatch):
     instance.record_path().parent.mkdir(parents=True, exist_ok=True)
     instance.record_path().write_text(json.dumps(
         {"pid": 4321, "mode": instance.MODE_TRAY}), encoding="utf-8")
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", _dead_and_replaced)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", _dead_and_replaced)
     assert instance.read_record() is None
     assert instance.read_record().pid == 777
 
@@ -157,13 +157,13 @@ def test_forget_removes_the_record_for_a_killed_pid(home):
 
 def test_read_record_trusts_only_a_live_tray_pid(home, monkeypatch):
     instance.register(instance.MODE_TRAY)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
     inst = instance.read_record()
     assert inst is not None and inst.pid == os.getpid() and inst.mode == "tray" and inst.recorded
     assert inst.python == sys.executable
 
     # The process is gone, or the pid now belongs to something else: stale, removed.
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: False)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: False)
     assert instance.read_record() is None
     assert not instance.record_path().exists()
 
@@ -219,7 +219,7 @@ def test_an_unusable_record_is_removed(home, monkeypatch, raw):
     path = home / ".vaf" / "instance.json"
     path.parent.mkdir(parents=True)
     path.write_text(raw, encoding="utf-8")
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
     assert instance.read_record() is None
     assert not path.exists()
 
@@ -232,11 +232,11 @@ def test_live_check_wants_a_tray_entry_point(monkeypatch):
              FakeProc(3, _TRAY, status="zombie"),
              FakeProc(4, [sys.executable, "-m", "vaf.main", "run", "--web"])]
     _fake_table(monkeypatch, procs)
-    assert instance._is_live_vaf_pid(1)
-    assert not instance._is_live_vaf_pid(2)
-    assert not instance._is_live_vaf_pid(3)
-    assert not instance._is_live_vaf_pid(4)
-    assert not instance._is_live_vaf_pid(5)
+    assert instance.is_live_vaf_pid(1)
+    assert not instance.is_live_vaf_pid(2)
+    assert not instance.is_live_vaf_pid(3)
+    assert not instance.is_live_vaf_pid(4)
+    assert not instance.is_live_vaf_pid(5)
 
 
 @pytest.mark.parametrize("argv, expected", [
@@ -401,7 +401,7 @@ def test_find_running_prefers_the_record_then_the_table(home, monkeypatch):
     assert found is not None and found.pid == 5 and not found.recorded
 
     instance.register(instance.MODE_TRAY)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
     found = instance.find_running()
     assert found is not None and found.pid == os.getpid() and found.recorded
 
@@ -436,14 +436,14 @@ def test_find_service_needs_the_singleton_port(home, monkeypatch):
     assert instance.find_service() is None
 
     instance.register(instance.MODE_TRAY)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
     assert instance.find_service() is None
 
 
 def test_find_service_names_the_recorded_instance_while_it_holds_the_port(home, monkeypatch):
     monkeypatch.setattr(instance, "singleton_listening", lambda timeout=0.5: True)
     instance.register(instance.MODE_TRAY)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
     _fake_table(monkeypatch, [FakeProc(os.getpid(), _TRAY, listens=True)])
     found = instance.find_service()
     assert found is not None and found.pid == os.getpid() and found.recorded
@@ -455,7 +455,7 @@ def test_a_record_alone_is_no_evidence(home, monkeypatch):
     line), and with another program on the port that dashboard would be the service."""
     monkeypatch.setattr(instance, "singleton_listening", lambda timeout=0.5: True)
     instance.register(instance.MODE_TRAY)
-    monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: True)
+    monkeypatch.setattr(instance, "is_live_vaf_pid", lambda pid: True)
     _fake_table(monkeypatch, [FakeProc(os.getpid(), _DASHBOARD, listens=False)])
     assert instance.find_service() is None
     assert instance.port_held_by_another() is True

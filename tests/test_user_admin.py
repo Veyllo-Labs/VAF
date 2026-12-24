@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-from vaf.auth import user_admin
+from vaf.auth import owner_password, user_admin
 from vaf.auth.user_admin import UserAdminError
 
 
@@ -82,6 +82,9 @@ class FakeDb:
             self.rows.remove(row)
 
 
+_REAL_MIRROR = owner_password.mirror_admin_password_hash
+
+
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch, tmp_path):
     """No real keyring, no real config, no real home."""
@@ -98,7 +101,6 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(config_module.Config, "save", lambda c: saved.update(c))
     monkeypatch.setattr(config_module.Config, "APP_DIR", tmp_path)
 
-    from vaf.auth import owner_password
     monkeypatch.setattr(owner_password, "mirror_admin_password_hash",
                         lambda h: saved.__setitem__("_mirror", h))
     monkeypatch.setattr(owner_password, "is_local_admin_account", lambda **kw: True)
@@ -179,21 +181,25 @@ def test_an_unwritable_config_takes_the_account_back(monkeypatch, _isolated):
 
 
 def test_a_failing_keyring_mirror_does_not_cost_the_account(monkeypatch):
-    """The mirror is best-effort by design: a successful login writes it again."""
+    """The mirror is best-effort by design: a successful login writes it again. MUTATION: let the
+    keyring's exception out of the mirror - red."""
     from vaf.core import data_keyring
-    monkeypatch.undo()                  # the real mirror, over a keyring that fails
-    monkeypatch.setattr(data_keyring, "set_data_secret",
-                        lambda *a: (_ for _ in ()).throw(RuntimeError("no ring")))
+    asked = []
+
+    def _fails(*a):
+        asked.append(a)
+        raise RuntimeError("no ring")
+    monkeypatch.setattr(owner_password, "mirror_admin_password_hash", _REAL_MIRROR)
+    monkeypatch.setattr(data_keyring, "set_data_secret", _fails)
     user = asyncio.run(user_admin.create_local_user(
         _lookup(FakeDb(), "dora"), username="dora", password="longenough12"))
-    assert user.username == "dora"
+    assert user.username == "dora" and asked == [("admin_password_hash", "hash:longenough12")]
 
 
 def test_the_mirror_runs_after_the_row_exists(monkeypatch, _isolated):
     """Order matters: mirroring first could leave the terminal door holding a
     password for an account that was never created."""
     seen = []
-    from vaf.auth import owner_password
     monkeypatch.setattr(owner_password, "mirror_admin_password_hash",
                         lambda h: seen.append(("mirror", h)))
     db = FakeDb()
@@ -266,7 +272,6 @@ def test_the_first_admin_always_reaches_the_terminal_door(monkeypatch, _isolated
     door kept believing no account existed while one had just been made.
     """
     mirrored = []
-    from vaf.auth import owner_password
     monkeypatch.setattr(owner_password, "is_local_admin_account", lambda **kw: False)
     monkeypatch.setattr(owner_password, "mirror_admin_password_hash", lambda h: mirrored.append(h))
 

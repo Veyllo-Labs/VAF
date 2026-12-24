@@ -122,6 +122,20 @@ async def _settle(pilot, pred, timeout=6.0):
     return False
 
 
+def test_the_app_with_its_own_agent_runs_wake_turns(smoke_app, monkeypatch):
+    """`set_timer` and the background starts ask `wake_runner_here()`, so the app has to say that
+    its lane runs them; attached it says nothing (test_tui_service_bridge.py). MUTATION: drop the
+    declaration in `on_mount` - red."""
+    from vaf.core import task_queue
+    monkeypatch.setattr(task_queue, "_wake_runners", set())
+
+    async def _drive():
+        async with smoke_app.app.run_test(size=(110, 32)) as pilot:
+            await pilot.pause()
+            return task_queue.wake_runner_here()
+    assert asyncio.run(_drive()) is True
+
+
 def test_app_boots_streams_and_routes(smoke_app):
     app, bridge = smoke_app.app, smoke_app.bridge
 

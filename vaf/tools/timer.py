@@ -125,9 +125,10 @@ class SetTimerTool(BaseTool):
         # A fired timer is a wake turn in this process's queue, as a background command's report
         # is (processes.background_refusal asks the same question for that lane).
         if not wake_runner_here():
-            return ("Error: no timer was set. Nothing in this process runs the turns VAF starts by "
-                    "itself, so it would never fire. VAF as a service runs them (vaf start); "
-                    "create_automation with frequency='once' keeps a reminder there.")
+            return ("Error: no timer was set. A timer needs VAF running in the background "
+                    "(`vaf start`), and this chat does not run there, so it would never fire. "
+                    "create_automation with frequency='once' sets a reminder for VAF in the "
+                    "background.")
 
         timer = add_timer(
             session_id=session_id,

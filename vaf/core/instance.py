@@ -174,7 +174,7 @@ def read_record() -> Optional[Instance]:
             mode = str(raw.get("mode") or "")
         except Exception:
             pid, mode = -1, ""
-        if pid <= 0 or mode not in MODES or not _is_live_vaf_pid(pid):
+        if pid <= 0 or mode not in MODES or not is_live_vaf_pid(pid):
             if not singleton_listening() and path.read_bytes() == seen:
                 path.unlink(missing_ok=True)
             return None
@@ -309,7 +309,7 @@ def find_service() -> Optional[Instance]:
             candidates.append(owner)
         candidates.extend(locate_processes())
         for proc in candidates:
-            if _is_live_vaf_pid(int(proc.pid)) and _listens_on(proc, TRAY_SINGLETON_PORT):
+            if is_live_vaf_pid(int(proc.pid)) and _listens_on(proc, TRAY_SINGLETON_PORT):
                 return _as_instance(proc)
     except Exception:
         pass
@@ -397,7 +397,7 @@ def wait_until_serving(inst: Instance, port: int, *, wait: bool = True, on_wait=
     told = False
     while True:
         proc = _process(inst.pid)
-        if not _is_live_vaf_pid(inst.pid):
+        if not is_live_vaf_pid(inst.pid):
             return GONE
         if not _same_account(proc):
             return OTHER_ACCOUNT
@@ -440,6 +440,21 @@ def is_tray_entry(argv) -> bool:
     carry the words. Anything after `tray` is free (`--no-top`)."""
     args = vaf_arguments(argv)
     return bool(args) and args[0] == "tray"
+
+
+def is_live_vaf_pid(pid: int) -> bool:
+    """True when `pid` is alive, not a zombie, and runs a tray entry point. What
+    makes a recorded pid VAF's: a record outlives its process, and the system gives the number
+    to another program, which a pid alone would then stop. Signals nothing (os.kill(pid, 0) is
+    no probe on Windows, where it ends the process). Never raises."""
+    try:
+        import psutil
+        proc = psutil.Process(pid)
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return False
+        return is_tray_entry(proc.cmdline())
+    except Exception:
+        return False
 
 
 def vaf_arguments(argv) -> Optional[List[str]]:
@@ -604,18 +619,6 @@ def _mode_of(proc) -> str:
     except Exception:
         return MODE_HEADLESS
     return MODE_HEADLESS if env.get(HEADLESS_ENV) == "1" else MODE_TRAY
-
-
-def _is_live_vaf_pid(pid: int) -> bool:
-    """True when `pid` is alive, not a zombie, and runs a tray entry point."""
-    try:
-        import psutil
-        proc = psutil.Process(pid)
-        if proc.status() == psutil.STATUS_ZOMBIE:
-            return False
-        return is_tray_entry(proc.cmdline())
-    except Exception:
-        return False
 
 
 def _load_raw(path: Path) -> Optional[dict]:

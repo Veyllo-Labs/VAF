@@ -74,28 +74,16 @@ def _running_pid() -> int | None:
             pid = int(pf.read_text().strip())
         except ValueError:
             pid = None
-        if pid and _alive(pid):
+        if pid and instance.is_live_vaf_pid(pid):
             return pid
         # Gone, a zombie (exited, table entry not yet reaped: treating that as
         # "running" made stop signal into the void and report success while the
-        # real VAF kept going), or unreadable: a stale record either way.
+        # real VAF kept going), another program that has the number now (the file
+        # outlives a reboot, and stop would end that program), or unreadable: a
+        # stale record either way.
         pf.unlink(missing_ok=True)
     recorded = instance.read_record()
     return recorded.pid if recorded is not None else None
-
-
-def _alive(pid: int) -> bool:
-    """True when the pid exists and is not a zombie. Never raises.
-
-    Not os.kill(pid, 0): on Windows that is not a probe but TerminateProcess
-    with exit code 0, so a status check would have ended the very service it
-    was asked about.
-    """
-    try:
-        import psutil
-        return psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
-    except Exception:
-        return False
 
 
 def _find_vaf_processes() -> list:
@@ -360,13 +348,12 @@ def cmd_start(
         # silently turn every restart into a dashboard takeover.
         watch = False
     if _is_server_mode():
+        why = start_service()
+        if why:
+            UI.error(why)
+            raise typer.Exit(1)
         if watch:
-            result = subprocess.run(["systemctl", "--user", "start", "vaf"])
-            if result.returncode != 0:
-                raise typer.Exit(result.returncode)
             _open_dashboard()
-            return
-        _systemctl("start")
         return
 
     pid = _running_pid()

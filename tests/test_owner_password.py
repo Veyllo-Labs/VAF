@@ -73,6 +73,18 @@ def test_a_copy_an_earlier_version_stored_opens_the_door(monkeypatch):
     assert gate.require_admin_password() is False
 
 
+def test_the_setup_door_reads_the_same_key(monkeypatch):
+    """An installation from before the marker shows by its owner's hash that it had an admin.
+    MUTATION: write the key's name out in account_seal again - red."""
+    from vaf.auth import account_seal
+    monkeypatch.setattr(owner_password, "RING_KEY", "the-one-name")
+    held = {}
+    monkeypatch.setattr("vaf.core.data_keyring.peek_data_secret", held.get)
+    assert account_seal.admin_established() is False
+    held["the-one-name"] = "a hash"
+    assert account_seal.admin_established() is True
+
+
 # ── after the commit ────────────────────────────────────────────────────────────────
 
 def _admin_reset(h, user_id):

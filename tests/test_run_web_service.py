@@ -31,6 +31,7 @@ from vaf.core.parent_relay import internal_api_base as _internal_api_base
 ROOT = Path(__file__).resolve().parents[1]
 KEEPS = "VAF keeps running"
 ENDED = "VAF ended while it was starting. Its log says why: the-log. `vaf start` tries again."
+SILENT = "VAF did not answer in time. `vaf status` shows its state, the-log its log."
 SLOW = ("VAF is still starting. `vaf run --web` uses it once it answers; `vaf top` shows its log.")
 
 
@@ -66,6 +67,7 @@ def web(start, monkeypatch):  # noqa: F811
         return ""
 
     def _find():
+        start.searches += 1
         if start.service is None and start.started and not start.why and start.comes_up:
             if start.looks <= 0:
                 start.service = start.up
@@ -74,6 +76,7 @@ def web(start, monkeypatch):  # noqa: F811
     monkeypatch.setattr(service, "start_service", _start_service)
     monkeypatch.setattr(service, "_running_pid", lambda: start.alive_pid)
     monkeypatch.setattr(service, "log_place", lambda: "the-log")
+    monkeypatch.setattr(service, "_is_server_mode", lambda: False)
     monkeypatch.setattr(start.instance, "find_service", _find)
     return start
 
@@ -215,6 +218,13 @@ def _ends_while_starting(world, monkeypatch):
     world.comes_up = False
 
 
+def _is_silent_under_systemd(world, monkeypatch):
+    """The unit was started and no record names a process: ended or slow, nobody here knows."""
+    import vaf.cli.cmd.service as service
+    world.comes_up = False
+    monkeypatch.setattr(service, "_is_server_mode", lambda: True)
+
+
 def _is_slow(world, monkeypatch):
     """Its process lives and holds no port when the wait ends."""
     import vaf.cli.cmd.service as service
@@ -238,6 +248,7 @@ _FAILS = [
     (_does_not_answer, "A VAF process (PID 7) runs but does not answer; `vaf restart` starts it "
                        "again.", 1, False),
     (_ends_while_starting, ENDED, 1, False),
+    (_is_silent_under_systemd, SILENT, 1, False),
     (_is_slow, SLOW, 1, True),
     (_strangers, _STRANGER, 0, False),
     (_no_account, _NO_ACCOUNT, 1, True),

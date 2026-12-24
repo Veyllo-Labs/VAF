@@ -339,14 +339,21 @@ def test_a_service_found_only_in_the_process_table_is_fine(monkeypatch, tmp_path
     assert sr._restart_blocker() is None
 
 
-def test_desktop_mode_with_a_pidfile_is_fine(monkeypatch, tmp_path):
+@pytest.mark.parametrize("held, blocked", [("1234", False), ("99", True), ("no number", True)])
+def test_desktop_mode_asks_whose_number_the_pidfile_holds(monkeypatch, tmp_path, held, blocked):
+    """The file outlives a crash and a reboot, and its number may be another program's by then:
+    the updater would find nothing to stop. MUTATION: take the file's existence for the answer -
+    red."""
     import vaf.core.config as cfg
+    import vaf.core.instance as inst
+    monkeypatch.setattr(inst, "is_live_vaf_pid", lambda pid: pid == 1234)
+    monkeypatch.setattr(inst, "find_running", lambda: None)
     monkeypatch.setattr(cfg.Config, "get",
                         staticmethod(lambda k, d=None: False if k == "server_mode" else d))
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
     (tmp_path / ".vaf").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".vaf" / "service.pid").write_text("1234")
-    assert sr._restart_blocker() is None
+    (tmp_path / ".vaf" / "service.pid").write_text(held)
+    assert bool(sr._restart_blocker()) is blocked
 
 
 # ── the inference profile ────────────────────────────────────────────────────

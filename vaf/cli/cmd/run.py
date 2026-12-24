@@ -947,6 +947,7 @@ WEB_NOTE = "The running VAF serves the web interface: {url}"
 WEB_STARTED_NOTE = "VAF started and keeps running until `vaf stop`. Web interface: {url}"
 KEEPS_RUNNING = "VAF keeps running{at}; `vaf stop` ends it."
 VAF_ENDED = "VAF ended while it was starting. Its log says why: {log}. `vaf start` tries again."
+VAF_SILENT = "VAF did not answer in time. `vaf status` shows its state, {log} its log."
 VAF_SLOW = ("VAF is still starting. `vaf run --web` uses it once it answers; `vaf top` shows its "
             "log.")
 WEB_MESSAGE_NEEDS_TERMINAL = ("`vaf run --web` sends a message only from a terminal; in a script "
@@ -1015,7 +1016,8 @@ class _WebStart:
         service = _service_to_attach_to()
         if service is not None:
             return service
-        from vaf.cli.cmd.service import _running_pid, log_place, start_service
+        from vaf.cli.cmd.service import (_is_server_mode, _running_pid, log_place,
+                                         start_service)
         from vaf.cli.tui_app.service_bridge import (STARTING_NOTE, AttachRefused, _say_once,
                                                     open_the_door)
         from vaf.core import instance
@@ -1027,7 +1029,12 @@ class _WebStart:
             raise AttachRefused(why)
         service = instance.await_service(on_wait=lambda: _say_once(STARTING_NOTE))
         if service is None:
-            raise AttachRefused(VAF_SLOW if _running_pid() else VAF_ENDED.format(log=log_place()))
+            if _running_pid():
+                raise AttachRefused(VAF_SLOW)
+            # systemd starts its unit without service.pid, and VAF records itself only once it
+            # holds its port: nothing tells an ended unit from a slow one here.
+            raise AttachRefused((VAF_SILENT if _is_server_mode() else VAF_ENDED).format(
+                log=log_place()))
         return service
 
     def note(self) -> str:

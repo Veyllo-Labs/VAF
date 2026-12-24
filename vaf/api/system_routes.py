@@ -529,13 +529,14 @@ def _restart_blocker() -> Optional[str]:
         return None
     try:
         from pathlib import Path
+        from vaf.core.instance import is_live_vaf_pid
         # The SERVICE pid file (vaf start / the tray dashboard lane). Not
         # server.pid - that one is the llama backend's and means something else.
-        pid_file = Path.home() / ".vaf" / "service.pid"
-        if pid_file.exists():
+        # Its number counts only while it runs VAF: the file outlives a reboot.
+        if is_live_vaf_pid(int((Path.home() / ".vaf" / "service.pid").read_text().strip())):
             return None
     except Exception:
-        return None
+        pass                                # no file, or no number in it
     try:
         from vaf.core.instance import find_running
         if find_running() is not None:

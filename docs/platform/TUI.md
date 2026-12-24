@@ -88,7 +88,7 @@ needs no display and works over SSH.
 | none runs | VAF is started and attached to; the transcript says so, and the terminal's last line that it keeps running, and where |
 | wrong password, Ctrl+C at the password, or a command VAF started for the agent | nothing is started, exit 1 |
 | something else holds port 8002, or a recorded VAF process does not answer | nothing is started; the app with an agent of its own, and why |
-| VAF does not come up, or the sign-in to it fails | the app with an agent of its own, and why (VAF ended, with the log's place; VAF is still starting; or the sign-in's reason, with the address when VAF serves it) |
+| VAF does not come up, or the sign-in to it fails | the app with an agent of its own, and why (VAF ended, with the log's place; VAF is still starting; under systemd, that it did not answer in time; or the sign-in's reason, with the address when VAF serves it) |
 | with `--attach` | the same, but one sentence and exit 1 instead of an agent of its own |
 | no terminal on stdin | VAF is found or started, the address is printed, exit 0; no chat and no agent. A message is refused: `vaf prompt` is for scripts |
 | the full-screen app cannot load | the previous interface, as without the flag; nothing is started |

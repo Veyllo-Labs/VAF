@@ -462,7 +462,7 @@ def test_undo_after_a_connection_lost_mid_reply_says_the_reply_may_go_on(boot): 
     bridge.submit_turn("a long task")
     assert warning not in bridge.command_question("undo")
     boot.service.close()
-    assert _until(lambda: bridge._reader is not None and not bridge._reader.is_alive())
+    assert _until(lambda: bridge._closed and not bridge.busy)
     assert bridge.command_refusal("undo") == ""
     assert warning in bridge.command_question("undo")
 
@@ -553,15 +553,15 @@ def test_a_deleted_start_folder_never_ends_the_app(attached_app, tmp_path,  # no
 def test_clear_after_the_connection_ended_refuses_before_its_question(attached_app):  # noqa: F811
     """MUTATION: ask first - red."""
     from vaf.cli.commands import parse
-    from vaf.cli.tui_app.service_bridge import CLOSED_NOTE
+    from vaf.cli.tui_app.service_bridge import CLOSED_NOTE, LOST_NOTE
     app, service, bridge = attached_app.app, attached_app.service, attached_app.bridge
 
     async def drive(pilot):
         assert await _settle(pilot, lambda: _users(app) == 1)
         service.close()
-        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 1)
+        assert await _settle(pilot, lambda: sum(LOST_NOTE in n for n in _notes(app)) == 1)
         app.run_command(parse("/clear"))
-        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 2)
+        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 1)
         assert not _question(app) and _users(app) == 1
     _run(app, drive)
 

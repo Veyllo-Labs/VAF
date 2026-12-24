@@ -631,7 +631,7 @@ def test_a_refusing_store_is_asked_for_one_limit(start, monkeypatch, args, code)
     monkeypatch.setattr("vaf.auth.database.get_auth_db", _db)
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(start.sb, "time", SimpleNamespace(
-        monotonic=lambda: clock.now, strftime=time.strftime,
+        monotonic=lambda: clock.now, strftime=time.strftime, time=time.time,
         sleep=lambda s: setattr(clock, "now", clock.now + s)))
     assert start.invoke(*args).exit_code == code
     assert len(asked) == 4                          # at 0, 1, 2 and 3 seconds
@@ -704,6 +704,40 @@ def test_a_restarted_terminal_does_not_send_the_message_again(start, monkeypatch
     assert [m for _a, _n, m in start.shown] == [None] and RESTARTED_ENV not in os.environ
     start.invoke("do this")
     assert start.shown[1][2] == "do this"
+
+
+@pytest.mark.parametrize("args, setup, chat", [
+    (("--session", CHAT), {}, CHAT),
+    (("do this",), {}, "web_chat-new-0001"),
+    ((), {}, "1"),                                      # nobody wrote in it
+    (("--local", "--session", CHAT), {}, "1"),
+    (("do this",), {"service": None}, "1")])
+def test_restart_opens_the_chat_on_screen(start, stored_chat, monkeypatch, args, setup, chat):
+    """Attached, `restart` hands the chat on to the program it starts; an unused one, and an app
+    with an agent of its own, start as they did. MUTATION: pass "1" always; pass the id in
+    process - red."""
+    from vaf.cli.reexec import RESTARTED_ENV
+    _store_chat(start)
+    start.store.service.chats[CHAT] = [{"role": "user", "content": "hello"}]
+    for name, value in setup.items():
+        setattr(start, name, value)
+    marks = []
+    monkeypatch.setattr(os, "execl", lambda *a: marks.append(os.environ[RESTARTED_ENV]))
+    start.in_app = lambda app: setattr(app, "_restart_requested", True)
+    start.invoke(*args)
+    assert marks == [chat]
+
+
+@pytest.mark.parametrize("args", [("do this",), ("--session", "web_chat-first-0002", "do this")])
+def test_the_started_again_program_opens_that_chat(start, stored_chat, monkeypatch, args):
+    """In place of the `--session` of the command line, with no first message, and once. MUTATION:
+    keep `--session`; keep the variable - red."""
+    from vaf.cli.reexec import RESTARTED_ENV
+    _store_chat(start)
+    monkeypatch.setenv(RESTARTED_ENV, CHAT)
+    start.invoke(*args)
+    assert start.store.service.sent == [{"type": "load_session", "id": CHAT}]
+    assert RESTARTED_ENV not in os.environ
 
 
 # ── what the person reads ───────────────────────────────────────────────────────────

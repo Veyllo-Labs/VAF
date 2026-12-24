@@ -22,6 +22,9 @@ answered too. `store_files=False` stores no chat file for a new chat.
 `save_config` is answered as the server does, its keys written with `Config.set` first
 (`save_error`: refused with that text; `save_drops`: success without writing anything, as for an
 account that may not change them).
+`successor` is the next connection over the same chats: to the same process, with its queue
+(`running`), or to a new one, whose queue is empty. `store` is the runner's end of a
+turn: the message and its answer go into the chat, stamped now and with the turn's id.
 `greeting` is what a `ServiceSocket` keeps of the first frame: which optional fields of `chat`
 the service takes (`chatFields`), none of them with `legacy=True`.
 `Recorder` is an events object that records every call.
@@ -33,6 +36,7 @@ from __future__ import annotations
 
 import queue
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -83,15 +87,20 @@ class FakeService:
         self.turns: Dict[str, List[str]] = {}
         self.running: Dict[str, str] = {}
         self._made = 0
+        # What each turn asked.
+        self.texts: Dict[str, str] = {}
         if autoload:
-            # What every connection gets first: the list, the newest chat (autoLoad); for an
-            # account with no chat the service creates an empty one (`autoload_messages=[]`).
-            if autoload_messages is None:
-                autoload_messages = [{"role": "user", "content": "not this chat"}]
-            self.push({"type": "session_list", "sessions": self.rows()})
-            self.push({"type": "history_update", "sessionId": autoload, "autoLoad": True,
-                       "live": False,
-                       "messages": list(autoload_messages)})
+            self._connected(autoload, autoload_messages)
+
+    def _connected(self, autoload: str, messages: Optional[List[dict]] = None) -> None:
+        """What every connection gets first: the list, the newest chat (autoLoad); for an
+        account with no chat the service creates an empty one (`messages=[]`)."""
+        if messages is None:
+            messages = [{"role": "user", "content": "not this chat"}]
+        self.subscribed = autoload
+        self.push({"type": "session_list", "sessions": self.rows()})
+        self.push({"type": "history_update", "sessionId": autoload, "autoLoad": True,
+                   "live": False, "messages": list(messages)})
 
     @property
     def greeting(self) -> Dict[str, Any]:
@@ -113,6 +122,33 @@ class FakeService:
             if frame["type"] == "message_complete":
                 self.end(sid)
         self._inbox.put(frame)
+
+    def successor(self, *, running: bool = False, **changes: Any) -> "FakeService":
+        """What the terminal's next connection opens (module docstring). `changes`: its
+        attributes. This one stays open until the test closes it."""
+        after = FakeService(self.chats, denied=tuple(self.denied), new_id=f"{self.new_id}-r",
+                            legacy=self.legacy, store_files=False, autoload=None)
+        after.chats, after.titles, after.texts = self.chats, self.titles, dict(self.texts)
+        after.unloadable, after._made = self.unloadable, self._made + 100
+        if running:
+            after.turns = {sid: list(turns) for sid, turns in self.turns.items()}
+            after.running = dict(self.running)
+        for name, value in changes.items():
+            setattr(after, name, value)
+        after._connected("web_chat-auto-0009")
+        return after
+
+    def store(self, sid: str, answer: str = "done", *, turn: str = "", asked: str = "") -> str:
+        """The chat's running turn (or `turn`, a browser's) ends and is stored. Returns it."""
+        turn = turn or self.take(sid)
+        stamp = datetime.now().isoformat()
+        self.chats[sid] = [*self.chats[sid], *(
+            {"role": role, "content": text, "turnId": turn, "timestamp": stamp}
+            for role, text in (("user", asked or self.texts.get(turn, "")), ("assistant", answer))
+            if text)]
+        self.running[sid] = turn
+        self.end(sid)
+        return turn
 
     def _turn_id(self) -> str:
         self._made += 1
@@ -178,7 +214,7 @@ class FakeService:
         return {"type": "history_update", "sessionId": sid,
                 "isActive": bool(self.turns.get(sid)), "live": False,
                 "messages": [*self.chats[sid], *(
-                    {"role": "user", "content": "a message", "turnId": turn}
+                    {"role": "user", "content": self.texts.get(turn, "a message"), "turnId": turn}
                     for turn in self.turns.get(sid, []))]}
 
     def _answer(self, kind: str, fields: Dict[str, Any]) -> None:
@@ -224,6 +260,7 @@ class FakeService:
             if sid not in self.denied:
                 self.subscribed = sid
                 turn = self._turn_id()
+                self.texts[turn] = str(fields.get("content") or "")
                 self.turns.setdefault(sid, []).append(turn)
                 if not self.legacy:
                     self.push({"type": "chat_queued", "sessionId": sid, "turnId": turn,

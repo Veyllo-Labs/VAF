@@ -40,12 +40,16 @@ def _until(pred, timeout=5.0):
 @pytest.fixture
 def boot(monkeypatch):
     """`boot_service_bridge` with the door open, a token that records its end and a
-    `FakeService` behind the socket."""
+    `FakeService` behind the socket. `running`: what a search for the service finds, nothing
+    until a test says so, and never the one of this machine; `looked`: the ports asked for
+    whether it listens there; `tokens`: what each connection was opened with."""
     import vaf.cli.gate as gate
+    import vaf.core.instance as instance
     from vaf.cli.tui_app import service_bridge as sb
     from vaf.harness import ws_client
 
-    state = SimpleNamespace(ended=0, minted=0, door=0, mic=[], service=FakeService(
+    state = SimpleNamespace(ended=0, minted=0, door=0, mic=[], running=None, looked=[], tokens=[],
+                            refuses=None, serving=instance.SERVING, service=FakeService(
         {CHAT: [{"role": "user", "content": "first question", "timestamp": "2026-12-01T09:15:00"},
                 {"role": "assistant", "content": "first answer", "timestamp": "2026-12-01T09:16:00"},
                 {"role": "tool", "content": "tool output"}]}))
@@ -65,13 +69,24 @@ def boot(monkeypatch):
     # The start's microphone check, with what had happened by then: no test opens a device.
     monkeypatch.setattr(sb, "check_microphone",
                         lambda ui: state.mic.append((state.door, state.minted)))
-    monkeypatch.setattr(ws_client.ServiceSocket, "connect",
-                        classmethod(lambda cls, token, **k: state.service))
+
+    def _connect(cls, token, **k):
+        if state.refuses is not None:
+            raise state.refuses
+        state.tokens.append((token, k.get("base")))
+        return state.service
+    monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(_connect))
+    monkeypatch.setattr(instance, "find_service", lambda: state.running)
+    monkeypatch.setattr(instance, "wait_until_serving", lambda service, port, **k: (
+        state.looked.append((service.pid, port)), state.serving)[1])
+    monkeypatch.setattr(sb, "_has_file", lambda sid: sid in state.service.chats)
+    monkeypatch.setattr(sb, "RETRY_S", 0.02)
+    monkeypatch.setattr(sb, "RETRY_LONG_S", 0.02)
     bridges = []
 
     def run(session_id=None, events=None):
         events = events or Recorder()
-        bridge = sb.boot_service_bridge(events, "vaf", session_id)
+        bridge = sb.boot_service_bridge(events, "vaf", session_id, service=state.running)
         bridges.append(bridge)
         return bridge, events
     state.run = run
@@ -541,18 +556,18 @@ def test_the_quiet_speech_stop_of_every_message_says_nothing(boot):
 
 def test_closed_connection_note_and_quit_ends_token(boot):
     """MUTATION: drop the reader's close handling; skip `end_session` after a close - red."""
-    from vaf.cli.tui_app.service_bridge import CLOSED_NOTE
+    from vaf.cli.tui_app.service_bridge import CLOSED_NOTE, LOST_NOTE
     bridge, events = boot.run(CHAT)
     _start(bridge)
     bridge.submit_turn("one")
     boot.service.close()
-    assert _until(lambda: (CLOSED_NOTE,) in events.of("system_note"))
-    assert ("disconnected", "") in events.of("presence") and not bridge.busy
+    assert _until(lambda: (LOST_NOTE,) in events.of("system_note"))
+    assert events.of("presence")[-1] == ("connecting", "") and not bridge.busy
     assert bridge.send_refusal() == CLOSED_NOTE
     sent_before = len(boot.service.sent)
     bridge.submit_turn("two")
     assert len(boot.service.sent) == sent_before
-    assert events.of("system_note").count((CLOSED_NOTE,)) == 2
+    assert events.of("system_note").count((CLOSED_NOTE,)) == 1
     bridge.shutdown()
     bridge.shutdown()
     assert boot.ended == 1
@@ -689,7 +704,7 @@ def test_the_banner_says_the_terminal_is_attached(attached_app):
 
 def test_a_message_that_cannot_go_out_is_not_shown_as_sent(attached_app):
     """Connection ended: the message goes back into the input box, no "You" bubble, the top
-    bar reads disconnected. MUTATION: drop the refusal check in `_send_user` - red."""
+    bar reads connecting. MUTATION: drop the refusal check in `_send_user` - red."""
     from vaf.cli.tui_app.service_bridge import CLOSED_NOTE
     from vaf.cli.tui_app.widgets import PromptBox, TopBar, UserMessage
     app, service = attached_app.app, attached_app.service
@@ -697,12 +712,12 @@ def test_a_message_that_cannot_go_out_is_not_shown_as_sent(attached_app):
     async def drive(pilot):
         assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 1)
         service.close()
-        assert await _settle(pilot, lambda: app.query_one("#topbar", TopBar).disconnected)
+        assert await _settle(pilot, lambda: app.query_one("#topbar", TopBar).connecting)
         app._send_user("are you there?")
-        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 2)
+        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 1)
         assert len(app.query(UserMessage)) == 1
         assert app.query_one("#promptbox", PromptBox).text == "are you there?"
-        assert "disconnected" in app.query_one("#topbar", TopBar)._shown_left
+        assert "connecting" in app.query_one("#topbar", TopBar)._shown_left
     _run(app, drive)
 
 
@@ -1086,7 +1101,7 @@ def test_the_turn_is_recorded_for_the_chat_it_was_sent_to(boot):
             bridge.session = other
     boot.service.on_send = _switch_during_send
     bridge.submit_turn("hello")
-    assert made.messages == [{"role": "user", "content": "hello"}]
+    assert [(m["role"], m["content"]) for m in made.messages] == [("user", "hello")]
     assert other.messages == []
     assert made.id not in bridge._husks
     assert list(bridge._unfinished) == [made.id] and len(bridge._unfinished[made.id]) == 1
@@ -1477,12 +1492,13 @@ def test_a_queued_note_only_for_a_message_on_its_way(attached_app):
     _run(app, drive)
 
 
-def test_a_failed_send_shows_the_connection_ended(boot):
-    """MUTATION: leave the presence at "thinking" when the send fails - red."""
+def test_a_failed_send_leaves_no_reply_running(boot):
+    """That the connection is over is the reader's to find. MUTATION: leave the presence at
+    "thinking" when the send fails - red."""
     bridge, events = boot.run(CHAT)
     boot.service.send_fails = True
     assert bridge.submit_turn("hello") is False
-    assert events.of("presence")[-1] == ("disconnected", "")
+    assert events.of("presence")[-1] == ("idle", "") and not bridge._closed
 
 
 def test_an_answer_a_load_waits_for_is_never_the_new_chat(boot, monkeypatch):

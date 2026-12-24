@@ -905,8 +905,11 @@ def run(
         vaf run --web                Also start the Web UI (modern lane)
     """
     from vaf.cli.reexec import RESTARTED_ENV
-    if os.environ.pop(RESTARTED_ENV, None):
+    restarted = os.environ.pop(RESTARTED_ENV, "")
+    if restarted:
         message = None              # sent before the restart; a second time is a second order
+        if restarted != "1":
+            session = restarted     # the chat that was on screen (`reexec`)
     if ctx.invoked_subcommand:
         return
 

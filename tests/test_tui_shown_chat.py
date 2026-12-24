@@ -602,18 +602,22 @@ _EMPTY, _FOREIGN, _GONE = "web_chat-empty-0004", "web_chat-foreign-0005", "web_c
 
 
 class _Play:
-    """One random run: a person, the service, the wire and the waits, in any order. The real
-    bridge is driven frame by frame on this thread."""
+    """One random run: a person, the service, the wire and the waits, in any order, and the
+    connection that ends in the middle. The real bridge is driven frame by frame on this
+    thread."""
 
-    def __init__(self, seed, sb, timers, failing):
+    def __init__(self, seed, sb, timers, failing, world):
         self.rnd = random.Random(seed)
+        self.sb, self.world, self.pid, self.typed = sb, world, 1, 0
+        self.sent = []                              # what the connections before were sent
         self.timers, self.failing = timers, failing
         self.service = FakeService(
             {CHAT: list(OLDER), OTHER: list(OLDER), THIRD: list(OLDER), _EMPTY: [],
              _FOREIGN: list(OLDER)}, denied=(_FOREIGN,), store_files=False)
         self.service.unloadable.add(_GONE)          # a missing chat is answered nothing
         self.events = Recorder()
-        self.bridge = sb.ServiceBridge(self.service, self.events)
+        self.bridge = sb.ServiceBridge(self.service, self.events, token="tok",
+                                       token_ends=time.time() + 3600, service=self._process())
         self.bridge.open_chat(self.rnd.choice([None, CHAT, _EMPTY]))
         _read(self.service, self.bridge)
         self.service.hold = True
@@ -632,8 +636,58 @@ class _Play:
             self.strayed.append(frame["sessionId"])
 
     def message(self):
-        if self.bridge.send_refusal() == "" and self.bridge.submit_turn("a message"):
+        self.typed += 1
+        if self.bridge.send_refusal() == "" and self.bridge.submit_turn(f"message {self.typed}"):
             self.pick = None
+
+    def _process(self):
+        from vaf.core.instance import Instance
+        return Instance(pid=self.pid, mode="tray")
+
+    def hiccup(self):
+        """The connection ends, the service goes on: what it had not read is gone."""
+        self._lose(running=True)
+
+    def restart(self):
+        """The service ends with everything queued."""
+        self._lose(running=False)
+
+    def _lose(self, running):
+        bridge, before, sid = self.bridge, self.service, self.bridge._shown_id
+        text = {f["client_id"]: f["content"] for f in [*self.sent, *before.sent]
+                if f["type"] == "chat"}
+        open_here = [text[c] for c in bridge._unfinished.get(sid, {})]
+        elsewhere = {s: [text[c] for c in turns] for s, turns in bridge._unfinished.items()
+                     if s != sid}
+        self.pid += not running
+        after = before.successor(running=running)
+        after.on_send = None
+        self.world.update(service=after, process=self._process(),
+                          dead=self.rnd.randrange(3))      # tries that find a closed connection
+        said = len(self.events.of("system_note"))
+        before.close()
+        bridge._connection_ended()
+        assert bridge._connect_again() and not self.world["dead"]
+        self.sent += before.sent
+        self.service, self.pick, self.answer = after, None, None
+        after.hold, after.on_send = True, self._sent
+        # The oracle is the service's: a message waits there, is stored there, or is lost.
+        now, notes = bridge._shown_id, [n for (n,) in self.events.of("system_note")[said:]]
+        waits = [after.texts[t] for t in after.turns.get(now, [])]
+        stored = [m["content"] for m in after.chats[now]]
+        lost = [t for t in open_here if now != sid or t not in waits + stored]
+        named = sum(1 if n == self.sb.CUT_OFF_NOTE else int(n.split("last ")[1].split()[0])
+                    for n in notes if n.startswith("The connection ended before your"))
+        assert named == len(lost), (named, lost)
+        kept = [after.texts[t] for t in bridge._unfinished.get(now, {}).values()]
+        assert kept == [t for t in open_here if t not in lost and t not in stored], kept
+        for other, texts in elsewhere.items():
+            label = self.sb._chat_label(next((r["name"] for r in bridge._rows
+                                              if r["id"] == other), ""), other)
+            gone = [t for t in texts if t not in [after.texts[i] for i in after.turns.get(other, [])]
+                    and t not in [m["content"] for m in after.chats.get(other, [])]]
+            told = any(label in n for n in notes if n.startswith("Your last message in"))
+            assert told or not gone or (running and not told and self.untold), (other, gone)
 
     def load(self):
         self._picked(self.bridge.load_session, self.rnd.choice(
@@ -696,8 +750,10 @@ class _Play:
         busy = [s for s, turns in self.service.turns.items() if turns]
         if sid or busy:
             sid = sid or self.rnd.choice(busy)
-            self.service.chats.setdefault(sid, []).append({"role": "user", "content": "asked"})
-            self.service.push({"type": "message_complete", "sessionId": sid, "content": "done"})
+            self.service.chats.setdefault(sid, [])
+            turn = self.service.store(sid)
+            self.service.push({"type": "message_complete", "sessionId": sid, "content": "done",
+                               "turnId": turn})
 
     def drop(self):
         """A stop elsewhere drops the waiting turns of a chat: only its viewers are told."""
@@ -711,7 +767,7 @@ class _Play:
                 self.untold = True
 
     STEPS = ("message", "load", "load", "new", "serve", "serve", "serve", "deliver", "deliver",
-             "deliver", "deliver", "run_out", "repaint", "work", "drop")
+             "deliver", "deliver", "run_out", "repaint", "work", "drop", "hiccup", "restart")
 
     def step(self):
         name = self.rnd.choice(self.STEPS)
@@ -745,7 +801,10 @@ class _Play:
             assert shown == service.subscribed, (shown, service.subscribed)
         assert not bridge.busy or (shown in self.failed and self.untold), bridge._unfinished
         # At most one request of the terminal's own per switch, never a storm.
-        assert len(service.sent) <= 3 * steps, len(service.sent)
+        sent = [*self.sent, *service.sent]
+        assert len(sent) <= 4 * steps, len(sent)
+        texts = [f["content"] for f in sent if f["type"] == "chat"]
+        assert len(texts) == len(set(texts)), "a message went out twice"
         assert bridge.submit_turn("one more")
         self.settle()
         assert not self.strayed and service.sent[-1]["sessionId"] == shown
@@ -754,23 +813,38 @@ class _Play:
 
 def _fuzz(seeds, failing, steps=25):
     from vaf.cli.tui_app import service_bridge as sb
-    timers = _Timers()
-    keep = sb.threading
-    sb.threading = timers.module
+    from vaf.core import instance
+    from vaf.harness.ws_client import ServiceSocket
+    timers, world, patch = _Timers(), {"dead": 0}, pytest.MonkeyPatch()
+
+    def _connect(cls, token, **_k):
+        if world["dead"]:
+            world["dead"] -= 1
+            dead = world["service"].successor()
+            dead.close()
+            return dead
+        return world["service"]
+    patch.setattr(sb, "threading", timers.module)
+    patch.setattr(sb, "RETRY_S", 0.0)
+    patch.setattr(sb, "_has_file", lambda sid: sid in world["service"].chats)
+    patch.setattr(instance, "find_service", lambda: world["process"])
+    patch.setattr(instance, "wait_until_serving", lambda *a, **k: instance.SERVING)
+    patch.setattr(ServiceSocket, "connect", classmethod(_connect))
     try:
         for seed in seeds:
             timers.open[:] = []
-            play = _Play(seed, sb, timers, failing)
+            play = _Play(seed, sb, timers, failing, world)
             try:
                 for _ in range(steps):
                     play.step()
                 play.check(steps)
             except AssertionError as exc:
-                sent = [(f["type"], f.get("id") or f.get("sessionId")) for f in play.service.sent]
+                sent = [(f["type"], f.get("id") or f.get("sessionId"))
+                        for f in [*play.sent, *play.service.sent]]
                 raise AssertionError(
                     f"seed {seed}, failing={failing}: {exc}\n{play.log}\n{sent}") from exc
     finally:
-        sb.threading = keep
+        patch.undo()
 
 
 @pytest.mark.parametrize("failing", [False, True], ids=["answered", "failed-loads"])

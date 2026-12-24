@@ -134,6 +134,14 @@ and a close before the accept reaches the client as an HTTP `403` at the handsha
 the admission layer's refusal of an address it does not admit. So the terminal reports a
 refused sign-in from the `403` (measured against the real handler); the close codes reach a
 client only from a server that closes after accepting.
+**When its connection ends** it connects again by itself, on its own rules rather than the browser's
+(below): at once, then every second, after a minute every five seconds, with the same token and only
+while the service's own process listens on the port. HTTP `403`, `4001`, `4003`, a first frame that
+is not a signed-in `auth_state` and another `protocolVersion` end that for good; every other failure
+is tried again. It sends `load_session` for the chat on its screen (the `autoLoad` one is ignored
+again) and reads from that `history_update` what became of its open messages, by `turnId`: answered
+when an `assistant` entry has it, still open when only a `user` entry has it and `isActive` is true
+in the same process, cut off when none has it. It sends no message a second time.
 
 **Trust model.** Localhost (loopback: `127.0.0.1`, `::1`, `binding.is_localhost`, the same rule
 the HTTP localhost bypass uses) is trusted. In **network mode** (`local_network_enabled=true`) a

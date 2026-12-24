@@ -84,18 +84,19 @@ def test_a_vaf_greeting_opens_and_the_token_is_a_cookie():
     assert seen[0]["origin"] is None
 
 
-@pytest.mark.parametrize("frame, words", [
-    ({"type": "session_list", "sessions": []}, "greeting"),
-    (_greeting(authenticated=False), "did not sign this terminal in"),
-    (_greeting(authenticated="yes"), "did not sign this terminal in"),
-    (_greeting(protocolVersion=2), "version 2"),
-    (_greeting(protocolVersion=0), "version 0"),
-    (_greeting(protocolVersion=True), "version True"),
-    (_greeting(protocolVersion=None), "version None"),
+@pytest.mark.parametrize("frame, words, final", [
+    ({"type": "session_list", "sessions": []}, "greeting", "other version"),
+    (_greeting(authenticated=False), "did not sign this terminal in", "signed out"),
+    (_greeting(authenticated="yes"), "did not sign this terminal in", "signed out"),
+    (_greeting(protocolVersion=2), "version 2", "other version"),
+    (_greeting(protocolVersion=0), "version 0", "other version"),
+    (_greeting(protocolVersion=True), "version True", "other version"),
+    (_greeting(protocolVersion=None), "version None", "other version"),
 ])
-def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words):
+def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words, final):
     """Every greeting that is not VAF's, signed in, at this protocol version: closed and
-    refused. MUTATION: accept any first frame; compare the version with >= - red."""
+    refused, for good. MUTATION: accept any first frame; compare the version with >=; leave out
+    `final` - red."""
     from websockets.exceptions import ConnectionClosed
 
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
@@ -114,7 +115,7 @@ def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words):
         with pytest.raises(ServiceRefused) as caught:
             ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
         assert closed.wait(5), "the client left the refused connection open"
-    assert words in caught.value.reason
+    assert words in caught.value.reason and caught.value.final == final
     assert TOKEN not in str(caught.value)
 
 
@@ -129,6 +130,29 @@ def test_a_service_that_stays_silent_did_not_answer_in_time():
         over.set()
     assert caught.value.reason == ("The VAF service did not answer in time. `vaf health` shows "
                                    "why.")
+
+
+@pytest.mark.parametrize("status, final", [(403, "signed out"), (404, ""), (503, "")])
+def test_a_refused_handshake_is_final_only_for_the_sign_in(status, final):
+    """A server that is still starting may answer anything; 403 is the handler's word on the
+    token. MUTATION: take every HTTP answer for final - red."""
+    from websockets.http11 import Response
+    from websockets.datastructures import Headers
+    from websockets.sync.server import serve
+
+    from vaf.harness.ws_client import ServiceRefused, ServiceSocket
+    quiet = logging.Logger("stub-service", level=logging.CRITICAL)
+    quiet.addHandler(logging.NullHandler())
+    server = serve(lambda c: None, "127.0.0.1", 0, logger=quiet, process_request=lambda c, r: Response(
+        status, "no", Headers({"Content-Length": "0"}), b""))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(ServiceRefused) as caught:
+            ServiceSocket.connect(TOKEN, open_timeout=5,
+                                  base=f"http://127.0.0.1:{server.socket.getsockname()[1]}")
+    finally:
+        server.shutdown()
+    assert caught.value.final == final
 
 
 def test_the_handshake_and_the_greeting_share_one_limit(monkeypatch):
@@ -168,11 +192,11 @@ def test_the_handlers_close_codes_are_refusals(code):
         with pytest.raises(ServiceRefused) as caught:
             ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
     assert caught.value.code == code
-    assert caught.value.reason == CLOSE_REASONS[code]
+    assert caught.value.reason == CLOSE_REASONS[code] and caught.value.final == "signed out"
 
 
 def test_a_port_nobody_answers_on_is_a_refusal_without_the_token(caplog):
-    """MUTATION: let the OSError through, or name the token in the reason - red."""
+    """MUTATION: let the OSError through; name the token in the reason; call it final - red."""
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
     holder = socket.socket()
     holder.bind(("127.0.0.1", 0))
@@ -183,6 +207,7 @@ def test_a_port_nobody_answers_on_is_a_refusal_without_the_token(caplog):
         ServiceSocket.connect(TOKEN, base=f"http://127.0.0.1:{port}", open_timeout=3)
     assert caught.value.reason == (f"VAF's web server does not answer at "
                                    f"http://127.0.0.1:{port}. `vaf health` shows why.")
+    assert caught.value.final == ""                 # a service that restarts looks like this
     assert TOKEN not in str(caught.value) and TOKEN not in caplog.text
 
 

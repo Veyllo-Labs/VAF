@@ -165,6 +165,21 @@ def resolve_failure_message(why: "str | None") -> str:
     return f"GitHub answered unexpectedly ({why or 'unknown error'})."
 
 
+def version_on_disk() -> str:
+    """The version in the program's files now, read without importing anything: another one than
+    `__version__` once an update replaced the files under a running process. "" when it cannot be
+    read."""
+    import re
+
+    import vaf
+    try:
+        text = (Path(vaf.__file__).parent / "version.py").read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    found = re.search(r"""^__version__\s*=\s*["']([^"']+)["']""", text, re.MULTILINE)
+    return found.group(1) if found else ""
+
+
 def compare_versions(current: str, latest: str) -> int:
     """Return -1 if current < latest, 0 if equal, 1 if current > latest."""
     try:

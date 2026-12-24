@@ -58,7 +58,8 @@ _WINDOWS = os.name == "nt"
 
 # Set for the program `reexec()` starts. The command line is repeated as it was typed, so
 # `vaf run "do X"` would give the agent the same order a second time: `vaf run` takes this out
-# of its environment first thing and drops the message.
+# of its environment first thing and drops the message. Its value is the chat to open again, in
+# place of `--session`, or "1" for none.
 RESTARTED_ENV = "VAF_TERMINAL_RESTARTED"
 
 
@@ -70,11 +71,12 @@ def restart_argv() -> list[str]:
     return [sys.executable, *sys.orig_argv[1:]]
 
 
-def reexec() -> None:
-    """Replace this process with `restart_argv()`. Returns only by raising."""
+def reexec(chat: str = "") -> None:
+    """Replace this process with `restart_argv()`, which opens `chat` again when one is given.
+    Returns only by raising."""
     cmd = restart_argv()
     args = [subprocess.list2cmdline([a]) for a in cmd] if _WINDOWS else cmd
-    os.environ[RESTARTED_ENV] = "1"
+    os.environ[RESTARTED_ENV] = chat or "1"
     try:
         os.execl(cmd[0], *args)
     finally:

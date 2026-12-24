@@ -567,6 +567,22 @@ def test_a_store_slower_than_the_exit_wait_says_where_to_end_the_sign_in(store, 
     assert sb.STAYS_LISTED_NOTE in out
 
 
+def test_a_store_that_is_down_at_the_quit_says_where_to_end_the_sign_in(store, monkeypatch, capsys):
+    """An update is running, so the database refuses at once: the sign-in stays listed, which is
+    said, once. MUTATION: write it to the log only - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    with sb.exit_on_signals() as guard:
+        bridge = sb.boot_service_bridge(Recorder(), "vaf", None, guard=guard)
+
+        def _down(*a, **k):
+            raise ConnectionRefusedError("the database is down")
+        monkeypatch.setattr("vaf.auth.database.get_auth_db", _down)
+        bridge.shutdown()
+        bridge.shutdown()
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count(sb.STAYS_LISTED_NOTE) == 1 and store.ended == []
+
+
 def test_the_tokens_end_and_the_exit_wait_share_one_budget(store, monkeypatch):
     """A failed start: the budget starts at the cleanup's first step, and the token's end
     gets only what is left of it, so a slow store holds the terminal `EXIT_WAIT_S` in all.

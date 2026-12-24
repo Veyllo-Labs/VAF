@@ -241,9 +241,9 @@ class TuiEvents:
 
 def _avatar_state(presence: str) -> str:
     """The avatar's animation for a presence state, for every avatar that paints one (the
-    live bubble's and a bubble mounted later): `stopping`, which the avatar does not draw,
-    breathes as `waiting`."""
-    return "waiting" if presence == "stopping" else presence
+    live bubble's and a bubble mounted later). It draws none for `stopping`, which breathes as
+    `waiting`, nor for `connecting`, which rests."""
+    return {"stopping": "waiting", "connecting": "idle"}.get(presence, presence)
 
 
 def _room_clock(ts) -> str:
@@ -721,9 +721,10 @@ class VafApp(App):
 
     def set_presence(self, state: str, detail: str = "") -> None:
         top = self.query_one("#topbar", TopBar)
+        # Attached and the service's connection ended: `connecting` while the terminal connects
+        # again, `disconnected` for good.
+        top.connecting, top.disconnected = state == "connecting", state == "disconnected"
         if state == "disconnected":
-            # Attached and the service's connection ended: the bar says so for good.
-            top.disconnected = True
             state = "error"
         self._presence_state = state
         top.working = state in ("thinking", "working", "talking", "stopping")
@@ -818,6 +819,7 @@ class VafApp(App):
             self.transcript.clear()
             self._live_msg = None
             self._avatar_host = None
+            self._open_cards.clear()
         entries = list(entries or [])
         shown = entries[-self.REPLAY_CAP:]
         if len(entries) > len(shown):
@@ -848,7 +850,8 @@ class VafApp(App):
     def show_gate(self, tool: str, reason: str, preview: str = "", notes: str = "",
                   offer_standing: bool = True, trusts_folder: bool = True,
                   folder: str = "") -> None:
-        if self._gate_screen is not None:
+        # One that was decided elsewhere can still stand below another overlay, disarmed.
+        if self._gate_screen is not None and not self._gate_answered:
             return
         screen = GateScreen(tool, reason, preview, notes, offer_standing=offer_standing,
                             trusts_folder=trusts_folder, folder=folder)
@@ -1473,6 +1476,9 @@ class VafApp(App):
             self._suggester.add_to_history(text)
         except Exception:
             pass
+        box = self.query_one("#promptbox", PromptBox)
+        if text not in box._history[:1]:
+            box.remember(text)          # not typed there: the message of the start, or spoken
         bubble = UserMessage(text)
         self._mount_scrolled(bubble)
         # A turn nobody started can be running (a fired timer). Without this the
@@ -1503,8 +1509,8 @@ class VafApp(App):
             reason, BACK_IN_BOX if restored else NOT_SENT) if part))
 
 
-def _exec_restart() -> None:
-    """Replace this process with a fresh `vaf run`.
+def _exec_restart(chat: str = "") -> None:
+    """Replace this process with a fresh `vaf run`, which opens `chat` again when one is given.
 
     The re-exec is the classic lane's, `vaf.cli.reexec.reexec`, which starts
     again what was started (`python -m vaf.main`, the console script, a
@@ -1514,7 +1520,7 @@ def _exec_restart() -> None:
     from vaf.cli.ui import UI as _UI
     try:
         from vaf.cli.reexec import reexec
-        reexec()
+        reexec(chat)
     except Exception as exc:
         _UI.error(f"Restart failed: {exc}")
 
@@ -1610,4 +1616,4 @@ def _run_tui(message, theme, session_id, verbose, start_notes, guard, **boot) ->
     # ONLY here, with the alternate screen released and the tty restored:
     # exec'ing from inside the app would hand the new process a raw terminal.
     if getattr(app, "_restart_requested", False):
-        _exec_restart()
+        _exec_restart(getattr(bridge, "restart_chat", ""))

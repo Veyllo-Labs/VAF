@@ -40,7 +40,8 @@ from typing import Any, Dict, Iterator, Optional
 
 from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
 
-__all__ = ["ServiceRefused", "ServiceSocket", "check_greeting", "service_ws_url"]
+__all__ = ["OTHER_VERSION", "SIGNED_OUT", "ServiceRefused", "ServiceSocket", "check_greeting",
+           "service_ws_url"]
 
 # The cookie the server reads the token from (`VAF_TOKEN_COOKIE` in vaf/harness/web_server.py,
 # which this module may not import: that one needs fastapi).
@@ -58,14 +59,22 @@ CLOSE_REASONS = {
 }
 
 
+# Why a refusal is final (`ServiceRefused.final`).
+SIGNED_OUT = "signed out"
+OTHER_VERSION = "other version"
+
+
 class ServiceRefused(Exception):
     """The service could not be reached, or refused this client. `reason` is a sentence for a
-    person; `code` the close code (0 when there was none). Neither ever names the token."""
+    person; `code` the close code (0 when there was none). Neither ever names the token.
+    `final`: why another try with the same token changes nothing (SIGNED_OUT: the sign-in is not
+    accepted; OTHER_VERSION: the two speak no common protocol), "" when it may help."""
 
-    def __init__(self, reason: str, code: int = 0) -> None:
+    def __init__(self, reason: str, code: int = 0, final: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
         self.code = int(code or 0)
+        self.final = final
 
 
 def _quiet_logger() -> logging.Logger:
@@ -107,15 +116,16 @@ def check_greeting(frame: Any) -> None:
     """Raise `ServiceRefused` unless `frame` is the greeting of a VAF this client can talk to:
     `auth_state`, `authenticated` true, `protocolVersion` equal to `PROTOCOL_VERSION`."""
     if not isinstance(frame, dict) or frame.get("type") != "auth_state":
-        raise ServiceRefused("The VAF service did not answer with its greeting.")
+        raise ServiceRefused("The VAF service did not answer with its greeting.",
+                             final=OTHER_VERSION)
     if frame.get("authenticated") is not True:
-        raise ServiceRefused("The VAF service did not sign this terminal in.")
+        raise ServiceRefused("The VAF service did not sign this terminal in.", final=SIGNED_OUT)
     version = frame.get("protocolVersion")
     if isinstance(version, bool) or version != PROTOCOL_VERSION:
         raise ServiceRefused(
             f"The VAF service speaks version {version!r} of its connection protocol and this "
             f"terminal speaks version {PROTOCOL_VERSION}. Update VAF (`vaf update`) and restart "
-            "the service (`vaf restart`) so both run the same version.")
+            "the service (`vaf restart`) so both run the same version.", final=OTHER_VERSION)
 
 
 class ServiceSocket:
@@ -156,7 +166,7 @@ class ServiceSocket:
         except InvalidHandshake as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status == 403:
-                raise ServiceRefused(REFUSED_AT_HANDSHAKE) from None
+                raise ServiceRefused(REFUSED_AT_HANDSHAKE, final=SIGNED_OUT) from None
             raise ServiceRefused(
                 "The VAF service refused the connection"
                 + (f" (HTTP {status})." if status else ".")) from None
@@ -177,7 +187,8 @@ class ServiceSocket:
             _close_quietly(connection)
             raise ServiceRefused(
                 CLOSE_REASONS.get(code, "The VAF service closed the connection before its "
-                                        "greeting."), code=code) from None
+                                        "greeting."), code=code,
+                final=SIGNED_OUT if code in CLOSE_REASONS else "") from None
         try:
             check_greeting(greeting)
         except ServiceRefused:

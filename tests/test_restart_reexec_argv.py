@@ -46,10 +46,12 @@ from test_cli_web_lane_queue_tasks import modern_lane  # noqa: F401 - modern_lan
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_the_started_again_program_is_marked(monkeypatch):
+@pytest.mark.parametrize("args, mark", [((), "1"), (("",), "1"), (("web_chat-a-0001",),
+                                                                  "web_chat-a-0001")])
+def test_the_started_again_program_is_marked(monkeypatch, args, mark):
     """The program `restart` starts finds the mark in its environment (`vaf run` drops the first
-    message then); this process has it only during the exec, so a failed one leaves nothing.
-    MUTATION: exec without the mark; leave it behind - red."""
+    message then), which names the chat to open again; this process has it only during the exec, so a failed one leaves nothing.
+    MUTATION: exec without the mark; pass "1" always; leave it behind - red."""
     from vaf.cli import reexec
     seen = []
 
@@ -59,8 +61,8 @@ def test_the_started_again_program_is_marked(monkeypatch):
     monkeypatch.setattr(os, "execl", _execl)
     monkeypatch.delenv(reexec.RESTARTED_ENV, raising=False)
     with pytest.raises(OSError):
-        reexec.reexec()
-    assert seen == ["1"] and reexec.RESTARTED_ENV not in os.environ
+        reexec.reexec(*args)
+    assert seen == [mark] and reexec.RESTARTED_ENV not in os.environ
 
 
 # --- The reference parser of the C runtime's command line ------------------------------------

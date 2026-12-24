@@ -619,7 +619,9 @@ class TopBar(Horizontal):
     session_name = reactive("")
     model_chip = reactive("")
     mic_on = reactive(False)
-    # Attached and the service's connection ended: set once, for good.
+    # Attached and the service's connection ended: while the terminal connects again, and for
+    # good.
+    connecting = reactive(False)
     disconnected = reactive(False)
     # Attached, a stop of the reply is under way (presence `stopping`).
     stopping = reactive(False)
@@ -650,6 +652,8 @@ class TopBar(Horizontal):
         dot_color = next(self._pulse) if self.working else WHITE
         if self.disconnected:
             word, colour = "disconnected", "$error"
+        elif self.connecting:
+            word, colour = "connecting", "$warning"
         elif self.stopping:
             word, colour = "stopping", "$warning"
         elif self.working:
@@ -712,6 +716,10 @@ class TopBar(Horizontal):
             self.refresh_line()
 
     def watch_mic_on(self, _: bool) -> None:
+        if self.is_mounted:
+            self.refresh_line()
+
+    def watch_connecting(self, _: bool) -> None:
         if self.is_mounted:
             self.refresh_line()
 

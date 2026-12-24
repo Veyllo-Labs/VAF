@@ -74,7 +74,9 @@ say (a folder the agent cannot work in, a service older than the terminal). A ch
 service is asked for it instead, which ends the start when it does not open.
 
 `restart` starts the same command line again; a first message in it was sent before and is not
-sent a second time (`RESTARTED_ENV` in `vaf/cli/reexec.py`).
+sent a second time (`RESTARTED_ENV` in `vaf/cli/reexec.py`). Attached, it comes back to the chat on
+screen, in place of the command line's `--session`; with an agent of its own it opens a new chat, or
+the one `--session` names.
 
 The bottom row carries the key hints on the left and the live context usage on
 the right, and the two do not fit together below roughly 120 columns. Rather
@@ -404,8 +406,8 @@ stopped waiting, 30 seconds), which ends it in its own thread. On its way out th
 up to 10 seconds in all for the store's work, counted from the teardown's first step and
 shared by the token's end and the wait after it, with its handlers still in force; it says
 "Ending this terminal's sign-in ..." once when it has to wait, and when the store has not
-answered by then, that the sign-in stays listed under Settings, Account until it expires and
-can be ended there. A terminal killed outright (SIGKILL) leaves the token listed too.
+answered by then, or refuses at once because an update is running, that the sign-in stays listed
+under Settings, Account until it expires and can be ended there. A terminal killed outright (SIGKILL) leaves the token listed too.
 
 How long a Ctrl+C can take to act while attached, at most: during the mint, until the
 account store answers or 30 seconds (the terminal says "Stopping as soon as the sign-in has
@@ -490,7 +492,7 @@ the chat's own project, and a regenerated answer has no `@path` files. A relativ
 `write_file`, `download_file`, `analyze_image` or a transfer lands in the chat's workspace, as
 in process. A service started before this (updated, not restarted) takes neither field: the
 file's text then goes into the message itself, no folder is sent, and the terminal says once
-that the agent works in the service's folder until `vaf restart` and a new start of the terminal.
+that the agent works in the service's folder until `vaf restart`.
 
 **What works.** Typed messages (with their folder and `@path` files, above), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation
@@ -545,14 +547,14 @@ terminal runs them in its own process, with the same code as in process (`LocalC
 stores:
 
 - Voice input (`l`, `listen`) records and transcribes here; the text is then sent like a
-  typed message, or lands in the input box with "review before send" on. When the connection
-  ended meanwhile, the text goes into the input box like a typed message that cannot be sent.
+  typed message, or lands in the input box with "review before send" on. While the terminal is
+  not connected, the text goes into the input box like a typed message that cannot be sent.
   The microphone is checked at the start, between the password door and the sign-in (once more by
   the agent's own start when the sign-in then fails), while
   the terminal is still plain (only with speech input on). A machine that cannot record, also
   in process, says what is missing before it records: a package with the install command, or
   the microphone. Quitting ends a running recording.
-- `repair` checks and repairs the Docker services, also after the connection ended.
+- `repair` checks and repairs the Docker services, also while the terminal is not connected.
 - `undo` rolls back the last snapshot of the folder the terminal was started in, which its
   question and its result name: the service's folder is another one. While a reply is being
   written it says so instead, before its question and again when it runs, since the reply may
@@ -562,8 +564,8 @@ stores:
   its reply has ended, and a reply that starts while the files are being rolled back, are not
   seen. When the connection ended while a reply was being written, or its chat was deleted
   meanwhile (the chat list no longer has it) and is no longer on screen, nothing is waited for
-  and the question says that the reply may still be writing there: the service goes on, and
-  this terminal never hears the end. A deleted chat that is still on screen is waited for;
+  and the question says that the reply may still be writing there. After a reconnect that is said
+  no longer, except when the same process answers and the reply was in a chat not on screen. A deleted chat that is still on screen is waited for;
   open another one to get `undo` back. Once the start folder itself was deleted, `undo` says
   so instead of asking. In a git project the note names the commit git went back to, or says
   that git could not restore everything, with git's reason. In a folder without git it says
@@ -588,7 +590,7 @@ with the rows, groups and audiences of the in-process list (`describe_entries` i
 `clear` opens a new chat, because an empty context is what a new chat has. Its question and its
 note say so, and that the chat before stays in the sessions panel (one nobody wrote in is
 removed, as always when it is left). A reply still running goes on in the old chat, which the
-note says too. After the connection ended it says that instead of asking. Until the service
+note says too. While the terminal is not connected it says that instead of asking. Until the service
 has opened the new chat nothing on screen changes, so a switch it does not answer leaves
 everything as it was.
 
@@ -632,6 +634,58 @@ opened again. The state of a turn is
 read from the frames' types and ids and from what the terminal sent itself, never from the
 reply's text, so a reply that quotes a stop notice changes nothing.
 
+**When the connection ends.** A restart, an update, a lost connection and a laptop that slept look
+alike: the terminal connects again by itself, at once, then every second, after a minute every five
+seconds, for as long as it takes. A connection that ends within a minute after its chat opened goes
+on with that wait. Meanwhile the top bar reads "connecting", the screen stays, and the person can
+type; a message sent then goes back into the input box, and other commands that need the service
+answer "Not connected to the VAF service; this terminal is connecting again.". Local commands and
+quitting work in every phase.
+
+| When | What the terminal says |
+|---|---|
+| The first try succeeds | nothing; the top bar goes back to "ready" or "working" |
+| It fails | The connection to the VAF service ended. This terminal connects again by itself; you can go on typing. |
+| After a minute | VAF is not back yet. ... (`vaf start` starts a VAF that was stopped, and `vaf run --local --session <id>` goes on without it) |
+| Connected, after one of these | Connected again. |
+| The sign-in was ended, its password changed or its account deactivated | This terminal was signed out. `restart` signs it in again and opens this chat. |
+| Its 12 hours are over | This terminal's sign-in lasts 12 hours and is over. `restart` signs it in again and opens this chat. |
+| The service speaks another protocol version | VAF was updated and no longer works with this older terminal. `restart` starts the new one and opens this chat. |
+| VAF was updated and still works with it | VAF was updated. `restart` runs the new version in this terminal too; this chat stays. (once) |
+
+The three ends that name `restart` are final: the top bar reads "disconnected" and nothing is tried
+any more. Every try finds the service anew and looks at who listens, as at the start ("Whose port"
+above), and sends the token of the start, never a new one: the service judges it again, so a
+sign-in that was ended stays ended. The terminal itself stops using it a minute before its 12 hours
+are over, because with the local network on the service takes an expired token from this machine for
+the machine's own window.
+
+The chat on screen is then opened again, and the service's answer decides about what was open:
+
+| Found | Shown |
+|---|---|
+| Nothing new | the screen stays |
+| A message of this terminal waits or runs | the reply goes on where the screen stopped |
+| The reply was finished meanwhile | the chat is drawn anew from the stored one, so it is there once and whole |
+| Others wrote in the chat meanwhile | their exchanges, below |
+| A reply is neither stored nor running (the service stores a message with its answer) | its bubble closes with what was shown, and a line names it: the up arrow brings the message back. It is never sent again by itself: the agent may have acted on it already |
+| The chat is gone | a new one, which is said when there was something on screen |
+
+A confirmation's window closes with the connection and comes again when the service still waits for
+it. A chat switch in progress ends with its note, a rename is decided by the first chat list of the
+new connection, and a delete, a stop and a tool list are no longer waited for. For a message in a
+chat that is not on screen the terminal says that it may have been cut off.
+
+After an update the open terminal is the old program over new files, so everything a reconnect and
+`restart` need is loaded before the app starts (`_load_for_later`).
+
+Named boundaries: a message still in the old connection when it is judged as cut off may yet run.
+The terminal compares the text of a message the service had not answered; one longer than the
+service's live record keeps (64 KB), or one that repeats the chat's last question word for word, can
+count as cut off although it was answered. What a browser wrote within a second of the last frame
+shows when the chat is opened again. A chat whose file is there but cannot be loaded gets no answer,
+so the terminal goes on trying. An update that keeps the version number is not noticed.
+
 **Named boundaries** (later parts of this lane): three commands do not run here yet. Each
 answers its own sentence before anything else, a picker or a confirmation question included
 (`ServiceBridge.command_refusal`):
@@ -645,10 +699,7 @@ answers its own sentence before anything else, a picker or a confirmation questi
 The engine and local-model rows of Settings say "Not from this terminal yet. Switch the engine
 or the local model in the browser: Settings, AI & Model.". `repair` does not see a backup or a
 repair started in the browser: the lock that keeps two container jobs apart is per process
-(`vaf/core/container_jobs.py`), as for `vaf repair`. When the
-connection ends, the app says so, the top bar reads "disconnected", and nothing reconnects: a
-typed message is not shown as sent and goes back into the input box (also when the connection
-ends between that check and the send), and every later command answers with that note. From
+(`vaf/core/container_jobs.py`), as for `vaf repair`. From
 a service started before refusals named their request, a message refused while a chat load,
 a rename, a delete or a stop also waits is taken for that request's refusal (the oldest of
 them). A turn a browser starts
@@ -670,12 +721,11 @@ of it in the terminal:
 | Switch between llama.cpp and vLLM, change the local model file or vLLM's settings | in the browser: Settings, AI & Model |
 | `/context` | in the browser, the tokens line at the message box |
 | `/restore` | none for this chat; the service keeps every message of it |
-| Go on after the service was restarted | quit and run `vaf run` again |
 | Work in the terminal's folder in a turn VAF starts itself (a timer, a sub-agent's summary) | send a message |
 | Spoken interim lines while the agent thinks (off by default) | `vaf run --local` |
 
-`/clear` opens a new chat, `/restart` starts only the terminal again (its question says so), and a
-reply goes on after the terminal quits, which the last lines say when one runs.
+`/clear` opens a new chat, `/restart` starts only the terminal again (its question says so) and keeps
+the chat, and a reply goes on after the terminal quits, which the last lines say when one runs.
 
 **The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the
 prompt interface) sweep the sub-agent queue of other chats' entries

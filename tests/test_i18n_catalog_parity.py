@@ -102,3 +102,12 @@ def test_every_locale_takes_the_same_rich_tags(locale):
         if want != got:
             drifted.append(f"{path}: {_REFERENCE}={sorted(want)} {locale}={sorted(got)}")
     assert not drifted, "rich-tag drift (t.rich renders the tag's text unstyled or throws):\n" + "\n".join(drifted[:10])
+
+
+@pytest.mark.parametrize("locale", _LOCALES)
+def test_the_page_without_a_server_names_a_command_that_starts_one(locale):
+    """`vaf run` is the terminal app and serves no web interface. MUTATION: name it again in a
+    catalogue - its row is red."""
+    flat = _flatten(_load(locale))
+    assert "vaf start" in flat["auth.serverUnreachable"]
+    assert [key for key, text in flat.items() if "vaf run" in str(text)] == []

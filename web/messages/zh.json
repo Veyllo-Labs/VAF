@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "正在检查会话…",
     "redirectingToLogin": "正在跳转到登录页…",
-    "serverUnreachable": "无法连接服务器。请确认 VAF 正在运行（例如 vaf run）。",
+    "serverUnreachable": "无法连接服务器。请确认 VAF 正在运行（例如 vaf start）。",
     "retry": "重试",
     "appSubtitle": "用户登录",
     "logoAlt": "Veyllo 徽标",

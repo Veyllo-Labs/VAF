@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "Sitzung wird geprüft…",
     "redirectingToLogin": "Weiterleitung zur Anmeldung…",
-    "serverUnreachable": "Server nicht erreichbar. Bitte prüfen, ob VAF läuft (z. B. „vaf run“).",
+    "serverUnreachable": "Server nicht erreichbar. Bitte prüfen, ob VAF läuft (z. B. „vaf start“).",
     "retry": "Erneut versuchen",
     "appSubtitle": "Anmeldung",
     "logoAlt": "Veyllo Logo",

@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "Oturum kontrol ediliyor…",
     "redirectingToLogin": "Girişe yönlendiriliyor…",
-    "serverUnreachable": "Sunucuya ulaşılamıyor. VAF'ın çalıştığından emin ol (örn. \"vaf run\").",
+    "serverUnreachable": "Sunucuya ulaşılamıyor. VAF'ın çalıştığından emin ol (örn. \"vaf start\").",
     "retry": "Yeniden dene",
     "appSubtitle": "Kullanıcı girişi",
     "logoAlt": "Veyllo logosu",

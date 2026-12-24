@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "セッションを確認しています…",
     "redirectingToLogin": "ログイン画面に移動しています…",
-    "serverUnreachable": "サーバーに接続できませんでした。VAFが起動しているか確認してください（「vaf run」など）。",
+    "serverUnreachable": "サーバーに接続できませんでした。VAFが起動しているか確認してください（「vaf start」など）。",
     "retry": "再試行",
     "appSubtitle": "ログイン",
     "logoAlt": "Veylloのロゴ",

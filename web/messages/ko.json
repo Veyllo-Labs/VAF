@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "세션을 확인하는 중…",
     "redirectingToLogin": "로그인 화면으로 이동하는 중…",
-    "serverUnreachable": "서버에 연결할 수 없어요. VAF가 실행 중인지 확인해 주세요(예: vaf run 명령).",
+    "serverUnreachable": "서버에 연결할 수 없어요. VAF가 실행 중인지 확인해 주세요(예: vaf start 명령).",
     "retry": "다시 시도",
     "appSubtitle": "로그인",
     "logoAlt": "Veyllo 로고",

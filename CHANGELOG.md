@@ -372,6 +372,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The terminal app no longer ends when the stored API keys cannot be read; it says so.
 - Saving in the browser's Settings no longer brings back a provider that was changed in a
   terminal or another window before Settings was opened.
+- When the web interface cannot reach VAF, the page names `vaf start`, the command that starts VAF
+  with its web interface.
 - On Windows, an MCP server given as `npx ...` now starts.
 - An MCP server that is switched on but not connected says why on its card in Settings and at
   the top of its editor, a remote one too. For a local server the agent hears it as well: its

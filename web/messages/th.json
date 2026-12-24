@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "กำลังตรวจสอบเซสชัน…",
     "redirectingToLogin": "กำลังเปลี่ยนไปยังหน้าลงชื่อเข้าใช้…",
-    "serverUnreachable": "ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้ ตรวจสอบว่า VAF ทำงานอยู่ (เช่น คำสั่ง vaf run)",
+    "serverUnreachable": "ไม่สามารถเชื่อมต่อกับเซิร์ฟเวอร์ได้ ตรวจสอบว่า VAF ทำงานอยู่ (เช่น คำสั่ง vaf start)",
     "retry": "ลองอีกครั้ง",
     "appSubtitle": "ลงชื่อเข้าใช้",
     "logoAlt": "โลโก้ Veyllo",

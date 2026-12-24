@@ -98,7 +98,7 @@
   "auth": {
     "checkingSession": "Checking session…",
     "redirectingToLogin": "Redirecting to login…",
-    "serverUnreachable": "Server unreachable. Make sure VAF is running (e.g. \"vaf run\").",
+    "serverUnreachable": "Server unreachable. Make sure VAF is running (e.g. \"vaf start\").",
     "retry": "Retry",
     "appSubtitle": "User Login",
     "logoAlt": "Veyllo logo",

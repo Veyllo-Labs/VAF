@@ -1623,9 +1623,9 @@ The Web UI runs alongside the CLI interface:
 
 ### Server not reachable (full-screen message)
 
-When the backend is down or unreachable, the Web UI shows a full-screen message: *"Server not reachable. Make sure VAF is running (e.g. \"vaf run\")."* with a **Try again** button. This appears when the initial auth/health check fails (for example VAF not started, proxy/backend not reachable, or TLS endpoint unavailable).
+When the backend is down or unreachable, the Web UI shows a full-screen message: *"Server unreachable. Make sure VAF is running (e.g. \"vaf start\")."* with a **Try again** button. This appears when the initial auth/health check fails (for example VAF not started, proxy/backend not reachable, or TLS endpoint unavailable).
 
-**What to do**: Start VAF (`vaf run` or open Web UI from the system tray). Ensure backend/proxy ports are free, then click **Try again** or refresh the page.
+**What to do**: Start VAF (`vaf start` or `vaf tray`, or the app's own icon; plain `vaf run` is the terminal app and serves no web UI). Ensure backend/proxy ports are free, then click **Try again** or refresh the page.
 
 ### `Bad Gateway` on `https://…:8443` (including `/login`)
 

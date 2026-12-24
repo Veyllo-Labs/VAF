@@ -674,6 +674,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   folder, and an entry of `PYTHONPATH` that is not an absolute path is not passed on. If you
   set `PYTHONPATH` yourself, name absolute folders in it; if you wrote your own launcher for
   VAF, let it call `run_vaf.sh` (`run_vaf.bat` on Windows). Restart a running VAF.
+- `undo` and `vaf snapshot` treat a folder's stored snapshots as untrusted. In a folder that
+  came from somebody else, such as a cloned repository, `undo` could overwrite files outside
+  it or its git configuration, and `vaf snapshot clean` could delete other folders. In a
+  folder without git, links are left alone and named now, and are no longer part of a
+  snapshot, and `undo` says how many files it wrote and why it left one alone. In a git
+  project it says which commit git went back to and no longer replaces the project notes and
+  the list of snapshots with older ones; git replaces a link where it restores a file, and
+  writes nothing through it. `undo` also no longer replaces a project's own top-level
+  `metadata.json`, a project below a folder named like `my.github.io` is saved,
+  `vaf snapshot clean --keep 0` removes all snapshots, and the home folder keeps none. A git
+  setting `diff.orderFile` whose file cannot be read no longer stops VAF's snapshots, history
+  and diffs in a project.
 - A signed-in account that sent its first message into a new chat with a document, a
   selection, the browser or an image open, opened a document into a new chat, or got a first
   Telegram message from the agent, could be locked out of that chat: while the message waited,

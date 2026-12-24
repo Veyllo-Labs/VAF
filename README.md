@@ -347,10 +347,12 @@ All user data lives in `~/.vaf/`:
 ├── config.json        # Settings (provider, model, n_ctx, ...)
 ├── sessions/          # Saved conversations
 ├── context_archive/   # Compressed conversation history
-├── snapshots/         # Code undo history
 ├── automations/       # Scheduled tasks
 └── workflows/         # Custom workflow plugins (*.py)
 ```
+
+The code undo history (`vaf snapshot`, `/undo`) lives in the project itself, in
+`.vaf/snapshots/`.
 
 Key config options (`config.json`):
 

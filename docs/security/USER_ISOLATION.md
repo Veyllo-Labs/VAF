@@ -557,7 +557,23 @@ The six now declare `user_scope_id`/`user_role`, and `tool_work_folder` asks
   a racer exchanging `.vaf` and a link in one step: 635 of 20000 reads, 7053 without the
   `samestat`); comparing the opened handle's final path (`GetFinalPathNameByHandleW`) would
   close it and needs a Windows host to verify. A hard link is not seen, as for every writer
-  (a sandbox cannot make one to a file outside its mount).
+  (a sandbox cannot make one to a file outside its mount);
+- a project's `.vaf/snapshots` is untrusted input for the same reason, and for one more: a
+  cloned repository can carry it. `undo` and `vaf snapshot` (`vaf/core/snapshot.py`) judge
+  every id and file name in it before they read, write or delete anything: nothing outside the
+  project and nothing below its `.git` or `.vaf` is restored, `clean` deletes only folders
+  inside `.vaf/snapshots`, a `.vaf`, `.vaf/snapshots` or `index.json` that is a link is not
+  used, and a file snapshot neither follows nor holds links. In a git project a snapshot is a
+  commit and `undo` is git's checkout of the project folder without `.vaf`, so the project
+  notes, the coder's `tasks.json` and the list itself stay as they are. git replaces a link
+  that lies where it restores a file (nothing is written through it), and a link the commit
+  holds comes back as a link. The home folder keeps no snapshots (its `.vaf` is VAF's own
+  state), nor does a folder that holds its configuration, such as `~/.local`; a project below
+  a dot folder (`~/.dotfiles`, `~/.config/app`) keeps them. What stays the folder's: a stored
+  snapshot can still hold any text for the project's own files, among them files other
+  programs read as settings, so an `undo` in a folder from somebody else restores what they
+  put there. In a folder without git it says how many files it wrote, in a git project which
+  commit git went back to; the names a commit holds are looked up by git alone.
 
 **git and the notes work on the folder that was checked.** A process of the account can
 swap its OWN project folder for a link into another account's project in the moment between

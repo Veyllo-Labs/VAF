@@ -247,8 +247,15 @@ class LocalCommands:
                 return
             from vaf.core.snapshot import Snapshot
             where = self._undo_place()
-            if Snapshot().undo():
-                self.events.system_note(f"rolled back to the last snapshot{where}")
+            snapshot = Snapshot()
+            restored = snapshot.undo()
+            if snapshot.problem:
+                self.events.event_note(
+                    "Undo", f"{where.strip()}: {snapshot.problem}" if where
+                    else snapshot.problem, "warning")
+            elif restored:
+                self.events.system_note(f"rolled back to the last snapshot{where}"
+                                        f"{snapshot.came_back}")
             else:
                 self.events.event_note("Undo", f"no snapshot available{where}", "warning")
         self._run_local(_run)

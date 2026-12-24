@@ -64,6 +64,7 @@ _PINNED = [
     "diff.ignoreSubmodules=all",
     "status.submoduleSummary=false",
     "submodule.recurse=false",
+    "diff.orderFile=/dev/null",
 ]
 
 
@@ -71,6 +72,18 @@ _PINNED = [
 def test_every_call_pins_the_setting(repo, pair):
     """MUTATION: drop the pair from PROJECT_GIT_CONFIG."""
     assert pair in _pairs(gr.project_git_command(["status"], str(repo)))
+
+
+def test_an_order_file_git_cannot_read_stops_no_command(repo):
+    """The project's own setting, or the person's global one, which the namespace does not
+    show. MUTATION: drop `diff.orderFile` from PROJECT_GIT_CONFIG, or pin it to "" - red."""
+    (repo / "ordered.txt").write_text("one", encoding="utf-8")
+    subprocess.run(["git", "add", "ordered.txt"], cwd=repo, check=True)
+    (repo / "ordered.txt").write_text("two", encoding="utf-8")
+    subprocess.run(["git", "config", "diff.orderFile", "missing"], cwd=repo, check=True)
+    for args in (["diff"], ["status", "--porcelain"]):
+        proc = gr.run_project_git(args, cwd=str(repo))
+        assert proc.returncode == 0 and "ordered.txt" in proc.stdout, proc.stderr
 
 
 def test_hooks_point_at_an_empty_directory_outside_the_project(repo):

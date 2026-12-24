@@ -1173,8 +1173,9 @@ RAW_WRITES = {
 # providers write what a remote owner named, so all of vaf/cloud is scanned too. persistence.py
 # writes the coder's state and the notes tools' files into a project's .vaf, and code_audit.py
 # its state into the project's .git: folders the project's sandbox code can fill with links.
+# snapshot.py writes into the same .vaf and, at undo, over the project's files.
 _SINKS = ("vaf/core/ftp.py", "vaf/core/ssh.py", "vaf/core/document_formatting.py",
-          "vaf/core/persistence.py", "vaf/core/code_audit.py")
+          "vaf/core/persistence.py", "vaf/core/code_audit.py", "vaf/core/snapshot.py")
 _SINK_FOLDERS = ("vaf/tools", "vaf/cloud")
 
 
@@ -1258,14 +1259,15 @@ def test_the_guard_sees_the_shapes_it_names():
 
 
 def test_the_writers_named_in_the_docs_use_the_safe_open():
-    """Each writer the docs name calls open_for_write; a removed call is a gap the raw-write
+    """Each writer the docs name calls open_for_write (snapshot.py as a method of the root it
+    judged once); a removed call is a gap the raw-write
     guard alone would not see where the write moved into a helper."""
     expected = {
         "vaf/tools/download_file.py", "vaf/core/ftp.py", "vaf/core/ssh.py",
         "vaf/tools/document_writer.py", "vaf/tools/document_agent.py",
         "vaf/tools/research_agent.py", "vaf/tools/render_check.py",
         "vaf/core/document_formatting.py", "vaf/tools/coder.py", "vaf/core/persistence.py",
-        "vaf/core/code_audit.py",
+        "vaf/core/code_audit.py", "vaf/core/snapshot.py",
         "vaf/tools/coder_templates/__init__.py",
         "vaf/tools/cloud_storage.py", "vaf/cloud/google_drive.py", "vaf/cloud/onedrive.py",
         "vaf/cloud/dropbox_provider.py", "vaf/cloud/nextcloud.py", "vaf/cloud/icloud.py",
@@ -1273,7 +1275,8 @@ def test_the_writers_named_in_the_docs_use_the_safe_open():
     users = set()
     for rel in expected:
         tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
-        if any(isinstance(n, ast.Call) and getattr(n.func, "id", None) == "open_for_write"
+        if any(isinstance(n, ast.Call) and "open_for_write" in (
+                   getattr(n.func, "id", None), getattr(n.func, "attr", None))
                for n in ast.walk(tree)):
             users.add(rel)
     assert users == expected

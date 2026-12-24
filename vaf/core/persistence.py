@@ -226,24 +226,16 @@ class PersistenceManager:
             os.close(fd)
             raise
 
-    def _recreate(self, folder: str) -> Optional[str]:
+    @staticmethod
+    def _recreate(folder: str) -> Optional[str]:
         """``folder`` (a real path) made again, or None when its parent is no longer that real
-        folder (a link on the way) or it cannot be made. Made relative to the parent's
-        checked handle, so a parent swapped for a link at that moment gets nothing."""
-        parent = os.path.dirname(folder)
+        folder (a link on the way) or it cannot be made (`vaf.core.path_jail.folder_below`):
+        relative to the parent's checked handle, so a parent swapped for a link at that
+        moment gets nothing."""
+        from vaf.core.path_jail import folder_below
+        parent, name = os.path.split(folder)
         try:
-            if not self._by_handle():
-                return self._recreate_by_path(folder)
-            from vaf.core.path_jail import open_folder
-            pfd, real = open_folder(parent, expect_folder=parent)
-            try:
-                name = os.path.basename(folder)
-                vfd, _ = open_folder(name, dir_fd=pfd, follow=False, create=True,
-                                     expect_folder=os.path.join(real, name))
-                os.close(vfd)
-            finally:
-                os.close(pfd)
-            return folder
+            return folder_below(parent, (name,), create=True)
         except (OSError, ValueError):
             return None
 
@@ -263,24 +255,10 @@ class PersistenceManager:
         except (OSError, ValueError):
             return None
 
-    # NAMED BOUNDARY, Windows (no folder handles): the two methods below make the folders by
-    # path and resolve them afterwards, so a project folder swapped for a link at that moment
-    # can get an empty .vaf; nothing is written into it, because every write is pinned to the
+    # NAMED BOUNDARY, Windows (no folder handles): the method below makes the folder by path
+    # and resolves it afterwards, so a project folder swapped for a link at that moment can
+    # get an empty .vaf; nothing is written into it, because every write is pinned to the
     # real path judged here (`open_for_write`'s expect_folder).
-
-    @staticmethod
-    def _recreate_by_path(folder: str) -> Optional[str]:
-        parent = os.path.dirname(folder)
-        if os.path.normcase(os.path.realpath(parent)) != os.path.normcase(parent):
-            return None
-        try:
-            os.mkdir(folder)
-        except FileExistsError:
-            pass
-        if (os.path.islink(folder)
-                or os.path.normcase(os.path.realpath(folder)) != os.path.normcase(folder)):
-            return None
-        return folder
 
     def _own_folder_by_path(self) -> Optional[str]:
         try:

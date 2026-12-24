@@ -118,9 +118,56 @@ def test_undo_acts_in_the_terminals_folder(lane, folder):
     not the service's. MUTATION: hand `Snapshot` another folder; drop `_undo_place` - red."""
     where = f" in {folder}" if lane.service else ""
     lane.bridge.undo_last_change()
-    assert _until(lambda: (f"rolled back to the last snapshot{where}",)
+    assert _until(lambda: (f"rolled back to the last snapshot{where} (1 file)",)
                   in lane.events.of("system_note"))
     assert (folder / "a.py").read_text(encoding="utf-8") == "before"
+
+
+def test_undo_names_what_it_left_alone_and_what_it_refused(lane, folder):
+    """The snapshot's own sentence instead of the success line, and the folder before it when
+    attached. MUTATION: drop the look at `problem` - red."""
+    import json
+    where = f"in {folder}: " if lane.service else ""
+    store = folder / ".vaf" / "snapshots"
+    listed = next(store.glob("*/metadata.json"))
+    listed.write_text(json.dumps({"files": ["a.py", "gone[red]\x1b[2J.py"]}), encoding="utf-8")
+    lane.bridge.undo_last_change()
+    told = "Restored 1 file. Left alone: `gone[red].py` (not in the snapshot)."
+    assert _until(lambda: ("Undo", f"{where}{told}", "warning")
+                  in lane.events.of("event_note"))
+    assert (folder / "a.py").read_text(encoding="utf-8") == "before"
+    (folder / "a.py").write_text("after", encoding="utf-8")
+    listed.write_text(json.dumps({"files": ["a.py", "../a.py"]}), encoding="utf-8")
+    lane.bridge.undo_last_change()
+    told = ("Nothing was restored: the snapshot list in this folder is damaged or was not "
+            "written by VAF (`../a.py`).")
+    assert _until(lambda: ("Undo", f"{where}{told}", "warning")
+                  in lane.events.of("event_note"))
+    assert (folder / "a.py").read_text(encoding="utf-8") == "after"
+    assert not any("rolled back" in str(note) for note in lane.events.of("system_note"))
+
+
+def test_undo_in_a_git_project_names_the_commit(lane, tmp_path, monkeypatch):
+    """MUTATION: drop `came_back` from the note - red."""
+    import shutil
+    import subprocess
+    from vaf.core.snapshot import Snapshot
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    work = tmp_path / "repo"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    for args in (["init", "-q"], ["config", "user.name", "T"],
+                 ["config", "user.email", "t@example.org"], ["config", "maintenance.auto", "false"]):
+        subprocess.run(["git", *args], cwd=work, check=True, capture_output=True)
+    (work / "a.py").write_text("before", encoding="utf-8")
+    commit = Snapshot().track()
+    (work / "a.py").write_text("after", encoding="utf-8")
+    where = f" in {work}" if lane.service else ""
+    lane.bridge.undo_last_change()
+    assert _until(lambda: (f"rolled back to the last snapshot{where} (git put the project's "
+                           f"files back to commit {commit})",) in lane.events.of("system_note"))
+    assert (work / "a.py").read_text(encoding="utf-8") == "before"
 
 
 def test_undo_with_no_snapshot_says_so(lane, tmp_path, monkeypatch):

@@ -41,13 +41,15 @@ one parent that can equal the root (`_within`) instead of all of them.
 """
 import logging
 import os
+import shutil
 import unicodedata
 from pathlib import Path
 from typing import Optional, Tuple
 
-__all__ = ["FolderMoved", "NAME_CHARS_MAX", "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
-           "contained_path", "describe_error", "discard_written", "is_overlong_path", "is_remote_path",
-           "is_rooted", "open_folder", "open_for_read", "open_for_write", "safe_entry_name"]
+__all__ = ["FolderMoved", "JudgedRoot", "NAME_CHARS_MAX", "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
+           "contained_path", "describe_error", "discard_written", "folder_below", "is_overlong_path",
+           "is_remote_path", "is_rooted", "open_folder", "open_for_read", "open_for_write", "remove_below",
+           "safe_entry_name"]
 
 # Longer than any path a Linux or macOS system call opens: PATH_MAX is 4096 bytes on Linux
 # (the terminating NUL included) and 1024 on macOS, and every character is at least one byte
@@ -434,12 +436,30 @@ def portable_name_key(name: str) -> str:
         "NFC", unicodedata.normalize("NFC", str(name or "")).casefold())
 
 
+# The reparse tag of a directory junction (`stat.IO_REPARSE_TAG_MOUNT_POINT`, which only
+# Windows' `stat` has).
+_JUNCTION_TAG = 0xA0000003
+
+
+def _is_linked_folder(path: str) -> bool:
+    """A link, or on Windows a junction, for which `islink` answers False and into which
+    `os.walk` went before Python 3.12. The tag and not "any reparse point"
+    (`verified_download._is_link_like`): the folders OneDrive syncs are reparse points too,
+    and they are the person's own."""
+    if os.path.islink(path):
+        return True
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == _JUNCTION_TAG
+    except (OSError, ValueError):
+        return False
+
+
 def walk_without_links(root, skip=(), *, onerror=None):
     """Every folder and regular file below `root`, as (relative POSIX path, is_folder), in a
-    stable order: links are left out, and so is everything below a linked folder, and every
-    entry whose name is in `skip` with all below it. For an upload that must carry this
-    folder's own contents and nothing a link points at, and for a cleanup that must delete
-    nothing a link points at. `Path.rglob` is not that: before Python 3.13 its `**` followed
+    stable order: links are left out (on Windows junctions too), and so is everything below a
+    linked folder, and every entry whose name is in `skip` with all below it. The paths are
+    separated by "/" on every host. For an upload that must carry this folder's own contents
+    and nothing a link points at, and for a cleanup that must delete nothing a link points at. `Path.rglob` is not that: before Python 3.13 its `**` followed
     linked folders, so a file under `site/linked -> ~/.ssh` was neither a link itself nor
     skipped. `onerror` is handed to `os.walk`: called with the OSError of a folder that
     could not be listed, so a caller can tell an incomplete walk from a complete one."""
@@ -449,7 +469,7 @@ def walk_without_links(root, skip=(), *, onerror=None):
         rel_here = Path(here).relative_to(base)
         keep = []
         for name in sorted(dirs):
-            if name in skip or os.path.islink(os.path.join(here, name)):
+            if name in skip or _is_linked_folder(os.path.join(here, name)):
                 continue
             keep.append(name)
             out.append(((rel_here / name).as_posix(), True))
@@ -690,6 +710,58 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     name of the same file and is not seen on any platform; making one needs a process on the
     host with access to both folders (a sandbox environment cannot link to a file outside its
     mount)."""
+    return _open_checked(path, mode, _protected, exclusive=exclusive, encoding=encoding,
+                         newline=newline, expect_folder=expect_folder, dir_fd=dir_fd)
+
+
+class JudgedRoot:
+    """One folder that was judged as a whole, for writing many files inside it.
+
+    `open_for_write` asks for every file whether it is VAF's own state or the home directory's
+    configuration, because its callers write a name somebody else chose, anywhere. A restore
+    writes a project's own files back into that project. There the question belongs to the
+    project folder and is asked once, here; per file it cost ten times the rest of the
+    restore, and it refused a project the person keeps below a dot folder of the home folder
+    (``~/.dotfiles``, ``~/.config/app``).
+
+    ``root`` is a REAL path. `WriteRefused` when it is one of VAF's state roots, lies in one
+    or holds one, or when it holds the home directory's configuration: the home folder, a
+    folder above it, ``~/.local``. The caller then keeps to `open_for_write`. A root BELOW a
+    dot folder is taken: that is the difference to `open_for_write`, and it is why the
+    folder has to be the person's own choice, never a name from a model, a request or a peer.
+
+    Every other check of `open_for_write` stays (links, the kind of file, the opened folder),
+    and ``expect_folder`` is required and must lie inside the root. The opened folder is
+    compared with it, so the file lies inside the root as well.
+
+    NAMED BOUNDARY: not on the facade, and `open_for_write` itself has no parameter for it, so
+    no caller gets around its question by accident. The one user is `vaf.core.snapshot`,
+    pinned by a test."""
+
+    def __init__(self, root):
+        from vaf.core.data_stores import holds_vaf_state, is_vaf_state
+        from vaf.core.workspace_guard import holds_host_config
+        self.root = os.path.abspath(os.fspath(root))
+        if os.path.normcase(os.path.realpath(self.root)) != os.path.normcase(self.root):
+            raise WriteRefused(f"{self.root} is not its own real path (a link on the way)")
+        if is_vaf_state(self.root) or holds_vaf_state(self.root) or holds_host_config(self.root):
+            raise WriteRefused(f"{self.root} is or holds VAF's own data or the home directory's "
+                               "configuration")
+
+    def open_for_write(self, path, mode: str = "wb", *, expect_folder,
+                       encoding: Optional[str] = None):
+        """`open_for_write` for a file in ``expect_folder``, a judged REAL path in the root."""
+        folder = os.path.abspath(os.fspath(expect_folder))
+        if not _within(Path(folder), Path(self.root)):
+            raise WriteRefused(f"refusing to write {path}: {folder} is not inside {self.root}")
+        return _open_checked(path, mode, lambda _path: "", encoding=encoding,
+                             expect_folder=folder)
+
+
+def _open_checked(path, mode: str, protected, *, exclusive: bool = False,
+                  encoding: Optional[str] = None, newline: Optional[str] = None,
+                  expect_folder=None, dir_fd: Optional[int] = None):
+    """The open of `open_for_write`; ``protected(path)`` names what a path must not be."""
     if mode not in ("w", "wb", "a", "ab"):
         raise ValueError(f"open_for_write writes ('w', 'wb', 'a' or 'ab'), not {mode!r}")
     append = mode.startswith("a")
@@ -697,7 +769,7 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     parent, name = os.path.split(raw)
     if not name:
         raise WriteRefused(f"refusing to write {raw}: it names a folder, not a file")
-    what = _protected(raw)
+    what = protected(raw)
     if what:
         raise WriteRefused(f"refusing to write {raw}: it is {what}; choose another folder")
     flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
@@ -711,9 +783,9 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
         raise ValueError("open_for_write(dir_fd=) needs folder handles")
     if _DIR_FD:
         fd = _open_in_folder(parent, name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, raw, expected,
-                             dir_fd=dir_fd)
+                             dir_fd=dir_fd, protected=protected)
     else:
-        fd = _open_without_dir_fd(raw, flags, expected)
+        fd = _open_without_dir_fd(raw, flags, expected, protected)
     try:
         info = os.fstat(fd)
         import stat as _stat
@@ -770,8 +842,8 @@ def open_folder(path, *, dir_fd: Optional[int] = None, expect_folder=None,
     ``vaf/core`` needs a raw folder handle, and the two public lanes that carry one are
     ``vaf.open_for_write(expect_folder=)`` and ``vaf.run_project_git(expect_folder=)``. Its
     users are `open_for_write`, `open_for_read`, the project git runner
-    (`vaf.core.git_runner`), the project notes (`vaf.core.persistence.PersistenceManager`)
-    and the code audit's state (`vaf.core.code_audit`)."""
+    (`vaf.core.git_runner`), the project notes (`vaf.core.persistence.PersistenceManager`),
+    the code audit's state (`vaf.core.code_audit`) and `folder_below`."""
     import errno
     spelled = os.fspath(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
@@ -813,6 +885,131 @@ def open_folder(path, *, dir_fd: Optional[int] = None, expect_folder=None,
         raise
 
 
+def _entry_name(part) -> str:
+    """``part`` when it names one entry of a folder. Joined or opened as they are, ".." and a
+    rooted name would leave the folder. Not `safe_entry_name`, which also refuses hidden names
+    and control characters: a project's own folders may have both."""
+    name = os.fspath(part)
+    if name in ("", ".", "..") or "/" in name or "\\" in name or is_rooted(name):
+        raise PathEscape("a folder is named by one entry name per level")
+    return name
+
+
+def remove_below(folder, name) -> None:
+    """Delete the folder ``name`` in ``folder`` (a REAL path) with everything in it, or raise
+    `PathEscape` (either one is a link) or ``OSError``. Links inside are removed, not followed.
+
+    For a cleanup in a folder somebody else can change while it runs: every entry is removed
+    relative to the handle of the folder it lies in, starting at the handle of ``folder``,
+    whose kernel path must be ``folder``. A walk of its own: the ``dir_fd`` of
+    ``shutil.rmtree`` arrived in Python 3.11, and ``os.fwalk`` opens what a link points at
+    before it compares, so a link to a folder this account cannot read ended the cleanup
+    (measured with 3.10, 3.12 and 3.13). A loop and not a recursion, so a deep tree is no
+    `RecursionError`.
+
+    NAMED BOUNDARY, Windows (no folder handles): ``name`` is judged by `folder_below` and then
+    deleted by its path, so only what is swapped in between the two is not seen."""
+    entry = _entry_name(name)
+    if not _DIR_FD:
+        shutil.rmtree(folder_below(folder, (entry,)))
+        return
+
+    import errno
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd, _real = open_folder(folder, expect_folder=folder)
+    # One handle per level, the entries of it still to remove, and the names of the levels.
+    handles, todo, names = [fd], [[(entry, True)]], []
+    try:
+        while todo[-1] or names:
+            if not todo[-1]:                        # this level is empty: remove it
+                todo.pop()
+                os.close(handles.pop())
+                os.rmdir(names.pop(), dir_fd=handles[-1])
+                continue
+            inner, is_folder = todo[-1].pop()
+            if not is_folder:
+                os.unlink(inner, dir_fd=handles[-1])
+                continue
+            handles.append(os.open(inner, flags, dir_fd=handles[-1]))
+            names.append(inner)
+            with os.scandir(handles[-1]) as entries:
+                todo.append([(e.name, e.is_dir(follow_symlinks=False)) for e in entries])
+    except OSError as e:
+        # What a link, or a file, in a folder's place answers (see `open_folder`).
+        if e.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
+            raise PathEscape(f"{entry} is or holds a link where a folder was") from None
+        raise
+    finally:
+        for handle in handles:
+            os.close(handle)
+
+
+def folder_below(root, parts, *, create: bool = False) -> str:
+    """The REAL path of the folder ``parts`` (entry names, one per level) names below
+    ``root``, itself a REAL path (no links on the way); with ``create`` every missing level
+    is made.
+
+    For a folder inside one that somebody else can fill with links, before a file in it is
+    opened: hand the answer to `open_for_write` or `open_for_read` as ``expect_folder``, which
+    compares again, so a folder swapped for a link in between is refused.
+
+    Every level is opened relative to the handle of the one above it (`open_folder` with
+    ``follow=False``), and its kernel path must be the level's own name below the one before.
+    So a link at any level is refused, and nothing is ever made behind one. Raises
+    `PathEscape` for a link, for an entry that is no folder and for a part that is not one
+    entry name; `FolderMoved` when ``root`` is not the real path it was given as;
+    ``FileNotFoundError`` for a missing level without ``create``; any other ``OSError`` as it is.
+
+    NAMED BOUNDARY, Windows (no folder handles): each level is made by path and resolved
+    afterwards, and must resolve to itself, which refuses a link, a junction and a short name
+    (``git~1`` for ``.git``). A level swapped for a link at that moment can get one empty
+    folder; no file, because the open compares the folder again.
+
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: its callers are the
+    snapshots (`vaf.core.snapshot`) and the project notes (`vaf.core.persistence`), both in
+    ``vaf/core``. It joins the facade with its first caller outside the core, as
+    `open_folder` does. The remaining walks of this kind (``PersistenceManager._open_base``,
+    the code audit's state folder) keep a handle or the folder's identity across the step,
+    which a path cannot carry."""
+    base = os.fspath(root)
+    names = [_entry_name(part) for part in parts]
+    if not _DIR_FD:
+        return _folder_below_by_path(base, names, create)
+    fd, real = open_folder(base, expect_folder=base)
+    try:
+        for name in names:
+            child, child_real = open_folder(name, dir_fd=fd, follow=False, create=create,
+                                            expect_folder=os.path.join(real, name))
+            os.close(fd)
+            fd, real = child, child_real
+        return real
+    finally:
+        os.close(fd)
+
+
+def _folder_below_by_path(base: str, names, create: bool) -> str:
+    """The Windows branch (see the named boundary in `folder_below`)."""
+    def _judge(path: str) -> None:
+        if (os.path.islink(path)
+                or os.path.normcase(os.path.realpath(path)) != os.path.normcase(path)):
+            raise FolderMoved(f"{path} is not its own real path (a link on the way)")
+        if not os.path.isdir(path):
+            os.lstat(path)                      # a missing level: FileNotFoundError
+            raise PathEscape(f"{path} is not a folder")
+
+    real = os.path.abspath(base)
+    _judge(real)
+    for name in names:
+        real = os.path.join(real, name)
+        if create:
+            try:
+                os.mkdir(real)
+            except FileExistsError:
+                pass
+        _judge(real)
+    return real
+
+
 def open_for_read(path, *, expect_folder=None):
     """Open ``path`` to read it, as a binary file object, or raise `PathEscape` (`FolderMoved`
     for a folder that is not ``expect_folder``) or ``OSError`` (missing, no permission).
@@ -846,8 +1043,9 @@ def open_for_read(path, *, expect_folder=None):
     NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: no module outside
     ``vaf/core`` calls it; the public lane that carries it is ``vaf.code_audit(expect_folder=)``.
     It joins the facade with its first caller outside the core (the file tools' read is the
-    named candidate). Its users are the project notes (`vaf.core.persistence`) and the code
-    audit (`vaf.core.code_audit`)."""
+    named candidate). Its users are the project notes (`vaf.core.persistence`), the code
+    audit (`vaf.core.code_audit`), the office reader (`vaf.core.office_package`) and the
+    snapshots (`vaf.core.snapshot`)."""
     import errno
     import stat as _stat
     raw = os.path.abspath(os.fspath(path))
@@ -894,7 +1092,8 @@ def open_for_read(path, *, expect_folder=None):
 
 
 def _open_in_folder(parent: str, name: str, flags: int, raw: str,
-                    expected: Optional[str] = None, dir_fd: Optional[int] = None) -> int:
+                    expected: Optional[str] = None, dir_fd: Optional[int] = None,
+                    protected=_protected) -> int:
     import errno
     try:
         # With the caller's handle the folder is reopened through it ("."), never by its path:
@@ -908,7 +1107,7 @@ def _open_in_folder(parent: str, name: str, flags: int, raw: str,
         raise WriteRefused(f"refusing to write {raw}: {e}") from None
     try:
         real = os.path.join(real_dir, name)
-        what = _protected(real)
+        what = protected(real)
         if what:
             raise WriteRefused(f"refusing to write {raw}: it lands in {what} ({real}); "
                                "choose another folder")
@@ -958,7 +1157,8 @@ def discard_written(path, fileobj) -> bool:
         return False
 
 
-def _open_without_dir_fd(raw: str, flags: int, expected: Optional[str] = None) -> int:
+def _open_without_dir_fd(raw: str, flags: int, expected: Optional[str] = None,
+                         protected=_protected) -> int:
     """The Windows branch (see the named boundary in `open_for_write`)."""
     if os.path.islink(raw):
         raise WriteRefused(f"refusing to write {raw}: it is a link")
@@ -976,7 +1176,7 @@ def _open_without_dir_fd(raw: str, flags: int, expected: Optional[str] = None) -
     real = os.path.realpath(raw)
     moved = (expected is not None
              and os.path.normcase(os.path.dirname(real)) != expected)
-    if os.path.islink(raw) or _protected(real) or moved:
+    if os.path.islink(raw) or protected(real) or moved:
         try:
             if created and os.path.samestat(os.fstat(fd), os.stat(real)):
                 os.close(fd)

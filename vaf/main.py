@@ -978,8 +978,11 @@ def chat_command(
                 elif cmd == "undo":
                     from vaf.core.snapshot import Snapshot
                     snap = Snapshot()
-                    if snap.undo():
-                        tui.success("Undone to last snapshot")
+                    restored = snap.undo()
+                    if snap.problem:
+                        tui.warning(snap.problem)
+                    elif restored:
+                        tui.success(f"Undone to last snapshot{snap.came_back}")
                     else:
                         tui.warning("No snapshot to undo")
                     continue

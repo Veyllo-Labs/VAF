@@ -521,7 +521,8 @@ downloads, `document_writer`, `document_agent` and `research_agent` (text, Markd
 the default `.gitignore`, the README of the document phase, the template files), the
 project notes and the coder's task state in a project's `.vaf` (`vaf/core/persistence.py`:
 a `.vaf` that is a link is not used, a missing one is made relative to the checked handle of
-the project folder, never by path, and every write is pinned to that folder's real path), and the
+the project folder, never by path, and every write is pinned to that folder's real path), the
+file snapshots behind `undo` and `vaf snapshot` (`vaf/core/snapshot.py`), and the
 cloud: `cloud_storage` `download` and `retrieve` copy into the Downloads folder through it (a
 tenant's Downloads folder lies in their own project root, which an environment of theirs can
 mount), and every provider writes its downloads through it. A cloud file's name is the remote
@@ -534,6 +535,20 @@ VAF's own state, so `open_for_write` would refuse the write as well. It needs ma
 a write lane of its own. A guard test
 (`tests/test_writes_do_not_follow_links.py`) refuses a new raw write in `vaf/tools` and
 `vaf/cloud` that is not on its reviewed list.
+
+A file snapshot writes in both directions: into the project's `.vaf/snapshots`, and at `undo`
+over the project's own files. Its list of files lies in the project, so it is input, and a
+restore has two answers to it. A name VAF never writes (it leaves the snapshot, lies below
+`.git` or `.vaf` in any spelling the host opens as those, or has a type VAF does not store)
+refuses the whole snapshot before the first write. A link in the project, at the file or above it, is left alone and named, and the
+other files are restored: links in a project are normal. Every folder on the way is judged by
+`folder_below` (`vaf/core/path_jail.py`), level by level relative to the handle of the one
+above, and the open compares it again. The snapshots are also the one writer that asks for
+the home directory's configuration once, for the project folder, and not for every file
+(`JudgedRoot` in the same module, not on the facade): it writes a project's own files back
+into that project, which the person may keep in `~/.dotfiles` or `~/.config/app`. The home
+folder, a folder that holds its configuration and VAF's own state are no such root, and every
+file is asked for there.
 
 **Named boundaries.** On Windows there is no open relative to a folder handle and no
 `O_NOFOLLOW`: a link at the name is refused and the real path is checked before and after the

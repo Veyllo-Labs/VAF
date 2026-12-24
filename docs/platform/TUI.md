@@ -419,7 +419,11 @@ stores:
   and the question says that the reply may still be writing there: the service goes on, and
   this terminal never hears the end. A deleted chat that is still on screen is waited for;
   open another one to get `undo` back. Once the start folder itself was deleted, `undo` says
-  so instead of asking.
+  so instead of asking. In a git project the note names the commit git went back to, or says
+  that git could not restore everything, with git's reason. In a folder without git it says
+  how many files it wrote, and what it does not restore it names, up to five files with the
+  reason: "Restored 2 files. Left alone: `a.json` (a link).". A stored snapshot whose list is
+  damaged or names something VAF never writes restores nothing, and the note says that instead.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
   note adds "The reply being written is not in it yet." while one runs, and a new chat says

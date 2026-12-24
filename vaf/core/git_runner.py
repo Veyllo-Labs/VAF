@@ -229,6 +229,11 @@ PROJECT_GIT_CONFIG: Tuple[Tuple[str, str], ...] = (
     ("diff.ignoreSubmodules", "all"),
     ("status.submoduleSummary", "false"),
     ("submodule.recurse", "false"),     # reset and checkout otherwise recurse into submodules
+    # Names a file, not a program: status, diff, log and show all fail when it cannot be read,
+    # and in the namespace that is every file outside the project, the person's own included
+    # (measured). /dev/null is git's documented way to cancel it, on Windows as well; an empty
+    # value is read as a file name.
+    ("diff.orderFile", "/dev/null"),
 )
 
 # The environment beside them. GIT_ASKPASS is set EMPTY rather than removed: git reads it

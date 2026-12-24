@@ -15121,6 +15121,14 @@ function VAFDashboardContent() {
                             {gateRequest.reason && (
                                 <p className="text-xs text-gray-500">{gateRequest.reason}</p>
                             )}
+                            {/* The folder "Always allow" would trust, where it trusts one: a question
+                                of a terminal's turn is about the folder of that terminal. */}
+                            {gateRequest.cwd && gateRequest.offer_standing !== false && gateRequest.always_trusts_folder !== false && (
+                                <div>
+                                    <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">{tMain('gateFolder')}</p>
+                                    <code className="block text-xs font-mono break-all max-h-24 overflow-y-auto text-gray-800">{gateRequest.cwd}</code>
+                                </div>
+                            )}
                         </div>
                         {/* Actions */}
                         <div className="grid grid-cols-2 gap-2 p-5 pt-0">

@@ -627,7 +627,8 @@ A tool whose contract is `dangerous` (`host_bash`, `python_exec`, ...) stops at 
 before it runs (`gate_required` over the WebSocket; `web/app/page.tsx`). It names the tool,
 shows the arguments as they will execute - hidden characters made visible, secrets hidden,
 a cut marked, with a note saying which of these happened - the command's classifier
-categories, and the reason. Four answers, sent back as `gate_response`:
+categories, the reason, and the folder that "Always allow" would trust (the event's `cwd`, only
+where that answer is offered and trusts a folder). Four answers, sent back as `gate_response`:
 
 - **Only this time** (`allow_once`): this call runs, nothing is remembered; the next call asks again.
 - **For this chat** (`allow_chat`): the tool keeps running without asking for this person in

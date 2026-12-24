@@ -22,6 +22,7 @@ import asyncio
 import json
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -206,3 +207,19 @@ def test_command_categories_keep_their_place(wire):
     live = [f for _sid, f in _gate_frames(frames) if json.loads(f)["type"] == "gate_required"]
     assert [_normalise(f, gate_id, os.getcwd()) for f in live] == [GATE_REQUIRED_CATEGORIES]
     assert live == [replayed]
+
+
+def test_the_browsers_dialog_names_the_folder_always_trusts():
+    """The page has the question's `cwd` from its frame. It shows it where "Always allow" is
+    offered and trusts a folder, the condition of the terminal's screen, and a long path wraps
+    and scrolls inside the dialog. MUTATION: drop either half of the condition, or the
+    `break-all` - red."""
+    page = (Path(__file__).resolve().parents[1] / "web" / "app" / "page.tsx").read_text(
+        encoding="utf-8")
+    dialog = page[page.index("{gateRequest && ("):page.index("answerGate('allow_always')")]
+    shown = dialog[dialog.index("{gateRequest.cwd &&"):dialog.index("{gateRequest.cwd}</code>")]
+    condition = shown[:shown.index("&& (")]
+    assert "gateRequest.offer_standing !== false" in condition
+    assert "gateRequest.always_trusts_folder !== false" in condition
+    assert "tMain('gateFolder')" in shown
+    assert "break-all" in shown and "overflow-y-auto" in shown

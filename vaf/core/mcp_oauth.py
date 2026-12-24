@@ -435,14 +435,16 @@ def start_sign_in(server: str, *, user_scope_id: Optional[str], redirect_uri: st
     sign-in is waiting, it hands back the same address. Raises ValueError for a server without a sign-in per account, and
     McpSignInError when the server did not start one (unreachable, no metadata, the
     registration refused)."""
-    from vaf.core.mcp_registry import server_headers
-    from vaf.core.mcp_remote import get_remote_pool
+    from vaf.core.mcp_registry import UNREADABLE_ADDRESS, server_headers
+    from vaf.core.mcp_remote import address_origin, get_remote_pool
 
     cfg = _server_cfg(server)
     if cfg is None or not uses_sign_in(cfg):
         raise ValueError(f"'{server}' is not an MCP server with a sign-in per account")
     if not cfg.get("enabled", True):
         raise ValueError(f"the MCP server '{server}' is turned off")
+    if not address_origin(cfg.get("url")):
+        raise ValueError(f"the MCP server '{server}' cannot be reached: {UNREADABLE_ADDRESS}")
     account = account_key(user_scope_id)
     key = (server, account)
     with _lock:
@@ -529,8 +531,10 @@ def finish_sign_in(state: str, code: str = "", error: str = "") -> Dict[str, Any
 
 def sign_in_status(user_scope_id: Optional[str]) -> List[Dict[str, Any]]:
     """The servers with a sign-in per account, as this account sees them: signed in or not,
-    a sign-in waiting in a browser, the reason the last one failed. Never a token."""
+    a sign-in waiting in a browser, the reason the last one failed. Never a token, nor more of an
+    address than its scheme, host and port (`address_origin`)."""
     from vaf.core.mcp_registry import load_mcp_manifest
+    from vaf.core.mcp_remote import address_origin
     account = account_key(user_scope_id)
     out = []
     for name, cfg in ((load_mcp_manifest() or {}).get("servers") or {}).items():
@@ -543,7 +547,7 @@ def sign_in_status(user_scope_id: Optional[str]) -> List[Dict[str, Any]]:
         usable = _has_tokens(record) and _record_fits(record, cfg)
         out.append({
             "name": name,
-            "url": str(cfg.get("url") or ""),
+            "url": address_origin(cfg.get("url")),
             "enabled": bool(cfg.get("enabled", True)),
             "signed_in": usable,
             "signed_in_at": record.get("signed_in_at") if usable else None,

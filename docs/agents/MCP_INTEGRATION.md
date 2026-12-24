@@ -39,8 +39,9 @@ measured through the real dispatcher, a regular account's headless turn created 
   unregistered command names only the servers the account has a tool of.
 - The call runs the way the server's own `mcp_<server>_<tool>` tools do
   (`mcp_registry.call_registered_tool`): the shared warm process, the server's `env` from the
-  key ring, a remote server's registered URL, headers and destination rule. An error names a
-  remote server's URL without its query, user name or password (`mcp_remote.display_url`).
+  key ring, a remote server's registered URL, headers and destination rule. An error names the
+  server, never its address; the URL of a `server_url` call is named without its query, user name
+  or password (`mcp_remote.display_url`).
 - Two kinds of call stay with the server's own tools, because those carry a rule this lane
   cannot: a tool whose level is `dangerous` (it asks on every call) and a server that signs every
   account in (its tools run as the caller).
@@ -443,6 +444,11 @@ Naming is `mcp_<server>_<tool>` (e.g. `mcp_filesystem_read_file`): unambiguous, 
 LLM tool schemas, and the `mcp_` prefix marks it as external at a glance.
 
 ## Managing servers in the UI
+
+A server's command, address, variable names and error text are shown to administrators only; any
+other account sees its name and state (`mcp_registry.servers_for_display`), and of the address of
+a server it can sign in to the scheme, host and port (`mcp_remote.address_origin`). A failed call
+names the server, not its address.
 
 Admins can manage servers without editing JSON by hand: **Settings → Advanced → MCP** lists the
 configured servers (with a connection status dot and tool count per server) and lets you add, edit, or

@@ -153,7 +153,7 @@ def test_a_saved_token_is_stored_with_its_address(manifest):
     reg.upsert_server("svc", transport="http", url=A, token="TOKEN-A")
     assert json.loads(data_keyring.peek_data_secret(RING)) == {"audience": A, "token": "TOKEN-A"}
     assert mcp_secrets.server_token("svc") == "TOKEN-A"
-    shown = {s["name"]: s for s in reg.servers_for_display({})}["svc"]
+    shown = {s["name"]: s for s in reg.servers_for_display({}, admin=True)}["svc"]
     assert shown["token_set"] is True and "TOKEN-A" not in json.dumps(shown)
 
 
@@ -329,7 +329,7 @@ def test_signed_in_and_the_settings_count_only_a_sign_in_made_at_the_entry_origi
     assert mcp_oauth.signed_in("svc", "scope-old") is True
     assert mcp_oauth.signed_in("svc", "scope-there") is False
     assert mcp_oauth.signed_in("svc", "scope-there", {"transport": "http", "url": B2, "auth": "oauth"}) is True
-    shown = {s["name"]: s for s in reg.servers_for_display({})}["svc"]
+    shown = {s["name"]: s for s in reg.servers_for_display({}, admin=True)}["svc"]
     assert shown["accounts_signed_in"] == 2, shown
 
 
@@ -341,7 +341,7 @@ def test_a_token_stored_for_another_address_is_not_shown_as_set(manifest):
                              (json.dumps({"audience": B, "token": "T"}), False),
                              ("BARE", True)):
         data_keyring.set_data_secret(RING, value)
-        shown = {s["name"]: s for s in reg.servers_for_display({})}["svc"]
+        shown = {s["name"]: s for s in reg.servers_for_display({}, admin=True)}["svc"]
         assert shown["token_set"] is shown_set, (value, shown)
 
 

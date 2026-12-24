@@ -402,6 +402,24 @@ def display_url(url: str) -> str:
         return "(an unreadable URL)"
 
 
+def address_origin(url: str) -> str:
+    """Scheme, host and port of a server's address, for everybody to see: its path can hold a
+    key as well. "" for an address no request can be made to, whose parts cannot be told
+    apart."""
+    from urllib.parse import urlsplit
+
+    import httpx
+    try:
+        parts = urlsplit(str(url or ""))
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return ""
+        parts.port      # raises for one that is no number
+        httpx.URL(str(url))
+    except (ValueError, httpx.InvalidURL):
+        return ""
+    return display_url(f"{parts.scheme}://{parts.netloc}")
+
+
 def registered_egress(url: str):
     """The destination policy for a server an administrator registered: its own host may be
     on this machine or the LAN (a local MCP server is an ordinary setup), while a redirect

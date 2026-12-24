@@ -458,19 +458,22 @@ class MCPClientTool(BaseTool):
             return self._locks.setdefault(server_command, threading.Lock())
 
     def call_remote(self, transport: str, server_url: str, tool_name: str, arguments: Dict[str, Any],
-                    headers: Optional[Dict[str, str]] = None, auth=None, egress=None) -> str:
+                    headers: Optional[Dict[str, str]] = None, auth=None, egress=None,
+                    server: str = "") -> str:
         """Call a tool of a remote server (Streamable HTTP or SSE) through the shared session pool;
         `auth` (vaf.core.mcp_remote.RemoteAuth) is the account's own session at a server that
         signs every account in (vaf/core/mcp_oauth.py). `egress` is the destination policy: None
         (a URL the model chose) is the instance policy, which never reaches this machine; a
-        registered server passes `mcp_remote.registered_egress(url)`."""
+        registered server passes `mcp_remote.registered_egress(url)`, and its name as `server`,
+        which a failure then names instead of the address."""
         from vaf.core.mcp_remote import RemoteMcpError, get_remote_pool
         try:
             return get_remote_pool().call_tool(transport, server_url, tool_name, arguments or {},
                                                headers=headers, auth=auth, egress=egress)
         except RemoteMcpError as exc:
             from vaf.core.mcp_remote import display_url
-            return f"Error: MCP server at {display_url(server_url)}: {exc}"
+            where = f"'{server}'" if server else f"at {display_url(server_url)}"
+            return f"Error: MCP server {where}: {exc}"
     
     def _ensure_server(self, server_command: str, env: Optional[Dict[str, str]] = None, *,
                        deadline: Optional[float] = None, timeout: Optional[float] = None,

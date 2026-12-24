@@ -461,7 +461,7 @@ def test_a_hand_registered_client_secret_lives_in_the_ring(manifest):
                       oauth_client_id="client-1", oauth_client_secret="s3cret")
     assert "s3cret" not in manifest.path.read_text(encoding="utf-8")
     assert mcp_secrets.oauth_client_secret("svc") == "s3cret"
-    shown = {s["name"]: s for s in reg.servers_for_display({})}["svc"]
+    shown = {s["name"]: s for s in reg.servers_for_display({}, admin=True)}["svc"]
     assert shown["auth"] == "oauth" and shown["oauth_client_id"] == "client-1"
     assert shown["oauth_client_secret_set"] is True and "s3cret" not in json.dumps(shown)
     reg.upsert_server("svc", transport="http", url="https://mcp.example.com/mcp", auth="oauth")   # form echo

@@ -2046,18 +2046,19 @@ def install_middleware(app: FastAPI) -> None:
 log("WebServer", "Module initialization complete")
 
 
-def _mcp_servers_payload(agent) -> list:
+def _mcp_servers_payload(agent, *, admin: bool) -> list:
     """
     Build the MCP-server list shown in the Settings UI: each configured server from the manifest,
     merged with its live connection status (connected / tool_count / error) from the agent's last
     discovery. Used by `get_mcp_servers` and returned directly in create/update/delete replies so
-    the UI list updates without a separate refetch round-trip.
+    the UI list updates without a separate refetch round-trip. An account that is no
+    administrator gets names and state only: a command or an address can hold a token.
     """
     # The framework builds it (vaf.core.mcp_registry.servers_for_display): env names without
     # values and whether a token is stored, never a secret. This list used to send the
     # manifest's env as it was, API keys included, to the admin's browser.
     from vaf.core.mcp_registry import servers_for_display
-    return servers_for_display(getattr(agent, "_mcp_server_status", {}) or {})
+    return servers_for_display(getattr(agent, "_mcp_server_status", {}) or {}, admin=admin)
 
 
 def _attach_learned_states(tools_list: list) -> list:
@@ -8503,7 +8504,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     # List configured MCP servers + live connection status for the Settings UI.
                     try:
                         agent = manager.agent_instance if manager else None
-                        await websocket.send_json({"type": "mcp_servers", "servers": _mcp_servers_payload(agent)})
+                        _ml_scope = manager.get_connection_user(websocket) if manager else None
+                        _ml_role  = manager.get_connection_user_role(websocket) if manager else None
+                        _ml_admin = is_admin_identity(_ml_role, _ml_scope)
+                        await websocket.send_json({"type": "mcp_servers", "servers": _mcp_servers_payload(agent, admin=_ml_admin)})
                     except Exception as e:
                         await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e), "code": "failed"})
 
@@ -8542,7 +8546,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             if agent and hasattr(agent, "reload_mcp_tools"):
                                 agent.reload_mcp_tools()
                             # Return the refreshed list with the reply so the UI updates without a refetch.
-                            await websocket.send_json({"type": "mcp_server_saved", "name": _ms_name, "servers": _mcp_servers_payload(agent)})
+                            await websocket.send_json({"type": "mcp_server_saved", "name": _ms_name, "servers": _mcp_servers_payload(agent, admin=_ms_admin)})
                             await _broadcast_tools_update(manager)
                     except Exception as e:
                         await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e), "code": "failed"})
@@ -8564,7 +8568,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             if agent and hasattr(agent, "reload_mcp_tools"):
                                 agent.reload_mcp_tools()
                             # Return the refreshed list with the reply so the UI updates without a refetch.
-                            await websocket.send_json({"type": "mcp_server_deleted", "name": _md_name, "servers": _mcp_servers_payload(agent)})
+                            await websocket.send_json({"type": "mcp_server_deleted", "name": _md_name, "servers": _mcp_servers_payload(agent, admin=_md_admin)})
                             await _broadcast_tools_update(manager)
                     except Exception as e:
                         await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e), "code": "failed"})

@@ -75,7 +75,7 @@ def test_the_browser_sees_names_never_values(manifest, monkeypatch, ring_works):
             raise RuntimeError("ring unavailable")
 
         monkeypatch.setattr(data_keyring, "set_data_secret", boom)
-    shown = {s["name"]: s for s in reg.servers_for_display({})}
+    shown = {s["name"]: s for s in reg.servers_for_display({}, admin=True)}
     dumped = json.dumps(shown)
     assert "ghp_secret" not in dumped and "tok_secret" not in dumped
     assert shown["gh"]["env"] == {"GITHUB_TOKEN": ""}

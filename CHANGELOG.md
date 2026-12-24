@@ -723,6 +723,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   every system they get a `PATH` without its empty and relative entries (with `~` written out on
   Linux and macOS), and on Windows a script of the current folder is called with its folder
   there, `.\build.bat` or `.\gradlew build`. Restart a running VAF.
+- An MCP server's command, address and error text are sent to administrators only. Any other
+  account gets the server's name and state, and the host of a server it can sign in to. When a
+  call fails, the agent's answer names the server, not its address.
 - Local MCP servers start in a folder of VAF's own, `mcp` in its data folder. If a server's
   command names a relative path, write the full path; VAF tells you so when such a server does
   not start. A server whose option names a file without its folder, such as `--db-path data.db`

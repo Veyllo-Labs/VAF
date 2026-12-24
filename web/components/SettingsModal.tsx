@@ -6937,8 +6937,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                             {mcpFailure(srv) && (
                                                 <p className="relative z-10 text-[11px] leading-snug text-red-600 mt-1 line-clamp-4 break-words" title={mcpFailure(srv)}>{mcpFailure(srv)}</p>
                                             )}
-                                            {srv.auth === 'oauth' && (
-                                                <p className="relative z-10 text-[11px] text-gray-500 mt-1">{tModals('mcp.signInPerAccount', { count: srv.accounts_signed_in ?? 0 })}</p>
+                                            {srv.auth === 'oauth' && srv.accounts_signed_in !== undefined && (
+                                                <p className="relative z-10 text-[11px] text-gray-500 mt-1">{tModals('mcp.signInPerAccount', { count: srv.accounts_signed_in })}</p>
                                             )}
                                             <div className="relative z-10 mt-auto pt-2 flex items-center gap-1.5">
                                                 <span className="px-2 py-0.5 bg-amber-100 text-amber-700 text-[10px] font-bold uppercase tracking-wider rounded-md">MCP</span>

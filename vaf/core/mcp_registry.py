@@ -449,13 +449,18 @@ def tool_permission(server_cfg: Dict[str, Any], real_tool: str) -> str:
     return permission if permission in ("read", "write", "dangerous", "system") else "write"
 
 
+UNREADABLE_ADDRESS = ("its address cannot be read. An administrator corrects it under Settings > "
+                      "Advanced > MCP.")
+
+
 def call_registered_tool(server_name: str, server_cfg: Dict[str, Any], real_tool: str,
                          arguments: Dict[str, Any], *, user_scope_id: Optional[str] = None) -> str:
     """Call one tool of a registered server, as the registered ``mcp_<server>_<tool>`` tools and
     the raw `mcp_call` both do: a local server through the shared client with its env from the
     key ring, a remote one at its registered URL with its headers and its registered egress, and
     a server that signs every account in as `user_scope_id`. Secrets are read here, at call
-    time, never captured. Never raises."""
+    time, never captured. An answer names the server, not its address, any part of which can be
+    a key (`https://host/s/<key>/mcp`). Never raises."""
     from vaf.tools.mcp_client import get_mcp_client
     client = get_mcp_client()
     transport = str(server_cfg.get("transport", "stdio"))
@@ -466,6 +471,9 @@ def call_registered_tool(server_name: str, server_cfg: Dict[str, Any], real_tool
                                      effective_env(server_name, server_cfg) or None)
         if transport in REMOTE_TRANSPORTS:
             server_url = str(server_cfg.get("url", ""))
+            from vaf.core.mcp_remote import address_origin
+            if not address_origin(server_url):
+                return f"Error: MCP server '{server_name}': {UNREADABLE_ADDRESS}"
             auth = None
             from vaf.core.mcp_oauth import uses_sign_in
             if uses_sign_in(server_cfg):
@@ -478,7 +486,7 @@ def call_registered_tool(server_name: str, server_cfg: Dict[str, Any], real_tool
             from vaf.core.mcp_remote import registered_egress
             return client.call_remote(transport, server_url, real_tool, arguments,
                                       headers=server_headers(server_name, server_cfg), auth=auth,
-                                      egress=registered_egress(server_url))
+                                      egress=registered_egress(server_url), server=server_name)
         return f"Error: Unsupported MCP transport '{transport}'"
     except Exception as exc:
         return f"Error calling MCP tool '{real_tool}': {exc}"
@@ -938,10 +946,20 @@ def remove_server(name: str) -> bool:
     return True
 
 
-def servers_for_display(status: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+# What an account that is no administrator gets of a server.
+_FOR_EVERY_ACCOUNT = ("name", "enabled", "connected", "tool_count", "sign_in_required", "auth",
+                      "permission_level")
+
+
+def servers_for_display(status: Optional[Dict[str, Any]] = None, *,
+                        admin: bool = False) -> List[Dict[str, Any]]:
     """The server list the Settings page may see: every entry with its live status, the env
     names without values, whether a token this server would be sent with or a client secret is
-    stored and how many accounts can use their sign-in at it, never a secret."""
+    stored and how many accounts can use their sign-in at it, never a stored secret.
+
+    That list is an administrator's (`admin`). A command, an address and a reason are what an
+    administrator wrote or a server answered, and either can hold a token, so any other account
+    gets the names and the state only (`_FOR_EVERY_ACCOUNT`)."""
     from vaf.core.mcp_oauth import usable_accounts, uses_sign_in
     from vaf.core.mcp_secrets import oauth_client_secret, redacted_env
     servers = (load_mcp_manifest() or {}).get("servers", {}) or {}
@@ -975,4 +993,4 @@ def servers_for_display(status: Optional[Dict[str, Any]] = None) -> List[Dict[st
             "tool_count": int(st.get("tool_count", 0) or 0),
             "error": st.get("error"),
         })
-    return out
+    return out if admin else [{key: row[key] for key in _FOR_EVERY_ACCOUNT} for row in out]

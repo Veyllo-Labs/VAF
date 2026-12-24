@@ -233,6 +233,26 @@ deleted by hand. The service deletes the working memory of a chat that has been 
 terminal: every turn renews it, and a turn after that starts with an empty plan and notes. The
 chat itself is not touched. The store of an agent without a chat is never deleted.
 
+A file that does not open under the current key raises an error everywhere, because it is
+intact and only locked. The working memory is the one exception, since it is scratch state:
+
+- A file of it that is bad for good (written under another key, damaged, no permission) is
+  renamed to `<name>.unreadable-<UTC time>` beside itself. A warning in the log names it, and
+  only its part starts empty, so it ends no turn and no automation. A plain-text file counts
+  as bad too once plain text is refused (see the switch below); the start-up sweep encrypts
+  such files, so this only meets one that is read before the sweep.
+- When the rename is refused, the file stays where it is. VAF goes on without it, and changes
+  to that part are refused rather than written over it.
+- A read that fails for a passing reason (no free file handle, a disk or network error, a
+  file in use on Windows) moves nothing. That turn goes on without the file.
+- VAF takes a single file for foreign when its key opens one of the newest chats (without
+  chats, the next encrypted store, and last the older files of the working memory itself).
+  When the key opens none of them, no key works: nothing is moved, and the error is raised
+  here as well. After a key was replaced this holds only until the first new chat. From then
+  on the old working memory is set aside as foreign. It is kept under its new name, and VAF
+  does not bring it back by itself: with the old key back, stop VAF and rename the file to its
+  old name.
+
 File format: `VAFENC1:` ‖ 12-byte nonce ‖ ciphertext. A file WITHOUT that prefix
 is plaintext and is read as-is for as long as the store still tolerates
 plaintext (see the switch below), which is what lets chats written before this

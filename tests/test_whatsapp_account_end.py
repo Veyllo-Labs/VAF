@@ -350,8 +350,8 @@ def test_an_unmovable_leftover_refuses_the_account(creating, monkeypatch):
 
 
 def test_a_second_leftover_gets_its_own_name(creating, monkeypatch):
-    import vaf.core.whatsapp_auth as auth
-    monkeypatch.setattr(auth.time, "strftime", lambda fmt, t=None: "20261120T101500Z")
+    import time
+    monkeypatch.setattr(time, "strftime", lambda fmt, t=None: "20261120T101500Z")
     first = _login("carol")
     (first.parent / "whatsapp.previous-20261120T101500Z").mkdir()
     _create(creating, "carol")

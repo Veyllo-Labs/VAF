@@ -119,7 +119,9 @@ IPC state (pending/completed tasks) is under `~/.vaf/subagent_queue/`, task
 instructions in its `task_payloads/*.txt`. Both go through the same at-rest
 encryption as the session files, so read them with
 `vaf.core.data_files.read_json()` / `read_text()` rather than opening them
-directly. Format, threat model and
+directly. A `<name>.unreadable-<UTC time>` beside a working-memory file is one VAF
+could not read and set aside; the warning `Working memory: ... cannot be read` in the log says
+why, and it goes with the chat's folder when that is cleaned up. Format, threat model and
 recovery: [ENCRYPTION_AT_REST.md](security/ENCRYPTION_AT_REST.md).
 
 ## `vaf debug`: LLM-assisted error analysis

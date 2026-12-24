@@ -205,6 +205,71 @@ def decrypt_bytes(data: bytes) -> bytes:
         ) from e
 
 
+# How many encrypted files of a store are tried before its answer counts; the newest ones,
+# because a store can hold thousands.
+_PROBE_FILES = 8
+
+
+def key_opens_other_files(path) -> bool:
+    """Asked about ciphertext that would not open: does the key open the files around it?
+
+    True means `path` looks like the one file under another key. False means no key works here
+    (a locked keyring, a lost key, a key nothing was written under yet), and then every file
+    is intact and must stay where it is. The first store that holds ciphertext decides, the
+    chats before anything else, by its newest files.
+
+    So after a key was REPLACED the answer is False only until the first new chat: from then
+    on every older file looks foreign. That is good enough for the one caller, the working
+    memory (vaf/core/main_persistence.py), which keeps such a file under another name and
+    holds scratch state. It is not good enough to delete a file by, or to judge a chat.
+
+    The working memory comes last and answers only on an installation that keeps nothing
+    else, such as an embedded agent without stored chats. There only files OLDER than `path`
+    count: VAF writes such files by itself at every start, under whatever key it has, and
+    those say nothing about the files that were there before.
+    """
+    from vaf.core.data_stores import sealed_trees
+    try:
+        _key()      # once per question: a locked keyring may ask a person each time
+    except Exception:
+        return False
+    try:
+        asked = Path(path).stat().st_mtime
+    except FileNotFoundError:
+        asked = float("inf")    # somebody moved it meanwhile; it was no reason to doubt the key
+    trees = sealed_trees()
+    for name in sorted(trees, key=lambda name: name == "main"):
+        root, patterns = trees[name]
+        files = []
+        for found in (p for pattern in patterns for p in root.glob(pattern) if p != Path(path)):
+            try:
+                files.append((found.stat().st_mtime, found))
+            except OSError:
+                continue
+        if name == "main":
+            files = [entry for entry in files if entry[0] < asked]
+        tried = 0
+        for _mtime, found in sorted(files, reverse=True):
+            try:
+                with open(found, "rb") as handle:
+                    head = handle.read(len(FILE_MAGIC))
+                    if not is_encrypted(head):
+                        continue        # says nothing about the key, and costs no try
+                    raw = head + handle.read()
+            except OSError:
+                continue
+            try:
+                decrypt_bytes(raw)
+                return True
+            except ValueError:
+                tried += 1
+            if tried == _PROBE_FILES:
+                break
+        if tried:
+            return False
+    return False
+
+
 # --- file helpers ----------------------------------------------------------
 
 def write_bytes_atomic(path, data: bytes, *, encrypt: Optional[bool] = None) -> None:

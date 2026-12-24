@@ -31,16 +31,12 @@ one named ".." removed `APP_DIR/whatsapp`.
 import json
 import logging
 import os
-import time
 from pathlib import Path
 from typing import List, Optional
 
 from vaf.core.config import Config
 
 logger = logging.getLogger(__name__)
-
-# The name a login found under a reused account name is moved to, plus a UTC time stamp.
-LEFTOVER_PREFIX = "whatsapp.previous-"
 
 
 def get_whatsapp_auth_dir(username: str) -> Path:
@@ -135,16 +131,11 @@ def set_aside_login(username: str) -> List[Path]:
     deletion removed its login, or a row removed outside VAF), and an admin who created the
     same person again renames it back. `linked_usernames` reads only `whatsapp/creds.json`,
     so a moved folder is never run and never hardened again (it keeps its 0700)."""
+    from vaf.core.secure_store import set_aside
     from vaf.core.verified_download import remove_tree_or_link
-    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     moved = []
     for login in logins_named_like(username):
-        target = login.with_name(LEFTOVER_PREFIX + stamp)
-        n = 2
-        while target.exists() or target.is_symlink():
-            target = login.with_name(f"{LEFTOVER_PREFIX}{stamp}-{n}")
-            n += 1
-        os.rename(login, target)
+        target = set_aside(login, "previous")
         remove_tree_or_link(os.fspath(login.with_name("whatsapp_avatars")))
         moved.append(target)
     return moved

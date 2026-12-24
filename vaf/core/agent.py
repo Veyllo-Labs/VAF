@@ -2592,13 +2592,13 @@ class Agent:
             return
         from vaf.core.completion import strip_think_blocks
         from vaf.core.context import CONTEXT_RESTORED_PREFIX
-        state, prev_user = model_health.State(), ""
+        state, prev_user, unread = model_health.State(), "", False
         store = getattr(self, "main_persistence", None)
         if store is not None:
             try:
                 state = model_health.from_payload(store.get_model_health())
             except Exception:
-                state = model_health.State()
+                unread = True
         history = getattr(self, "history", None) or []
         for msg in reversed(history):
             content = str((msg or {}).get("content") or "") if isinstance(msg, dict) else ""
@@ -2617,6 +2617,7 @@ class Agent:
                 break
         self._model_health_turn = {
             "state": state,
+            "unread": unread,       # the stored score could not be read: do not replace it
             "user_text": str(raw_user_input or user_input or ""),
             "prev_user": prev_user,
             "prev_reply": prev_reply,
@@ -2764,7 +2765,7 @@ class Agent:
             start = model_health.State(start.score, language)
         state = model_health.commit(start, verdict, progressed)
         store = getattr(self, "main_persistence", None)
-        if store is None:
+        if store is None or turn.get("unread"):
             return
         try:
             store.save_model_health(model_health.to_payload(state))
@@ -15204,6 +15205,8 @@ class Agent:
                         break
             goal = self._extract_subagent_goal(name, tool_args)
             if intent or goal:
+                # Not caught: without this note the result would be judged against the last
+                # delegation of the same agent.
                 self.main_persistence.write_subagent_delegation_intent(intent, goal, name)
         if _subagent_dup_msg is not None:
             return _subagent_dup_msg

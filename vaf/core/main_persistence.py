@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import json
+import logging
 import os
 import time
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Any, Union
+from typing import Callable, Dict, List, Optional, Any, Union
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
+
+logger = logging.getLogger("vaf.core.main_persistence")
+
 
 def _to_user_tz(dt: datetime) -> datetime:
     """Convert a tz-aware (UTC-stored) working-memory timestamp to the user's
@@ -99,6 +103,13 @@ class TeamState:
             completed_tasks=data.get("completed_tasks", []),
             last_updated=data.get("last_updated", time.time())
         )
+
+def _json_object(data: bytes) -> Dict:
+    value = json.loads(data.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("not a JSON object")
+    return value
+
 
 class MainPersistenceManager:
     """
@@ -194,23 +205,35 @@ class MainPersistenceManager:
             return text
         return "_" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:40]
 
+    @staticmethod
+    def _is_missing(path: Path) -> bool:
+        """Only "no such file" counts. `Path.exists` answers False for a disk or network error
+        as well on newer Pythons, and an empty file would be written over the good one."""
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+        return False
+
     def _init_files(self):
         """Initialize empty context files if they don't exist."""
         # User Intent (The North Star)
         intent_path = self.context_dir / USER_INTENT_FILE
-        if not intent_path.exists():
+        if self._is_missing(intent_path):
             from vaf.core import data_files
             data_files.write_text_atomic(intent_path, "# USER INTENT\n\n(No intent defined yet.)")
             
         # Team State (The Orchestration Layer)
         team_path = self.context_dir / TEAM_STATE_FILE
-        if not team_path.exists():
+        if self._is_missing(team_path):
             initial_state = TeamState()
             self._save_json(team_path, initial_state.to_dict())
             
         # Working Memory (The Scratchpad)
         mem_path = self.context_dir / WORKING_MEMORY_FILE
-        if not mem_path.exists():
+        if self._is_missing(mem_path):
             self._save_json(mem_path, {"notes": [], "plan": [], "tasks": []})
 
     def _save_json(self, path: Path, data: Dict):
@@ -219,20 +242,106 @@ class MainPersistenceManager:
         from vaf.core import data_files
         data_files.write_json_atomic(path, data, indent=2)
 
-    def _load_json(self, path: Path, default: Any = None) -> Any:
-        if not path.exists():
-            return default
+    def _load(self, name: str, parse: Callable[[bytes], Any], empty: Any) -> Any:
+        """One file of this store through `parse`, or ``empty`` when there is none.
+
+        A file that is bad for good is set aside, once and with a line in the log, and only
+        its part starts empty: its bytes were read and make no sense, or reading it is
+        forbidden. That is right for scratch state alone. A chat or a key that does not open
+        raises (`data_files.decrypt_bytes` says why), and so does this store, with a
+        ValueError, when the key opens nothing else either: then the file is only locked.
+
+        Any other failed read says nothing about the file (no free file handle, a disk or
+        network error, a scanner holding it on Windows). It moves nothing and raises the
+        OSError, for whoever is about to change the file: written back from an empty one, a
+        good file would be gone. Who only reads uses `_read`."""
+        from vaf.core import secure_store
+        path = self.context_dir / name
+        for _attempt in range(3):
+            read: List[bytes] = []
+            try:
+                secure_store._retry_sharing_violation(lambda: read.append(path.read_bytes()))
+            except FileNotFoundError:
+                return empty
+            except PermissionError as e:
+                if secure_store._on_windows():      # there it means: another program has it
+                    raise
+                raw, data, problem = None, None, str(e)
+            else:
+                raw = read[0]
+                if not raw:
+                    return empty
+                data, problem = self._decrypted(path, raw)
+            if data is not None:
+                try:
+                    return parse(data)
+                except Exception as e:
+                    problem = f"{type(e).__name__}: {e}"
+            if self._set_aside(path, raw, problem):
+                return empty
+        raise OSError(f"{path} kept changing while it was read")
+
+    @staticmethod
+    def _decrypted(path: Path, raw: bytes) -> tuple:
+        """(the plain bytes, "") or (None, what is wrong with this one file)."""
         from vaf.core import data_files
         try:
-            data = data_files.read_json(path, default=default)
-            return default if data is None else data
+            return data_files.decrypt_bytes(raw), ""
+        except ValueError as e:
+            if not data_files.is_encrypted(raw):
+                return None, str(e)
+            if not data_files.key_opens_other_files(path):
+                raise
+        try:
+            # Once more: the first failure can have been the key store's, not the file's.
+            return data_files.decrypt_bytes(raw), ""
         except ValueError:
-            # Encrypted but not decryptable. Returning the default here would let
-            # the next _save_json overwrite intact working memory with an empty
-            # one, so this stays loud.
-            raise
-        except Exception:
-            return default
+            return None, "it was written under another key, or is damaged"
+
+    @staticmethod
+    def _set_aside(path: Path, raw: Optional[bytes], problem: str) -> bool:
+        """Move the bad file out of the way (`secure_store.set_aside`). False when it was no
+        longer there: another turn or process moved it, or put a good one in its place. A
+        look before the rename finds nearly all of those. The one after it finds the rest,
+        because it reads what was really moved, and gives a good file its name back.
+        Raises an OSError when the bad file cannot be moved; it is then still in place."""
+        from vaf.core import secure_store
+        try:
+            if raw is not None and path.read_bytes() != raw:
+                return False
+            moved = secure_store.set_aside(path, "unreadable")
+        except FileNotFoundError:
+            return False
+        except OSError as e:
+            raise OSError(f"{path} cannot be read ({problem}) and could not be set aside "
+                          f"({e})") from e
+        if raw is not None:
+            try:
+                same = moved.read_bytes() == raw
+            except OSError:
+                same = False
+            if not same:
+                if not secure_store.put_back(moved, path):
+                    logger.warning("Working memory: %s was replaced twice while VAF read it; "
+                                   "the copy in between is %s.", path, moved.name)
+                return False
+        logger.warning("Working memory: %s cannot be read (%s). It was set aside as %s, and VAF "
+                       "goes on with an empty one.", path, problem, moved.name)
+        return True
+
+    def _read(self, name: str, parse: Callable[[bytes], Any], empty: Any) -> Any:
+        """`_load` for whoever only looks at the file: a read that fails this time answers
+        ``empty``, and nothing is written."""
+        try:
+            return self._load(name, parse, empty)
+        except OSError as e:
+            self._note_failed_read(e)
+            return empty
+
+    @staticmethod
+    def _note_failed_read(error: OSError) -> None:
+        logger.warning("Working memory: a file could not be read this time and stays as it is "
+                       "(%s). VAF goes on without it for now.", error)
 
     def forget(self, env: Dict[str, str]) -> None:
         """Replace forgotten credentials in every file of this chat's persistence - the stored
@@ -247,8 +356,7 @@ class MainPersistenceManager:
 
     # --- USER INTENT ---
     def get_user_intent(self) -> str:
-        from vaf.core import data_files
-        return data_files.read_text(self.context_dir / USER_INTENT_FILE)
+        return self._read(USER_INTENT_FILE, lambda data: data.decode("utf-8"), "")
 
     def update_user_intent(self, content: str):
         from vaf.core import data_files
@@ -257,9 +365,9 @@ class MainPersistenceManager:
     # --- MODEL HEALTH ---
     def get_model_health(self) -> Dict:
         """The chat's model-health ledger as stored ({} when there is none). Read through
-        `model_health.from_payload`, which discards a foreign format."""
-        data = self._load_json(self.context_dir / MODEL_HEALTH_FILE, {})
-        return data if isinstance(data, dict) else {}
+        `model_health.from_payload`, which discards a foreign format. Raises when it cannot be
+        read this time: the turn that reads it writes it back at its end."""
+        return self._load(MODEL_HEALTH_FILE, _json_object, {})
 
     def save_model_health(self, payload: Dict) -> None:
         """Store the ledger `model_health.to_payload` built: the score, the chat's language
@@ -267,12 +375,11 @@ class MainPersistenceManager:
         self._save_json(self.context_dir / MODEL_HEALTH_FILE, dict(payload or {}))
 
     # --- SUBAGENT VALIDATION RETRY COUNT ---
-    def _get_validation_data(self) -> dict:
-        """Load full subagent_validation.json. Merges with defaults."""
-        data = self._load_json(self.context_dir / SUBAGENT_VALIDATION_FILE, {})
-        if not isinstance(data, dict):
-            data = {}
-        return data
+    def _get_validation_data(self, *, to_change: bool = False) -> dict:
+        """Load full subagent_validation.json. ``to_change``: the caller writes it back, so a
+        read that fails raises (`_load`)."""
+        read = self._load if to_change else self._read
+        return read(SUBAGENT_VALIDATION_FILE, _json_object, {})
 
     def get_validation_retry_count(self) -> int:
         """Get the current validation retry count (consecutive </false> results)."""
@@ -281,7 +388,7 @@ class MainPersistenceManager:
 
     def increment_validation_retry_count(self) -> int:
         """Increment and save the retry count. Returns the new value. Preserves intent/goal."""
-        data = self._get_validation_data()
+        data = self._get_validation_data(to_change=True)
         count = int(data.get("retry_count", 0)) + 1
         data["retry_count"] = count
         self._save_json(self.context_dir / SUBAGENT_VALIDATION_FILE, data)
@@ -289,7 +396,7 @@ class MainPersistenceManager:
 
     def reset_validation_retry_count(self) -> None:
         """Reset the retry count to 0 (e.g. when user sends new message). Preserves intent/goal."""
-        data = self._get_validation_data()
+        data = self._get_validation_data(to_change=True)
         data["retry_count"] = 0
         self._save_json(self.context_dir / SUBAGENT_VALIDATION_FILE, data)
 
@@ -304,7 +411,7 @@ class MainPersistenceManager:
         result validation depends on.
         """
         from datetime import datetime
-        data = self._get_validation_data()
+        data = self._get_validation_data(to_change=True)
         _intent = (intent or "").strip()
         _goal = (goal or "").strip()
         _atype = (agent_type or "").strip()
@@ -353,8 +460,17 @@ class MainPersistenceManager:
 
     # --- TEAM STATE ---
     def get_team_state(self) -> TeamState:
-        data = self._load_json(self.context_dir / TEAM_STATE_FILE, {})
-        state = TeamState.from_dict(data)
+        try:
+            state = self._load_team_state()
+        except OSError as e:
+            self._note_failed_read(e)
+            return TeamState()
+        self._save_json(self.context_dir / TEAM_STATE_FILE, state.to_dict())
+        return state
+
+    def _load_team_state(self) -> TeamState:
+        state = self._load(TEAM_STATE_FILE, lambda data: TeamState.from_dict(_json_object(data)),
+                           None) or TeamState()
         # Prune entries older than TTL so prompt and file stay recent-only
         now = time.time()
         state.active_agents = {
@@ -362,7 +478,6 @@ class MainPersistenceManager:
             if (now - getattr(v, "last_update", 0)) <= TEAM_STATE_TTL_SECONDS
         }
         state.last_updated = now
-        self._save_json(self.context_dir / TEAM_STATE_FILE, state.to_dict())
         return state
 
     def update_subagent_status(self, task_id: str, agent_type: str, status: str, 
@@ -371,7 +486,7 @@ class MainPersistenceManager:
         Updates the status of a sub-agent task.
         Critical for the 'Needs Clarification' protocol.
         """
-        state = self.get_team_state()
+        state = self._load_team_state()
         now = time.time()
         is_terminal = status in ("completed", "failed")
 
@@ -413,7 +528,7 @@ class MainPersistenceManager:
         """Advance the team list by one main-agent turn: count down finished entries and
         drop those whose grace period (TEAM_DONE_PRUNE_TURNS) has elapsed. Called once per
         user turn so a completed sub-agent lingers as "done HH:MM" briefly, then disappears."""
-        state = self.get_team_state()
+        state = self._load_team_state()
         changed = False
         for key in list(state.active_agents.keys()):
             agent = state.active_agents[key]
@@ -498,9 +613,7 @@ class MainPersistenceManager:
         return False
 
     def get_working_memory(self) -> Dict:
-        mem = self._load_json(self.context_dir / WORKING_MEMORY_FILE, {})
-        if not isinstance(mem, dict):
-            mem = {}
+        mem = self._read(WORKING_MEMORY_FILE, _json_object, {})
         if self._prune_done_tasks(mem):
             self._save_json(self.context_dir / WORKING_MEMORY_FILE, mem)
         return mem
@@ -558,7 +671,8 @@ class MainPersistenceManager:
         mark_task_done: Optional[int] = None,
         mark_all_done: bool = False,
     ):
-        mem = self.get_working_memory()
+        mem = self._load(WORKING_MEMORY_FILE, _json_object, {})
+        self._prune_done_tasks(mem)
         now_iso = self._now_iso()
 
         notes_list = list(mem.get("notes", []))

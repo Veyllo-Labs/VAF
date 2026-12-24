@@ -341,6 +341,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Spoken answers and VAF's sounds play on Windows when the Windows user name holds an
   apostrophe.
 - On Linux a sub-agent's window works when the folder VAF is installed in has a `=` in its name.
+- A daily automation or a chat no longer fails because one file of the agent's working memory
+  is damaged or written under another key. VAF keeps that file under a new name beside it, says
+  so in the log, and goes on with that part empty; the rest of the goal, plan and notes still
+  reaches the agent. If the file cannot be renamed, it stays and is not written over. Chats and
+  keys that cannot be opened are still reported and left alone.
 - Stopping a reply while it is being written no longer shows an API error, and the chat keeps
   your question and the part of the answer you saw. Before, a stop could remove both from the
   stored chat. A stop now shows one notice, also when it is pressed while the model thinks or

@@ -256,6 +256,8 @@ In addition to the RAM-based context above, VAF now employs a **Persistent Hybri
 └─────────────────────────────────────────────────────────────┘
 ```
 
+A file that is damaged or under another key is set aside where the folder allows it, and only its part starts empty; the rest of the live-state block stays in the prompt ([ENCRYPTION_AT_REST.md](../security/ENCRYPTION_AT_REST.md#what-is-encrypted)).
+
 **Files managed by `MainPersistenceManager`:**
 - **`user_intent.md`**: Stores the request of the current turn. Read-only for sub-agents, written only by a turn a person sent (a wake, a timer or a drain turn never overwrites it), from the person's own words (`raw_user_input`), and BEFORE the system prompt is built, because the prompt carries it as `<user_intent>`. Acts as an "Intent Lock".
 - **`team_state.json`**: Tracks the status of all sub-agents (`running`, `completed`, `failed`, `needs_clarification`). A finished agent is shown as `done HH:MM` / `failed HH:MM` and kept for a few main-agent turns (`TEAM_DONE_PRUNE_TURNS`) so the main agent registers the completion, then removed from the team list. See [SUBAGENT_IPC.md](../agents/SUBAGENT_IPC.md#team-state-synchronization).

@@ -179,6 +179,52 @@ def _retry_sharing_violation(op: Callable[[], None]) -> None:
             time.sleep(_REPLACE_BACKOFF_S * (attempt + 1))
 
 
+def set_aside(path: Path, why: str) -> Path:
+    """Rename `path` to ``<name>.<why>-<UTC time>`` beside itself (``-2``, ``-3`` when that is
+    taken; no colon, which Windows refuses) and return the new path. Never deletes and never
+    replaces anything. A link is renamed itself, not followed. An OSError propagates.
+
+    POSIX renames over a file that is there, and two callers can pick one free name in the
+    same second. So the name is taken first with an empty entry of the same kind, which the
+    system gives to one caller only, and the rename replaces that. Windows refuses a rename
+    onto an existing name by itself."""
+    path = Path(path)
+    stem = f"{path.name}.{why}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    folder = path.is_dir() and not path.is_symlink()
+    target, n = path.with_name(stem), 1
+    while True:
+        try:
+            if _on_windows():
+                _retry_sharing_violation(lambda: os.rename(path, target))
+                return target
+            if folder:
+                os.mkdir(target, 0o700)
+            else:
+                os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            break
+        except FileExistsError:
+            n += 1
+            target = path.with_name(f"{stem}-{n}")
+    try:
+        os.rename(path, target)
+    except OSError:
+        (os.rmdir if folder else os.unlink)(target)
+        raise
+    return target
+
+
+def put_back(moved: Path, path: Path) -> bool:
+    """Give a file `set_aside` moved its name back, unless something has taken it since. False
+    when it stays where it is, also on a file system without hard links: only a link refuses
+    a taken name in one step on every platform."""
+    try:
+        os.link(moved, path)
+        os.unlink(moved)
+        return True
+    except OSError:
+        return False
+
+
 def atomic_write_bytes(path: Path, data: bytes, *, keep_mode: bool = False) -> None:
     """Write bytes atomically: temp file + fsync + os.replace, so a reader sees the old file
     or the new one, never half of it.

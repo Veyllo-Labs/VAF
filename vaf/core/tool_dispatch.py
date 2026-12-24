@@ -604,7 +604,7 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
         _bypass_why = _bypass_reason(user_role, user_scope_id)
         if _bypass_why is not None:
             emit_event(emit, {"type": "gate_bypassed", "tool": tool_name,
-                              "cwd": str(trust_dir), "reason": reason,
+                              "cwd": _shown_folder(trust_dir), "reason": reason,
                               "why": _bypass_why})
             return None
         if (get_tool_policy(tool_name, user_scope_id) == "allow"
@@ -612,7 +612,7 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
             return None
         if has_chat_grant(tool_name, user_scope_id, session_id):
             emit_event(emit, {"type": "gate_bypassed", "tool": tool_name,
-                              "cwd": str(trust_dir), "reason": reason,
+                              "cwd": _shown_folder(trust_dir), "reason": reason,
                               "why": "chat_grant"})
             return None
 
@@ -628,7 +628,7 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
     preview = _pv.get("text", "")
     import uuid as _uuid
     gate_id = _uuid.uuid4().hex
-    event = {"type": "gate_required", "gate_id": gate_id, "tool": tool_name, "cwd": str(trust_dir),
+    event = {"type": "gate_required", "gate_id": gate_id, "tool": tool_name, "cwd": str(_shown_folder(trust_dir)),
              "reason": reason, "args_preview": preview,
              "args_preview_truncated": bool(_pv.get("truncated")),
              "args_preview_neutralized": int(_pv.get("neutralized") or 0),
@@ -771,6 +771,17 @@ def current_session_stop_check():
         return session_stop_check(get_current_session_id())
     except Exception:
         return lambda: False
+
+
+def _shown_folder(folder) -> str:
+    """A folder as the gate's events name it: one line, with hidden and direction-changing
+    characters as visible markers like in the argument preview, so a dialog never shows
+    another name than the folder that is trusted. The grant itself uses the folder. (The
+    question's frame says str(...) around it: the check of the declared field types reads
+    the type off that expression.)"""
+    from vaf.core.arg_preview import neutralize
+    from vaf.core.terminal_text import terminal_text
+    return " ".join(terminal_text(neutralize(str(folder))[0]).split("\n"))
 
 
 def clip_middle(text: str, limit: int, *, marker: str) -> str:

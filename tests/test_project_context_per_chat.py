@@ -251,9 +251,8 @@ def told(monkeypatch):
 @pytest.mark.parametrize("how", ["file", "hidden file", "hidden folder"])
 def test_a_terminal_says_once_why_a_linked_file_is_not_read(agent, folders, monkeypatch, told, how):
     """The person sees why the project's rules vanished and what to do, once per process, and the
-    model sees nothing of it. Where the link leads is named nowhere, and the sentence is the
-    same when nothing is there. MUTATION: drop `on_skipped` in `_project_context_block`, or the
-    memory of what was said - red."""
+    model sees nothing of it. Where the link leads is named nowhere. MUTATION: drop
+    `on_skipped` in `_project_context_block`, or the memory of what was said - red."""
     project, outside = folders
     _planted(project, outside, how)
     monkeypatch.chdir(project)
@@ -261,11 +260,23 @@ def test_a_terminal_says_once_why_a_linked_file_is_not_read(agent, folders, monk
     assert [agent._project_context_block() for _ in range(3)] == [""] * 3
     named = project / ("VAF.md" if how == "file" else ".vaf/VAF.md")
     said, logged = told
-    assert said == [f"{named} was not read: it is a link that leads out of its folder. Put the "
-                    "text into the folder itself."]
+    assert said == [f"{named} was not read: it is a link that leads out of its folder. "
+                    "Replace the link with a real VAF.md in this folder."]
     assert logged == [f"[VAF.md] {said[0]}"] and str(outside) not in said[0]
+
+
+@pytest.mark.parametrize("how", ["file", "hidden file", "hidden folder"])
+def test_a_terminal_says_nothing_of_a_link_to_nothing(agent, folders, monkeypatch, told, how):
+    """There was nothing to read: a home folder whose `.vaf` lies on another disk would be told
+    of in every folder below it. MUTATION: drop the `isfile` question - red."""
+    project, outside = folders
+    _planted(project, outside, how)
     (outside / "VAF.md").unlink()
-    assert agent._project_context_block() == "" and len(said) == 1
+    below = project / "sub"
+    below.mkdir()
+    monkeypatch.chdir(below)
+    agent._current_chat_source = None
+    assert agent._project_context_block() == "" and told == ([], [])
 
 
 def test_a_protected_target_is_said_as_such(agent, folders, monkeypatch, told):
@@ -275,7 +286,9 @@ def test_a_protected_target_is_said_as_such(agent, folders, monkeypatch, told):
     monkeypatch.chdir(project)
     agent._current_chat_source = None
     assert agent._project_context_block() == ""
-    assert "it is a link to a protected file" in told[0][0] and ".env" not in told[0][0]
+    assert told[0] == [f"{project / 'VAF.md'} was not read: it is a link to a file that VAF keeps "
+                       "out of the prompt, such as .env or a key file. Replace the link with a "
+                       "real VAF.md in this folder."]
 
 
 def test_a_chat_of_the_service_logs_it_only(agent, folders, tmp_path, told):
@@ -291,3 +304,38 @@ def test_a_chat_of_the_service_logs_it_only(agent, folders, tmp_path, told):
     with work_folder(project):
         assert agent._project_context_block() == ""
     assert len(told[0]) == 1
+
+
+def test_an_account_hears_only_of_folders_it_may_read(agent, folders, tmp_path, told):
+    """The search climbs out of the account's own tree. A link up there is the owner's, and the
+    account is told neither of it nor, about its own link, whether anything is at the other end.
+    MUTATION: drop the `jail_allows` question; ask `isfile` on this lane too - red."""
+    _project_folder, outside = folders
+    scope = "ab12cd34-0000-4000-8000-000000000001"
+    own = tmp_path / "docs" / "VAF_Projects" / "ab12cd34" / "site"
+    own.mkdir(parents=True)
+    os.symlink(outside, tmp_path / "docs" / ".vaf", target_is_directory=outside.is_dir())
+    agent._current_chat_source = "web"
+    agent._current_user_scope_id, agent._current_user_role = scope, "user"
+    said, logged = told
+    with work_folder(own):
+        assert agent._project_context_block() == ""
+        assert said == [] and len(logged) == 1, "a link above the account's tree"
+        os.symlink(outside / "no such file", own / "VAF.md")
+        assert agent._project_context_block() == ""
+    assert len(said) == 1 and said[0].startswith(f"{own / 'VAF.md'} was not read")
+
+
+@pytest.mark.parametrize("run", [{"_run_kind": "automation"}, {"_run_kind": "thinking"},
+                                 {"_background_run": True}])
+def test_a_run_nobody_watches_tells_nobody(agent, folders, monkeypatch, told, run):
+    """An automation and a thinking run have no chat source, like a terminal, and work in the
+    service's folder. MUTATION: drop the `runs_in_background` question - red."""
+    project, outside = folders
+    _planted(project, outside, "file")
+    monkeypatch.chdir(project)
+    agent._current_chat_source = None
+    for name, value in run.items():
+        setattr(agent, name, value)
+    assert agent._project_context_block() == ""
+    assert told[0] == [] and len(told[1]) == 1

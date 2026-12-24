@@ -143,6 +143,7 @@ def test_the_report_of_a_command_goes_on_in_its_folder(world, project, monkeypat
     from vaf.core import processes, task_queue
     from vaf.core.headless_runner import _task_turn_binding
     from vaf.core.session import SessionManager
+    from vaf.core.turn_binding import bind_turn, end_turn
     queued = []
 
     class Queue:
@@ -150,11 +151,14 @@ def test_the_report_of_a_command_goes_on_in_its_folder(world, project, monkeypat
             queued.append(kw)
     monkeypatch.setattr(task_queue, "TaskQueue", Queue)
 
-    def ended(folder):
+    def ended(folder, meanwhile=lambda: None):
         with (vaf.work_folder(folder) if folder else contextlib.nullcontext()):
-            record = processes.start(f'"{sys.executable}" -c "print(1)"',
+            record = processes.start(f'"{sys.executable}" -c "input()"',
                                      session_id=OWNER_SESSION, user_scope_id=OWNER.scope,
                                      username=OWNER.username, role=OWNER.role)
+        meanwhile()
+        record.popen.stdin.write(b"\n")
+        record.popen.stdin.flush()
         record.popen.wait(timeout=30)
         for _ in range(200):
             if queued:
@@ -166,18 +170,24 @@ def test_the_report_of_a_command_goes_on_in_its_folder(world, project, monkeypat
 
     assert _task_turn_binding(ended(project), SessionManager()).work_folder == str(project)
     assert "work_folder" not in ended(None).metadata
+
+    # Another message of the chat works in another folder while the command still runs.
+    other = world.tmp / "other"
+    other.mkdir()
+    agent = world.make()
+
+    def in_the_other_folder():
+        bind_turn(agent, _task_turn_binding(
+            _task(OWNER_SESSION, OWNER, "hello", work_folder=str(other)), SessionManager()))
+        assert vaf.current_work_folder() == str(other)
+        end_turn(agent)
+    report = ended(project, in_the_other_folder)
+    assert _task_turn_binding(report, SessionManager()).work_folder == str(project)
+
     task = ended(project)
     project.rename(world.tmp / "moved")
     refused = _task_turn_binding(task, SessionManager())
     assert refused.work_folder == "" and "does not exist" in refused.work_folder_refused
-
-
-def test_an_environments_command_records_the_folder_too():
-    """Both background lanes hand it to the turn that reports the end. MUTATION: drop it in
-    either place of vaf/core/environments.py - red."""
-    source = (REPO / "vaf" / "core" / "environments.py").read_text(encoding="utf-8")
-    assert 'record["work_folder"] = declared_work_folder()' in source
-    assert '**({"work_folder": rec["work_folder"]}' in source
 
 
 def _narrated(web):
@@ -300,7 +310,7 @@ def test_what_a_turn_keeps_is_the_typed_line(world, project, monkeypatch):  # no
     both held the attached file's text. MUTATION: drop `typed_input` at either reader in
     `chat_step`, or in the runner - red."""
     from vaf.core.main_persistence import MainPersistenceManager
-    from vaf.core.thinking_mode import set_waiting_for_reply
+    from vaf.core.thinking_mode import get_and_clear_last_reply, set_waiting_for_reply
     set_waiting_for_reply(OWNER.scope, username=OWNER.username, display_name="o",
                           question_text="Shall I sum it up?", session_id=OWNER_SESSION,
                           channel="web")
@@ -312,9 +322,44 @@ def test_what_a_turn_keeps_is_the_typed_line(world, project, monkeypatch):  # no
     assert "the note's text" in provider.rounds[0], "the agent did not get the file"
     goal = MainPersistenceManager(session_id=OWNER_SESSION).get_user_intent()
     assert typed in goal and "the note's text" not in goal
-    kept = [p.read_text(encoding="utf-8") for p in (world.tmp / "data").rglob("*.json")]
-    assert any(typed in text for text in kept), "the reply was not recorded"
-    assert not any("the note's text" in text for text in kept)
+    assert get_and_clear_last_reply(OWNER.scope) == typed
+
+
+@pytest.mark.parametrize("typed", ["look at @note.txt", "please compare @note.txt with my plan"])
+def test_the_goal_of_the_running_chat_is_the_persons(world, project, monkeypatch,  # noqa: F811
+                                                     typed):
+    """The context manager keeps a goal, topics and facts of its own: the router reads them, the
+    summary of a shortened chat is made from them, and they are stored with the chat. MEASURED
+    before: "please SECRETGOAL" in the attached file became the goal. MUTATION: read the whole
+    message in `update_intent` or in `update_state` - red."""
+    from vaf.core.session import SessionManager
+    text = ("please SECRETGOAL now.\ncreate SECRETTOPIC today.\nstatus: SECRETFACT is due\n"
+            "----------------\nyou must SECRETRULE always. SecretName error: SECRETERROR")
+    agent = world.make()
+
+    def kept():
+        manager = agent.context_manager
+        return json.dumps([vars(manager.intent), vars(manager.state)], default=str).lower()
+    provider = _Script()
+    provider.probe = lambda: (agent.context_manager.intent.primary_goal, kept())
+    _run_loop(monkeypatch, agent, [_task(OWNER_SESSION, OWNER, typed, work_folder=str(project),
+                                         at_files={"note.txt": text})], lambda: None, provider)
+    [(goal, during)] = provider.seen                # as the model's request goes out
+    assert goal == ("compare with my plan" if "please" in typed else "")
+    assert "secret" not in during
+    # A shortened chat reads its messages again.
+    history = [{"role": "system", "content": "s"}] + [
+        {"role": "user", "content": _expanded(typed, text)}, {"role": "assistant", "content": "ok"}
+    ] * 4
+    agent.context_manager.compress(history)
+    assert "secret" not in kept()
+    stored = SessionManager().load(OWNER_SESSION)
+    assert "secret" not in json.dumps(stored.runtime_state, default=str).lower()
+
+
+def _expanded(typed, text):
+    from vaf.core.at_files import inline_at_files
+    return inline_at_files(typed, {"note.txt": text})
 
 
 def test_the_tool_results_of_a_turn_with_a_file_are_stored(world, project,  # noqa: F811

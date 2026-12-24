@@ -668,3 +668,12 @@ def test_a_tool_without_its_own_question_gets_no_call_question(trust):
     assert _funnel(tool, []).execute("plain_probe", {}) == "RAN"
     assert "_call_confirmed" in tool.seen and "_call_question" not in tool.seen
     assert "_call_subject" not in tool.seen
+
+
+def test_the_question_shows_the_folder_as_it_is():
+    """A folder's name with hidden or direction-changing characters reads as another one. The
+    event marks them, like the arguments, for every surface; what is trusted is the folder.
+    MUTATION: put `str(trust_dir)` into the event again - red."""
+    events = []
+    _gate(trust_dir=Path("/srv/\u202egnp.site\nline"), decide=lambda n, r: "cancel", events=events)
+    assert events[0]["cwd"].replace("\\", "/") == "/srv/[U+202E]gnp.site line"

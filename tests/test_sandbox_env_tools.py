@@ -300,6 +300,28 @@ def test_someone_elses_process_reads_as_missing(procs):
         m.process_log("scope-alice", "e-0a1b2c3d-p00000000")
 
 
+def test_the_report_of_a_process_names_the_folder_it_was_started_from(procs, tmp_path):
+    """The turn that reports the end goes on in the folder of the turn that started it, whatever
+    folder another message of the chat worked in meanwhile, and the record names none without
+    one. MUTATION: drop the folder in `start_process`, or in `_wake` - red."""
+    import vaf
+    m, env, fake, woken = procs
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    with vaf.work_folder(first):
+        handles = [m.start_process("scope-alice", env.id, "npm test", session_id="chat-1")]
+    with vaf.work_folder(second):
+        m._watch_processes(env, now=10.0)
+    handles.append(m.start_process("scope-alice", env.id, "npm run lint", session_id="chat-1"))
+    for handle in handles:
+        fake.alive.discard(handle.split("-")[-1])
+        fake.exits[handle.split("-")[-1]] = "0"
+    m._watch_processes(env, now=20.0)
+    folders = {w["extra"]["process_id"]: w["extra"].get("work_folder") for w in woken}
+    assert folders == {handles[0]: str(first), handles[1]: None}
+
+
 def test_an_ended_process_wakes_its_chat_once(procs):
     """MUTATION: never mark it notified - two wakes, red."""
     m, env, fake, woken = procs

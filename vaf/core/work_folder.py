@@ -25,9 +25,9 @@ context sees the process's folder.
 turn's work. `Platform.open_new_terminal` puts it into the child's environment, and the child
 takes it out again at its start (`adopt_inherited_work_folder`). Nobody else reads it: a
 command the child runs, a program of somebody else's in it and a `vaf run` typed in a shell
-that holds a stale value all work in their own current folder. It is not ``VAF_PARENT_CWD``: that one is the folder the child
-process runs in, which names the working memory of an agent without a chat
-(`vaf.core.main_persistence`), so parent and child keep sharing one.
+that holds a stale value all work in their own current folder. It is not ``VAF_PARENT_CWD``:
+that one is the folder the child process runs in, which names the working memory of an agent
+without a chat (`vaf.core.main_persistence`), so parent and child keep sharing one.
 
 WHO ASKS. A function that returns the path it judged resolves against this folder
 (`is_safe_path`, `tool_work_folder`, a tool's own resolver). The yes/no questions

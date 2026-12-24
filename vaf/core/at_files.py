@@ -21,7 +21,7 @@ import re
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 __all__ = ["AT_FILE_RE", "AT_FILES_LIMIT", "check_at_files", "inline_at_files", "inlined_size",
-           "read_at_files"]
+           "read_at_files", "without_file_blocks"]
 
 # The optional drive-letter group is what makes a Windows absolute path work: without it
 # "@C:\\Users\\me\\note.txt" matched only "C", because the colon is not in the character class.
@@ -34,8 +34,23 @@ AT_FILE_RE = re.compile(r"@((?:[A-Za-z]:)?[\w\./\\-]+)")
 AT_FILES_LIMIT = 16 * 1024 * 1024
 
 
+_OPENS, _CLOSES = "--- FILE: ", "\n----------------"
+
+
 def _block(path: str, content: str) -> str:
-    return f"\n\n--- FILE: {path} ---\n{content}\n----------------\n"
+    return f"\n\n{_OPENS}{path} ---\n{content}{_CLOSES}\n"
+
+
+def without_file_blocks(text: str) -> str:
+    """A message without the texts of the files put into it: what is left are the person's
+    words. From the first block's head to the LAST line that closes one, because a file can
+    hold such a line itself; words typed between two files go with them."""
+    start = text.find(_OPENS)
+    if start < 0:
+        return text
+    end = text.rfind(_CLOSES)
+    rest = text[end + len(_CLOSES):] if end > start else ""
+    return f"{text[:start].rstrip()} {rest.lstrip()}".strip()
 
 
 def read_at_files(text: str, on_error: Optional[Callable[[str], None]] = None) -> Dict[str, str]:

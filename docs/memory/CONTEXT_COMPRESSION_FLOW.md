@@ -115,7 +115,7 @@ No real tokenization (e.g. tiktoken) is used, only a character-based estimate.
 ### 4.3 Step 2: Update intent and state from **all** of the history
 
 - **All** messages in `history` are iterated over:
-  - For `role == "user"`: `update_intent(msg["content"])` – extracts goals, keywords, and constraints (regex patterns).
+  - For `role == "user"`: `update_intent(msg["content"])` – extracts goals, keywords, and constraints (regex patterns) from the person's words; the text of a file in the message is left out (`without_file_blocks`), here and in `update_state`.
   - For **every** message: `update_state(msg)` – extracts:
     - files (created/read/modified),
     - errors (error/failed/fehler),

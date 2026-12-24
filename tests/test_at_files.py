@@ -146,6 +146,16 @@ def test_a_text_too_long_or_without_files_is_not_read(monkeypatch):
     assert contents == {} and "too large" in problem and read == [0]
 
 
+def test_the_persons_words_without_the_files():
+    """From the first block to the last closing line: a file can hold such a line itself.
+    MUTATION: end at the first closing line - red."""
+    from vaf.core.at_files import without_file_blocks
+    text = inline_at_files("first @a then @b last", {"a": "A\n----------------\nstill A", "b": "B"})
+    assert without_file_blocks(text) == "first last"
+    assert without_file_blocks("no file") == "no file"
+    assert without_file_blocks("x --- FILE: cut off") == "x"
+
+
 # ── fuzz ────────────────────────────────────────────────────────────────────────────
 
 PIECES = ("@note.txt", "@docs/README.md", "@./note.txt", "@docs\\README.md", "@ü-1.txt",

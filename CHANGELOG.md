@@ -353,6 +353,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the top of its editor, a remote one too. For a local server the agent hears it as well: its
   program is not on `PATH`, its command names a relative path or starts with a variable. On a
   phone the result of the connection test has a row of its own.
+- The confirmation in the browser no longer grows taller than the screen, which on a small phone
+  or one held sideways cut off the answers.
 - Naming a file as `@path` in a terminal attached to the VAF service no longer puts the whole
   file into the chat: the chat keeps the line you typed, and the agent still reads the file. In
   every terminal the chat's goal keeps the line too, and no longer the file's text.
@@ -709,8 +711,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A chat's project context comes only from a `VAF.md` its account may read, also when the project
   is the shared folder of an agent room.
 - VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when the file really belongs to the
-  project. A link that leads out of the folder is skipped, and the terminal says so once: put
-  the text into the folder itself.
+  project. A link that leads out of the folder is skipped, and the terminal says so once:
+  replace it with a real file.
 - VAF hands a sub-agent or a background workflow its task privately instead of on the command
   line, so nobody else on the machine can read it there, and a task with several lines or
   special characters arrives complete on Windows. The folder it works in may have any

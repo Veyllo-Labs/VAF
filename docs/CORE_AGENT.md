@@ -90,8 +90,11 @@ agent.shutdown()       # idempotent cleanup; safe to call manually
   The text must be the folder's own: a `VAF.md`, or a `.vaf`, that is a link is
   followed only to a file inside the same folder that the file tools may read
   (`vaf/core/project_context.py`). One that is skipped is said once per process: a
-  line in the log and, in a terminal or an embedded agent, a narration line
-  (`new_log`) that says to put the text into the folder. The model is not told.
+  line in the log and, for a person who works in that folder (a terminal, an
+  embedded agent, a turn typed in an attached terminal), a narration line
+  (`new_log`) that says to replace the link with a real file. An automation and a
+  thinking run tell nobody, an account hears only of folders it may read, and a
+  terminal hears nothing of a link that leads to no file. The model is not told.
 - `load_model()` is NOT lazy-called by `chat_step`: in local mode you (or the
   facade, which does this for you) must call it before chatting, else the
   turn aborts with "Agent not initialized". Caveat: it reuses ANY healthy

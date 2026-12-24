@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, List, Any, Optional
+from vaf.core.at_files import without_file_blocks
 from vaf.core.config import Config
 
 
@@ -525,7 +526,9 @@ class ContextManager:
     # ═══════════════════════════════════════════════════════════════════════════
     
     def update_intent(self, user_message: str):
-        """Extract and update intent from user message."""
+        """Extract and update intent from user message: from the person's words, not from the
+        text of a file in it, which would become the goal the router and the summary read."""
+        user_message = without_file_blocks(user_message)
         msg_lower = user_message.lower()
         
         # Detect primary goals
@@ -579,6 +582,8 @@ class ContextManager:
         """Extract and update state from any message."""
         content = str(message.get("content", ""))
         role = message.get("role", "")
+        if role == "user":
+            content = without_file_blocks(content)
         
         # 0. KEY FACT EXTRACTION (Heuristic)
         # Look for lines that look like status updates or important data points

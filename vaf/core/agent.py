@@ -164,23 +164,9 @@ _NONPROGRESS_TOOLS = frozenset({
 # thinking mode. This set is for pure LIST/READ verification (the create_automation "verify forever" loop).
 
 
-# The VAF.md links this process has already spoken of, per kind of lane: a line only the log got
-# must not cost the terminal its sentence (`_tell_skipped_vaf_md`).
+# The VAF.md links this process has already spoken of, with whether a person was told: a line
+# only the log got must not cost the terminal its sentence (`Agent._tell_skipped_vaf_md`).
 _skipped_vaf_md: set = set()
-
-
-def _tell_skipped_vaf_md(in_a_terminal: bool, path, why: str) -> None:
-    """A VAF.md that is there and was not read, said once per process: a line in the log, and
-    where a person works in the folder themselves (a terminal, an embedded agent) the same
-    sentence as narration. Asked on every turn, so without the memory it would be said on every
-    turn. The model is told nothing: the file simply does not count."""
-    if (in_a_terminal, str(path)) in _skipped_vaf_md:
-        return
-    _skipped_vaf_md.add((in_a_terminal, str(path)))
-    said = f"{terminal_text(path)} was not read: {why}. Put the text into the folder itself."
-    append_domain_log("backend", f"[VAF.md] {said}")
-    if in_a_terminal:
-        narrate("System", said, "warning")
 
 
 def _is_nonprogress_tool(name: str) -> bool:
@@ -6896,8 +6882,7 @@ class Agent:
             max_context_chars = int(min(12_000, (n_ctx * 0.25) * 3))
             ctx = load_project_context(
                 Path(start), max_chars=max_context_chars, stop_at=stop_at,
-                on_skipped=functools.partial(
-                    _tell_skipped_vaf_md, not _serves_chats or bool(declared_work_folder())))
+                on_skipped=self._tell_skipped_vaf_md)
             if ctx and _serves_chats:
                 from vaf.tools.filesystem import jail_allows
                 if not jail_allows(str(ctx.path), mode="read",
@@ -6912,6 +6897,42 @@ class Agent:
             # Somebody else reads the turn: the file's place on this machine stays out.
             return f"## PROJECT CONTEXT (VAF.md)\n{ctx.content}\n"
         return f"## PROJECT CONTEXT (VAF.md)\nLoaded from: {ctx.path}\n{ctx.content}\n"
+
+    def _tell_skipped_vaf_md(self, folder, name: str, why: str) -> None:
+        """A VAF.md that is a link and was not read, once per process: a line in the log and,
+        for a person who works in that folder, the same sentence as narration. Asked on every
+        turn, so without the memory it would be said on every turn. The model is told nothing:
+        the file simply does not count.
+
+        Who is told:
+        - a terminal and an embedded agent, unless the link leads to no file at all: then there
+          was nothing to read, and a home folder whose ``.vaf`` lies on another disk would hear
+          of it in every folder below;
+        - on a runner lane only a turn that works in a terminal's folder, and only about a
+          folder its account may read: the search climbs out of the account's own tree. It does
+          not hear whether the target exists, which could be another account's file;
+        - nobody for a run without an audience (an automation, a thinking run)."""
+        path = os.path.join(folder, name)
+        told = False
+        if not agent_events.runs_in_background(self):
+            if getattr(self, "_current_chat_source", None):
+                from vaf.tools.filesystem import jail_allows
+                told = bool(declared_work_folder()) and jail_allows(
+                    str(folder), mode="read",
+                    user_scope_id=getattr(self, "_current_user_scope_id", None),
+                    user_role=getattr(self, "_current_user_role", None))
+            elif not os.path.isfile(path):
+                return
+            else:
+                told = True
+        if (told, path) in _skipped_vaf_md:
+            return
+        _skipped_vaf_md.add((told, path))
+        said = (f"{terminal_text(path)} was not read: {why}. Replace the link with a real "
+                "VAF.md in this folder.")
+        append_domain_log("backend", f"[VAF.md] {said}")
+        if told:
+            narrate("System", said, "warning")
 
     def _bind_session_persistence(self, session_id: Optional[str], *,
                                   conversation: Optional[str] = None) -> None:

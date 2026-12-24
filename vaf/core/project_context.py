@@ -42,11 +42,11 @@ def _own_file(folder: Path, name: str, on_skipped=None) -> Optional[Path]:
     The text goes into the prompt, and a project's files are often somebody else's work. So a
     link is followed only to a file inside the same folder that the file tools may read
     (`is_safe_path`): one that leads out of the folder, over a linked ``.vaf`` too, is
-    treated as no file. ``on_skipped(path, why)`` hears of such a link: the link's own path and
-    why in words, never where it leads, and the same whether or not anything is there."""
+    treated as no file. ``on_skipped(folder, name, why)`` hears of such a link: where the link
+    lies and why in words, never where it leads, and the same whether or not anything is there."""
     def skipped(why: str) -> None:
         if on_skipped is not None:
-            on_skipped(folder / name, why)
+            on_skipped(folder, name, why)
     candidate = os.path.join(folder, name)
     try:
         real = os.path.realpath(candidate)
@@ -55,7 +55,8 @@ def _own_file(folder: Path, name: str, on_skipped=None) -> Optional[Path]:
         if os.path.normcase(real) != os.path.normcase(candidate):
             from vaf.tools.filesystem import is_safe_path
             if not is_safe_path(real, read_only=True)[0]:
-                return skipped("it is a link to a protected file")
+                return skipped("it is a link to a file that VAF keeps out of the prompt, such "
+                               "as .env or a key file")
         return Path(real) if os.path.isfile(real) else None
     except (OSError, ValueError):
         return None
@@ -99,12 +100,12 @@ def find_project_context_file(start_dir: Path, filenames: tuple[str, ...] = DEFA
 
 def load_project_context(start_dir: Path, max_chars: int = 12_000,
                          *, stop_at: Optional[Path] = None,
-                         on_skipped: Optional[Callable[[Path, str], None]] = None
+                         on_skipped: Optional[Callable[[Path, str, str], None]] = None
                          ) -> Optional[ProjectContext]:
     """
     Load context from VAF.md if present (searching upwards, never above `stop_at`).
-    Content is truncated to max_chars to avoid context overflow. `on_skipped(path, why)` is
-    called for a file that is there but not read (`_own_file`).
+    Content is truncated to max_chars to avoid context overflow. `on_skipped(folder, name,
+    why)` is called for a link that is not followed (`_own_file`).
     """
     found = _find(start_dir, DEFAULT_CONTEXT_FILENAMES, stop_at, on_skipped)
     if not found:

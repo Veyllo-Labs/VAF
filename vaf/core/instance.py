@@ -43,6 +43,7 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,6 +62,22 @@ HEADLESS_ENV = "VAF_NATIVE_WRAPPER"
 # The tray's singleton listener (vaf/tray.py check_singleton). Owning this port
 # is what makes a process THE service, whatever its command line looks like.
 TRAY_SINGLETON_PORT = 8002
+
+#: How long `wait_until_serving` gives a service that already ran when the wait began: a
+#: changed network setting restarts its web server in place.
+SERVE_GRACE_S = 3.0
+#: How long after its process start a service may take to open its web server: up to 25 s of
+#: waiting for the database (vaf/tray.py start_uvicorn), plus the start itself.
+START_WAIT_S = 40.0
+_POLL_S = 0.25
+#: After this long a wait tells its caller, once.
+_TELL_AFTER_S = 1.0
+
+# What `wait_until_serving` found.
+SERVING = "serving"            # the service's own process listens on the port
+STILL_STARTING = "starting"    # it had just started, and START_WAIT_S has passed without it
+NOT_SERVING = "not serving"    # it runs, and does not listen there
+GONE = "gone"                  # its process ended
 
 
 @dataclass(frozen=True)
@@ -270,10 +287,8 @@ def find_service() -> Optional[Instance]:
     try:
         if not singleton_listening():
             return None
-        import psutil
         recorded = read_record()
-        if recorded is not None and _listens_on_singleton(_safe_call(
-                lambda: psutil.Process(recorded.pid), None)):
+        if recorded is not None and _listens_on(_process(recorded.pid), TRAY_SINGLETON_PORT):
             return recorded
         candidates = []
         owner = _port_owner()
@@ -281,11 +296,64 @@ def find_service() -> Optional[Instance]:
             candidates.append(owner)
         candidates.extend(locate_processes())
         for proc in candidates:
-            if _is_live_vaf_pid(int(proc.pid)) and _listens_on_singleton(proc):
+            if _is_live_vaf_pid(int(proc.pid)) and _listens_on(proc, TRAY_SINGLETON_PORT):
                 return _as_instance(proc)
     except Exception:
         pass
     return None
+
+
+def await_service(*, on_wait=None) -> Optional[Instance]:
+    """`find_service()`, waiting while a VAF that was started a moment ago (`vaf restart`, a
+    login) has not reached its singleton port yet: importing the service takes seconds, and
+    until then it looks like no VAF at all. Such a VAF is a tray process (`locate_processes`)
+    younger than START_WAIT_S; without one the answer comes at once. `on_wait()` is called once
+    when it waits. A process that ends (a dashboard whose service failed) ends the wait."""
+    told = False
+    while True:
+        service = find_service()
+        if service is not None or not any(startup_left(p.pid) for p in locate_processes()):
+            return service
+        if on_wait is not None and not told:
+            told = True
+            on_wait()
+        time.sleep(_POLL_S)
+
+
+def startup_left(pid: int) -> float:
+    """Seconds of START_WAIT_S process `pid` has left since its start; 0.0 for an older one and
+    for one that cannot be asked."""
+    try:
+        import psutil
+        age = time.time() - psutil.Process(pid).create_time()
+    except Exception:
+        return 0.0
+    return min(START_WAIT_S, max(0.0, START_WAIT_S - age))
+
+
+def wait_until_serving(inst: Instance, port: int, *, wait: bool = True, on_wait=None) -> str:
+    """Whether the service's OWN process listens on `port` at an address that answers 127.0.0.1
+    (SERVING), waiting for it until the later of SERVE_GRACE_S from now and START_WAIT_S from the
+    process's start; else why not (STILL_STARTING, NOT_SERVING, GONE). Asked before a terminal
+    sends the service something meant for it alone: that the port answers says nothing about
+    who answers. `wait=False` looks once. `on_wait(starting)` is called once when the wait
+    passes a second."""
+    left = startup_left(inst.pid) if wait else 0.0
+    begun = time.monotonic()
+    deadline = begun + (max(SERVE_GRACE_S, left) if wait else 0.0)
+    told = False
+    while True:
+        if not _is_live_vaf_pid(inst.pid):
+            return GONE
+        if _listens_on(_process(inst.pid), port):
+            return SERVING
+        now = time.monotonic()
+        if now >= deadline:
+            return STILL_STARTING if left else NOT_SERVING
+        if on_wait is not None and not told and now - begun >= _TELL_AFTER_S:
+            told = True
+            on_wait(bool(left))
+        time.sleep(min(_POLL_S, deadline - now))
 
 
 def port_held_by_another() -> bool:
@@ -403,7 +471,8 @@ def _port_owner():
         import psutil
         me = os.getpid()
         for conn in psutil.net_connections(kind="tcp"):
-            if (conn.status == psutil.CONN_LISTEN and _answers_probe(conn.laddr)
+            if (conn.status == psutil.CONN_LISTEN
+                    and _answers_probe(conn.laddr, TRAY_SINGLETON_PORT)
                     and conn.pid and conn.pid != me):
                 return psutil.Process(conn.pid)
     except Exception:
@@ -411,8 +480,17 @@ def _port_owner():
     return None
 
 
-def _listens_on_singleton(proc) -> bool:
-    """True when `proc`'s OWN sockets include a listener on the singleton port.
+def _process(pid: int):
+    """psutil.Process of `pid`, or None when it is gone. Never raises."""
+    try:
+        import psutil
+        return psutil.Process(pid)
+    except Exception:
+        return None
+
+
+def _listens_on(proc, port: int) -> bool:
+    """True when `proc`'s OWN sockets include a listener on `port`.
     Readable for one's own processes on every platform, macOS included, where
     the machine-wide lookup in _port_owner() needs root. Never raises."""
     if proc is None:
@@ -420,23 +498,24 @@ def _listens_on_singleton(proc) -> bool:
     try:
         import psutil
         read = getattr(proc, "net_connections", None) or getattr(proc, "connections")
-        return any(c.status == psutil.CONN_LISTEN and _answers_probe(c.laddr)
+        return any(c.status == psutil.CONN_LISTEN and _answers_probe(c.laddr, port)
                    for c in read(kind="tcp"))
     except Exception:
         return False
 
 
-#: The listener addresses that answer the probe's connect to 127.0.0.1: loopback itself
-#: and the wildcards. The tray binds 127.0.0.1; a process on another address at the same
-#: port (a LAN interface) does not answer the probe and is not its listener.
+#: The listener addresses that answer a connect to 127.0.0.1: loopback itself and the
+#: wildcards. The tray binds its singleton port and its web server to 127.0.0.1; a process on
+#: another address at the same port (a LAN interface) does not answer and is not the
+#: listener.
 _PROBE_ANSWERING_IPS = frozenset({"127.0.0.1", "0.0.0.0", "::", "::ffff:127.0.0.1",
                                   "::ffff:0.0.0.0"})
 
 
-def _answers_probe(laddr) -> bool:
-    """True when a listening address is the one singleton_listening() connects to."""
+def _answers_probe(laddr, port: int) -> bool:
+    """True when a listening address is the one a connect to 127.0.0.1:`port` reaches."""
     try:
-        return (bool(laddr) and laddr.port == TRAY_SINGLETON_PORT
+        return (bool(laddr) and laddr.port == port
                 and str(laddr.ip) in _PROBE_ANSWERING_IPS)
     except Exception:
         return False

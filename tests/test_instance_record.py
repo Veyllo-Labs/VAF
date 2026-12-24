@@ -461,10 +461,10 @@ def test_a_process_can_read_its_own_listener_on_every_platform(monkeypatch):
     srv.listen(1)
     monkeypatch.setattr(instance, "TRAY_SINGLETON_PORT", srv.getsockname()[1])
     try:
-        assert instance._listens_on_singleton(psutil.Process()) is True
+        assert instance._listens_on(psutil.Process(), instance.TRAY_SINGLETON_PORT) is True
     finally:
         srv.close()
-    assert instance._listens_on_singleton(psutil.Process()) is False
+    assert instance._listens_on(psutil.Process(), instance.TRAY_SINGLETON_PORT) is False
 
 
 def test_a_listener_on_another_address_is_not_the_probed_one(monkeypatch):
@@ -476,7 +476,109 @@ def test_a_listener_on_another_address_is_not_the_probed_one(monkeypatch):
     for ip, answers in (("127.0.0.1", True), ("0.0.0.0", True), ("::", True),
                         ("192.0.2.10", False), ("10.0.0.5", False)):
         laddr = type("A", (), {"ip": ip, "port": instance.TRAY_SINGLETON_PORT})()
-        assert instance._answers_probe(laddr) is answers, ip
+        assert instance._answers_probe(laddr, instance.TRAY_SINGLETON_PORT) is answers, ip
+
+
+# ── waiting for the service ──────────────────────────────────────────────────
+
+class _Clock:
+    """`instance.time`, with a sleep that only moves the clock on."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert seconds > 0
+        self.now += seconds
+
+
+@pytest.fixture
+def waiting(monkeypatch):
+    """A service (pid 46) that started `age` seconds ago, whose web server listens on port
+    8001 from `serves_after` seconds of the wait on and which ends after `ends_after`."""
+    from types import SimpleNamespace
+
+    import psutil
+    clock = _Clock()
+    world = SimpleNamespace(age=0.0, serves_after=None, ends_after=None, other=False, told=[],
+                            clock=clock)
+
+    class _Proc(FakeProc):
+        def create_time(self):
+            return 1000.0 - world.age
+
+        def net_connections(self, kind="tcp"):
+            since = clock.now - 1000.0
+            if world.serves_after is None or since < world.serves_after:
+                return []
+            return [SimpleNamespace(status=psutil.CONN_LISTEN,
+                                    laddr=SimpleNamespace(ip="127.0.0.1", port=8001))]
+
+    def _process(pid):
+        if world.ends_after is not None and clock.now - 1000.0 >= world.ends_after:
+            raise psutil.NoSuchProcess(pid)
+        return _Proc(pid, _TRAY)
+    monkeypatch.setattr(psutil, "Process", _process)
+    # Somebody else listens there all the time: the machine-wide table has it, pid 46 has not.
+    monkeypatch.setattr(psutil, "net_connections", lambda kind="tcp": [SimpleNamespace(
+        status=psutil.CONN_LISTEN, pid=77, laddr=SimpleNamespace(ip="127.0.0.1", port=8001))])
+    monkeypatch.setattr(instance, "time", clock)
+    world.ask = lambda **k: (instance.wait_until_serving(
+        instance.Instance(pid=46, mode="tray"), 8001, on_wait=world.told.append, **k),
+        round(clock.now - 1000.0, 2))
+    return world
+
+
+@pytest.mark.parametrize("age, serves_after, ends_after, answer, told", [
+    (500.0, 0.0, None, (instance.SERVING, 0.0), []),
+    (500.0, None, None, (instance.NOT_SERVING, 3.0), [False]),      # the grace, no more
+    (500.0, 0.5, None, (instance.SERVING, 0.5), []),
+    (10.0, None, None, (instance.STILL_STARTING, 30.0), [True]),    # 40 s after its start
+    (39.0, None, None, (instance.STILL_STARTING, 3.0), [True]),     # never less than the grace
+    (0.0, 25.0, None, (instance.SERVING, 25.0), [True]),
+    (0.0, None, 7.0, (instance.GONE, 7.0), [True]),
+])
+def test_wait_until_serving(waiting, age, serves_after, ends_after, answer, told):
+    """MUTATION: use only the grace; take any process's listener on the port - red."""
+    waiting.age, waiting.serves_after, waiting.ends_after = age, serves_after, ends_after
+    assert waiting.ask() == answer
+    assert waiting.told == told
+
+
+def test_looking_once_does_not_wait(waiting):
+    """MUTATION: ignore `wait=False` - red."""
+    assert waiting.ask(wait=False) == (instance.NOT_SERVING, 0.0)
+
+
+def test_a_vaf_started_a_moment_ago_is_waited_for(monkeypatch, waiting):
+    """`vaf restart` returns before the new process holds its port. A tray process that is old
+    (a dashboard), and none at all, are not waited for. MUTATION: answer with `find_service()`
+    alone; wait for an old tray process - red."""
+    clock, told = waiting.clock, []
+    service = instance.Instance(pid=46, mode="tray")
+    monkeypatch.setattr(instance, "find_service",
+                        lambda: service if clock.now >= 1004.0 else None)
+    monkeypatch.setattr(instance, "locate_processes", lambda: [FakeProc(46, _TRAY)])
+
+    def _ask():
+        found = instance.await_service(on_wait=lambda: told.append(1))
+        return found, clock.now - 1000.0
+    waiting.age = 1.0
+    assert _ask() == (service, 4.0) and told == [1]
+    clock.now, waiting.age = 1000.0, 500.0
+    assert _ask() == (None, 0.0)
+    waiting.age = 0.0
+    monkeypatch.setattr(instance, "find_service", lambda: None)
+    assert _ask() == (None, 40.0)
+    clock.now = 1000.0
+    monkeypatch.setattr(instance, "locate_processes", lambda: [])
+    assert _ask() == (None, 0.0) and told == [1, 1]
 
 
 # ── who else is VAF: the local server is stopped by the last one ─────────────

@@ -27,7 +27,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, ScreenResultType
 from textual.widgets import Input, ListItem, ListView, Static
 
 from vaf import terminal_text
@@ -53,7 +53,7 @@ def fit_line(text, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-# When a key answers a confirmation (`GateScreen`), in seconds: after a pause without one, longer
+# When a key answers a question (`QuestionScreen`), in seconds: after a pause without one, longer
 # than a held key takes to repeat. Beats count the pause. After a gap this long between two of them
 # the app was busy and the window may not have been on the screen, so the pause starts anew; that
 # many times at most, or a slow machine would refuse every key for good.
@@ -63,101 +63,38 @@ GATE_TOO_SOON = "Too early. Read the question; a key counts as soon as the row a
 _event_clock = time.perf_counter if sys.platform == "win32" else time.monotonic
 
 
-class GateScreen(ModalScreen[str]):
-    """The confirmation gate as a modal - warning-colored, keyboard-first.
+class QuestionScreen(ModalScreen[ScreenResultType]):
+    """A question whose answer does something: only a key of somebody who can have read it counts.
 
-    Dismisses with "once" / "chat" / "always" / "cancel"; the bridge maps those
-    onto the engine's allow_once/allow_chat/allow_always/cancel contract and
-    answers the waiting question through vaf.answer_confirmation, with the
-    id of the question this screen shows.
+    A person who is typing a message when the window opens has not read it, and neither has one
+    whose Enter gave the command or made the pick that opened it: that key can be pressed twice, or
+    held. So the window arms itself (`_arm`) once it stood there for GATE_PAUSE_S without a key
+    while the app kept up; until then the row with the keys is dim. A key counts only when it was
+    pressed after that, by its own time, since one pressed while the app was busy is handled later.
+    Every key starts the pause again.
 
-    "always" is labelled for what it does: it allows the tool for this user
-    everywhere AND trusts the current folder for every gated tool, not only
-    this tool in this folder - or only the tool, when the gate says the tool's
-    effect is not in a folder (`always_trusts_folder`). `folder` is that folder, shown above
-    the keys: attached to the service it is not always the one this terminal was started in.
-    A question that ignores
-    standing answers (`offer_standing` false) offers "once" and "cancel" only,
-    and the keys for the other two do nothing there.
+    One pause for every question, also one a person has just asked for: by default a held key
+    repeats for the first time after up to 0.66 s, so half a second would take the Enter that
+    opened the window.
 
-    `question`, the chat and the id of the question shown, stays with the window: an answer
-    names those and nothing the bridge learned since. Only a key pressed here answers. A window
-    taken down (`take_down`) answers nothing: the question was decided elsewhere, or its chat
-    left the screen.
-
-    A person who is typing a message when the window opens has not read it. So the window arms
-    itself (`_arm`) once it stood there for GATE_PAUSE_S without a key while the app kept up; until
-    then the row with the keys is dim. A key counts only when it was pressed after that, by its own
-    time, since one pressed while the app was busy is handled later. Every key starts the pause
-    again.
+    A subclass yields `_keys` (the row with the keys) and `_hint`, and answers with `_answer`.
     """
 
     DEFAULT_CSS = """
-    GateScreen .-waiting { text-opacity: 40%; }
+    QuestionScreen .-waiting { text-opacity: 40%; }
     """
 
-    BINDINGS = [
-        Binding("y", "answer('once')", "allow once"),
-        Binding("t", "answer('chat')", "this chat"),
-        Binding("a", "answer('always')", "always"),
-        Binding("escape", "answer('cancel')", "cancel"),
-    ]
-
-    def __init__(self, tool: str, reason: str, preview: str = "", notes: str = "", *,
-                 offer_standing: bool = True, trusts_folder: bool = True,
-                 folder: str = "", question: tuple = ("", "")) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.question = question
         self._over = False
         self._armed_at = None           # since when a key counts, None while none does
         self._counts = False            # whether the key being handled does
         self._since = self._beat_at = _event_clock()
         self._beats, self._gaps = None, 0
         # Held here: a beat can still come while the window is being taken apart.
-        self._keys = Static(id="gate-keys", classes="modal-keys -waiting")
-        self._hint = Static(f"[$warning]{GATE_TOO_SOON}[/]", id="gate-too-soon")
+        self._keys = Static(classes="modal-keys -waiting")
+        self._hint = Static(f"[$warning]{GATE_TOO_SOON}[/]")
         self._hint.display = False
-        self._tool = tool
-        self._reason = reason
-        self._preview = preview
-        self._notes = notes
-        self._offer_standing = offer_standing
-        self._trusts_folder = trusts_folder
-        self._folder = folder
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="gate-box", classes="modal-box"):
-            yield Static("[bold $warning]⚠ confirmation required[/]", classes="modal-title")
-            yield Static(
-                f"[$text]The tool [bold]{_esc(self._tool)}[/bold] wants to run.[/]\n"
-                f"[$vaf-muted]{_esc(self._reason)}[/]", classes="modal-body")
-            if self._preview:
-                yield Static(f"[$text]{_esc(self._preview)}[/]", classes="modal-body")
-            if self._notes:
-                yield Static(f"[$vaf-muted]({_esc(self._notes)})[/]", classes="modal-body")
-            if self._folder and self._offer_standing and self._trusts_folder:
-                # Start and end of a very long path: the keys below stay on the screen.
-                shown = clip_middle(" ".join(terminal_text(self._folder).split()), 240,
-                                    marker=" ... ")
-                yield Static(f"[$vaf-muted]this folder:[/] [$text]{_esc(shown)}[/]",
-                             classes="modal-body")
-            keys = "[$text][bold]y[/bold][/] [$vaf-muted]allow once[/]   "
-            if self._offer_standing:
-                always = "always (tool + this folder)" if self._trusts_folder else "always (tool)"
-                keys += ("[$text][bold]t[/bold][/] [$vaf-muted]for this chat[/]   "
-                         f"[$text][bold]a[/bold][/] [$vaf-muted]{always}[/]   ")
-            keys += "[$text][bold]esc[/bold][/] [$vaf-muted]cancel[/]"
-            self._keys.update(keys)
-            yield self._keys
-            yield self._hint
-
-    @property
-    def tool(self) -> str:
-        return self._tool
-
-    def take_down(self) -> None:
-        """Close without an answer: now, or once nothing stands above this window."""
-        self._close(None)
 
     def _close(self, word) -> None:
         """The one way out. `dismiss` pops the window on top, whichever that is, so it is asked for
@@ -208,13 +145,97 @@ class GateScreen(ModalScreen[str]):
         if not self._over:
             self._pause()
 
-    def action_answer(self, result: str) -> None:
-        if self._over or (not self._offer_standing and result in ("chat", "always")):
-            return                  # over, or not offered here: the key does nothing
+    def _answer(self, result) -> None:
+        """What a key of the window does: the answer, or why it is none yet."""
+        if self._over:
+            return
         if self._counts:
             self._close(result)
         else:
             self._hint.display = True
+
+
+class GateScreen(QuestionScreen[str]):
+    """The confirmation gate as a modal - warning-colored, keyboard-first.
+
+    Dismisses with "once" / "chat" / "always" / "cancel"; the bridge maps those
+    onto the engine's allow_once/allow_chat/allow_always/cancel contract and
+    answers the waiting question through vaf.answer_confirmation, with the
+    id of the question this screen shows.
+
+    "always" is labelled for what it does: it allows the tool for this user
+    everywhere AND trusts the current folder for every gated tool, not only
+    this tool in this folder - or only the tool, when the gate says the tool's
+    effect is not in a folder (`always_trusts_folder`). `folder` is that folder, shown above
+    the keys: attached to the service it is not always the one this terminal was started in.
+    A question that ignores
+    standing answers (`offer_standing` false) offers "once" and "cancel" only,
+    and the keys for the other two do nothing there.
+
+    `question`, the chat and the id of the question shown, stays with the window: an answer
+    names those and nothing the bridge learned since. Only a key pressed here answers, once it
+    counts (`QuestionScreen`). A window
+    taken down (`take_down`) answers nothing: the question was decided elsewhere, or its chat
+    left the screen.
+    """
+
+    BINDINGS = [
+        Binding("y", "answer('once')", "allow once"),
+        Binding("t", "answer('chat')", "this chat"),
+        Binding("a", "answer('always')", "always"),
+        Binding("escape", "answer('cancel')", "cancel"),
+    ]
+
+    def __init__(self, tool: str, reason: str, preview: str = "", notes: str = "", *,
+                 offer_standing: bool = True, trusts_folder: bool = True,
+                 folder: str = "", question: tuple = ("", "")) -> None:
+        super().__init__()
+        self.question = question
+        self._tool = tool
+        self._reason = reason
+        self._preview = preview
+        self._notes = notes
+        self._offer_standing = offer_standing
+        self._trusts_folder = trusts_folder
+        self._folder = folder
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="gate-box", classes="modal-box"):
+            yield Static("[bold $warning]⚠ confirmation required[/]", classes="modal-title")
+            yield Static(
+                f"[$text]The tool [bold]{_esc(self._tool)}[/bold] wants to run.[/]\n"
+                f"[$vaf-muted]{_esc(self._reason)}[/]", classes="modal-body")
+            if self._preview:
+                yield Static(f"[$text]{_esc(self._preview)}[/]", classes="modal-body")
+            if self._notes:
+                yield Static(f"[$vaf-muted]({_esc(self._notes)})[/]", classes="modal-body")
+            if self._folder and self._offer_standing and self._trusts_folder:
+                # Start and end of a very long path: the keys below stay on the screen.
+                shown = clip_middle(" ".join(terminal_text(self._folder).split()), 240,
+                                    marker=" ... ")
+                yield Static(f"[$vaf-muted]this folder:[/] [$text]{_esc(shown)}[/]",
+                             classes="modal-body")
+            keys = "[$text][bold]y[/bold][/] [$vaf-muted]allow once[/]   "
+            if self._offer_standing:
+                always = "always (tool + this folder)" if self._trusts_folder else "always (tool)"
+                keys += ("[$text][bold]t[/bold][/] [$vaf-muted]for this chat[/]   "
+                         f"[$text][bold]a[/bold][/] [$vaf-muted]{always}[/]   ")
+            keys += "[$text][bold]esc[/bold][/] [$vaf-muted]cancel[/]"
+            self._keys.update(keys)
+            yield self._keys
+            yield self._hint
+
+    @property
+    def tool(self) -> str:
+        return self._tool
+
+    def take_down(self) -> None:
+        """Close without an answer: now, or once nothing stands above this window."""
+        self._close(None)
+
+    def action_answer(self, result: str) -> None:
+        if self._offer_standing or result not in ("chat", "always"):
+            self._answer(result)    # else not offered here: the key does nothing
 
 
 class VoiceScreen(ModalScreen[str]):
@@ -267,11 +288,13 @@ class VoiceScreen(ModalScreen[str]):
         self.dismiss("")
 
 
-class ConfirmScreen(ModalScreen[bool]):
+class ConfirmScreen(QuestionScreen[bool]):
     """A yes/no question that does not block.
 
     The classic lane asked with `input()`, which owns the terminal - unusable
-    here. Same shape as GateScreen: push it with a callback, answer with a key.
+    here. Same shape as GateScreen: push it with a callback, answer with a key, once the
+    question can have been read (`QuestionScreen`). "no" waits too: one typed ahead would take
+    a question away that nobody has seen.
     """
 
     BINDINGS = [
@@ -289,13 +312,14 @@ class ConfirmScreen(ModalScreen[bool]):
         with Vertical(id="confirm-box", classes="modal-box"):
             yield Static("[bold $warning]Confirm[/]", classes="modal-title")
             yield Static(f"[$text]{_esc(self._question)}[/]", classes="modal-body")
-            yield Static(
+            self._keys.update(
                 "[$text][bold]y[/bold][/] [$vaf-muted]yes[/]   "
-                "[$text][bold]n[/bold] / [bold]esc[/bold][/] [$vaf-muted]no[/]",
-                classes="modal-keys")
+                "[$text][bold]n[/bold] / [bold]esc[/bold][/] [$vaf-muted]no[/]")
+            yield self._keys
+            yield self._hint
 
     def action_answer(self, yes: bool) -> None:
-        self.dismiss(bool(yes))
+        self._answer(bool(yes))
 
 
 def _attached_refusal(app) -> bool:

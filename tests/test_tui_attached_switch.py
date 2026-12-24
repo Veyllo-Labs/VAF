@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from attach_harness import Recorder
+from attach_harness import Recorder, press
 from test_tui_service_bridge import (  # noqa: F401 (the fixtures)
     CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
 from vaf.cli.tui_app import service_bridge as sb
@@ -386,8 +386,7 @@ def test_local_asks_before_a_download(attached_app, missing, model, answer):  # 
                 f"{GGUF} is not on this machine. The VAF service downloads it now, several GB. "
                 "Switch to the local model?")
             assert Config.get("provider") == "openai" and _saves(service) == []
-            await pilot.pause()
-            await pilot.press(answer)
+            await press(pilot, answer)
         if answer == "n":
             assert await _settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
             await pilot.pause(0.2)
@@ -401,6 +400,30 @@ def test_local_asks_before_a_download(attached_app, missing, model, answer):  # 
     switched = answer != "n"
     assert Config.get("provider") == ("local" if switched else "openai")
     assert _saves(service) == ([{"provider": "local"}] if switched else [])
+
+
+def test_the_enter_of_the_pick_does_not_start_the_download(attached_app, missing):  # noqa: F811
+    """The question opens a moment after the pick, which was made with Enter: a second one, or the
+    held key, is not its answer. MUTATION: take the first key - red."""
+    app, service = attached_app.app, attached_app.service
+    missing.name = GGUF
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.action_model()
+        assert await _settle(pilot, lambda: isinstance(app.screen, ModelScreen))
+        await pilot.pause()
+        app.screen.query_one("#model-list").index = app.screen._rows.index(("local", "llama"))
+        await pilot.press("enter")
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("enter", "enter")
+        assert await _settle(pilot, lambda: app.screen._armed_at is not None)
+        assert isinstance(app.screen, ConfirmScreen)
+        assert Config.get("provider") == "openai" and _saves(service) == []
+        await press(pilot, "n")
+        assert await _settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
+    _run(app, drive)
+    assert Config.get("provider") == "openai" and _saves(service) == []
 
 
 def test_another_engine_stays_refused(attached_app, monkeypatch):  # noqa: F811

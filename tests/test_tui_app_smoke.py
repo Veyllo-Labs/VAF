@@ -634,14 +634,14 @@ def test_a_destructive_command_asks_before_it_runs(smoke_app):
             assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             assert cleared == [], "it ran before the answer"
 
-            await pilot.press("escape")           # say no
+            await press(pilot, "escape")          # say no
             assert await _settle(pilot,
                                  lambda: not isinstance(app.screen, ConfirmScreen))
             assert cleared == []
 
             app._submitted(SimpleNamespace(text="clear"))
             assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
-            await pilot.press("y")                # say yes
+            await press(pilot, "y")               # say yes
             assert await _settle(pilot, lambda: cleared == [True])
 
     asyncio.run(_drive())

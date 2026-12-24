@@ -21,7 +21,8 @@ from attach_harness import arm, press
 from test_tui_service_bridge import (  # noqa: F401
     CHAT, _notes, _run, _settle, attached_app, boot)
 from vaf.cli.tui_app import screens
-from vaf.cli.tui_app.screens import GATE_PAUSE_S, GATE_TOO_SOON, GateScreen, HelpScreen
+from vaf.cli.tui_app.screens import (
+    GATE_PAUSE_S, GATE_TOO_SOON, ConfirmScreen, GateScreen, HelpScreen, SessionsPanel)
 
 OTHER = "web_chat-other-0002"
 
@@ -358,6 +359,101 @@ def test_quitting_does_not_wait_for_the_window(asked):
         assert await _settle(pilot, lambda: asked.shown())
         await pilot.press("ctrl+q")
         assert app._exit and asked.answers() == []
+    _run(app, drive)
+
+
+# ── the yes/no question ─────────────────────────────────────────────────────────────
+
+# When a held key repeats for the first time, and then: X11's and Windows' slower defaults.
+_REPEATS = (0.66, 0.05, 0.05)
+
+
+async def _held(pilot, key):
+    """The key that was just pressed stays down."""
+    for wait in _REPEATS:
+        end = time.monotonic() + wait
+        await _settle(pilot, lambda: time.monotonic() >= end, wait)
+        await pilot.press(key)
+
+
+@pytest.mark.parametrize("way", ["the prompt", "the palette"])
+def test_the_enter_that_gave_the_command_does_not_confirm_it(asked, monkeypatch, way):
+    """MEASURED BEFORE: a second Enter right behind the one of "clear" opened a new chat, and the
+    question was never read. A held Enter sends one too. MUTATION: take the first key;
+    a pause of half a second - red."""
+    app, cleared = asked.app, []
+    monkeypatch.setattr(asked.bridge, "clear_conversation", lambda: cleared.append(True))
+
+    async def drive(pilot):
+        await pilot.pause()
+        if way == "the palette":
+            app.action_palette()
+            await pilot.pause()
+        await pilot.press(*"clear", "enter")
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        question = app.screen
+        await pilot.press("enter")
+        await _held(pilot, "enter")
+        assert app.screen is question and cleared == []
+        assert question._hint.display and GATE_TOO_SOON in str(question._hint.render())
+        await press(pilot, "enter")
+        assert await _settle(pilot, lambda: cleared == [True])
+        assert not isinstance(app.screen, ConfirmScreen)
+    _run(app, drive)
+
+
+def test_deleting_a_chat_waits_for_a_key_that_was_not_typed_ahead(asked, monkeypatch):
+    """"d" and "y" in the sessions panel, typed as one word. MUTATION: take the first key - red."""
+    app, deleted = asked.app, []
+    monkeypatch.setattr(asked.bridge, "delete_session", deleted.append)
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.post_message(SessionsPanel.DeleteRequested(OTHER, "Trip plans"))
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("y", "enter")
+        assert isinstance(app.screen, ConfirmScreen) and deleted == []
+        await press(pilot, "y")
+        assert await _settle(pilot, lambda: deleted == [OTHER])
+    _run(app, drive)
+
+
+def test_a_message_typed_ahead_answers_no_question_that_opens_by_itself(asked):
+    """The question before a download comes from the bridge's thread, a moment after the pick: a
+    person may be writing by then. The row with the keys is dim until one counts. MUTATION: take
+    the first key; keep the row bright - red."""
+    app, answers = asked.app, []
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.ask_yes("Download several GB?", lambda: answers.append("yes"))
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        question = app.screen
+        assert question._keys.has_class("-waiting") and not question._hint.display
+        await pilot.press("y", "e", "s", "n", "o", "enter", "escape")
+        assert app.screen is question and answers == []
+        assert await _settle(pilot, lambda: question._armed_at is not None)     # by itself
+        assert not question._keys.has_class("-waiting")
+        await pilot.press("y")
+        assert await _settle(pilot, lambda: answers == ["yes"])
+    _run(app, drive)
+
+
+@pytest.mark.parametrize("key, answer", [("y", True), ("enter", True), ("n", False),
+                                         ("escape", False)])
+def test_a_yes_no_question_that_was_read_takes_its_keys(asked, key, answer):
+    """MUTATION: swap two answers; let a key that was waited for close nothing - red."""
+    app, answers = asked.app, []
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.push_screen(ConfirmScreen("Really?"), answers.append)
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        question = app.screen
+        assert await _settle(pilot, lambda: question._armed_at is not None)
+        await pilot.press(key)
+        assert await _settle(pilot, lambda: answers == [answer])
+        assert app.screen is not question
     _run(app, drive)
 
 

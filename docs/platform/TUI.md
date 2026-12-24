@@ -183,7 +183,7 @@ Either way there is no second turn implementation:
   those (`GateScreen.question`). A second question gets a window above the first one, so
   none is swallowed. A question decided elsewhere closes its own window and no other.
   Only a key pressed in the window answers, and only once the window has stood there for
-  about a second without a key while the app kept up (`GateScreen._beat`): a person who was
+  about a second without a key while the app kept up (`QuestionScreen._beat`): a person who was
   typing a message when it opened has not read it, and a held key repeats sooner than that.
   Until then the row with the keys is dim, and a key pressed too early says so. What counts
   is when the key was pressed, not when the app got to it. A busy app starts the second
@@ -805,7 +805,15 @@ are deliberately NOT rebuilt on top of it - almost every session is two speakers
 and sharing a base would risk that path to save a dozen lines.
 
 Destructive commands (`clear`, `undo`, `restart`, `repair`) ask first, in a modal that
-does not block. `clear` mid-turn also DISCARDS the reply still being written:
+does not block (`ConfirmScreen`); so do deleting a chat, installing vLLM and a download that a
+switch to `local` starts. It takes a key by the rule of the confirmation window (above, both are
+a `QuestionScreen`): only once it stood there for about a second without one. All of these
+questions but the delete follow an Enter, which means yes in this window, so a second Enter or
+a held one would answer a question nobody has read; and the download question opens a moment
+after the pick, when a person may be typing a message. The pause is the same for a question the
+person has just asked for: by default a held key repeats for the first time after up to 0.66 s,
+so there is nothing to gain below it. "no" waits too, or a typed "n" would take the question
+away unseen. `clear` mid-turn also DISCARDS the reply still being written:
 its remaining chunks would otherwise mount a fresh bubble into the emptied
 transcript, with no visible question above it and a history
 `clear_conversation` deletes moments later. The bubble is simply never

@@ -358,7 +358,7 @@ async def press(pilot, key: str) -> None:
             return
         await arm(pilot)
         await pilot.press(key)
-    raise AssertionError(f"{key} does not answer {gate.question}")
+    raise AssertionError(f"{key} does not answer {gate}")
 
 
 class Recorder:

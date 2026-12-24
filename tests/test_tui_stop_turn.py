@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from attach_harness import press
 from test_tui_service_bridge import (  # noqa: F401  (fixtures used by name)
     CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
 from test_agent_events_web_sink import web  # noqa: F401  (fixture)
@@ -946,7 +947,7 @@ def test_escape_keeps_its_other_meanings(attached_app):
 
         app.push_screen(ConfirmScreen("Really?"), answers.append)
         assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
-        await pilot.press("escape")
+        await press(pilot, "escape")
         assert await _settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
         assert _stops(service) == []
 

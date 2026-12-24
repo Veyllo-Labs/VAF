@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from attach_harness import Recorder
+from attach_harness import Recorder, press
 from test_tui_service_bridge import (  # noqa: F401 (the fixtures)
     CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
 
@@ -388,7 +388,7 @@ def test_attached_repair_asks_and_runs_after_the_connection_ended(attached_app, 
         app.run_command(parse("/repair"))
         assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
         assert stack.runs == 0
-        await pilot.press("y")
+        await press(pilot, "y")
         assert await _settle(pilot, lambda: any("[ok] memory" in n for n in _notes(app)))
     _run(app, drive)
     assert stack.runs == 1
@@ -416,7 +416,7 @@ def test_undo_waits_for_the_reply(attached_app, folder):  # noqa: F811
         service.push({"type": "agent_message_update", "sessionId": CHAT, "content": "hm",
                       "round": 1})
         assert await _settle(pilot, lambda: bridge.turn_running)
-        await pilot.press("y")
+        await press(pilot, "y")
         assert await _settle(pilot, lambda: sum(told in n for n in _notes(app)) == 1)
         app.run_command(parse("/undo"))
         assert await _settle(pilot, lambda: sum(told in n for n in _notes(app)) == 2)
@@ -427,7 +427,7 @@ def test_undo_waits_for_the_reply(attached_app, folder):  # noqa: F811
         assert await _settle(pilot, lambda: not bridge.turn_running)
         app.run_command(parse("/undo"))
         assert await _settle(pilot, lambda: _question(app) == asked)
-        await pilot.press("y")
+        await press(pilot, "y")
         assert await _settle(pilot, lambda: (folder / "a.py").read_text(encoding="utf-8")
                              == "before")
     _run(app, drive)
@@ -909,7 +909,7 @@ def test_attached_clear_opens_a_new_chat(attached_app):  # noqa: F811
             "Open a new chat with an empty context? This chat stays in the sessions panel "
             "(ctrl+s)."))
         assert "new_session" not in service.sent_types()
-        await pilot.press("y")
+        await press(pilot, "y")
         assert await _settle(pilot, lambda: any(
             _CLEARED + " Its reply goes on there." in n for n in _notes(app)))
         assert bridge.session.id == service.new_id
@@ -936,7 +936,7 @@ def test_a_refused_clear_keeps_the_screen(attached_app):  # noqa: F811
         bridge.load_session("web_chat-slow-0003")
         app.run_command(parse("/clear"))
         await pilot.pause()
-        await pilot.press("y")
+        await press(pilot, "y")
         assert await _settle(pilot, lambda: any(
             "still opening the chat" in str(n.render()) for n in app.query(EventNote)))
         assert _users(app) == 1 and bridge.session.id == CHAT

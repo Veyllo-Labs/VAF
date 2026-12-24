@@ -131,6 +131,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The coder now works in the folder you start VAF in whenever it can write there, also without
+  git or another project file, and no longer picks a project folder it cannot write to. When
+  you ask for a new website or project, in English or German, it makes a folder of its own.
+  A folder without a project file is no longer shown to the agent as part of a project.
 - The page check (`render_check`) now lists the requests a page sends to another server
   (a web font, a CDN script, an embed), so the coder notices when a site it wrote would
   contact a third party, and the coder is now told to load nothing from other servers
@@ -673,6 +677,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   special characters arrives complete on Windows. The folder it works in may have any
   characters in its name. A sub-agent's window on Windows shows its title a moment after it
   opens, and on macOS its first line is a short start command. Restart a running VAF.
+- VAF keeps the agent's working memory (goal, plan, tasks, notes) in `~/.vaf/main` and no
+  longer in `.vaf/main` of the folder you start it in. It no longer reads or changes that
+  folder's `.vaf/main`, so a goal, plan or note that a downloaded folder brings along there has
+  no effect. A chat now has the same working memory wherever you open it.
+  - Your chats are untouched. Plans, tasks and notes kept in another folder start empty once.
+    To keep them, stop VAF and copy `sessions` and `conversations` from that folder's
+    `.vaf/main` to `~/.vaf/main`.
+  - The working memory of an agent without a chat, such as an automation, also starts empty
+    once, in the home folder too. `docs/DEBUGGING.md` says how to find its new folder; copy the
+    old files there.
+  - The service deletes the working memory of a chat after 48 idle hours. This now also covers
+    chats you use in a terminal, in any folder. The chat itself stays.
 - VAF starts, stops and removes its Docker services only with the compose file of its own
   installation. Before, a compose file in the folder VAF was started in was used instead, so a
   project folder could decide which containers ran and what they could read. If you installed

@@ -367,6 +367,7 @@ def test_an_admin_and_the_owner_keep_the_sessions_prefix(world, monkeypatch, sco
     monkeypatch.setattr(ipc, "get_current_session_id", lambda: "chat2")
     monkeypatch.setattr(session.SessionManager, "load", lambda self, sid: SimpleNamespace(
         runtime_state={}, metadata={"user_scope_id": other}))
+    monkeypatch.chdir(world.home)       # no folder to work in: a new one is generated
     choice = _choose("Erstelle eine Webseite Baeckerei", scope=scope, role=role)
     projects = world.home / "Documents" / "VAF_Projects"
     assert choice.refusal == ""
@@ -1028,9 +1029,8 @@ STORE_TOOLS = (("update_intent", {"intent": "probe intent"}),
 
 @pytest.mark.parametrize("who", ["user", "admin", "no_account"])
 def test_the_store_tools_take_no_folder_from_the_model(main_world, monkeypatch, who):
-    """update_intent, update_working_memory and add_task keep the chat's store under the
-    process's working folder, where every reader of it looks; a base_dir in the call is not
-    a folder they use."""
+    """update_intent, update_working_memory and add_task write the store every reader of it
+    opens; a base_dir in the call is not a folder they use."""
     from vaf.core.tool_dispatch import ToolCaller
     from vaf.tools.context_tools import (AddTaskAliasTool, RequestClarificationTool,
                                          UpdateIntentTool, UpdateWorkingMemoryTool)
@@ -1049,7 +1049,7 @@ def test_the_store_tools_take_no_folder_from_the_model(main_world, monkeypatch, 
     assert out.startswith("✅"), out
     assert not (w.b_proj / ".vaf").exists()
     from vaf.core.main_persistence import MainPersistenceManager
-    store = MainPersistenceManager(str(server))
+    store = MainPersistenceManager()
     assert store.get_user_intent() == "probe intent"
     assert [t.get("text") for t in store.get_working_memory().get("tasks", [])] == [
         "probe task", "probe task two"]

@@ -107,17 +107,19 @@ To reconstruct a turn: iterate `messages`; an assistant message's
 `tool_call_id` (+ `name`); user-turn images are under `metadata.images`;
 proactive bubbles are tagged with `kind` (`thinking` | `nudge` | `timer`).
 
-Per-session working state of the main agent (plan/tasks/notes and tiered tool
-results) is separate, under `<cwd>/.vaf/main/sessions/<folder>/`, where the folder is the
+Per-session working state of the main agent (goal/plan/tasks/notes) is
+separate, under `~/.vaf/main/sessions/<folder>/`, where the folder is the
 session id when it is a plain name and `_` plus 40 hex digits otherwise (find it with
-`python -c "from vaf.core.main_persistence import MainPersistenceManager as M; print(M._safe_session_dir('<id>'))"`; an agent room's turn:
-`<cwd>/.vaf/main/conversations/<room_id>.<peer_id>/`). Sub-agent
+`python -I -c "from vaf.core.main_persistence import MainPersistenceManager as M; print(M._safe_session_dir('<id>'))"`; an agent room's turn:
+`~/.vaf/main/conversations/<room_id>.<peer_id>/`; without a chat or a room,
+such as an automation: `~/.vaf/main/folders/<hash of the start folder>/`; run in that folder,
+`python -I -c "from vaf.core.main_persistence import MainPersistenceManager as M; print(M().context_dir)"`
+prints it (`-I` keeps Python from loading modules out of that folder)). Sub-agent
 IPC state (pending/completed tasks) is under `~/.vaf/subagent_queue/`, task
 instructions in its `task_payloads/*.txt`. Both go through the same at-rest
 encryption as the session files, so read them with
 `vaf.core.data_files.read_json()` / `read_text()` rather than opening them
-directly. One exception: the full sub-agent results under that session's
-`results/*.md` are still written as plain text. Format, threat model and
+directly. Format, threat model and
 recovery: [ENCRYPTION_AT_REST.md](security/ENCRYPTION_AT_REST.md).
 
 ## `vaf debug`: LLM-assisted error analysis
@@ -132,8 +134,8 @@ needs the local server running, e.g. via `vaf run`).
 - An embedded agent **writes log files by default**. Set `VAF_LOG_DIR` to
   choose where; disable the gated families via `debug_logs_enabled: false` in
   the on-disk config (see the always-written exceptions above).
-- Besides logs, an embedded `CoreAgent` creates `<cwd>/.vaf/main/` (working
-  context) and reads `~/.vaf/config.json` (it does not create it).
+- Besides logs, an embedded `CoreAgent` creates `~/.vaf/main/` (working
+  memory) and reads `~/.vaf/config.json` (it does not create it).
 - `verbose=True` on the facade adds extra stdout diagnostics and un-suppresses
   llama-cpp's own stderr; it does not change file logging.
 - Common runtime failures and their first file to check: model fails to load

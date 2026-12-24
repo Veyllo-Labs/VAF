@@ -133,7 +133,7 @@ def test_a_room_turns_conversation_rides_into_the_child_env(rig, monkeypatch, tm
     try:
         monkeypatch.delenv("VAF_SESSION_ID", raising=False)
         monkeypatch.setenv("VAF_CONVERSATION_ID", "room-orderer.p-0123456789")
-        store = MainPersistenceManager.for_current_context(str(tmp_path))
+        store = MainPersistenceManager.for_current_context()
         assert store.conversation == "room-orderer.p-0123456789"
         assert store.context_dir.parent.name == "conversations"
     finally:

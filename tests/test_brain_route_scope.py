@@ -54,9 +54,8 @@ def store(tmp_path, monkeypatch):
 
 def _write_memory(session_id, *, intent, plan, tasks):
     from vaf.core.main_persistence import MainPersistenceManager
-    import os
 
-    mpm = MainPersistenceManager(os.getcwd(), session_id=session_id)
+    mpm = MainPersistenceManager(session_id=session_id)
     mpm.update_user_intent(intent)
     mpm.update_working_memory(plan=plan, tasks=tasks)
 
@@ -64,9 +63,8 @@ def _write_memory(session_id, *, intent, plan, tasks):
 def _write_legacy_global(*, intent):
     """What a session-less lane (a scheduled automation) leaves behind."""
     from vaf.core.main_persistence import MainPersistenceManager
-    import os
 
-    MainPersistenceManager(os.getcwd(), session_id=None).update_user_intent(intent)
+    MainPersistenceManager().update_user_intent(intent)
 
 
 def test_the_panel_answers_for_the_session_it_was_asked_about(store):

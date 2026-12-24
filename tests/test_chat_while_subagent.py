@@ -73,7 +73,7 @@ def test_no_completion_marker_is_cheap_pass():
 # ── per-agent-type delegation-intent slot ───────────────────────────────────
 def test_delegation_intent_not_clobbered_by_other_agent(tmp_path):
     from vaf.core.main_persistence import MainPersistenceManager
-    mpm = MainPersistenceManager(base_dir=str(tmp_path))
+    mpm = MainPersistenceManager()
     mpm.write_subagent_delegation_intent("build the game", "fix deadlock", "coding_agent")
     # Light chat delegates a DIFFERENT agent meanwhile:
     mpm.write_subagent_delegation_intent("find reddit stats", "research reddit", "research_agent")
@@ -90,7 +90,7 @@ def test_delegation_intent_not_clobbered_by_other_agent(tmp_path):
 
 def test_delegation_intent_never_borrows_other_agents_slot(tmp_path):
     from vaf.core.main_persistence import MainPersistenceManager
-    mpm = MainPersistenceManager(base_dir=str(tmp_path))
+    mpm = MainPersistenceManager()
     # Legacy-style file: only top-level fields, written by another agent type.
     mpm.write_subagent_delegation_intent("research this", "goal", "research_agent")
     # Simulate pre-fix file (no by_agent for coding_agent): the coder must get None,

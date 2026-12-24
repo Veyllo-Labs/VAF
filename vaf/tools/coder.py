@@ -30,6 +30,7 @@ from dataclasses import asdict
 from vaf.core import agent_events
 from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
 from vaf.core.terminal_text import file_link, terminal_text
+from vaf.core.text_match import compile_de, fold, fold_all
 
 from vaf.tools.base import BaseTool
 from vaf.tools.filesystem import (
@@ -127,6 +128,49 @@ _TASK_PATH_PHRASE_RE = re.compile(
 _TASK_PATH_BARE_RE = re.compile(
     r'(/(?:home|tmp|mnt|root)/[^\s\n"\']+|[A-Za-z]:\\[^\s\n"\',)]+)'
 )
+
+
+# A request for a project of its own. A set phrase says so by itself. "New" with a word for a
+# site or a project does when it is asked for ("a new website", "Baue eine neue Webseite") and
+# not when it only names one ("the new website", "im neuen Projekt", "adjust new homepage
+# colours"). "App" is also a part of an app ("a new app icon", a Django app), so there a verb of
+# making has to ask for it, and nothing of the app may follow.
+_NEW_PROJECT_PHRASES = ("create new", "start new", "generate new", "new project", "scaffold")
+_NEW_SITE_RE = re.compile(
+    r"\b(?:new|neue[nrs]?)\s+(?:\w+\s+)?"
+    r"(?:project|projekt|web ?site|webseite|homepage|web ?app)\b")
+_NEW_APP_RE = compile_de(
+    r"\b(?:new|neue[nrs]?)\s+(?:\w+\s+)?(?:app|application|anwendung)"
+    r"(?=\s*(?:$|[.,;:!?)])|\s+(?:for|to|that|which|with|in|using|called|named|where|and|"
+    r"für|mit|zum|zur|um|die|namens|und)\b)")
+_POINTS_AT_ONE = frozenset(
+    "the this that my your our its der die das den dem diese dieser dieses diesen "
+    "meine meiner meinen mein unsere unserer unseren unser deine deiner deinen dein "
+    "im am zum zur vom beim".split())
+_ONE_OF_MANY = frozenset("a an ein eine einen einem einer".split())
+_MAKING = fold_all(
+    "build make create develop write code design generate start need want "
+    "baue bau bauen erstelle erstell erstellen entwickle entwickeln programmiere programmier "
+    "programmieren schreibe schreib schreiben mache mach machen brauche möchte".split())
+
+
+def _asks_for_new_project(task) -> bool:
+    """Whether the task asks for a project of its own rather than a change to one that is
+    there. Asked before the folder VAF was started in is used and before the chat's last
+    project is, so both read the same words the same way, English and German."""
+    text = fold(str(task or ""))
+    if any(phrase in text for phrase in _NEW_PROJECT_PHRASES):
+        return True
+    for pattern, one_is_enough in ((_NEW_SITE_RE, True), (_NEW_APP_RE, False)):
+        for hit in pattern.finditer(text):
+            before = re.findall(r"\w+", text[:hit.start()])[-4:]
+            if _POINTS_AT_ONE.intersection(before[-2:]):
+                continue
+            if _MAKING.intersection(before):
+                return True
+            if one_is_enough and (not before or _ONE_OF_MANY.intersection(before[-2:])):
+                return True
+    return False
 
 
 def _extract_explicit_task_path(task):
@@ -2565,7 +2609,7 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
     """The project folder a run works in, decided without creating it.
 
     Order: the ``project_path`` argument, a path in the task text, the chat's last project
-    (for an edit request), then `_determine_base_dir` (the cwd when it is a project, else a
+    (for an edit request), then `_determine_base_dir` (the cwd when it can be worked in, else a
     generated folder). Every candidate is asked `project_dir_refusal` for THIS caller, the
     file jail's own rule, so an account works only in folders it may write:
     - ``project_path`` outside the account's folders is refused (an edit request on a named
@@ -3345,7 +3389,7 @@ class CodingAgentTool(BaseTool):
         
         Logic:
         1. If path provided -> Use it.
-        2. If CWD is a project root (.git, .vaf, etc.) AND task is NOT "create new project" -> Use CWD.
+        2. If CWD may be used and written to AND task does NOT ask for a new project -> Use CWD.
         3. Else -> Generate new project folder in VAF_Projects.
 
         ``owner_scope``/``owner_role`` are the caller's: a path or a cwd this account may
@@ -3361,23 +3405,17 @@ class CodingAgentTool(BaseTool):
 
         cwd = os.getcwd()
 
-        # 2. Check if CWD is a project root — but never for unsafe locations.
-        # Sub-agent terminals spawn with CWD=$HOME; ~/.vaf (config dir) and a stray
-        # ~/.git would otherwise make the home directory look like a project root
-        # and the agent would dump files directly into /home/<user>.
-        project_markers = [".git", ".vaf", "package.json", "pyproject.toml", "requirements.txt"]
-        is_project_root = (
+        # 2. The folder VAF was started in is the project, unless it is an unsafe location
+        # (sub-agent terminals spawn with CWD=$HOME, and the agent would dump files directly
+        # into /home/<user>) or cannot be written to. No project marker is asked for: "add a
+        # page" in a folder without git means this folder.
+        cwd_is_project = (
             project_dir_refusal(cwd, user_scope_id=owner_scope, user_role=owner_role) is None
-            and any(os.path.exists(os.path.join(cwd, m)) for m in project_markers)
+            and os.access(cwd, os.W_OK)
         )
 
-        # 3. Detect "Create New" intent
-        task_lower = task.lower()
-        create_keywords = ["create new", "start new", "new project", "generate new", "scaffold"]
-        is_create_intent = any(kw in task_lower for kw in create_keywords)
-
         # DECISION:
-        if is_project_root and not is_create_intent:
+        if cwd_is_project and not _asks_for_new_project(task):
             # We are in a project and user didn't explicitly ask for a NEW one -> Stay here!
             return cwd
             
@@ -3392,15 +3430,9 @@ class CodingAgentTool(BaseTool):
         Returns empty string if task is clearly a new-project request or if no session path exists,
         or when the stored folder is one this caller (``scope``/``role``) may not write.
         """
-        task_l = task.lower()
-        # Explicit new-project keywords → always create fresh
-        _new_kw = [
-            "create new", "new project", "start new", "scaffold",
-            "neue webseite", "neues projekt", "new website",
-            "erstelle eine neue", "erstelle mir eine neue",
-        ]
-        if any(k in task_l for k in _new_kw):
+        if _asks_for_new_project(task):
             return ""
+        task_l = task.lower()
         # Must contain at least one edit signal
         _edit_kw = [
             "fix", "edit", "update", "modify", "change", "improve", "adjust", "correct", "repair",

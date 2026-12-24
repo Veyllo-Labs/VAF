@@ -28,13 +28,14 @@ def _to_user_tz(dt: datetime) -> datetime:
 
 
 # Main Context Constants
-MAIN_CONTEXT_DIR = ".vaf/main"
 USER_INTENT_FILE = "user_intent.md"
 TEAM_STATE_FILE = "team_state.json"
 WORKING_MEMORY_FILE = "working_memory.json"
-RESULTS_DIR = "results"
-# Conversations of their own (an agent room's turn), apart from the chats' "sessions" folder.
+# The chats' stores, the stores of conversations of their own (an agent room's turn), and the
+# stores of whoever has neither, one per start folder.
+SESSIONS_DIR = "sessions"
 CONVERSATIONS_DIR = "conversations"
+FOLDERS_DIR = "folders"
 SUBAGENT_VALIDATION_FILE = "subagent_validation.json"
 # The chat's model-health ledger (vaf/core/model_health.py): a score and a language, no text.
 MODEL_HEALTH_FILE = "model_health.json"
@@ -50,6 +51,15 @@ TEAM_DONE_PRUNE_TURNS = 3
 WORKING_MEMORY_MAX_ENTRIES = 500
 # Tasks with status "done" are removed after this many seconds
 WORKING_MEMORY_TASKS_DONE_TTL_SECONDS = 12 * 3600  # 12 hours
+
+
+def store_dir() -> Path:
+    """The folder every working-memory store lies in, beside the chats (``~/.vaf/main``). The
+    one place that knows it. Never a folder below the current one: that folder is often a
+    repository somebody else wrote, whose files would be read into the prompt."""
+    from vaf.core.platform import Platform
+    return Platform.vaf_dir() / "main"
+
 
 @dataclass
 class SubAgentState:
@@ -93,47 +103,50 @@ class TeamState:
 class MainPersistenceManager:
     """
     Manages the persistent context for the Main Agent.
-    Implements the Hybrid Architecture: Memory Blocks + JSON State + Tiered Results.
+    Implements the Hybrid Architecture: Memory Blocks + JSON State.
+
+    Two programs on one chat (a terminal and the service) share its store. Every write is
+    atomic and there is no lock across them: of two changes at the same moment the later one
+    stays.
     """
 
-    def __init__(self, base_dir: str, session_id: Optional[str] = None, *,
+    def __init__(self, *, session_id: Optional[str] = None,
                  conversation: Optional[str] = None):
         """``session_id`` names a chat, ``conversation`` a conversation of its own that is no
-        chat (an agent room's turn); at most one of them.
+        chat (an agent room's turn); at most one of them. With neither (an automation, an
+        embedded agent without a stored chat, a one-shot prompt) the store is the start
+        folder's.
 
-        They live in two folders on purpose. A chat id is chosen by the client (a web chat
-        names its own id, and a chat with no file yet passes the ownership check), so a
-        conversation's store under the chats' folder could be opened by anybody who named a
-        chat after its key - and a room's key is visible to its members. ``conversations/``
-        is reached only by a key the server declared.
+        Chats and conversations live in two folders on purpose. A chat id is chosen by the
+        client (a web chat names its own id, and a chat with no file yet passes the ownership
+        check), so a conversation's store under the chats' folder could be opened by anybody
+        who named a chat after its key - and a room's key is visible to its members.
+        ``conversations/`` is reached only by a key the server declared.
 
         Both are kept exactly as given, never trimmed: " red654321" is another chat than
         "red654321" (see `_safe_session_dir`). Empty or blank means none."""
-        self.base_dir = Path(base_dir)
         self.session_id = self._exact_key(session_id)
         self.conversation = self._exact_key(conversation)
         if self.session_id and self.conversation:
             raise ValueError("a store belongs to a chat or to a conversation of its own, not both")
         if self.session_id:
             # Per-session isolation: each conversation gets its own intent/plan/tasks/notes/team so
-            # the live state never leaks across chats or users. Falls back to the legacy global
-            # .vaf/main/ when no session is known (e.g. single-shot CLI), preserving old behavior.
-            self.context_dir = self.base_dir / MAIN_CONTEXT_DIR / "sessions" / self._safe_session_dir(self.session_id)
+            # the live state never leaks across chats or users.
+            folder, key = SESSIONS_DIR, self.session_id
         elif self.conversation:
-            self.context_dir = (self.base_dir / MAIN_CONTEXT_DIR / CONVERSATIONS_DIR
-                                / self._safe_session_dir(self.conversation))
+            folder, key = CONVERSATIONS_DIR, self.conversation
         else:
-            self.context_dir = self.base_dir / MAIN_CONTEXT_DIR
-        self.results_dir = self.context_dir / RESULTS_DIR
-
-        # Ensure directory structure exists
+            # Per start folder, so one application's agent does not read another's goal. Only
+            # the folder's path is used, as a hashed name; nothing in it is opened. The real
+            # path, so a link to the folder is the same folder.
+            folder, key = FOLDERS_DIR, os.path.normcase(os.path.realpath(os.getcwd()))
+        self.context_dir = store_dir() / folder / self._safe_session_dir(key)
         self.context_dir.mkdir(parents=True, exist_ok=True)
-        self.results_dir.mkdir(parents=True, exist_ok=True)
 
         self._init_files()
 
     @classmethod
-    def for_current_context(cls, base_dir: str) -> "MainPersistenceManager":
+    def for_current_context(cls) -> "MainPersistenceManager":
         """The store of the conversation this context serves: its chat (the session context
         variable), else the conversation of its own an agent room's turn declares, else the
         store of "no session known". The one door for every reader that has only the
@@ -146,7 +159,7 @@ class MainPersistenceManager:
             conversation = None if session_id else get_current_conversation_id()
         except Exception:
             session_id, conversation = None, None
-        return cls(base_dir, session_id=session_id, conversation=conversation)
+        return cls(session_id=session_id, conversation=conversation)
 
     @staticmethod
     def _exact_key(key: Optional[str]) -> Optional[str]:
@@ -155,8 +168,8 @@ class MainPersistenceManager:
 
     @staticmethod
     def _safe_session_dir(session_id: str) -> str:
-        """The folder name of one chat's (or one conversation's) store: a single safe path
-        segment, and a DIFFERENT one for every id.
+        """The folder name of one chat's (or one conversation's, or one start folder's) store:
+        a single safe path segment, and a DIFFERENT one for every id.
 
         A plain id is its own folder name: only ``A-Z a-z 0-9 _ . -``, no "..", a letter or
         digit first and last, at most 128 characters. Every other id gets ``_`` plus the
@@ -223,14 +236,12 @@ class MainPersistenceManager:
 
     def forget(self, env: Dict[str, str]) -> None:
         """Replace forgotten credentials in every file of this chat's persistence - the stored
-        intent, working memory, team state, validation state and results (forget_secrets)."""
+        intent, working memory, team state and validation state (forget_secrets)."""
         from vaf.core import forget_secrets
-        files = []
-        for folder in (self.context_dir, self.results_dir):
-            try:
-                files.extend(p for p in folder.iterdir() if p.is_file())
-            except OSError:
-                pass
+        try:
+            files = [p for p in self.context_dir.iterdir() if p.is_file()]
+        except OSError:
+            return
         for path in files:
             forget_secrets.scrub_file(path, env)
 
@@ -415,18 +426,6 @@ class MainPersistenceManager:
         if changed:
             state.last_updated = time.time()
             self._save_json(self.context_dir / TEAM_STATE_FILE, state.to_dict())
-
-    def save_subagent_result_full(self, task_id: str, content: str) -> str:
-        """
-        Saves the FULL result to the tiered storage.
-        Returns the relative path to be stored in the context summary.
-        """
-        filename = f"{task_id}_result.md"
-        path = self.results_dir / filename
-        path.write_text(content, encoding="utf-8")
-        # POSIX form: the path is persisted, and `base_dir / "a/b"` re-joins on
-        # every OS while a stored "a\\b" only re-joins on Windows.
-        return path.relative_to(self.base_dir).as_posix()
 
     # --- WORKING MEMORY ---
 

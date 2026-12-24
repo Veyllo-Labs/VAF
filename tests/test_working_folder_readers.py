@@ -41,13 +41,10 @@ _ENV_READS = {"get", "getenv", "pop", "setdefault"}
 # Every spelling holds one of these, so a file without them need not be parsed.
 _TOKENS = (b"cwd", b"Path", b"curdir", b"listdir", b"scandir", b"PWD")
 
-_STORE = ("the folder of VAF's working memory, .vaf/main: its files are parsed as data, nothing "
-          "in them is run")
 _EMPTY_PATH = "what an empty path becomes; the tool has already refused one before it asks"
 
 # (file, enclosing function) -> (number of reads, what the folder is used for)
 READERS = {
-    ("vaf/api/brain_routes.py", "get_brain"): (1, _STORE),
     ("vaf/cli/cmd/automate.py", "detect_package_manager"):
         (1, "which lock file lies there picks one of VAF's fixed install commands, for "
             "`vaf automate install`, the command a person types to install that project"),
@@ -61,29 +58,24 @@ READERS = {
     ("vaf/cli/tui_app/local_commands.py", "start_folder"):
         (1, "named in the question and the note of `undo`, and asked whether it still exists "
             "before `undo` and an `/export` to a relative path; only the path is returned"),
-    ("vaf/core/agent.py", "Agent.__init__"): (1, _STORE),
     ("vaf/core/agent.py", "Agent._project_context_block"):
         (1, "where the search for the project's VAF.md starts, which is text for the prompt"),
-    ("vaf/core/agent.py", "Agent._bind_session_persistence"): (1, _STORE),
     ("vaf/core/agent.py", "Agent._execute_tool_outcome"):
         (1, "the location is compared with the folders the person trusted, and named in the "
             "question; nothing there is opened"),
-    ("vaf/core/data_stores.py", "sealed_trees"):
-        (1, "the working memory of a launch, .vaf/main, whose files the at-rest sweep encrypts; "
-            "nothing in them is run"),
-    ("vaf/core/garbage_collector.py", "GarbageCollector._clean_old_session_persistence"):
-        (1, "the working memory of old chats, .vaf/main/sessions, which is deleted here"),
     ("vaf/core/instance.py", "_safe_cwd"):
         (1, "the folder VAF was started in, recorded; a restart starts it in that folder again, "
             "and a VAF started there takes no module from it (vaf/core/python_start.py)"),
     ("vaf/core/log_helper.py", "get_app_log_dir"):
         (1, "the log folder when none of VAF's own can be created; only written to"),
+    ("vaf/core/main_persistence.py", "MainPersistenceManager.__init__"):
+        (1, "names the working memory of an agent without a chat, a hash of the path below "
+            "~/.vaf/main; nothing in the folder is opened"),
     ("vaf/core/platform.py", "Platform.open_new_terminal"):
         (2, "the folder a sub-agent or a workflow is started in, which is where its caller works; "
             "the child takes no module from it (vaf_command and child_env)"),
     ("vaf/core/state_providers/sandbox_state.py", "PythonSandboxStateProvider.get_state"):
         (1, "a text field of the sandbox's saved state, when the sandbox names no folder"),
-    ("vaf/core/system_prompt.py", "SystemPromptManager.__init__"): (1, _STORE),
     ("vaf/core/tool_dispatch.py", "ToolCaller._call"):
         (1, "the location is compared with the folders the person trusted, when the application "
             "named none; nothing there is opened"),
@@ -100,7 +92,6 @@ READERS = {
     ("vaf/tools/coder.py", "CodingAgentTool._determine_base_dir"):
         (1, "the project the coder is asked to change, when the account may write there"),
     ("vaf/tools/coder.py", "CodingAgentTool.run"): (1, "a line of the coder's debug log"),
-    ("vaf/tools/context_tools.py", "_current_store"): (1, _STORE),
     ("vaf/tools/document_viewer.py", "_path_from_string"): (1, _EMPTY_PATH),
     ("vaf/tools/download_file.py", "DownloadFileTool.run"):
         (1, "a placeholder for no target; the chat's workspace replaces it before any use"),

@@ -2300,10 +2300,10 @@ class Agent:
         # Initialize Workspace Manager (CWD Awareness)
         self.workspace = WorkspaceManager()
         
-        # Initialize Main Persistence (creates .vaf/main/ structure)
-        # Use current working directory for persistence (project-local)
+        # The working memory of a turn without a chat; loading a chat re-points it
+        # (_bind_session_persistence).
         try:
-            self.main_persistence = MainPersistenceManager(os.getcwd())
+            self.main_persistence = MainPersistenceManager()
         except Exception as e:
             # Fallback if filesystem is read-only or error occurs
             if self.verbose:
@@ -6893,7 +6893,7 @@ class Agent:
         try:
             from vaf.core.main_persistence import MainPersistenceManager
             self.main_persistence = MainPersistenceManager(
-                os.getcwd(), session_id=session_id, conversation=conversation)
+                session_id=session_id, conversation=conversation)
             if getattr(self, "prompt_manager", None) is not None:
                 self.prompt_manager.mpm = self.main_persistence
         except Exception:

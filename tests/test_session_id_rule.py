@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 import vaf.core.config as cfg
+from vaf.core import main_persistence
 from vaf.core.main_persistence import MainPersistenceManager
 from vaf.core.session import (
     SESSION_COLOURS,
@@ -74,8 +75,8 @@ def _old_safe_session_dir(session_id: str) -> str:
     return safe[:128]
 
 
-def _store(base, session_id):
-    return MainPersistenceManager(str(base), session_id=session_id)
+def _store(session_id):
+    return MainPersistenceManager(session_id=session_id)
 
 
 def _random_ids(n=3000, seed=7):
@@ -93,15 +94,15 @@ def _random_ids(n=3000, seed=7):
     "red654321.", "red654321_", "-red654321", "red654321ä", " red654321",
     ".red654321", "red654321 ",
 ])
-def test_a_variant_of_a_chat_id_gets_its_own_store(tmp_path, variant):
-    assert _store(tmp_path, variant).context_dir != _store(tmp_path, "red654321").context_dir
+def test_a_variant_of_a_chat_id_gets_its_own_store(variant):
+    assert _store(variant).context_dir != _store("red654321").context_dir
 
 
 def test_two_accounts_whatsapp_chats_with_one_contact_get_two_stores(tmp_path):
     """Two accounts named "anna m" and "anna_m" writing to the same contact: the server
     mints both ids, and the old mapping put them into one folder."""
-    a = _store(tmp_path, "whatsapp_anna m_4915112345678")
-    b = _store(tmp_path, "whatsapp_anna_m_4915112345678")
+    a = _store("whatsapp_anna m_4915112345678")
+    b = _store("whatsapp_anna_m_4915112345678")
     assert a.context_dir != b.context_dir
 
 
@@ -126,11 +127,11 @@ def test_a_plain_id_keeps_its_folder_and_every_other_id_is_hashed():
 
 
 def test_an_old_store_is_read_in_place(tmp_path):
-    folder = tmp_path / ".vaf" / "main" / "sessions" / "telegram_123456789"
+    folder = main_persistence.store_dir() / "sessions" / "telegram_123456789"
     folder.mkdir(parents=True)
     (folder / "working_memory.json").write_bytes(
         b'{"notes": ["OLD-LAYOUT-NOTE"], "plan": [], "tasks": []}')
-    mpm = _store(tmp_path, "telegram_123456789")
+    mpm = _store("telegram_123456789")
     assert Path(mpm.context_dir) == folder
     assert "OLD-LAYOUT-NOTE" in str(mpm.get_working_memory()["notes"])
 
@@ -144,17 +145,17 @@ def test_a_hashed_name_is_never_a_plain_id():
 
 
 def test_the_store_keeps_the_id_exactly_as_given(tmp_path):
-    assert _store(tmp_path, " red654321").session_id == " red654321"
-    assert _store(tmp_path, " red654321").context_dir != _store(tmp_path, "red654321").context_dir
-    assert _store(tmp_path, "   ").session_id is None
-    assert Path(_store(tmp_path, "   ").context_dir) == tmp_path / ".vaf" / "main"
+    assert _store(" red654321").session_id == " red654321"
+    assert _store(" red654321").context_dir != _store("red654321").context_dir
+    assert _store("   ").session_id is None
+    assert _store("   ").context_dir.parent == main_persistence.store_dir() / "folders"
 
 
 # ── an agent room's conversation store keeps its key as its folder name ───────────────────
 
 def test_a_room_conversation_store_is_named_by_its_key_and_the_collector_reads_it(
         tmp_path, monkeypatch):
-    """A room's working memory lives under `.vaf/main/conversations/<room>.p-<hex>/`, and the
+    """A room's working memory lives under `~/.vaf/main/conversations/<room>.p-<hex>/`, and the
     collector reads that folder name back as the conversation key to ask whether the room is
     still open. A key the mapping rewrote would name no room, and the open room's store would
     be swept after 48 hours."""
@@ -178,7 +179,7 @@ def test_a_room_conversation_store_is_named_by_its_key_and_the_collector_reads_i
     open_id, gone_id = new_room_id(), new_room_id()
     Room.create(kind="round", owner_scope=OWNER, base=rooms, room_id=open_id)
     stores = {
-        rid: MainPersistenceManager(str(tmp_path), conversation=conversation_key(
+        rid: MainPersistenceManager(conversation=conversation_key(
             rid, derive_peer_id(f"agent:{OWNER}", rid)))
         for rid in (open_id, gone_id)
     }
@@ -345,7 +346,7 @@ def test_bob_cannot_reach_the_owners_working_memory_through_a_variant_id(tmp_pat
     monkeypatch.setattr(ws, "session_mgr", sm)
     monkeypatch.setattr(ws, "manager", _Connection(BOB, "user"))
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: ADMIN)
-    _store(tmp_path, "red654321").update_working_memory(add_notes=["OWNER-SECRET-NOTE"])
+    _store("red654321").update_working_memory(add_notes=["OWNER-SECRET-NOTE"])
 
     # Today: Bob cannot start the variant at all.
     assert ws._ws_session_owner_ok(None, "red654321.", allow_missing=True)[0] is False
@@ -356,11 +357,11 @@ def test_bob_cannot_reach_the_owners_working_memory_through_a_variant_id(tmp_pat
     sm.save(planted)
     assert ws._ws_session_owner_ok(None, "red654321.", allow_missing=True)[0] is True
     # ... and reaches only its own working memory, in both directions.
-    bobs = _store(tmp_path, "red654321.")
+    bobs = _store("red654321.")
     assert "OWNER-SECRET-NOTE" not in str(bobs.get_working_memory())
     bobs.update_working_memory(add_notes=["BOB-PLANTED"])
-    assert "BOB-PLANTED" not in str(_store(tmp_path, "red654321").get_working_memory())
-    assert "OWNER-SECRET-NOTE" in str(_store(tmp_path, "red654321").get_working_memory())
+    assert "BOB-PLANTED" not in str(_store("red654321").get_working_memory())
+    assert "OWNER-SECRET-NOTE" in str(_store("red654321").get_working_memory())
 
 
 # ── one default-chat recipe, one colour list ───────────────────────────────────────────────

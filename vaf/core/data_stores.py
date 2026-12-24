@@ -60,13 +60,11 @@ What is not a file: Postgres, the Docker volumes of the sandbox environments and
 personal browsers, and OS keyring entries. ``EXTERNAL`` names them; the backup engine
 reads each with its own tool.
 
-NAMED BOUNDARY: the working memory under the launch directory (``<cwd>/.vaf/main``) is
-per-session scratch state that the garbage collector removes by age; it is not a root
-here. Neither is the desktop window's browser storage (``.vaf_webview`` beside the code,
-vaf/harness/desktop_window.py): the window's size and the web login, which signing in again
-recreates. The list itself is not on the facade: the stores are VAF's own; an embedder's
-application keeps its own, and no embedder has asked for a shared registry. One question
-over it is: `is_vaf_state` (``vaf.is_vaf_state``), which every surface that writes a file on
+NAMED BOUNDARY: the desktop window's browser storage (``.vaf_webview`` beside the code,
+vaf/harness/desktop_window.py) is not a root here: the window's size and the web login, which
+signing in again recreates. The list itself is not on the facade: the stores are VAF's own;
+an embedder's application keeps its own, and no embedder has asked for a shared registry. One
+question over it is: `is_vaf_state` (``vaf.is_vaf_state``), which every surface that writes a file on
 someone else's behalf asks before it writes, VAF's file tools first among them. A
 third-party write tool needs the same answer and had nothing to ask.
 """
@@ -196,7 +194,12 @@ STORES: Tuple[Store, ...] = (
     _s("vaf", "node", INSTALL, "install.sh",
        "the portable Node.js when the system has none (vaf/core/node_runtime.py)"),
     _s("vaf", "logs", LOG, "vaf/main.py", harden=True),
-    _s("vaf", "main", RUNTIME, "vaf/core/main_persistence.py", "working memory of a launch from HOME"),
+    # The files directly in it are an earlier layout's; nothing reads them, and they are
+    # working memory all the same.
+    _s("vaf", "main", RUNTIME, "vaf/core/main_persistence.py",
+       "the working memory of the chats, the agent rooms and the start folders",
+       sealed=("main/*.json", "main/*.md", "main/sessions/*/*", "main/conversations/*/*",
+               "main/folders/*/*")),
     _s("vaf", "backup_schedule.json", RUNTIME, "vaf/core/backup_schedule.py",
        "when the scheduled backup last ran, and its last error"),
     _s("vaf", "update_cache.json", RUNTIME, "vaf/core/update_check.py"),
@@ -284,22 +287,11 @@ def roots() -> Dict[str, Path]:
     }
 
 
-# The working memory of a launch (vaf/core/main_persistence.py): under the launch directory,
-# so not a root (the named boundary above), and written through the encrypted seam all the same.
-LAUNCH_MEMORY_GLOBS = ("*.json", "*.md", "sessions/*/*", "conversations/*/*")
-
-
-def sealed_trees(*, with_launch_dir: bool = False) -> Dict[str, Tuple[Path, Tuple[str, ...]]]:
+def sealed_trees() -> Dict[str, Tuple[Path, Tuple[str, ...]]]:
     """Every store written through the encrypted seam: its entry name -> (its root, the
-    globs relative to that root). The at-rest sweep and the key probe read this one list;
-    ``with_launch_dir`` adds the working memory under the current directory as
-    ``main_context``, which the sweep encrypts and the key probe leaves out (its folder may
-    hold another installation's ciphertext; vaf/core/data_files.py says why)."""
+    globs relative to that root). The at-rest sweep and the key probe read this one list."""
     named = roots()
-    trees = {s.pattern: (named[s.root], s.sealed) for s in STORES if s.sealed}
-    if with_launch_dir:
-        trees["main_context"] = (Path.cwd() / ".vaf" / "main", LAUNCH_MEMORY_GLOBS)
-    return trees
+    return {s.pattern: (named[s.root], s.sealed) for s in STORES if s.sealed}
 
 
 def hardened_dirs() -> Dict[str, Path]:

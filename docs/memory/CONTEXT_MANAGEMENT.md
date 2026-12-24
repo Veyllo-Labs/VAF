@@ -246,7 +246,7 @@ In addition to the RAM-based context above, VAF now employs a **Persistent Hybri
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│              PERSISTENT LAYER (.vaf/main/)                  │
+│        PERSISTENT LAYER (~/.vaf/main/, per chat)            │
 ├─────────────────────────────────────────────────────────────┤
 │  ├─ user_intent.md           (The "North Star")             │
 │  ├─ team_state.json          (Orchestration Status)         │
@@ -273,8 +273,8 @@ In addition to the RAM-based context above, VAF now employs a **Persistent Hybri
 VAF is now **CWD-Aware** (Current Working Directory). It understands the difference between "Scaffolding" (New Project) and "Engineering" (Existing Project).
 
 **`WorkspaceManager` Logic:**
-1. **Detection**: Scans for `.git`, `.vaf`, `package.json`, etc.
-2. **Anchor**: If inside a project, VAF anchors the Coder Agent to the current directory.
+1. **Detection**: Scans for `.git`, `.vaf`, `package.json`, etc. A project's own `.vaf` (its tasks and notes) counts; VAF's own `~/.vaf` does not, so a plain folder below the home folder is no part of a project called after the home folder.
+2. **Anchor**: The Coder Agent works in the current directory when the account may use it and it can be written to, with or without a project marker ([CODER_ARCHITECTURE.md](../agents/CODER_ARCHITECTURE.md)).
 3. **Scaffold**: If the user asks to "create a new project", VAF breaks out to `~/Documents/VAF_Projects/`.
 4. **Application directory**: When the process runs from the application directory, the system prompt shows a neutral workspace label instead of the path so the agent does not use that directory for file operations.
 

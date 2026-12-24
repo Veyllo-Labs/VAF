@@ -393,10 +393,10 @@ def test_a_room_store_that_cannot_open_leaves_no_store_and_no_turn(world, monkey
     assert agent.main_persistence.session_id == OWNER_SESSION
     real_init = mp.MainPersistenceManager.__init__
 
-    def _no_room_store(self, base_dir, session_id=None, *, conversation=None):
+    def _no_room_store(self, *, session_id=None, conversation=None):
         if conversation:
             raise OSError("no space left on device")
-        real_init(self, base_dir, session_id=session_id, conversation=conversation)
+        real_init(self, session_id=session_id, conversation=conversation)
 
     monkeypatch.setattr(mp.MainPersistenceManager, "__init__", _no_room_store)
     with pytest.raises(RuntimeError):
@@ -460,7 +460,7 @@ def test_end_turn_clears_what_gates_and_routes(world):
     bind_turn(agent, TurnBinding(identity=OWNER, source="web", conversation="room-x.p-abc"))
     end_turn(agent)
     assert get_current_conversation_id() is None
-    assert MainPersistenceManager.for_current_context(str(world.tmp)).conversation is None
+    assert MainPersistenceManager.for_current_context().conversation is None
     bind_turn(agent, TurnBinding(
         identity=BOB, source="whatsapp", session_id=BOB_SESSION, room_id="room-r",
         allowed_tools={"contact_history"}, front_office=True,
@@ -508,9 +508,9 @@ def test_old_conversation_stores_are_collected_like_chats(world):
     from vaf.core.garbage_collector import GarbageCollector
     from vaf.core.main_persistence import MainPersistenceManager
     from vaf.core.subagent_ipc import set_current_conversation_id
-    old_room = MainPersistenceManager(str(world.tmp), conversation="room-old.p-0123456789")
-    live_room = MainPersistenceManager(str(world.tmp), conversation="room-live.p-0123456789")
-    old_chat = MainPersistenceManager(str(world.tmp), session_id="web-old-chat")
+    old_room = MainPersistenceManager(conversation="room-old.p-0123456789")
+    live_room = MainPersistenceManager(conversation="room-live.p-0123456789")
+    old_chat = MainPersistenceManager(session_id="web-old-chat")
     stale = _time.time() - 10 * 86400
     for store in (old_room, live_room, old_chat):
         for f in store.context_dir.rglob("*"):

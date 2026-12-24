@@ -229,10 +229,6 @@ def test_a_chat_turn_beside_a_thinking_run_is_routed_and_prompted_as_a_chat(park
     from vaf.core.main_persistence import MainPersistenceManager
     from vaf.tools.context_tools import UpdateIntentTool
 
-    base = parked["dir"] / "work"
-    base.mkdir()
-    # The store lives under the process's working folder, never a folder from the arguments.
-    monkeypatch.chdir(base)
     slot, t = _start_run(SCOPE_A, "runA0001")
 
     def _chat_turn():
@@ -243,7 +239,7 @@ def test_a_chat_turn_beside_a_thinking_run_is_routed_and_prompted_as_a_chat(park
             "model": _resolve(),
             "emit": agent_mod._emit_to_web_ui(),
             "intent_reply": reply,
-            "intent": MainPersistenceManager(str(base), session_id="green123456").get_user_intent(),
+            "intent": MainPersistenceManager(session_id="green123456").get_user_intent(),
             "child_env": _spawn_env(parked, "chat"),
         }
 
@@ -400,9 +396,6 @@ def test_update_intent_is_a_no_op_only_inside_a_run(iso, monkeypatch):
     from vaf.core.main_persistence import MainPersistenceManager
     from vaf.tools.context_tools import UpdateIntentTool
 
-    base = iso["dir"] / "work"
-    base.mkdir()
-    monkeypatch.chdir(base)
     monkeypatch.setenv("VAF_THINKING_MODE", "1")
 
     def _write(intent):
@@ -410,9 +403,9 @@ def test_update_intent_is_a_no_op_only_inside_a_run(iso, monkeypatch):
         return UpdateIntentTool().run(intent=intent)
 
     assert "intent not changed" not in contextvars.copy_context().run(_write, "Outside")
-    assert MainPersistenceManager(str(base), session_id="green123456").get_user_intent() == "Outside"
+    assert MainPersistenceManager(session_id="green123456").get_user_intent() == "Outside"
     assert "intent not changed" in _in_run(lambda: _write("Inside"))
-    assert MainPersistenceManager(str(base), session_id="green123456").get_user_intent() == "Outside"
+    assert MainPersistenceManager(session_id="green123456").get_user_intent() == "Outside"
 
 
 def test_the_working_memory_mirror_runs_only_inside_a_run(iso, monkeypatch):
@@ -423,9 +416,6 @@ def test_the_working_memory_mirror_runs_only_inside_a_run(iso, monkeypatch):
     mirrored = []
     monkeypatch.setattr(tw, "mirror_working_memory_snapshot",
                         lambda scope, snap: mirrored.append(scope))
-    base = iso["dir"] / "work"
-    base.mkdir()
-    monkeypatch.chdir(base)
     monkeypatch.setenv("VAF_THINKING_MODE", "1")
 
     def _note(text):

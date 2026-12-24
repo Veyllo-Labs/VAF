@@ -143,7 +143,7 @@ class SystemPromptManager:
         # A turn in a conversation of its own (an agent room's) names that conversation
         # instead; the same rule the working-memory tools write with.
         try:
-            self.mpm = MainPersistenceManager.for_current_context(os.getcwd())
+            self.mpm = MainPersistenceManager.for_current_context()
         except Exception:
             self.mpm = None
         

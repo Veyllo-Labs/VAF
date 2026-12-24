@@ -9,11 +9,10 @@ Two properties this endpoint got wrong and now enforces, both worth stating
 because they look like details and are not:
 
 **It answers for the session the caller names, and for nothing else.** The
-working memory is stored per session (`.vaf/main/sessions/<id>/`) with a legacy
-shared directory as the fallback for lanes that have no session - scheduled
-automations declare exactly that. Resolving the session from process state
-inside an HTTP request always found "no session", so the panel served that shared
-directory: a chat displayed a scheduled automation's goal beside an unrelated
+working memory is stored per session (`~/.vaf/main/sessions/<id>/`), and lanes that
+have no session share one store per start folder - scheduled automations declare
+exactly that. Resolving the session from process state inside an HTTP request
+always found "no session", so the panel served that shared store: a chat displayed a scheduled automation's goal beside an unrelated
 lane's plan. A request-scoped view must be built from the request, never from
 whatever the process last did.
 
@@ -27,7 +26,6 @@ same one the WebSocket commands use.
 """
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -48,8 +46,8 @@ def get_brain(
     """Working memory, intent and team state of ONE chat.
 
     `session_id` is required in practice: without it there is no chat to answer
-    for, and the legacy shared store is never served here - it holds the
-    leftovers of every session-less lane and belongs to no chat on screen.
+    for, and the store of the lanes without one is never served here: it belongs
+    to no chat on screen.
     """
     if not session_id:
         return dict(_EMPTY)
@@ -67,7 +65,7 @@ def get_brain(
 
     try:
         from vaf.core.main_persistence import MainPersistenceManager
-        mpm = MainPersistenceManager(os.getcwd(), session_id=session_id)
+        mpm = MainPersistenceManager(session_id=session_id)
 
         intent = mpm.get_user_intent() or ""
         memory = mpm.get_working_memory()

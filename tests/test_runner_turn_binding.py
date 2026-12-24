@@ -177,7 +177,7 @@ def world(monkeypatch, tmp_path):
     _seed(OWNER_SESSION, scope=OWNER_SCOPE, username="ownerq7",
           messages=[("user", "OWNER7QHIST Kuendige den Handyvertrag"), ("assistant", "Erledigt.")],
           runtime_state=_context_runtime_state("OWNER7QSUMMARY"), project_path=str(proj))
-    MainPersistenceManager(str(tmp_path), session_id=OWNER_SESSION).update_working_memory(
+    MainPersistenceManager(session_id=OWNER_SESSION).update_working_memory(
         add_notes=["OWNER7QNOTE the contract ends in March"])
     _seed(BOB_SESSION, scope=BOB_SCOPE, username="bobq7",
           messages=[("user", "BOB7QHIST Wie ist das Wetter?"), ("assistant", "Sonnig.")])
@@ -311,7 +311,7 @@ def test_room_working_memory_is_per_room_and_account(world):
     chat = _queue_turn(agent, _task(OWNER_SESSION, OWNER, "Wann endet der Vertrag?"))
     assert "OWNER7QNOTE" in "\n".join(chat.texts)
     assert note not in "\n".join(chat.texts), "the room's note reached the owner's chat"
-    shared = MainPersistenceManager(str(world.tmp), session_id=None).get_working_memory()
+    shared = MainPersistenceManager(session_id=None).get_working_memory()
     assert note not in json.dumps(shared), (
         "the room's note went to the store every sessionless lane reads")
 
@@ -362,8 +362,8 @@ def test_another_account_cannot_open_a_room_store_as_a_chat(world):
     assert note in "\n".join(owners.texts)
     assert "BOB7QPLANTED" not in "\n".join(owners.texts), (
         "a note written in a chat named after the room key reached the room's turn")
-    room_store = MainPersistenceManager(str(world.tmp), conversation=key)
-    chat_store = MainPersistenceManager(str(world.tmp), session_id=key)
+    room_store = MainPersistenceManager(conversation=key)
+    chat_store = MainPersistenceManager(session_id=key)
     assert room_store.context_dir != chat_store.context_dir
 
 
@@ -1176,7 +1176,7 @@ def test_an_open_rooms_working_memory_outlives_a_quiet_weekend(world):
 
     def _store(room_id, scope=OWNER_SCOPE):
         peer = derive_peer_id(participant_key("agent", scope), room_id)
-        return MainPersistenceManager(str(world.tmp), conversation=f"{room_id}.{peer}")
+        return MainPersistenceManager(conversation=f"{room_id}.{peer}")
 
     closing = Room.create(kind="round", owner_scope=OWNER_SCOPE, base=world.rooms,
                           room_id="room-closing")

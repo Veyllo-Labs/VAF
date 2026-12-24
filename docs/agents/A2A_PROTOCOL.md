@@ -1310,7 +1310,7 @@ whose room it is and to a conversation of its own, keyed per room AND per accoun
 (`<room_id>.<peer_id>`, the agent's own handle in the room): it starts empty every turn and
 loads no chat, and the chat this worker served last is rebuilt from its store at its next
 turn. Its working memory is kept under that key, in a folder of its own beside the chats'
-(`.vaf/main/conversations/`, `MainPersistenceManager(conversation=)`): the key is visible to the
+(`~/.vaf/main/conversations/`, `MainPersistenceManager(conversation=)`): the key is visible to the
 room's members and a web chat names its own id, so under the chats' folder another account could
 have opened the room's notes as a chat. A note the agent writes in one room is there at its next
 turn in that room and in no other room, no other account's agent in the same room, and no chat.

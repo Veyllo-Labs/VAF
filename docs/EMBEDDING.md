@@ -365,6 +365,10 @@ working memory - with a machine-held key, and keeps the key out of
 exactly as the memory key always did, and the agent keeps running unattended
 after a reboot because no human has to supply anything.
 
+The working memory (goal, plan, tasks, notes) lies in `~/.vaf/main`, never in the folder
+your program runs in: one store per chat, and for an agent without a stored chat one per
+start folder.
+
 You choose per deployment with `file_encryption_enabled`:
 
 ```python
@@ -4407,7 +4411,7 @@ session-scoped state from a thread you own declares it with
 `vaf.set_current_session_id`; for a one-off session-scoped call from a borrowed
 thread use the `vaf.session_context(sid)` context manager, which restores the
 thread's context exactly as it was. Skipping this quietly routes session-scoped
-writes into the legacy global store - VAF's own terminal app shipped that bug, and
+writes into the store of the start folder, which every agent without a chat shares - VAF's own terminal app shipped that bug, and
 the facade's own `run()` had it from a worker thread.
 
 If your front end renders one bubble per exchange, declare the TURN as well

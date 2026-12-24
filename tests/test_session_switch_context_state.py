@@ -280,7 +280,7 @@ def test_the_loaders_system_message_is_built_for_the_new_chat(make_agent):
     _seed(OTHER_NEW_SESSION, scope=OTHER_SCOPE)
     owner_ws = get_session_workspace_dir(OWNER_SESSION, create=True, user_scope_id=OWNER_SCOPE)
     other_ws = get_session_workspace_dir(OTHER_NEW_SESSION, create=True, user_scope_id=OTHER_SCOPE)
-    MainPersistenceManager(str(Path.cwd()), session_id=OWNER_SESSION).update_working_memory(
+    MainPersistenceManager(session_id=OWNER_SESSION).update_working_memory(
         add_notes=[OWNER_NOTE])
     agent = make_agent()
     agent.load_session_context(OWNER_SESSION)

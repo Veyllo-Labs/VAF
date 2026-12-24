@@ -25,14 +25,11 @@ def _current_store() -> MainPersistenceManager:
     for_current_context`, the rule the system prompt reads with), so a note goes where the
     next prompt looks and never into the shared global store by accident. Sub-agents inherit
     the parent's chat via VAF_SESSION_ID, or its room conversation via VAF_CONVERSATION_ID.
-    Neither -> legacy global .vaf/main/.
+    Neither -> the store of the folder VAF was started in.
 
-    Under the process's working folder, the folder every reader of the store uses (the
-    system prompt, the agent, the brain routes), never a folder from the call's arguments: a
-    model-written ``base_dir`` reached no reader and let one account write the store files
-    into another account's project."""
-    import os
-    return MainPersistenceManager.for_current_context(os.getcwd())
+    Where the stores lie is `main_persistence.store_dir`'s answer and no caller's, so a
+    folder in the call's arguments (a model once wrote ``base_dir``) reaches nothing."""
+    return MainPersistenceManager.for_current_context()
 
 class UpdateIntentTool(BaseTool):
     """

@@ -98,14 +98,9 @@ def _encrypted_files_exist() -> bool:
     a machine whose only ciphertext was an archived chat, a room or a word list
     looked like a fresh install, and a key would have been minted over it.
 
-    Deliberately NOT the working memory under the launch directory, which the
-    sweep does encrypt: that folder belongs to wherever VAF was started from, and
-    ciphertext there can be another installation's (a project folder carried over,
-    a checkout shared between homes). Counting it refused this installation its
-    own key, and every chat it then tried to save failed; measured on a checkout
-    whose `.vaf/main` held another home's sealed working memory. What the refusal
-    protects there is per-session scratch state the garbage collector removes by
-    age anyway.
+    Only stores of this installation are in that list, never a folder VAF was started in:
+    ciphertext there can be another installation's (a checkout shared between homes), and
+    counting it would refuse this one its own key.
 
     A failure to list the stores propagates: read as "nothing there", it would let
     `_key` mint a key over ciphertext that exists.

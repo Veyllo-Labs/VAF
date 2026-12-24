@@ -503,6 +503,21 @@ def _isolated_data_keyring(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_working_memory(tmp_path_factory):
+    """The agent's working memory per TEST. It lies in the home (`~/.vaf/main`), which the
+    suite shares, so two tests with the same chat id would read each other's plan and tasks.
+    The folder is only made by the first store a test opens. Its own patcher: a test that
+    calls `monkeypatch.undo()` keeps it."""
+    from uuid import uuid4
+
+    from vaf.core import main_persistence
+    folder = tmp_path_factory.getbasetemp() / "working-memory" / uuid4().hex
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(main_persistence, "store_dir", lambda: folder)
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _no_remembered_vllm_start():
     """No test sees a vLLM start failure another test left in the process.
 

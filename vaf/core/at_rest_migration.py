@@ -111,15 +111,12 @@ def run_once(*, force: bool = False) -> Dict[str, object]:
     vaf_dir = Path(Platform.vaf_dir())
 
     # The stores and their files come from the one list (vaf/core/data_stores.py, `sealed`),
-    # which the key probe in data_files reads as well, the working memory of this launch
-    # (`main_context`, under the launch directory) included.
-    sealed = data_stores.sealed_trees()
-    trees = data_stores.sealed_trees(with_launch_dir=True)
+    # which the key probe in data_files reads as well.
+    trees = data_stores.sealed_trees()
 
     # Modes first: they apply whether or not encryption is on, and they are the
     # only protection a second local account ever sees.
-    entries = [root / name for name, (root, _patterns) in sealed.items()]
-    for directory in entries + [trees["main_context"][0]]:
+    for directory in [root / name for name, (root, _patterns) in trees.items()]:
         if directory.is_dir():
             harden_dir(directory)
 

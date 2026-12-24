@@ -12,14 +12,7 @@ from vaf.core.main_persistence import MainPersistenceManager  # noqa: E402
 
 
 def _mgr(tmp_path):
-    return MainPersistenceManager(str(tmp_path), session_id="t")
-
-
-@pytest.fixture(autouse=True)
-def _in_tmp(tmp_path, monkeypatch):
-    """The tools keep their store under the process's working folder (never a folder from the
-    call's arguments), so each test runs in its own."""
-    monkeypatch.chdir(tmp_path)
+    return MainPersistenceManager(session_id="t")
 
 
 # ── Plan-without-tasks reminder: steps belong in tasks, so a plan with no tasks is flagged ─────────

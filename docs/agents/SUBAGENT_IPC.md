@@ -341,7 +341,7 @@ Guarded by `tests/test_subagent_fanout.py`.
 
 ### Team State Synchronization
 
-In addition to the IPC queue, Sub-Agents synchronize their status with the **Main Persistence Layer** (`{current_working_directory}/.vaf/main/team_state.json`). This ensures the Main Agent's "brain" (System Prompt) is always aware of the team's status, even if the IPC message hasn't been processed yet.
+In addition to the IPC queue, Sub-Agents synchronize their status with the **Main Persistence Layer** (`team_state.json` in the chat's folder below `~/.vaf/main/`). This ensures the Main Agent's "brain" (System Prompt) is always aware of the team's status, even if the IPC message hasn't been processed yet.
 
 **Synchronization Bridge:**
 1. IPC receives result.

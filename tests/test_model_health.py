@@ -359,7 +359,7 @@ def test_long_replies_that_only_open_alike_are_no_repeat():
 def stores(tmp_path, monkeypatch):
     from vaf.core.main_persistence import MainPersistenceManager
     monkeypatch.chdir(tmp_path)
-    return lambda sid: MainPersistenceManager(str(tmp_path), session_id=sid)
+    return lambda sid: MainPersistenceManager(session_id=sid)
 
 
 def test_ledger_is_per_session(stores):

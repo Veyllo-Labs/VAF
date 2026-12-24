@@ -36,9 +36,8 @@ class WorkspaceManager:
         
         # Traverse up to root
         for _ in range(10): # Max depth 10
-            for marker in self.PROJECT_MARKERS:
-                if (current / marker).exists():
-                    return current
+            if self._has_marker(current):
+                return current
             
             if current.parent == current: # Hit filesystem root
                 break
@@ -48,11 +47,16 @@ class WorkspaceManager:
 
     def is_project_root(self, path: str) -> bool:
         """Check if a specific path is a project root."""
-        p = Path(path).resolve()
-        for marker in self.PROJECT_MARKERS:
-            if (p / marker).exists():
-                return True
-        return False
+        return self._has_marker(Path(path).resolve())
+
+    @classmethod
+    def _has_marker(cls, folder: Path) -> bool:
+        """Whether a project marker lies in `folder`. VAF's own ``~/.vaf`` is none: it would
+        make the home folder the project of every plain folder below it."""
+        from vaf.core.data_stores import is_vaf_state
+        return any((folder / marker).exists()
+                   and not (marker == ".vaf" and is_vaf_state(folder / marker))
+                   for marker in cls.PROJECT_MARKERS)
 
     def get_cwd(self) -> str:
         """Get current working directory."""

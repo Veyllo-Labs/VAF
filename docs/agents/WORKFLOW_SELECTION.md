@@ -644,7 +644,7 @@ Workflows are discovered at runtime via `list_templates()`. Adding a new workflo
 
 After `execute_workflow` is called and a workflow begins execution, VAF applies an **Intent Lock**:
 
-1. **Snapshot:** The original user prompt is saved to `.vaf/main/user_intent.md`.
+1. **Snapshot:** The original user prompt is saved to `user_intent.md` in the chat's folder below `~/.vaf/main/`.
 2. **Guidance:** This "North Star" is injected into every step of the workflow.
 3. **Drift Prevention:** Even if a sub-agent reports "Task Done", the main agent remembers *why* the task was started.
 

@@ -15,7 +15,7 @@ from vaf.core.main_persistence import (
 
 
 def _mgr(tmp_path) -> MainPersistenceManager:
-    return MainPersistenceManager(base_dir=str(tmp_path), session_id="s1")
+    return MainPersistenceManager(session_id="s1")
 
 
 def test_running_then_done_label_and_timestamp(tmp_path):

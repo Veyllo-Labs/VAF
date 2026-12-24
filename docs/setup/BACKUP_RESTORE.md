@@ -62,9 +62,8 @@ relay instance without its secret: `vaf doctor` reports it. The files kept for a
 that was away (`~/.vaf/app_link_spool`, runtime data) are not in the backup: after a restore
 those messages reach the app as their text with the `[File: <name>]` line.
 
-**Named boundary:** the working memory under the launch directory
-(`<cwd>/.vaf/main`) is per-session scratch state that the garbage collector
-removes by age; it is not a root.
+**Named boundary:** the working memory (`~/.vaf/main`: the agent's goal, plan, tasks and
+notes per chat) is scratch state, runtime data like the queue, and is not backed up.
 
 ## The recovery key
 

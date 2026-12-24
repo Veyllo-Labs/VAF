@@ -12,10 +12,13 @@ Runs as a daemon thread every gc_interval_hours (default 12).
 - Temp files: deletes by mtime (older than gc_max_age_hours).
 - Cache dir: deletes by mtime. Thinking sessions: deleted by thinking_gc_hours.
 - Thinking run logs (thinking_mode_logs/**/*.json): deleted by mtime (gc_max_age_hours).
-- Session context dirs (.vaf/main/sessions/<id>/, and .vaf/main/conversations/<key>/ for an
+- Session context dirs (~/.vaf/main/sessions/<id>/, and ~/.vaf/main/conversations/<key>/ for an
   agent room's turn): one accumulates per chat and per room and account; deleted by the
   newest-file mtime (gc_max_age_hours), skipping the currently-live one. A room's store is
   kept while its room exists and is not closed, and ages out like a chat's after that.
+  NAMED BOUNDARY: ~/.vaf/main/folders/ is never collected. It holds one small store per folder
+  an agent without a chat was started in, and an age limit would empty the memory of an
+  application's agent that is asked once a week.
 Controlled via config: gc_enabled, gc_interval_hours, gc_max_age_hours, thinking_gc_hours,
 security_log_retention_days.
 """
@@ -270,34 +273,33 @@ class GarbageCollector:
         except PermissionError:
             stats["errors"] += 1
 
-    # -- Per-session main-agent context dirs (.vaf/main/sessions/<id>/) -------
+    # -- Per-session main-agent context dirs (~/.vaf/main/sessions/<id>/) -----
 
     def _clean_old_session_persistence(self, cutoff: datetime, stats: Dict[str, int]) -> None:
-        """Delete per-session main-agent context dirs (`.vaf/main/sessions/<id>/`, and the
-        conversations of their own an agent room's turn keeps, `.vaf/main/conversations/<key>/`)
+        """Delete per-session main-agent context dirs (`~/.vaf/main/sessions/<id>/`, and
+        the conversations of their own an agent room's turn keeps, `~/.vaf/main/conversations/<key>/`)
         whose newest file is older than cutoff. One accumulates per chat and per room and
         account. Uses the NEWEST file mtime (not the directory mtime, which a file rewrite does
         not bump) so an actively-updated store is never deleted, and skips the currently-live
         one as a second safeguard.
         """
         try:
-            from vaf.core.main_persistence import (CONVERSATIONS_DIR, MAIN_CONTEXT_DIR,
-                                                   MainPersistenceManager)
+            from vaf.core.main_persistence import (CONVERSATIONS_DIR, SESSIONS_DIR,
+                                                   MainPersistenceManager, store_dir)
             from vaf.core.subagent_ipc import get_current_conversation_id, get_current_session_id
-            live = {"sessions": get_current_session_id(),
+            live = {SESSIONS_DIR: get_current_session_id(),
                     CONVERSATIONS_DIR: get_current_conversation_id()}
         except Exception:
             return
         for folder, live_key in live.items():
-            sessions_dir = Path.cwd() / MAIN_CONTEXT_DIR / folder
+            sessions_dir = store_dir() / folder
             if not sessions_dir.exists():
                 continue
             active_name = MainPersistenceManager._safe_session_dir(live_key) if live_key else None
             # A room's working memory is the room's while the room is open, however long it
             # has been quiet: an idle weekend must not cost an open room its tasks and notes.
             # Only once its room is closed or gone does it age out like a chat's store.
-            # Decided here, where the store lives: a room can be deleted from a terminal
-            # (`vaf a2a`) whose working directory holds no such store.
+            # Decided here, not where a room is deleted: that can be a terminal (`vaf a2a`).
             keep = _room_still_open if folder == CONVERSATIONS_DIR else None
             self._clean_context_dirs(sessions_dir, active_name, cutoff, stats, keep=keep)
 

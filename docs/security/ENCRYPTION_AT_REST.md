@@ -48,14 +48,9 @@ Manager is always reachable. On **Linux and macOS** the key stays a `0600` file:
 binds a Keychain item to the requesting binary, so an interpreter upgrade
 re-prompts or refuses).
 
-**Out-of-profile files are the Windows gap that remains.** The per-chat working
-memory lives under the directory VAF was started from (`<cwd>/.vaf/main`), and
-when that is outside your profile (`C:\VAF`, `D:\VAF`) its ACL does not cover it:
-other local accounts can read it there. Its files are encrypted like the chats,
-so what they see is ciphertext and file names. The compose password file used to
-be the second such path, `<checkout>/.env`; it is `~/.vaf/compose.env` now, inside
-the profile, and an older `.env` loses its `REDIS_PASSWORD` line at the next stack
-start (`compose_env_file` in `vaf/core/service_stack.py`).
+The compose password file is inside the profile too: `~/.vaf/compose.env`. It used
+to be `<checkout>/.env`, and an older `.env` loses its `REDIS_PASSWORD` line at the
+next stack start (`compose_env_file` in `vaf/core/service_stack.py`).
 
 ## Where the keys live
 
@@ -219,7 +214,7 @@ reason to skip the backup - losing the keys is the unrecoverable direction.
 | Context archives (pre-compression snapshots) | `~/.vaf/context_archive/` | AES-256-GCM |
 | Handoff bundles | `~/.vaf/handoff_bundles/<scope>/` | AES-256-GCM |
 | Sub-agent queue and task payloads | `~/.vaf/subagent_queue/` | AES-256-GCM |
-| Working memory, user intent, team state | `<cwd>/.vaf/main/` | AES-256-GCM |
+| Working memory, user intent, team state | `~/.vaf/main/` | AES-256-GCM |
 | Browser sessions (live site cookies, auth tokens) | `~/.vaf/browser_sessions/<scope>/` | AES-256-GCM; the agent lane stages a decrypted 0600 temp beside the store for the duration of a run (browser_use reads and auto-saves the path itself) and folds it back encrypted - the construction the audit named |
 | Memory rows and chunk text | Postgres | AES-256-GCM (unchanged) |
 | Mail bodies | `mail.db` | AES-256-GCM (unchanged) |
@@ -230,6 +225,13 @@ reason to skip the backup - losing the keys is the unrecoverable direction.
 | Paired Veyllo App devices: account, public key hash, model, the outbox of ids still to deliver, one chat key per account, and the records of the files kept for an absent device (name, type, size, hash) | `~/.vaf/app_link/devices.json` | AES-256-GCM |
 | Files a message to the Veyllo App carries, kept until every device of the account has them (at most 10 per account, seven days) | `~/.vaf/app_link_spool/` | AES-256-GCM |
 | An account's SSH key (`vaf/core/ssh.py`) | `~/.vaf/ssh/<account>/id_ed25519` | OpenSSH's own key encryption (bcrypt KDF, 64 rounds); the passphrase is in `user_secrets.enc` (envelope) under the namespace `ssh`, and reaches OpenSSH only through its prompt, never a file or a command line |
+
+The working memory is in the home folder and nowhere else. A `.vaf/main` in a folder an
+earlier version was started in is no longer used, encrypted or cleaned up, and can be
+deleted by hand. The service deletes the working memory of a chat that has been idle for
+`gc_max_age_hours` (48 hours), wherever that chat was opened, also while it stands open in a
+terminal: every turn renews it, and a turn after that starts with an empty plan and notes. The
+chat itself is not touched. The store of an agent without a chat is never deleted.
 
 File format: `VAFENC1:` ‖ 12-byte nonce ‖ ciphertext. A file WITHOUT that prefix
 is plaintext and is read as-is for as long as the store still tolerates

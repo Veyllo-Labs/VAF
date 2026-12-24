@@ -167,6 +167,11 @@ class ServiceSocket:
                 "why.") from None
         try:
             greeting = json.loads(connection.recv(timeout=max(0.0, deadline - time.monotonic())))
+        except TimeoutError:
+            connection.close_timeout = 0        # it is silent: nothing to wait for
+            _close_quietly(connection)
+            raise ServiceRefused("The VAF service did not answer in time. `vaf health` shows "
+                                 "why.") from None
         except Exception:
             code = _close_code(connection)
             _close_quietly(connection)

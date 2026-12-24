@@ -118,12 +118,27 @@ def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words):
     assert TOKEN not in str(caught.value)
 
 
+def test_a_service_that_stays_silent_did_not_answer_in_time():
+    """It upgrades the connection and sends nothing: it closed nothing. MUTATION: say that it
+    closed the connection - red."""
+    from vaf.harness.ws_client import ServiceRefused, ServiceSocket
+    over = threading.Event()
+    with stub_service(lambda connection: over.wait(10)) as (base, _seen):
+        with pytest.raises(ServiceRefused) as caught:
+            ServiceSocket.connect(TOKEN, base=base, open_timeout=0.5)
+        over.set()
+    assert caught.value.reason == ("The VAF service did not answer in time. `vaf health` shows "
+                                   "why.")
+
+
 def test_the_handshake_and_the_greeting_share_one_limit(monkeypatch):
-    """MUTATION: give the greeting the whole limit again (twice as long in all) - red."""
+    """And the close after them waits for nothing: the library's own closing handshake would add
+    `close_timeout` for a service that is silent there too (measured: 2 s). MUTATION: give the
+    greeting the whole limit again (twice as long in all); close with the usual wait - red."""
     import websockets.sync.client as client
 
     from vaf.harness import ws_client
-    clock, waited = SimpleNamespace(now=50.0), []
+    clock, waited, closed = SimpleNamespace(now=50.0), [], []
 
     def _recv(timeout=None):
         waited.append(timeout)
@@ -132,11 +147,13 @@ def test_the_handshake_and_the_greeting_share_one_limit(monkeypatch):
     for handshake in (7.0, 12.0):
         def _connect(url, **k):
             clock.now += handshake
-            return SimpleNamespace(recv=_recv, close=lambda: None, close_code=None)
+            connection = SimpleNamespace(recv=_recv, close_timeout=k["close_timeout"])
+            connection.close = lambda: closed.append(connection.close_timeout)
+            return connection
         monkeypatch.setattr(client, "connect", _connect)
         with pytest.raises(ws_client.ServiceRefused):
             ws_client.ServiceSocket.connect(TOKEN, base="http://127.0.0.1:1", open_timeout=10.0)
-    assert waited == [3.0, 0.0]
+    assert waited == [3.0, 0.0] and closed == [0, 0]
 
 
 @pytest.mark.parametrize("code", [4001, 4003])

@@ -347,15 +347,15 @@ start the person stopped (Ctrl+C, a closed window), or whom the door refused, en
 | No service runs (`vaf.core.instance.find_service`, the tray's singleton port); only `--attach` says it | at once |
 | Another program, or a VAF of another account of this computer, holds port 8002 | half a second |
 | `websockets` (the `server` extra) is not installed | at once |
-| The running service belongs to another account; that is the case when root runs the terminal, since everybody else cannot see such a service | at once |
-| The service does not use this terminal's data folder (another home folder), or its record there (`instance.json`) is gone, which a restart of VAF writes again | once it serves |
+| The running service belongs to another account (seen by root's terminal; everybody else cannot see such a service), or its owner cannot be read (on Windows, one started with administrator rights) | at once |
+| The service does not use this terminal's data folder (another home folder), or its record there (`instance.json`) is gone, which `vaf restart` writes again; the sentence says so | once it serves |
 | The service has just started and does not serve yet | 40 s after its start |
 | The service runs, and its process does not hold the web server's port | 3 s |
 | The service ended while it was waited for | at once |
 | No active account of the local admin, or its record was changed | at once |
 | The account store cannot be reached | 1 s; for a service that has just started, 40 s after its start |
 | The account store accepts and stays silent | 30 s, then up to 10 s for the sign-in's end |
-| The service refuses the sign-in, or speaks another protocol version | 10 s |
+| The service refuses the sign-in, stays silent, or speaks another protocol version | 10 s |
 | The chat asked for does not open | 10 s |
 | Something unforeseen (a missing package); the details are in the crash log | at once |
 

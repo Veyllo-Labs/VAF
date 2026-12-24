@@ -24,6 +24,7 @@ from vaf.core import instance
 @pytest.fixture
 def home(monkeypatch, tmp_path):
     monkeypatch.setattr("pathlib.Path.home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(instance, "singleton_listening", lambda timeout=0.5: False)
     return tmp_path
 
 
@@ -149,6 +150,28 @@ def test_read_record_trusts_only_a_live_tray_pid(home, monkeypatch):
     monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: False)
     assert instance.read_record() is None
     assert not instance.record_path().exists()
+
+
+def test_one_failed_look_does_not_cost_a_running_service_its_record(home, monkeypatch):
+    """While the singleton port answers, the record stays: its process can be alive although this
+    look did not see it, and a terminal attaches only to the service its record names. The next
+    look finds it again. MUTATION: remove it whenever the look fails - red."""
+    import psutil
+    instance.register(instance.MODE_TRAY)
+
+    class _Unreadable(FakeProc):
+        def cmdline(self):
+            raise psutil.AccessDenied(self.pid)
+
+    def _other_namespace(pid):
+        raise psutil.NoSuchProcess(pid)
+    monkeypatch.setattr(instance, "singleton_listening", lambda timeout=0.5: True)
+    for look in (lambda pid: _Unreadable(pid, _TRAY), _other_namespace):
+        monkeypatch.setattr(psutil, "Process", look)
+        assert instance.read_record() is None
+    monkeypatch.setattr(psutil, "Process", lambda pid: FakeProc(pid, _TRAY))
+    found = instance.read_record()
+    assert found is not None and found.pid == os.getpid()
 
 
 @pytest.mark.parametrize("raw", ["garbage", "[]", json.dumps({"pid": "x", "mode": "tray"}),

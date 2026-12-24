@@ -63,11 +63,12 @@ the push fallback and the terminal heartbeat post to 127.0.0.1:8001; with the ap
 the same machine, test events reached it. The guard below refuses the ports of
 `scripts/hostile_env.py` in every run; see the comment there.
 
-AND NO TEST HAS A PERSON AT A TERMINAL. pytest gives every test an empty stdin, except under
-`-s`, where the tests and the processes they start had the developer's own terminal: a start of
-VAF then asked it to create an admin account and waited, and `vaf run` attaches to a running
-service when a terminal is there. `pytest_configure` below empties stdin for `-s` too; `--pdb`
-and `--trace` keep it, they need it.
+AND NO TEST HAS A PERSON AT A TERMINAL. pytest's own capture gives every test an empty stdin,
+its other modes (`-s`, `--capture=sys`, `--capture=tee-sys`) leave the developer's terminal to the
+processes a test starts, and `-s` to the test too: a start of VAF then asked it to create an
+admin account and waited, and `vaf run` attaches to a running service when a terminal is there.
+`pytest_configure` below empties stdin for those modes; the debugger (`breakpoint()`, `--pdb`,
+`--trace`) gets the terminal back while it is open.
 """
 import pytest
 
@@ -101,12 +102,32 @@ def _exit_handlers_done():
 _atexit.register(_exit_handlers_done)
 
 
+_TERMINAL = []          # the stdin that was replaced, for the debugger
+
+
+def _empty_stdin():
+    import os
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+
+
 def pytest_configure(config):
-    if config.option.capture == "no" and not (config.option.usepdb or config.option.trace):
+    if config.option.capture != "fd":
         import os
-        empty = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(empty, 0)
-        os.close(empty)
+        _TERMINAL.append(os.dup(0))         # not inherited by a test's processes
+        _empty_stdin()
+
+
+def pytest_enter_pdb(config, pdb):
+    if _TERMINAL:
+        import os
+        os.dup2(_TERMINAL[0], 0)
+
+
+def pytest_leave_pdb(config, pdb):
+    if _TERMINAL:
+        _empty_stdin()
 
 
 def pytest_sessionfinish(session, exitstatus):

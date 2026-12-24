@@ -2379,9 +2379,10 @@ def _check_serving(service, base: str, *, wait: bool) -> None:
             instance.GONE: "The VAF service stopped while this terminal was waiting for it.",
             instance.STILL_STARTING: "The VAF service is still starting.",
             instance.OTHER_ACCOUNT: "The VAF that runs on this computer belongs to another "
-                                    "account.",
+                                    "account, or runs with administrator rights.",
             instance.OTHER_FOLDER: "The running VAF service does not use this terminal's data "
-                                   f"folder ({get_vaf_dir()}).",
+                                   f"folder ({get_vaf_dir()}). If it should, `vaf restart` "
+                                   "repairs it.",
         }.get(found, "The VAF service runs, but its web server does not answer; `vaf health` "
                      "shows why."))
 

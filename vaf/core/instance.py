@@ -153,8 +153,11 @@ def forget(pid: int) -> None:
 
 def read_record() -> Optional[Instance]:
     """The recorded instance while its process is alive and runs a tray entry
-    point. A record whose process is gone, or whose pid now belongs to
-    something else, is removed and None is returned. Never raises."""
+    point, else None. A record whose process is gone, or whose pid now belongs
+    to something else, is removed too, but only while nothing answers on the
+    singleton port: one look can miss a service that runs (a command line that
+    could not be read once, another process namespace over the same home), and
+    a terminal attaches only to the service its record names. Never raises."""
     try:
         path = record_path()
         if not path.exists():
@@ -169,7 +172,8 @@ def read_record() -> Optional[Instance]:
         except Exception:
             pid, mode = -1, ""
         if pid <= 0 or mode not in MODES or not _is_live_vaf_pid(pid):
-            path.unlink(missing_ok=True)
+            if not singleton_listening():
+                path.unlink(missing_ok=True)
             return None
         return Instance(
             pid=pid, mode=mode,

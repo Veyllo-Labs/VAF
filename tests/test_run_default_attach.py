@@ -190,23 +190,34 @@ def test_no_terminal_never_attaches(start, args):
     assert start.shown == [(False, [], args[0] if args else None)]
 
 
-def test_stdin_is_no_terminal():
-    """What the next test runs under `pytest -s` in a terminal."""
+def test_stdin_is_no_terminal(request):
+    """What the next test runs in a terminal, with and without a stop in the debugger."""
+    if request.config.option.trace:
+        pytest.skip("the debugger has the terminal while it steps through the test")
+    answer = "no"
+    if os.environ.get("VAF_TEST_STOPS"):
+        breakpoint()
+        assert answer == "typed"
     assert not sys.stdin.isatty() and not os.isatty(0)
 
 
 @_posix
-def test_the_suite_never_has_a_person_at_the_terminal(tmp_path):
-    """`pytest -s` typed in a terminal hands it to no test and no process a test starts: `vaf run`
-    would look for the developer's own service there. MUTATION: drop the empty stdin in
-    tests/conftest.py - red."""
+@pytest.mark.parametrize("stops", [False, True])
+@pytest.mark.parametrize("capture", ["-s", "--capture=sys", "--capture=tee-sys"])
+def test_the_suite_never_has_a_person_at_the_terminal(tmp_path, capture, stops):
+    """pytest typed in a terminal hands it to no test and no process a test starts, whatever its
+    capture mode: `vaf run` would look for the developer's own service there. `breakpoint()`
+    has it while the debugger is open. MUTATION: empty stdin for `-s` alone; keep it from the
+    debugger; do not empty it again after the debugger - red."""
     import pty
     main, side = pty.openpty()
     try:
+        env = dict(os.environ, **({"VAF_TEST_STOPS": "1"} if stops else {}))
+        os.write(main, b"answer = 'typed'\nc\n")
         done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-s", "-q", "-p", "no:cacheprovider",
+            [sys.executable, "-m", "pytest", capture, "-q", "-p", "no:cacheprovider",
              f"--basetemp={tmp_path / 'b'}", f"{__file__}::test_stdin_is_no_terminal"],
-            cwd=ROOT, stdin=side, capture_output=True, text=True, timeout=180)
+            cwd=ROOT, env=env, stdin=side, capture_output=True, text=True, timeout=180)
     finally:
         os.close(side)
         os.close(main)
@@ -308,9 +319,9 @@ _REASONS = {
                    _STORE),
     "store silent": (_store_raises(TimeoutError("silent")), _STORE),
     "other account": (_another_account, "The VAF that runs on this computer belongs to another "
-                      "account."),
+                      "account, or runs with administrator rights."),
     "other folder": (_set(record=None), "The running VAF service does not use this terminal's data "
-                     "folder ({folder})."),
+                     "folder ({folder}). If it should, `vaf restart` repairs it."),
     "record": (_record_changed, "This account's record changed."),
     "unforeseen": (_unforeseen, "The sign-in to the VAF service failed; the-crash-log has the details."),
     "sign-in": (_refused_connect(lambda c: c.REFUSED_AT_HANDSHAKE), "The VAF service refused this "

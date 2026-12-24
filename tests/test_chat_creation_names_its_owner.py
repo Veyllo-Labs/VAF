@@ -48,6 +48,9 @@ def store(tmp_path, monkeypatch):
     """A scratch session store, with the machine owner's scope pinned."""
     import vaf.core.config as config_mod
     import vaf.core.session as session_mod
+    # Before the patch below: the server makes its session manager when it is imported, and one
+    # made on this scratch folder would stay the server's in every later test file.
+    import vaf.harness.web_server  # noqa: F401
     sessions_dir = tmp_path / "sessions"
     sessions_dir.mkdir()
     monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: sessions_dir)

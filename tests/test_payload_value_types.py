@@ -517,7 +517,8 @@ def test_the_literal_value_types_match_their_producers() -> None:
 # ── T6: the producers' own expressions ──────────────────────────────────────────────────────
 
 _CALL_TYPES = {"str": "str", "int": "int", "len": "int", "float": "float", "bool": "bool",
-               "isinstance": "bool", "list": "list", "sorted": "list", "dict": "dict"}
+               "isinstance": "bool", "list": "list", "sorted": "list", "dict": "dict",
+               "_shown_folder": "str"}      # the gate's folder name (vaf/core/tool_dispatch.py)
 
 
 def static_type(node: ast.AST):

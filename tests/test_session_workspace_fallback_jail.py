@@ -101,7 +101,9 @@ def test_the_headless_turn_gets_no_folder_and_no_vaf_md_of_another_account(world
     """The runner's turn reads VAF.md from edit_path (Agent._project_context_block).
 
     MUTATION: drop the account half in _chat_project_paths (ask is_unsafe_project_dir only) -
-    red, B's folder becomes the turn's project and its VAF.md reaches the prompt."""
+    red, B's folder becomes the turn's project. Drop the account question about the file found
+    in _project_context_block - red, B's VAF.md reaches the prompt of a turn that was handed
+    B's folder."""
     from types import SimpleNamespace
 
     from vaf.core.agent import Agent
@@ -112,8 +114,12 @@ def test_the_headless_turn_gets_no_folder_and_no_vaf_md_of_another_account(world
     assert str(b_proj) not in (paths.workspace, paths.edit_path)
 
     turn = SimpleNamespace(_current_chat_source="web", _chat_project_dir=paths.edit_path,
-                           config={"n_ctx": 8192}, _answers_somebody_else=lambda: False)
+                           config={"n_ctx": 8192}, _answers_somebody_else=lambda: False,
+                           _current_user_scope_id=A, _current_user_role="user",
+                           _tell_skipped_vaf_md=lambda *told: None)
     assert "B-PRIVATE-PROJECT-NOTES" not in Agent._project_context_block(turn)
-    # The control: handed B's folder, the same block reads it.
     turn._chat_project_dir = str(b_proj)
+    assert "B-PRIVATE-PROJECT-NOTES" not in Agent._project_context_block(turn)
+    # The control: the same block reads B's folder for B.
+    turn._current_user_scope_id = B
     assert "B-PRIVATE-PROJECT-NOTES" in Agent._project_context_block(turn)

@@ -246,7 +246,8 @@ def test_the_browsers_dialog_names_the_folder_always_trusts():
 
 def test_a_long_folder_keeps_its_end():
     """The folder itself tells two apart, so the middle is what goes, and the whole path is the
-    tooltip. MUTATION: cut the end off in `clipMiddle` - red."""
+    tooltip. A character outside the basic plane is never cut in half. MUTATION: cut the end
+    off in `clipMiddle` - red; cut the string and not its characters - red."""
     source = (_WEB / "lib" / "utils.ts").read_text(encoding="utf-8")
     start = source.index("export function clipMiddle")
     function = source[start:source.index("\n}\n", start) + 2]
@@ -254,8 +255,12 @@ def test_a_long_folder_keeps_its_end():
         assert typed in function
         function = function.replace(typed, plain)
     path = "/home/user/" + "deep/" * 100 + "website"
-    short, long = _node(f"(() => {{ {function} return [clipMiddle('/srv/site', 240), "
-                        f"clipMiddle({json.dumps(path)}, 240)]; }})()")
+    wide = "\U00020000" * 300
+    short, long, cut, whole = _node(
+        f"(() => {{ {function} return [clipMiddle('/srv/site', 240), "
+        f"clipMiddle({json.dumps(path)}, 240), clipMiddle({json.dumps(wide)}, 240), "
+        f"clipMiddle({json.dumps(wide[:200])}, 240)]; }})()")
+    assert cut == wide[:117] + " ... " + wide[:118] and whole == wide[:200]
     assert short == "/srv/site" and len(long) == 240
     assert long.startswith("/home/user/deep/") and long.endswith("deep/website")
     shown = _dialog()

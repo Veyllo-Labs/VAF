@@ -6904,10 +6904,13 @@ class Agent:
         turn, so without the memory it would be said on every turn. The model is told nothing:
         the file simply does not count.
 
-        Who is told:
-        - a terminal and an embedded agent, unless the link leads to no file at all: then there
-          was nothing to read, and a home folder whose ``.vaf`` lies on another disk would hear
-          of it in every folder below;
+        The log line is written on every lane and for every such link, with one exception: in a
+        terminal and in an embedded agent, a link that leads to no file is neither logged nor
+        told. There was nothing to read, and a home folder whose ``.vaf`` lies on another disk
+        would be named for every folder below it.
+
+        Who is told as well:
+        - a terminal and an embedded agent;
         - on a runner lane only a turn that works in a terminal's folder, and only about a
           folder its account may read: the search climbs out of the account's own tree. It does
           not hear whether the target exists, which could be another account's file;

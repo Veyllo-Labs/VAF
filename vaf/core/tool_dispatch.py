@@ -628,7 +628,7 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
     preview = _pv.get("text", "")
     import uuid as _uuid
     gate_id = _uuid.uuid4().hex
-    event = {"type": "gate_required", "gate_id": gate_id, "tool": tool_name, "cwd": str(_shown_folder(trust_dir)),
+    event = {"type": "gate_required", "gate_id": gate_id, "tool": tool_name, "cwd": _shown_folder(trust_dir),
              "reason": reason, "args_preview": preview,
              "args_preview_truncated": bool(_pv.get("truncated")),
              "args_preview_neutralized": int(_pv.get("neutralized") or 0),
@@ -774,14 +774,18 @@ def current_session_stop_check():
 
 
 def _shown_folder(folder) -> str:
-    """A folder as the gate's events name it: one line, with hidden and direction-changing
-    characters as visible markers like in the argument preview, so a dialog never shows
-    another name than the folder that is trusted. The grant itself uses the folder. (The
-    question's frame says str(...) around it: the check of the declared field types reads
-    the type off that expression.)"""
-    from vaf.core.arg_preview import neutralize
-    from vaf.core.terminal_text import terminal_text
-    return " ".join(terminal_text(neutralize(str(folder))[0]).split("\n"))
+    """A folder as the gate's events name it: one line, in which every character a reader
+    cannot see (a control character, a line break, a hidden or direction-changing one, a byte
+    that is no text) is a visible mark like in the argument preview, ``[U+000A]``. Nothing is
+    dropped, and a name that spells such a mark itself has its bracket marked, so two folders
+    never have the same text. Letters that look alike are shown as they are. The grant itself
+    uses the folder."""
+    import unicodedata
+    from vaf.core.terminal_text import unseen
+    text = str(folder)
+    return "".join(
+        f"[U+{ord(ch):04X}]" if unseen(ch) or unicodedata.category(ch) in ("Cc", "Cs")
+        or text.startswith("[U+", at) else ch for at, ch in enumerate(text))
 
 
 def clip_middle(text: str, limit: int, *, marker: str) -> str:

@@ -676,4 +676,21 @@ def test_the_question_shows_the_folder_as_it_is():
     MUTATION: put `str(trust_dir)` into the event again - red."""
     events = []
     _gate(trust_dir=Path("/srv/\u202egnp.site\nline"), decide=lambda n, r: "cancel", events=events)
-    assert events[0]["cwd"].replace("\\", "/") == "/srv/[U+202E]gnp.site line"
+    assert events[0]["cwd"].replace("\\", "/") == "/srv/[U+202E]gnp.site[U+000A]line"
+
+
+def test_two_folders_never_have_the_same_name_in_the_question():
+    """MUTATION: drop the control characters, U+034F or the bracket of a spelled mark from
+    `_shown_folder` - red."""
+    from vaf.core.tool_dispatch import _shown_folder
+    names = ["a b", "a\nb", "a\tb", "a\rb", "ab", "a\x1b[31mb", "a[31mb", "a\x07b", "a\x7fb",
+             "a\x9bb", "a\u034fb", "a\u200bb", "a\u2028b", "a\u3164b", "a\U000e0041b",
+             "a\udcffb", "a[U+000A]b", "a[U+005B]b", "a[U+005B]U+000A]b", "a[\nb"]
+    shown = [_shown_folder(name) for name in names]
+    assert len(set(shown)) == len(names)
+    assert all(text.isprintable() and "\u3164" not in text and "\u034f" not in text
+               for text in shown)
+    assert _shown_folder("a\x1b[31mb") == "a[U+001B][31mb"
+    assert _shown_folder("a[U+000A]b") == "a[U+005B]U+000A]b"
+    for name in ("/srv/Größe [alt]", "C:\\Users\\me\\site", "/srv/資料/ตาราง", "/srv/مشروع"):
+        assert _shown_folder(name) == name

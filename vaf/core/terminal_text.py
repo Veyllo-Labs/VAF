@@ -247,7 +247,7 @@ _DEFAULT_IGNORABLE = (
 )
 
 
-def _unseen(ch: str) -> bool:
+def unseen(ch: str) -> bool:
     """A character the reader cannot see as it is: a format character (Cf), a line or
     paragraph separator (Zl, Zp: they break the line where none is shown) or a
     default-ignorable code point (a variation selector, the Hangul filler, U+034F)."""
@@ -275,7 +275,7 @@ def _own_file_link(target: str, label: str) -> bool:
     would not show, a label that is not an absolute local path, and a label the reader
     cannot see as it is: one with a control character the console removes, a tab or a line
     break (shown as spaces or as two lines, while the name holds the character), or a
-    character that shows as nothing (`_unseen`), which would show a different name than
+    character that shows as nothing (`unseen`), which would show a different name than
     the one the link opens. A backslash is a separator only in a drive-letter (Windows)
     label; in a POSIX path it is part of the name, so `/tmp/a\\b` and `/tmp/a/b` are
     different files.
@@ -305,7 +305,7 @@ def _own_file_link(target: str, label: str) -> bool:
     if not (_absolute_local(path) and path == shown):
         return False
     return ("\t" not in label and "\n" not in label and terminal_text(label) == label
-            and not any(_unseen(ch) for ch in label))
+            and not any(unseen(ch) for ch in label))
 
 
 def file_link(path: Any) -> str:

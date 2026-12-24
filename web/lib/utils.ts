@@ -18,13 +18,15 @@ export function stripThinkBlocks(text: string): string {
 
 /**
  * A long path with its middle left out: the end, the folder itself, is what tells two apart.
- * The terminal's question cuts the same way (vaf/cli/tui_app/screens.py, GateScreen).
+ * The terminal's question cuts the same way (vaf/cli/tui_app/screens.py, GateScreen). Counted in
+ * whole characters, so a cut never leaves half of a surrogate pair.
  */
 export function clipMiddle(text: string, limit: number): string {
   const mark = " ... ";
-  if (text.length <= limit) return text;
+  const chars = Array.from(text);
+  if (chars.length <= limit) return text;
   const head = Math.floor((limit - mark.length) / 2);
-  return text.slice(0, head) + mark + text.slice(text.length - (limit - mark.length - head));
+  return chars.slice(0, head).join("") + mark + chars.slice(chars.length - (limit - mark.length - head)).join("");
 }
 
 /**

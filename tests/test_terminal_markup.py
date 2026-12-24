@@ -507,7 +507,7 @@ def test_nested_links_cost_linear_time():
     4000` took 9.5 s against Rich's own 0.15 s). The label is read only once it has its
     target's length. Spans built directly, so Rich's own parse is not timed; the limit and
     the best of three runs as in the test above. MUTATION: read the label (control
-    characters, `_unseen`) before the target checks again - red."""
+    characters, `unseen`) before the target checks again - red."""
     import time
 
     from rich.text import Span, Text

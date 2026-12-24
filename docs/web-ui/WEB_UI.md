@@ -628,7 +628,9 @@ before it runs (`gate_required` over the WebSocket; `web/app/page.tsx`). It name
 shows the arguments as they will execute - hidden characters made visible, secrets hidden,
 a cut marked, with a note saying which of these happened - the command's classifier
 categories, the reason, and the folder that "Always allow" would trust (the event's `cwd`, only
-where that answer is offered and trusts a folder). Four answers, sent back as `gate_response`:
+where that answer is offered and trusts a folder; a long path loses its middle, the whole one
+is the tooltip). The dialog is never taller than the screen: the part between the title and the
+answers scrolls. Four answers, sent back as `gate_response`:
 
 - **Only this time** (`allow_once`): this call runs, nothing is remembered; the next call asks again.
 - **For this chat** (`allow_chat`): the tool keeps running without asking for this person in

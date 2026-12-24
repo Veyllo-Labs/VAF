@@ -453,7 +453,7 @@
     "gateSubtitle": "エージェントが、承認の必要なツールを実行しようとしています",
     "gateTool": "ツール",
     "gateArguments": "引数",
-    "gateFolder": "このフォルダー",
+    "gateFolder": "「{button}」で信頼するフォルダー",
     "gateHiddenChars": "{count, plural, other {隠れた文字を#文字表示しました}}",
     "gateSecretsRedacted": "{count, plural, other {秘密情報を#件伏せました}}",
     "gateTruncated": "引数を省略しました",

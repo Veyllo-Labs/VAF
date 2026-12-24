@@ -453,7 +453,7 @@
     "gateSubtitle": "Der Agent möchte ein Werkzeug ausführen, das deine Freigabe braucht",
     "gateTool": "Werkzeug",
     "gateArguments": "Argumente",
-    "gateFolder": "Dieser Ordner",
+    "gateFolder": "Ordner, dem „{button}“ vertraut",
     "gateHiddenChars": "{count, plural, one {# verstecktes Zeichen sichtbar gemacht} other {# versteckte Zeichen sichtbar gemacht}}",
     "gateSecretsRedacted": "{count, plural, one {# Geheimnis ausgeblendet} other {# Geheimnisse ausgeblendet}}",
     "gateTruncated": "Argumente gekürzt",

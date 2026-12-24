@@ -453,7 +453,7 @@
     "gateSubtitle": "เอเจนต์ต้องการเรียกใช้เครื่องมือที่ต้องได้รับอนุญาตจากคุณ",
     "gateTool": "เครื่องมือ",
     "gateArguments": "อาร์กิวเมนต์",
-    "gateFolder": "โฟลเดอร์นี้",
+    "gateFolder": "โฟลเดอร์ที่จะเชื่อถือเมื่อเลือก “{button}”",
     "gateHiddenChars": "{count, plural, other {แสดงอักขระที่ซ่อนอยู่ # ตัว}}",
     "gateSecretsRedacted": "{count, plural, other {ซ่อนข้อมูลลับ # รายการ}}",
     "gateTruncated": "ย่ออาร์กิวเมนต์แล้ว",

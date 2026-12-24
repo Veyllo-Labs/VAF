@@ -453,7 +453,7 @@
     "gateSubtitle": "The agent wants to run a tool that needs your approval",
     "gateTool": "Tool",
     "gateArguments": "Arguments",
-    "gateFolder": "This folder",
+    "gateFolder": "Folder that “{button}” trusts",
     "gateHiddenChars": "{count, plural, one {# hidden character made visible} other {# hidden characters made visible}}",
     "gateSecretsRedacted": "{count, plural, one {# secret hidden} other {# secrets hidden}}",
     "gateTruncated": "arguments shortened",

@@ -20,6 +20,8 @@ otherwise the web module's own methods. What is pinned is the frames, never the 
 """
 import asyncio
 import json
+import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -209,17 +211,63 @@ def test_command_categories_keep_their_place(wire):
     assert live == [replayed]
 
 
+_WEB = Path(__file__).resolve().parents[1] / "web"
+
+
+def _node(script):
+    """What a line of JavaScript prints, as JSON."""
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed here")
+    done = subprocess.run(["node", "-e", f"console.log(JSON.stringify({script}))"],
+                          capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _dialog():
+    page = (_WEB / "app" / "page.tsx").read_text(encoding="utf-8")
+    start = page.index("{gateRequest && (")
+    return page[start:page.index("</main>", start)]
+
+
 def test_the_browsers_dialog_names_the_folder_always_trusts():
-    """The page has the question's `cwd` from its frame. It shows it where "Always allow" is
-    offered and trusts a folder, the condition of the terminal's screen, and a long path wraps
-    and scrolls inside the dialog. MUTATION: drop either half of the condition, or the
-    `break-all` - red."""
-    page = (Path(__file__).resolve().parents[1] / "web" / "app" / "page.tsx").read_text(
-        encoding="utf-8")
-    dialog = page[page.index("{gateRequest && ("):page.index("answerGate('allow_always')")]
-    shown = dialog[dialog.index("{gateRequest.cwd &&"):dialog.index("{gateRequest.cwd}</code>")]
-    condition = shown[:shown.index("&& (")]
-    assert "gateRequest.offer_standing !== false" in condition
-    assert "gateRequest.always_trusts_folder !== false" in condition
-    assert "tMain('gateFolder')" in shown
-    assert "break-all" in shown and "overflow-y-auto" in shown
+    """The page has the question's `cwd` from its frame and shows it where "Always allow" is
+    offered AND trusts a folder, the condition of the terminal's screen; a frame from before the
+    two flags offers both. MUTATION: drop either flag, or join them with `||` - red."""
+    dialog = _dialog()
+    start = dialog.index("{gateRequest.cwd &&") + 1
+    condition = dialog[start:dialog.index("&& (", start)]
+    cases = [{"cwd": cwd, "offer_standing": offers, "always_trusts_folder": trusts}
+             for cwd in ("/srv/site", "") for offers in (True, False) for trusts in (True, False)]
+    shown = _node(f"{json.dumps(cases)}.map(gateRequest => Boolean({condition}))")
+    assert shown == [True] + [False] * 7
+    assert _node(f"[{{cwd: '/srv'}}].map(gateRequest => Boolean({condition}))") == [True]
+
+
+def test_a_long_folder_keeps_its_end():
+    """The folder itself tells two apart, so the middle is what goes, and the whole path is the
+    tooltip. MUTATION: cut the end off in `clipMiddle` - red."""
+    source = (_WEB / "lib" / "utils.ts").read_text(encoding="utf-8")
+    start = source.index("export function clipMiddle")
+    function = source[start:source.index("\n}\n", start) + 2]
+    for typed, plain in (("export ", ""), ("text: string, limit: number): string", "text, limit)")):
+        assert typed in function
+        function = function.replace(typed, plain)
+    path = "/home/user/" + "deep/" * 100 + "website"
+    short, long = _node(f"(() => {{ {function} return [clipMiddle('/srv/site', 240), "
+                        f"clipMiddle({json.dumps(path)}, 240)]; }})()")
+    assert short == "/srv/site" and len(long) == 240
+    assert long.startswith("/home/user/deep/") and long.endswith("deep/website")
+    shown = _dialog()
+    assert "clipMiddle(gateRequest.cwd, 240)" in shown and "title={gateRequest.cwd}" in shown
+
+
+def test_the_dialog_is_never_taller_than_the_screen():
+    """The title and the answers stay on the screen and the body between them scrolls; measured
+    in a browser once, held here by the classes. MUTATION: drop one of them - red."""
+    dialog = _dialog()
+    card = dialog[dialog.index("max-w-md"):]
+    assert "max-h-[calc(100dvh-2rem)] flex flex-col" in card[:card.index(">")]
+    assert 'className="shrink-0 flex items-center' in dialog
+    assert 'className="p-5 pb-0 space-y-3 min-h-0 overflow-y-auto"' in dialog
+    assert "'shrink-0 grid grid-cols-2" in dialog

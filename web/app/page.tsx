@@ -17,7 +17,7 @@ import {
     Copy, RotateCcw, Smartphone, FileSpreadsheet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { cn, getApiBase, getWsBase } from '@/lib/utils';
+import { clipMiddle, cn, getApiBase, getWsBase } from '@/lib/utils';
 import Skeleton, { SkeletonBar, SkeletonRows } from '@/components/ui/Skeleton';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
@@ -15077,9 +15077,11 @@ function VAFDashboardContent() {
             {gateRequest && (
                 <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
                     <div className="absolute inset-0 bg-black/60" />
-                    <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 animate-in fade-in zoom-in-95 duration-200">
+                    {/* Never taller than the screen: the body scrolls, the title and the answers stay.
+                        A phone held sideways has width instead, so the card is wider there. */}
+                    <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-md [@media(max-height:500px)]:max-w-3xl max-h-[calc(100dvh-2rem)] flex flex-col border border-gray-200 animate-in fade-in zoom-in-95 duration-200">
                         {/* Header */}
-                        <div className="flex items-center gap-3 p-5 border-b border-gray-200 bg-amber-50 rounded-t-2xl">
+                        <div className="shrink-0 flex items-center gap-3 p-5 border-b border-gray-200 bg-amber-50 rounded-t-2xl">
                             <div className="w-9 h-9 rounded-xl bg-amber-500 flex items-center justify-center shrink-0">
                                 <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
@@ -15091,7 +15093,7 @@ function VAFDashboardContent() {
                             </div>
                         </div>
                         {/* Body */}
-                        <div className="p-5 space-y-3">
+                        <div className="p-5 pb-0 space-y-3 min-h-0 overflow-y-auto">
                             <div className="flex items-center gap-2">
                                 <span className="text-xs font-medium text-gray-500 uppercase tracking-wide">{tMain('gateTool')}</span>
                                 <code className="text-sm font-mono bg-gray-100 px-2 py-0.5 rounded text-gray-900">{gateRequest.tool}</code>
@@ -15125,13 +15127,13 @@ function VAFDashboardContent() {
                                 of a terminal's turn is about the folder of that terminal. */}
                             {gateRequest.cwd && gateRequest.offer_standing !== false && gateRequest.always_trusts_folder !== false && (
                                 <div>
-                                    <p className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">{tMain('gateFolder')}</p>
-                                    <code className="block text-xs font-mono break-all max-h-24 overflow-y-auto text-gray-800">{gateRequest.cwd}</code>
+                                    <p className="text-xs font-medium text-gray-500 mb-1">{tMain('gateFolder', { button: tMain('gateAllowAlways') })}</p>
+                                    <code title={gateRequest.cwd} className="block text-xs font-mono [overflow-wrap:anywhere] text-gray-800">{clipMiddle(gateRequest.cwd, 240)}</code>
                                 </div>
                             )}
                         </div>
                         {/* Actions */}
-                        <div className="grid grid-cols-2 gap-2 p-5 pt-0">
+                        <div className={cn('shrink-0 grid grid-cols-2 gap-2 p-5', gateRequest.offer_standing !== false && '[@media(max-height:500px)]:grid-cols-4')}>
                             <button
                                 onClick={() => answerGate('cancel')}
                                 className="px-4 py-2 rounded-lg border border-gray-200 text-gray-600 text-sm font-medium hover:bg-gray-100 transition-colors"

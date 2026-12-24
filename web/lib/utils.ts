@@ -17,6 +17,17 @@ export function stripThinkBlocks(text: string): string {
 }
 
 /**
+ * A long path with its middle left out: the end, the folder itself, is what tells two apart.
+ * The terminal's question cuts the same way (vaf/cli/tui_app/screens.py, GateScreen).
+ */
+export function clipMiddle(text: string, limit: number): string {
+  const mark = " ... ";
+  if (text.length <= limit) return text;
+  const head = Math.floor((limit - mark.length) / 2);
+  return text.slice(0, head) + mark + text.slice(text.length - (limit - mark.length - head));
+}
+
+/**
  * API base URL for fetch calls.
  * Returns empty string: the backend that serves the pages answers /api on the same origin
  * (the HTTPS proxy relays both alike), so there is no CORS and no second certificate.

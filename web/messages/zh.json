@@ -453,7 +453,7 @@
     "gateSubtitle": "智能体要运行一个需要你批准的工具",
     "gateTool": "工具",
     "gateArguments": "参数",
-    "gateFolder": "此文件夹",
+    "gateFolder": "“{button}”将信任的文件夹",
     "gateHiddenChars": "{count, plural, other {已显示 # 个隐藏字符}}",
     "gateSecretsRedacted": "{count, plural, other {已隐藏 # 处机密信息}}",
     "gateTruncated": "参数已截断",

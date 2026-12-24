@@ -453,7 +453,7 @@
     "gateSubtitle": "에이전트가 승인이 필요한 도구를 실행하려고 해요",
     "gateTool": "도구",
     "gateArguments": "인수",
-    "gateFolder": "이 폴더",
+    "gateFolder": "‘{button}’을 누르면 신뢰하는 폴더",
     "gateHiddenChars": "{count, plural, other {숨겨진 문자 #개를 표시했어요}}",
     "gateSecretsRedacted": "{count, plural, other {비밀 정보 #개를 가렸어요}}",
     "gateTruncated": "인수를 줄였어요",

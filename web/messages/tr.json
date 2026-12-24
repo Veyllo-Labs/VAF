@@ -453,7 +453,7 @@
     "gateSubtitle": "Ajan, onayını gerektiren bir araç çalıştırmak istiyor",
     "gateTool": "Araç",
     "gateArguments": "Argümanlar",
-    "gateFolder": "Bu klasör",
+    "gateFolder": "\"{button}\" ile güvenilecek klasör",
     "gateHiddenChars": "{count, plural, other {# görünmez karakter görünür yapıldı}}",
     "gateSecretsRedacted": "{count, plural, other {# gizli değer maskelendi}}",
     "gateTruncated": "argümanlar kısaltıldı",

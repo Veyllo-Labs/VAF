@@ -108,8 +108,8 @@ class Harness:
         monkeypatch.setattr(account_seal, "_key_cache", b"k" * 32)
         monkeypatch.setattr(account_seal, "_enforced_cache", True)
         # The terminal door's hash copy lives in the keyring; never touched from a test.
-        import vaf.cli.gate as gate
-        monkeypatch.setattr(gate, "mirror_admin_password_hash", lambda *_a, **_k: None)
+        from vaf.auth import owner_password
+        monkeypatch.setattr(owner_password, "mirror_admin_password_hash", lambda *_a, **_k: None)
         monkeypatch.setattr(security_events, "log_security_event",
                             lambda kind, **f: self.events.append((kind, f)))
         for tracker in self._trackers(rate_limit):

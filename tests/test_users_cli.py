@@ -52,7 +52,7 @@ def world(monkeypatch):
     from vaf.auth import account_seal
     monkeypatch.setattr(account_seal, "is_sealed", lambda u: state["sealed"])
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))
     wrap = SimpleNamespace(exists=lambda: True)
     monkeypatch.setattr(recovery_kit, "recovery_wrap_path", lambda: wrap)
     monkeypatch.setattr(recovery_kit, "unwrap_with_secret",
@@ -444,7 +444,7 @@ def test_sessions_sign_out_and_token(monkeypatch):
     r = _run(["token", "alice", "--label", "backup"])
     assert r.exit_code == 1 and len(h.sessions()) == rows_before
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: (hash_password("the-admin-password"), False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: (hash_password("the-admin-password"), False))
     answers = ["guess-1", "guess-2", "guess-3"]
     monkeypatch.setattr(users_cmd.getpass, "getpass", lambda _p="": answers.pop(0))
     r = _run(["token", "alice", "--label", "backup"])

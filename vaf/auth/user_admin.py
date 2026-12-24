@@ -67,6 +67,7 @@ from typing import Any, Dict, FrozenSet, Optional
 
 from sqlalchemy import func, select
 
+from vaf.auth import owner_password
 from vaf.auth.crypto import hash_password, hash_password_async
 from vaf.auth.models import LocalUser
 from vaf.core.path_jail import describe_error
@@ -234,12 +235,7 @@ async def create_local_user(
 
     # Only the machine owner's password opens the terminal door; a second admin
     # must not silently take that slot over.
-    try:
-        from vaf.cli.gate import is_local_admin_account, mirror_admin_password_hash
-        if is_local_admin_account(username=cleaned):
-            mirror_admin_password_hash(password_hash)
-    except Exception as e:  # never fail an account over the mirror
-        logger.debug("Password hash was not mirrored to the keyring: %s", e)
+    owner_password.mirror_if_owner(password_hash, username=cleaned)
 
     return user
 
@@ -293,13 +289,8 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
             raise UserAdminError("wrong_code", "The 2FA code is not right", 400)
     user.password_hash = await hash_password_async(new_password)
     await db.commit()
-    try:
-        from vaf.cli.gate import is_local_admin_account, mirror_admin_password_hash
-        if is_local_admin_account(username=str(user.username or ""),
-                                  user_scope_id=str(user.user_scope_id or "")):
-            mirror_admin_password_hash(user.password_hash)
-    except Exception as e:  # the door repairs itself at the next login
-        logger.debug("Password hash was not mirrored to the keyring: %s", e)
+    owner_password.mirror_if_owner(user.password_hash, username=user.username,
+                                   user_scope_id=user.user_scope_id)
 
 
 async def reset_password_from_terminal(db, user: LocalUser, new_password: str) -> None:
@@ -315,17 +306,12 @@ async def reset_password_from_terminal(db, user: LocalUser, new_password: str) -
     apply_terminal_reset(user, new_password)
     with account_seal.trusted_rewrite():
         await db.commit()
+    owner_password.mirror_if_owner(user.password_hash, username=user.username,
+                                   user_scope_id=user.user_scope_id)
     # Every session ends: the reset exists because the password is gone or no longer trusted.
     # The running service sees it within its session cache's few seconds; a socket it has open
     # stays until it reconnects or the service restarts (vaf/auth/sessions.py).
     await end_account_sessions(db, user.id)
-    try:
-        from vaf.cli.gate import is_local_admin_account, mirror_admin_password_hash
-        if is_local_admin_account(username=str(user.username or ""),
-                                  user_scope_id=str(user.user_scope_id or "")):
-            mirror_admin_password_hash(user.password_hash)
-    except Exception as e:  # the door repairs itself at the next login
-        logger.debug("Password hash was not mirrored to the keyring: %s", e)
 
 
 # ── the first-run setup code ───────────────────────────────────────────────────
@@ -474,11 +460,7 @@ async def create_first_admin(
     # hash. Found live: `vaf setup` created the account, then the door still
     # believed no account existed. There is no ambiguity to resolve here - the
     # FIRST admin is the machine owner by definition.
-    try:
-        from vaf.cli.gate import mirror_admin_password_hash
-        mirror_admin_password_hash(user.password_hash)
-    except Exception as e:
-        logger.warning("The terminal door did not receive the password hash: %s", e)
+    owner_password.mirror_admin_password_hash(user.password_hash)
     try:
         account_seal.mark_admin_established()
     except Exception as e:

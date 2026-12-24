@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vaf.auth.models import LocalUser, UserRole
 from vaf.auth.database import get_auth_db
 from vaf.auth.crypto import hash_password_async
-from vaf.auth import account_seal
+from vaf.auth import account_seal, owner_password
 from vaf.core.config import get_local_admin_scope_id, get_local_admin_username, is_admin_identity
 
 logger = logging.getLogger(__name__)
@@ -602,12 +602,10 @@ async def reset_password(user_id: str, _: Dict[str, Any] = Depends(require_admin
             _refuse_unsealed(user, "/api/users reset-password")
             new_password = secrets.token_urlsafe(12)
             user.password_hash = await hash_password_async(new_password)
-            from vaf.cli.gate import is_local_admin_account, mirror_admin_password_hash
-            if is_local_admin_account(username=str(user.username or ""),
-                                      user_scope_id=str(user.user_scope_id or "")):
-                mirror_admin_password_hash(user.password_hash)
             user.updated_at = _utc_now_naive()
             await db.commit()
+            owner_password.mirror_if_owner(user.password_hash, username=user.username,
+                                           user_scope_id=user.user_scope_id)
             await _end_every_session(db, user)
             try:
                 from vaf.core.security_events import log_security_event

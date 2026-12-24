@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from vaf.auth.models import LocalUser, UserSession
 from vaf.auth.database import get_auth_db
-from vaf.auth import account_seal
+from vaf.auth import account_seal, owner_password
 from vaf.auth.sessions import end_account_sessions, end_session, open_session, signed_in_from
 from vaf.auth.crypto import (
     password_fingerprint,
@@ -812,13 +812,8 @@ async def _sign_in(body: LoginRequest, request: Request, response: Response,
         # any mirroring existed, so without this the terminal would stay open
         # forever and tell the user no password was set. A verified login is the
         # one moment the correct hash and the confirmed identity are both here.
-        try:
-            from vaf.cli.gate import is_local_admin_account, mirror_admin_password_hash
-            if is_local_admin_account(username=str(user.username or ""),
-                                      user_scope_id=str(user.user_scope_id or "")):
-                mirror_admin_password_hash(user.password_hash)
-        except Exception:
-            pass
+        owner_password.mirror_if_owner(user.password_hash, username=user.username,
+                                       user_scope_id=user.user_scope_id)
 
         # 2FA data may become undecryptable after key/config changes.
         # Repair this state here so login can continue with fresh 2FA setup,

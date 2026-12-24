@@ -186,7 +186,8 @@ def restore(
     """Replace everything VAF keeps on this machine with a backup's."""
     import getpass
 
-    from vaf.cli.gate import _stored_hash, is_interactive, refuse_agent_command, require_admin_password
+    from vaf.auth.owner_password import stored_hash
+    from vaf.cli.gate import is_interactive, refuse_agent_command, require_admin_password
     from vaf.core.backup import BackupError, read_manifest, restore_backup
     from vaf.core.instance import find_service
 
@@ -205,7 +206,7 @@ def restore(
     # How the person proved it is them, for the security log's restore event (at most 44
     # characters: the event's detail keeps 200, and the origin of the backup comes after).
     proof = "the admin password"
-    stored, unreadable = _stored_hash()
+    stored, unreadable = stored_hash()
     if recovery_key:
         proof = "the recovery key (no admin account here)"
         identity = getpass.getpass("Recovery key (from VAF-BackThisUp.md): ").strip()

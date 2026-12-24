@@ -12,6 +12,7 @@ most here are the negative ones.
 """
 import pytest
 
+from vaf.auth import owner_password
 from vaf.cli import gate
 
 
@@ -27,7 +28,7 @@ def stored_hash(monkeypatch):
     from vaf.auth.crypto import hash_password
 
     value = hash_password("correct horse")
-    monkeypatch.setattr(gate, "_stored_hash", lambda: (value, False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: (value, False))
     return value
 
 
@@ -119,7 +120,7 @@ def test_a_fresh_install_without_a_password_is_not_locked_out(monkeypatch):
     """No web account yet means there is nothing to verify - prompting would be
     an unopenable door, not a secure one."""
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))
     monkeypatch.setattr(gate.getpass, "getpass", _explode)
 
     assert gate.require_admin_password() is True
@@ -156,7 +157,7 @@ def test_an_unreadable_key_store_refuses_instead_of_opening(monkeypatch):
     """Failing OPEN on an error, while announcing "no password set", was the
     worst of both: it let the visitor in exactly when something was wrong."""
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", True))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", True))
     monkeypatch.setattr(gate.getpass, "getpass", _explode)
 
     assert gate.require_admin_password() is False
@@ -171,10 +172,10 @@ def test_only_the_machine_owner_holds_the_door_slot(monkeypatch):
         "local_admin_username": "owner", "local_admin_scope_id": "scope-owner",
     }.get(k, real_get(k, d))))
 
-    assert gate.is_local_admin_account(username="owner") is True
-    assert gate.is_local_admin_account(username="someone-else") is False
-    assert gate.is_local_admin_account(user_scope_id="scope-owner") is True
-    assert gate.is_local_admin_account(user_scope_id="other-scope") is False
+    assert owner_password.is_local_admin_account(username="owner") is True
+    assert owner_password.is_local_admin_account(username="someone-else") is False
+    assert owner_password.is_local_admin_account(user_scope_id="scope-owner") is True
+    assert owner_password.is_local_admin_account(user_scope_id="other-scope") is False
 
 
 def test_the_right_password_opens_it_once(monkeypatch, stored_hash):
@@ -212,7 +213,7 @@ def test_the_check_needs_no_database(monkeypatch):
     from vaf.auth.crypto import hash_password
     from vaf.core.data_keyring import set_data_secret
 
-    set_data_secret(gate.RING_KEY, hash_password("from the ring"))
+    set_data_secret(owner_password.RING_KEY, hash_password("from the ring"))
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
     monkeypatch.setattr(gate.getpass, "getpass", lambda _p: "from the ring")
 
@@ -223,9 +224,9 @@ def test_the_hash_is_mirrored_when_an_admin_password_is_set():
     from vaf.auth.crypto import hash_password, verify_password
     from vaf.core.data_keyring import peek_data_secret
 
-    gate.mirror_admin_password_hash(hash_password("neues passwort"))
+    owner_password.mirror_admin_password_hash(hash_password("neues passwort"))
 
-    assert verify_password(peek_data_secret(gate.RING_KEY), "neues passwort")
+    assert verify_password(peek_data_secret(owner_password.RING_KEY), "neues passwort")
 
 
 def _explode(_prompt):

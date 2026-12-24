@@ -898,7 +898,7 @@ def test_one_question(tmp_path, web):
     from vaf.auth.crypto import hash_password
     from vaf.cli.tui_app import service_bridge as sb
     stored = hash_password("correct horse")
-    gate._stored_hash = lambda: (stored, False)
+    gate.owner_password.stored_hash = lambda: (stored, False)
     update_mod.update_notice = lambda: ""
     WEB = __WEB__
     here = [] if WEB else [instance.Instance(pid=1, mode="tray")]

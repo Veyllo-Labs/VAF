@@ -88,7 +88,8 @@ def list_users():
 def _proof(recovery_key: bool, action: str = "password reset") -> str:
     """What proved the caller, or '' when nothing did. A person at the terminal only.
     `action` names what is being proved for, in the refusals and the security log."""
-    from vaf.cli.gate import _stored_hash, is_interactive, refuse_agent_command
+    from vaf.auth.owner_password import stored_hash
+    from vaf.cli.gate import is_interactive, refuse_agent_command
     if refuse_agent_command():
         # Before the terminal check: the agent can give its command a terminal of its own.
         return ""
@@ -107,7 +108,7 @@ def _proof(recovery_key: bool, action: str = "password reset") -> str:
         UI.error("That key does not open the recovery file.")
         _log_failed_proof("recovery key", action)
         return ""
-    stored, unreadable = _stored_hash()
+    stored, unreadable = stored_hash()
     if unreadable:
         UI.error("The key store cannot be read, so the password cannot be checked.")
         return ""

@@ -15,23 +15,22 @@ Two measurements, each an AST scan of the tree (comments and docstrings never co
    from them, and per file the calls of a name imported from them, the attribute calls on a
    ``get_web_interface()`` result, and the attribute calls on a variable assigned from one or
    on an imported web module.
-2. ``_ENGINE_CLI_IMPORTS``: import statements of ``vaf.cli`` (relative ones resolved) in the
-   engine: ``vaf/core/**``, ``vaf/tools/**``, ``vaf/memory/**``, ``vaf/workflows/**`` and
-   ``vaf/framework.py``. The web modules are not in it: they live in ``vaf/harness``, VAF's
-   product package, with the rest of its web and desktop layer.
-   ``_ENGINE_TYPER_IMPORTS`` is the same scan for ``typer``: an engine module that hosts a
-   typer command group is CLI code in the engine, whether or not it imports ``vaf.cli``.
+2. ``_ENGINE_TYPER_IMPORTS``: import statements of ``typer`` in the engine: ``vaf/core/**``,
+   ``vaf/tools/**``, ``vaf/memory/**``, ``vaf/workflows/**`` and ``vaf/framework.py``. An engine
+   module that hosts a typer command group is CLI code in the engine, whether or not it
+   imports ``vaf.cli``.
 
-A third measurement, ``_ENGINE_API_IMPORTS`` (import statements of ``vaf.api`` in the same
-engine scope), went from 7 to 0 and became part of the hard zero below: the messenger send
-halves the engine reached into the bridges for moved into ``vaf.core.telegram_send``,
-``vaf.core.whatsapp_send`` and ``vaf.core.channel_reply``.
+Two more, the engine's import statements of ``vaf.api`` and of ``vaf.cli``, went to 0 and became
+part of the hard zero below. The messenger send halves the engine reached into the bridges for
+moved into ``vaf.core.telegram_send``, ``vaf.core.whatsapp_send`` and ``vaf.core.channel_reply``;
+the last imports of ``vaf.cli`` outside the product, four in ``vaf/auth/user_admin.py``, went with
+the owner's password hash, which belongs to the accounts now (``vaf/auth/owner_password.py``).
 
 And one hard zero, no baseline (``test_the_engine_imports_no_product_package``): no file under
 ``vaf/`` outside the product (``_PRODUCT``: ``vaf/harness``, ``vaf/api``, ``vaf/cli``,
 ``vaf/tray.py``, ``vaf/main.py`` and ``vaf/__main__.py``, which starts it) imports
-``vaf.harness``, ``vaf.api``, ``vaf.tray`` or ``vaf.main``, in any form. The scope is the product's complement, wider than the engine of
-measurement 2: it takes in the layers the engine imports (``vaf/network``, whose
+``vaf.harness``, ``vaf.api``, ``vaf.cli``, ``vaf.tray`` or ``vaf.main``, in any form. The scope is
+the product's complement, wider than the engine of measurement 2: it takes in the layers the engine imports (``vaf/network``, whose
 ``frontend_port`` once reached the frontend's port record through the product's frontend
 manager, a module since deleted with the frontend's server process) and every package added
 later. The engine reaches VAF's
@@ -81,7 +80,7 @@ The research agent's panel and the librarian's header becoming listeners of thei
 panel becoming a listener of its ``coder_output`` events (``vaf/cli/agent_panels.py``; the
 coder paints nothing) took them from 5 to 0: the 5 were that panel and its app-mode reads
 (``AnimatedHeader``, ``_StaticHeader``, ``UI.live``, ``UI.app_mode_active``), all in
-``tools/coder.py``. Since then the engine's import of ``vaf.cli`` is a hard zero. The two
+``tools/coder.py``. The two
 engine modules that still host a typer group are named in
 ``_ENGINE_TYPER_IMPORTS``: ``core/session.py`` (``vaf session``) and ``core/snapshot.py``
 (``vaf snapshot``).
@@ -103,11 +102,10 @@ ROOT = Path(__file__).resolve().parents[1]
 _WEB = {"vaf.harness.web_interface": "web_interface", "vaf.harness.web_server": "web_server"}
 _WEB_FILES = ("vaf/harness/web_interface.py", "vaf/harness/web_server.py")
 # VAF's own product on the framework. Everything else under vaf/ is engine or a layer the
-# engine imports, and may import none of the product modules below; vaf.cli is product too,
-# and the engine's imports of it are the counted baseline 2.
+# engine imports, and may import none of the product modules below.
 _PRODUCT = ("vaf/harness/", "vaf/api/", "vaf/cli/", "vaf/tray.py", "vaf/main.py",
             "vaf/__main__.py")
-_PRODUCT_MODULES = ("vaf.harness", "vaf.api", "vaf.tray", "vaf.main")
+_PRODUCT_MODULES = ("vaf.harness", "vaf.api", "vaf.cli", "vaf.tray", "vaf.main")
 # The modules that moved out of vaf/core into vaf/harness, under the same names.
 # (A sixth, the frontend's process manager, was deleted when the backend began to serve the
 # web interface itself; its old path is still among the forms below.)
@@ -138,7 +136,6 @@ _WEB_IMPORTERS = frozenset({
     "vaf/cli/web_listener.py",
     "vaf/tray.py",
 })
-_ENGINE_CLI_IMPORTS = {}
 # Engine modules hosting a typer command group (module docstring, measurement 2).
 _ENGINE_TYPER_IMPORTS = {
     "vaf/core/session.py": 1,
@@ -365,8 +362,8 @@ def _non_product_files(root: Path):
 
 
 def scan_engine_product_imports(root: Path = ROOT) -> list:
-    """``file:line`` of every import of ``vaf.harness``, ``vaf.api``, ``vaf.tray`` or ``vaf.main`` outside
-    the product: the statements (dotted, relative and resolved, ``from vaf import tray``,
+    """``file:line`` of every import of a product module (``_PRODUCT_MODULES``) outside the
+    product: the statements (dotted, relative and resolved, ``from vaf import tray``,
     function-local) and the dynamic calls with a string constant (``__import__``,
     ``importlib.import_module``)."""
     def names_product(modules) -> bool:
@@ -399,19 +396,14 @@ def _verdict(found: Counter, baseline: dict, what: str) -> list:
 
 
 def test_no_new_upward_call():
-    """MUTATION: add one get_web_interface().log(...) call in any engine file - red; put
-    `from vaf.cli.ui import UI` back into `Agent._route_tools` - red; put
-    `from vaf.cli.tui import _StaticHeader` back into `LibrarianTool._execute_with_llm` - red;
-    put `from vaf.cli.tui import UI as _UI` back into `CoderOutput.open` - red;
-    add `import typer` to vaf/core/automation.py - red."""
+    """MUTATION: add one get_web_interface().log(...) call in any engine file - red; add
+    `import typer` to vaf/core/automation.py - red."""
     calls, importers = scan_web_calls()
     wrong = _verdict(calls, _WEB_CALLS, "call(s) into the web modules")
     wrong += [f"{rel}: imports a web module and is not in _WEB_IMPORTERS"
               for rel in sorted(importers - _WEB_IMPORTERS)]
     wrong += [f"{rel}: no longer imports a web module: remove it from _WEB_IMPORTERS"
               for rel in sorted(_WEB_IMPORTERS - importers)]
-    wrong += _verdict(scan_engine_imports("vaf.cli"), _ENGINE_CLI_IMPORTS,
-                      "engine import(s) of vaf.cli")
     wrong += _verdict(scan_engine_imports("typer"), _ENGINE_TYPER_IMPORTS,
                       "engine import(s) of typer (a CLI group belongs in vaf/cli/cmd)")
     assert wrong == []
@@ -419,8 +411,8 @@ def test_no_new_upward_call():
 
 def test_the_engine_imports_no_product_package():
     """A hard zero over every vaf/**/*.py outside the product (vaf/harness, vaf/api, vaf/cli,
-    vaf/tray.py, vaf/main.py, vaf/__main__.py): nothing there imports vaf.harness, vaf.api, vaf.tray or vaf.main, at
-    module top or inside a function, statically or by a constant name. The scope is the
+    vaf/tray.py, vaf/main.py, vaf/__main__.py): nothing there imports vaf.harness, vaf.api, vaf.cli, vaf.tray
+    or vaf.main, at module top or inside a function, statically or by a constant name. The scope is the
     product's complement, not a list of engine directories, so a layer the engine imports
     (vaf/network once read the frontend's port through the product's frontend manager) and a
     package added tomorrow are both in it. What the engine has for a browser goes out as
@@ -431,7 +423,8 @@ def test_the_engine_imports_no_product_package():
     `__import__("vaf.main")` into a module of vaf/mail, or
     `from vaf.api.telegram_bridge import send_telegram_message_direct` into
     `SendTelegramTool.run`, or `__import__("vaf.api.whatsapp_bridge")` into
-    vaf/auth/sign_in_alerts.py - red."""
+    vaf/auth/sign_in_alerts.py, or `from vaf.cli.ui import UI` into `Agent._route_tools`, or
+    `from vaf.cli.gate import require_admin_password` into vaf/auth/user_admin.py - red."""
     found = scan_engine_product_imports()
     assert found == [], ("the engine imports VAF's product; publish an event or take a hook "
                          f"instead: {found}")
@@ -652,7 +645,6 @@ def test_the_baselines_only_shrink():
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
     assert sum(_WEB_CALLS.values()) <= 12 and len(_WEB_IMPORTERS) <= 9
-    assert sum(_ENGINE_CLI_IMPORTS.values()) == 0
     assert sum(_ENGINE_TYPER_IMPORTS.values()) <= 2
 
 
@@ -693,7 +685,6 @@ if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT
     web_calls, web_importers = scan_web_calls(target)
     for title, data in (("_WEB_CALLS", web_calls),
-                        ("_ENGINE_CLI_IMPORTS", scan_engine_imports("vaf.cli", target)),
                         ("_ENGINE_TYPER_IMPORTS", scan_engine_imports("typer", target))):
         print(f"# {title}: {sum(data.values())} in {len(data)} files")
         print(f"{title} = {{")

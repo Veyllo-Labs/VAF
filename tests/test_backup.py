@@ -276,7 +276,7 @@ def test_every_backup_command_but_restore_asks_the_terminal_door(monkeypatch, tm
     assert runner.invoke(backup_cmd.app, ["create"]).exit_code == 1 and asked == [1] and ran == []
 
     import vaf.core.instance as instance
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))      # a new machine
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))      # a new machine
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
     monkeypatch.setattr(instance, "find_service", lambda: None)
     monkeypatch.setattr(backup_cmd.typer, "confirm", lambda *a, **k: False)
@@ -313,7 +313,7 @@ def test_a_recovery_key_restore_over_an_admin_account_is_this_machines_key(
         return False
 
     monkeypatch.setattr(gate, "require_admin_password", _door)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: (stored, unreadable))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: (stored, unreadable))
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
     monkeypatch.setattr(instance, "find_service", lambda: None)
     monkeypatch.setattr(recovery_kit, "unwrap_with_secret",
@@ -348,7 +348,7 @@ def test_the_restore_names_the_proof_it_took(monkeypatch, tmp_path, args, stored
     from vaf.cli.cmd import backup as backup_cmd
     given = []
     monkeypatch.setattr(gate, "require_admin_password", lambda force=False: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: (stored, False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: (stored, False))
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
     monkeypatch.setattr(instance, "find_service", lambda: None)
     monkeypatch.setattr(recovery_kit, "unwrap_with_secret",
@@ -742,7 +742,7 @@ def test_the_terminal_does_not_call_an_incomplete_restore_done(monkeypatch, tmp_
     import vaf.core.instance as instance
     from vaf.cli.cmd import backup as backup_cmd
     monkeypatch.setattr(gate, "require_admin_password", lambda force=False: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("hash", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("hash", False))
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
     monkeypatch.setattr(instance, "find_service", lambda: None)
     monkeypatch.setattr(backup, "read_manifest", lambda path, identity=None: {"host": "h"})
@@ -900,7 +900,7 @@ def test_restoring_needs_a_person_and_a_stopped_vaf(monkeypatch, tmp_path):
     monkeypatch.setattr(backup, "restore_backup", lambda *a, **k: ran.append(1) or
                         backup.RestoreResult({}, 0, [], 0, None))
     monkeypatch.setattr(backup, "read_manifest", lambda path, identity=None: {})
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("a stored hash", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("a stored hash", False))
     monkeypatch.setattr(gate, "require_admin_password", lambda force=False: True)
     archive = tmp_path / "x.tar.age"
     archive.write_bytes(b"x")

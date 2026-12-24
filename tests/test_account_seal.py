@@ -217,10 +217,10 @@ def test_a_login_on_a_row_changed_outside_vaf_is_refused_after_the_password(seal
     from starlette.testclient import TestClient
 
     import vaf.api.auth_routes as auth_routes
-    import vaf.cli.gate as gate
+    from vaf.auth import owner_password
     user = _broken_user()
     mirrored = []
-    monkeypatch.setattr(gate, "mirror_admin_password_hash", lambda h: mirrored.append(h))
+    monkeypatch.setattr(owner_password, "mirror_admin_password_hash", lambda h: mirrored.append(h))
 
     class _Db:
         async def execute(self, *_a, **_k):

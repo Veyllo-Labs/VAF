@@ -174,7 +174,7 @@ def test_the_veyllo_key_writes_exactly_what_the_web_wizard_writes(monkeypatch):
 def test_the_door_offers_the_setup_and_a_no_still_lets_you_in(monkeypatch, capsys):
     import vaf.cli.gate as gate
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))
     monkeypatch.setattr(gate, "_unlocked", False)
     monkeypatch.setattr("builtins.input", lambda *_a: "n")
     monkeypatch.setattr(gate.getpass, "getpass", _explode)
@@ -187,7 +187,7 @@ def test_a_yes_runs_the_setup_and_never_asks_for_a_password(monkeypatch):
     import vaf.cli.gate as gate
     calls = []
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))
     monkeypatch.setattr(gate, "_unlocked", False)
     monkeypatch.setattr("builtins.input", lambda *_a: "y")
     monkeypatch.setattr(gate.getpass, "getpass", _explode)
@@ -202,7 +202,7 @@ def test_a_broken_setup_never_locks_a_fresh_install_out(monkeypatch, capsys):
     """The door was always open here. An offer that fails must not close it."""
     import vaf.cli.gate as gate
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))
     monkeypatch.setattr(gate, "_unlocked", False)
     monkeypatch.setattr("builtins.input", lambda *_a: "y")
     monkeypatch.setattr(gate.getpass, "getpass", _explode)
@@ -220,7 +220,7 @@ def test_an_unreadable_answer_counts_as_no(monkeypatch):
     fresh start may not die on the question."""
     import vaf.cli.gate as gate
     monkeypatch.setattr(gate, "is_interactive", lambda: True)
-    monkeypatch.setattr(gate, "_stored_hash", lambda: ("", False))
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash", lambda: ("", False))
     monkeypatch.setattr(gate, "_unlocked", False)
     monkeypatch.setattr("builtins.input",
                         lambda *_a: (_ for _ in ()).throw(OSError("captured")))

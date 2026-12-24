@@ -23,9 +23,9 @@ Two rules follow from the shield model, and both are load-bearing:
   shield already; prompting there would mean an unattended machine stops
   working after a reboot, which is the one thing the shield model must not cost.
 - **The check is offline.** It verifies an Argon2 hash mirrored into the data
-  keyring, not the auth database: the Postgres container is frequently down on
-  a desktop, and a door that cannot be opened when the database is asleep is a
-  lockout, not a security feature.
+  keyring (vaf/auth/owner_password.py), not the auth database: the Postgres
+  container is frequently down on a desktop, and a door that cannot be opened
+  when the database is asleep is a lockout, not a security feature.
 
 A third rule closes what the first one opened: a caller without a terminal used to
 be let through, and the agent's own commands (host_bash, python_exec) have none, so
@@ -42,64 +42,12 @@ import logging
 import os
 import sys
 
+from vaf.auth import owner_password
+
 logger = logging.getLogger("vaf.cli.gate")
 
-RING_KEY = "admin_password_hash"
 _MAX_ATTEMPTS = 3
 _unlocked = False
-
-
-def is_local_admin_account(username: str = "", user_scope_id: str = "") -> bool:
-    """Is this the machine owner - the identity the terminal door belongs to?
-
-    One slot, so it has to be the RIGHT account: keying it on "any admin role"
-    let a second admin, or an admin password reset for someone else, silently
-    take over who can open the terminal.
-    """
-    try:
-        from vaf.core.config import Config
-        owner_name = str(Config.get("local_admin_username", "") or "").strip().lower()
-        owner_scope = str(Config.get("local_admin_scope_id", "") or "").strip()
-    except Exception:
-        return False
-    if user_scope_id and owner_scope:
-        return str(user_scope_id).strip() == owner_scope
-    if username and owner_name:
-        return str(username).strip().lower() == owner_name
-    # Nothing recorded yet: the bootstrap account IS the owner.
-    return not owner_name and not owner_scope
-
-
-def mirror_admin_password_hash(password_hash: str) -> None:
-    """Copy an Argon2 hash into the keyring so the terminal can verify offline.
-
-    Called wherever an admin password is set or changed. A failure here must
-    never break the password change itself - the worst case is that the CLI
-    keeps letting the local user in, which is the behaviour of every release
-    before this one.
-    """
-    try:
-        if not password_hash:
-            return
-        from vaf.core.data_keyring import set_data_secret
-        set_data_secret(RING_KEY, password_hash)
-    except Exception as e:  # noqa: BLE001 - never block a password change
-        logger.debug("Could not mirror the admin password hash: %s", e)
-
-
-def _stored_hash() -> tuple:
-    """(hash, unreadable). Those two must not collapse into one empty string.
-
-    An unreadable keyring answered "" like a fresh install, so the door opened
-    AND told the user no password was set - the most misleading combination
-    available: it fails open exactly when something is wrong.
-    """
-    try:
-        from vaf.core.data_keyring import peek_data_secret
-        return (peek_data_secret(RING_KEY) or "", False)
-    except Exception as e:
-        logger.error("The key store could not be read while checking the password: %s", e)
-        return ("", True)
 
 
 def is_interactive() -> bool:
@@ -212,7 +160,7 @@ def require_admin_password(*, force: bool = False) -> bool:
     if not is_interactive():
         return True
 
-    stored, unreadable = _stored_hash()
+    stored, unreadable = owner_password.stored_hash()
     if unreadable:
         print("VAF: the key store cannot be read, so the password cannot be checked. "
               "Refusing to start rather than opening the door on an error.",

@@ -559,6 +559,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   now answered instead of ignored.
 - A timer is refused where nothing could run it (the prompt interfaces, `vaf prompt`), instead of
   being set and never firing.
+- Resetting the owner's password in Settings changes the password the terminal asks for only once
+  the account has it: when the database refused the reset, the terminal used to ask for the new
+  password all the same.
 - `vaf start` typed in a terminal a sub-agent ran in no longer starts a VAF that takes itself for a
   sub-agent.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be

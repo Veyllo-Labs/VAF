@@ -352,6 +352,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- Saving in the browser's Settings no longer brings back a provider that was changed in a
+  terminal or another window before Settings was opened.
 - On Windows, an MCP server given as `npx ...` now starts.
 - An MCP server that is switched on but not connected says why on its card in Settings and at
   the top of its editor, a remote one too. For a local server the agent hears it as well: its

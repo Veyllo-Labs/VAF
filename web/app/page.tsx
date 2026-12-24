@@ -8762,6 +8762,16 @@ function VAFDashboardContent() {
         };
     }, [reconnectAttempt, isAuthenticated, authChecking]);
 
+    // Settings saves the whole configuration, so it opens on the stored one: a copy from before a
+    // provider switch in a terminal or another window would write the old provider back. Without an
+    // open connection nothing is asked: every connect asks for it.
+    useEffect(() => {
+        const socket = wsSocketRef.current;
+        if (isSettingsOpen && socket?.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'get_config' }));
+        }
+    }, [isSettingsOpen]);
+
     // Open Settings with Connections tab when returning from OAuth callback; refresh config to show new account
     useEffect(() => {
         if (!isAuthenticated || authChecking) return;

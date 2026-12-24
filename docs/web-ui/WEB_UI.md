@@ -708,6 +708,10 @@ A proactive backend message can carry a `kind` tag: `emit_agent_message_append(c
 
 **Admin-only tabs:** The following Settings tabs are visible only to admin users: **General**, **AI & Model**, **Advanced**, and **Local Network**. Non-admin users are automatically redirected to the first allowed tab if they land on an admin-only tab. Both the sidebar filter (`adminOnly` flag in the CATEGORIES array) and content rendering guards (`currentUser?.role === 'admin'`) enforce this. The admin role is determined from the stored JWT role on the WebSocket connection.
 
+**Settings opens on the stored configuration.** A save sends the whole configuration the page
+holds, so the page asks for it (`get_config`) each time Settings opens: a provider changed in a
+terminal or another window since the page loaded is shown, and the next save keeps it.
+
 Under **Settings → Interface** you can set:
 
 - **Language** - UI language (German, English, Turkish, Simplified Chinese, Japanese, Korean, Thai), chosen in a searchable centered popup (`web/components/settings/LanguagePicker.tsx` over the shared `web/components/ui/PickerDialog.tsx`): each row shows the flag, the language's own name and its English name, with a check mark on the active one; the search field filters as you type and works in both themes. Stored in the browser only (`localStorage`). See [I18N.md](../platform/I18N.md) for how translations and new languages are managed.

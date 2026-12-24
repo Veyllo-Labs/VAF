@@ -327,6 +327,51 @@ def test_the_auto_load_sends_the_pair_marked(world, _fresh_queue):
         assert pair[0]["autoLoad"] is True and pair[0]["live"] is True
 
 
+@contextlib.contextmanager
+def _asking(sid, tool):
+    """The chat `sid` waits for an answer about `tool`; yields the question's frame."""
+    from vaf.core import confirmation_store as store
+    gate = store.open_gate(sid, {"type": "gate_required", "tool": tool, "reason": "because"})
+    assert gate
+    try:
+        yield store.pending_confirmation(sid)
+    finally:
+        store.answer_confirmation(sid, "cancel", gate_id=gate)
+        store._pending.pop(sid, None)
+
+
+def test_an_open_question_comes_with_the_chat_at_connect(world, _fresh_queue):
+    """A page that connects while its chat waits for an answer is asked right away, behind the
+    transcript and the live record, without a second load; `load_session` brings the same frame.
+    MUTATIONS: no question at connect; the question before the history - red."""
+    server = world
+    _busy(_fresh_queue, SID)
+    with _asking(SID, "send_note") as question, _connect(server, BOB, "bob") as ws:
+        frames = _until(ws, "gate_required")
+        kinds = [f["type"] for f in frames if f["type"] in ("history_update", "live_replay",
+                                                              "gate_required")]
+        assert kinds == ["history_update", "live_replay", "gate_required"]
+        assert frames[-1] == question and question["sessionId"] == SID
+        _send(ws, {"type": "load_session", "id": SID})
+        assert _until(ws, "gate_required")[-1] == question
+
+
+def test_no_account_gets_another_accounts_open_question(world, _fresh_queue):
+    """Alice connects and asks for Bob's chat while it waits for his answer; Bob, whose newest
+    chat is another one, gets no question of the older chat either.
+    MUTATION: send whatever question is open - red."""
+    server = world
+    with _asking(OLDER, "send_note"):
+        for scope, name in ((ALICE, "alice"), (BOB, "bob")):
+            with _connect(server, scope, name) as ws:
+                frames = _until(ws, "live_replay")
+                if name == "alice":
+                    _send(ws, {"type": "load_session", "id": OLDER})
+                _send(ws, {"type": "get_sessions"})
+                frames += _until(ws, "session_list")
+                assert not [f for f in frames if f["type"] == "gate_required"], name
+
+
 def test_an_empty_record_still_sends_one_empty_replay(world):
     """The page draws a running chat's transcript together with its replay, so the replay
     always comes, empty when nothing is on record."""

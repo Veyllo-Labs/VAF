@@ -140,6 +140,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   own, second factor and first-run setup included, and sends the browser back to your interface.
   A folder with a `login.html` keeps its own. A page of your folder is now shown only after
   sign-in. `vaf server ui show` says whose sign-in page is used.
+- The connection of a web interface now sends the open permission question of the chat it opens
+  right after connecting, so a page that is loaded again while the agent waits for an answer
+  shows the question at once.
 - `vaf run` now chats with the VAF that is already running instead of starting a second agent:
   esc stops a reply, a reply goes on after you quit, and the browser shows the chat at once.
   When no VAF runs, it runs an agent of its own in the terminal as before; when the running one

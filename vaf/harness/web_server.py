@@ -1812,6 +1812,17 @@ async def _send_live_view(websocket, sid: str, loaded) -> None:
     await websocket.send_json({"type": "live_replay", "sessionId": sid, "events": snap["events"]})
 
 
+async def _send_open_question(websocket, sid: str) -> None:
+    """Send the confirmation the chat is waiting on, if any, after its history and its live
+    record: the browser opened the chat after the dialog was pushed (a reload, a second
+    window, a dropped connection). Only for a connection that was just sent this chat's
+    history, so the question goes to nobody else."""
+    from vaf import pending_confirmation
+    question = pending_confirmation(sid)
+    if question:
+        await websocket.send_json(question)
+
+
 def _recording_notify(send, session_id):
     """`notify` for an upload whose preview events go to the uploading socket only: the chat's
     record keeps the preview's place too, so a reconnect or another tab shows it."""
@@ -6039,6 +6050,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             artifact_payload = _build_artifact_payload(loaded, sid)
             if artifact_payload:
                 await websocket.send_json(artifact_payload)
+            await _send_open_question(websocket, sid)
             # Restore sidebar documents from session on connect (so UI recovers after page refresh)
             try:
                 _saved_sidebar = (getattr(loaded, "runtime_state", None) or {}).get("sidebar_documents") or []
@@ -6680,12 +6692,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         artifact_payload = _build_artifact_payload(loaded, sid)
                         if artifact_payload:
                             await websocket.send_json(artifact_payload)
-                        # A confirmation this chat is waiting on, for a tab that opens it after
-                        # the dialog was pushed (a reload, a second window).
-                        from vaf import pending_confirmation as _pending_confirmation
-                        _open_gate = _pending_confirmation(sid)
-                        if _open_gate:
-                            await websocket.send_json(_open_gate)
+                        await _send_open_question(websocket, sid)
 
                         # Restore sidebar documents from session — without base64 data (too large).
                         # The frontend can re-show attached document names from the saved slim entries.

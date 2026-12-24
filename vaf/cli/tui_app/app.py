@@ -232,6 +232,8 @@ class TuiEvents:
     def voice_level(self, phase, energy, threshold): self._ui(self._app_call, "voice_level", phase, energy, threshold)
     def voice_done(self, text, note):        self._ui(self._app_call, "voice_done", text, note)
     def tool_rows(self, rows):               self._ui(self._app_call, "show_tools", rows)
+    def ask_yes(self, question, on_yes):     self._ui(self._app_call, "ask_yes", question, on_yes)
+    def setting_saved(self, key, value, problem=""): self._ui(self._app_call, "setting_saved", key, value, problem)
 
     def _app_call(self, name, *args) -> None:
         getattr(self._app, name)(*args)
@@ -889,8 +891,8 @@ class VafApp(App):
 
     def action_model(self, focus_model: bool = False) -> None:
         if self._refused("model"):
-            # Attached: no switch can follow the pick, so the picker does not ask for one
-            # (nor for an API key).
+            # No switch can follow the pick now, so the picker does not ask for one (nor for an
+            # API key).
             return
         self.push_screen(ModelScreen(focus_model), self._model_chosen)
 
@@ -914,6 +916,27 @@ class VafApp(App):
             self.push_screen(ApiKeyScreen(provider, stored), _keyed)
             return
         self._bridge.apply_provider_change(provider, model)
+
+    def ask_yes(self, question: str, on_yes) -> None:
+        """A question of the bridge's lane; only a yes is answered."""
+        self.push_screen(ConfirmScreen(question), lambda yes: on_yes() if yes else None)
+
+    def setting_saved(self, key: str, value, problem: str = "") -> None:
+        """What became of a setting the VAF service writes, as a toast: Settings covers the
+        transcript. An open Settings shows what is stored now."""
+        if problem:
+            self.notify(problem, severity="warning", timeout=6.0)
+        else:
+            note = ""
+            if key == "n_ctx":
+                from vaf.core.config import Config
+                note = ("the VAF service restarts the local engine with it"
+                        if Config.get("provider", "local") == "local" else "for the local engine")
+            self.notify(SettingsScreen.saved_toast(key, value, note),
+                        timeout=4.0 if note else 1.5)
+        for screen in self.screen_stack:
+            if isinstance(screen, SettingsScreen):
+                screen._refresh_labels()
 
     def switch_engine(self, engine: str, model=None, gpu_share=None, *,
                       make_local: bool = False, state=None, after=None) -> None:

@@ -200,9 +200,9 @@ class ConfirmScreen(ModalScreen[bool]):
 
 
 def _attached_refusal(app) -> bool:
-    """Attached to the service (`vaf run --attach`): an engine or provider switch has nothing
-    to act on here. It is said once, and no toast promises progress, no install question is
-    asked and no `after` runs."""
+    """Attached to the service (`vaf run --attach`): a switch to another engine or local model
+    has nothing to act on here. It is said once, and no toast promises progress, no install
+    question is asked and no `after` runs."""
     if not getattr(app._bridge, "attached", False):
         return False
     from vaf.cli.tui_app.service_bridge import ENGINE_NOTE
@@ -267,8 +267,9 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     Engine submenu's engine rows.
 
     - a running turn: refused, nothing else;
-    - an API provider and ``engine`` is already the engine: only the provider moves;
-    - another engine: the engine switch (with its install question), then the provider;
+    - an API provider and ``engine`` is already the engine: only the provider moves, also
+      attached to the service, where the bridge says what follows (it may ask first);
+    - another engine (refused while attached): the engine switch (with its install question), then the provider;
       refused first under the ``api`` profile and for a vLLM this machine cannot run;
     - provider ``local`` and the same engine: from the picker the provider switch, which
       loads the model when nothing serves; from the Engine submenu the switch itself, the
@@ -277,14 +278,15 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     from vaf.core import local_engine
     from vaf.core.config import Config
 
-    if _attached_refusal(app):
-        return
     bridge = app._bridge
     current = local_engine.VLLM if local_engine.is_vllm() else local_engine.LLAMA
     provider = str(Config.get("provider", "local") or "local").strip().lower()
     name = local_engine.label(engine)
 
     def _provider_only() -> None:
+        if getattr(bridge, "attached", False):
+            bridge.apply_provider_change("local")
+            return
         if getattr(bridge, "busy", False):
             app.notify("not while a turn is running", severity="warning", timeout=2.5)
             return
@@ -298,6 +300,8 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
         return
     if engine == current:
         switch_engine(app, engine, state=state, after=after)
+        return
+    if _attached_refusal(app):
         return
     if getattr(bridge, "busy", False):
         app.notify("not while a turn is running", severity="warning", timeout=2.5)
@@ -398,6 +402,11 @@ class ContextNote(Static):
         self.add_class("context-note")
 
 
+# The settings the agents of the VAF service keep a copy of. A terminal attached to it has the
+# service write them, so they apply at once; every other row the service reads at each use.
+SERVICE_HELD_KEYS = ("persist_server", "n_ctx", "speech_language")
+
+
 class SettingsScreen(ModalScreen[None]):
     """The `vaf settings` main menu as ONE arrow-driven stacked menu."""
 
@@ -477,6 +486,13 @@ class SettingsScreen(ModalScreen[None]):
     # process - honesty about WHEN a stored choice applies.
     PICK_NOTES = {"n_ctx": "applies at the next start"}
 
+    @classmethod
+    def saved_toast(cls, key, value, note: str = "") -> str:
+        """What the toast says once a value is stored."""
+        if key in cls.TOGGLES:
+            return f"{cls.TOGGLES[key][0]}: {'on' if value else 'off'}"
+        return f"{key}: {value}" + (f" ({note})" if note else "")
+
     def __init__(self) -> None:
         super().__init__()
         self._stack = ["main"]
@@ -515,19 +531,18 @@ class SettingsScreen(ModalScreen[None]):
     def _sync_live_agent(self, key, value) -> None:
         if key not in self._AGENT_SNAPSHOT_KEYS:
             return
-        agent = self.app._bridge.agent
-        if agent is None:
-            # Attached: the value is written to the configuration the service shares, and the
-            # service's agent keeps the value it read until it restarts.
-            from vaf.cli.tui_app.service_bridge import SNAPSHOT_SAVED_NOTE
-            self.app.add_system_note(SNAPSHOT_SAVED_NOTE)
-            # The transcript is behind this modal: the toast says it where the person looks.
-            self.app.notify(SNAPSHOT_SAVED_NOTE, timeout=6.0)
-            return
         try:
-            agent.config[key] = value
+            self.app._bridge.agent.config[key] = value
         except Exception:
             pass
+
+    def _service_writes(self, key, value) -> bool:
+        """Attached, a key the service's agents hold as a copy is the service's to write
+        (SERVICE_HELD_KEYS); the row and the toast follow its answer (`VafApp.setting_saved`)."""
+        if key not in SERVICE_HELD_KEYS or not getattr(self.app._bridge, "attached", False):
+            return False
+        self.app._bridge.save_service_setting(key, value)
+        return True
 
     def _menu_rows(self, menu: str) -> list:
         if menu == "main":
@@ -970,10 +985,11 @@ class SettingsScreen(ModalScreen[None]):
         if kind == "toggle":
             from vaf.core.config import Config
             new_val = not self._toggle_state(arg)
+            if self._service_writes(arg, new_val):
+                return
             Config.set(arg, new_val)
             self._sync_live_agent(arg, new_val)
-            self.app.notify(f"{self.TOGGLES[arg][0]}: {'on' if new_val else 'off'}",
-                            timeout=1.5)
+            self.app.notify(self.saved_toast(arg, new_val), timeout=1.5)
             self._refresh_labels()
             self.app.post_message(SettingsChanged())
             return
@@ -1189,12 +1205,11 @@ class SettingsScreen(ModalScreen[None]):
                 Config.set("subagent_timeout_enabled", True)
                 self.app.notify(f"sub-agent timeout: {minutes} minutes",
                                 timeout=1.5)
-        else:
+        elif not self._service_writes(key, value):
             Config.set(key, value)
             self._sync_live_agent(key, value)
-            note = self.PICK_NOTES.get(key)
-            self.app.notify(f"{key}: {value}" + (f" ({note})" if note else ""),
-                            timeout=2.5 if note else 1.5)
+            note = self.PICK_NOTES.get(key, "")
+            self.app.notify(self.saved_toast(key, value, note), timeout=2.5 if note else 1.5)
         self._stack.pop()
         self._rebuild()
         self.app.post_message(SettingsChanged())

@@ -136,6 +136,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The terminal app attached to the VAF service (`vaf run --attach`) switches the provider, the
+  model and API keys, and the running service uses them from the next message on. It asks before
+  a switch to the local model starts a download. The context limit, server persistence and the
+  input language also take effect there at once.
 - The terminal app attached to the VAF service (`vaf run --attach`) works in the folder it was
   started in, like plain `vaf run`: relative paths, commands, the coder and the project's
   `VAF.md`. The confirmation, in the terminal and in the browser, names the folder that "always"

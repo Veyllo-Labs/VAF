@@ -43,6 +43,7 @@ class _Rig:
             notify=lambda msg, **kw: self.notified.append(msg),
             post_message=lambda msg: None,
             push_screen=lambda screen, cb=None: self.pushed.append((screen, cb)),
+            _bridge=SimpleNamespace(agent=None),       # in process, not attached
         )
         self.pushed = []
 

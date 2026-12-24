@@ -433,9 +433,36 @@ goes past what was shown is added (a stream of reasoning only, a round whose las
 not extend what was shown); a final text that differs from what was shown, rather than
 extending it, is not fed again. The engine's retraction before a retry removes nothing here:
 the retry's text starts a bubble of its own below. A second message while a turn runs is
-queued by the service, as in the browser. Settings opens and writes the configuration file
-the service shares; a setting the running service already loaded applies when the service
-restarts, and the one the running agent holds as a snapshot (`persist_server`) says so.
+queued by the service, as in the browser.
+
+**Provider, model and settings.** The picker (`c`, `/model`, AI Provider and API Model in
+Settings) works as in process, and the running service uses the choice from the next message on.
+The terminal makes the switch itself with the one switch of every terminal
+(`provider_switch.switch_provider`: the key check, then the write) and then sends the written
+values to the service as `save_config`, never a key: the service reads the key from the shared
+store when its agents reload. The confirmation comes after the service's answer. When the
+service refuses it, or does not answer within 10 seconds, the terminal says that the choice is
+saved and that `vaf restart` applies it. While a reply is being written in the chat on screen, or
+in another chat this terminal sent a message in, a switch is refused with a sentence, and so is
+a second switch while one runs.
+
+A switch to `local` keeps the engine in use, and the service loads the model, not the terminal.
+When the model is not on this machine (`backend.missing_local_model`), the terminal asks first,
+because the service then downloads several GB; "no" changes nothing. That download gives one line
+at its start and one at its end; the browser shows its progress and can cancel it. Another
+engine, another local model file and vLLM's settings are still changed in the browser.
+
+Settings writes the configuration file the service shares, and the service reads most keys at
+every use. Three it keeps a copy of: server persistence, the context limit and the input
+language (`SERVICE_HELD_KEYS` in `screens.py`). Those the service writes itself, so they apply at
+once; the row and the toast change after its answer, and a change it did not take is said. A new
+context limit restarts the local engine, so it waits for the end of a reply like a switch does.
+The Web UI switch needs a restart of VAF, as in process.
+
+Named boundaries: a reply that a browser started in a chat that is not on screen is not seen; it
+goes on with the provider it began with when the service has one chat worker (the default). A
+browser whose Settings were open during the switch shows the old values until they are opened
+again.
 
 **What the terminal does itself.** Some commands never need the agent, so the attached
 terminal runs them in its own process, with the same code as in process (`LocalCommands`,
@@ -529,13 +556,12 @@ opened again. The state of a turn is
 read from the frames' types and ids and from what the terminal sent itself, never from the
 reply's text, so a reply that quotes a stop notice changes nothing.
 
-**Named boundaries** (later parts of this lane): four commands do not run here yet. Each
+**Named boundaries** (later parts of this lane): three commands do not run here yet. Each
 answers its own sentence before anything else, a picker or a confirmation question included
 (`ServiceBridge.command_refusal`):
 
 | Command | What it says |
 |---|---|
-| `model`, and AI Provider and API Model in Settings | Not from this terminal yet. Switch the provider or the model in the browser: Settings, AI & Model. |
 | `context` | Not from this terminal yet. The browser shows it: open this chat there and click the tokens line at the message box. |
 | `restore` | Not from this terminal yet. The service keeps every message of this chat, but once the context was shortened, the agent goes on with the shortened one. |
 | `halt` | Nothing speaks in this terminal while it is attached to the VAF service. |

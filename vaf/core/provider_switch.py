@@ -4,8 +4,10 @@
 """Switch the installation's main provider (``local`` or an API provider), once.
 
 ``switch_provider`` is the one implementation behind the terminal app (its model
-picker and settings, through ``AgentBridge.apply_provider_change``), `vaf settings`
-and `vaf models config provider`. Each of them used to write ``provider`` and
+picker and settings, through ``AgentBridge.apply_provider_change``; attached to the VAF
+service through ``ServiceBridge.apply_provider_change``, which then sends the written
+values to the service, whose agents live there), `vaf settings` and `vaf models config
+provider`. Each of them used to write ``provider`` and
 ``api_model_<p>`` by hand with its own key check and its own idea of applying it:
 the terminal app refused a keyless provider and reloaded, `vaf settings` refused and
 did not reload, `vaf models config` wrote any name without asking.

@@ -112,6 +112,10 @@ auto-loaded chat (`autoLoad: true`) and sends `load_session` or `new_session` fo
 shows. A client that asks for a new chat must not take the first `history_update` for the
 answer: that one is the auto-loaded chat. When any other `history_update` is of a chat it does
 not show and no switch is open, it asks for the chat on its screen again (see `history_update`).
+It sends `save_config` with single keys, never the whole configuration and never an API key: the
+provider and its model after it wrote them itself, so that the service's agents reload, and the
+settings those agents hold as a copy. `config_saved` names no request, so it goes to the oldest
+one unanswered, also after its wait ran out.
 It sends `get_tools` for its tool list and shows the `tools_list` that answers it, not
 the one every connection gets first. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
 there, since a stop also drops the messages queued for the chat, a browser's included,

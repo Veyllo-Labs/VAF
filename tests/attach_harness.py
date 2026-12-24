@@ -19,6 +19,9 @@ and a message the service takes move it, a refused or failed one does not (`unlo
 whose load fails, which is answered nothing). With `hold` the frames sent wait until `serve()`
 handles the next one, so a test decides when the service gets to it; `delete_session` is then
 answered too. `store_files=False` stores no chat file for a new chat.
+`save_config` is answered as the server does, its keys written with `Config.set` first
+(`save_error`: refused with that text; `save_drops`: success without writing anything, as for an
+account that may not change them).
 `greeting` is what a `ServiceSocket` keeps of the first frame: which optional fields of `chat`
 the service takes (`chatFields`), none of them with `legacy=True`.
 `Recorder` is an events object that records every call.
@@ -72,6 +75,8 @@ class FakeService:
         self.hold = False
         self.waiting: List[Dict[str, Any]] = []
         self.store_files = store_files
+        self.save_error = ""
+        self.save_drops = False
         self._new_made = 0
         # The messages of each chat that have not ended, as turn ids, the one a worker has
         # taken per chat (a stop does not drop it), and a browser's turn a frame was pushed of.
@@ -236,6 +241,15 @@ class FakeService:
                        **({"error": self.tools_error} if self.tools_error else {})})
         elif kind == "get_sessions":
             self.push({"type": "session_list", "sessions": self.rows()})
+        elif kind == "save_config":
+            from vaf.core.config import Config
+            if self.save_error:
+                self.push({"type": "config_saved", "status": "error", "error": self.save_error,
+                           "code": "failed", "requires_refresh": False})
+                return
+            for key, value in {} if self.save_drops else fields["config"].items():
+                Config.set(key, value)
+            self.push({"type": "config_saved", "status": "success", "requires_refresh": False})
 
     def recv(self, timeout: Optional[float] = None):
         try:

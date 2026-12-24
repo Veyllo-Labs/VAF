@@ -465,16 +465,15 @@ def test_an_untouched_chat_it_created_is_left_to_the_service_to_remove(boot):
 # ── what this terminal does not do ─────────────────────────────────────────────────
 
 _IMPLEMENTED = {
-    "agent", "answer_gate", "begin_stopping", "busy", "cancel_listen", "clear_conversation",
+    "agent", "answer_gate", "apply_provider_change", "begin_stopping", "busy", "cancel_listen",
+    "clear_conversation",
     "delete_session", "describe_session", "drain_tick", "export_session", "farewell",
     "history", "listen_voice", "load_session", "new_session", "on_console_event",
     "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
     "repair_stack",
-    "request_session_list", "request_transcript_replay", "session", "show_tools", "shutdown",
-    "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
+    "request_session_list", "request_transcript_replay", "save_service_setting", "session",
+    "show_tools", "shutdown", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
 }
-_MODEL = ("Not from this terminal yet. Switch the provider or the model in the browser: "
-          "Settings, AI & Model.")
 _ENGINE = ("Not from this terminal yet. Switch the engine or the local model in the browser: "
            "Settings, AI & Model.")
 _CONTEXT = ("Not from this terminal yet. The browser shows it: open this chat there and click "
@@ -484,12 +483,12 @@ _RESTORE = ("Not from this terminal yet. The service keeps every message of this
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
 # The member, a call of it, and the sentence it answers.
 _UNPORTED = {
-    "apply_provider_change": (("openai", "gpt"), _MODEL), "apply_engine": (("vllm",), _ENGINE),
+    "apply_engine": (("vllm",), _ENGINE),
     "apply_local_model": (("model.gguf",), _ENGINE), "engine_state": ((), _ENGINE),
     "list_local_models": ((), _ENGINE), "restore_context": ((), _RESTORE),
     "show_context": ((), _CONTEXT), "stop_speech": ((), _HALT),
 }
-_REFUSED_WORDS = {"model": _MODEL, "context": _CONTEXT, "restore": _RESTORE, "halt": _HALT}
+_REFUSED_WORDS = {"context": _CONTEXT, "restore": _RESTORE, "halt": _HALT}
 
 
 def _members_the_app_calls():
@@ -599,22 +598,6 @@ def _notes(app):
     return [str(getattr(w, "_text", "") or w.render()) for w in app.query(SystemNote)]
 
 
-def test_settings_write_with_no_agent(attached_app):
-    """A setting the running agent holds as a snapshot says it is saved and when it applies,
-    not that it is unavailable. MUTATION: remove the None check in the settings write - red."""
-    from vaf.cli.tui_app.screens import SettingsScreen
-    from vaf.cli.tui_app.service_bridge import SNAPSHOT_SAVED_NOTE
-    app = attached_app.app
-
-    async def drive(pilot):
-        await pilot.pause()
-        SettingsScreen._sync_live_agent(SimpleNamespace(app=app, _AGENT_SNAPSHOT_KEYS=(
-            "persist_server",)), "persist_server", True)
-        assert await _settle(
-            pilot, lambda: sum(SNAPSHOT_SAVED_NOTE in n for n in _notes(app)) == 1)
-    _run(app, drive)
-
-
 def test_attached_app_skips_the_drain_queue_and_wake_runner(attached_app, monkeypatch):
     """The service drains, consumes its queue and runs the wake turns. MUTATION: declare the
     wake runner, or start the drain timer, in attach mode - red."""
@@ -637,7 +620,7 @@ def test_unavailable_commands_answer_before_any_question(attached_app):
     """Every command attached cannot do says its own sentence first: no confirmation question
     that promises an action, no picker, no "queued" line, nothing sent. The commands that ask
     first are classified: each is refused or works attached (`undo` is refused only while a
-    reply runs: test_tui_local_commands). MUTATION: swap two sentences; refuse `repair` - red."""
+    reply runs: test_tui_local_commands; `model` too: test_tui_attached_switch). MUTATION: swap two sentences; refuse `repair` - red."""
     from vaf.cli.commands import COMMANDS, parse
     from vaf.cli.tui_app.screens import ConfirmScreen
     from vaf.cli.tui_app.service_bridge import ServiceBridge
@@ -708,19 +691,6 @@ def test_the_engine_menus_show_the_reason_and_promise_nothing(attached_app, monk
         assert await _settle(pilot, lambda: sum(_ENGINE in n for n in _notes(app)) == 3)
     _run(app, drive)
     assert toasts == [] and after == []
-
-
-def test_the_model_picker_does_not_open(attached_app):
-    """It would ask for an API key for a switch that cannot follow."""
-    from vaf.cli.tui_app.screens import ModelScreen
-    app = attached_app.app
-
-    async def drive(pilot):
-        await pilot.pause()
-        app.action_model(True)
-        assert await _settle(pilot, lambda: any(_MODEL in n for n in _notes(app)))
-        assert not isinstance(app.screen, ModelScreen)
-    _run(app, drive)
 
 
 # ── the real server ─────────────────────────────────────────────────────────────────
@@ -1363,23 +1333,6 @@ def test_a_message_not_sent_never_replaces_what_was_typed_since(attached_app):
         assert box.text == "typed since"
         assert not any(BACK_IN_BOX in n for n in _notes(app))
     _run(app, drive)
-
-
-def test_the_saved_setting_is_said_where_the_person_looks(attached_app, monkeypatch):
-    """The Settings modal covers the transcript: the note is a toast too."""
-    from vaf.cli.tui_app.screens import SettingsScreen
-    from vaf.cli.tui_app.service_bridge import SNAPSHOT_SAVED_NOTE
-    app = attached_app.app
-    toasts = []
-    monkeypatch.setattr(type(app), "notify", lambda self, message, **k: toasts.append(message))
-
-    async def drive(pilot):
-        await pilot.pause()
-        SettingsScreen._sync_live_agent(SimpleNamespace(app=app, _AGENT_SNAPSHOT_KEYS=(
-            "persist_server",)), "persist_server", True)
-        await pilot.pause()
-    _run(app, drive)
-    assert toasts == [SNAPSHOT_SAVED_NOTE]
 
 
 def test_an_app_asked_to_exit_before_its_loop_ran_exits_at_mount(attached_app, monkeypatch):

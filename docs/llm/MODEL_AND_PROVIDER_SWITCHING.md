@@ -60,6 +60,17 @@ picker lists `local · llama.cpp` and `local · vLLM` above the API providers; p
 engine that is not the one in use switches the engine first (`local_engine.apply`, asking
 before a vLLM install) and moves the provider only once that switch is done.
 
+**The terminal app attached to the service** (`vaf run --attach`,
+`ServiceBridge.apply_provider_change`) owns no agent, so after the same switch it sends the
+written values to the service as `save_config`, without a key. The service queues `RELOAD_CONFIG`
+for it as for a browser's save, and its agents read the configuration and the key again. The
+terminal writes first on purpose: the service then finds the provider unchanged, so its own
+observer (`on_config_changed`) does not move the agents at once, and with one chat worker the
+reload waits behind a running reply, which ends on the backend it began with. For `local` the
+terminal loads nothing: the tray's activity loop, or the next message, does. Before a switch that
+starts a download it asks, with `vaf.core.backend.missing_local_model` (the file or vLLM repo the
+next local start would download, read from the disk alone).
+
 **Not on this switch, by design:** the web Settings save (it saves the whole page,
 API keys from the same payload included, and answers `requires_refresh`; see above),
 `vaf setup` (it writes the key, `provider` and `vision_provider` exactly as the web wizard

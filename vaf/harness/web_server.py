@@ -10,7 +10,6 @@ from fastapi import HTTPException, Query
 from starlette.requests import Request
 import asyncio
 import errno
-import uvicorn
 import threading
 import inspect
 import html
@@ -2769,7 +2768,7 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
     NEW instance.
 
     Each listener serves its own: the tray's 8001 and, in TLS mode, its internal 8005
-    channel, and the one listener of `vaf run --web`. The routes are instance-agnostic,
+    channel. The routes are instance-agnostic,
     their state is process-wide (`manager`, `session_mgr`), so two instances serve the same
     data; what differs is the lifespan's role (AppSettings.starts_services).
 
@@ -6658,9 +6657,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if loaded is None:
                             loaded = session_mgr.load(sid)
 
-                        # Push command to main loop to switch session. With the
-                        # connection's scope: a terminal lane (vaf run --web) follows only
-                        # its owner's chats, and the scope is how it tells.
+                        # Push command to the runner to switch session, with the
+                        # connection's scope: a loop that serves one person tells by it whose
+                        # chat the command names.
                         from vaf.core.task_queue import enqueue_system_command
                         enqueue_system_command(f"LOAD_SESSION:{sid}", user_scope_id=user_scope_id)
                         
@@ -11959,85 +11958,8 @@ def mark_webui_process() -> None:
     minutes later a sub-agent spawn saw the flag unset and opened a real terminal window on
     the host desktop.
 
-    EVERY entry point that serves the web UI must call this. The desktop app does NOT go
-    through run_server: vaf/tray.py has its own start_uvicorn that builds its instances with
-    `create_app` and drives uvicorn itself, so putting the write in run_server alone left the
-    fix inert on exactly the path where the incident happened.
+    EVERY entry point that serves the web UI must call this: today vaf/tray.py's
+    start_uvicorn, which serves the desktop app, the headless service and the systemd unit.
     tests/test_terminal_spawn_lifetime.py pins that every uvicorn entry point calls this.
     """
     os.environ["VAF_WEBUI_ACTIVE"] = "1"
-
-
-def run_server(host="127.0.0.1", port=8001):
-    # The MAIN server must not believe it is a sub-agent child: launched from a
-    # contaminated shell (e.g. a finished coder's terminal), inherited child
-    # markers silently turn every spawn into an invisible in-process run.
-    from vaf.core.platform import scrub_inherited_subagent_env
-    scrub_inherited_subagent_env()
-    """Run the Uvicorn server. Uses TLS (HTTPS/WSS) when config has cert/key paths set."""
-    mark_webui_process()
-
-    # Store the loop so the TUI thread can schedule updates. A door's loop: this server is the
-    # CLI lane's whole backend and, in network mode, binds 0.0.0.0 with no proxy in front, so
-    # a TLS handshake gets the door's limit (vaf/network/door.py).
-    from vaf.network import door
-    loop = door.door_event_loop()
-    asyncio.set_event_loop(loop)
-    manager.set_server_loop(loop)
-
-    # The pair to serve: the person's own certificate, or VAF's own, issued when needed
-    # (ensure_ssl_certificates decides; the listener takes what it returns).
-    tls_enabled = Config.get("local_network_tls_enabled", False)
-    ssl_cert, ssl_key = None, None
-    if tls_enabled:
-        try:
-            from vaf.network.ssl_utils import ensure_ssl_certificates
-            ssl_cert, ssl_key = ensure_ssl_certificates()
-            if ssl_cert and ssl_key:
-                log("WebServer", f"TLS certificate ready: {ssl_cert}")
-        except Exception as e:
-            log("WebServer", f"SSL certificate setup failed, falling back to HTTP: {e}")
-            ssl_cert, ssl_key = None, None
-
-    # Allow large PDF/file attachments: base64-encoded image-heavy PDFs can easily exceed
-    # uvicorn's default ws_max_size (16 MB), causing the server to close the WebSocket
-    # connection mid-upload (frontend shows "Verbindung wird wiederhergestellt").
-    # Shared constant: the tray and the HTTPS proxy start their own uvicorns and
-    # carried the 16 MB default while this value sat only here.
-    from vaf.core.log_helper import WS_MAX_SIZE_BYTES, redacted_uvicorn_log_config
-    from vaf.network.ssl_utils import register_tls_listener, server_tls_options
-
-    # This lane's one listener gets its own instance, and that instance starts the process
-    # services.
-    app = create_app(AppSettings(label="cli"))
-
-    # The door's head, connection and forwarded-header settings in both branches, always:
-    # with Local Network on, this listener is what other devices reach.
-    if tls_enabled and ssl_cert and ssl_key:
-        config = uvicorn.Config(
-            app=app, host=host, port=port, loop="asyncio", log_level="error",
-            **server_tls_options(ssl_cert, ssl_key), **door.door_options(),
-            ws_max_size=WS_MAX_SIZE_BYTES, log_config=redacted_uvicorn_log_config(),
-        )
-        log("WebServer", f"Starting with TLS (HTTPS/WSS) on {host}:{port}")
-        server = uvicorn.Server(config)
-        # A certificate changed in this process (the settings) is loaded without a restart.
-        # A change made in a terminal reaches this lane at its next start: it has no
-        # internal channel the terminal could ask.
-        register_tls_listener("backend", server, loop)
-    else:
-        config = uvicorn.Config(app=app, host=host, port=port, loop="asyncio", log_level="error",
-                                **door.door_options(),
-                                ws_max_size=WS_MAX_SIZE_BYTES, log_config=redacted_uvicorn_log_config())
-        if tls_enabled:
-            log("WebServer", f"WARNING: TLS enabled but no certificates available, running HTTP on {host}:{port}")
-        server = uvicorn.Server(config)
-
-    # We run this in the thread provided by the caller
-    loop.run_until_complete(server.serve())
-
-def start_background_server(host="127.0.0.1", port=8001):
-    """Start server in a daemon thread."""
-    t = threading.Thread(target=run_server, args=(host, port), daemon=True)
-    t.start()
-    return t

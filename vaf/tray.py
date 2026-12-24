@@ -380,11 +380,9 @@ def start_uvicorn(wait_for_db: bool = True):
         from vaf.harness.web_server import AppSettings, create_app, mark_webui_process
 
         # This process serves the web UI, so its sub-agents must run PIPED into the browser
-        # panel rather than opening host terminal windows. This path does NOT go through
-        # web_server.run_server (it drives uvicorn itself), so the declaration has to be made
-        # here too - otherwise the spawn decision falls back to a flag that a transient
-        # WebSocket drop used to clear, which is how a host terminal window appeared for a
-        # web-launched sub-agent (live incident 2026-07-20).
+        # panel rather than opening host terminal windows. Declared once, for as long as the
+        # process lives: a flag that a transient WebSocket drop used to clear is how a host
+        # terminal window appeared for a web-launched sub-agent (live incident 2026-07-20).
         mark_webui_process()
 
         # Ensure UTF-8 output for background threads (prevents Unicode log crashes)
@@ -1610,6 +1608,9 @@ def _open_window_when_served() -> None:
 
 def run_headless():
     """Run VAF's backend (which serves the web interface) WITHOUT tray icon (for native macOS wrapper)."""
+    # Started from a terminal a finished sub-agent ran in, the service would take itself for one.
+    from vaf.core.platform import scrub_inherited_subagent_env
+    scrub_inherited_subagent_env()
     clear_log()
     log("Tray", "run_headless called (native wrapper mode)")
     print("[VAF] Running headless - native Swift app handles tray icon")

@@ -2887,6 +2887,24 @@ def _has_file(session_id: str) -> bool:
         return True
 
 
+def open_the_door() -> None:
+    """The terminal's password, asked once per process (vaf/cli/gate.py). Raises `AttachFailed`
+    with one line said when it does not open, or when the person stopped it there."""
+    from vaf.cli.gate import require_admin_password
+    from vaf.cli.ui import UI
+    try:
+        opened = require_admin_password()
+    except AttachFailed:
+        # Ctrl+C at the password prompt: the prompt's line ends, and it says what the
+        # in-process lane says.
+        print()
+        UI.info("Authentication failed.")
+        raise
+    if not opened:
+        UI.info("Authentication failed.")
+        raise AttachFailed()
+
+
 def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
                         guard=None, service=None, new_if_missing: bool = False) -> ServiceBridge:
     """The attach lane's boot, in the plain terminal: the door, the wait for the service's web
@@ -2905,22 +2923,10 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
     at its next point (`_signalled`), through its cleanup. The bridge is handed to the guard
     before it is returned: from then on the caller's teardown owns it."""
     from vaf.auth.sessions import TERMINAL_TOKEN_HOURS
-    from vaf.cli.gate import require_admin_password
+    from vaf.cli.ui import UI
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
 
-    from vaf.cli.ui import UI
-    try:
-        opened = require_admin_password()
-    except AttachFailed:
-        # Ctrl+C at the password prompt: the prompt's line ends, and it says what the
-        # in-process lane says.
-        print()
-        UI.info("Authentication failed.")
-        raise
-    if not opened:
-        UI.info("Authentication failed.")
-        raise AttachFailed()
-
+    open_the_door()
     socket = bridge = end_token = base = None
     try:
         if service is not None:

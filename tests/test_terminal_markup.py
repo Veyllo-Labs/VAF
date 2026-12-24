@@ -696,7 +696,7 @@ def test_no_funnel_message_is_escaped_by_hand():
     """The funnels escape; an escape inside a funnel call shows backslashes. MUTATION:
     re-add `escape(model_name)` at vaf/cli/cmd/models.py - red."""
     funnels = {"event", "info", "success", "warning", "error", "notification"}
-    escapes = {"escape", "escape_markup", "_terminal_echo"}
+    escapes = {"escape", "escape_markup"}
     found = []
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         tree = ast.parse(path.read_bytes())

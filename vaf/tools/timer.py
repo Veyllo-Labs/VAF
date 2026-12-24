@@ -16,6 +16,7 @@ in-chat delivery there is not wired up, so use create_automation for those. From
 App each timer is confirmed on the person's own device first.
 """
 from vaf.tools.base import BaseTool
+from vaf.core.task_queue import wake_runner_here
 from vaf.core.timers import add_timer, list_timers, cancel_timer
 
 
@@ -121,6 +122,12 @@ class SetTimerTool(BaseTool):
         session_id, source, scope, username, role = _resolve_session(agent)
         if not session_id:
             return "Error: no active session to attach the timer to."
+        # A fired timer is a wake turn in this process's queue, as a background command's report
+        # is (processes.background_refusal asks the same question for that lane).
+        if not wake_runner_here():
+            return ("Error: no timer was set. Nothing in this process runs the turns VAF starts by "
+                    "itself, so it would never fire. VAF as a service runs them (vaf start); "
+                    "create_automation with frequency='once' keeps a reminder there.")
 
         timer = add_timer(
             session_id=session_id,

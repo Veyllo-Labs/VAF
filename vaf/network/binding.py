@@ -1088,8 +1088,8 @@ def frontend_port() -> int:
     The backend serves the web interface itself (vaf/harness/ui_bundle.py), so this is the
     backend's plain local port: the internal channel (8005) when TLS is on, whose 8001 then
     speaks HTTPS, else 8001. The rule is ``parent_relay.internal_api_base``'s, which a
-    subprocess uses for the same listener: one rule, not two. The tray and ``vaf run --web``
-    bind these fixed ports, so ``local_network_port`` is not read here either.
+    subprocess uses for the same listener: one rule, not two. The tray binds
+    these fixed ports, so ``local_network_port`` is not read here either.
     """
     from urllib.parse import urlsplit
 

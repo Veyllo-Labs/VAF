@@ -141,13 +141,20 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   When no VAF runs, it runs an agent of its own in the terminal as before; when the running one
   cannot be reached, it does so too and says why. `vaf run --local` always runs the agent in the
   terminal. Switching the engine or the local model file, `/context` and `/restore` are not
-  available while attached. Scripts and pipes, `--web`, `--classic` and the `tui_mode` values
+  available while attached. Scripts and pipes, `--classic` and the `tui_mode` values
   `modern` and `classic` work as before.
   - After `vaf restart`, `vaf update` or a lost connection the attached terminal connects again by
     itself, in the same chat. What you type meanwhile stays in the input box; a message that was
     cut off is named, and VAF does not send it again by itself. A terminal that has been open for
     more than 12 hours does not connect again: type `restart` in it, which asks for the password
     and opens the same chat.
+  - `vaf run --web` uses the VAF service instead of running a server of its own in the terminal: it
+    starts VAF when it does not run, shows the address of the web interface and opens the chat.
+    VAF keeps running after you quit; `vaf stop` ends it. Messengers, mail, timers and every
+    account are served then, as with `vaf start`. In a script it prints the address and ends.
+    `web_ui_enabled` no longer affects the flag, and `--web` is refused together with
+    `--classic` or `--local`.
+    Quit a `vaf run --web` that is still open before you restart VAF.
   - A confirmation in the attached terminal belongs to its chat: when you open another chat, the
     question closes and comes back with the chat it was asked in.
   - The attached terminal switches the provider, the model and API keys, and the running service
@@ -550,11 +557,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The artifact editor says Not saved when an edit could not be saved instead of staying on
   Editing or Saving, and its status words are translated. A save that fails on the server is
   now answered instead of ignored.
-- `vaf run --web` no longer replaces a chat it cannot read with an empty one when a message
-  from the browser arrives for it; it shows an error and leaves the chat as it is.
-- `vaf run --web`: a message from the browser into a chat that cannot be read is now answered
-  in the browser. The chat shows why the message was not run and what to do, and the browser
-  stops waiting for a reply.
+- A timer is refused where nothing could run it (the prompt interfaces, `vaf prompt`), instead of
+  being set and never firing.
+- `vaf start` typed in a terminal a sub-agent ran in no longer starts a VAF that takes itself for a
+  sub-agent.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be
   read, and a report for a chat deleted in the meantime is shown without bringing the chat back.
 - Attaching a document to a chat whose file cannot be read (for example because its

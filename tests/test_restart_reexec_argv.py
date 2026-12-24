@@ -41,7 +41,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from test_cli_web_lane_queue_tasks import modern_lane  # noqa: F401 - modern_lane is a fixture
+from test_prompt_lane_input import modern_lane  # noqa: F401 - modern_lane is a fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 

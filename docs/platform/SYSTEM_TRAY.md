@@ -62,7 +62,8 @@ recurse into itself.
 While the tray (or `vaf start`) runs, `vaf run` in a terminal is a client of it: the tray's process
 runs the agent and holds the model, and the terminal shows the chat
 ([TUI.md](TUI.md#attached-to-the-vaf-service)). `vaf run --local` and the prompt interfaces run an
-agent of their own in the terminal beside it.
+agent of their own in the terminal beside it. `vaf run --web` starts the headless service (no tray
+icon, no window) when nothing runs, and chats with it.
 
 ## Configuration
 

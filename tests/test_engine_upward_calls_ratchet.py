@@ -116,7 +116,7 @@ _WEB_CALLS = {
     "vaf/api/auth_routes.py": 2,
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
-    "vaf/cli/cmd/run.py": 3,
+    "vaf/cli/cmd/run.py": 2,
     # 7, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
     # which this scan cannot count, and now builds each listener's instance by a counted call
     # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005); and its two starts

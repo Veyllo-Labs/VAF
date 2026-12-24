@@ -98,9 +98,9 @@ def background_refusal(session_id: Optional[str], source: str = "") -> Optional[
     started it. Nobody is told in four places: a call without a chat, a messaging-channel
     chat (no wake delivery there; ``source`` is the live chat source when the caller knows
     it, the session id's prefix is the other signal), a sub-agent child, whose process ends
-    before the job does, and a process where no lane runs wake turns (the ``vaf run --web``
-    prompt loop declines them; ``task_queue.declare_wake_runner``). Every background lane
-    asks this one question: host_bash, sandbox_exec and python_sandbox."""
+    before the job does, and a process where no lane runs wake turns (the prompt interface;
+    ``task_queue.declare_wake_runner``). Every background lane asks this one question:
+    host_bash, sandbox_exec and python_sandbox."""
     from vaf.core.task_queue import wake_runner_here
     from vaf.core.tool_dispatch import is_channel_session
 

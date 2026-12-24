@@ -30,7 +30,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.cli.cmd.run as run_mod
 import vaf.core.headless_runner as runner_mod
 from vaf.core.agent import Agent
 
@@ -270,11 +269,11 @@ def _reload_config_branches(src: str):
     return bodies
 
 
-@pytest.mark.parametrize("module,expected", [(run_mod, 2), (runner_mod, 1)])
+@pytest.mark.parametrize("module,expected", [(runner_mod, 1)])
 def test_every_reload_config_receiver_delegates_to_the_agent(module, expected):
-    """web_server sends ONE __CMD__:RELOAD_CONFIG; these are the receivers. Each must ask
+    """web_server sends ONE __CMD__:RELOAD_CONFIG; this is the receiver. It must ask
     the agent to swap rather than reconstruct the swap - reconstructing it is exactly how
-    all three drifted, and how two of them became copies of a copy.
+    three receivers once drifted, two of them copies of a copy.
 
     TIGHTENED 2026-07-31: delegating is no longer enough, it has to be the BROADCAST.
     A receiver holds whichever agent its own loop was built around, and the headless pool

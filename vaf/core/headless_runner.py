@@ -3244,11 +3244,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     source_channel = str(task_source).strip().lower()
                     prev_webui_active = os.environ.get("VAF_WEBUI_ACTIVE")
                     force_webui_active = origin_channel == "web" or source_channel == "web"
-                    # This compensation is a belt, not the mechanism. web_server.run_server sets
+                    # This compensation is a belt, not the mechanism. mark_webui_process() sets
                     # VAF_WEBUI_ACTIVE once at startup and no longer clears it when the last
                     # browser disconnects, so the spawn decision no longer depends on a browser
                     # being attached at that instant. It is kept only for a process that starts
-                    # serving without going through run_server, and it still stays out of the way
+                    # serving without that call, and it still stays out of the way
                     # of a multi-worker pool, where mutating a process-global env per turn races
                     # across workers (one worker's finally clears it mid-turn for another).
                     #

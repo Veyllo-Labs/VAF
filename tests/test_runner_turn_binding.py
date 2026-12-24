@@ -721,6 +721,19 @@ def test_a_result_that_names_no_chat_goes_to_no_chat(world, monkeypatch):
     assert any("[DRAIN] no chat for this result" in line for line in run.logs)
 
 
+def test_another_accounts_browser_chat_is_answered_in_its_browser(world, monkeypatch):
+    """The service answers every account, whoever has a terminal attached to it: Bob's browser
+    message runs as Bob, not as the machine owner, and his chat gets the reply and the end of the
+    turn. MUTATION: bind the owner for every task; drop the turn's end frame - red."""
+    agent = world.make()
+    provider = _Provider(probe=lambda: (
+        agent._current_user_scope_id, agent._current_user_role, agent.current_session_id))
+    run = _run_loop(monkeypatch, agent, [_task(BOB_SESSION, BOB, "Und morgen?")], None, provider)
+    assert set(provider.seen) == {(BOB_SCOPE, BOB.role, BOB_SESSION)}
+    [(_n, args, kwargs)] = [e for e in run.web.events if e[0] == "emit_message_complete"]
+    assert "Gern." in args[0] and kwargs["session_id"] == BOB_SESSION
+
+
 def test_a_chat_that_is_gone_gets_no_summary_turn(world, monkeypatch):
     """Bob's chat is deleted while his sub-agent runs. Bound as nobody, the summary turn ran
     with no scope: an open file jail and no account allowlist, over a result Bob's account

@@ -34,7 +34,6 @@ decides which instance starts the process's background services (schedulers, syn
 supervisors, bridges, the Veyllo App link, the one-time repairs): in TLS mode the tray's 8001
 instance does and stops the app link when it ends, while the internal channel's 8005 instance
 only prepares the auth tables and waits for the one-time chat repair before it serves.
-`vaf run --web` serves one instance that starts them.
 
 **Endpoints**:
 - `GET /`: Health check endpoint (includes the running `version`)
@@ -1283,16 +1282,18 @@ undeclared message and a value VAF passes on as it is stored stay open (`WireVal
 
 ### Enabling/Disabling Web UI
 
-**Via CLI Flag**:
+The web interface is there while VAF runs (`vaf start`, `vaf tray`, the app shortcut). From a
+terminal:
+
 ```bash
-vaf run --no-web  # Disable Web UI (the default)
-vaf run --web     # Host the Web UI from this terminal session
+vaf run --web     # Start VAF when none runs, show the address, chat with it
 ```
 
-`vaf run --web` serves your own web UI chats from the terminal and ends with it. It answers no
-messengers, no mail and no other account's chats, and runs no timers or background-command
-reports (it declines those tasks with a note; `vaf start` or `vaf tray` answers them), and when
-VAF already runs it starts no second server and uses the running one.
+The terminal then is a client of that VAF like a browser is
+([TUI.md](../platform/TUI.md#starting-vaf-from-the-terminal-vaf-run---web)). VAF keeps running
+after the terminal quits, with messengers, mail, timers and every account; `vaf stop` ends it.
+Without a terminal (a script, a pipe) the command prints the address and ends. Over SSH the
+address is that machine's own; `vaf server status` has the one for the network.
 
 **Via Config File** (`config.json` in the VAF app directory):
 ```json
@@ -1301,10 +1302,8 @@ VAF already runs it starts no second server and uses the running one.
 }
 ```
 
-The key does not start anything by itself. `vaf run --web` hosts the web UI only while it is
-true (the flag is still required, and plain `vaf run` never starts the web UI). The backend always
-serves the web interface on its own port; the key only decides whether the tray opens its desktop
-window. Setting it to `false` vetoes `--web` and the desktop window.
+The key starts and stops nothing. The backend always serves the web interface on its own port; the
+key only decides whether the tray opens its desktop window.
 
 ### Tray Autostart
 
@@ -1339,7 +1338,7 @@ If none are set, the tool uses the default path (scrape Google, then DuckDuckGo)
 
 ### How the web interface is served
 
-`next build` writes a static export of `web/` into `web/out` (`output: 'export'` in `web/next.config.js`): one HTML file per route (`index.html`, `login.html`, `mail.html`, `memory.html`, `settings.html`, `404.html`), the client payloads Next.js fetches on a navigation (`<route>.txt`, `<route>/__next.*.txt`), the assets under `_next/static/` and the files of `web/public/`. There is no Node.js process at runtime. Every instance of VAF's web server (8001, the internal 8005 channel, `vaf run --web`) answers every path outside `BACKEND_PATHS` (`/api`, `/ws`, `/sounds`, `/docs`, `/redoc`, `/openapi.json`, in `vaf/auth/middleware.py`) from that folder (`vaf/harness/ui_bundle.py`, installed as the router's default, so a backend route always wins and keeps its 405 and its JSON 404):
+`next build` writes a static export of `web/` into `web/out` (`output: 'export'` in `web/next.config.js`): one HTML file per route (`index.html`, `login.html`, `mail.html`, `memory.html`, `settings.html`, `404.html`), the client payloads Next.js fetches on a navigation (`<route>.txt`, `<route>/__next.*.txt`), the assets under `_next/static/` and the files of `web/public/`. There is no Node.js process at runtime. Every instance of VAF's web server (8001 and the internal 8005 channel) answers every path outside `BACKEND_PATHS` (`/api`, `/ws`, `/sounds`, `/docs`, `/redoc`, `/openapi.json`, in `vaf/auth/middleware.py`) from that folder (`vaf/harness/ui_bundle.py`, installed as the router's default, so a backend route always wins and keeps its 405 and its JSON 404):
 
 - **Resolution**: `/` is `index.html`; a path ending in `/` is redirected (308) to the path without it; else the exact file, else `<path>.html`, else `404.html` with status 404. A component that starts with a dot, ends with a dot or a space, or holds a `:` or a NUL is never served, and the file must be a regular file inside the folder after every link is resolved (`vaf.contained_path`). GET and HEAD only.
 - **The page gate** (it was `web/proxy.ts` while a Next.js server rendered the pages): when the folder has a `login.html`, a page without a valid session redirects to `/login` (with `next=<page>` unless it is `/`), a cookie that is there but does not stand adds `reason=ended` and is deleted in the same answer, and `/login` with a valid session redirects to `/`. Valid is what the API asks: an access token, its second factor given, its account and its session standing (`token_account_stands`). The client payloads, the assets and the 404 page pass ungated: they hold no data, and the API and `/ws` stay the authority. A page is exempt from the API's sign-in check, so a device without a session gets the sign-in page instead of a 401 JSON; admission still runs first, so a network VAF does not answer never gets a page.
@@ -1368,10 +1367,11 @@ Your interface talks to VAF through the same routes the shipped one does: `/api/
 
 ### Running Frontend Locally
 
-The development lane is `next dev` on port 3000 with live reload, in front of a running VAF backend. Start the backend with the development server's origin admitted, then the dev server:
+The development lane is `next dev` on port 3000 with live reload, in front of a running VAF backend. Start the backend with the development server's origin admitted, then the dev server. Only a new process reads the variable, so a VAF that already runs is stopped first:
 
 ```bash
-VAF_WEB_UI_DEV_ORIGIN=http://localhost:3000 vaf run --web   # or the tray, started with the variable
+vaf stop
+VAF_WEB_UI_DEV_ORIGIN=http://localhost:3000 vaf start --no-watch   # or the tray, started with the variable
 cd web
 npm ci
 npm run dev
@@ -1404,17 +1404,11 @@ See `web/package.json`:
 
 ## Integration with CLI
 
-The Web UI runs alongside the CLI interface:
-
-1. **Startup**: When `vaf run --web` executes, it starts the FastAPI backend on port 8001, which serves the web interface as well, and prints its address (`https://` while TLS is on). With TLS on, a local browser must trust VAF's authority there, as LAN devices do. When VAF already runs, it starts no second server and prints the running service's local address.
-
-2. **Message Flow**:
-   - User types in Web UI → WebSocket → `input_queue` → CLI processes
-   - CLI generates response → `push_update()` → WebSocket → Web UI displays
-
-3. **Session Sync**:
-   - Web UI session changes → Commands to CLI → Agent reloads history
-   - CLI saves messages → Broadcast to Web UI → UI updates
+A terminal attached to the running VAF (`vaf run`, `vaf run --web`) and a browser are two clients of
+the same service: both speak its `/ws`, the service's runner answers both, and a chat open in both
+shows the same turn. A terminal with an agent of its own (`vaf run --local`, the prompt interfaces)
+posts what its turns show to a VAF that runs beside it (`vaf/cli/web_listener.py`), which gives it
+to the browsers that have the chat open.
 
 ## UI Components
 

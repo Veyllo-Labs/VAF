@@ -3,8 +3,8 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """`vaf run --attach` on the command line (vaf/cli/cmd/run.py).
 
-`--attach` refuses, each with one sentence and exit 1, before anything starts: with `--web`,
-with `--classic`, with `--local`, without `websockets`, and when no VAF service runs. It never
+`--attach` refuses, each with one sentence and exit 1, before anything starts: with
+`--classic`, with `--local`, without `websockets`, and when no VAF service runs. It never
 falls back to the in-process lane. What plain `vaf run` does is in
 tests/test_run_default_attach.py. Each test names the mutation it catches.
 """
@@ -98,11 +98,10 @@ def test_attach_without_service_exits_before_anything(lane):
 
 
 @pytest.mark.parametrize("flag, words", [
-    ("--web", "--attach and --web do not go together"),
     ("--classic", "the plain prompt (--classic) does not attach"),
     ("--local", "--local and --attach do not go together"),
 ])
-def test_attach_refuses_web_classic_and_local(lane, flag, words):
+def test_attach_refuses_classic_and_local(lane, flag, words):
     """MUTATION: drop one of the combination checks - red."""
     from vaf.core.instance import Instance
     lane.service = Instance(pid=4242, mode="tray")

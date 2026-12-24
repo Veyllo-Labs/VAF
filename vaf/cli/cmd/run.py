@@ -18,14 +18,11 @@ from vaf.core.at_files import inline_at_files, read_at_files
 from vaf.core.completion import split_control_head
 from vaf import list_sessions, returned_turn_copy, stored_turn_copy
 from vaf.markers import ASYNC_ACK
-from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES, MAIL_CHANNEL
-from vaf.core.channels import channel_label
 from vaf.cli.ui import UI
 from vaf.core.log_helper import append_crash_log
 from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
 from vaf import own_links_as_labels, terminal_text
 from vaf.core import agent_events
-from vaf.core.narration import narrate_failed_turn
 import threading
 
 
@@ -55,7 +52,7 @@ def _require_server_extra() -> None:
     """Friendly gate for slim installs, checked before any heavy startup of `--web`."""
     import importlib.util
 
-    missing = [m for m in ("fastapi", "uvicorn") if importlib.util.find_spec(m) is None]
+    missing = [m for m in ("fastapi", "uvicorn", "websockets") if importlib.util.find_spec(m) is None]
     if missing:
         console.print(
             f"[red]The Web UI needs VAF's optional server dependencies (missing: {', '.join(missing)}).[/red]"
@@ -764,65 +761,6 @@ def _warmup_model(tui):
         tui.event("Warning", f"Warmup error: {error}", style="warning")
         return False
 
-def _web_dashboard_address(service_runs: bool) -> tuple:
-    """(URL, port) of the web interface for `vaf run --web`, which the backend serves itself,
-    as configured. A running service: its plain local port (binding.frontend_port, 8005 with
-    TLS on). This lane's own listener: 8001, over HTTPS when TLS is on. What actually listens
-    decides in the end (`_served_scheme`): without a certificate run_server falls back to
-    HTTP."""
-    from vaf.core.config import Config
-    if service_runs:
-        from vaf.network.binding import frontend_port
-        port = frontend_port()
-        return f"http://localhost:{port}", port
-    scheme = "https" if Config.get_bool("local_network_tls_enabled", False) else "http"
-    return f"{scheme}://localhost:8001", 8001
-
-
-def _served_scheme(port: int, timeout: float = 0.5):
-    """Which protocol the listener on this machine's ``port`` speaks, for the line `vaf run
-    --web` prints: "https", "http", or None while that is not known yet (nothing listens, a
-    handshake that timed out). Verification stays on: a certificate the default trust refuses
-    was still presented, which is the answer here. "http" only for a real HTTP answer, so a
-    slow TLS handshake is never taken for plain HTTP. The answer's first five bytes are read
-    until ``timeout`` runs out, as many reads as they take: a read returns what has arrived,
-    which can be ``b"HT"`` of a real ``HTTP/``."""
-    import socket
-    import ssl
-    try:
-        raw = socket.create_connection(("127.0.0.1", port), timeout=timeout)
-    except OSError:
-        return None
-    try:
-        with ssl.create_default_context().wrap_socket(raw, server_hostname="localhost"):
-            return "https"
-    except ssl.SSLCertVerificationError:
-        return "https"          # it presented a certificate: TLS answered
-    except ssl.SSLError:
-        pass                    # not a TLS answer; asked as plain HTTP below
-    except OSError:
-        return None             # a timeout or a reset: not known yet
-    finally:
-        raw.close()
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as plain:
-            plain.sendall(b"HEAD /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n")
-            deadline = time.monotonic() + timeout
-            head = b""
-            while len(head) < 5 and b"HTTP/".startswith(head):
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return None
-                plain.settimeout(left)
-                chunk = plain.recv(5 - len(head))
-                if not chunk:
-                    break               # the peer closed before five bytes
-                head += chunk
-            return "http" if head == b"HTTP/" else None
-    except OSError:
-        return None
-
-
 def _cleanup_stale_subagent_tasks() -> bool:
     """The terminal lanes' start-up sweep of the sub-agent queue (`cleanup_other_sessions`),
     run only while no VAF service runs on this machine. Returns whether it ran.
@@ -833,8 +771,7 @@ def _cleanup_stale_subagent_tasks() -> bool:
     its runner still delivers them, so a terminal start must not touch them. Without a
     service, the entries of other chats are the leftovers of earlier terminal sessions that
     nobody will deliver, and the sweep keeps their timeout notices out of this session.
-    `find_service()` answers for the tray's singleton port; a `vaf run --web` that hosts
-    the server itself holds no such port (its named boundary in docs/platform/TUI.md)."""
+    `find_service()` answers for the tray's singleton port (docs/platform/TUI.md)."""
     from vaf.core.instance import find_service
     if find_service() is not None:
         return False
@@ -882,7 +819,9 @@ def run(
     classic: bool = typer.Option(False, "--classic", "-c", help="Use classic interface (no TUI)"),
     theme: str = typer.Option(None, "--theme", "-t", help="UI theme"),
     session: str = typer.Option(None, "--session", "-s", help="Load a previous session by ID"),
-    web: bool = typer.Option(False, "--web/--no-web", help="Start Web UI server (default: False)"),
+    web: bool = typer.Option(False, "--web/--no-web",
+                             help="Start VAF when none runs, then chat with it; shows the web "
+                                  "interface's address"),
     attach: bool = typer.Option(False, "--attach",
                                 help="Use the running VAF service or stop; never run the agent "
                                      "in this terminal"),
@@ -895,14 +834,14 @@ def run(
 
     Opens the full-screen terminal app by default. Use --classic for the plain
     prompt, or set the tui_mode config key to "modern" for the previous lane;
-    those two, --web and a start without a terminal always run the agent here.
+    those two and a start without a terminal always run the agent here.
 
     Examples:
         vaf run                      Chat with the running VAF (full-screen app)
         vaf run --session abc123     Resume session abc123
         vaf run --local              Run the agent in this terminal
         vaf run --classic            Use simple text interface
-        vaf run --web                Also start the Web UI (modern lane)
+        vaf run --web                Start VAF when none runs and chat with it
     """
     from vaf.cli.reexec import RESTARTED_ENV
     restarted = os.environ.pop(RESTARTED_ENV, "")
@@ -915,14 +854,19 @@ def run(
 
     # `is True`: called as a plain function (the dispatch tests, a wrapper), an argument left
     # out is typer's OptionInfo default, which is truthy.
-    attach, local = attach is True, local is True
-    clash = _attach_clash(web=web, classic=classic, local=local) if attach else ""
+    attach, local, web = attach is True, local is True, web is True
+    terminal = True
+    if web:
+        from vaf.cli.gate import is_interactive
+        terminal = is_interactive()
+    clash = _flag_clash(attach=attach, web=web, classic=classic, local=local) or (
+        WEB_MESSAGE_NEEDS_TERMINAL if message and not terminal else "")
     if clash:
         UI.error(clash)
         raise typer.Exit(1)
 
     # Slim-install gate: --web needs the [server] extra. Fail fast and friendly
-    # here, before any heavy startup (this also prevents the tray auto-start path).
+    # here, before VAF is started.
     if web:
         _require_server_extra()
 
@@ -931,10 +875,10 @@ def run(
 
     from vaf.core.config import Config
 
-    # UI mode: --classic and --attach (the app) win, then the tui_mode config key.
+    # UI mode: --classic, --attach and --web (the app) win, then the tui_mode config key.
     # "app" (default) is the full-screen terminal app; "modern" the previous
     # prompt-toolkit lane; "classic" the plain prompt.
-    if classic or attach:
+    if classic or attach or web:
         ui_mode = "classic" if classic else "app"
     else:
         ui_mode = str(Config.get("tui_mode", "app") or "app").strip().lower()
@@ -945,21 +889,10 @@ def run(
     if not theme:
         theme = Config.get("theme", "vaf")
 
-    if web and not classic and ui_mode != "modern":
-        # Named boundary: only the modern lane owns the web-server startup
-        # wiring (the web-input watcher and the result notifier) - an explicit
-        # --web therefore routes there, whatever tui_mode says. The --classic
-        # FLAG keeps its long-standing behavior: plain prompt, web flag unused.
-        #
-        # SAID OUT LOUD, because the switch is otherwise invisible. A user who
-        # knows the full-screen app types a flag they have used for months and
-        # gets a different interface with no reason given, which reads as the
-        # app being broken rather than as a boundary. `--help` says "(modern
-        # lane)"; nobody reads help for a flag they already know.
-        UI.info("--web runs in the previous prompt interface: the web server, "
-                "its input watcher and the result notifier are wired there, "
-                "not in the full-screen app.")
-        ui_mode = "modern"
+    if not terminal:
+        with _WebStart() as start:
+            _show_web_address(start)
+        return
 
     # Run appropriate interface
     if ui_mode == "app":
@@ -977,8 +910,9 @@ def run(
             UI.info("Falling back to the previous interface...")
             ui_mode = "modern"
         else:
-            _run_app(run_tui, message, theme, session, verbose=verbose, attach=attach,
-                     local=local)
+            with _WebStart() as start:
+                _run_app(run_tui, message, theme, session, verbose=verbose, attach=attach,
+                         local=local, web=start if web else None)
             return
 
     # One-line "update available" hint (throttled; opt out via update_check_on_start). The app
@@ -996,7 +930,7 @@ def run(
     if start_service_stack_in_background():
         UI.info("Starting Docker services in the background (memory, sandbox, speech)...")
     if ui_mode == "modern":
-        _run_modern(message, verbose, theme, session, web_enabled=web)
+        _run_modern(message, verbose, theme, session)
     else:
         _run_classic(message, verbose, session)
 
@@ -1025,17 +959,27 @@ RUN_USES_SERVICE_NOTE = " `vaf run` uses the service."
 VERBOSE_ATTACHED_NOTE = ("-v shows what an agent in this terminal does; use it with --local. "
                          "`vaf top` shows the service's log.")
 
+# `--web`, each one line at 110 columns: behind ATTACHED_NOTE when VAF ran already or was started
+# for it, the last line of the terminal after a start, and why there is none.
+WEB_NOTE = "The running VAF serves the web interface: {url}"
+WEB_STARTED_NOTE = ("VAF started; its web interface: {url}. It keeps running after you quit; "
+                    "`vaf stop` ends it.")
+KEEPS_RUNNING = "VAF keeps running; `vaf stop` ends it."
+VAF_NOT_UP = "VAF did not come up; its log: {log}."
+WEB_MESSAGE_NEEDS_TERMINAL = ("`vaf run --web` sends a message only from a terminal; in a script "
+                              "use `vaf prompt`.")
 
-def _attach_clash(*, web: bool, classic: bool, local: bool) -> str:
-    """What `--attach` cannot be combined with, or ""."""
+
+def _flag_clash(*, attach: bool, web: bool, classic: bool, local: bool) -> str:
+    """What `--attach` and `--web` cannot be combined with, or "". The two go together."""
+    if not (attach or web):
+        return ""
+    flag = "--attach" if attach else "--web"
     if local:
-        return ("--local and --attach do not go together: --local runs the agent in this "
-                "terminal, --attach uses the running VAF service.")
-    if web:
-        return ("--attach and --web do not go together: --attach uses the VAF service that "
-                "already runs, --web starts a server of its own.")
+        return (f"--local and {flag} do not go together: --local runs the agent in this "
+                f"terminal, {flag} uses the {'running ' if attach else ''}VAF service.")
     if classic:
-        return ("--attach opens the full-screen app; the plain prompt (--classic) does not "
+        return (f"{flag} opens the full-screen app; the plain prompt (--classic) does not "
                 "attach. Leave out one of the two.")
     return ""
 
@@ -1058,15 +1002,91 @@ def _service_to_attach_to():
     return service
 
 
+class _WebStart:
+    """What `vaf run --web` does before the start `vaf run` has: the running VAF service, started
+    as `vaf start` does it when none runs. The service outlives this terminal, because browsers,
+    the Veyllo App, messengers or a second terminal may use it by then; on every way out after
+    the start the last line says so (`KEEPS_RUNNING`), while the process it started is alive."""
+
+    def __init__(self) -> None:
+        self.started = False
+        self.said = False
+
+    def __enter__(self) -> "_WebStart":
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.started and not self.said:
+            from vaf.cli.cmd.service import _running_pid
+            if _running_pid():
+                UI.info(KEEPS_RUNNING)
+
+    def service(self):
+        """The service, looked for before anything is asked or started. Raises `AttachRefused`
+        when something else holds its port, when it cannot be started or does not come up, and
+        `AttachFailed` when the door does not open."""
+        service = _service_to_attach_to()
+        if service is not None:
+            return service
+        from vaf.cli.cmd.service import log_place, start_service
+        from vaf.cli.tui_app.service_bridge import (STARTING_NOTE, AttachRefused, _say_once,
+                                                    open_the_door)
+        from vaf.core import instance
+        open_the_door()
+        self.started = True         # before the start: a Ctrl+C right behind it is a way out too
+        why = start_service()
+        if why:
+            self.started = False
+            raise AttachRefused(why)
+        service = instance.await_service(on_wait=lambda: _say_once(STARTING_NOTE))
+        if service is None:
+            raise AttachRefused(VAF_NOT_UP.format(log=log_place()))
+        return service
+
+    def note(self) -> str:
+        """The web interface's address, for a service shown to be this account's and to serve."""
+        from vaf.cli.cmd.service import _web_ui_url
+        return (WEB_STARTED_NOTE if self.started else WEB_NOTE).format(url=_web_ui_url())
+
+
+def _show_web_address(start: _WebStart) -> None:
+    """`vaf run --web` without a terminal: the address, once the web interface answers there. The
+    door lets a script through and refuses a command VAF started for the agent."""
+    from vaf.cli.cmd.service import _web_ui_url
+    from vaf.cli.tui_app.service_bridge import (AttachRefused, _check_serving, exit_on_signals,
+                                                open_the_door)
+    try:
+        # The lane's guard here too: `vaf run`'s own SIGINT handler sweeps the service's chats.
+        with exit_on_signals():
+            service = start.service()
+            open_the_door()
+            _check_serving(service, _web_ui_url(), wait=True)
+    except AttachRefused as exc:
+        UI.error(exc.reason)
+        raise typer.Exit(1)
+    UI.info(start.note())
+    start.said = True               # the note of a started VAF already says that it stays
+
+
+def _service_state():
+    """None when no VAF service runs, else what one look at its web server says (the words of
+    `instance.wait_until_serving`)."""
+    from vaf.core import instance
+    from vaf.network.binding import frontend_port
+    service = instance.find_service()
+    return service and instance.wait_until_serving(service, frontend_port(), wait=False)
+
+
 def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
-             local: bool) -> None:
+             local: bool, web: "_WebStart | None" = None) -> None:
     """The full-screen app, as a client of the running service or with an agent of its own.
 
     It attaches when a service runs and a person is at the terminal (the door's own rule: a
     script's or a pipe's start stays in this process and never looks for a service). When it
     cannot, the reason goes into the transcript of the in-process app; with `attach` the
     terminal ends instead, with exit 1 and no agent. A person who stopped the start, or whom the
-    door refused, gets neither (`AttachFailed`).
+    door refused, gets neither (`AttachFailed`). With `web` a missing service is started first,
+    and the transcript names the address of the web interface.
 
     Everything up to the end of the attached app runs under the lane's own signal guard:
     `vaf run`'s SIGINT handler sweeps the session store's empty chats, which are the service's
@@ -1075,17 +1095,19 @@ def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
     from vaf.cli.cmd.update import update_notice
     from vaf.cli.gate import is_interactive
     from vaf.cli.tui_app.service_bridge import AttachFailed, AttachRefused, exit_on_signals
+    from vaf.core import instance
     chat = {"message": message, "theme": theme, "session_id": session}
     first, update, refused = [], None, None
     if attach or (not local and is_interactive()):
         with exit_on_signals() as guard:
             try:
-                service = _service_to_attach_to()
+                service = web.service() if web else _service_to_attach_to()
                 if service is not None:
                     update = update_notice()
                     run_tui(**chat, attach=True, service=service, new_if_missing=not attach,
                             start_notes=[note for note in (
-                                ATTACHED_NOTE, VERBOSE_ATTACHED_NOTE if verbose is True else "",
+                                ATTACHED_NOTE, web.note() if web else "",
+                                VERBOSE_ATTACHED_NOTE if verbose is True else "",
                                 update) if note])
                     return
                 if attach:
@@ -1100,13 +1122,12 @@ def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
             raise typer.Exit(1)
         if refused is not None:
             first = [f"{refused.reason} {LOCAL_INSTEAD}"]
+            if web and _service_state() == instance.SERVING:
+                first.append(web.note())
     elif local:
-        from vaf.core import instance
-        from vaf.network.binding import frontend_port
-        service = instance.find_service()
-        if service is not None:
-            usable = instance.wait_until_serving(service, frontend_port(), wait=False) not in (
-                instance.OTHER_ACCOUNT, instance.OTHER_FOLDER)
+        state = _service_state()
+        if state is not None:
+            usable = state not in (instance.OTHER_ACCOUNT, instance.OTHER_FOLDER)
             first = [LOCAL_BESIDE_SERVICE_NOTE + (RUN_USES_SERVICE_NOTE if usable else "")]
     if update is None:
         update = update_notice()
@@ -1238,96 +1259,6 @@ def run_prompt(
     prompt_once(prompt_text(prompt_arg, prompt), output_format, session, save_session)
 
 
-def _declined_queue_task(task):
-    """The terminal note for a queued task this lane does not run, or None to run it.
-
-    `vaf run --web` takes the owner's browser chats and the web server's session commands from
-    the in-process queue. A task a channel lane queued (a messenger bridge, the mail answering
-    lane), and any task a contact sent, is answered on its channel by the queue runner alone:
-    it holds the turn to the Front Office tool set, briefs the model on who is writing, pins
-    the turn to the contact and delivers the reply. This loop has none of that, so it would
-    run the sender's text as the owner's own turn with every tool, and the answer would reach
-    the terminal and never the channel. The owner's own messenger tasks are declined too: a
-    turn whose answer cannot reach its channel is no answer. The queue is in memory, so a
-    declined task is gone; the message itself stays in its chat's history. The note never
-    quotes the task's text, chat label, session id or chat name: the text and the label are
-    the sender's words, the terminal prints with markup, and a session command of another
-    account names that account's chat."""
-    source = str(getattr(task, "source", "") or "").strip().lower()
-    metadata = getattr(task, "metadata", None) or {}
-    if not isinstance(metadata, dict):
-        metadata = {}
-    from_contact = bool(metadata.get("from_contact"))
-    if source in CHANNEL_TASK_SOURCES or from_contact:
-        if source == MAIL_CHANNEL:
-            where = "mail"
-        elif source in CHANNEL_TASK_SOURCES:
-            where = channel_label(source)
-        else:
-            where = "a contact"
-        return (f"Not run here: a task from {where}. This terminal does not answer messengers or "
-                "mail, and the task is not run later. To answer them, run VAF as a service: "
-                "vaf start (or vaf tray).")
-    # Everything else runs on this terminal's agent, which is bound to the machine owner
-    # (_make_cli_agent) and cannot be bound per task: an account's chat would run with the
-    # owner's identity and read the owner's other chats. So only the owner's own tasks run:
-    # the local admin's scope. Deliberately not is_admin_identity: a second admin has admin
-    # rights but is another person with chats of their own (config.is_local_admin_lane draws
-    # the same line). A task with no scope is nobody's and is declined.
-    from vaf.core.config import is_local_admin_lane
-    from vaf.core.task_queue import SYSTEM_COMMAND_PREFIX, is_system_command, wake_kind
-    scope = str(metadata.get("user_scope_id") or "").strip()
-    owners = bool(scope) and is_local_admin_lane(scope)
-    if is_system_command(task):
-        name = str(task.input_text)[len(SYSTEM_COMMAND_PREFIX):].split(":", 1)[0].strip()
-        # RELOAD_CONFIG re-reads the global config and moves no session; the web server queues
-        # it without a scope. The session commands load, start or rename a chat in THIS
-        # terminal, whose agent then runs the next turns in that chat as the owner: another
-        # account's chat would be loaded into the owner's conversation. The web server stamps
-        # them with the connection's scope (enqueue_system_command).
-        if name == "RELOAD_CONFIG" or owners:
-            return None
-        return ("Not run here: another account opened, started or renamed a chat in its browser. "
-                "This terminal follows only its owner's chats.")
-    # A turn VAF starts by itself (a fired timer, a background command's or a draft's report)
-    # runs in the queue runner bound as one: unattended for a timer, not a person's turn, the
-    # report counted as evidence (_task_turn_binding). This loop would run the text as if the
-    # owner had typed it, a report's command output included.
-    kind = wake_kind(metadata)
-    if kind is not None:
-        what = {"timer": "a timer", "process": "a background command's report",
-                "draft": "a draft's report"}.get(kind, "a turn VAF started by itself")
-        return (f"Not run here: {what}. This terminal does not run the turns VAF starts by itself "
-                "(timers, background command and draft reports), and this one is not run later. "
-                "To have them run, run VAF as a service: vaf start (or vaf tray).")
-    if owners:
-        return None
-    return ("Not run here: a chat from another account. This terminal answers only its owner's "
-            "chats, and the task is not run later. To serve every account, run VAF as a "
-            "service: vaf start (or vaf tray).")
-
-
-def _terminal_echo(text) -> str:
-    """Queued text as this terminal may print it: Rich markup escaped, so "[/]" or "[link=...]"
-    is printed as written instead of raising or styling, and control characters removed
-    (`terminal_text`), so no escape sequence the sender wrote reaches the terminal (clearing
-    the screen, setting the title, moving the cursor)."""
-    from rich.markup import escape
-    return escape(terminal_text(text or ""))
-
-
-def _queue_task_scope(task):
-    """The account a queued task's chat is created for: the task's scope, None when it has
-    none. `_declined_queue_task` lets only the local admin's own tasks through, so this is
-    the owner the queue runner's `new_session_for_task` writes for the same task; naming it
-    keeps the chat right if that rule is ever widened, where None would hand another
-    account's chat to the machine owner."""
-    metadata = getattr(task, "metadata", None) or {}
-    if not isinstance(metadata, dict):
-        return None
-    return str(metadata.get("user_scope_id") or "").strip() or None
-
-
 def _open_chat(session_mgr, chat_id, user_scope_id):
     """The stored chat `chat_id`, or a new one under that id owned by `user_scope_id`, saved
     at once so the chat exists before its turn. Only a missing file creates
@@ -1338,65 +1269,6 @@ def _open_chat(session_mgr, chat_id, user_scope_id):
     if not existing_session_files(session_mgr.storage_dir, session.id, first=True):
         session_mgr.save(session)
     return session
-
-
-def _unreadable_chat_reason(exc):
-    """Why a chat that exists did not open and what to do, in words the person who wrote
-    into it can act on, as ``(reason, next_step)``; the reason is None when the kind of
-    failure says nothing more than "cannot be read". Read from the exception's type, never
-    its text: the text of an OSError names the chat file's absolute path, and a parser's
-    names a character position. The kinds are the session
-    load's (`SessionManager.load`): a JSON, text or gzip parse, a stored shape
-    `Session.from_dict` cannot read, and `data_files.decrypt_bytes`, which raises a
-    ValueError from the cipher's or the key's own error. The cipher cannot tell a damaged
-    file from a key that does not open it, so that reason names both."""
-    import gzip
-    import json
-    import zlib
-    if isinstance(exc, (json.JSONDecodeError, UnicodeError, EOFError, zlib.error,
-                        gzip.BadGzipFile, AttributeError, TypeError, KeyError)):
-        return "its file is damaged", _FROM_BACKUP
-    if isinstance(exc, OSError):
-        # A permission or a lock: the file is likely intact, and a backup would replace it.
-        return "its file cannot be opened", "check that its file can be read"
-    if isinstance(exc, ValueError) and exc.__cause__ is not None:
-        return "its file is damaged, or this machine's key does not open it", _FROM_BACKUP
-    return None, _FROM_BACKUP
-
-
-_FROM_BACKUP = "restore this one from a backup"
-
-
-def _queued_chat(session_mgr, task):
-    """`_open_chat` for a queued browser task, or None when its chat cannot be opened: the
-    task is then not run, and the chat is left as it is. The person who wrote is told in the
-    browser's chat, and the terminal prints the same line (`narrate_failed_turn`); the
-    browser's turn is closed, so the page stops waiting for a reply that will not come. The
-    chat's id and the exception go to this terminal only (`UI.echo`, never published).
-    Nothing else may be published as a line for the chat right before it: the web interface
-    keeps one line per chat in a short window and drops the rest, which would leave the
-    browser without the reason."""
-    try:
-        return _open_chat(session_mgr, task.session_id, _queue_task_scope(task))
-    except Exception as exc:
-        reason, next_step = _unreadable_chat_reason(exc)
-        narrate_failed_turn(task.session_id,
-                            "This message was not run: the chat cannot be read"
-                            + (f" ({reason})" if reason else "")
-                            + f". The chat is left as it is. Open another chat, or "
-                              f"{next_step}.")
-        # A failure of the terminal's own line stays here (a console that cannot print, an
-        # exception whose text cannot be built): raised, it would reach the prompt's handler,
-        # which releases the task but gives up the prompt interface for the rest of the
-        # session. The browser has its line and the turn's end already.
-        try:
-            # One sentence: the exception's own text often ends in a period.
-            detail = str(exc).strip().rstrip(".")
-            UI.echo("System", f"Chat {task.session_id} not opened: {type(exc).__name__}: "
-                              f"{detail}.", "dim")
-        except Exception:
-            pass
-        return None
 
 
 def _terminal_chat(agent, session_mgr, chat_id):
@@ -1426,7 +1298,7 @@ def _bind_terminal_chat(agent, session_mgr, chat_id, tui):
         return None
 
 
-def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None, web_enabled: bool = False):
+def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None):
     """Run with modern TUI interface."""
     global global_agent
     
@@ -1496,18 +1368,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
         current_session = session_mgr.new(user_scope_id=None)
         session_mgr.save(current_session) # Initial save so it shows in Web UI
     
-    # No tray auto-start here, deliberately. This lane hosts the web UI
-    # itself (start_background_server below serves the API and the pages), and README
-    # names `vaf run --web` as the way to get the dashboard WITHOUT the tray -
-    # the dashboard ends with the session. An auto-started tray predates the
-    # self-hosting and left a detached background service behind a command
-    # that promised the opposite. Anyone who wants the persistent service
-    # starts `vaf tray`. When one already runs, this lane starts no backend of
-    # its own (the web UI block below asks find_service()): the server's
-    # startup runs before uvicorn binds the port, so a second server failed only
-    # after it had started a second set of messenger bridges, the mail sync and
-    # the schedulers in this process.
-
     # ═══════════════════════════════════════════════════════════════
     # SESSION-BASED SUB-AGENT CLEANUP
     # ═══════════════════════════════════════════════════════════════
@@ -1550,17 +1410,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     tui.logo()
     tui.event("System", "Initializing VAF...", style="dim")
     
-    # Check Config for Web UI preference (defaults to True)
-    config_web_enabled = Config.get("web_ui_enabled")
-    if config_web_enabled is None:
-        config_web_enabled = True
-    
-    # The --web flag defaults to False (see the run() callback): the Web UI
-    # starts only when explicitly requested, and even then the config key
-    # web_ui_enabled can still veto it.
-    if web_enabled:
-        web_enabled = config_web_enabled
-        
     # Start Heartbeat Thread (keeps persistent server model loaded)
     hb_thread = threading.Thread(target=_heartbeat_loop, daemon=True)
     hb_thread.start()
@@ -1675,58 +1524,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
         except ImportError:
             pass
 
-        # WEB UI STARTUP (Shared Logic)
-        # ═══════════════════════════════════════════════════════════════
-        if web_enabled:
-            try:
-                # Lazy: web_server imports fastapi at module level, which slim
-                # installs lack. The --web gate in run() already fails friendly
-                # there; this import only runs once the extra is present.
-                from vaf.harness.web_server import start_background_server
-                from vaf.core.instance import find_service
-
-                # 1. Start Python Backend (FastAPI + WebSocket), unless VAF already runs:
-                # uvicorn runs the server's startup BEFORE it binds port 8001, so a second
-                # server would start a second copy of the messenger bridges, the mail sync
-                # and the schedulers in this process and only then fail on the port.
-                running_service = find_service()
-                if running_service is not None:
-                    tui.event("WebUI", f"VAF is already running (pid {running_service.pid}); it serves "
-                              "the web UI, messengers and mail. This terminal starts no second server.",
-                              style="warning")
-                else:
-                    # Respect local_network_enabled setting for host binding
-                    local_network_enabled = Config.get("local_network_enabled", False)
-                    api_host = "0.0.0.0" if local_network_enabled else "127.0.0.1"
-                    tui.event("WebUI", f"Starting Backend API (Port 8001, Host: {api_host})...", style="dim")
-                    start_background_server(host=api_host, port=8001)
-
-                # 2. The backend serves the web interface itself (vaf/harness/ui_bundle.py),
-                # so the dashboard's address is the backend's: this lane's own listener, or the
-                # running service's plain local port.
-                dashboard_url, dashboard_port = _web_dashboard_address(running_service is not None)
-                served = None
-                for _ in range(30):  # half a second apart, each probe up to half a second
-                    served = _served_scheme(dashboard_port)
-                    if served:
-                        break
-                    time.sleep(0.5)
-                if served:
-                    dashboard_url = f"{served}://localhost:{dashboard_port}"
-                    tui.event("WebUI", f"Dashboard active at {dashboard_url}", style="success")
-                    if served == "https":
-                        tui.event("WebUI", "The browser warns about the certificate until it "
-                                  "trusts VAF's authority (its fingerprint: vaf server ca).",
-                                  style="dim")
-                else:
-                    tui.warning("The dashboard is not answering yet. It may still come up: "
-                                f"open {dashboard_url} when it does.")
-
-            except Exception as e:
-                tui.error(f"Web UI Startup FAILED: {e}")
-                import traceback
-                traceback.print_exc()
-
     except Exception as e:
         tui.error(f"Startup failed: {e}")
         sys.exit(1)
@@ -1735,9 +1532,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     tui.clear()
     tui.logo()
     tui.newline()
-
-    # (Previous Web UI startup block removed from here)
-    # ═══════════════════════════════════════════════════════════════
 
 
     # Handle initial message
@@ -1775,9 +1569,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     notifier_thread = threading.Thread(target=result_notifier, daemon=True)
     notifier_thread.start()
 
-    # Flag used to break from input_box when Web UI sends a message (no wake word)
-    wake_word_detected_flag = threading.Event()
-
     # The chat typed turns run in and are saved into: the one this run opened (`--session`
     # or the new chat saved above) until `session <id>` switches it (_terminal_chat).
     terminal_chat_id = current_session.id
@@ -1810,9 +1601,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 sys.stdout.flush()
             except Exception:
                 pass # Ignore rendering errors in status bar
-
-            # Clear input-break flag from previous iteration (used by Web UI message path)
-            wake_word_detected_flag.clear()
 
             # CHECK FOR SUB-AGENT RESULTS before showing input prompt
             # This prevents unnecessary wait for user input when results are ready
@@ -1879,295 +1667,16 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                     break
             else:
                 try:
-                    # Check for Web UI Input BEFORE blocking on keyboard
-                    # We need a non-blocking check or a patched input_box that accepts external events
-                    # Since prompt_toolkit is hard to interrupt, we use a simple polling loop here 
-                    # if we are waiting.
-                    
-                    # BUT prompt_toolkit's session.prompt() is blocking.
-                    # We can use the 'wake_word_event' mechanism we already have!
-                    # We can set the event when web input arrives.
-                    
-                    # 1. Check queue immediately
-                    from vaf.core.task_queue import TaskQueue, is_system_command
-                    tq = TaskQueue()
-                    is_web_input = False
-                    
-                    if tq.get_queue_size() > 0:
-                        task = tq.get()
-                        # The size check above and the get() below are two separate
-                        # lock acquisitions, so the task can be gone by now - taken by
-                        # another consumer, or parked because its session is in flight.
-                        # Dereferencing the None cost the whole prompt: the AttributeError
-                        # lands in the broad handler below, which sets console_broken and
-                        # never clears it.
-                        if task is None:
-                            continue
-                        # Taken from here on: whatever raises below (the session load, its
-                        # fallback save, the echo) reaches the handler below with the task
-                        # marked, and the handler releases it. Every release clears the mark,
-                        # so no task is released twice.
-                        is_web_input = True
-                        # Before the session load: a declined task leaves no session behind.
-                        _declined_note = _declined_queue_task(task)
-                        if _declined_note:
-                            tq.task_done(task=task)
-                            is_web_input = False
-                            tui.warning(_declined_note)
-                            continue
-                        # A command first, before anything is loaded for the task: its session
-                        # is the shared command id, no chat. Loaded and synced like a chat, it
-                        # left this terminal on a chat named `system`, created it when missing,
-                        # and the next typed turn was saved there.
-                        raw_input = str(task.input_text or "")
-                        # Handle System Commands from Web UI
-                        if is_system_command(task):
-                            try:
-                                cmd_parts = str(raw_input).strip().split(":")
-                                if len(cmd_parts) < 2:
-                                    continue
-                                    
-                                cmd_type = cmd_parts[1].strip()
-                                
-                                if cmd_type == "NEW_SESSION":
-                                    # The owner's own command (_declined_queue_task): the
-                                    # machine owner's chat, as the terminal's own are.
-                                    current_session = session_mgr.new(user_scope_id=None)
-                                    session_mgr.save(current_session) # Save immediately so ID is valid
-                                    # Loaded, never init_chat: the agent must claim the chat whose history it
-                                    # holds. A load of the chat it already claims returns early, so a claim
-                                    # left on the previous chat ran that chat's next turn (another tab) on
-                                    # this one's history.
-                                    agent.load_session_context(current_session.id)
-                                    tui.event("WebUI", "Started new session", style="success")
-                                    continue # Loop back to prompt
-                                    
-                                elif cmd_type == "LOAD_SESSION":
-                                    sid = cmd_parts[2].strip()
-                                    try:
-                                        current_session = session_mgr.load(sid)
-                                        # The agent rebuilds the chat's history from the store, as the runner's
-                                        # command does (headless_runner._handle_command).
-                                        agent.load_session_context(current_session.id)
-                                        tui.event("WebUI", f"Switched to session: {current_session.name}", style="success")
-                                    except Exception as e:
-                                        tui.error(f"Failed to switch session: {e}")
-                                    continue # Loop back to prompt
-
-                                elif cmd_type == "RENAME_SESSION":
-                                    # Format: __CMD__:RENAME_SESSION:id:new_name
-                                    try:
-                                        cmd_parts = str(raw_input).split(":", 3)
-                                        sid = cmd_parts[2].strip()
-                                        new_name = cmd_parts[3].strip()
-                                        if current_session and current_session.id == sid:
-                                            current_session.name = new_name
-                                            # tui.event("WebUI", f"Session renamed to: {new_name}", style="dim")
-                                    except: pass
-                                    continue
-
-                                elif cmd_type == "RELOAD_CONFIG":
-                                    # Delegate the backend swap to the agent (see the same
-                                    # branch in headless_runner): this used to be a hand-rolled
-                                    # copy missing the swap lock, the sub-agent pin and embedded
-                                    # guards, the embedded-key path, the event-sink reattach,
-                                    # stop_server (GGUF stayed in VRAM), the tokenizer reset and
-                                    # the model-name refresh. force=True so a pure key change
-                                    # is not swallowed by the no-op guard. Broadcast rather
-                                    # than one instance: this process is single-agent today,
-                                    # but "re-apply to the agent I happen to hold" is the
-                                    # assumption that left four of five workers stale in the
-                                    # headless pool, and it has no reason to survive here.
-                                    try:
-                                        tui.event("System", "Config updated from WebUI", style="dim")
-                                        from vaf.core.config import Config
-                                        from vaf.core.agent import reload_all_api_backends
-                                        if hasattr(agent, "config"):
-                                            agent.config = Config.load()
-                                        if reload_all_api_backends(force=True):
-                                            tui.event("System", f"Provider switched to {getattr(agent, 'provider', 'local').upper()}", style="dim")
-                                    except Exception:
-                                        pass
-                                    continue
-                                
-                                else:
-                                    # Consume unknown commands silently
-                                    tui.warning(f"Ignored unknown command: {cmd_type}")
-                                    continue
-
-                            except Exception as e:
-                                tui.error(f"Command processing error: {e}")
-                                continue
-                            finally:
-                                tq.task_done(task=task)
-                                is_web_input = False
-                        
-                        agent.load_session_context(task.session_id)
-
-                        # Sync current_session with task session: a missing chat is created
-                        # owned by the task's account; one that cannot be read is left as it
-                        # is, the browser is told, and the task is released without a turn.
-                        _task_chat = _queued_chat(session_mgr, task)
-                        if _task_chat is None:
-                            tq.task_done(task=task)
-                            is_web_input = False
-                            continue
-                        current_session = _task_chat
-
-                        # Normal Chat Input
-                        user_input = raw_input
-                        tui.console.print(f"\n[bold green]Web UI Input:[/bold green] {_terminal_echo(user_input)}")
-                    else:
-                        # 2. Wait for input with interrupt support
-                        # We pass the queue to input_box to poll it internally? 
-                        # Or simpler: we rely on the wake_word_flag to break the input loop!
-                        
-                        # Hack: We use a separate thread to set the wake_word_flag if web input arrives
-                        # This breaks the prompt_toolkit loop, we check queue, and process.
-                        
-                        def web_input_watcher():
-                            while True:
-                                if tq.get_queue_size() > 0:
-                                    wake_word_detected_flag.set() # Force exit from input_box
-                                    break
-                                time.sleep(0.2)
-                                if wake_word_detected_flag.is_set(): # already set elsewhere (the name is historical - web input is the only setter)
-                                    break
-                        
-                        # Start watcher just for this input cycle
-                        watcher = threading.Thread(target=web_input_watcher, daemon=True)
-                        watcher.start()
-                        
-                        user_input = tui.input_box(
-                            prompt="Message",
-                            placeholder="Type your message... (@ for files, / for commands, L + Enter for voice)",
-                            check_for_auto_exit=True,  # Enable auto-exit when sub-agent results are ready
-                            wake_word_event=wake_word_detected_flag
-                        )
-                        
-                        # If we broke out due to flag, check if it was Web Input
-                        if user_input == "__WAKE_WORD_TRIGGERED__":
-                            if tq.get_queue_size() > 0:
-                                task = tq.get()
-                                # Same TOCTOU as the pre-prompt poll above. Here the wake
-                                # came from web_input_watcher, which fires purely on queue
-                                # depth - so an empty get() is a spurious wake, not speech.
-                                # Clear the flag like every other exit of this block and
-                                # take the next prompt cycle rather than opening the mic.
-                                if task is None:
-                                    wake_word_detected_flag.clear()
-                                    continue
-                                # Taken from here on, as in the poll above.
-                                is_web_input = True
-                                _declined_note = _declined_queue_task(task)
-                                if _declined_note:
-                                    tq.task_done(task=task)
-                                    is_web_input = False
-                                    tui.warning(_declined_note)
-                                    wake_word_detected_flag.clear()
-                                    continue
-                                # A command first, before anything is loaded for the task: its session
-                                # is the shared command id, no chat. Loaded and synced like a chat, it
-                                # left this terminal on a chat named `system`, created it when missing,
-                                # and the next typed turn was saved there.
-                                raw_input = str(task.input_text or "")
-                                # Handle System Commands (Copy logic from above)
-                                if is_system_command(task):
-                                    try:
-                                        cmd_parts = str(raw_input).strip().split(":")
-                                        if len(cmd_parts) < 2:
-                                            continue
-                                            
-                                        cmd_type = cmd_parts[1].strip()
-                                        
-                                        if cmd_type == "NEW_SESSION":
-                                            current_session = session_mgr.new(user_scope_id=None)
-                                            session_mgr.save(current_session)
-                                            # Loaded, never init_chat, as in the poll above.
-                                            agent.load_session_context(current_session.id)
-                                            tui.event("WebUI", "Started new session", style="success")
-                                            wake_word_detected_flag.clear()
-                                            continue
-                                            
-                                        elif cmd_type == "LOAD_SESSION":
-                                            sid = cmd_parts[2].strip()
-                                            try:
-                                                current_session = session_mgr.load(sid)
-                                                agent.load_session_context(current_session.id)
-                                                tui.event("WebUI", f"Switched to session: {current_session.name}", style="success")
-                                            except Exception as e:
-                                                tui.error(f"Failed to switch session: {e}")
-                                            wake_word_detected_flag.clear()
-                                            continue
-
-                                        elif cmd_type == "RENAME_SESSION":
-                                            try:
-                                                cmd_parts = str(raw_input).split(":", 3)
-                                                sid = cmd_parts[2].strip()
-                                                new_name = cmd_parts[3].strip()
-                                                if current_session and current_session.id == sid:
-                                                    current_session.name = new_name
-                                            except: pass
-                                            wake_word_detected_flag.clear()
-                                            continue
-                                        
-                                        elif cmd_type == "RELOAD_CONFIG":
-                                            # Same delegation as the sibling branch above - one
-                                            # command, one implementation, in the agent.
-                                            try:
-                                                tui.event("System", "Config updated from WebUI", style="dim")
-                                                from vaf.core.config import Config
-                                                from vaf.core.agent import reload_all_api_backends
-                                                if hasattr(agent, "config"):
-                                                    agent.config = Config.load()
-                                                if reload_all_api_backends(force=True):
-                                                    tui.event("System", f"Provider switched to {getattr(agent, 'provider', 'local').upper()}", style="dim")
-                                            except Exception:
-                                                pass
-                                            wake_word_detected_flag.clear()
-                                            continue
-
-                                        else:
-                                            # Consume unknown commands silently
-                                            tui.warning(f"Ignored unknown command: {cmd_type}")
-                                            wake_word_detected_flag.clear()
-                                            continue
-
-                                    except Exception as e:
-                                        tui.error(f"Command processing error: {e}")
-                                        wake_word_detected_flag.clear()
-                                        continue
-                                    finally:
-                                        tq.task_done(task=task)
-                                        is_web_input = False
-                                
-                                agent.load_session_context(task.session_id)
-
-                                # Sync current_session with task session, as in the poll above.
-                                _task_chat = _queued_chat(session_mgr, task)
-                                if _task_chat is None:
-                                    tq.task_done(task=task)
-                                    is_web_input = False
-                                    wake_word_detected_flag.clear()
-                                    continue
-                                current_session = _task_chat
-
-                                user_input = raw_input
-                                tui.console.print(f"\n[bold green]Web UI Input:[/bold green] {_terminal_echo(user_input)}")
-                                # Clear flag so we don't trigger voice logic
-                                wake_word_detected_flag.clear()
-                            # Else it was real voice (handled below)
-                
+                    user_input = tui.input_box(
+                        prompt="Message",
+                        placeholder="Type your message... (@ for files, / for commands, L + Enter for voice)",
+                        check_for_auto_exit=True,  # Enable auto-exit when sub-agent results are ready
+                    )
                 except Exception as e:
                     # Catch TUI errors (like NoConsoleScreenBufferError) and switch to fallback
                     tui.error(f"Console interaction failed: {e}")
                     tui.warning("Switching to standard input mode (no auto-complete/history)")
                     console_broken = True
-                    # What follows is typed, also when the failure came after a queued task
-                    # was taken: that task is lost with the failed prompt, and released.
-                    if is_web_input:
-                        tq.task_done(task=task)
-                    is_web_input = False
                     try:
                         user_input = input("Message: ")
                     except EOFError:
@@ -2180,50 +1689,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 get_speech_manager().stop()
             except Exception:
                 pass
-
-            # Text from the queue is a chat message and nothing else, so it is handled before
-            # anything below reads it. The microphone sentinel, the shortcuts, the slash
-            # commands and the @file expansion act on the operator's terminal and disk (the
-            # sentinel opens the microphone, quit ends this session, settings opens a menu
-            # here, /export writes a file, @<path> reads one into the turn), and the text was
-            # written in a browser. Typed input keeps all of them. An empty text (a frame that
-            # carried only files) is no turn. The task is done when its turn ends, however it
-            # ends, so its chat does not read as busy and its next message is not held back.
-            if is_web_input:
-                try:
-                    queued_text = user_input.strip()
-                    if queued_text:
-                        current_session.add_message("user", queued_text)
-                        _process_agent_message(agent, queued_text, tui, current_session)
-                finally:
-                    tq.task_done(task=task)
-                continue
-
-            # Handle Wake Word Trigger (Auto-Exit from Input Box)
-            if user_input == "__WAKE_WORD_TRIGGERED__":
-                wake_word_detected_flag.clear()
-                
-                # CRITICAL: Stop TTS before starting STT
-                try:
-                    from vaf.core.speech import get_speech_manager
-                    sm = get_speech_manager()
-                    sm.stop()
-                except Exception:
-                    pass
-
-                # Start listening UI immediately
-                captured = tui.listen_overlay()
-                if captured:
-                    # Spoken at this terminal: a turn of the terminal's chat, like a typed one.
-                    terminal_session = _bind_terminal_chat(agent, session_mgr,
-                                                           terminal_chat_id, tui)
-                    current_session = terminal_session
-                    if terminal_session is not None:
-                        UI.echo("User (Voice)", captured)
-                        _process_agent_message(agent, captured, tui, current_session)
-                
-                # Loop back immediately to skip normal input prompt logic
-                continue
 
             # CRITICAL: Check again for sub-agent results AFTER user input
             # (in case results arrived while user was typing)
@@ -2293,18 +1758,12 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 # Empty input - just loop back to check for results
                 continue
             
-            # Context Isolation for TUI Input
-            # If input was not fetched from TaskQueue (is_web_input=False), it came from TUI manually.
-            # Ensure we are in the correct session context.
-            if not is_web_input:
-                # A queued web task ran on its own chat and left the agent and
-                # current_session there: a typed turn returns to the terminal's chat. A
-                # chat that cannot be read stops the message below, never the commands.
-                terminal_session = _bind_terminal_chat(agent, session_mgr, terminal_chat_id,
-                                                       tui)
-                # None when it cannot be read: the copy held so far is that chat's stale one
-                # (or a browser chat's), and a save of it on quit would overwrite the file.
-                current_session = terminal_session
+            # Every typed turn runs in the terminal's own chat. A chat that cannot be read stops
+            # the message below, never the commands.
+            terminal_session = _bind_terminal_chat(agent, session_mgr, terminal_chat_id, tui)
+            # None when it cannot be read: the copy held so far is stale, and a save of it on
+            # quit would overwrite the file.
+            current_session = terminal_session
             
             # ═══════════════════════════════════════════════════════════════
             # KEYBOARD SHORTCUTS (single letters)
@@ -2708,8 +2167,6 @@ Created: {current_session.created_at}
                     continue
                 
                 elif cmd in ("listen", "l"):
-                    wake_word_detected_flag.clear()
-
                     # CRITICAL: Stop TTS before starting STT to prevent interference
                     try:
                         from vaf.core.speech import get_speech_manager

@@ -168,10 +168,10 @@ Boundaries, each deliberate:
     the main chat should start it);
   - a call without a chat. This is stricter than before for `host_bash`: such a call used to
     start a command whose end nobody heard of;
-  - a process where no lane runs wake turns. The modern terminal lane (`vaf run --web`,
-    `tui_mode: modern`) declines every wake turn with a note, because it cannot bind one (see
-    [TUI.md](../platform/TUI.md)), so a background start there is refused instead of
-    promising a report that never comes. The full-screen app and VAF as a service run them:
+  - a process where no lane runs wake turns. The prompt interfaces (`tui_mode: modern`,
+    `--classic`) read nothing from the queue (see [TUI.md](../platform/TUI.md)), so a background
+    start there is refused instead of promising a report that never comes; `set_timer` refuses
+    there for the same reason. The full-screen app and VAF as a service run them:
     each declares itself (`task_queue.declare_wake_runner`).
 - **Stopped as a tree and as its process group**: `Platform.terminate_process_tree`, the one
   kill used for sub-agent children too - a command run through a shell is only the shell's

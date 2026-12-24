@@ -6,19 +6,18 @@ Short, in-memory, one-shot self-timers for the agent (CLI + WebUI).
 
 The agent uses the ``set_timer`` tool to schedule a precise short delay ("in 60s say test",
 "in 90s check the deploy"). When a timer fires it enqueues an ``AgentTask`` into THIS
-process's ``TaskQueue``; the existing consumers (the CLI input loop and the headless worker)
-then deliver it into the live session:
+process's ``TaskQueue``; the lane that runs its wake turns (the headless worker, the
+full-screen terminal app) then delivers it into the live session:
 
 Every fire is a WAKE TURN: the note or the task is fed in as normal input, so the agent
 reads it, may think and call tools, and answers in the session. The task carries
 ``metadata["timer"]``, which is what a consumer gates its wake card on - there is no text
-marker and no passive delivery path. Three consumers exist: the headless worker, the
-modern CLI's queue watcher, and the full-screen app's lane.
+marker and no passive delivery path.
 
 Design notes:
-- The store and scheduler are a process-wide singleton. ``set_timer`` always runs in the same
-  process as that surface's queue consumer, so a timer created here is always delivered here —
-  no cross-process sharing, no double-fire. The scheduler thread starts lazily on the first
+- The store and scheduler are a process-wide singleton. ``set_timer`` refuses in a process where
+  no lane runs wake turns (``task_queue.wake_runner_here``), so a timer created here is delivered
+  here: no cross-process sharing, no double-fire. The scheduler thread starts lazily on the first
   ``add_timer`` (idempotent).
 - In-memory and per process: timers do NOT survive a restart. They are meant for short delays.
   For longer or persistent reminders use ``create_automation`` (frequency='once').

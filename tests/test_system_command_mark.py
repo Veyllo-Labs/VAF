@@ -74,7 +74,7 @@ def test_the_web_server_queues_commands_only_through_the_producer():
 
 
 def test_no_code_decides_a_command_from_its_text():
-    """MUTATION: restore `startswith("__CMD__")` in the runner or in either terminal block - red."""
+    """MUTATION: restore `startswith("__CMD__")` in the runner - red."""
     hits = []
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         text = path.read_bytes().decode("utf-8")
@@ -83,9 +83,6 @@ def test_no_code_decides_a_command_from_its_text():
     assert hits == ["vaf/core/task_queue.py"], hits
     runner = (ROOT / "vaf" / "core" / "headless_runner.py").read_bytes().decode("utf-8")
     assert "is_cmd = is_system_command(task)" in runner
-    run = (ROOT / "vaf" / "cli" / "cmd" / "run.py").read_bytes().decode("utf-8")
-    # Both terminal blocks, and the decline that judges a command by whose it is.
-    assert run.count("if is_system_command(task):") == 3
 
 
 def test_the_classifier_does_not_read_the_text(queue):

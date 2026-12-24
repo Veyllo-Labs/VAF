@@ -38,11 +38,6 @@ as its first argument, on exact argv elements), so there is one definition of
 Named boundary: the gate runs on Linux. On macOS psutil's name is the kernel's
 p_comm, which the title may not change, so detection there rests on argv[0] alone
 and has not been measured. ci_check.sh is bash and never runs on Windows.
-
-Named boundary: a `vaf run --web` serves `web/out` too, and this gate does not see
-it. Measured: `vaf.core.instance.register` has two callers, both in vaf/tray.py (the
-tray and the headless service); the `--web` lane records no instance, and its argv
-(`vaf run --web`) is shared with every terminal chat that is not serving at all.
 """
 
 from __future__ import annotations

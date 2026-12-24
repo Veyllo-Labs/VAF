@@ -95,7 +95,7 @@ _TLS_KEYWORDS = {"ssl_certfile", "ssl_keyfile", "ssl_ciphers", "ssl_version"}
 
 
 def test_every_tls_listener_takes_the_policy():
-    """AC 2: the proxy, the desktop's TLS port and run_server spread the one helper, and no
+    """AC 2: the proxy and the desktop's TLS port spread the one helper, and no
     file in vaf/ but ssl_utils.py writes a TLS keyword of uvicorn's by hand. MUTATION: write
     ssl_certfile=ssl_cert, ssl_keyfile=ssl_key in tray.py again - red."""
     offenders = []
@@ -108,8 +108,7 @@ def test_every_tls_listener_takes_the_policy():
                 offenders.append(f"{rel}:{node.value.lineno} {node.arg}=")
     assert not offenders, offenders
     for rel, call in (("vaf/network/https_proxy.py", "**server_tls_options(ssl_certfile, ssl_keyfile)"),
-                      ("vaf/tray.py", "**server_tls_options(ssl_cert, ssl_key)"),
-                      ("vaf/harness/web_server.py", "**server_tls_options(ssl_cert, ssl_key)")):
+                      ("vaf/tray.py", "**server_tls_options(ssl_cert, ssl_key)")):
         assert call in (ROOT / rel).read_bytes().decode("utf-8"), rel
 
 
@@ -220,7 +219,7 @@ def _read_until_closed(sock: socket.socket, seconds: float = 3.0) -> bytes:
 
 class _Early:
     """Answers 401 at once without reading the body and keeps the connection alive: the shape
-    of a backend route that refuses a request before its body (``vaf run --web``)."""
+    of a route that refuses a request before its body."""
 
     def __init__(self):
         self.calls = 0
@@ -376,8 +375,8 @@ def test_lingering_has_a_total_time(monkeypatch, quiet_refusals):
 
 
 def test_an_early_answer_kept_alive_lingers_too(monkeypatch):
-    """An app that answers before reading the body and keeps the connection alive (a backend
-    route's 401 under vaf run --web) gets the same lingering: the rest of the body is read and
+    """An app that answers before reading the body and keeps the connection alive (a
+    route's 401) gets the same lingering: the rest of the body is read and
     discarded, never parsed, and the connection closes after it. MUTATION: no lingering after
     a kept-alive early answer - red (the trickle keeps the connection)."""
     monkeypatch.setattr(door, "HEAD_TIMEOUT_S", 30.0)
@@ -1478,7 +1477,7 @@ def _capture_serve(monkeypatch, seen):
 
 @pytest.fixture
 def door_loops_closed():
-    """run_https_proxy and run_server set their loop as this thread's; the test closes them
+    """run_https_proxy sets its loop as this thread's; the test closes it
     and leaves no loop behind for the next test."""
     seen = {}
     yield seen
@@ -1497,10 +1496,10 @@ def _assert_a_door(seen):
     assert seen["loop"] in seen.get("door_loops", []), "not served on the door's loop"
 
 
-def test_both_doors_use_the_options_and_the_loop(monkeypatch, tmp_path, door_loops_closed):
-    """AC 9: run_https_proxy and run_server build their Config with the door's options and the
-    TLS policy, and serve it on the door's loop. MUTATION: run_server without door_options(),
-    or run_https_proxy on asyncio.new_event_loop() - red."""
+def test_the_door_uses_the_options_and_the_loop(monkeypatch, door_loops_closed):
+    """AC 9: run_https_proxy builds its Config with the door's options and the TLS policy, and
+    serves it on the door's loop. MUTATION: run_https_proxy without door_options(), or on
+    asyncio.new_event_loop() - red."""
     import vaf.network.binding as binding
     import vaf.network.https_proxy as proxy
     from vaf.network import runtime_status
@@ -1515,27 +1514,6 @@ def test_both_doors_use_the_options_and_the_loop(monkeypatch, tmp_path, door_loo
     _assert_a_door(seen)
     assert seen["config"].ssl_ciphers == SERVER_TLS12_CIPHERS
     assert seen["config"].ssl_certfile == "cert.pem"
-
-    import vaf.harness.web_server as web_server
-    from vaf.core.config import Config
-    monkeypatch.setenv("VAF_WEBUI_ACTIVE", "0")      # run_server sets it; restored after
-    monkeypatch.setattr(web_server.manager, "set_server_loop", lambda _loop: None)
-    from vaf.network import ssl_utils
-    # The pair comes from ensure_ssl_certificates(); Config.load is never reached, so the
-    # files are never read.
-    monkeypatch.setattr(ssl_utils, "ensure_ssl_certificates",
-                        lambda: (str(tmp_path / "cert.pem"), str(tmp_path / "key.pem")))
-    monkeypatch.setattr(ssl_utils, "_LISTENERS", {})
-    for tls in (False, True):
-        seen.pop("config", None)
-        seen.pop("loop", None)
-        values = {"local_network_tls_enabled": tls}
-        monkeypatch.setattr(Config, "get", staticmethod(
-            lambda key, default=None, _v=values: _v.get(key, default)))
-        web_server.run_server("127.0.0.1", 18001)
-        _assert_a_door(seen)
-        if tls:
-            assert seen["config"].ssl_ciphers == SERVER_TLS12_CIPHERS
 
 
 # --------------------------------------------------------------------------- the pin

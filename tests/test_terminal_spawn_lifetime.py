@@ -170,10 +170,8 @@ def test_a_piped_child_exits_at_once(monkeypatch, capsys):
 
 
 def test_every_uvicorn_entry_point_declares_the_process_serves_a_web_ui():
-    """THE blocker adversarial review found in this change: the desktop app does NOT go
-    through web_server.run_server. vaf/tray.py has its own start_uvicorn that imports the app
-    and drives uvicorn itself, so putting the declaration only in run_server left the fix
-    inert on exactly the path where the incident happened."""
+    """vaf/tray.py has its own start_uvicorn that imports the app and drives uvicorn itself; a
+    declaration made anywhere else is inert on exactly the path where the incident happened."""
     offenders = []
     for rel in ("vaf/harness/web_server.py", "vaf/tray.py"):
         src = _source(rel)

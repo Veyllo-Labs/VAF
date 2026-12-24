@@ -14,9 +14,8 @@ the admin-only remote-access route and the account list, all 200, as the local a
 
 The other direction is pinned as well: with Local Network off the backend serves this machine
 only. A per-request read that only looked at the setting would hand every relayed device the
-local admin the moment the setting goes off, while the HTTPS proxy is still up (the tray
-restarts the frontend before it stops the proxy) or for the whole run of `vaf run --web`,
-whose backend stays bound on 0.0.0.0.
+local admin the moment the setting goes off, while the HTTPS proxy is still up (it outlives
+the switch until the tray's restart stops it).
 """
 import re
 from pathlib import Path
@@ -109,9 +108,8 @@ def test_with_local_network_off_only_this_machine_is_served(network, events):
 
 
 def test_switching_off_never_hands_a_device_the_local_admin(network):
-    """The proxy outlives the switch by the frontend's restart, and `vaf run --web` keeps
-    0.0.0.0 for its whole run: the device that needed a sign-in a moment ago is refused, not
-    promoted."""
+    """The proxy outlives the switch until the tray's restart: the device that needed a
+    sign-in a moment ago is refused, not promoted."""
     app = _small_app()
     lan = _relayed(app, LAN)
     network["on"] = True

@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Every uvicorn the product starts passes the shared WebSocket frame ceiling.
 
-run_server set 200 MB while the tray (main port AND the internal 8005 channel
+One uvicorn had 200 MB while the tray (main port AND the internal 8005 channel
 the HTTPS proxy relays into) and the proxy's front listener built their own
 uvicorn.Config without it - so on the desktop and LAN paths uploads died at
 uvicorn's 16 MB default, mid-transfer, with nothing but the reconnect banner.
@@ -53,7 +53,7 @@ def test_the_constant_is_defined_once_and_is_200mb():
 
 def test_every_uvicorn_config_passes_the_shared_ceiling():
     sites = _uvicorn_config_sites()
-    assert len(sites) >= 6, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
+    assert len(sites) >= 4, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
     offenders = []
     for file, line, window in sites:
         if "ws_max_size=WS_MAX_SIZE_BYTES" in window:
@@ -148,7 +148,7 @@ def test_every_uvicorn_config_names_the_doors_websocket_implementation():
     'ws-protocol-exempt: <reason>' comment. MUTATION: drop ws=WS_PROTOCOL from the tray's
     8005 Config, or write ws="auto" there - red."""
     sites = _uvicorn_config_sites()
-    assert len(sites) >= 6, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
+    assert len(sites) >= 4, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
     offenders = []
     for file, line, _window in sites:
         call, source = _config_call(file, line)

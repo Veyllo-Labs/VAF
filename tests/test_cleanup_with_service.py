@@ -12,7 +12,7 @@ names the mutation it catches.
 """
 import pytest
 
-from test_cli_web_lane_queue_tasks import modern_lane  # noqa: F401  (the lane's fixture)
+from test_prompt_lane_input import modern_lane  # noqa: F401  (the lane's fixture)
 from test_tui_boot_bridge import boot_env  # noqa: F401  (the boot's fixture)
 
 MINE = "web_chat-terminal-0001"

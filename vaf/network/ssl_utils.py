@@ -42,13 +42,12 @@ invitation names, one the served certificate covers, which the peer checks the c
 against.
 
 ``server_tls_options(certfile, keyfile)`` is the one TLS policy of every listener VAF serves
-TLS on (the integrated HTTPS proxy, the desktop's TLS port, ``vaf run --web``), and
-``register_tls_listener`` sits beside it: every listener built from those options registers
-for the reload.
+TLS on (the integrated HTTPS proxy, the desktop's TLS port), and ``register_tls_listener``
+sits beside it: every listener built from those options registers for the reload.
 
 Named boundaries:
-- Not on the ``vaf`` facade. The served pair is read by three listeners, all of them VAF's
-  own doors (the proxy, the desktop's TLS port, ``vaf run --web``), and by no embedder-facing
+- Not on the ``vaf`` facade. The served pair is read by two listeners, both of them VAF's
+  own doors (the proxy, the desktop's TLS port), and by no embedder-facing
   listener: an embedder who serves an agent runs its own door and its own TLS, the same
   boundary as ``vaf.network.binding`` ("one HTTP door today", docs/EMBEDDING.md). The one
   embedder-visible effect goes through ``vaf.room_invitation``, whose ``ca_fingerprint`` is
@@ -60,8 +59,6 @@ Named boundaries:
 - Name constraints were not measured on Windows or Safari; a client that ignores them is no
   worse off than with an unrestricted CA. ``lan`` is not a reserved name, only one no public
   registry has delegated.
-- ``vaf run --web`` has no internal channel, so a change made in a terminal reaches it at
-  its next start.
 """
 
 import ipaddress
@@ -121,7 +118,7 @@ def server_tls_options(certfile: str, keyfile: str) -> dict:
     """The TLS keyword arguments of a ``uvicorn.Config`` for a listener VAF serves.
 
     One policy for every TLS listener, so none of them can drift: the integrated HTTPS proxy
-    asked for OpenSSL's DEFAULT, the desktop's TLS port and ``vaf run --web`` for nothing,
+    asked for OpenSSL's DEFAULT, the desktop's TLS port for nothing,
     which means OpenSSL's default list on uvicorn 0.48 and later and uvicorn's own old
     default ("TLSv1") on its 0.27 to 0.40 releases.
 

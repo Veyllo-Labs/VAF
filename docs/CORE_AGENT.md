@@ -556,12 +556,7 @@ before a turn and `end_turn(agent)` after it, from all three of its lanes (a que
 task, an agent room's turn, the summary of finished sub-agent work). Without it, one
 turn ran on what the previous one left: another account's context summary in the
 system message, the previous chat's tools in the tool array, a room turn inside the
-chat loaded last, a user's chat summarized with the previous turn's admin role. NAMED
-BOUNDARY: `vaf run --web` serves the owner's browser chats in the terminal's process, without
-the runner and without the turn binding, and declines every other task: a messenger, mail or
-contact task, another account's chat or session command, and a wake turn, so a timer or a
-background command's report never runs in the modern terminal lane (see AGENT_LOOP.md, "Before
-the turn", and docs/platform/TUI.md).
+chat loaded last, a user's chat summarized with the previous turn's admin role.
 
 ## Advanced identity/scoping attributes
 

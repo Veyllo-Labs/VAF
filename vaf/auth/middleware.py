@@ -69,9 +69,8 @@ AUTH_EXEMPT_PATHS: set[str] = {
     # them over an unverified channel safe for the guest.
     "/api/a2a/client.py",
     "/api/a2a/ca.pem",
-    # NOT here: the API documentation (/docs, /openapi.json). It was, and `vaf run --web`
-    # serves the backend itself on 0.0.0.0 in network mode, so every device on the network
-    # read the whole route table without an account (measured: 200 for a tokenless LAN
+    # NOT here: the API documentation (/docs, /openapi.json). It was, and every device on the
+    # network read the whole route table without an account (measured: 200 for a tokenless LAN
     # client). The machine itself still opens it on the tokenless path. Named boundary:
     # every signed-in account can read it; it holds no data, and the source of the same
     # routes is public.
@@ -226,9 +225,9 @@ class NetworkModeLayers(ByLocalNetwork):
     (`this_machine_only`, the same door the HTTPS proxy uses then); a request from anywhere
     else is refused (HTTP 403, WebSocket 4003 before accept), as the `/ws` handler has always
     refused one. Off must not mean "no checks": the HTTPS proxy outlives the switch until the
-    tray's restart stops it, `vaf run --web` keeps its 0.0.0.0 bind for its whole run, and a `config.json` that does
-    not parse reads as the defaults, so a device that needed a sign-in a moment ago would
-    otherwise get the local admin's route floors.
+    tray's restart stops it, and a `config.json` that does not parse reads as the defaults,
+    so a device that needed a sign-in a moment ago would otherwise get the local admin's
+    route floors.
 
     Both chains are built once here; the rate limiter's windows are module state either way.
     """

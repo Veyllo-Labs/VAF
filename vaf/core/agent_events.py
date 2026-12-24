@@ -62,12 +62,13 @@ Two vocabularies, one delivery:
   but ``status_update``; its sub-agent drain publishes the same ``agent_message_update``
   (without ``round``) and ``message_complete`` for the summary it writes into a chat, its
   deterministic fallback, and the notice when the summary failed. VAF's terminal
-  (``_process_agent_message`` in ``vaf/cli/cmd/run.py``: ``vaf run``, ``vaf run --web`` and
-  the terminal app) publishes ``status_update``, ``agent_message_update`` (the reply so far
-  as one piece, without ``round``), ``message_complete`` and ``stats``. An automation's
-  result and a thinking pass's question and its reminder are ``agent_message_append`` with
-  ``kind`` ``automation``, ``thinking`` or ``nudge``, published for the chat the message was
-  stored in, after it was stored. An application's agent streams its text through
+  (``_process_agent_message`` in ``vaf/cli/cmd/run.py``: the prompt interfaces and the
+  terminal app with an agent of its own) publishes ``status_update``,
+  ``agent_message_update`` (the reply so far as one piece, without ``round``),
+  ``message_complete`` and ``stats``. An automation's result and a thinking pass's question
+  and its reminder are ``agent_message_append`` with ``kind`` ``automation``, ``thinking``
+  or ``nudge``, published for the chat the message was stored in, after it was stored. An
+  application's agent streams its text through
   ``on_token``; there is no publish primitive for a host on the facade, because the four
   hosts that show a turn this way (the runner, the terminal, the automation and the thinking
   lanes) are all VAF's own. Nor is there a call to deliver a finished sub-agent's result:

@@ -73,17 +73,6 @@ needs no other. A binding also requires a chat source, which makes
 set, a contact, a room turn) that only a lane serving other people's queued turns decides;
 the facade is a terminal lane by design and has neither. The export is one lazy
 `__getattr__` branch the day an embedder serves other people's queued turns from one engine.
-
-NAMED BOUNDARY: the CLI's own web mode. `vaf run --web` hosts the web server in the CLI
-process without the in-process runner, and the CLI loop takes the owner's queued browser
-chats itself with only `load_session_context`, on an agent bound to the machine owner. It
-answers nobody else: a messenger or mail task, any task a contact sent and another account's
-chat are declined there (`_declined_queue_task` in vaf/cli/cmd/run.py), so neither a Front
-Office set nor a per-task identity is owed; and while a VAF service runs, that mode starts no
-server, and the service's runner serves the browser. Serving other accounts there would need
-this binding, a second copy of the queue lane's value computation; whether that mode hands
-its queue to the runner or binds through `_task_turn_binding` is a decision for that mode,
-measured first.
 """
 from __future__ import annotations
 

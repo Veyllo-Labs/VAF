@@ -544,7 +544,7 @@ class Config:
         # System Settings
         "server_mode": False,                  # True = server installation (LAN always on, no desktop UI controls)
         "inference_profile": "local",          # local = models and speech containers may run here; api = none, everything via providers (vaf/core/inference_profile.py)
-        "web_ui_enabled": True,                # False vetoes `vaf run --web` and the tray's desktop window; plain `vaf run` never starts the web UI
+        "web_ui_enabled": True,                # False: the tray opens no desktop window; the web server serves the pages either way
         "web_ui_dir": "",                      # A folder of your own built web interface the server serves instead of VAF's own (web/out in a checkout, vaf/web_ui in a pip install); "" = VAF's own. Only `vaf server ui set|reset` writes it
         "server_persistence_enabled": False,   # Keep server running after exit
         "tray_autostart": False,               # Auto-start tray on OS login

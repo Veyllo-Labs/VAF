@@ -37,9 +37,9 @@ theme. The previous lanes remain available:
 
 | Lane | How to get it | What it is |
 |------|---------------|------------|
-| `app` (default), attached | `vaf run` while a VAF service runs | The full-screen terminal app described here, as a client of the service: the service runs the agent ([Attached to the VAF service](#attached-to-the-vaf-service)). |
+| `app` (default), attached | `vaf run` while a VAF service runs, or `vaf run --web`, which starts one when none runs | The full-screen terminal app described here, as a client of the service: the service runs the agent ([Attached to the VAF service](#attached-to-the-vaf-service)). |
 | `app`, in process | `vaf run` while none runs, or `vaf run --local` | The same app with an agent of its own in the terminal. |
-| `modern` | `tui_mode: modern` in the config, or `vaf run --web` (unless the `--classic` flag is given) | The prompt-toolkit lane with the bottom toolbar. |
+| `modern` | `tui_mode: modern` in the config | The prompt-toolkit lane with the bottom toolbar. |
 | `classic` | `vaf run --classic` | The plain text prompt. |
 
 The `tui_mode` config key picks the default lane; the `--classic` flag
@@ -52,9 +52,10 @@ overrides it per invocation (see
 
 | Typed or set | What starts |
 |---|---|
-| `--attach` with `--local`, `--web` or `--classic` | nothing: one sentence, exit 1 |
+| `--attach` or `--web` with `--local` or `--classic` | nothing: one sentence, exit 1 |
+| `--web` | VAF is started when none runs, then as in the last row, whatever `tui_mode` says ([below](#starting-vaf-from-the-terminal-vaf-run---web)) |
 | `--attach` | attached, or one sentence and exit 1 |
-| `--web`, `--classic`, `tui_mode` `modern` or `classic` | that interface, with an agent of its own |
+| `--classic`, `tui_mode` `modern` or `classic` | that interface, with an agent of its own |
 | `--local` | the app with an agent of its own |
 | no terminal on stdin (a script, a pipe, a unit) | the app with an agent of its own; no service is looked for and nothing is said |
 | no VAF service found | the app with an agent of its own; nothing is said |
@@ -72,6 +73,33 @@ says where the service's log is. The update line follows, and last what the brid
 say (a folder the agent cannot work in, a service older than the terminal). A chat asked for with
 `--session` that the store does not hold opens a new one and is named there; with `--attach` the
 service is asked for it instead, which ends the start when it does not open.
+
+### Starting VAF from the terminal: `vaf run --web`
+
+`_WebStart` in `vaf/cli/cmd/run.py`. The flag starts VAF when none runs and is `vaf run` from there
+on, so there is one way into the app and the terminal has no web server of its own. The order is
+fixed: look for a service, check who holds its port, ask for the password, start, wait, attach. The
+service is started the way `vaf start` does it (headless; in server mode its systemd unit), so it
+needs no display and works over SSH.
+
+| Situation | What happens |
+|---|---|
+| VAF runs | attached; the transcript names the web interface's address |
+| none runs | VAF is started and attached to; the transcript says so, and the terminal's last line that it keeps running |
+| wrong password, Ctrl+C at the password, or a command VAF started for the agent | nothing is started, exit 1 |
+| something else holds port 8002, or a recorded VAF process does not answer | nothing is started; the app with an agent of its own, and why |
+| VAF does not come up, or the sign-in to it fails | the app with an agent of its own, and why (with the log's place, or the address when VAF serves it) |
+| with `--attach` | the same, but one sentence and exit 1 instead of an agent of its own |
+| no terminal on stdin | VAF is found or started, the address is printed, exit 0; no chat and no agent. A message is refused: `vaf prompt` is for scripts |
+| the full-screen app cannot load | the previous interface, as without the flag; nothing is started |
+
+The started VAF keeps running after the terminal quits, because browsers, the Veyllo App,
+messengers or a second terminal may use it by then; `vaf stop` ends it. No browser is opened. The
+address is this machine's own; over SSH, `vaf server status` has the one for the network.
+`web_ui_enabled` does not matter here: it decides about the tray's window. NAMED BOUNDARY: where the
+account store takes longer than about 40 s to come up (the first download of the Docker images),
+the terminal runs its own agent beside the service it just started, as `vaf run` does right after
+`vaf start`. Guard: `tests/test_run_web_service.py`.
 
 `restart` starts the same command line again; a first message in it was sent before and is not
 sent a second time (`RESTARTED_ENV` in `vaf/cli/reexec.py`). Attached, it comes back to the chat on
@@ -172,7 +200,7 @@ Either way there is no second turn implementation:
   on a slim install too. The classic prompt lane (`vaf run --classic`) has no
   chat: it registers its terminal prompt (`vaf/cli/terminal_confirm.py`) as the
   agent's responder (`set_confirmation_responder`). Named boundary: the modern
-  prompt lane without `--web` binds a chat and nobody answers there, so a gated
+  prompt lane binds a chat and nobody answers there, so a gated
   call waits its 300 s and is cancelled; a terminal prompt under
   `prompt_toolkit`'s `patch_stdout` is a change of its own. The modal offers
   what the gate keeps: "always (tool)" instead of "always (tool + this folder)"
@@ -319,17 +347,10 @@ The prompt interface keeps one chat for what you type (`_terminal_chat` in
 `vaf/cli/cmd/run.py`): the chat the run opened (`vaf run --session <id>`, or the new chat it
 starts with) until `/session <id>` switches to another (with the slash: in the prompt
 interface a bare `session <id>` is a message). Every typed or spoken turn binds the
-agent and the saved chat to that one chat, also after the same loop answered a queued message
-from the browser on the browser's chat. A chat whose file is gone is created again under its
+agent and the saved chat to that one chat. A chat whose file is gone is created again under its
 id. A chat that cannot be read is not replaced: the terminal says so, runs no message, saves
 nothing into it (`quit` and Ctrl+C leave the file as it is, `/export` has nothing to export),
 and still runs every command, so `/session <id>` switches away and `quit` ends the session.
-A queued message from the browser (`vaf run --web`) runs on its own chat the same way:
-a chat whose file is gone is created under its id with the task's owner, and one that
-cannot be read is left as it is and the message is not run. The terminal and the browser's
-chat both say why and what to do (a `System` line), and the browser stops waiting for a
-reply; in the prompt interface the terminal also names the chat and the error in a line of
-its own.
 
 ## Attached to the VAF service
 
@@ -734,9 +755,9 @@ first such answer the terminal takes each `message_complete` of the chat for the
 oldest message, so there a browser's turn that ends first ends it early. With more than 20
 messages waiting in one chat, opening another chat and coming back counts an older one as
 ended until its turn shows something (the service keeps the last 20 waiting messages of a
-chat). The prompt interfaces (`modern`, `classic`, `--web`) do not attach: they run an agent of
+chat). The prompt interfaces (`modern`, `classic`) do not attach: they run an agent of
 their own beside the service. Without a terminal on stdin only `--attach` attaches.
-Neither way starts a server.
+The web server is the service's alone: no terminal has one, attached or not.
 
 **What an attached terminal cannot do**, and where it is done instead. `vaf run --local` does most
 of it in the terminal:
@@ -758,10 +779,9 @@ prompt interface) sweep the sub-agent queue of other chats' entries
 (`_cleanup_stale_subagent_tasks` in `vaf/cli/cmd/run.py`). The queue is shared with the
 service, and with the service running those entries are the web chats' live work. Before,
 a `vaf run` while the tray ran timed out the web chats' running sub-agent tasks and deleted
-their undelivered results. Named boundaries: `find_service()` answers for the tray's
-singleton port only, so a `vaf run --web` that hosts the server in its own process is not
-seen; and nothing holds the service back between that answer and the sweep, so a service
-that starts within those milliseconds and queues work at once can still lose it.
+their undelivered results. Named boundary: nothing holds the service back between that
+answer and the sweep, so a service that starts within those milliseconds and queues work at
+once can still lose it.
 
 ## Keys and commands
 
@@ -983,22 +1003,10 @@ What it can change is decided by where a key is READ, not by how it looks:
   the transcript (measured about 46 ms per reflow at about 1,300 widgets). The
   live transcript has no widget cap; only a replay is capped (`REPLAY_CAP`).
   The idle app does not pay this cost (see "Idle cost" above).
-- The app lane does not start the web dashboard, whatever `web_ui_enabled`
-  says (that key only vetoes `--web` and the tray's desktop window);
-  `vaf run --web` therefore keeps the modern lane, which owns the web-input
-  watcher and the result notifier. That lane hosts the backend, and with it the web interface, ITSELF
-  and no longer auto-starts the tray as a detached background service - the
-  dashboard ends with the session, which is what README promises for this
-  flag; the persistent service is `vaf tray`. The boundary is now SAID at
-  startup rather than only in `--help`: the switch changes the whole
-  interface, and a user who did not ask for that cannot otherwise tell a
-  boundary from a broken app. The line appears only when the lane actually
-  changes, so `tui_mode: modern` stays quiet. (The heartbeat is NOT part of
-  that wiring and runs on every interactive lane: it is the only signal the
-  tray has that a CLI session with an agent of its own is alive, and without it
-  the tray unloads the local model mid-session.)
-  The transcript-replay half of that boundary is closed: a session switch
-  clears the transcript and repaints the loaded conversation (newest
+- No terminal has a web server. The heartbeat runs on every interactive lane with
+  an agent of its own: it is the only signal the tray has that such a CLI session is
+  alive, and without it the tray unloads the local model mid-session.
+- A session switch clears the transcript and repaints the loaded conversation (newest
   `REPLAY_CAP` messages, an honest note names what was trimmed and points at
   `/export`), and a resumed session boots with its conversation under the
   start banner instead of an empty screen. Replayed bubbles carry the
@@ -1007,84 +1015,21 @@ What it can change is decided by where a key is READ, not by how it looks:
   feed/done against a just-scheduled mount races on_mount and would leave
   the 100 ms interval running forever (the avatar-leak class). What still
   blocks the `__CMD__` session commands is only their producer wiring.
-- What `vaf run --web` takes from its queue: the owner's browser chats, the
-  owner's session commands and the config reload, nothing else. Its agent is bound to the
-  machine owner (`_make_cli_agent`) and cannot be bound per task, so every
-  other task is declined with a note in the terminal that never quotes the
-  sender, and is gone (the queue is in memory; a message stays in its chat's
-  history). That covers a task a messenger bridge or the mail answering lane
-  queued (`CHANNEL_TASK_SOURCES` in `vaf/core/channel_ingress_policy.py`) and
-  any task a contact sent (`from_contact`): only the queue runner answers on
-  a channel, holding a contact's turn to the Front Office tool set, briefing
-  the model, pinning the turn to the contact and delivering the reply, and
-  this lane would run the text as the owner's own turn with every tool. The
-  owner's own messenger tasks are declined too, because the answer would
-  never reach the messenger. It also covers a chat from any account but the
-  owner's (the local admin's scope): a LAN account, a second admin, a task
-  with no scope. Such a chat would run with the owner's identity and read the
-  owner's other chats. A second admin is declined although
-  `is_admin_identity` calls them an admin, for the reason
-  `config.is_local_admin_lane` gives: admin rights do not make them the
-  owner. A declined account's browser gets no answer. The session commands
-  (`NEW_SESSION`, `LOAD_SESSION`, `RENAME_SESSION`) are judged the same way:
-  the web server stamps each with the connection's scope, and a load would
-  append another account's chat to this terminal's conversation, whose next
-  turn then runs in that chat as the owner. Another account's command is
-  declined with a note that names neither the chat nor its id; that browser
-  opens its chat as before. `RELOAD_CONFIG` re-reads the global config, moves
-  no session and runs whoever queued it. Every command is handled before
-  anything is loaded for its task: its session is the shared command id, no
-  chat, and loaded like a chat it left this terminal on a chat named
-  `system`, created that chat, and the next typed turn was saved there. For the queue's fairness and the
-  revocation's stop every system command stays nobody's turn
-  (`TaskQueue._task_scope`).
-  A turn VAF starts by itself, `enqueue_wake_turn`'s fired timer, a
-  background command's report or a draft's report (`task_queue.wake_kind`),
-  is declined too, with a note naming its kind, and is gone: the runner binds
-  it as such a turn (unattended for a timer, not a person's turn, a report
-  counted as evidence) and this loop would run the text as if the owner had
-  typed it, a command's output included. NAMED BOUNDARY: this holds for the
-  whole modern lane, also without `--web` (`tui_mode: modern`, or the
-  fallback when the full-screen app cannot load). A timer set from a chat in
-  this lane therefore never wakes it, although the timer tool says it will. A
-  background start is refused here instead (`host_bash`, `sandbox_exec` and
-  `python_sandbox` with `background=true`): this loop does not declare itself
-  a wake runner (`task_queue.declare_wake_runner`), and
-  `processes.background_refusal` refuses where no lane of the process runs
-  wake turns. The full-screen app and VAF as a service run those turns.
-  Binding a wake turn in this loop needs the per-task binding it does not
-  have.
-  Queued text is chat text and nothing else, handled before the input is
-  read for anything: never the microphone sentinel, a shortcut, a command or
-  an `@file` reference, all of which act on the operator's terminal and disk
-  and stay with typed input. A frame with no text (only files) is no turn.
-  Its terminal echo has Rich markup escaped and control characters removed
-  (`_terminal_echo`, on `vaf.terminal_text`), so `[/]` cannot break the prompt
-  into the fallback and an escape sequence never reaches the terminal. Every task the loop takes
-  is marked done when its turn ends, however it ends, so its chat does not
-  read as busy (`TaskQueue.is_busy_for_session`); it counts as taken from
-  the moment the loop has it, so a session load or save that fails before
-  the turn releases it too, and every release clears that mark, so none
-  happens twice.
-  When a VAF service already runs (`vaf.core.instance.find_service()`), the
-  lane starts no backend of its own: uvicorn runs the server's startup before
-  it binds the port, so a second server started a second set of bridges, the
-  mail sync and the schedulers before it failed on port 8001. The running
-  service already serves the web interface, so nothing else starts. NAMED BOUNDARY: `find_service()`
-  answers only for the tray's singleton port (8002), which `vaf run --web`
-  does not hold. So a second `vaf run --web` of the same account, and a tray
-  or `vaf start` started AFTER a `vaf run --web`, still run the server's
-  startup again, with a second set of messenger bridges, before the bind on
-  port 8001 fails; so does a `vaf run --web` while something that is not a
-  found VAF service (another program, another account's VAF) holds port
-  8001. Guard: `tests/test_cli_web_lane_queue_tasks.py`.
-- The in-process TaskQueue IS consumed now, once a second, and a fired timer
+- The prompt interface (`tui_mode: modern`, or the fallback when the full-screen
+  app cannot load) runs what is typed at it and reads nothing from the task queue,
+  so it does not declare itself a wake runner (`task_queue.declare_wake_runner`).
+  What would need one is refused there instead of promising a turn that never
+  comes: a timer (`set_timer`) and a background start (`host_bash`,
+  `sandbox_exec` and `python_sandbox` with `background=true`,
+  `processes.background_refusal`). The full-screen app and VAF as a service run
+  those turns. Guard: `tests/test_prompt_lane_input.py`.
+- The in-process TaskQueue of the full-screen app is consumed once a second, and a fired timer
   or a finished background command arrives as an amber wake card (labelled by its
   wake kind) followed by a real turn. Two producers exist in this process: the
   timer scheduler and the background-command watcher (`vaf/core/processes.py`). The `__CMD__` session commands
   are deliberately not handled - all four of their producers live in the web
-  server, and an explicit `vaf run --web` routes to the modern lane, so no such
-  task can reach this process. That branch lands when a producer for it does.
+  server, which runs in the service's process, so no such task can reach this
+  one. That branch lands when a producer for it does.
   A task belonging to a DIFFERENT session is dropped with a note rather than
   swapping the transcript underneath the reader, and it is gone rather than
   deferred: the scheduler removed it from its in-memory store before firing.
@@ -1097,7 +1042,7 @@ What it can change is decided by where a key is READ, not by how it looks:
   stop flag between stream chunks and before each tool call, and the flag ends
   with the turn), but this lane does not ask it to yet
   (`AgentBridge.stop_turn`). In the previous prompt
-  interface (`tui_mode` modern, `--web`) and in `vaf run --classic`,
+  interface (`tui_mode` modern) and in `vaf run --classic`,
   `interrupt` can only arrive while nothing runs and says so (never as a
   message to the model), and Ctrl+C during a reply does not stop it either:
   the agent's own SIGINT handler (`Agent.shutdown`) tears the agent down and

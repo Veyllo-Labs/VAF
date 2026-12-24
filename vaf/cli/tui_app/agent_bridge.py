@@ -390,8 +390,8 @@ class AgentBridge(LocalCommands):
 
         NAMED BOUNDARY: no system-command handling (`is_system_command`). All four producers
         of those tasks (`enqueue_system_command`) live
-        in the web server, and an explicit `--web` routes to the modern lane, so no
-        such task can reach this process. The branch lands when a producer does.
+        in the web server, which runs in the service's process alone, so no such task
+        can reach this one. The branch lands when a producer does.
         """
         if self._stopping.is_set():
             return
@@ -1287,8 +1287,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     preflight (git-dependent tools would otherwise fail deep inside a turn,
     and an install prompt only works while the terminal is still plain).
 
-    Deliberately NOT started here, each a named boundary: the web server +
-    frontend (`vaf run --web` remains that lane), the classic result-notifier
+    Deliberately NOT started here, each a named boundary: the web server (the
+    service's; `vaf run --web` starts it), the classic result-notifier
     thread (the drain timer replaces it - results mount into the transcript
     instead of breaking a prompt), and the classic lane's speech preloads - TTS
     engine warmup, the STT microphone check, and the langid preload - which
@@ -1298,8 +1298,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     The app lane DOES consume this process's TaskQueue now (see queue_tick), and
     there is exactly one producer in that process: a fired timer. The web UI's
     session commands are deliberately not handled - all four of their producers
-    live in the web server, and an explicit --web routes to the modern lane, so
-    no such task can reach here. That branch lands when a producer for it does.
+    live in the web server, which runs in the service's process, so no such task
+    can reach here. That branch lands when a producer for it does.
 
     Raises SystemExit when the git preflight fails, exactly like the classic
     lane - the caller has not taken the screen yet, so the message is visible.

@@ -122,7 +122,7 @@ output and its exit code, and the run's folder is removed. `host_process` reads 
 it before then. Refused, with "Nothing ran", together with `with_vaf_tools` (the bridge lives only
 as long as the call) or `export_files` (files are delivered only inside the call), in a call
 without a chat, in a messaging-channel chat, inside a sub-agent's process, in a terminal lane
-that does not run the turns VAF starts by itself (`vaf run --web`) and while a tool is being
+that does not run the turns VAF starts by itself (the prompt interfaces) and while a tool is being
 trained.
 
 ---
@@ -449,8 +449,8 @@ tracked and the limit ends it. A start whose placeholder was removed while docke
 answering is ended too, and the 60 s count from the reservation itself. A background start from
 the agent (`sandbox_exec`, `python_sandbox`, like `host_bash`) is refused where its end could
 not be reported (`processes.background_refusal`): no chat, a messaging-channel chat, a
-sub-agent's process, or a process where no lane runs the turns VAF starts by itself (the modern
-terminal lane `vaf run --web` declines them). The process that started one with a chat to
+sub-agent's process, or a process where no lane runs the turns VAF starts by itself (the
+prompt interfaces). The process that started one with a chat to
 report to watches it itself every 5 seconds, so the report lands in that process's own queue
 (the web server's, the full-screen app's). The reaper is the backstop for a process whose
 watcher is gone (a restart, a short `vaf env exec --background`) and for one started without a

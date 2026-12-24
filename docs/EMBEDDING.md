@@ -2673,8 +2673,8 @@ turn's tool set for the rest of that turn, and the next turn routes fresh.
 report their end as a wake turn queued on VAF's `TaskQueue`, the lane a fired
 timer uses. VAF's own runners (the web server, the full-screen terminal app)
 run those turns. A loop of your own around `CoreAgent` does not, and a command
-started there would end with no turn arriving, so the tool refuses the start
-until your loop declares that it runs wake turns
+started there would end with no turn arriving, so the tool refuses the start,
+and `set_timer` sets no timer, until your loop declares that it runs wake turns
 (`vaf.core.task_queue.declare_wake_runner("<name>")`), then drains the queue
 (`vaf.core.task_queue.TaskQueue().get(...)`, `wake_kind(task.metadata)` says
 what woke you) and calls `task_done(task)` after each turn. The queue then announces the

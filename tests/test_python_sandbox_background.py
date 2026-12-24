@@ -284,7 +284,7 @@ def test_background_is_refused_where_it_cannot_report_back(sandbox, monkeypatch,
         kwargs["_agent"] = types.SimpleNamespace(_ww_training=True)
     elif case == "terminal_lane":
         import vaf.core.task_queue as tq
-        monkeypatch.setattr(tq, "_wake_runners", set())     # `vaf run --web` declares nothing
+        monkeypatch.setattr(tq, "_wake_runners", set())     # the prompt interface declares nothing
     out, mgr = sandbox(**kwargs)
     assert out.startswith("[BLOCKED]") and "Nothing ran" in out, out
     assert mgr.calls == [], "no scratch_for, no exec_in, no start_process"
@@ -372,10 +372,9 @@ def test_export_uses_the_declared_session(sandbox, monkeypatch):
     assert "user_role" in PythonSandboxTool.identity_kwargs
 
 
-def test_every_background_lane_refuses_in_a_terminal_that_declines_wakes(sandbox, monkeypatch):
-    """`vaf run --web` takes the queue but declines every wake turn (run.py
-    _declined_queue_task), so a background job started there would promise a message that
-    never comes. host_bash, sandbox_exec and python_sandbox refuse it there alike, and run
+def test_every_background_lane_refuses_in_a_terminal_without_a_wake_runner(sandbox, monkeypatch):
+    """The prompt interface reads nothing from the queue, so a background job started there
+    would promise a message that never comes. host_bash, sandbox_exec and python_sandbox refuse it there alike, and run
     once a lane of the process runs wakes. MUTATION: drop the wake-runner check from
     background_refusal - red."""
     import vaf.core.task_queue as tq
@@ -407,6 +406,27 @@ def test_every_background_lane_refuses_in_a_terminal_that_declines_wakes(sandbox
     out = SandboxExecTool().run(environment="0a1b2c3d", command="npm run dev", background=True,
                                 user_scope_id="s", session_id="chat-1")
     assert out.startswith("Started e-")
+
+
+def test_a_timer_is_set_only_where_it_can_fire(monkeypatch):
+    """A fired timer is a wake turn of this process, so where no lane runs those nothing is set
+    and the answer says so; a lane that runs them gets its timer. MUTATION: drop the check; check
+    after `add_timer` - red."""
+    import vaf.core.task_queue as tq
+    from vaf.core.timers import cancel_timer, list_timers
+    from vaf.tools.timer import SetTimerTool
+    agent = types.SimpleNamespace(current_session_id="chat-timer-1")
+    monkeypatch.setattr(tq, "_wake_runners", set())
+    out = SetTimerTool().run(_agent=agent, seconds=600, message="Tee")
+    assert out == (
+        "Error: no timer was set. Nothing in this process runs the turns VAF starts by itself, so "
+        "it would never fire. VAF as a service runs them (vaf start); create_automation with "
+        "frequency='once' keeps a reminder there.")
+    assert list_timers(session_id="chat-timer-1") == []
+    monkeypatch.setattr(tq, "_wake_runners", {"tui"})
+    assert SetTimerTool().run(_agent=agent, seconds=600, message="Tee").startswith("Timer set (#")
+    [timer] = list_timers(session_id="chat-timer-1")
+    assert cancel_timer(timer.id)
 
 
 def test_host_bash_background_without_a_chat_is_refused_now(monkeypatch):

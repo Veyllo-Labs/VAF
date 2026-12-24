@@ -55,7 +55,8 @@ vaf run
   that is already running, or runs an agent of its own in the terminal when none runs or it cannot
   be reached. `vaf run --local` always runs the agent in the terminal, which is what you want for
   debugging.
-- **Web UI**: By default, this mode does not launch the Web UI. Append `--web` to enable it.
+- **Web UI**: `vaf run --web` starts VAF when it does not run yet, shows the address of the web
+  interface and chats with that VAF, which keeps running until `vaf stop`.
 
 ---
 

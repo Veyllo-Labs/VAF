@@ -432,17 +432,16 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
                     ("reply", CONTACT_SESSION)]
 
 
-def test_a_load_that_fails_narrates_nothing_before_the_browser_lanes_reason(make_agent,
-                                                                            monkeypatch):
-    """`vaf run --web` loads a queued browser task's chat into the agent first and only then
-    finds it cannot be opened (`vaf.cli.cmd.run._queued_chat`). The web interface keeps one
+def test_a_load_that_fails_narrates_nothing_before_the_runners_reason(make_agent, monkeypatch):
+    """The runner loads a queued task's chat into the agent and answers a load that failed
+    (`headless_runner.answer_failed_load`). The web interface keeps one
     step line per chat in a short window, so a line the real load narrated for that chat would
     take the window and the browser would never read why its message was not run. Driven on
     the real `load_session_context` of a real agent (scripted model) over a chat with one
     damaged byte, into VAF's real web listener.
     MUTATION: narrate a line for the chat in `_enter_session`'s failure branch - red."""
     pytest.importorskip("fastapi")
-    from vaf.cli.cmd import run as run_mod
+    import vaf.core.headless_runner as hr
     from vaf.core import agent_events
     from vaf.core.session import SessionManager, session_file_paths
     from vaf.harness import web_interface
@@ -466,19 +465,19 @@ def test_a_load_that_fails_narrates_nothing_before_the_browser_lanes_reason(make
                                                     "content": content})))
     monkeypatch.setattr(web_interface, "_log_windows", {})
     monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
-    monkeypatch.setattr(run_mod.UI, "echo", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(hr, "_keep_turn_error", lambda *a, **k: None)
 
     agent.load_session_context(sid)
     assert agent.current_session_id == sid, "the load did not declare the chat"
-    task = SimpleNamespace(session_id=sid, metadata={"user_scope_id": OWNER_SCOPE})
-    assert run_mod._queued_chat(SessionManager(), task) is None
+    task = SimpleNamespace(session_id=sid, source="web", metadata={"user_scope_id": OWNER_SCOPE})
+    hr.answer_failed_load(task, ValueError("Encrypted file could not be decrypted"))
 
     got = [(session_id, data["type"],
             data["entry"]["source"] if data["type"] == "new_log" else data.get("content"))
            for session_id, data in frames if data["type"] in ("new_log", "message_complete")]
     assert got == [(sid, "new_log", "System"), (sid, "message_complete", "")], frames
     [line] = [data["entry"]["message"] for _s, data in frames if data["type"] == "new_log"]
-    assert line.startswith("This message was not run: the chat cannot be read"), line
+    assert line.startswith("This message was not answered: the chat could not be opened"), line
     assert path.read_bytes() == bytes(raw), "the damaged chat was written"
 
 

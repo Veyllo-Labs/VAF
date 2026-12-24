@@ -189,8 +189,7 @@ O))         O))       O))))))))
         prompt: str = "Message", 
         placeholder: str = "Type your message... (@ for files, / for commands, L + Enter for voice)",
         multiline: bool = False,
-        check_for_auto_exit: bool = False,
-        wake_word_event: Optional[threading.Event] = None
+        check_for_auto_exit: bool = False
     ) -> Optional[str]:
         """
         Modern input box with styling.
@@ -357,17 +356,6 @@ O))         O))       O))))))))
                 except Exception as e:
                     pass
             
-            # Check for Wake Word Trigger
-            if wake_word_event and wake_word_event.is_set():
-                try:
-                    from prompt_toolkit import get_app
-                    app = get_app()
-                    if app and app.is_running:
-                        app.exit(result="__WAKE_WORD_TRIGGERED__")
-                        return FormattedText([('class:status-bar', '🎤 Wake Word Detected!')])
-                except:
-                    pass
-
             if status:
                 return FormattedText([('class:status-bar', status)])
             return FormattedText([])  # Empty when no status
@@ -406,7 +394,6 @@ O))         O))       O))))))))
             def auto_exit_monitor():
                 """Monitor for sub-agent results and trigger auto-exit."""
                 while not exit_flag.is_set():
-                    # 1. Check Sub-Agent Results
                     if check_for_auto_exit:
                         try:
                             from vaf.core.subagent_ipc import get_ipc, get_current_session_id
@@ -429,25 +416,6 @@ O))         O))       O))))))))
                         except:
                             pass
                     
-                    # 2. Check Wake Word (CRITICAL - must work reliably)
-                    if wake_word_event and wake_word_event.is_set():
-                        try:
-                            from prompt_toolkit.application import get_app
-                            app = get_app()
-                            if app and app.is_running:
-                                # CRITICAL FIX: Use thread-safe exit call!
-                                # app.exit() is NOT thread-safe. We must schedule it on the loop.
-                                if app.loop:
-                                    app.loop.call_soon_threadsafe(
-                                        lambda: app.exit(result="__WAKE_WORD_TRIGGERED__")
-                                    )
-                                else:
-                                    # Fallback (risky but better than nothing)
-                                    app.exit(result="__WAKE_WORD_TRIGGERED__")
-                                return
-                        except Exception:
-                            pass
-
                     exit_flag.wait(0.1)  # Check every 0.1 seconds
             
             # Start monitoring thread
@@ -485,8 +453,6 @@ O))         O))       O))))))))
             # Check if auto-exit was triggered
             if result == "__AUTO_EXIT_FOR_SUBAGENT__":
                 return ""  # Return empty string to signal auto-exit
-            elif result == "__WAKE_WORD_TRIGGERED__":
-                return "__WAKE_WORD_TRIGGERED__"
             
             # Learn from user input for better future suggestions
             if result:

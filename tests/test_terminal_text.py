@@ -200,17 +200,6 @@ def test_a_surrogateescape_stream_receives_no_c1_byte():
     assert b"0;PWN" in proc.stdout
 
 
-# ── the modern lane's echo now uses the one definition ──────────────────────
-
-def test_the_echo_keeps_no_copy_of_its_own():
-    """MUTATION: give `_terminal_echo` its own comprehension back - red."""
-    import vaf.cli.cmd.run as run_mod
-
-    assert not hasattr(run_mod, "_BIDI_CONTROLS")
-    source = inspect.getsource(run_mod._terminal_echo)
-    assert "terminal_text(" in source and "unicodedata" not in source
-
-
 # ── Rich: every console in vaf/ is a TerminalConsole ───────────────────────
 
 def _vaf_trees():

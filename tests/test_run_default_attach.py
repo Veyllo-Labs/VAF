@@ -153,7 +153,8 @@ def _in_process(world):
     ((), {"terminal": False}, "app"),
     (("--local",), {}, "app"),
     (("--local",), {"service": None}, "app"),
-    (("--web",), {}, "modern"),
+    (("--web",), {}, "attached"),
+    (("--web",), {"config": {"tui_mode": "modern"}}, "attached"),
     (("--classic",), {}, "classic"),
     (("--classic", "--local"), {}, "classic"),
     ((), {"config": {"tui_mode": "modern"}}, "modern"),
@@ -799,10 +800,11 @@ def test_update_line_once(start, monkeypatch, args, setup):
     assert "Update available" not in start.output
 
 
-@pytest.mark.parametrize("flag", ["--web", "--classic"])
-def test_the_prompt_interfaces_print_the_update_line(start, flag):
+@pytest.mark.parametrize("mode", ["modern", "classic"])
+def test_the_prompt_interfaces_print_the_update_line(start, mode):
+    start.config["tui_mode"] = mode
     start.update = _UPDATE
-    start.invoke(flag)
+    start.invoke()
     assert start.output.count("Update available: 1 -> 2.") == 1 and start.shown == []
 
 
@@ -878,10 +880,12 @@ def test_whose_ctrl_c(start, args, setup, own):
 # ── one password question ───────────────────────────────────────────────────────────
 
 @_posix
-def test_one_question(tmp_path):
+@pytest.mark.parametrize("web", [False, True])
+def test_one_question(tmp_path, web):
     """The real door on a real terminal: the attach fails after it, the in-process start asks
-    its own door, and the person types the password once. MUTATION: reset `gate._unlocked`
-    before the fallback - red."""
+    its own door, and the person types the password once; with `--web` also in front of the
+    start of VAF. MUTATION: reset `gate._unlocked` before the fallback, or before the boot -
+    red."""
     import pty
     body = textwrap.dedent("""
     import sys
@@ -896,7 +900,16 @@ def test_one_question(tmp_path):
     stored = hash_password("correct horse")
     gate._stored_hash = lambda: (stored, False)
     update_mod.update_notice = lambda: ""
-    instance.find_service = lambda: instance.Instance(pid=1, mode="tray")
+    WEB = __WEB__
+    here = [] if WEB else [instance.Instance(pid=1, mode="tray")]
+    instance.find_service = lambda: here[0] if here else None
+    instance._vaf_starting = instance.port_held_by_another = lambda: False
+    import vaf.cli.cmd.service as service
+    def _start():
+        print("STARTED", gate._unlocked, flush=True)
+        here.append(instance.Instance(pid=1, mode="headless"))
+        return ""
+    service.start_service, service._running_pid = _start, lambda: None
     def _gone(*a, **k):
         return instance.GONE
     instance.wait_until_serving = _gone
@@ -906,8 +919,8 @@ def test_one_question(tmp_path):
         raise SystemExit(0)
     agent_bridge.boot_bridge = _boot
     run_mod.run(SimpleNamespace(invoked_subcommand=None), message=None, verbose=False,
-                classic=False, theme=None, session=None, web=False)
-    """)
+                classic=False, theme=None, session=None, web=WEB)
+    """).replace("__WEB__", str(web))
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path), TERM="dumb",
                XDG_CONFIG_HOME=str(tmp_path / "c"), XDG_DATA_HOME=str(tmp_path / "d"),
                XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
@@ -941,3 +954,4 @@ def test_one_question(tmp_path):
             child.wait()
         os.close(main)
     assert seen.count(b"VAF admin password:") == 1 and b"IN-PROCESS" in seen, seen
+    assert (b"STARTED True" in seen) is web, seen

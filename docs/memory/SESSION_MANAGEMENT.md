@@ -102,7 +102,7 @@ When the session is loaded, `load_session_context` first declares it (the agent'
 
 When the user clicks a different session in the Web UI, the frontend sends `load_session` with the session id. The server loads the session from disk, sends `history_update` to the client, and enqueues a system command:
 
-- **Command:** `__CMD__:LOAD_SESSION:{sid}`, queued by `enqueue_system_command` (`vaf/core/task_queue.py`) under `session_id="system"` with a mark only VAF sets. The runner and the terminal run a task as a command only when `is_system_command` sees all three (session, mark, prefix): the text alone is anyone's to write, and a contact's message reading `__CMD__:RELOAD_CONFIG` used to run as one.
+- **Command:** `__CMD__:LOAD_SESSION:{sid}`, queued by `enqueue_system_command` (`vaf/core/task_queue.py`) under `session_id="system"` with a mark only VAF sets. The runner runs a task as a command only when `is_system_command` sees all three (session, mark, prefix): the text alone is anyone's to write, and a contact's message reading `__CMD__:RELOAD_CONFIG` used to run as one.
 - **Handler:** In `vaf/core/headless_runner.py`, `_handle_command()` handles `LOAD_SESSION` by parsing the session id from the command and calling `agent.load_session_context(sid)`.
 
 As a result, the agent’s context (history + ContextManager) is switched to the selected session immediately, even if the user does not send a new message: the session's own saved context state, or an empty one when it has none (a chat just created with New chat), never the state of the chat open before. The next message in that session then runs with the correct session context already loaded.
@@ -288,8 +288,7 @@ need it to stay correct: `list_conversations` gives an unscoped chat to the
 machine owner only (`is_session_owner`), and the gate admits no non-admin
 account to it. Unscoped chats are not only from before scoping. The lanes that
 still save them on purpose all act for the machine owner: `vaf run`'s prompt
-lane (`tui_mode` "modern", or `--web`: its boot chat, a NEW_SESSION from the
-browser and the terminal's own chat), `vaf prompt --save-session`, `vaf chat`,
+lane (`tui_mode` "modern": the terminal's own chat), `vaf prompt --save-session`, `vaf chat`,
 a facade `vaf.Agent` built without `user_scope`, the result chat of an
 automation task without an account, and `append_background_message` with
 `create=True` and no scope. A lane that writes a chat for an account creates it
@@ -446,7 +445,7 @@ console.log(`[FILTER] Rejecting ${data.type}: backend=${data.sessionId}, fronten
 | `vaf/core/session.py` | Session data model, SessionManager class |
 | `vaf/harness/web_server.py` | WebSocket server, message routing |
 | `vaf/harness/web_interface.py` | Agent → WebUI broadcast manager |
-| `vaf/cli/cmd/run.py` | CLI loop, task queue processing |
+| `vaf/cli/cmd/run.py` | CLI loop, the terminal's own chat |
 | `vaf/core/task_queue.py` | Queue policy, fairness, per-session in-flight guard |
 | `web/app/page.tsx` | Frontend state, session filtering |
 

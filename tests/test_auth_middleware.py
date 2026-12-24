@@ -145,10 +145,9 @@ def test_the_2fa_switch_is_gone():
 
 
 def test_api_docs_need_a_sign_in(monkeypatch):
-    """`vaf run --web` serves the backend itself on 0.0.0.0 in network mode, and the API
-    documentation was exempt: every device on the network read the whole route table without
-    an account. Now a tokenless network client gets 401, a signed-in one and the machine
-    itself 200. MUTATION: put /openapi.json back into the exempt set - red."""
+    """The API documentation was exempt: every device on the network read the whole route
+    table without an account. Now a tokenless network client gets 401, a signed-in one and the
+    machine itself 200. MUTATION: put /openapi.json back into the exempt set - red."""
     from auth_harness import Harness
 
     from vaf.auth.middleware import AUTH_EXEMPT_PATHS

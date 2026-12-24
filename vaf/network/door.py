@@ -4,11 +4,10 @@
 """
 The door: what a listener other devices reach holds to, before any HTTP is judged.
 
-VAF serves other devices through two listeners: the integrated HTTPS proxy
-(``vaf.network.https_proxy``, the access port) and ``vaf run --web``, whose backend binds
-``0.0.0.0:8001`` in network mode and has no proxy in front. Both are uvicorn servers, and
-uvicorn on its own holds a slow client open for as long as it likes. Measured on the proxy
-with the settings it used to run with:
+VAF serves other devices through one listener, the integrated HTTPS proxy
+(``vaf.network.https_proxy``, the access port). It is a uvicorn server, and uvicorn on its
+own holds a slow client open for as long as it likes. Measured on the proxy with the
+settings it used to run with:
 
 - An idle connection after the TLS handshake, a request head sent one byte every few
   seconds and a TCP connection that never starts TLS were all still open after 25 s
@@ -107,10 +106,6 @@ Named boundaries:
   after ``SEND_TIMEOUT_S`` (measured: 30.0 s at a limit of 30 s and 60.1 s at 60 s, uvicorn
   0.49 and 0.54, Python 3.13). uvicorn's legacy protocol, which no VAF listener serves,
   dropped such a client after its own 10 s close timeout.
-- ``vaf run --web`` serves the backend itself: there the head, handshake and connection
-  limits apply to every client, the owner's own web UI included, which reaches it through
-  Next.js; a flood that fills the cap turns that UI away too. A body is held only by the
-  route that reads it.
 - Refusals here (431, a closed head, 503) never reach the access log or the security
   log, because a flood must not become a write flood. uvicorn logs one line of its own for
   each 503 it answers, and the door logs the same line for an upgrade it turns away.

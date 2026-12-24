@@ -4,7 +4,7 @@
 """The turns of VAF's terminal, an automation's result and a thinking pass's messages on the
 event port (vaf/core/agent_events.py, "a chat turn").
 
-The terminal (`_process_agent_message`: `vaf run`, `vaf run --web` and the terminal app)
+The terminal (`_process_agent_message`: the prompt interfaces and the in-process terminal app)
 publishes its turn state, its text, its end and its context figures for the turn's chat; the
 automation and thinking lanes publish their standalone bubbles for the chat they stored them
 in. VAF's web interface is one listener and turns each event into the frame those lanes used

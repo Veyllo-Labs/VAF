@@ -6,7 +6,7 @@
 The web interface is a static export of ``web/`` (``next build`` with ``output: 'export'``
 writes ``web/out``): HTML pages, the client payloads Next.js fetches on navigation
 (``<page>.txt``) and the assets under ``/_next/static``. Every instance of the web server
-(8001, the internal 8005 channel, ``vaf run --web``) serves it on every path that is not one of
+(8001 and the internal 8005 channel) serves it on every path that is not one of
 the backend's own (``vaf.auth.middleware.BACKEND_PATHS``), so the API, the sockets and the pages
 share one address and there is no second server process. :func:`install` hangs the handler in
 as the router's default, the place Starlette goes when no route matched, so a backend route

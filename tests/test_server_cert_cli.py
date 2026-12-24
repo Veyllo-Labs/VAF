@@ -146,8 +146,9 @@ def test_set_says_restart_when_the_running_vaf_did_not_load_it(home, running, tm
     assert ssl_utils.served_certificate().source == "own", "installed all the same"
 
 
-def test_set_against_vaf_run_web_says_restart(home, running, tmp_path, monkeypatch):
-    """`vaf run --web` serves the backend itself and has no internal channel to ask."""
+def test_set_against_a_silent_internal_channel_says_restart(home, running, tmp_path, monkeypatch):
+    """The web server listens and the channel to ask does not: VAF is starting, or the channel
+    failed. MUTATION: take it for a VAF that does not run (exit 0) - red."""
     import requests
     running.answer = requests.ConnectionError("refused")
     monkeypatch.setattr(server_cmd, "_backend_port_listens", lambda: True)
@@ -155,7 +156,8 @@ def test_set_against_vaf_run_web_says_restart(home, running, tmp_path, monkeypat
     result = runner.invoke(server_cmd.app, ["cert", "set", "--cert", str(tmp_path / "cert.pem"),
                                             "--key", str(tmp_path / "key.pem")])
     assert result.exit_code == 3, result.output
-    assert _flat("vaf run --web") in _flat(result.output)
+    assert _flat("its internal channel does not answer") in _flat(result.output)
+    assert _flat("--web") not in _flat(result.output)
 
 
 def test_reset(home, running, tmp_path):

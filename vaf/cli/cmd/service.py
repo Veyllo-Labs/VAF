@@ -52,6 +52,12 @@ def _pid_file() -> Path:
 def _log_file() -> Path:
     return Path.home() / ".vaf" / "logs" / "vaf_run.log"
 
+def log_place() -> str:
+    """Where the log of a VAF started from here is, for a sentence. The systemd unit writes to
+    the journal (install.sh)."""
+    return "`journalctl --user -u vaf`" if _is_server_mode() else str(_log_file())
+
+
 def _running_pid() -> int | None:
     """Return PID if VAF is running, else None (cleans up stale PID file).
 
@@ -209,6 +215,30 @@ def start_instance(mode: str = instance.MODE_HEADLESS, python: Optional[str] = N
     except Exception:
         pass
     return proc.pid
+
+
+def start_service() -> str:
+    """Start VAF the way `vaf start` does: headless, in server mode through its systemd unit.
+    Returns "" when VAF was told to start, else why it was not, as a sentence. For a caller
+    that found no service (`instance.await_service`), so a recorded VAF process that is still
+    alive is one that does not answer, and a second one is not started beside it."""
+    if _is_server_mode():
+        # Not _systemctl(): it ends the command with systemctl's exit code.
+        try:
+            code = subprocess.run(["systemctl", "--user", "start", "vaf"]).returncode
+        except OSError as exc:
+            return f"systemd could not be asked to start VAF: {exc}."
+        return "" if not code else ("systemd did not start VAF; `systemctl --user status vaf` "
+                                    "shows why.")
+    pid = _running_pid()
+    if pid:
+        return (f"A VAF process (PID {pid}) runs but does not answer; `vaf restart` starts it "
+                "again.")
+    try:
+        start_instance(instance.MODE_HEADLESS)
+    except OSError as exc:
+        return f"VAF could not be started: {exc}."
+    return ""
 
 
 def relaunch(previous: Optional[Instance]) -> Optional[int]:

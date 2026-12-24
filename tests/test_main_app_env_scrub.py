@@ -54,18 +54,30 @@ def test_a_clean_environment_stays_untouched(monkeypatch):
     assert all(os.environ.get(k) is None for k in _SUBAGENT_ENV_MARKERS)
 
 
-def test_both_main_entry_points_scrub_at_birth():
-    """MUTATION: remove the call from run_server or from the tray's run_app.
-
-    The tray and the standalone server are the two ways the main process is
-    born; a scrub in only one leaves the other lane open to the same relapse.
-    """
-    server_src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
-    server_head = server_src.split("def run_server(", 1)[1][:600]
-    assert "scrub_inherited_subagent_env()" in server_head, (
-        "run_server no longer scrubs inherited child markers")
-
+def test_the_tray_scrubs_at_birth():
+    """MUTATION: remove the call from the tray's run_app - red."""
     tray_src = (ROOT / "vaf" / "tray.py").read_text(encoding="utf-8")
     tray_head = tray_src.split("def run_app():", 1)[1][:600]
     assert "scrub_inherited_subagent_env()" in tray_head, (
         "the tray's run_app no longer scrubs inherited child markers")
+
+
+def test_a_headless_service_is_no_sub_agent(monkeypatch):
+    """`vaf start` and `vaf run --web` start the headless service with the terminal's
+    environment, and a terminal a finished coder ran in still has the markers. The real
+    `run_headless`, stopped at its singleton check. MUTATION: remove the call from run_headless,
+    or make it after the singleton check - red."""
+    import os
+
+    import vaf.tray as tray
+    for key in _MARKERS_A_CHILD_LEAVES_BEHIND:
+        monkeypatch.setenv(key, "1")
+    monkeypatch.setattr(tray, "clear_log", lambda: None)
+    monkeypatch.setattr(tray.Config, "add_observer", staticmethod(lambda *a: None))
+    monkeypatch.setattr(tray, "_seed_network_config", lambda: None)
+    monkeypatch.setattr(tray, "_config_file_poll_loop", lambda: None)
+    seen = []
+    monkeypatch.setattr(tray, "check_singleton", lambda: seen.append(
+        [k for k in _MARKERS_A_CHILD_LEAVES_BEHIND if k in os.environ]))
+    tray.run_headless()
+    assert seen == [[]]

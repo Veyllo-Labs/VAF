@@ -742,8 +742,8 @@ class TaskQueue:
         web interactive turns set 'enqueue_user_scope_id'; thinking/timer/automation/compaction set
         'user_scope_id'. Read BOTH. Returns None for housekeeping tasks, which must NOT count as a
         user's turn for fairness gating: a scope-less task, and every system command, also one
-        that carries the scope of the account that sent it (the session commands do, so a
-        terminal lane can tell whose chat they name). Counted as that account's, a command
+        that carries the scope of the account that sent it (the session commands do, so the
+        loop that takes one can tell whose chat it names). Counted as that account's, a command
         would hold its thinking run back, and revoking the account would stop the shared
         command session and drop every account's queued commands with it."""
         if is_system_command(task):
@@ -1216,10 +1216,10 @@ def enqueue_wake_turn(*, kind: str, session_id: str, text: str, source: str = "w
 
 # Which lanes of THIS process run the wake turns above as turns: the web runner
 # (run_headless_agent) and the full-screen terminal app. The queue is in memory, so a wake
-# reaches only a runner in the process that queued it, and a lane that takes the queue but
-# declines wakes (the `vaf run --web` prompt loop, run.py `_declined_queue_task`) declares
-# nothing. processes.background_refusal reads this: a background job started where nobody
-# runs its report would promise a message that never comes. An embedder whose own loop
+# reaches only a runner in the process that queued it, and a lane that takes no queue (the
+# prompt interface, vaf/cli/cmd/run.py) declares nothing. processes.background_refusal and
+# set_timer read this: a background job or a timer started where nobody runs its wake would
+# promise a message that never comes. An embedder whose own loop
 # drains the queue and runs wake turns declares itself the same way.
 _wake_runners: set = set()
 # A runner tied to its thread (declare_wake_runner(thread=...)) counts from the declaration
@@ -1249,8 +1249,8 @@ def withdraw_wake_runner(name: str) -> None:
 
 
 def wake_runner_here() -> bool:
-    """Whether a lane of this process runs wake turns, so a background job's report would
-    become a turn in its chat. A runner whose thread has ended is dropped here."""
+    """Whether a lane of this process runs wake turns, so a background job's report or a fired
+    timer would become a turn in its chat. A runner whose thread has ended is dropped here."""
     with _wake_runners_lock:
         for name in list(_wake_runners):
             t = _wake_runner_threads.get(name)

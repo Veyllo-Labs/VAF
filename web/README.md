@@ -25,10 +25,11 @@ This directory contains the source code for the VAF Web UI, a modern dashboard b
 
 `npm run build` writes a static export into `web/out`. VAF's own server serves that folder on its own address (`http://127.0.0.1:8001`, or `:8005` for the desktop window while HTTPS is on), with the sign-in gate, a script nonce per page and the security headers (`vaf/harness/ui_bundle.py`). There is no Node.js server at runtime: VAF builds `web/out` itself at its first start when the folder is missing.
 
-To work on the Web UI with live reload, start VAF's backend with your dev server's origin admitted, then the dev server:
+To work on the Web UI with live reload, start VAF's backend with your dev server's origin admitted, then the dev server. Only a new process reads the variable, so stop a running VAF first:
 
 ```bash
-VAF_WEB_UI_DEV_ORIGIN=http://localhost:3000 vaf run --web   # or the tray
+vaf stop
+VAF_WEB_UI_DEV_ORIGIN=http://localhost:3000 vaf start --no-watch   # or the tray
 cd web
 npm ci
 npm run dev

@@ -212,13 +212,12 @@ vaf prompt "List modified files" --output-format json
 ### Web UI only
 
 If you want the web interface without the tray icon, `vaf start` runs VAF in the background.
-`vaf run --web` hosts the web UI from a terminal chat instead:
+From a terminal, one command does the same and opens a chat beside it:
 ```bash
 vaf run --web
 ```
-It ends with the terminal session, answers only your own web chats (no messengers, no mail, no
-other accounts, no timers or background-command reports: that is the service's job), and uses an
-already running VAF instead of starting a second server.
+It starts VAF when it does not run yet, shows the address of the web interface and chats with that
+VAF. VAF keeps running after you quit the terminal; `vaf stop` ends it.
 
 ---
 
@@ -363,7 +362,7 @@ Key config options (`config.json`):
 | `provider` | `local` | `local`, `veyllo`, `openai`, `anthropic`, `google`, `deepseek`, `openrouter` |
 | `n_ctx` | `32768` | Context window (minimum 32 768 for tool use) |
 | `gpu_layers` | `99` | Layers to offload to GPU (`0` = CPU only) |
-| `web_ui_enabled` | `true` | `false` vetoes `vaf run --web` and the tray's desktop window; plain `vaf run` never starts the web UI |
+| `web_ui_enabled` | `true` | `false`: the tray opens no desktop window. It starts and stops nothing; the web interface stays reachable in a browser |
 | `persist_server` | `false` | Keep llama-server running after VAF exits |
 
 ### What VAF sends, and where

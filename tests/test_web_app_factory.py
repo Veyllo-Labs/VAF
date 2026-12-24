@@ -366,7 +366,7 @@ def _stub_listeners(monkeypatch):
             return 111
 
     monkeypatch.setattr(socket, "socket", _NoConnect)
-    # Both serving paths mark the process as the web UI's (mark_webui_process). setenv records
+    # The serving path marks the process as the web UI's (mark_webui_process). setenv records
     # the old state for the restore; delenv on an absent variable records nothing, and the "1"
     # would then flip every later sub-agent spawn test in this process to piped output.
     monkeypatch.setenv("VAF_WEBUI_ACTIVE", "0")
@@ -410,13 +410,6 @@ def test_tray_hands_each_listener_its_own_instance(listeners, monkeypatch):
     assert by_port[8005].state.settings.starts_services is False
 
 
-def test_run_server_serves_a_services_instance(listeners):
-    _in_thread(ws.run_server, host="127.0.0.1", port=8123)
-    assert len(listeners) == 1
-    port, app = listeners[0]
-    assert port == 8123 and app.state.settings.starts_services is True
-
-
 def test_listener_stubs_leave_the_environment_as_found():
     """A serving path writes VAF_WEBUI_ACTIVE=1; the stubs must hand the process back
     without it. MUTATION: delenv in place of setenv in _stub_listeners - red."""
@@ -425,9 +418,12 @@ def test_listener_stubs_leave_the_environment_as_found():
         outer.delenv("VAF_WEBUI_ACTIVE", raising=False)
         before = {key: os.environ.get(key) for key in ("VAF_WEBUI_ACTIVE", "PYTHONIOENCODING")}
         with pytest.MonkeyPatch.context() as mp:
+            import vaf.tray as tray
+            for name in ("uvicorn_server", "uvicorn_loop", "internal_api_server"):
+                mp.setattr(tray, name, getattr(tray, name, None), raising=False)
             handed = _stub_listeners(mp)
-            _in_thread(ws.run_server, host="127.0.0.1", port=8124)
-            assert len(handed) == 1
+            _in_thread(tray.start_uvicorn, wait_for_db=False)
+            assert _wait_for(lambda: len(handed) == 2)
             assert os.environ.get("VAF_WEBUI_ACTIVE") == "1"
         assert {key: os.environ.get(key) for key in before} == before
         assert "VAF_WEBUI_ACTIVE" not in os.environ

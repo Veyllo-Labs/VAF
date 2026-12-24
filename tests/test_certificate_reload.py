@@ -221,23 +221,21 @@ def _functions_calling(name):
 
 def test_every_tls_listener_registers():
     """AC 12: each function that builds a listener from server_tls_options also registers it
-    for the reload. MUTATION: delete the registration in run_server - red."""
+    for the reload. MUTATION: delete the registration in the tray - red."""
     builders = _functions_calling("server_tls_options")
     assert {(f, n) for f, n, _c in builders} == {
         ("vaf/tray.py", "start_uvicorn"),
         ("vaf/network/https_proxy.py", "run_https_proxy"),
-        ("vaf/harness/web_server.py", "run_server"),
     }, "the scan found another TLS listener: it must register too"
     missing = [(f, n) for f, n, calls in builders if "register_tls_listener" not in calls]
     assert not missing, f"a TLS listener does not register for the reload: {missing}"
 
 
 def test_the_listeners_take_their_pair_from_ensure():
-    """AC 12: the tray and run_server serve what ensure_ssl_certificates() returns (the
-    proxy is handed the tray's pair)."""
+    """AC 12: the tray serves what ensure_ssl_certificates() returns (the proxy is handed
+    the tray's pair)."""
     builders = {n: calls for _f, n, calls in _functions_calling("server_tls_options")}
     assert "ensure_ssl_certificates" in builders["start_uvicorn"]
-    assert "ensure_ssl_certificates" in builders["run_server"]
 
 
 def test_nobody_reads_the_certificate_keys():

@@ -3,9 +3,9 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """A worker's claim on a session is released even when task_done() is never reached.
 
-MEASURED BEFORE BUILDING (2026-08-04, on the live code). `vaf/cli/cmd/run.py`
-calls `tq.task_done()` ZERO times against `vaf/core/headless_runner.py`'s nine.
-Every `tq.get()` in the classic CLI therefore held its session in
+MEASURED BEFORE BUILDING (2026-08-04, on the live code), when the prompt interface still read
+the queue: it called `tq.task_done()` ZERO times against `vaf/core/headless_runner.py`'s nine.
+Every `tq.get()` there therefore held its session in
 `_session_inflight` permanently: `_cleanup_stale_inflight_locked` reaps only
 NUMERIC worker keys of DEAD threads, and the CLI's main thread is neither.
 
@@ -22,20 +22,10 @@ task by construction (`_inflight_by_worker` is one slot per key), so asking for
 the next one means the previous is over. Saying that once in `get()` repairs
 every consumer, present and future, without touching one of them - rather than
 adding a `task_done()` to two call sites and waiting for the third to forget.
-
-THE GUARD IS SEPARATE FROM THE FIX. `get_queue_size()` and `get()` are two lock
-acquisitions, so None stays reachable (another consumer, or a session parked by
-a legitimate in-flight task). The two call sites keep a None check; the source
-test below pins that they do.
 """
-import re
-from pathlib import Path
-
 import pytest
 
 from vaf.core.task_queue import TaskQueue
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def _fresh_queue(legacy: bool) -> TaskQueue:
@@ -172,27 +162,3 @@ def test_the_active_task_pointer_follows_the_release(legacy: bool) -> None:
         "active_task still names the abandoned task, so it no longer appears "
         "in _inflight_by_worker at all"
     )
-
-
-def test_both_classic_queue_polls_guard_against_an_empty_get() -> None:
-    """Source-level, because the poll lives inside a ~900-line prompt loop.
-
-    `get_queue_size()` and `get()` take the lock separately, so None survives the
-    fix above and must be handled. Pinned by source because there is no seam to
-    drive these two branches from a test, and an unguarded None here does not
-    raise loudly - it silently downgrades the console for the whole process.
-    """
-    src = (ROOT / "vaf" / "cli" / "cmd" / "run.py").read_text(encoding="utf-8")
-    lines = src.splitlines()
-    polls = [i for i, line in enumerate(lines) if re.search(r"\btask\s*=\s*tq\.get\(", line)]
-
-    assert len(polls) == 2, (
-        f"expected the two known TaskQueue polls in run.py, found {len(polls)} - "
-        "a new one needs its own None guard before this count is updated"
-    )
-    for index in polls:
-        window = "\n".join(lines[index:index + 12])
-        assert "if task is None:" in window, (
-            f"the queue poll at run.py:{index + 1} dereferences a possibly-None task; "
-            "the AttributeError sets console_broken, which is never cleared"
-        )

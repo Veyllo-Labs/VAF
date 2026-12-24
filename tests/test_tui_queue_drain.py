@@ -9,8 +9,7 @@ omission. So a fired timer enqueued an `AgentTask` that nothing in that process
 ever popped, and it died with the process. In a plain terminal run that queue has
 exactly ONE producer: `vaf/core/timers.py:_fire`. Every other producer (the three
 messaging bridges, the web server's five sites, the headless self-enqueue) lives
-in a process the app lane never shares, because an explicit `--web` routes to the
-modern lane instead.
+in the service's process, which the app lane never shares.
 
 THE FOUR RULES PINNED HERE, because each is silent when broken:
 

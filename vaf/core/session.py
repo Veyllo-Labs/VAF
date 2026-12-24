@@ -1788,17 +1788,17 @@ class SessionManager:
 
         They are not only from before scope stamping. The lanes that still save
         them on purpose all act for the machine owner: `vaf run`'s prompt lane
-        (`tui_mode` "modern", or `--web`: its boot chat, a NEW_SESSION from the
-        browser and the terminal's own chat), `vaf prompt --save-session`,
-        `vaf chat`, a `vaf.Agent` built without `user_scope`, the result chat of
-        an automation task without an account (`vaf/core/automation.py`) and
-        `append_background_message` with `create=True` and no scope. Every lane
+        (`tui_mode` "modern": the terminal's own chat), `vaf prompt
+        --save-session`, `vaf chat`, a `vaf.Agent` built without `user_scope`,
+        the result chat of an automation task without an account
+        (`vaf/core/automation.py`) and `append_background_message` with
+        `create=True` and no scope. Every lane
         that writes a chat for an account names that account when it creates the
         file (`load_or_new`, `new`): the web's first message into a fresh chat
         that carries side context, the document tools (`document_viewer`,
         `cloud_storage` `show_in_viewer`), the messenger send tools, the router's
-        outbound-first channel chats, the runner's task chats and the prompt
-        lane's task chats, which carry the task's owner. The web's report preview
+        outbound-first channel chats and the runner's task chats, which carry the
+        task's owner. The web's report preview
         creates no chat at all (`_open_report_in_viewer`). So a claim takes the
         machine owner's chats and no other account's.
         `tests/test_chat_creation_names_its_owner.py` refuses a new site in `vaf/`

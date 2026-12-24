@@ -708,9 +708,10 @@ def _backend_port_listens() -> bool:
 
 
 def _ask_running_vaf_to_reload():
-    """(outcome, answer): "answered" with the reload result, "not_running", "no_channel" (a
-    VAF that serves the backend itself, `vaf run --web`, has no internal channel to ask) or
-    "error" (a status other than 200, e.g. a VAF from before this route)."""
+    """(outcome, answer): "answered" with the reload result, "not_running", "no_channel" (the
+    web server listens and its internal channel, the one to ask, does not: VAF is still
+    starting, or the channel failed) or "error" (a status other than 200, e.g. a VAF from
+    before this route)."""
     import requests
 
     from vaf.core.parent_relay import internal_api_base
@@ -761,8 +762,9 @@ def _finish_with_reload(what: str) -> None:
                    + ": restart it (`systemctl --user restart vaf`, or quit and start the tray).")
         raise typer.Exit(EXIT_RESTART_NEEDED)
     if outcome == "no_channel":
-        UI.warning(f"{what} A VAF started with `vaf run --web` serves the previous certificate "
-                   "until it is restarted: it has no channel this terminal can ask.")
+        UI.warning(f"{what} The running VAF could not be asked to load it: its internal channel "
+                   "does not answer. It may still serve the previous certificate: restart it "
+                   "(`systemctl --user restart vaf`, or quit and start the tray).")
         raise typer.Exit(EXIT_RESTART_NEEDED)
     status = (answer or {}).get("status")
     UI.warning(f"{what} The running VAF did not load it (HTTP {status}); it still serves the "

@@ -43,6 +43,20 @@ def prepare(patch) -> None:
         os.environ.pop(name, None)
 
 
+def recorded_starts(patch, folder):
+    """A real task store under `folder`, and an opener that starts nothing: ``ipc`` and
+    ``opened``, one ``(argv, title, extra_env)`` per start."""
+    from vaf.core import subagent_ipc
+    from vaf.core.platform import Platform
+    patch(Platform, "vaf_dir", staticmethod(lambda: Path(folder) / "vaf"))
+    ipc, opened = subagent_ipc.SubAgentIPC(), []
+    patch(subagent_ipc, "get_ipc", lambda: ipc)
+    patch(Platform, "open_new_terminal", staticmethod(
+        lambda argv, title=None, extra_env=None: opened.append((argv, title, extra_env)) or True))
+    prepare(patch)
+    return SimpleNamespace(ipc=ipc, opened=opened)
+
+
 def _coder(text, patch, work):
     from vaf.tools.coder import CodingAgentTool
     # A sentence before it, so that no word of the text reads as a question about history.

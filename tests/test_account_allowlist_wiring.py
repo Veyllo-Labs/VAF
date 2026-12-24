@@ -15,16 +15,19 @@ own: (i) the funnel consults the registry (tests/test_tool_account_allowlist.py)
 process that imports vaf.main has the registry populated (the subprocess test here - and
 an older `-m vaf.main` start executes a strict superset of a plain import, so moving the registration
 under `if __name__ == "__main__":` turns the plain-import test red), (iii) every subagent
-child is spawned through the package folder (the spawn-shape test here), (iv) the child's
-ToolCaller carries scope and role from the env (tests/test_coder_identity_boundary.py and
-the librarian's own dispatch tests).
+child is started with vaf_command's command line (each place is called here), and running that
+line registers the resolvers (the run test here), (iv) the child's ToolCaller carries scope and
+role from the env (tests/test_coder_identity_boundary.py and the librarian's own dispatch tests).
 """
+import ast
 import os
 import subprocess
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+import pytest
+
+from spawn_sites import ROOT, SITES, recorded_starts, run_site
+from vaf.core.python_start import vaf_command
 
 
 def test_importing_vaf_main_registers_the_harness_resolver():
@@ -66,40 +69,57 @@ def test_importing_vaf_main_registers_the_harness_resolver():
     assert "REGISTERED_OK" in result.stdout
 
 
-def test_subagent_children_are_spawned_through_vaf_main():
-    """The child lane inherits the registration only because every spawner goes through
-    vaf/main.py. That argv is built in ONE place - vaf_command, which runs the package
-    folder and with it vaf.main.main (tests/test_start_folder_imports.py) - so the proof
-    splits in two: the spawn primitive uses it (vaf/core/subagent_spawn.py), and every
-    spawner file uses the primitive instead of a private terminal spawn (a private
-    spawn with a different entry module would start children with an EMPTY
-    registry - scoped tenants unrestricted inside that child)."""
-    spawn_src = (ROOT / "vaf/core/subagent_spawn.py").read_bytes().decode("utf-8", errors="replace")
-    assert "cmd_parts = vaf_command(*head)" in spawn_src, (
-        "the spawn primitive no longer enters through vaf/main.py - children start "
-        "without the account-allowlist registration; register the resolver in the new "
-        "entry module and update the module docstring's composition proof"
+@pytest.mark.parametrize("site", SITES)
+def test_subagent_children_are_spawned_through_vaf_main(monkeypatch, tmp_path, site):
+    """The child lane inherits the registration only because every place that starts a child
+    does it with vaf_command, which runs the package folder and with it vaf.main.main. Each
+    place is called through its product code and its real command line is compared. The opener
+    hands that list to the program as it is, piped and in a window
+    (tests/test_spawn_without_a_shell.py). MUTATION: start another module in spawn_subagent -
+    red."""
+    for name in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_IN_WORKFLOW_TERMINAL"):
+        monkeypatch.setenv(name, "")
+    starts = recorded_starts(monkeypatch.setattr, tmp_path)
+    run_site(site, "build the report", monkeypatch.setattr, tmp_path)
+    (argv, _title, _env), = starts.opened
+    entry = vaf_command()
+    assert argv[:len(entry)] == entry and argv[len(entry)] in ("subagent", "workflow"), (
+        f"{site}: the child does not enter through vaf/main.py and would start without the "
+        "account-allowlist registration")
+
+
+def test_the_program_a_child_is_started_with_registers_the_resolver(tmp_path):
+    """The command line itself, run in a fresh interpreter up to its `--help`: afterwards the
+    resolvers are there. MUTATION: let vaf/__main__.py run another module's app - red."""
+    program = vaf_command("subagent", "run", "coding_agent", "--help")[1:]
+    script = (
+        "import runpy, sys\n"
+        f"sys.argv = {program!r}\n"
+        "try:\n"
+        "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        "except SystemExit as end:\n"
+        "    assert not end.code, end.code\n"
+        "from vaf.core.tool_dispatch import (get_account_allowlist_resolver,\n"
+        "                                    get_workflow_allowlist_resolver)\n"
+        "tools, workflows = get_account_allowlist_resolver(), get_workflow_allowlist_resolver()\n"
+        "from vaf.auth.permissions import resolve_allowed_tools, resolve_allowed_workflows\n"
+        "assert tools is resolve_allowed_tools and workflows is resolve_allowed_workflows\n"
+        "print('REGISTERED_OK')\n"
     )
-    spawners = (
-        "vaf/tools/coder.py",
-        "vaf/tools/librarian.py",
-        "vaf/tools/research_agent.py",
-        "vaf/tools/document_agent.py",
-        "vaf/tools/browser_agent.py",
-    )
-    missing = []
-    for rel in spawners:
-        src = (ROOT / rel).read_bytes().decode("utf-8", errors="replace")
-        uses_primitive = "spawn_subagent" in src
-        legacy_inline = "'-m', 'vaf.main'" in src or '"-m", "vaf.main"' in src
-        if not (uses_primitive or legacy_inline):
-            missing.append(rel)
-        elif "open_new_terminal" in src and not legacy_inline:
-            # A file that opens terminals itself while claiming the primitive is
-            # a bypass, not a conversion.
-            missing.append(rel + " (private open_new_terminal)")
-    assert not missing, (
-        f"subagent spawners bypass the vaf.main entry: {missing} - their "
-        f"children start without the account-allowlist registration; spawn through "
-        f"vaf.core.subagent_spawn.spawn_subagent or update the composition proof"
-    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300, cwd=str(tmp_path),
+                          env={**os.environ, "VAF_SKIP_DEP_CHECK": "1"})
+    assert done.returncode == 0 and "REGISTERED_OK" in done.stdout, (done.stdout[-1000:], done.stderr[-3000:])
+
+
+def test_nothing_else_opens_a_process_of_vafs_own():
+    """The spawn primitive and the automation window (its command line:
+    tests/test_start_folder_imports.py) are the only two that call the opener. The places that
+    call the primitive: tests/test_spawn_without_a_shell.py. MUTATION: open one elsewhere - red."""
+    callers = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if "open_new_terminal" in source:
+            callers += [path.relative_to(ROOT).as_posix() for node in ast.walk(ast.parse(source))
+                        if isinstance(node, ast.Attribute) and node.attr == "open_new_terminal"]
+    assert callers == ["vaf/core/automation.py", "vaf/core/subagent_spawn.py"]

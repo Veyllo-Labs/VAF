@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from spawn_sites import AWKWARD, ROOT, SITES, prepare, run_site
+from spawn_sites import AWKWARD, ROOT, SITES, recorded_starts, run_site
 from test_restart_reexec_argv import crt_parse
 from timing import wait_until
 from vaf.core.platform import Platform
@@ -140,7 +140,7 @@ def test_a_linux_window_starts_a_program_in_any_folder(lane, tmp_path, folder):
     run = lane.real(command[command.index("env"):], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out, err = run.communicate(timeout=60)
     assert out.split(b"\0")[:-1] == [os.fsencode(w) for w in ("s = 1", "A=1", *V)], err
-    assert ("nice" in command) is ("=" in folder)
+    assert ("nice" in command) is ("=" in str(program))
 
 
 def test_the_first_terminal_program_found_is_used(lane, monkeypatch):
@@ -345,17 +345,9 @@ def test_every_vaf_process_titles_its_window():
 @pytest.fixture
 def queue(monkeypatch, tmp_path):
     """A real task store, and an opener that records what it is given."""
-    from vaf.core import subagent_ipc
-    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
-    ipc = subagent_ipc.SubAgentIPC()
-    monkeypatch.setattr(subagent_ipc, "get_ipc", lambda: ipc)
-    opened = []
-    monkeypatch.setattr(Platform, "open_new_terminal", staticmethod(
-        lambda argv, title=None, extra_env=None: opened.append((argv, title, extra_env)) or True))
     for name in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_IN_WORKFLOW_TERMINAL", "VAF_SPAWN_BROWSER_SUBAGENT"):
         monkeypatch.setenv(name, "")
-    prepare(monkeypatch.setattr)
-    return SimpleNamespace(ipc=ipc, opened=opened)
+    return recorded_starts(monkeypatch.setattr, tmp_path)
 
 
 @pytest.mark.parametrize("site", SITES)

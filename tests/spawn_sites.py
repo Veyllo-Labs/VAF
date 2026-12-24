@@ -415,11 +415,11 @@ def _refuse_vaf_ports() -> tuple:
 
 
 def _dial(spec_file, ports) -> None:
-    """What a connection to each of the ports ends in."""
+    """What a connection to each of the ports ends in, over IPv4 and IPv6."""
     said = []
-    for port in ports:
+    for host, port in [(host, port) for host in ("127.0.0.1", "::1") for port in ports]:
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=2).close()
+            socket.create_connection((host, port), timeout=2).close()
             said.append("reached")
         except OSError as exc:
             said.append(str(exc))

@@ -9,8 +9,10 @@ finds the server, and the process's manager, on the suite's scratch store. MEASU
 tests/test_created_files_persist.py, tests/test_turn_rounds.py or
 tests/test_chat_creation_names_its_owner.py run directly before tests/test_tui_shown_chat.py
 turned one of its tests red. The third test is the first to need a manager and has a stand-in for
-the class: tests/test_tui_agent_bridge.py run on its own ended in 23 errors. MUTATION: drop
-`_no_session_manager_of_an_earlier_test`; keep the stand-in - red.
+the class: tests/test_tui_agent_bridge.py run on its own ended in 23 errors. The fifth leaves
+the web interface half imported, as a thread of a test does that is still at it. MUTATION: drop
+`_no_session_manager_of_an_earlier_test`; keep the stand-in; take the lock of a half imported
+module in tests/conftest.py - red.
 """
 import os
 import subprocess
@@ -19,7 +21,10 @@ from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
 
-TWO_TESTS = '''
+TESTS_IN_A_ROW = '''
+import sys
+import types
+
 import vaf.core.session as session
 
 
@@ -45,11 +50,19 @@ def test_three(monkeypatch):
 
 def test_four():
     assert str(session.get_manager().storage_dir) == str(session.default_sessions_dir())
+
+
+def test_five():
+    sys.modules["vaf.harness.web_interface"] = types.ModuleType("vaf.harness.web_interface")
+
+
+def test_six():
+    del sys.modules["vaf.harness.web_interface"]
 '''
 
 
 def test_the_next_test_finds_the_suites_own_store(tmp_path):
-    (tmp_path / "test_two.py").write_text(TWO_TESTS, encoding="utf-8")
+    (tmp_path / "test_two.py").write_text(TESTS_IN_A_ROW, encoding="utf-8")
     path = os.pathsep.join([str(TESTS), str(TESTS.parent), os.environ.get("PYTHONPATH", "")])
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p", "no:cacheprovider",
@@ -57,4 +70,4 @@ def test_the_next_test_finds_the_suites_own_store(tmp_path):
         cwd=tmp_path, env={**os.environ, "PYTHONPATH": path}, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=180)
     said = done.stdout[-3000:] + done.stderr[-1000:]
-    assert done.returncode == 0 and "4 passed" in done.stdout, f"exit {done.returncode}\n{said}"
+    assert done.returncode == 0 and "6 passed" in done.stdout, f"exit {done.returncode}\n{said}"

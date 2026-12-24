@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from vaf import ScriptedBackend
+from vaf import ScriptedBackend, work_folder
 from vaf.core import path_jail
 from vaf.core.platform import Platform
 from vaf.core.project_context import find_project_context_file, load_project_context
@@ -91,6 +91,36 @@ def test_the_runner_lane_stops_at_the_persons_own_root(agent, tmp_path):
     assert "MY OWN" in agent._project_context_block()
 
 
+def test_the_file_must_be_one_the_turns_account_may_read(agent, tmp_path):
+    """A turn can work in a folder below another account's root (a shared room's), and the
+    search climbs from there. MUTATION: drop the `jail_allows` question in
+    `_project_context_block` - red."""
+    scope = "ab12cd34-0000-4000-8000-000000000001"
+    root = tmp_path / "docs" / "VAF_Projects"
+    theirs = _project(root / "0b1c2d3e", "ANOTHER ACCOUNT") / "rooms" / "shared"
+    theirs.mkdir(parents=True)
+    own = _project(root / "ab12cd34", "MY OWN") / "chat1"
+    own.mkdir()
+    agent._current_chat_source = "web"
+    agent._current_user_scope_id, agent._current_user_role = scope, "user"
+    agent._chat_project_dir = str(own)
+    assert "MY OWN" in agent._project_context_block()
+    agent._chat_project_dir = str(theirs)
+    assert agent._project_context_block() == ""
+    with work_folder(theirs):
+        assert agent._project_context_block() == ""
+
+
+def test_a_declared_folder_makes_the_runners_turn_a_terminals(agent, tmp_path):
+    """MUTATION: read `_chat_project_dir` before the declared folder - red."""
+    typed_in = _project(tmp_path / "repo", "REPO RULES")
+    agent._current_chat_source = "web"
+    agent._chat_project_dir = str(_project(tmp_path / "docs" / "VAF_Projects" / "x", "CHAT RULES"))
+    with work_folder(typed_in):
+        assert "REPO RULES" in agent._project_context_block()
+    assert "CHAT RULES" in agent._project_context_block()
+
+
 def test_the_terminal_lane_keeps_its_working_directory(agent, tmp_path):
     _project(tmp_path, "MY REPO")
     agent._current_chat_source = None
@@ -147,7 +177,7 @@ def _planted(project: Path, outside: Path, how: str) -> None:
         (project / ".vaf").mkdir()
         os.symlink(outside / "VAF.md", project / ".vaf" / "VAF.md")
     else:
-        os.symlink(outside, project / ".vaf", target_is_directory=True)
+        os.symlink(outside, project / ".vaf", target_is_directory=outside.is_dir())
 
 
 @pytest.mark.parametrize("how", ["file", "hidden file", "hidden folder"])

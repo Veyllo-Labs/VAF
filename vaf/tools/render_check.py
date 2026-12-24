@@ -186,9 +186,10 @@ class RenderCheckTool(BaseTool):
             # a project's own .env is inside the jail and still not a page
             # anyone should render into a report.
             from vaf.tools.filesystem import is_safe_path
-            ok, msg = is_safe_path(target, read_only=True)
+            ok, checked = is_safe_path(target, read_only=True)
             if not ok:
-                return f"render_check refused: {msg}"
+                return f"render_check refused: {checked}"
+            target = checked                    # the path that was judged, not its spelling
 
         # 6000, not the core's 8000: the coder keeps the FIRST 8000 chars of a
         # tool result, and the rendered text closes this report - headroom for

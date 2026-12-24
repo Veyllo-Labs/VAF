@@ -26,6 +26,7 @@ import re
 import subprocess
 
 from vaf.core.git_runner import project_repo_problem, resolve_commit, run_project_git
+from vaf.core.work_folder import in_work_folder
 from vaf.tools.base import BaseTool
 
 
@@ -152,7 +153,7 @@ def _resolve_project(provided: str, *, user_scope_id=None, user_role=None) -> "t
     and "not a git repository" never tell a caller anything about another account's tree.
     No identity (a direct consumer, the machine owner) keeps the unsafe check alone. The path
     that comes back is resolved (no links on the way)."""
-    path = os.path.abspath(os.path.expanduser(provided)) if provided else _session_project_path()
+    path = in_work_folder(provided) if provided else _session_project_path()
     if not path:
         return "", (
             "No project found. This chat has no session workspace yet — "

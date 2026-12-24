@@ -11,6 +11,9 @@ project-root check and fell back to VAF_Projects. Seven spawn sites each
 build their own extra_env; the cwd travels through ONE producer instead
 (`open_new_terminal` stamps VAF_PARENT_CWD) and ONE consumer
 (`Platform.adopt_parent_cwd()` in the sub-agent and workflow entries).
+
+A folder declared for the turn (vaf/core/work_folder.py) crosses beside it as VAF_WORK_FOLDER:
+the child works there, while its process runs in the caller's folder.
 """
 import os
 import subprocess as real_subprocess
@@ -60,6 +63,23 @@ def test_an_explicit_caller_value_wins(monkeypatch, tmp_path):
     env = _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped",
                                         "VAF_PARENT_CWD": "/elsewhere"})
     assert env.get("VAF_PARENT_CWD") == "/elsewhere"
+
+
+def test_a_declared_folder_crosses_beside_the_callers_cwd(monkeypatch, tmp_path):
+    """MUTATION: put the declared folder into VAF_PARENT_CWD, or leave VAF_WORK_FOLDER out -
+    red."""
+    import vaf
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with vaf.work_folder(project):
+        env = _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped"})
+        given = _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped",
+                                              "VAF_WORK_FOLDER": "/elsewhere"})
+    assert (env["VAF_WORK_FOLDER"], env["VAF_PARENT_CWD"]) == (str(project), str(tmp_path))
+    assert given["VAF_WORK_FOLDER"] == "/elsewhere"
+    assert "VAF_WORK_FOLDER" not in _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped"})
+    assert "VAF_WORK_FOLDER" not in os.environ
 
 
 @pytest.mark.parametrize("parent, caller, carried", [
@@ -146,6 +166,30 @@ def test_the_coder_stays_in_a_project_cwd(monkeypatch, tmp_path):
 
     base = CodingAgentTool._determine_base_dir(dummy, "create new project for a blog")
     assert base == "GENERATED-NEW", "create-intent must still get a fresh folder"
+
+
+def test_a_child_of_a_turn_with_a_folder(monkeypatch, tmp_path):
+    """The child's process runs in the caller's folder and the coder works in the turn's. Its
+    working memory is the caller's: the chat's, and without a chat the one of the folder both
+    processes run in. MUTATION: read the environment nowhere in `declared_work_folder`, or
+    start the child in the turn's folder - red."""
+    from vaf.core.main_persistence import MainPersistenceManager
+    from vaf.tools.coder import CodingAgentTool
+    project, service = tmp_path / "project", tmp_path / "service"
+    project.mkdir()
+    service.mkdir()
+    monkeypatch.chdir(service)
+    chat, folder = (MainPersistenceManager(session_id="web_chat-1").context_dir,
+                    MainPersistenceManager().context_dir)
+
+    monkeypatch.chdir(tmp_path)                 # where a terminal window starts a child
+    monkeypatch.setenv("VAF_PARENT_CWD", str(service))
+    monkeypatch.setenv("VAF_WORK_FOLDER", str(project))
+    assert Platform.adopt_parent_cwd() is True
+    dummy = SimpleNamespace(_generate_project_directory=lambda task, **_: "GENERATED-NEW")
+    assert CodingAgentTool._determine_base_dir(dummy, "fix the failing tests") == str(project)
+    assert MainPersistenceManager(session_id="web_chat-1").context_dir == chat
+    assert MainPersistenceManager().context_dir == folder
 
 
 # ── the verdict must not call an edit a failure ─────────────────────────────────────

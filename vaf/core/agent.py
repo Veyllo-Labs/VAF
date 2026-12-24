@@ -37,6 +37,7 @@ from vaf.core.log_helper import append_domain_log, get_dated_log_path, log_timel
 from vaf.core.system_prompt import SystemPromptManager
 from vaf.core.last_interaction import get_last_interaction
 from vaf.core.text_match import compile_de, contains_any, fold, fold_all
+from vaf.core.work_folder import current_work_folder, declared_work_folder
 from vaf.core.completion import (EMPTY_PLACEHOLDER, THINKING_PLACEHOLDER, is_failure_chunk,
                                  open_reasoning_closer, split_think_blocks, strip_think_blocks,
                                  strip_tool_call_tails)
@@ -6841,8 +6842,11 @@ class Agent:
         so its working directory is nobody's project: the runner hands over THIS chat's project
         folder per turn (`_chat_project_dir`, the active project, else the chat's workspace), and
         the search stops at the person's own projects root, never above it - a VAF.md there
-        belongs to the owner or to everyone. A terminal lane (the CLI, the TUI, an embedder) was
-        started in the person's own directory, so that is where it looks, as it always did.
+        belongs to the owner or to everyone. A terminal lane (the CLI, the TUI, an embedder)
+        works in the person's own directory, so that is where it looks: the folder declared for
+        the turn (vaf/core/work_folder.py), else the process's. A runner's turn that has such a
+        folder is a terminal's too. On a runner lane the file found must also be one the turn's
+        account may read: the folder can be a room's, below another account's root.
 
         The runner lane used to read the server's working directory too: whatever VAF.md sat
         where `vaf start` was run went into every chat of every person, and a chat's own
@@ -6855,7 +6859,8 @@ class Agent:
             from pathlib import Path
             from vaf.core.project_context import load_project_context
             stop_at = None
-            if getattr(self, "_current_chat_source", None):
+            _serves_chats = bool(getattr(self, "_current_chat_source", None))
+            if _serves_chats and not declared_work_folder():
                 start = str(getattr(self, "_chat_project_dir", "") or "").strip()
                 if not start or not os.path.isdir(start):
                     return ""
@@ -6867,10 +6872,16 @@ class Agent:
                 elif resolved == root:
                     return ""
             else:
-                start = os.getcwd()
+                start = current_work_folder()
             n_ctx = self.config.get("n_ctx", 8192)
             max_context_chars = int(min(12_000, (n_ctx * 0.25) * 3))
             ctx = load_project_context(Path(start), max_chars=max_context_chars, stop_at=stop_at)
+            if ctx and _serves_chats:
+                from vaf.tools.filesystem import jail_allows
+                if not jail_allows(str(ctx.path), mode="read",
+                                   user_scope_id=getattr(self, "_current_user_scope_id", None),
+                                   user_role=getattr(self, "_current_user_role", None)):
+                    return ""
         except Exception:
             return ""
         if not ctx:
@@ -14737,7 +14748,7 @@ class Agent:
             session_id=sid,
             interactive=(_card_confirmed or _device_turn or _person_answers),
             gate_enabled=not _ww,
-            trust_dir=Path.cwd(),
+            trust_dir=Path(current_work_folder()),
             decide=(_card_decide if _card_confirmed
                     else _device_decide if _device_turn
                     else _responder),

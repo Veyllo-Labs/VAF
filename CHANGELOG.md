@@ -13,6 +13,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- `vaf.work_folder` and `vaf.current_work_folder`: one process can run agents in several project
+  folders. Inside `with vaf.work_folder(path):` relative paths, commands, the coder, the
+  project's `VAF.md` and the folder a confirmation trusts are the project's, whatever folder the
+  process runs in, and a tool of your own asks `vaf.current_work_folder()`. docs/EMBEDDING.md
+  has a new section, "One process, several project folders".
 - The PyPI package carries VAF's web interface, already built: after
   `pip install --pre "vaf[server]"` VAF serves it on its own address with no Node.js on the
   machine. `vaf server ui show` says when an installation carries none. Installs from a
@@ -690,6 +695,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to
   a relative path, set it to the full path of the folder VAF used until now; the log of the start
   names a variable that is ignored.
+- A chat's project context comes only from a `VAF.md` its account may read, also when the project
+  is the shared folder of an agent room.
 - VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when its text is the project's own. A
   link is followed to a file in the same folder that the file tools may read, and nowhere else.
 - VAF hands a sub-agent or a background workflow its task privately instead of on the command

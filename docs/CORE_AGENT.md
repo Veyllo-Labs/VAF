@@ -66,7 +66,7 @@ agent.shutdown()       # idempotent cleanup; safe to call manually
 ```
 
 - `init_chat(*, keep_chat_state=False)` rebuilds the system prompt from the current
-  tools/config, loads `VAF.md` project context from the cwd (capped), and resets
+  tools/config, loads the project's `VAF.md` (capped, see below), and resets
   `agent.history` to just the system message. Call it once before the first
   `chat_step`, and again only when you want a fresh conversation. A fresh
   conversation also drops the previous one's context state: the compressed summary,
@@ -79,8 +79,8 @@ agent.shutdown()       # idempotent cleanup; safe to call manually
   failed closed) runs `init_chat()` first, so no turn goes out without the system
   prompt; a history you built without a system message is left as it is. The
   `VAF.md` section is resolved again on every turn (`_project_context_block`):
-  from the cwd upward when no chat source is set (a terminal, an embedder), and
-  in VAF's runner (web, messaging channels; it sets `_current_chat_source`)
+  from the folder the turn works in upward when no chat source is set (a
+  terminal, an embedder; `vaf.work_folder`, else the cwd), and in VAF's runner (web, messaging channels; it sets `_current_chat_source`)
   from the chat's own project folder the runner hands over per turn
   (`_chat_project_dir`), never climbing above the person's own
   `VAF_Projects/<uid8>` - the server's working directory is nobody's project.

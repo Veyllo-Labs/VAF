@@ -57,6 +57,7 @@ if TYPE_CHECKING:
                                  safe_entry_name)
     from .core.tool_dispatch import account_allows_tool
     from .core.voice_turn import TurnOutcome, VoiceTurnEngine
+    from .core.work_folder import current_work_folder, work_folder
     from .core.workspace_guard import is_host_config, project_dir_refusal
     from .core.workbook_edit import WorkbookEdit, WorkbookOperationError, edit_workbook
     from .core.workbook_model import WorkbookModel, read_workbook, workbook_text
@@ -92,7 +93,7 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "add_revocation_listener", "advise_tools", "announce_change", "announce_document",
            "announce_file", "answer_confirmation",
            "build_capability_addendum",
-           "code_audit", "contained_path", "derive_peer_id", "describe_error",
+           "code_audit", "contained_path", "current_work_folder", "derive_peer_id", "describe_error",
            "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
            "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
            "get_environment_manager", "inspect_upload",
@@ -113,7 +114,7 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "set_confirmation_bypass_resolver", "set_current_session_id", "set_current_turn_id",
            "set_tool_policy", "stop_account_work",
            "stop_session", "stored_turn_copy", "strip_think_blocks", "terminal_text",
-           "unread_counts", "user_jail", "wait_for_confirmation", "workbook_text"]
+           "unread_counts", "user_jail", "wait_for_confirmation", "work_folder", "workbook_text"]
 
 
 def __getattr__(name):
@@ -167,6 +168,14 @@ def __getattr__(name):
                 "is_overlong_path": is_overlong_path,
                 "is_remote_path": is_remote_path, "open_for_write": open_for_write,
                 "safe_entry_name": safe_entry_name}[name]
+    if name in ("work_folder", "current_work_folder"):
+        # The folder a turn works in, for a process that serves more than one project: an
+        # application declares it around the turn (`with vaf.work_folder(path):`), a tool asks
+        # for it. The engine, its file and command tools and the coder each took the process's
+        # current folder, which in VAF's own service belongs to nobody. Stdlib-only. See
+        # docs/EMBEDDING.md, "One process, several project folders".
+        from .core import work_folder as _work_folder
+        return getattr(_work_folder, name)
     if name in ("EnvironmentManager", "get_environment_manager"):
         # A container, a volume and a network of one's own to run, install and test code
         # in, per person. VAF's own python_sandbox, test runner and coder use this object;

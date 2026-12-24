@@ -24,6 +24,7 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from vaf.tools.base import BaseTool
 from vaf.core.narration import Narration as UI
+from vaf.core.work_folder import current_work_folder
 from vaf.tools.filesystem import (
     ReadFileTool,
     ListFilesTool,
@@ -1220,8 +1221,8 @@ Remove duplicates and ensure smooth flow.
                 return Path(path_str).expanduser()
             return Path(path_str)
         
-        # Default to current directory
-        return Path.cwd()
+        # Default to the folder this turn works in
+        return Path(current_work_folder())
 
     def _summarize_web_results(self, task: str) -> Optional[str]:
         """

@@ -15,17 +15,17 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from vaf.core.completion import strip_think_blocks
+from vaf.core.work_folder import declared_work_folder
 from vaf.tools.base import BaseTool
 
 
 def _path_from_string(path_str: str) -> Path:
-    """Accept a path or file:// URL and return a resolved Path (cross-platform)."""
+    """Accept a path or file:// URL and return a resolved Path (cross-platform), a relative one
+    read against the folder this turn works in."""
     s = (path_str or "").strip()
-    if not s:
-        return Path(".")
     if s.lower().startswith("file://"):
         s = url2pathname(urlparse(s).path)
-    return Path(s).resolve()
+    return Path(declared_work_folder(), s).resolve()
 
 
 def _normalize_doc_tag(title: str) -> str:

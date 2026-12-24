@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List
 
+from vaf.core.work_folder import declared_work_folder
 from vaf.tools.base import BaseTool
 
 # Default file extensions
@@ -125,10 +126,8 @@ Examples:
         if is_remote_path(str(raw_path)):
             from vaf.tools.filesystem import REMOTE_PATH_REFUSAL
             return f"[ERROR] {REMOTE_PATH_REFUSAL}"
-        search_path = Path(raw_path)
-        if root is not None and not search_path.is_absolute():
-            search_path = root / raw_path
-        search_path = search_path.resolve()
+        # A relative path belongs to the project, without one to the folder this turn works in.
+        search_path = Path(root or declared_work_folder(), raw_path).resolve()
         if root is not None:
             try:
                 search_path.relative_to(root)

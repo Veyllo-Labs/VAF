@@ -660,8 +660,10 @@ project's folder. A program that only imports `vaf` keeps its environment
 ([EMBEDDING.md](../EMBEDDING.md) names the call that cleans it), and the shell that looks up
 `vaf` itself reads `PATH` before VAF runs. An MCP server reads whatever folder its command
 gives it; name the version of a package npx runs (`npx -y some-server@1.2.3`), and npx takes
-exactly that one. `python_exec` and `host_bash` run code in the current folder on
-purpose, after the confirmation described in their sections.
+exactly that one. `python_exec` and `host_bash` run code in the folder the turn works in
+(`vaf/core/work_folder.py`) on purpose, after the confirmation described in their sections: the
+project of a terminal, and without one the folder VAF runs in. Python then finds the project's
+modules.
 
 `tests/test_python_child_starts.py` keeps a list of every place in `vaf/` that starts a Python
 process; a new one fails the suite until it is listed with its reason.
@@ -898,7 +900,7 @@ each use is controlled:
    remembered), **for this chat** (the tool keeps running unasked for this person in this
    chat, in memory until the next restart; every such run is announced as a
    `gate_bypassed` event with `why="chat_grant"`), **always** (persisted per person: the
-   tool everywhere plus trust for the current folder) or **cancel**. The rendered arguments
+   tool everywhere plus trust for the folder the turn works in) or **cancel**. The rendered arguments
    are hardened (`vaf/core/arg_preview.py`): hidden and direction-changing characters become
    visible markers, credential material is redacted, and a truncation says so, so the
    approved text cannot differ from the executed one.

@@ -48,6 +48,7 @@ from vaf.core.workspace_guard import (  # noqa: E402
     OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR, is_unsafe_project_dir, project_dir_refusal,
 )
 from vaf.core.local_engine import reasoning_text  # noqa: E402
+from vaf.core.work_folder import current_work_folder, in_work_folder  # noqa: E402
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2577,7 +2578,7 @@ def _project_path_refusal(project_path, scope, role):
     """
     if not project_path:
         return None
-    given = os.path.abspath(os.path.expanduser(str(project_path)))
+    given = in_work_folder(str(project_path))
     from vaf.core.path_jail import is_remote_path
     if is_remote_path(str(project_path)) or is_remote_path(given):
         return f"Error: cannot work in '{given}': {REMOTE_PROJECT_DIR}."
@@ -2629,7 +2630,7 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
         # Main agents sometimes pass the deliverable FILE as project_path.
         # Split it so the DIRNAME becomes the project and the checks below judge the
         # directory, not the file.
-        _pp_abs = os.path.abspath(os.path.expanduser(str(project_path)))
+        _pp_abs = in_work_folder(str(project_path))
         if _looks_like_file_path(_pp_abs):
             _pp_abs, hint = _split_explicit_path(_pp_abs)
             notes.append(
@@ -3389,7 +3390,9 @@ class CodingAgentTool(BaseTool):
         
         Logic:
         1. If path provided -> Use it.
-        2. If CWD may be used and written to AND task does NOT ask for a new project -> Use CWD.
+        2. If the folder this turn works in (`vaf.core.work_folder`; the process's current one
+           when none is declared, "the cwd" below) may be used and written to AND task does NOT
+           ask for a new project -> Use it.
         3. Else -> Generate new project folder in VAF_Projects.
 
         ``owner_scope``/``owner_role`` are the caller's: a path or a cwd this account may
@@ -3399,13 +3402,13 @@ class CodingAgentTool(BaseTool):
         # 1. Explicit path (unless it points to an unsafe location like /home/<user>,
         # or outside the caller's own folders)
         if provided_path:
-            _abs = os.path.abspath(os.path.expanduser(provided_path))
+            _abs = in_work_folder(provided_path)
             if project_dir_refusal(_abs, user_scope_id=owner_scope, user_role=owner_role) is None:
                 return _abs
 
-        cwd = os.getcwd()
+        cwd = current_work_folder()
 
-        # 2. The folder VAF was started in is the project, unless it is an unsafe location
+        # 2. The folder this turn works in is the project, unless it is an unsafe location
         # (sub-agent terminals spawn with CWD=$HOME, and the agent would dump files directly
         # into /home/<user>) or cannot be written to. No project marker is asked for: "add a
         # page" in a folder without git means this folder.

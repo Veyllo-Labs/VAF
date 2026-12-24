@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 from vaf.core.path_jail import describe_error
+from vaf.core.work_folder import in_work_folder
 from vaf.tools.base import BaseTool
 from pathlib import Path
 from typing import List, Tuple
@@ -565,10 +566,11 @@ def tool_work_folder(kwargs) -> Tuple[str, str]:
     The caller is ``user_scope_id``/``user_role`` from the tool's ``identity_kwargs``, which
     the dispatcher assigns over whatever the model wrote. A call that carries neither is a
     direct consumer with no account. A refusal names the folder as given, never resolved: a
-    refused '.' must not show the program folder's path to a tenant. An allowed folder is
-    resolved once (``~`` expanded), judged again on that text, and returned as exactly that
-    text: the tool works in that folder and not in a same-named one below the process's
-    working folder, and a folder swapped for a link between the first answer and the
+    refused '.' must not show the program folder's path to a tenant. A relative folder is read
+    against the one this turn works in (`vaf.core.work_folder`), before it is judged. An
+    allowed folder is resolved once (``~`` expanded), judged again on that text, and returned as
+    exactly that text: the tool works in that folder and not in a same-named one below the
+    process's working folder, and a folder swapped for a link between the first answer and the
     resolution resolves elsewhere and meets the rule again. The tools pass the returned text
     as ``expect_folder`` (`run_project_git`, `PersistenceManager`), which refuses the folder
     once it no longer has that real path.
@@ -576,14 +578,18 @@ def tool_work_folder(kwargs) -> Tuple[str, str]:
     base_dir = kwargs.get("base_dir") or "."
     from vaf.core.workspace_guard import project_dir_refusal
     scope, role = kwargs.get("user_scope_id"), kwargs.get("user_role")
-    reason = project_dir_refusal(str(base_dir), user_scope_id=scope, user_role=role)
+    try:
+        # `~name` of nobody raises here, where os.path would read it as a folder's name.
+        given = str(base_dir)
+        folder = in_work_folder(Path(given).expanduser() if given.startswith("~") else given)
+        reason = project_dir_refusal(folder, user_scope_id=scope, user_role=role)
+    except (OSError, RuntimeError, ValueError):
+        reason = "it could not be checked"
     if reason:
         return "", (f"❌ Refused: cannot work in '{base_dir}': {reason}. Name a folder you may "
                     "work in as base_dir.")
-    # The folder that was judged: project_dir_refusal expands '~' and resolves, so the raw
-    # text would be a different folder (relative to the working folder, '~' a literal name).
     try:
-        resolved = str(Path(str(base_dir)).expanduser().resolve())
+        resolved = str(Path(folder).resolve())
     except (OSError, RuntimeError, ValueError):
         return "", f"❌ Refused: cannot work in '{base_dir}': it could not be checked."
     reason = project_dir_refusal(resolved, user_scope_id=scope, user_role=role)
@@ -613,7 +619,9 @@ def _vaf_state_refusal(path) -> str:
 
 def is_safe_path(path, *, read_only=False):
     """The static screen behind every path-taking tool: (True, absolute path) or (False, the
-    refusal). ``read_only=True`` says the caller only reads; the default is the write rule,
+    refusal). A relative path is read against the folder this turn works in
+    (`vaf.core.work_folder`), so a caller opens the path that comes back and never its own
+    text. ``read_only=True`` says the caller only reads; the default is the write rule,
     so a caller that forgets the flag can only lose access to VAF's state, never gain a
     write into it."""
     # Before anything below touches the disk (the state check already resolves): on Windows
@@ -629,7 +637,7 @@ def is_safe_path(path, *, read_only=False):
     try:
         # First resolve folder aliases
         resolved = _resolve_folder_alias(path)
-        abs_path = os.path.abspath(os.path.expanduser(resolved))
+        abs_path = in_work_folder(resolved)
 
         # VAF's own state is written by its own registries and never by a file tool, for
         # every caller, the machine owner included: the custom tools there are executed at

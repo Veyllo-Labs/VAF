@@ -136,9 +136,10 @@ class SandboxManageTool(BaseTool):
                                                    "there is no chat to make a folder in")
                 if project_path and made is None:
                     from vaf.tools.filesystem import is_safe_path
-                    ok, why = is_safe_path(str(project_path))
+                    ok, checked = is_safe_path(str(project_path))
                     if not ok:
-                        return _refused(self.name, why)
+                        return _refused(self.name, checked)
+                    project_path = checked      # the path that was judged, not its spelling
                 try:
                     env = mgr.create(scope, kind=kind,
                                      name=str(kwargs.get("name") or ""), project_path=project_path,
@@ -339,9 +340,10 @@ class SandboxTransferTool(BaseTool):
         if not host_path:
             return _refused(self.name, "host_path is required")
         # copy_in reads host_path; copy_out writes into it.
-        ok, why = is_safe_path(host_path, read_only=(action == "copy_in"))
+        ok, checked = is_safe_path(host_path, read_only=(action == "copy_in"))
         if not ok:
-            return _refused(self.name, why)
+            return _refused(self.name, checked)
+        host_path = checked                     # the path that was judged, not its spelling
         try:
             mgr = _manager()
             if action == "copy_in":

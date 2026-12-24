@@ -73,6 +73,7 @@ EXPORTED = [
     "build_capability_addendum",
     "code_audit",
     "contained_path",
+    "current_work_folder",
     "derive_peer_id",
     "describe_error",
     "describe_room_entry",
@@ -135,6 +136,7 @@ EXPORTED = [
     "unread_counts",
     "user_jail",
     "wait_for_confirmation",
+    "work_folder",
     "workbook_text",
 ]
 

@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
+from vaf.core.work_folder import declared_work_folder
 from vaf.tools.base import BaseTool
 from vaf.core.platform import Platform
 
@@ -163,8 +164,8 @@ class LinterTool(BaseTool):
         if os.path.isabs(path):
             target_path = Path(path)
         else:
-            # Assume relative to current working directory
-            target_path = Path(path).resolve()
+            # Relative to the folder this turn works in
+            target_path = Path(declared_work_folder(), path).resolve()
 
         # The shared rule on the RESOLVED path, asked before existence is probed so a refusal
         # cannot double as an existence oracle.

@@ -58,6 +58,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from vaf.core.work_folder import declared_work_folder
+
 MAX_PER_CHAT = 8
 
 # The mark on every command VAF starts for the agent; see the module docstring.
@@ -215,10 +217,14 @@ def run_foreground(command, *, timeout: float, env: Optional[Dict[str, str]] = N
 
     Raises ``subprocess.TimeoutExpired`` at the deadline and ``ForegroundCancelled`` on a
     stop, each after the tree is gone and carrying the output read so far.
+
+    Without ``cwd`` the command runs in the folder this turn works in
+    (`vaf.core.work_folder`), as `start` does.
     """
     from vaf.core.bounded_run import cancel_requested
     from vaf.core.platform import Platform
-    popen = subprocess.Popen(command, shell=shell, cwd=cwd or None, env=env, text=True,
+    popen = subprocess.Popen(command, shell=shell, cwd=cwd or declared_work_folder() or None,
+                             env=env, text=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, **own_process_group())
     deadline = time.monotonic() + max(1.0, float(timeout))
@@ -279,7 +285,7 @@ def start(command: str, *, session_id: str, user_scope_id: Any = None,
         raise ProcessRefused(f"no private log could be created for it: {e}") from None
     kwargs: Dict[str, Any] = {
         "shell": True, "stdin": subprocess.PIPE, "stdout": log_file,
-        "stderr": subprocess.STDOUT, "cwd": cwd or None,
+        "stderr": subprocess.STDOUT, "cwd": cwd or declared_work_folder() or None,
         "env": agent_env(secret_env, PYTHONUNBUFFERED="1"),
     }
     kwargs.update(own_process_group())

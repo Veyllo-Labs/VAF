@@ -14,12 +14,16 @@ a new reader.
 What the walk knows, by syntax and through import aliases: `Path.cwd`, `Path()`, a path class
 called with a relative literal (`Path(".")`, `Path(".vaf/x")`), `os.getcwd` and
 `os.getcwdb`, `os.curdir`, `os.listdir` and `os.scandir` without a folder, and `PWD` read from
-`os.environ`, `os.environb` or `os.getenv`. An import counts for the function it stands in and
+`os.environ`, `os.environb` or `os.getenv`. `current_work_folder` counts too
+(vaf/core/work_folder.py): the folder a turn declared, in its place the current one, is as often
+somebody else's. An import counts for the function it stands in and
 those inside it, and it is the uses of an imported name that are counted, not the import. An
 attribute named `getcwd`, `getcwdb` or `curdir` counts on any object (`x.getcwd`), so a harmless
 one can fail here and then needs a row.
 
 NAMED BOUNDARY, what it does not see, so an empty result is no proof that nobody asks:
+- a path joined to the declared folder (`in_work_folder`, `declared_work_folder`), as any
+  other relative name;
 - any other relative name (`open("x.json")`, `os.path.abspath(".")`, `os.listdir(".")`, a
   path class given a value, as in `Path(".vaf", name)`, an f-string, a concatenation or a
   starred argument), which the system resolves against the current folder, also when it is the
@@ -44,17 +48,15 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 
 _PATH_CLASSES = {"Path", "PosixPath", "WindowsPath"}
-_OS_NAMES = {"getcwd", "getcwdb", "curdir"}
+_OS_NAMES = {"getcwd", "getcwdb", "curdir", "current_work_folder"}
 _OS_LISTINGS = {"listdir", "scandir"}       # of the current folder when none is given
 _ENVIRONMENTS = {"environ", "environb"}
 _ENV_FUNCTIONS = {"getenv", "getenvb"}
 _ENV_READS = {"get", "pop", "setdefault"}       # as methods of an environment
 # Every spelling holds one of these, so a file without them need not be parsed.
-_TOKENS = (b"cwd", b"Path", b"curdir", b"listdir", b"scandir", b"PWD")
+_TOKENS = (b"cwd", b"current_work_folder", b"Path", b"curdir", b"listdir", b"scandir", b"PWD")
 
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-
-_EMPTY_PATH = "what an empty path becomes; the tool has already refused one before it asks"
 
 # (file, enclosing function) -> (number of reads, what the folder is used for)
 READERS = {
@@ -83,7 +85,8 @@ READERS = {
         (1, "the log folder when none of VAF's own can be created; only written to"),
     ("vaf/core/main_persistence.py", "MainPersistenceManager.__init__"):
         (1, "names the working memory of an agent without a chat, a hash of the path below "
-            "~/.vaf/main; nothing in the folder is opened"),
+            "~/.vaf/main; the process's folder also in a turn that declared one, so the agent "
+            "has one memory; nothing in the folder is opened"),
     ("vaf/core/platform.py", "Platform.open_new_terminal"):
         (2, "the folder a sub-agent or a workflow is started in, which is where its caller works; "
             "the child takes no module from it (vaf_command and child_env)"),
@@ -97,6 +100,9 @@ READERS = {
     ("vaf/core/vllm_server.py", "_absolute"):
         (1, "spells out a relative path the person set (an entry of PATH, the model folder) for a "
             "program that runs in another folder"),
+    ("vaf/core/work_folder.py", "current_work_folder"):
+        (1, "the folder a turn works in when none was declared for it; who asks for it is listed "
+            "in this table as well"),
     ("vaf/core/workbook_pool.py", "_worker_path"):
         (1, "what an empty entry of this process's own import path means, spelled out, so the "
             "worker does not read it as its folder"),
@@ -107,10 +113,8 @@ READERS = {
     ("vaf/tools/coder.py", "CodingAgentTool._determine_base_dir"):
         (1, "the project the coder is asked to change, when the account may write there"),
     ("vaf/tools/coder.py", "CodingAgentTool.run"): (1, "a line of the coder's debug log"),
-    ("vaf/tools/document_viewer.py", "_path_from_string"): (1, _EMPTY_PATH),
     ("vaf/tools/download_file.py", "DownloadFileTool.run"):
         (1, "a placeholder for no target; the chat's workspace replaces it before any use"),
-    ("vaf/tools/learn_document.py", "_path_from_string"): (1, _EMPTY_PATH),
     ("vaf/tools/librarian.py", "LibrarianTool._extract_path"):
         (1, "the folder to search or list when the task names none; its files are read as data"),
     ("vaf/whare_wananga/runner.py", "_seed_context"):
@@ -297,6 +301,8 @@ def test_every_entry_says_what_the_folder_is_used_for():
     "from os import environ as e\ndef f(): return e.pop('PWD', None)",
     "import os\ndef f(): return os.getenv('PWD')",
     "import os.path\ndef f(): return os.listdir()",
+    "from vaf.core.work_folder import current_work_folder\ndef f(): return current_work_folder()",
+    "import vaf\ndef f(): return vaf.current_work_folder()",
     "try:\n    from os import scandir\nexcept ImportError:\n    from old import scandir\n"
     "def f(): return scandir()",
 ])

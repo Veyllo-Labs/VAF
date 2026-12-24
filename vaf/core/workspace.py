@@ -7,8 +7,8 @@ from typing import Optional, List, Dict
 
 class WorkspaceManager:
     """
-    Manages the current working directory (CWD) and project context.
-    Provides methods to detect project roots, resolve paths, and track CWD changes.
+    One folder and the project it belongs to: `start_dir`, else the folder the process runs in.
+    The prompt describes the folder a turn works in with it (vaf/core/work_folder.py).
     """
     
     # Files that indicate a project root
@@ -57,25 +57,6 @@ class WorkspaceManager:
         return any((folder / marker).exists()
                    and not (marker == ".vaf" and is_vaf_state(folder / marker))
                    for marker in cls.PROJECT_MARKERS)
-
-    def get_cwd(self) -> str:
-        """Get current working directory."""
-        return str(self.cwd)
-    
-    def set_cwd(self, path: str) -> bool:
-        """
-        Update the tracked CWD. 
-        Note: This does NOT change os.getcwd() of the process automatically, 
-        it just tracks the logical workspace.
-        """
-        p = Path(path).resolve()
-        if p.exists() and p.is_dir():
-            self.cwd = p
-            # Re-evaluate project root if we moved outside
-            if self.project_root and self.project_root not in p.parents and p != self.project_root:
-                self.project_root = self.find_project_root(p)
-            return True
-        return False
 
     def get_context_info(self) -> Dict[str, str]:
         """Get summary of workspace context for LLM injection."""

@@ -65,7 +65,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "account_allows_tool", "add_confirmation_listener", "add_event_listener",
         "add_revocation_listener", "advise_tools",
         "announce_change", "announce_document", "announce_file", "answer_confirmation",
-        "build_capability_addendum", "code_audit", "contained_path",
+        "build_capability_addendum", "code_audit", "contained_path", "current_work_folder",
         "derive_peer_id", "describe_error", "describe_room_entry", "edit_workbook",
         "egress_session",
         "extract_pdf_markdown",
@@ -87,7 +87,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "set_confirmation_bypass_resolver", "set_current_session_id", "set_current_turn_id",
         "set_tool_policy", "stop_account_work", "stop_session", "stored_turn_copy",
         "strip_think_blocks",
-        "terminal_text", "unread_counts", "user_jail", "wait_for_confirmation",
+        "terminal_text", "unread_counts", "user_jail", "wait_for_confirmation", "work_folder",
         "workbook_text",
     ]
     assert dir(vaf) == sorted(vaf.__all__)

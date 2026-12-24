@@ -151,7 +151,10 @@ class MainPersistenceManager:
         elif self.conversation:
             folder, key = CONVERSATIONS_DIR, self.conversation
         else:
-            # Per start folder, so one application's agent does not read another's goal. Only
+            # Per start folder, so one application's agent does not read another's goal. The
+            # process's folder on purpose, never a turn's (vaf.core.work_folder): an agent opens
+            # this store when it is built and its tools open it again during a turn, so a key
+            # that followed the turn would give one agent two memories. Only
             # the folder's path is used, as a hashed name; nothing in it is opened. The real
             # path, so a link to the folder is the same folder. No path holds a NUL, so no
             # folder's name can read like another one's with an account behind it.

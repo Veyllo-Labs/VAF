@@ -17,18 +17,18 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from vaf.core.config import Config
+from vaf.core.work_folder import declared_work_folder
 from vaf.tools.base import BaseTool
 
 
 def _path_from_string(path_str: str) -> Path:
-    """Accept a path or file:// URL and return a resolved Path (cross-platform)."""
+    """Accept a path or file:// URL and return a resolved Path (cross-platform), a relative one
+    read against the folder this turn works in."""
     s = (path_str or "").strip()
-    if not s:
-        return Path(".")
     if s.lower().startswith("file://"):
         parsed = urlparse(s)
         s = url2pathname(parsed.path)
-    return Path(s).resolve()
+    return Path(declared_work_folder(), s).resolve()
 
 
 def _sent_edit_answer(replaced: str, new_text: str, session_id: str) -> str:

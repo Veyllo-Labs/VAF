@@ -26,6 +26,7 @@ _SUBAGENT_ENV_MARKERS = (
     "VAF_AGENT_TYPE",
     "VAF_SPAWN_MODE",
     "VAF_PARENT_CWD",
+    "VAF_WORK_FOLDER",
     "VAF_SESSION_ID",
     "VAF_ROOM_ID",
     "VAF_CONVERSATION_ID",
@@ -713,6 +714,13 @@ class Platform:
         # here for every spawn site; the child adopts it via adopt_parent_cwd().
         # setdefault: an explicit caller value wins.
         _ee.setdefault("VAF_PARENT_CWD", os.getcwd())
+        # And a folder declared for this turn (vaf/core/work_folder.py) goes along on its own:
+        # the child works in it like the caller, while the folder its process runs in, which
+        # names the working memory of a run without a chat, stays the caller's.
+        from vaf.core.work_folder import WORK_FOLDER_ENV, declared_work_folder
+        _folder = declared_work_folder()
+        if _folder:
+            _ee.setdefault(WORK_FOLDER_ENV, _folder)
         # A process that refuses local inference by its environment keeps refusing it in the
         # children it opens: a terminal window's shell does not inherit this environment
         # (below), so the variable travels in the per-spawn values. Set, never setdefault:

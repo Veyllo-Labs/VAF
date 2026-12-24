@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 from vaf.core.config import Config
 from vaf.core.path_jail import PathEscape, WriteRefused, contained_path, safe_entry_name
 from vaf.core.platform import Platform
+from vaf.core.work_folder import in_work_folder
 from vaf.tools.base import BaseTool
 from vaf.tools.filesystem import is_safe_path, user_jail
 
@@ -279,7 +280,7 @@ def _action_save(username: str, account_id: str, provider: str, file_path: Optio
     if not file_path:
         return "file_path is required for 'save' action."
 
-    source = Path(file_path).expanduser().resolve()
+    source = Path(in_work_folder(file_path)).resolve()
     with user_jail(user_scope_id, user_role, mode="read"):
         allowed, detail = is_safe_path(str(source), read_only=True)
     if not allowed:

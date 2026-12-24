@@ -17,6 +17,8 @@ import logging
 from pathlib import Path
 from datetime import datetime
 from vaf.core.main_persistence import MainPersistenceManager
+from vaf.core.work_folder import declared_work_folder
+from vaf.core.workspace import WorkspaceManager
 from vaf.core.platform import Platform
 from vaf.core.config import Config
 from vaf.core.channels import CHANNEL_LABELS, CHANNEL_SEND_TOOLS, CHAT_CHANNELS, MAIN_MESSENGERS
@@ -1092,7 +1094,9 @@ Then use the results to answer. Do NOT guess from your training data!
         # is not tempted to search or modify it; show a neutral workspace label instead.
         # ═
         if self.agent and hasattr(self.agent, 'workspace') and not third_party:
-            ws_info = self.agent.workspace.get_context_info()
+            _declared = declared_work_folder()
+            ws_info = (WorkspaceManager(_declared) if _declared
+                       else self.agent.workspace).get_context_info()
             _vaf_root = Path(__file__).resolve().parents[2]
             _cwd_path = Path(ws_info['cwd']).resolve()
             _proj_path = Path(ws_info['project_root']).resolve() if ws_info.get('project_root') and ws_info['project_root'] != 'None' else None

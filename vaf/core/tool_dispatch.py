@@ -539,10 +539,10 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
     (docs/EMBEDDING.md, "Gated tools never hang or raise"). The prefix is matched by callers
     via ``vaf.markers.TOOL_CONFIRMATION_REQUIRED``, so its wording is contract, not prose.
 
-    ``trust_dir`` is passed in rather than read here because it is the HOST PROCESS's working
-    directory at call time - "always" trusts that directory and its whole subtree, so which
-    directory it was has to be the caller's answer, and the same value must be used for the
-    check, the event and the grant.
+    ``trust_dir`` is passed in rather than read here because it is the folder the turn works
+    in at call time (`vaf.core.work_folder`) - "always" trusts that folder and its whole
+    subtree, so which folder it was has to be the caller's answer, and the same value must be
+    used for the check, the event and the grant.
 
     ``user_scope_id``/``user_role`` scope the standing grants. They used to be
     machine-global: one tenant's "always" armed the tool for everyone on the
@@ -1949,13 +1949,15 @@ class ToolCaller:
         if needs_gate and self.gate_enabled:
             # The dialog shows what will run, never a credential the tool declared.
             from vaf.core.arg_preview import mask_secret_args
+            from vaf.core.work_folder import current_work_folder
             refusal = resolve_confirmation_gate(
                 name, reason=(ask_reason if forced_ask else decision.reason),
                 args=mask_secret_args(args, getattr(tool, "secret_args", ()), tools=self.tools),
                 ignore_standing_grants=fresh,
                 offer_standing=not fresh,
                 trust_folder=bool(getattr(tool, "trusted_dir_grants", True)),
-                trust_dir=self.trust_dir if self.trust_dir is not None else Path.cwd(),
+                trust_dir=(self.trust_dir if self.trust_dir is not None
+                           else Path(current_work_folder())),
                 user_scope_id=self.user_scope_id, user_role=self.user_role,
                 session_id=self.session_id, interactive=self.interactive,
                 decide=self.decide, emit=self.on_event,

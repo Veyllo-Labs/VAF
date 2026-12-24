@@ -367,7 +367,9 @@ after a reboot because no human has to supply anything.
 
 The working memory (goal, plan, tasks, notes) lies in `~/.vaf/main`, never in the folder
 your program runs in: one store per chat, and for an agent without a stored chat one per
-start folder and `user_scope` (agents without a `user_scope` share the folder's).
+start folder and `user_scope` (agents without a `user_scope` share the folder's). The start
+folder is your process's own, also in a turn you declared another folder for
+(`vaf.work_folder`): the store is opened with the agent, before any turn.
 
 You choose per deployment with `file_encryption_enabled`:
 
@@ -892,6 +894,69 @@ reports, is stored as a failed turn that `vaf.model_text` leaves out.
 
 ---
 
+## One process, several project folders
+
+An agent works "here": a relative path, the folder a command runs in, the project the coder
+changes, the `VAF.md` it reads and the folder a trust answer covers are all your process's
+current folder. That is right for a program started in the project. A program that serves two
+projects has one current folder for both, and changing it for one turn changes it for every
+turn that runs beside it. Declare the folder for the turn instead:
+
+```python
+import vaf
+
+agent = vaf.Agent()
+with vaf.work_folder("/srv/projects/alpha"):
+    agent.run("run the tests and fix what fails")
+with vaf.work_folder("/srv/projects/beta"):
+    agent.run("what changed since yesterday?")
+```
+
+- **What follows it:** everything the built-in tools do with a relative path, the folder
+  `host_bash`, `python_exec` and background commands run in, the coder's project (also in a
+  process of its own), the `<workspace>` section of the prompt, the `VAF.md` section, and the
+  folder the confirmation gate asks about and trusts.
+- **What it is not:** access. Every tool still judges each path for its account, and a folder
+  the account may not write is refused as before. Nor is it a sandbox: an absolute path is
+  taken as it is.
+- **The folder** is an existing one, given as an absolute path, else `ValueError`. The one
+  before comes back when the `with` ends, also after an error.
+- **A tool of your own** that takes a relative path, or works "here", asks
+  `vaf.current_work_folder()` (the declared folder, else the process's) and never
+  `os.getcwd()`: in VAF's own service the process's folder is nobody's.
+
+  ```python
+  import os
+  import vaf
+
+  class CountLines(vaf.BaseTool):
+      name = "count_lines"
+      description = "Counts the lines of a text file."
+      identity_kwargs = ("user_scope_id", "user_role")
+      file_access = "read"
+      parameters = {"type": "object", "properties": {"path": {"type": "string"}},
+                    "required": ["path"]}
+
+      def run(self, path, **who):
+          full = os.path.join(vaf.current_work_folder(), path)
+          if not vaf.jail_allows(full, user_scope_id=who.get("user_scope_id"),
+                                 user_role=who.get("user_role")):
+              return "Error: that file is outside your folders."
+          with open(full, encoding="utf-8") as f:
+              return str(sum(1 for _ in f))
+  ```
+
+- **Join first, then ask.** The yes/no questions (`vaf.jail_allows`,
+  `vaf.project_dir_refusal`, `vaf.is_vaf_state`, `vaf.is_host_config`) read a relative path
+  against the process's folder. Hand them the joined path, and open that same path.
+- **Threads:** the folder is a context variable, like `vaf.session_context`. The tools' own
+  worker threads see it, and so does `Agent.run_async`. A thread you start yourself needs a copy
+  of the context (`contextvars.copy_context().run`), else it sees the process's folder.
+- **What stays with the process:** the working memory of an agent without a stored chat, and
+  a relative `write_file` of an agent that has a chat, which lands in the chat's workspace.
+
+---
+
 ## Headless safety: tool confirmation
 
 VAF gates its dangerous tools behind a confirmation prompt: anything declaring
@@ -938,10 +1003,11 @@ instead of disabling the gate:
 Two semantics worth knowing before you grant anything:
 
 - `mark_trusted_dir(path)` trusts that directory **and its entire subtree**
-  for **all** gated tools; the check runs against the host process's current
-  working directory at tool-call time.
-- The interactive "always allow" choice does both at once: it trusts the
-  current working directory *and* sets the tool's policy to allow.
+  for **all** gated tools; the check runs against the folder the turn works in
+  at tool-call time: the one you declared with `vaf.work_folder`, else the host
+  process's current working directory.
+- The interactive "always allow" choice does both at once: it trusts that same
+  folder *and* sets the tool's policy to allow.
 - The interactive "for this chat" choice (`allow_chat`) persists nothing: it
   keeps the tool allowed for that person in that chat (the `ToolCaller`'s
   `session_id`), in process memory, and every run it lets through is announced
@@ -1035,7 +1101,7 @@ Four things to know, stated plainly:
 
 A gated call asks a person "allow this tool?" and gets one of four answers:
 `"allow_once"` (this call only), `"allow_chat"` (this tool for this person in this
-chat, in memory), `"allow_always"` (the tool, and the current folder for a tool whose
+chat, in memory), `"allow_always"` (the tool, and the folder the turn works in for a tool whose
 effect is in one, for this person, persisted) and `"cancel"`. Anything else, and an
 exception, is a cancel. Standing grants (previous section) are checked first and skip
 the question. VAF's own web UI and its terminal app are built on exactly the names
@@ -2893,7 +2959,7 @@ The supported arguments:
 | `user_scope_id`, `username`, `user_role` | Who is calling. Assigned into whatever the tool declares in `identity_kwargs`, overwriting anything a model put there. **Pass `username` if you serve more than one tenant.** With none, the name is resolved from the SCOPE: no scope or the owner's scope gives the configured owner (`local_admin_username`, whatever registration wrote there - never the literal `"admin"`), and any other scope gives a stable synthetic name for that tenant, so a caller whose name you did not pass never lands on the owner's name-keyed data. That synthetic name is isolated, not their account name - if a tenant must reach data stored under their real username, pass it. |
 | `source`, `session_id` | Where the call comes from. Feeds `channel_restrictions`: a `source` that names a chat channel (`"whatsapp"`, `"telegram"`, `"discord"`, `"veyllo_app"`) or a session id with that channel's prefix makes the call a chat call, which a tool's `("channel",)` refuses (on the Veyllo App with `holder_present`, it asks instead). `session_id` is also the chat a "for this chat" grant is kept for, and what a tool that declares `session_id` in `identity_kwargs` receives. Leave them out if you have no messaging channels and no chats. |
 | `interactive`, `decide` | Set `interactive=True` and pass `decide(tool_name, reason) -> "allow_once" \| "allow_chat" \| "allow_always" \| "cancel"` to plug your own confirmation UI into the gate. `allow_chat` remembers the tool for this person in this chat (`session_id`), in memory only. A decider that accepts the optional keywords gets them: `preview`, `choices`, and `gate_id` - the id `gate_required` carries; a UI that can show a dialog late or twice should send it back with the answer and accept only the open question's id, so a stale answer cannot approve a later command. Two more for a surface that promises the WHOLE call: `args`, the call's arguments as the gate received them (declared secrets masked; `preview` is cut at 300 characters), and `question`, the tool's own question for this call exactly as the tool receives it as `_call_question` (`""` for none; `reason` mixes it with the policy's text). Three to route the question: `session_id` (this caller's `session_id`), `user_scope_id` and `event` (a copy of the `gate_required` event). `decide=vaf.wait_for_confirmation` puts the question on the store of open questions (see "Asking your users"). A decider that raises counts as "cancel". Left out, gated tools are refused rather than run. |
-| `trust_dir` | Which directory a standing grant applies to. Defaults to the process's current one. |
+| `trust_dir` | Which directory a standing grant applies to. Defaults to the folder the turn works in: the one declared with `vaf.work_folder`, else the process's current one. |
 | `timeout_for` | `f(tool_name) -> seconds`, for your own timeout policy; it replaces the tool's own budget. Accept a `default` keyword instead (`f(tool_name, default=None)`) to ADJUST it: you receive the tool's own budget for this call and return yours. Left out, the tool's declared budget applies (`timeout_seconds` / `budget_seconds`), else `tool_timeout_seconds`. |
 | `stop_check` | `f() -> bool`, polled during the run so you can cancel from outside. |
 | `max_result_chars` | Result cut, `2000` like a chat turn. Pass `None` to switch it off - do that when you chain a result into something else, because a cut result can lose a trailing marker. |
@@ -4715,6 +4781,14 @@ Stable public surface (safe to build on):
   workspace resolver, its queue runner and its jailed shell do, because a record written
   earlier can name another account's folder. The role must come from the caller's
   authenticated identity. Fail-closed: an error is a refusal.
+- `vaf.work_folder(path)` / `vaf.current_work_folder() -> str` - the folder a turn works in.
+  The promise: inside `with vaf.work_folder(path):` the built-in file and command tools, the
+  coder, the project's `VAF.md` and the confirmation gate use `path` where they would use the
+  process's current folder; the `with` yields the folder as a real path, restores the one
+  before, and raises `ValueError` for anything but an existing folder given as an absolute
+  path; `current_work_folder()` is the declared folder, else `os.getcwd()`; the declaration is
+  per context, so turns running at the same time do not share it, and it grants no access. See
+  "One process, several project folders".
 - `vaf.open_for_write(path, mode="wb", *, exclusive=False, encoding=None, newline=None,
   expect_folder=None, dir_fd=None)` /
   `vaf.WriteRefused` - the open that goes with that answer, for a file under a name a
@@ -5074,8 +5148,8 @@ from `vaf.joined_rooms` / `vaf.invited_rooms` / `vaf.unread_counts`.
 `vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`, `vaf.ScriptedBackend`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy`, `vaf.model_text`, `vaf.list_sessions`,
-`vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id` and
-`vaf.get_current_turn_id` are the deliberate exceptions: they live in `vaf.core` but are
+`vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id`,
+`vaf.get_current_turn_id`, `vaf.work_folder` and `vaf.current_work_folder` are the deliberate exceptions: they live in `vaf.core` but are
 re-exported on the façade, and the façade names are the ones to import.
 VAF's own product (the web server, its routes, the CLI, the terminal app, the tray and the
 examples) follows the same rule: it imports every public name from `vaf` and never through

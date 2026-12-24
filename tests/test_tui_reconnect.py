@@ -1154,8 +1154,84 @@ def test_the_warning_of_undo_ends_when_the_chat_is_looked_at(link, runs):
     if runs:
         after.turns[CHAT] = ["turn-a"]
     bridge.load_session(CHAT)
-    assert _until(lambda: bridge.session.id == CHAT and not bridge._switches)
+    assert _until(lambda: bridge._shown_id == CHAT)         # the answer has been read to its end
     assert (sb.UNDO_CUT_OFF_NOTE in bridge.command_question("undo")) is runs
+
+
+def _left_running(link, count=1):
+    """`count` messages run in CHAT, another chat is on screen, and the same process answers after
+    a loss. Returns (their turns, the open service)."""
+    link.opened()
+    turns = [_sent(link, f"task {n}") for n in range(count)]
+    link.service.chats[OTHER] = []
+    link.bridge.load_session(OTHER)
+    assert _until(lambda: link.bridge.session.id == OTHER)
+    after = link.lose(running=True)
+    assert link.again() and sb.UNDO_CUT_OFF_NOTE in link.bridge.command_question("undo")
+    return turns, after
+
+
+def _undo_warns(link):
+    return "may still be writing there" in link.bridge.command_question("undo")
+
+
+def test_another_process_after_a_second_loss_ends_the_warning(link):
+    """MUTATION: keep what the first loss left - red."""
+    _left_running(link)
+    link.lose()
+    assert _until(lambda: len(link.tokens) == 3 and not link.bridge._closed)
+    assert not _undo_warns(link)
+
+
+def test_the_warning_waits_for_every_reply_of_the_chat(link):
+    """MUTATION: forget the chat at the first end - red."""
+    (first, second), after = _left_running(link, 2)
+    for turn, warned in ((first, True), (second, False)):
+        after.push({"type": "message_complete", "sessionId": CHAT, "content": "done",
+                    "turnId": turn})
+        assert _until(lambda: turn in link.bridge._over)
+        assert _until(lambda: _undo_warns(link) is warned)
+
+
+def test_a_reconnect_into_the_chat_looks_at_it_too(link):
+    """It was opened while the reply ran, and the next connection finds nothing running in it.
+    MUTATION: settle it only when a person opens the chat - red."""
+    _left_running(link)
+    bridge = link.bridge
+    bridge.load_session(CHAT)
+    assert _until(lambda: bridge._shown_id == CHAT) and _undo_warns(link)
+    link.lose(running=True, turns={})
+    assert _until(lambda: len(link.tokens) == 3 and not bridge._closed)
+    assert not _undo_warns(link)
+
+
+@pytest.mark.parametrize("when", ["later", "while away"])
+def test_a_deleted_chat_cannot_end_the_warning(link, when):
+    """No end and no look at the chat can come any more, so the question says what is known: the
+    chat was deleted. It holds over a further loss, and another process ends it. MUTATION: leave
+    the chat among those that may still tell; look only when a later list comes - red."""
+    if when == "later":
+        _turns, after = _left_running(link)
+        bridge = link.bridge
+        del after.chats[CHAT]
+        after.push({"type": "session_list", "sessions": after.rows()})
+    else:
+        bridge, _events = link.opened()
+        _sent(link)
+        link.service.chats[OTHER] = []
+        bridge.load_session(OTHER)
+        assert _until(lambda: bridge.session.id == OTHER)
+        del link.service.chats[CHAT]
+        link.lose(running=True)
+        assert link.again()
+    assert _until(lambda: sb.UNDO_DELETED_NOTE in bridge.command_question("undo"))
+    count = len(link.tokens)
+    link.lose(running=True)
+    assert _until(lambda: len(link.tokens) == count + 1 and not bridge._closed)
+    assert sb.UNDO_DELETED_NOTE in bridge.command_question("undo") and bridge._left == {}
+    link.lose()
+    assert _until(lambda: len(link.tokens) == count + 2 and not bridge._closed)
+    assert not _undo_warns(link)
 
 
 def test_a_message_whose_files_were_being_read_comes_back(link, monkeypatch):

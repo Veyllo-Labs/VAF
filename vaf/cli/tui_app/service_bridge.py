@@ -991,10 +991,11 @@ class ServiceBridge(LocalCommands):
                 self._left.clear()          # none of them runs in another process
             for chat, turns in was.elsewhere.items() if same else ():
                 self._left.setdefault(chat, set()).update(turns)
-            if not self._left:
+            if not self._left and (not same or self._undo_warning == UNDO_CUT_OFF_NOTE):
                 self._undo_warning = ""
             elif not active:
                 self._settle_left(sid)
+        self._drop_deleted()                # the list of this connection came before
         self._streaming = False
         if redraw:
             self._forget_turn()
@@ -1227,9 +1228,11 @@ class ServiceBridge(LocalCommands):
         shown = {str(r.get("id")) for r in self._rows}
         self._listed |= shown
         with self._lock:
-            gone = [(sid, list(mine)) for sid, mine in self._unfinished.items()
-                    if sid in self._listed and sid not in shown
-                    and sid != str(self.session.id)]
+            deleted = [sid for sid in {*self._unfinished, *self._left}
+                       if sid in self._listed - shown and sid != str(self.session.id)]
+            gone = [(sid, list(self._unfinished.get(sid, ()))) for sid in deleted]
+            for sid in deleted:
+                self._left.pop(sid, None)
         for sid, clients in gone:
             for client in clients:
                 self._end_message(sid, client)

@@ -202,6 +202,70 @@ def test_a_busy_app_starts_the_pause_anew(asked, typed):
     _run(app, drive)
 
 
+def test_a_gap_starts_the_pause_anew(asked):
+    """And does not only skip a beat. MUTATION: count the gap and go on with the pause - red."""
+    app = asked.app
+
+    async def drive(pilot):
+        await pilot.pause()
+        asked.service.ask(CHAT, "rm -rf project")
+        assert await _settle(pilot, lambda: asked.shown())
+        gate = app.screen
+        gate._since -= 60                           # the pause has long passed
+        gate._beat_at -= 60
+        gate._beat()                                # after a gap
+        gate._beat()                                # and on time
+        assert gate._armed_at is None
+    _run(app, drive)
+
+
+def test_an_older_count_does_not_go_on(asked):
+    """Every key starts a count of its own; once the window is armed nothing moves that moment.
+    MUTATION: leave the count before it running - red (the window arms again and again, and a key
+    pressed in between is refused)."""
+    app = asked.app
+
+    async def drive(pilot):
+        await pilot.pause()
+        asked.service.ask(CHAT, "ls")
+        assert await _settle(pilot, lambda: asked.shown())
+        gate = app.screen
+        await pilot.press("x", "x")
+        assert await _settle(pilot, lambda: gate._armed_at is not None)
+        armed = gate._armed_at
+        assert not await _settle(pilot, lambda: gate._armed_at != armed, 0.5)
+    _run(app, drive)
+
+
+@pytest.mark.parametrize("above", ["the help", "another question"])
+def test_a_key_for_the_window_above_is_not_this_ones(asked, above):
+    """A key that means nothing counted here, another window opened above, "y" was pressed there,
+    and that window is gone when the app looks up what the key does. MUTATION: keep the verdict on
+    the earlier key - red."""
+    app = asked.app
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.show_gate("host_bash", "r", "below", question=(CHAT, "below"))
+        await arm(pilot)
+        gate = app.screen
+        await pilot.press("x")
+        assert gate._counts
+        if above == "the help":
+            app.push_screen(HelpScreen())
+        else:
+            app.show_gate("host_bash", "r", "above", question=(CHAT, "above"))
+        await pilot.pause()
+        if above == "the help":
+            app.pop_screen()
+        else:
+            app.gate_decided("cancel", "above")
+        assert app.screen is gate
+        await app._check_bindings("y")              # what the app does with the key by now
+        assert app.screen is gate and asked.answers() == []
+    _run(app, drive)
+
+
 def test_a_key_is_judged_by_the_time_it_was_pressed(asked):
     """Handled after the window armed itself, pressed before. MUTATION: ask only whether the window
     is armed; read the time when the key is handled - red."""

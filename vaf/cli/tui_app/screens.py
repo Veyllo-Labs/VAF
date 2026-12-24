@@ -174,6 +174,11 @@ class GateScreen(ModalScreen[str]):
         self._gaps = 0
         self._pause()
 
+    def on_screen_suspend(self) -> None:
+        # A key's action is looked up on the window that is on top by then, which can be this one
+        # again: the verdict on an earlier key is not that key's.
+        self._counts = False
+
     def _pause(self) -> None:
         """No key counts from here on, until the pause has passed."""
         self._armed_at = None

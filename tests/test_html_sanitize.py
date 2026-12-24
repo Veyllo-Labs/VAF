@@ -49,10 +49,10 @@ def test_a_research_section_is_cleaned_where_it_enters_the_section_list():
 
 def test_every_section_the_research_agent_keeps_passes_the_sanitizer():
     """The live paper, the saved report and the Markdown export all read this list - including
-    sections resumed from a checkpoint file and the fallbacks that carry the planned title."""
+    the fallbacks that carry the planned title."""
     src = (REPO / "vaf/tools/research_agent.py").read_text(encoding="utf-8")
     appends = list(re.finditer(r"rendered_sections\.append\(([^\n]*)\)", src))
-    assert len(appends) >= 4, [a.group(1) for a in appends]
+    assert len(appends) >= 3, [a.group(1) for a in appends]
     raw = []
     for a in appends:
         arg = a.group(1)
@@ -65,14 +65,15 @@ def test_every_section_the_research_agent_keeps_passes_the_sanitizer():
     assert not raw, f"sections kept without the sanitizer: {raw}"
 
 
-def test_the_checkpoint_holds_the_cleaned_section():
-    """The generated section is cleaned ONCE and that value is checkpointed and counted - the
-    checkpoint file used to receive the raw model output."""
+def test_the_kept_and_counted_section_is_the_cleaned_one():
+    """The generated section is cleaned once, and that value is kept and counted. MUTATION: keep
+    the section before it is cleaned - red."""
     src = (REPO / "vaf/tools/research_agent.py").read_text(encoding="utf-8")
     clean_at = src.index("section_html = _clean_section_html(section_html)")
-    write_at = src.index("section_checkpoint.write_text(section_html", clean_at)
-    assert src.index("rendered_sections.append(section_html)", clean_at) < write_at
-    assert "word_count = _visible_word_count(section_html)" in src[clean_at:write_at]
+    keep_at = src.index("rendered_sections.append(section_html)")
+    done_at = src.index('_rs_set_section(idx - 1, "done", words=word_count)')
+    assert clean_at < keep_at < done_at
+    assert "word_count = _visible_word_count(section_html)" in src[clean_at:done_at]
 
 
 def test_the_saved_report_escapes_the_topic_and_the_source_urls():

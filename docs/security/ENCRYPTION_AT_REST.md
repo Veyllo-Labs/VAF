@@ -228,10 +228,13 @@ reason to skip the backup - losing the keys is the unrecoverable direction.
 
 The working memory is in the home folder and nowhere else. A `.vaf/main` in a folder an
 earlier version was started in is no longer used, encrypted or cleaned up, and can be
-deleted by hand. The service deletes the working memory of a chat that has been idle for
-`gc_max_age_hours` (48 hours), wherever that chat was opened, also while it stands open in a
-terminal: every turn renews it, and a turn after that starts with an empty plan and notes. The
-chat itself is not touched. The store of an agent without a chat is never deleted.
+deleted by hand. The same holds for `.vaf/tmp/research_checkpoints` in such a folder: the
+sections and sources of unfinished researches, as plain text.
+
+The service deletes the working memory of a chat that has been idle for `gc_max_age_hours`
+(48 hours), wherever that chat was opened, also while it stands open in a terminal: every turn
+renews it, and a turn after that starts with an empty plan and notes. The chat itself is not
+touched. The store of an agent without a chat is never deleted.
 
 A file that does not open under the current key raises an error everywhere, because it is
 intact and only locked. The working memory is the one exception, since it is scratch state:

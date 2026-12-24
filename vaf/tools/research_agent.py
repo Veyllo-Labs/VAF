@@ -19,11 +19,9 @@ import threading
 import time
 import concurrent.futures
 import unicodedata
-import hashlib
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence
-from pathlib import Path
 
 import requests
 import os
@@ -207,8 +205,7 @@ def _clean_section_html(html: str) -> str:
     Every section is model output written from web pages, so a page it read can steer it,
     and the web UI puts it into the app's own document. Cleaned where it enters the section
     list, which feeds the live paper, the saved report and the Markdown export alike -
-    including sections resumed from a checkpoint file and the fallbacks that carry the
-    planned title.
+    including the fallbacks that carry the planned title.
     """
     from vaf.core.html_sanitize import sanitize_html
     return sanitize_html(html)
@@ -750,22 +747,9 @@ class ResearchAgentTool(BaseTool):
                                section_titles=[s.title for s in specs])
             _emit_progress(f"Starting research: {topic}", style="dim")
 
-            # 🛡️ CHECKPOINT SETUP
-            checkpoint_dir = Path(".vaf/tmp/research_checkpoints")
-            checkpoint_dir.mkdir(parents=True, exist_ok=True)
-            topic_hash = hashlib.md5(topic.encode()).hexdigest()[:8]
-            sources_checkpoint = checkpoint_dir / f"sources_{topic_hash}.json"
-
             web = WebSearchTool()
             rendered_sections: List[str] = []
             all_sources: List[str] = []
-            
-            # Load existing sources if resuming
-            if sources_checkpoint.exists():
-                try:
-                    all_sources = json.loads(sources_checkpoint.read_text(encoding="utf-8"))
-                except: pass
-
             global_quality_warning = ""
 
             # WebUI research window: initialize outline and bind the section list
@@ -801,21 +785,6 @@ class ResearchAgentTool(BaseTool):
                     if _debug_lg:
                         _debug_lg.event("overall_timeout", elapsed=elapsed_total, sections_done=len(rendered_sections))
                     break
-
-                # 🛡️ RESUME CHECK
-                safe_title = re.sub(r'[^a-zA-Z0-9]', '_', spec.title)[:30]
-                section_checkpoint = checkpoint_dir / f"sec_{topic_hash}_{idx:02d}_{safe_title}.html"
-
-                if section_checkpoint.exists():
-                    _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: (resumed from cache)", style="dim")
-                    try:
-                        section_html = section_checkpoint.read_text(encoding="utf-8")
-                        rendered_sections.append(_clean_section_html(section_html))
-                        _rs_set_section(idx - 1, "done", words=_visible_word_count(section_html))
-                        continue
-                    except Exception:
-                        if _debug_lg:
-                            _debug_lg.event("research_log", message=f"Failed to read checkpoint for {spec.title}, re-generating...")
 
                 # ═══════════════════════════════════════════════════════════
                 # PER-SECTION: wrapped in try/except for fault isolation
@@ -1008,11 +977,6 @@ class ResearchAgentTool(BaseTool):
                     if isinstance(raw_results, list):
                         _rs_add_sources(filtered_results)
 
-                    try:
-                        sources_checkpoint.write_text(json.dumps(all_sources), encoding="utf-8")
-                    except Exception:
-                        pass
-
                     # Sections cite [n] against the GLOBAL source list (sidebar and
                     # final report use the same numbering).
                     _global_no = {u: all_sources.index(u) + 1 for u in sources if u in all_sources}
@@ -1099,17 +1063,11 @@ class ResearchAgentTool(BaseTool):
                         )
                         word_count = _visible_word_count(section_html)
                         _rs_set_section(idx - 1, "writing", words=word_count)
-                    # Cleaned once, and that value is what is kept, checkpointed and counted: the
-                    # checkpoint file used to receive the raw model output.
+                    # Cleaned once, and that value is what is kept and counted.
                     section_html = _clean_section_html(section_html)
                     word_count = _visible_word_count(section_html)
                     rendered_sections.append(section_html)
                     _rs_set_section(idx - 1, "done", words=word_count)
-
-                    try:
-                        section_checkpoint.write_text(section_html, encoding="utf-8")
-                    except Exception:
-                        pass
 
                     if _debug_lg:
                         _debug_lg.event("section_complete", section_idx=idx, section_title=spec.title,
@@ -1144,15 +1102,6 @@ class ResearchAgentTool(BaseTool):
             # Assemble and Save
             _rs_set_stage("Finalizing")
             html = self._assemble_html(topic, rendered_sections, all_sources, lang, global_quality_warning)
-
-            try:
-                for idx, spec in enumerate(specs, 1):
-                    safe_title = re.sub(r'[^a-zA-Z0-9]', '_', spec.title)[:30]
-                    section_checkpoint = checkpoint_dir / f"sec_{topic_hash}_{idx:02d}_{safe_title}.html"
-                    if section_checkpoint.exists(): section_checkpoint.unlink()
-                if sources_checkpoint.exists(): sources_checkpoint.unlink()
-            except Exception:
-                pass
 
             # Direct sub-agent research (not in a workflow): ALWAYS save a .docx and open it
             # in the native Word editor — regardless of which format the model requested. The

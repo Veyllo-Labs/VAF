@@ -5,14 +5,15 @@
 everything a screen needs.
 
 A guard reads both files for the names and calls of a terminal panel. An offline research run
-(no model, no network: the title and the query profile are stubbed, a section resumes from its
-checkpoint, the search finds nothing or what the test hands it) is heard through the event port
-with a chat bound, the way VAF's terminal panel and its web window hear it. Each test names
-the mutation that turns it red.
+(no model, no network: the title, the query profile, the search and the section writer are
+stubbed) is heard through the event port with a chat bound, the way VAF's terminal panel and its
+web window hear it. The last part looks at the folder the run is started in: a run leaves nothing
+there and takes nothing from it. Each test names the mutation that turns it red.
 """
 import ast
 import contextvars
 import hashlib
+import os
 import time
 from pathlib import Path
 
@@ -81,12 +82,15 @@ def test_the_guard_sees_each_shape(tmp_path):
 # ── the offline research run ──────────────────────────────────────────────────────────────
 
 _WORDS = " ".join(f"word{i}" for i in range(200))
+_LONG = " ".join(f"word{i}" for i in range(450))       # enough for no retry and no expand pass
 
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     """A research run that needs no model and no network, inline (no window, no pipe), with a
-    chat bound and a recording listener as the only one on the port."""
+    chat bound and a recording listener as the only one on the port. The search finds one page
+    for each section named in ``rig.found`` (Intro) and nothing for the others;
+    ``rig.written`` holds the title of every section the model was asked for."""
     import vaf.tools.research_agent as ra
     from vaf.core import agent_events
     from vaf.core.config import Config
@@ -105,43 +109,53 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ra.ResearchAgentTool, "_generate_title", lambda self, t: t)
     monkeypatch.setattr(ra.ResearchAgentTool, "_generate_query_profile", lambda self, t, l: {})
-    monkeypatch.setattr(ra.ResearchAgentTool, "_augment_queries", lambda self, **k: ["q"])
+    # The base query ends with the section's title, which tells the search stub the section.
+    monkeypatch.setattr(ra.ResearchAgentTool, "_augment_queries",
+                        lambda self, **k: [k["base_query"]])
+    found, written = {"Intro"}, []
 
-    def no_hits(self, **kwargs):
+    def search(self, *, queries, **kwargs):
         self._last_search_errors = []
-        return []
+        return [{"href": f"https://example.org/{title}", "title": f"Topic {title}",
+                 "body": f"Topic {title} body"}
+                for title in sorted(found) if any(q.split()[-1] == title for q in queries)]
 
-    monkeypatch.setattr(ra.ResearchAgentTool, "_search_parallel", no_hits)
+    def write(self, *, title, **kwargs):
+        written.append(title)
+        return f"<h2>{title}</h2><p>{_LONG}</p>"
+
+    def no_network(self, *a, **k):
+        raise AssertionError("the run reached the real web search")
+
+    monkeypatch.setattr(ra.ResearchAgentTool, "_search_parallel", search)
+    monkeypatch.setattr(ra.ResearchAgentTool, "_summarize_section_html", write)
+    monkeypatch.setattr(ra.WebSearchTool, "run", no_network)
     heard = []
     monkeypatch.setattr(agent_events, "_listeners", (heard.append,))
     topic = "Topic"
-    folder = tmp_path / ".vaf" / "tmp" / "research_checkpoints"
-    folder.mkdir(parents=True)
-    digest = hashlib.md5(topic.encode()).hexdigest()[:8]
-    (folder / f"sec_{digest}_01_Intro.html").write_text(
-        "<h2>Intro</h2><p>Some resumed words here.</p>", encoding="utf-8")
 
-    def run(sections=("Intro",), **kwargs):
+    def run(sections=("Intro",), chat="chat1", **kwargs):
         from vaf.core.subagent_ipc import set_current_session_id
 
         def go():
-            set_current_session_id("chat1")
+            set_current_session_id(chat)
             return ra.ResearchAgentTool().run(topic=topic, sections=list(sections), **kwargs)
         # The chat is declared in a copy of this context, so no later test inherits it.
         return contextvars.copy_context().run(go)
 
     def frames():
         # Every frame keeps the value types `research_state` declares (tests/_value_types.py).
-        found = [e.data for e in heard if e.type == "research_state"]
-        for frame in found:
+        states = [e.data for e in heard if e.type == "research_state"]
+        for frame in states:
             assert_conforms(frame, "research_state")
-        return found
+        return states
 
     def narration():
         return [(e.data["entry"]["source"], e.data["entry"]["message"])
                 for e in heard if e.type == "new_log"]
 
-    return type("Rig", (), {"ra": ra, "run": staticmethod(run), "heard": heard,
+    return type("Rig", (), {"ra": ra, "run": staticmethod(run), "heard": heard, "topic": topic,
+                            "found": found, "written": written,
                             "frames": staticmethod(frames),
                             "narration": staticmethod(narration)})
 
@@ -157,7 +171,8 @@ def _dedup(values):
 def test_the_stages_end_in_completed(rig):
     rig.run()
     stages = _dedup(f["stage"] for f in rig.frames())
-    assert stages == ["Profiling topic", "Finalizing", "Completed"], stages
+    assert stages == ["Profiling topic", "Searching web 1/1", "Summarizing 1/1", "Finalizing",
+                      "Completed"], stages
     assert all(f["topic"] == "Topic" for f in rig.frames())
 
 
@@ -181,7 +196,8 @@ def test_every_section_status_change_reaches_the_listener(rig):
     rig.run(sections=("Intro", "Second"))
     statuses = _dedup(f["sections"][1]["status"] for f in rig.frames() if len(f["sections"]) > 1)
     assert statuses == ["planned", "searching", "error"], statuses
-    assert _dedup(f["sections"][0]["status"] for f in rig.frames()) == ["planned", "done"]
+    assert _dedup(f["sections"][0]["status"] for f in rig.frames() if f["sections"]) == [
+        "planned", "searching", "writing", "done"]
 
 
 def test_a_section_s_word_count_grows_under_the_clock(rig, monkeypatch):
@@ -192,19 +208,17 @@ def test_a_section_s_word_count_grows_under_the_clock(rig, monkeypatch):
     frame - red (the finished count seen as writing); `_section_progress` without its emit -
     red (5 words never seen)."""
     ra = rig.ra
-
-    def hits(self, **kwargs):
-        self._last_search_errors = []
-        return [{"href": "https://example.org/a", "title": "Topic Second a",
-                 "body": "Topic Second body"}]
+    rig.found.add("Second")
+    plain = ra.ResearchAgentTool._summarize_section_html
 
     def write(self, **kwargs):
+        if kwargs["title"] != "Second":
+            return plain(self, **kwargs)
         self._section_progress_cb("one two three")
         time.sleep(0.55)
         self._section_progress_cb("one two three four five")
         return f"<h2>Second</h2><p>{_WORDS}</p>"
 
-    monkeypatch.setattr(ra.ResearchAgentTool, "_search_parallel", hits)
     monkeypatch.setattr(ra.ResearchAgentTool, "_summarize_section_html", write)
     rig.run(sections=("Intro", "Second"), min_words_target=150)
     writing = [f["sections"][1]["words"] for f in rig.frames()
@@ -218,14 +232,14 @@ def test_progress_is_narrated_in_an_interactive_lane(rig):
     """A terminal and its research panel hear the steps as narration (`new_log`). MUTATION:
     put the early return back into `_emit_progress` (`if True: return`) - red."""
     rig.run()
-    assert ("Research", "[1/1] Intro: (resumed from cache)") in rig.narration()
+    assert ("Research", "[1/1] Intro: searching sources...") in rig.narration()
 
 
 def test_a_noninteractive_lane_still_prints_its_lines(rig, monkeypatch, capsys):
     monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
     rig.run()
-    assert "[Research] [1/1] Intro: (resumed from cache)" in capsys.readouterr().out
-    assert ("Research", "[1/1] Intro: (resumed from cache)") not in rig.narration()
+    assert "[Research] [1/1] Intro: searching sources..." in capsys.readouterr().out
+    assert ("Research", "[1/1] Intro: searching sources...") not in rig.narration()
 
 
 def test_a_save_that_raises_ends_the_run_as_stopped(rig, monkeypatch):
@@ -299,7 +313,7 @@ def test_a_sub_agent_window_shows_the_steps_in_its_panel(rig, monkeypatch, capsy
 
     run_in_window()
     log = " | ".join(seen["log"])
-    assert "[1/2] Intro: (resumed from cache)" in log, log
+    assert "[1/2] Intro: searching sources..." in log, log
     # The window's panel heard the run's own start line; it writes no second one. MUTATION:
     # seed every panel's start line again (`ResearchPanel(seed_start=True)` in the window) - red.
     assert seen["log"][0].endswith("Starting research: Topic") and "Start: Topic" not in log, log
@@ -401,3 +415,122 @@ def test_the_config_event_reports_the_process_terminal(rig, monkeypatch):
     rig.run()
     (config,) = [fields for name, fields in events if name == "research_agent_config"]
     assert config["is_tty"] is True
+
+
+# ── the folder the run is started in ──────────────────────────────────────────────────────
+
+_PLANTED = "planted words of another run"
+_PLANTED_SOURCE = "https://planted.example/page"
+
+
+def _tree(folder):
+    """Everything below ``folder``: a link as its target, a file as its bytes. Links are not
+    followed."""
+    found = {}
+    for here, folders, files in os.walk(folder):
+        for name in folders + files:
+            path = Path(here) / name
+            found[path.relative_to(folder).as_posix()] = (
+                os.readlink(path) if path.is_symlink()
+                else path.read_bytes() if path.is_file() else "folder")
+    return found
+
+
+def test_a_run_leaves_nothing_in_the_folder_it_is_started_in(rig, tmp_path, monkeypatch):
+    """Finished or interrupted. MUTATIONS: make a folder below the current one at the start of
+    the run - red; write a finished section there - red (the interrupted run leaves it)."""
+    (tmp_path / "notes.txt").write_text("mine", encoding="utf-8")
+    before = _tree(tmp_path)
+    assert "word449" in rig.run()
+    assert _tree(tmp_path) == before
+
+    def interrupted(self, *, title, **kwargs):
+        if title == "Second":
+            raise _Cancel()
+        return f"<h2>{title}</h2><p>{_LONG}</p>"
+
+    rig.found.add("Second")
+    monkeypatch.setattr(rig.ra.ResearchAgentTool, "_summarize_section_html", interrupted)
+    with pytest.raises(_Cancel):
+        rig.run(sections=("Intro", "Second"))
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("linked", [
+    None, "section", "sources", ".vaf", ".vaf/tmp", ".vaf/tmp/research_checkpoints"])
+def test_a_file_in_the_start_folder_has_no_part_in_the_report(rig, tmp_path, linked):
+    """A section file and a sources file under `.vaf/tmp/research_checkpoints`, plain, as links
+    to files elsewhere, or behind a linked folder: the report holds none of it, and all of it
+    stays as it is. MUTATIONS: read a section from there - red; read the sources from there -
+    red; write the sources there - red (`sources`); delete the files at the end - red."""
+    digest = hashlib.md5(rig.topic.encode()).hexdigest()[:8]
+    outside = tmp_path / "outside"
+    folder = tmp_path / ".vaf" / "tmp" / "research_checkpoints"
+    names = {"section": f"sec_{digest}_01_Intro.html", "sources": f"sources_{digest}.json"}
+    try:
+        if linked in names or linked is None:
+            folder.mkdir(parents=True)
+        else:
+            link = tmp_path / linked
+            link.parent.mkdir(parents=True, exist_ok=True)
+            outside.mkdir()
+            link.symlink_to(outside, target_is_directory=True)
+            folder.mkdir(parents=True, exist_ok=True)
+        for kind, text in (("section", f"<h2>Intro</h2><p>{_PLANTED}</p>"),
+                           ("sources", f'["{_PLANTED_SOURCE}"]')):
+            path = folder / names[kind]
+            if kind == linked:
+                outside.mkdir()
+                path.symlink_to(outside / path.name)
+                path = outside / path.name
+            path.write_text(text, encoding="utf-8")
+    except (OSError, NotImplementedError):
+        if linked is None:
+            raise
+        pytest.skip("this host cannot create symlinks")
+    before = _tree(tmp_path)
+    assert sum(isinstance(v, bytes) for v in before.values()) == 2, before
+
+    report = rig.run()
+
+    assert _PLANTED not in report and _PLANTED_SOURCE not in report
+    assert "word449" in report and "https://example.org/Intro" in report
+    assert rig.written == ["Intro"]
+    assert _tree(tmp_path) == before
+
+
+def test_a_run_after_an_interrupted_one_writes_every_section_itself(rig, monkeypatch):
+    """The same title and sections, asked in another chat and in the same one. MUTATION: keep a
+    finished section in the home folder and take it from there - red."""
+    rig.found.add("Second")
+    plain = rig.ra.ResearchAgentTool._summarize_section_html
+
+    def interrupted(self, *, title, **kwargs):
+        if title == "Second":
+            raise _Cancel()
+        return plain(self, title=title, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(rig.ra.ResearchAgentTool, "_summarize_section_html", interrupted)
+        with pytest.raises(_Cancel):
+            rig.run(sections=("Intro", "Second"), chat="chat1")
+    assert rig.written == ["Intro"]
+    for chat in ("chat2", "chat1"):
+        rig.written.clear()
+        rig.run(sections=("Intro", "Second"), chat=chat)
+        assert rig.written == ["Intro", "Second"], chat
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0,
+                    reason="this host or account ignores a folder's write bit")
+def test_a_run_works_in_a_folder_it_cannot_write_to(rig, tmp_path, monkeypatch):
+    """MUTATION: make a folder below the current one at the start of the run - red
+    (PermissionError)."""
+    shut = tmp_path / "shut"
+    shut.mkdir()
+    monkeypatch.chdir(shut)
+    os.chmod(shut, 0o555)
+    try:
+        assert "word449" in rig.run()
+    finally:
+        os.chmod(shut, 0o755)

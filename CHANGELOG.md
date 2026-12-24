@@ -696,6 +696,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
     chats you use in a terminal, in any folder. The chat itself stays.
 - An automation reads and writes only the working memory of its own account. An application's
   agents without a stored chat have one per `user_scope`.
+- VAF keeps no intermediate files of a research in the folder it is started in. The sections
+  stay in memory until the report is written, so a research that was interrupted starts from the
+  beginning when you ask again, and research also works in a folder VAF cannot write to. Files
+  left in `.vaf/tmp/research_checkpoints` are not used and can be deleted. Restart a running
+  VAF.
 - VAF starts, stops and removes its Docker services only with the compose file of its own
   installation. Before, a compose file in the folder VAF was started in was used instead, so a
   project folder could decide which containers ran and what they could read. If you installed

@@ -11,14 +11,15 @@ what the folder is used for, and an entry whose code is gone fails too. The numb
 many reads the function holds: some of these functions are long, and a second read in one is
 a new reader.
 
-What the walk knows, by syntax and through import aliases: `Path.cwd`, `Path()` and
-`Path(".")`, `os.getcwd` and `os.getcwdb`, `os.curdir`, `os.listdir` and `os.scandir` without
-a folder, and `PWD` read from an environment.
+What the walk knows, by syntax and through import aliases: `Path.cwd`, `Path()`, a path class
+called with a relative literal (`Path(".")`, `Path(".vaf/x")`), `os.getcwd` and
+`os.getcwdb`, `os.curdir`, `os.listdir` and `os.scandir` without a folder, and `PWD` read from
+an environment.
 
 NAMED BOUNDARY, what it does not see, so an empty result is no proof that nobody asks:
-- a relative name (`Path(".vaf/tmp")`, `open("x.json")`, `os.path.abspath(".")`,
-  `os.listdir(".")`), which the system resolves against the current folder, also when it is
-  the default of a parameter or an option;
+- any other relative name (`open("x.json")`, `os.path.abspath(".")`, `os.listdir(".")`, a
+  path class given a value, as in `Path(".vaf", name)`), which the system resolves against the
+  current folder, also when it is the default of a parameter or an option;
 - the folder asked for through a value: a class held in another name (`Q = Path`), an instance
   (`Path("x").cwd()`), `getattr`, or this process's own entry in a process library
   (`psutil.Process().cwd()`);
@@ -74,6 +75,8 @@ READERS = {
     ("vaf/core/platform.py", "Platform.open_new_terminal"):
         (2, "the folder a sub-agent or a workflow is started in, which is where its caller works; "
             "the child takes no module from it (vaf_command and child_env)"),
+    ("vaf/core/project_context.py", "<module>"):
+        (1, "the name of the hidden VAF.md, joined to each folder that is searched for one"),
     ("vaf/core/state_providers/sandbox_state.py", "PythonSandboxStateProvider.get_state"):
         (1, "a text field of the sandbox's saved state, when the sandbox names no folder"),
     ("vaf/core/tool_dispatch.py", "ToolCaller._call"):
@@ -152,7 +155,8 @@ def _is_read(node, names):
     if path_class(node.func) and not node.keywords:
         parts = [a.value for a in node.args if isinstance(a, ast.Constant)]
         return (len(parts) == len(node.args) and all(isinstance(p, str) for p in parts)
-                and str(PurePosixPath(*parts)) == ".")
+                and not PurePosixPath(*parts).is_absolute()
+                and not "".join(parts[:1]).startswith("~"))     # the home folder, spelled out
     called = getattr(node.func, "attr", getattr(node.func, "id", ""))
     return called in _ENV_READS and bool(node.args) and is_pwd(node.args[0])
 
@@ -245,6 +249,7 @@ def test_every_entry_says_what_the_folder_is_used_for():
     "from pathlib import Path\ndef f(): return Path('.')",
     "from pathlib import Path\ndef f(): return Path('')",
     "from pathlib import Path\ndef f(): return Path('./')",
+    "from pathlib import Path\ndef f(): return Path('.vaf/x')",
     "from pathlib import Path\nasync def f(): return Path.cwd() / 'x'",
     "import os\ndef f(): return os.path.abspath(os.curdir)",
     "def f():\n    from os import curdir\n    return curdir",
@@ -264,7 +269,8 @@ def test_the_walk_sees_every_spelling(line):
 @pytest.mark.parametrize("line", [
     "from pathlib import Path\ndef f(self): return self.cwd",
     "import psutil\ndef f(p): return psutil.Process(p).cwd()",
-    "from pathlib import Path\ndef f(p): return Path(p), Path('a', '.'), Path(__file__)",
+    "from pathlib import Path\ndef f(p): return Path(p), Path('/a', '.'), Path(__file__)",
+    "from pathlib import Path\ndef f(): return Path('~/.vaf').expanduser()",
     "def f(run): return run('x', cwd='/srv')",
     "import os\ndef f(p): return os.listdir(p), os.scandir(path=p)",
     "def f(ftp): return ftp.listdir()",

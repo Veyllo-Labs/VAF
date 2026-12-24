@@ -574,23 +574,6 @@ class Platform:
                 return "/bin/bash"
             return "/bin/sh"
     
-    @staticmethod
-    def shell_args(shell: str = None) -> Dict[str, Any]:
-        """Get subprocess arguments for shell execution."""
-        shell = shell or Platform.default_shell()
-        
-        if Platform.is_windows():
-            return {
-                "shell": True,
-                "env": {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            }
-        else:
-            return {
-                "shell": True,
-                "executable": shell,
-                "env": {**os.environ, "PYTHONIOENCODING": "utf-8"}
-            }
-    
     # ═══════════════════════════════════════════════════════════════════════════
     # COMMANDS
     # ═══════════════════════════════════════════════════════════════════════════

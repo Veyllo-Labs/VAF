@@ -40,7 +40,6 @@ SHELL_USES = {
     # The command itself, which a person or the agent asked to run.
     "vaf/core/processes.py::run_foreground": "host_bash: the command, past the command policy",
     "vaf/core/processes.py::start": "host_bash in the background: the command, past the command policy",
-    "vaf/core/platform.py::Platform.shell_args": "options for a command of its caller's; nothing calls it",
     "vaf/core/environments.py::EnvironmentManager.exec": "the command, in a container",
     "vaf/core/environments.py::EnvironmentManager.start_process": "the command, in a container; it travels as a variable",
     "vaf/tools/bash.py::BashTool._run_in_environment": "the command, in a container",

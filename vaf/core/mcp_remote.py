@@ -405,13 +405,20 @@ def display_url(url: str) -> str:
 def address_origin(url: str) -> str:
     """Scheme, host and port of a server's address, for everybody to see: its path can hold a
     key as well. "" for an address no request can be made to, whose parts cannot be told
-    apart."""
+    apart, or whose host holds a character no host name has (`host;k=<key>`, `host <key>`): the
+    parsers take all of that for the host."""
+    import ipaddress
     from urllib.parse import urlsplit
 
     import httpx
     try:
         parts = urlsplit(str(url or ""))
         if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return ""
+        if ":" in parts.hostname:
+            ipaddress.IPv6Address(parts.hostname.replace("%", " "))     # and no zone behind it
+        elif any(c.isspace() or (c.isascii() and not (c.isalnum() or c in "-._"))
+                 for c in parts.hostname):
             return ""
         parts.port      # raises for one that is no number
         httpx.URL(str(url))

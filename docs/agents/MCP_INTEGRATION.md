@@ -40,7 +40,8 @@ measured through the real dispatcher, a regular account's headless turn created 
 - The call runs the way the server's own `mcp_<server>_<tool>` tools do
   (`mcp_registry.call_registered_tool`): the shared warm process, the server's `env` from the
   key ring, a remote server's registered URL, headers and destination rule. An error names the
-  server, never its address; the URL of a `server_url` call is named without its query, user name
+  server and never more of its address than the host, which a refused destination is named by; the
+  URL of a `server_url` call is named without its query, user name
   or password (`mcp_remote.display_url`).
 - Two kinds of call stay with the server's own tools, because those carry a rule this lane
   cannot: a tool whose level is `dangerous` (it asks on every call) and a server that signs every
@@ -447,8 +448,9 @@ LLM tool schemas, and the `mcp_` prefix marks it as external at a glance.
 
 A server's command, address, variable names and error text are shown to administrators only; any
 other account sees its name and state (`mcp_registry.servers_for_display`), and of the address of
-a server it can sign in to the scheme, host and port (`mcp_remote.address_origin`). A failed call
-names the server, not its address.
+a server it can sign in to the scheme, host and port (`mcp_remote.address_origin`), or nothing when
+the host holds a character no host name has. A failed call names the server and never more of its
+address than the host.
 
 Admins can manage servers without editing JSON by hand: **Settings → Advanced → MCP** lists the
 configured servers (with a connection status dot and tool count per server) and lets you add, edit, or

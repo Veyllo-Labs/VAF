@@ -87,7 +87,10 @@ def test_the_sign_in_list_names_scheme_host_and_port_of_an_address(servers):
 
 UNREADABLE = [f"http://h.example:{SECRET}/x", f"u:{SECRET}@host/x", f"{SECRET}/x", f"http://[{SECRET}/x",
               f"http://127.0.0.1:9999999/{SECRET}", f"http://127.0.0.1:9/{SECRET}\x01", f"ftp://h/{SECRET}",
-              f"//h/{SECRET}", ""]
+              f"//h/{SECRET}", "",
+              # All of it is the host, for urllib and for httpx.
+              *(f"http://127.0.0.1{sign}{SECRET}/x" for sign in (";k=", ",", " ", "%2F", "=", "&", "|", "\u2003")),
+              f"http://[fe80::1%25{SECRET}]/x"]
 
 
 @pytest.mark.parametrize("url", UNREADABLE)
@@ -104,6 +107,17 @@ def test_an_address_that_cannot_be_read_is_not_repeated(tmp_path, monkeypatch, u
         start_sign_in("svc", user_scope_id=ALICE, username="alice", redirect_uri="http://localhost/x")
     said = reg.call_registered_tool("svc", {"transport": "http", "url": url}, "echo", {})
     assert said.startswith("Error: MCP server 'svc': its address cannot be read.") and SECRET not in said
+
+
+@pytest.mark.parametrize("url, shown", [
+    ("https://mcp.example.com/s/k", "https://mcp.example.com"),
+    ("http://my_box-1.lan:8080/x", "http://my_box-1.lan:8080"), ("http://[::1]:99/x", "http://[::1]:99"),
+    ("https://m\u00fcller.example/x", "https://m\u00fcller.example"),
+    ("https://\u0e17\u0e35\u0e48.example/x", "https://\u0e17\u0e35\u0e48.example")])
+def test_an_ordinary_host_is_shown(url, shown):
+    """MUTATION: letters and digits alone, which leaves the Thai vowel signs out - red."""
+    from vaf.core.mcp_remote import address_origin
+    assert address_origin(url) == shown
 
 
 def test_a_failed_call_names_the_server_and_not_its_address():

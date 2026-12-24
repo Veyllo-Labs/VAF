@@ -1235,6 +1235,57 @@ def test_a_deleted_chat_cannot_end_the_warning(link, when):
     assert not _undo_warns(link)
 
 
+@pytest.mark.parametrize("why", ["deleted", "refused"])
+@pytest.mark.parametrize("asked_by", ["this terminal", "a browser", "both", "nobody"])
+def test_undo_warns_of_a_reply_whose_chat_left_the_screen(link, asked_by, why):
+    """The chat on screen is gone when the same process answers, and a new one opens in its place:
+    a reply that ran there may still write. Deleted, nothing tells its end; still listed but
+    refused, the end of each reply does. MUTATION: look only at the chats that were not on screen;
+    leave out the reply a browser asked for; warn without a reply - red."""
+    bridge, _events = link.opened()
+    turns = []
+    if asked_by in ("this terminal", "both"):
+        turns.append(_sent(link))
+    if asked_by in ("a browser", "both"):
+        turns.append("turn-browser-1")
+        _stream(link.service, "hm", turn=turns[-1])
+        assert _until(lambda: bridge._running_seen.get(CHAT) == turns[-1])
+    changes = {}
+    if why == "deleted":
+        del link.service.chats[CHAT]
+    else:
+        changes = {"denied": {CHAT}}
+    after = link.lose(running=True, **changes)
+    assert link.again() and bridge.session.id != CHAT
+    question = bridge.command_question("undo")
+    if asked_by == "nobody":
+        assert not _undo_warns(link)
+        return
+    assert (sb.UNDO_DELETED_NOTE if why == "deleted" else sb.UNDO_CUT_OFF_NOTE) in question
+    if why == "refused":
+        for turn in turns:
+            assert _undo_warns(link)
+            after.push({"type": "message_complete", "sessionId": CHAT, "content": "done",
+                        "turnId": turn})
+            assert _until(lambda: turn in bridge._over)
+        assert _until(lambda: not _undo_warns(link))
+        return
+    link.lose()
+    assert _until(lambda: len(link.tokens) == 3 and not bridge._closed)
+    assert not _undo_warns(link)
+
+
+def test_a_chat_that_is_gone_with_its_process_leaves_no_warning(link):
+    """No reply of the old process runs in another one. MUTATION: count the replaced chat
+    whichever process answers - red."""
+    bridge, _events = link.opened()
+    _sent(link)
+    del link.service.chats[CHAT]
+    link.lose()
+    assert link.again() and bridge.session.id != CHAT
+    assert not _undo_warns(link)
+
+
 @pytest.mark.parametrize("where", ["on screen", "in a third chat"])
 def test_the_warning_of_a_deleted_chat_outlasts_another_reply(link, where):
     """Its reply may still write, whatever becomes of another one: a loss while that one runs, the

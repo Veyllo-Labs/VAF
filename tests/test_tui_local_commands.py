@@ -935,7 +935,7 @@ def test_a_refused_clear_keeps_the_screen(attached_app):  # noqa: F811
         assert await _settle(pilot, lambda: _users(app) == 1)
         bridge.load_session("web_chat-slow-0003")
         app.run_command(parse("/clear"))
-        await pilot.pause()
+        assert await _settle(pilot, lambda: bool(_question(app)))   # refused after the answer
         await press(pilot, "y")
         assert await _settle(pilot, lambda: any(
             "still opening the chat" in str(n.render()) for n in app.query(EventNote)))

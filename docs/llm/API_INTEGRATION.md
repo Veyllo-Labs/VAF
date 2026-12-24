@@ -469,8 +469,10 @@ result = APIBackendManager.test_connection("anthropic")
 print(f"Connection test: {'✓ Success' if result else '✗ Failed'}")
 
 # Why not: "rejected" (the key), "forbidden" (a 403 that names no model), "no_credit",
-# "rate_limited", "unknown_model", "unreachable", "failed" or "no_backend" (no key stored);
-# "ok" when it answered. A second argument names the model to ask, else the configured one.
+# "rate_limited", "unknown_model", "unreachable", "failed" or "no_backend" (nothing was
+# asked: no key stored, or a proxy address the client cannot use); "ok" when it answered. A second
+# argument names the model to ask, else the configured one; a third is the key to ask with, else
+# the stored one, and is stored nowhere.
 print(APIBackendManager.check_connection("anthropic"))
 ```
 

@@ -44,9 +44,10 @@ provider`. In this order it:
    (`APIBackendManager.check_connection`) for the model the switch leads to, and stored only
    after the answer. A key the provider rejects (401, Google's 400 for a bad key) changes
    nothing: the key stored before and the provider stay. One whose request it refuses with a
-   403 that names no model is stored while the provider stays. A request that failed for another
-   reason says nothing against the key: it is stored, the switch goes on, and the result's `note`
-   says what happened (table below). A stored key is not re-tested;
+   403 that names no model is stored while the provider stays, and so is one with which no request
+   could be made. A request that failed for another reason says nothing against the key: it is
+   stored, the switch goes on, and the result's `note` says what happened (table below). A stored
+   key is not re-tested;
 3. asks the caller once more whether it may write (`before_write`: the attached terminal
    refuses when a reply started during the check), then writes `provider` and
    `api_model_<provider>` under one hold of the config lock;
@@ -57,8 +58,9 @@ Every outcome but the rejected key stores the typed one.
 | What the check of a typed key met | What happens | What a person reads |
 |---|---|---|
 | An answer, also an empty one or reasoning only (the check asks for five tokens) | switched | the confirmation |
-| The provider rejects the key | not stored, not switched | "... did not verify, so it was not saved. A key stored before stays, and the provider was not changed. Check the key and try again." |
+| The provider rejects the key | not stored, not switched | "... did not accept this API key, so it was not saved. The key you had before is still in use. The provider was not changed. Check the key and try again." (the second sentence only when a key was stored) |
 | A 403 that names no model (a region, a limit, an API that is switched off) | not switched | "... was saved, but ... refused the request with it, so the provider was not changed. The reason it gave stands above." |
+| No request could be made (the provider's client cannot be built, for example with a proxy address it cannot use) | not switched | "... was saved but not checked: VAF could not make a request, for example because of a proxy address it cannot use. The provider was not changed." |
 | No connection, a timeout, a server error | switched | "The API key could not be checked: ... could not be reached." |
 | No credit | switched | "... says that the account has no credit left. Messages fail until you add some." |
 | The model is unknown there, or the account may not use it | switched | "... does not offer the model ... for this key. Choose another model." |

@@ -198,7 +198,7 @@ def test_a_failed_key_check_sends_nothing(boot, key_check):  # noqa: F811
     assert _switched(bridge)
     assert Config.get_api_key("anthropic") == stored != KEY
     (note,) = events.of("event_note")
-    assert note[0] == "Provider" and "did not verify" in note[1] and note[2] == "warning"
+    assert note[0] == "Provider" and "did not accept this API key" in note[1] and note[2] == "warning"
     assert Config.get("provider") == "openai" and _saves(boot.service) == []
     assert not any(KEY in str(call) for call in events.calls)
     assert events.of("system_note") == [("Checking the API key ...",)]
@@ -344,8 +344,10 @@ def test_one_switch_at_a_time(boot, key_check):  # noqa: F811
     key_check.during = lambda: go_on.wait(5)
     bridge.apply_provider_change("anthropic", new_key=KEY)
     try:
+        assert _until(lambda: key_check.asked)      # said before it asks, from its own thread
         bridge.apply_provider_change("openai", "gpt-x")
-        assert events.of("system_note") == [("A provider switch is still running.",)]
+        assert events.of("system_note") == [("Checking the API key ...",),
+                                            ("A provider switch is still running.",)]
         assert bridge.command_refusal("model") == "A provider switch is still running."
     finally:
         go_on.set()

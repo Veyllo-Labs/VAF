@@ -24,10 +24,11 @@ The order, and why:
    stored, and neither the key stored before nor the provider changes. When the provider
    refuses the request with this key for a reason of its own (a 403: a region, a limit),
    the key is stored, so nobody types it twice, the provider stays where it was, and the
-   text does not blame the key. A request that failed for another reason (no connection, a
-   rate limit, no credit, an unknown model) says nothing against the key: it is stored, the
-   switch goes on and the result's ``note`` says what happened. Without a typed key nothing
-   is checked: re-testing a stored key would spend a request on every switch.
+   text does not blame the key; the same holds when no request could be made at all. A
+   request that failed for another reason (no connection, a rate limit, no credit, an
+   unknown model) says nothing against the key: it is stored, the switch goes on and the
+   result's ``note`` says what happened. Without a typed key nothing is checked: re-testing
+   a stored key would spend a request on every switch.
 3. ``provider`` and the model are written through ``Config.set`` (so the change
    observers fire) under one hold of the config lock, together with the read that
    names the lane models the new provider resets. The reset itself is
@@ -76,10 +77,18 @@ REFUSALS = ("unknown_provider", "profile_api", "no_key", "key_unavailable", "key
 # What a terminal says before a typed key is checked.
 CHECKING_KEY_NOTE = "Checking the API key ..."
 
-# The verdicts of ``check_key`` after which a typed key is not stored; plain False is one too,
-# and so is a key nothing could be asked with. ``forbidden`` refuses the switch alone. Every
-# other one but ``ok`` becomes the result's ``note``.
-_REJECTED_KEY = (False, "rejected", "no_backend")
+# The verdicts of ``check_key`` after which a typed key is not stored; plain False is one too.
+# After those of ``_KEY_REFUSALS`` it is stored and only the switch is refused. Every other one
+# but ``ok`` becomes the result's ``note``.
+_REJECTED_KEY = (False, "rejected")
+_KEY_REFUSALS = {
+    "forbidden": "The API key for {label} was saved, but {label} refused the request with it, so "
+                 "the provider was not changed. The reason it gave stands above.",
+    # With a typed key nothing about the key can cause it: the client itself could not be made.
+    "no_backend": "The API key for {label} was saved but not checked: VAF could not make a "
+                  "request, for example because of a proxy address it cannot use. The provider "
+                  "was not changed.",
+}
 _KEY_NOTES = {
     "unreachable": "The API key could not be checked: {label} could not be reached.",
     "rate_limited": "The API key could not be checked: {label} takes no more requests right now.",
@@ -176,35 +185,36 @@ def switch_provider(provider: str, model: str = "", *, new_key: str = "",
                 f"Unknown provider '{str(provider or '').strip()}': choose local or one of "
                 f"{', '.join(names)}.", name)
         label = _label(name)
-        verdict = "ok"
-        if typed and verify is not None:
-            # The model the switch leads to, read once: what is asked for and what the note names.
-            asked = (chosen or str(Config.get(f"api_model_{name}", "") or "")
-                     or Config.get_default_model(name))
-            verdict = verify(name, asked, typed)
-            if verdict in _REJECTED_KEY:
-                return _refused("key_unverified",
-                                f"The API key for {label} did not verify, so it was not saved. "
-                                f"A key stored before stays, and the provider was not changed. "
-                                f"Check the key and try again.", name)
-            note = _KEY_NOTES.get(verdict, "").format(label=label, model=asked)
-        if typed:
-            Config.set_api_key(name, typed)
         from vaf.core.api_keys import ApiKeyUnavailable
+        stored = unreadable = ""
         try:
             stored = Config.get_api_key(name)
         except ApiKeyUnavailable as exc:
-            return _refused("key_unavailable",
-                            f"{exc} The provider was not changed.", name)
-        if not stored:
+            unreadable = str(exc)
+        if typed:
+            verdict = "ok"
+            if verify is not None:
+                # The model the switch leads to, read once: what is asked for and what the note
+                # names.
+                asked = (chosen or str(Config.get(f"api_model_{name}", "") or "")
+                         or Config.get_default_model(name))
+                verdict = verify(name, asked, typed)
+                if verdict in _REJECTED_KEY:
+                    return _refused("key_unverified",
+                                    f"{label} did not accept this API key, so it was not saved. "
+                                    + ("The key you had before is still in use. " if stored else "")
+                                    + "The provider was not changed. Check the key and try again.",
+                                    name)
+                note = _KEY_NOTES.get(verdict, "").format(label=label, model=asked)
+            Config.set_api_key(name, typed)
+            if verdict in _KEY_REFUSALS:
+                return _refused("key_unverified", _KEY_REFUSALS[verdict].format(label=label), name)
+        elif unreadable:
+            return _refused("key_unavailable", f"{unreadable} The provider was not changed.", name)
+        elif not stored:
             return _refused("no_key",
                             f"There is no API key for {label}, so the provider was not "
                             f"changed. Add the key in vaf settings first.", name)
-        if verdict == "forbidden":
-            return _refused("key_unverified",
-                            f"The API key for {label} was saved, but {label} refused the "
-                            f"request with it, so the provider was not changed. The reason "
-                            f"it gave stands above.", name)
 
     busy = before_write() if before_write is not None else ""
     if busy:

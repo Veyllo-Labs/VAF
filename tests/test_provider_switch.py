@@ -192,7 +192,7 @@ def test_refusals_write_nothing(stored, keys, monkeypatch, cause, provider, code
 
 
 @pytest.mark.parametrize("current", ["anthropic", "local"])
-@pytest.mark.parametrize("verdict", [False, "rejected", "no_backend"])
+@pytest.mark.parametrize("verdict", [False, "rejected"])
 @pytest.mark.parametrize("before", [{"anthropic": "sk-stored-key-value"}, {}],
                          ids=["a key was stored", "none was"])
 def test_a_rejected_key_changes_nothing(stored, monkeypatch, before, verdict, current):
@@ -208,12 +208,13 @@ def test_a_rejected_key_changes_nothing(stored, monkeypatch, before, verdict, cu
     assert writes == [], "a rejected key reached the store"
     assert stored.raw()["provider"] == current and stored.reloads == []
     assert result.text.replace("Anthropic (Claude)", "Anthropic") == (
-        "The API key for Anthropic did not verify, so it was not saved. A key stored before "
-        "stays, and the provider was not changed. Check the key and try again.")
+        "Anthropic did not accept this API key, so it was not saved. "
+        + ("The key you had before is still in use. " if before else "")
+        + "The provider was not changed. Check the key and try again.")
 
 
 @pytest.mark.parametrize("verdict", ["ok", True, "unreachable", "rate_limited", "failed",
-                                     "no_credit", "unknown_model", "forbidden"])
+                                     "no_credit", "unknown_model", "forbidden", "no_backend"])
 def test_every_other_verdict_stores_the_key(stored, keys, verdict):
     """It says nothing against the key, so nobody types it twice."""
     keys["anthropic"] = "sk-stored-key-value"
@@ -310,6 +311,32 @@ def test_a_refusal_that_is_not_about_the_key_does_not_blame_it(stored, keys):
     assert result.text == (
         "The API key for OpenAI was saved, but OpenAI refused the request with it, so the "
         "provider was not changed. The reason it gave stands above.")
+
+
+def test_a_key_that_could_not_be_checked_is_not_blamed(stored, keys):
+    """No client could be made, so nobody was asked. MUTATION: count it as a rejection; switch all
+    the same - red."""
+    result = provider_switch.switch_provider("openai", new_key="sk-typed-key-value",
+                                             verify=lambda p, m, k: "no_backend")
+    assert (result.code, stored.raw()["provider"]) == ("key_unverified", "local")
+    assert keys == {"openai": "sk-typed-key-value"} and stored.reloads == []
+    assert result.text == (
+        "The API key for OpenAI was saved but not checked: VAF could not make a request, for "
+        "example because of a proxy address it cannot use. The provider was not changed.")
+
+
+@pytest.mark.parametrize("verdict", ["ok", "rejected"])
+def test_a_key_store_that_cannot_be_read_takes_a_typed_key(stored, monkeypatch, verdict):
+    """Typing the key again is what the refusal of an unreadable store asks for. MUTATION: refuse
+    before the typed key was looked at; say that the old key is in use - red."""
+    writes = []
+    monkeypatch.setattr(Config, "get_api_key", classmethod(_unreadable))
+    monkeypatch.setattr(Config, "set_api_key", classmethod(lambda cls, p, k: writes.append(p)))
+    result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
+                                             verify=lambda p, m, k: verdict)
+    assert (result.status, writes) == (("done", ["anthropic"]) if verdict == "ok"
+                                       else ("refused", []))
+    assert "still in use" not in result.text
 
 
 @pytest.mark.parametrize("typed", ["", "sk-typed-key-value"])

@@ -992,7 +992,12 @@ class ServiceBridge(LocalCommands):
             if not same:
                 self._left.clear()          # none of them runs in another process
                 self._chat_deleted = False
-            for chat, turns in was.elsewhere.items() if same else ():
+            left = dict(was.elsewhere) if same else {}
+            if same and gone and (was.mine or seen is not _NOTHING):
+                # The chat on screen was replaced, so it is one of those not on screen now: what
+                # was open there may still write. `_drop_deleted` tells whether it was deleted.
+                left[str(before.id)] = [*was.mine.values(), *(() if seen is _NOTHING else (seen,))]
+            for chat, turns in left.items():
                 self._left.setdefault(chat, set()).update(turns)
             if not self._left:
                 self._cut_off = False

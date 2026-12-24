@@ -172,6 +172,22 @@ def test_a_typed_key_is_asked_with_and_not_stored(provider_server, monkeypatch, 
     assert Config.get_api_key(provider) == (before if kept else typed)
 
 
+# The half-made client of the SDK complains when it is collected.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_client_that_cannot_be_made_is_no_verdict_on_the_key(provider_server, monkeypatch,
+                                                               provider):
+    """A proxy address of a kind the client does not know. MUTATION: take it for a rejected key -
+    red."""
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:1080/")
+    typed, before = "sk-synthetic-typed-0002", Config.get("provider")
+    assert APIBackendManager.check_connection(provider, "", typed) == "no_backend"
+    result = provider_switch.switch_provider(provider, new_key=typed)
+    assert result.status == "refused" and "was saved but not checked" in result.text
+    assert provider_server.seen == 0 and Config.get("provider") == before
+    assert Config.get_api_key(provider) == typed
+
+
 @pytest.mark.parametrize("message, verdict", [
     ("Project `p` does not have access to model `m`", "unknown_model"),
     ("Country, region, or territory not supported", "forbidden"),

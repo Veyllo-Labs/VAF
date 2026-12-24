@@ -149,7 +149,7 @@ def test_a_key_that_fails_to_verify_changes_nothing(monkeypatch):
     rig.apply("anthropic", new_key="sk-typed-key-value")
     assert rig.keys_set == [], "a rejected key replaced the stored one"
     assert "provider" not in rig.written, "an unverified provider was switched to"
-    assert any("did not verify" in m for _, m in rig.notes), rig.notes
+    assert any("did not accept this API key" in m for _, m in rig.notes), rig.notes
     rig.close()
 
 

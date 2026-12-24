@@ -372,7 +372,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   message a second time.
 - `vaf run --session` with a chat that does not exist says in the app that it opened a new one.
 - A typed API key that the provider rejects is now recognised in the terminal app, `vaf run` and
-  `vaf settings`: the provider stays as it was, and VAF says that the key did not verify. When the
+  `vaf settings`: the provider stays as it was, and VAF says that the key was not accepted. When the
   check fails for another reason (no connection, no credit, an unknown model), VAF switches and
   says which one it was. A correct key is no longer refused because the model's short test answer
   was empty.

@@ -185,9 +185,9 @@ Either way there is no second turn implementation:
   Only a key pressed in the window answers, and only once the window has stood there for
   about a second without a key while the app kept up (`QuestionScreen._beat`): a person who was
   typing a message when it opened has not read it, and a held key repeats sooner than that.
-  Until then the row with the keys is dim, and a key pressed too early says so. What counts
-  is when the key was pressed, not when the app got to it. A busy app starts the second
-  anew ten times at most, so a slow machine cannot refuse every key for good. Quitting
+  Until then the row with the keys is dim, and a key pressed too early says so until the row is
+  bright. What counts is when the key was pressed, not when the app got to it. A busy app starts
+  the second anew ten times at most, so a slow machine cannot refuse every key for good. Quitting
   (Ctrl+Q) works at any time. A key and a decision from elsewhere in the same moment: the
   decision holds, and the key is not sent.
 
@@ -583,15 +583,17 @@ stores:
   connection ended while a reply was being written, or its chat was deleted meanwhile (the chat
   list no longer has it) and is no longer on screen, nothing is waited for and the question says
   that the reply may still be writing there. After a reconnect that is said no longer, except when
-  the same process answers and the reply was in a chat not on screen: then until its end comes, or
-  until that chat is opened and nothing runs in it. A chat that was deleted tells neither: its
+  the same process answers and the reply was in a chat not on screen, or in one that is gone and
+  was replaced by a new chat: then until its end comes, or until that chat is opened and nothing
+  runs in it. A chat that was deleted tells neither: its
   warning stays until VAF is restarted, whatever becomes of another reply or of the connection.
-  A deleted chat that is still on screen is waited for; open another one to get `undo` back. Once the start folder itself was deleted, `undo` says so instead
-  of asking. In a git project the note names the commit git went back to, or says that git could
-  not restore everything, with git's reason. In a folder without git it says how many files it
-  wrote, and what it does not restore it names, up to five files with the reason: "Restored 2
-  files. Left alone: `a.json` (a link).". A stored snapshot whose list is damaged or names
-  something VAF never writes restores nothing, and the note says that instead.
+  A deleted chat that is still on screen is waited for; open another one to get `undo` back.
+  Once the start folder itself was deleted, `undo` says so instead of asking. In a git project the
+  note names the commit git went back to, or says that git could not restore everything, with
+  git's reason. In a folder without git it says how many files it wrote, and what it does not
+  restore it names, up to five files with the reason: "Restored 2 files. Left alone: `a.json` (a
+  link).". A stored snapshot whose list is damaged or names something VAF never writes restores
+  nothing, and the note says that instead.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
   note adds "The reply being written is not in it yet." while one runs, and a new chat says
@@ -937,11 +939,11 @@ What it can change is decided by where a key is READ, not by how it looks:
   ...") before it is stored and the provider moves. A key the provider rejects changes
   nothing: the one stored before stays, and so does the provider; the field is closed by
   then, so the key is typed again. One whose request the provider refuses for a reason
-  of its own (a region, a limit) is stored while the provider stays put; the note then does not
-  blame the key. The check asks for the
-  model the switch leads to. A check that failed for another reason (no connection, a
-  rate limit, no credit, an unknown model) says nothing against the key: it is stored, the
-  provider moves, and a note says what happened. The check
+  of its own (a region, a limit) is stored while the provider stays put, and so is one with which
+  no request could be made (a proxy address the client cannot use); the note then does not
+  blame the key. The check asks for the model the switch leads to. A check that failed for
+  another reason (no connection, a rate limit, no credit, an unknown model) says nothing against
+  the key: it is stored, the provider moves, and a note says what happened. The check
   runs on the agent lane, never on the UI thread, and the key value never reaches a
   note, an event or the transcript. The Settings main row reads "AI Provider: LOCAL ·
   llama.cpp" (or "· vLLM") on the local provider.

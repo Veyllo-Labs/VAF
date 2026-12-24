@@ -2304,7 +2304,8 @@ class APIBackendManager:
         - ``no_credit``, ``rate_limited``, ``unknown_model``, ``unreachable`` (no connection, a
           timeout, a 5xx), ``failed`` (anything else): the request failed and says nothing
           against the key;
-        - ``no_backend``: no backend could be built (no key, an unreadable key store).
+        - ``no_backend``: no backend could be built, so nothing was asked (no key, an unreadable
+          key store, a proxy address the client cannot use).
 
         Asked of this provider alone: with failover on, a backup would answer in its place."""
         from vaf.core.completion import is_error_reply

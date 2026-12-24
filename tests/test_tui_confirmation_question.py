@@ -155,8 +155,8 @@ def test_a_decision_from_elsewhere_closes_its_own_window(asked):
 
 def test_a_key_typed_ahead_answers_nothing(asked):
     """A person is typing when the question opens. The keys are dim and none counts until the
-    window stood there for a moment without one; then it arms itself, and shows it. MUTATION: take
-    the first key; do not start the pause again at a key; keep the row dim, or bright - red."""
+    window stood there for a moment without one; then it arms itself, and shows it: "too early" goes
+    with the dim row. MUTATION: take the first key; leave "too early" there; do not start the pause again at a key; keep the row dim, or bright - red."""
     app, service = asked.app, asked.service
 
     async def drive(pilot):
@@ -169,7 +169,7 @@ def test_a_key_typed_ahead_answers_nothing(asked):
         assert app.screen is gate and asked.answers() == []
         assert gate._hint.display and GATE_TOO_SOON in str(gate._hint.render())
         assert await _settle(pilot, lambda: gate._armed_at is not None)     # by itself
-        assert not gate._keys.has_class("-waiting")
+        assert not gate._keys.has_class("-waiting") and not gate._hint.display
         # Typing goes on: a letter that means nothing here comes just before the "y".
         await pilot.press("x", "y")
         assert app.screen is gate and gate._keys.has_class("-waiting")
@@ -431,9 +431,9 @@ def test_a_message_typed_ahead_answers_no_question_that_opens_by_itself(asked):
         question = app.screen
         assert question._keys.has_class("-waiting") and not question._hint.display
         await pilot.press("y", "e", "s", "n", "o", "enter", "escape")
-        assert app.screen is question and answers == []
+        assert app.screen is question and answers == [] and question._hint.display
         assert await _settle(pilot, lambda: question._armed_at is not None)     # by itself
-        assert not question._keys.has_class("-waiting")
+        assert not question._keys.has_class("-waiting") and not question._hint.display
         await pilot.press("y")
         assert await _settle(pilot, lambda: answers == ["yes"])
     _run(app, drive)

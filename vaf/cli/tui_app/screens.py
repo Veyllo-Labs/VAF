@@ -138,6 +138,7 @@ class QuestionScreen(ModalScreen[ScreenResultType]):
         self._beats.stop()
         self._armed_at = _event_clock()
         self._keys.remove_class("-waiting")
+        self._hint.display = False      # it is not too early any more
 
     def on_key(self, event) -> None:
         # Before the key's action: the bindings are asked once the key has bubbled up.

@@ -451,6 +451,10 @@ def _isolated_config_and_kek(tmp_path_factory):
                                ("vaf.core.session", "_manager")):
             mod = sys.modules.get(mod_name)
             existing = getattr(mod, attr, None) if mod else None
+            if existing is not None and not hasattr(existing, "storage_dir"):
+                # Made while a test had a stand-in in place of the class.
+                existing = session_module.SessionManager()
+                setattr(mod, attr, existing)
             if existing is not None:
                 if str(existing.storage_dir) != str(target):
                     existing.storage_dir = target

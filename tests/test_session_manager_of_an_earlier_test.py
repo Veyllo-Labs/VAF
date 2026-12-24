@@ -8,7 +8,9 @@ first test patches the session folder and imports the web server for the first t
 finds the server, and the process's manager, on the suite's scratch store. MEASURED BEFORE:
 tests/test_created_files_persist.py, tests/test_turn_rounds.py or
 tests/test_chat_creation_names_its_owner.py run directly before tests/test_tui_shown_chat.py
-turned one of its tests red. MUTATION: drop `_no_session_manager_of_an_earlier_test` - red.
+turned one of its tests red. The third test is the first to need a manager and has a stand-in for
+the class: tests/test_tui_agent_bridge.py run on its own ended in 23 errors. MUTATION: drop
+`_no_session_manager_of_an_earlier_test`; keep the stand-in - red.
 """
 import os
 import subprocess
@@ -33,6 +35,16 @@ def test_two(tmp_path):
     here = str(session.default_sessions_dir())
     assert str(server.session_mgr.storage_dir) == here
     assert str(session.get_manager().storage_dir) == here
+
+
+def test_three(monkeypatch):
+    session._manager = None
+    monkeypatch.setattr(session, "SessionManager", type("StandIn", (), {}))
+    assert type(session.get_manager()).__name__ == "StandIn"
+
+
+def test_four():
+    assert str(session.get_manager().storage_dir) == str(session.default_sessions_dir())
 '''
 
 
@@ -45,4 +57,4 @@ def test_the_next_test_finds_the_suites_own_store(tmp_path):
         cwd=tmp_path, env={**os.environ, "PYTHONPATH": path}, capture_output=True, text=True,
         encoding="utf-8", errors="replace", timeout=180)
     said = done.stdout[-3000:] + done.stderr[-1000:]
-    assert done.returncode == 0 and "2 passed" in done.stdout, f"exit {done.returncode}\n{said}"
+    assert done.returncode == 0 and "4 passed" in done.stdout, f"exit {done.returncode}\n{said}"

@@ -56,7 +56,7 @@ fail to compile (TS2322, TS2339, TS2322, TS2367), and a read on an undeclared fr
 
 The `view_*` cases do the same for the objects inside a live view: a key VAF does not send, in a
 list's element or in one object (TS2339), an unguarded read of an object that may be null
-(TS18049), a number read as text, a section title that may be null read as text (TS2322) and a
+(TS18049), a number read as text, a count of hits that may be null read as a number (TS2322) and a
 drive kind VAF never sends (TS2367); a list every builder builds is read without a guard.
 
 The `presence_*` cases prove what a trailing `?` in a shape's table does: a drive's `connected`, a
@@ -246,9 +246,9 @@ def _view_cases() -> dict:
         "view_element_wrong_type": (
             of("librarian_state", "(data.entries ?? []).map(e => "
                "{ const s: string = e.sizeBytes; show(s); });"), [2322]),
-        "view_element_null": (
-            of("document_state", "(data.sections ?? []).map(s => "
-               "{ const t: string = s.title; show(t); });"), [2322]),
+        "view_object_null": (
+            of("librarian_state", "if (data.search) "
+               "{ const n: number = data.search.hits; show(n); }"), [2322]),
         "view_element_literal": (
             of("librarian_state", "(data.drives ?? []).map(d => show(d.kind === 'usb'));"),
             [2367]),
@@ -465,10 +465,11 @@ def _render_window(**props) -> str:
 
 @pytest.mark.parametrize("title,shown", [("Intro", "Intro"), (None, "")])
 def test_the_document_window_renders_a_section_without_a_title(title, shown) -> None:
-    """While a section is written, the document window names it in its notice. A plan the model
-    writes may name a section null, and the window then shows empty quotes instead of failing to
-    render. MUTATION: read `escapeHtml(writingSec.title)` without the `?? ''` in
-    SubAgentWindow.tsx - red (TypeError in the render)."""
+    """While a section is written, the document window names it in its notice. VAF sends a text for
+    every title, but a document agent started before an update runs on beside the new page and may
+    still send null; the window then shows empty quotes instead of failing to render. MUTATION:
+    read `escapeHtml(writingSec.title)` without the `?? ''` in SubAgentWindow.tsx - red
+    (TypeError in the render)."""
     html = _render_window(agentKind="document", document={
         "title": "Notes", "format": "docx", "docType": "report", "stage": "Writing 1/1",
         "sections": [{"title": title, "status": "writing", "words": 0, "targetWords": 220}],

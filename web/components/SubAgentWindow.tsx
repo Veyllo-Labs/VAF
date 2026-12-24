@@ -1200,8 +1200,9 @@ export default function SubAgentWindow({
         const docHeaderHtml = buildDocHeaderHtml(document.title || 'Document', docTypeLabel, docMetaLine);
         const filledCount = document.placeholders.filter(p => p.source !== 'open').length;
         const writingSec = document.sections.find(s => s.status === 'writing');
+        // `?? ''`: a document agent still running from before an update may send no title.
         const docNoticeHtml = !isLive ? '' : writingSec
-            ? `<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Writing &quot;${escapeHtml(writingSec.title)}&quot;…</div></div>`
+            ? `<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Writing &quot;${escapeHtml(writingSec.title ?? '')}&quot;…</div></div>`
             : (document.sectionsHtml.length === 0
                 ? '<div class="pending-note"><div class="searching-note"><span class="spin">&#9998;</span>Planning sections…</div></div>'
                 : '');

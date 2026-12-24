@@ -1356,7 +1356,7 @@ def test_the_state_types_are_declared_views() -> None:
     web build reads its keys against the declaration too, and a nested list every builder builds is
     read without a fallback. MUTATIONS: turn CoderViewState back into a plain
     object type - red; type `tasks` as `Array<{ title: string; status: string }>` again - red;
-    give the title of the section being written a fallback - red; write
+    drop the `?? ''` of the section being written - red; write
     `cf.types ?? []` again - red."""
     window = SUBAGENT_WINDOW.read_text(encoding="utf-8")
     blocks = {"subagent_update": _window_type(window, "export type SubAgentWindowProps = {")}
@@ -1378,11 +1378,12 @@ def test_the_state_types_are_declared_views() -> None:
     for kind, block in blocks.items():
         by_hand = re.findall(r"Array<\{[^\n]*", block)
         assert not by_hand, f"SubAgentWindow.tsx types objects of {kind} by hand: {by_hand}"
-    for read in ("escapeHtml(writingSec.title)", "const commits = coder.git.commits;",
+    for read in ("escapeHtml(writingSec.title ?? '')", "const commits = coder.git.commits;",
                  "const cfEntries: FolderRow[] = cf.entries;", "const cfTypes = cf.types;"):
         assert window.count(read) == 1, (
             f"SubAgentWindow.tsx no longer reads `{read}`; a list whose field has no `?` in its "
-            "shape is always there and needs no fallback, nor does a title, which is text")
+            "shape is always there and needs no fallback; the one of the title is for a document "
+            "agent of an older version that still runs")
     page = PAGE.read_text(encoding="utf-8")
     assert "DeclaredView<'learn_state', {" in page
     assert "useState<LearnViewState | null>" in page

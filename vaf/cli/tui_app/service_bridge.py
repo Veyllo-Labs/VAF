@@ -613,7 +613,7 @@ class ServiceBridge(LocalCommands):
         self._told_update = False
         # The turn seen running that a reconnect left open in the chat on screen, by its id; and per
         # chat not on screen the turns that were open when a connection to this process ended, None
-        # for a message the service had not answered (`_undo_warning`, `_settle_left`).
+        # for a message the service had not answered (`_cut_off`, `_settle_left`).
         self._carried: Optional[str] = None
         self._left: Dict[str, set] = {}
         self.events = events
@@ -651,9 +651,11 @@ class ServiceBridge(LocalCommands):
         self._save_lock = threading.Lock()
         self._switching = False
         self._awaited_model = self._downloading = ""
-        # What the question before `undo` adds once nothing says any more when a reply ends:
-        # the connection ended, or its chat was deleted, while it was being written.
-        self._undo_warning = ""
+        # Why the question before `undo` warns (`_undo_warning`): nothing says any more when a
+        # reply ends. The connection ended while one was being written, until none of `_left` can
+        # still write; or its chat was deleted, until another process of the service answers. Two
+        # facts, because the first can end while the second stays.
+        self._cut_off = self._chat_deleted = False
         # Every chat a list has shown: one of them that a later list lacks was deleted.
         self._listed: set = set()
         # The chat switches the service has not answered, in the order they were sent. The
@@ -809,7 +811,7 @@ class ServiceBridge(LocalCommands):
         self._closed = True
         with self._lock:
             if self._unfinished or self._running_seen:
-                self._undo_warning = UNDO_CUT_OFF_NOTE
+                self._cut_off = True
             waits = {chat: dict(turns) for chat, turns in self._unfinished.items()}
             guessed = dict(self._guessed)
             for client, chat in guessed.items():
@@ -989,10 +991,11 @@ class ServiceBridge(LocalCommands):
                 self._running_seen[sid] = seen
             if not same:
                 self._left.clear()          # none of them runs in another process
+                self._chat_deleted = False
             for chat, turns in was.elsewhere.items() if same else ():
                 self._left.setdefault(chat, set()).update(turns)
-            if not self._left and (not same or self._undo_warning == UNDO_CUT_OFF_NOTE):
-                self._undo_warning = ""
+            if not self._left:
+                self._cut_off = False
             elif not active:
                 self._settle_left(sid)
         self._drop_deleted()                # the list of this connection came before
@@ -1233,10 +1236,10 @@ class ServiceBridge(LocalCommands):
             gone = [(sid, list(self._unfinished.get(sid, ()))) for sid in deleted]
             for sid in deleted:
                 self._left.pop(sid, None)
+            self._chat_deleted = self._chat_deleted or bool(deleted)
         for sid, clients in gone:
             for client in clients:
                 self._end_message(sid, client)
-            self._undo_warning = UNDO_DELETED_NOTE
 
     def _forget_view(self, sid: str) -> None:
         with self._lock:
@@ -1478,8 +1481,8 @@ class ServiceBridge(LocalCommands):
         left.clear() if turn is _NOTHING else left.discard(turn)
         if not left:
             del self._left[sid]
-            if not self._left and self._undo_warning == UNDO_CUT_OFF_NOTE:
-                self._undo_warning = ""
+            if not self._left:
+                self._cut_off = False
 
     def _end_turn(self, sid: str, turn: Optional[str], *, dropped: bool = False,
                   left: bool = False) -> bool:
@@ -2254,6 +2257,13 @@ class ServiceBridge(LocalCommands):
             return REPLY_NOTE.format(what=what)
         name = next((r["name"] for r in self._rows if r.get("id") == writing[0]), "")
         return REPLY_ELSEWHERE_NOTE.format(chat=_chat_label(name, writing[0]), what=what)
+
+    @property
+    def _undo_warning(self) -> str:
+        """What the question before `undo` adds: one sentence, of the reason that lasts longer."""
+        if self._chat_deleted:
+            return UNDO_DELETED_NOTE
+        return UNDO_CUT_OFF_NOTE if self._cut_off else ""
 
     def command_question(self, word: str) -> str:
         """What `undo`, `clear` and `restart` do while attached is not what the registry's

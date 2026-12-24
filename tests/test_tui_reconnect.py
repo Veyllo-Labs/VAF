@@ -30,6 +30,7 @@ from vaf.cli.tui_app import service_bridge as sb
 
 ROOT = Path(__file__).resolve().parents[1]
 OTHER = "web_chat-other-0002"
+THIRD = "web_chat-third-0003"
 
 
 def _instance(pid):
@@ -1231,6 +1232,35 @@ def test_a_deleted_chat_cannot_end_the_warning(link, when):
     assert sb.UNDO_DELETED_NOTE in bridge.command_question("undo") and bridge._left == {}
     link.lose()
     assert _until(lambda: len(link.tokens) == count + 2 and not bridge._closed)
+    assert not _undo_warns(link)
+
+
+@pytest.mark.parametrize("where", ["on screen", "in a third chat"])
+def test_the_warning_of_a_deleted_chat_outlasts_another_reply(link, where):
+    """Its reply may still write, whatever becomes of another one: a loss while that one runs, the
+    same process again, the end of that one. Only another process ends it. MUTATION: one state for
+    both reasons, so the loss writes over the deletion - red."""
+    _turns, after = _left_running(link)
+    bridge = link.bridge
+    del after.chats[CHAT]
+    after.push({"type": "session_list", "sessions": after.rows()})
+    assert _until(lambda: sb.UNDO_DELETED_NOTE in bridge.command_question("undo"))
+    assert bridge.submit_turn("something else")
+    assert _until(lambda: after.turns.get(OTHER))
+    turn = after.turns[OTHER][-1]
+    if where == "in a third chat":
+        after.chats[THIRD] = []
+        bridge.load_session(THIRD)
+        assert _until(lambda: bridge.session.id == THIRD)
+    again = link.lose(running=True)
+    assert _until(lambda: len(link.tokens) == 3 and not bridge._closed)
+    assert sb.UNDO_DELETED_NOTE in bridge.command_question("undo")
+    again.push({"type": "message_complete", "sessionId": OTHER, "content": "done",
+                "turnId": turn})
+    assert _until(lambda: turn in bridge._over and not bridge._left and not bridge._unfinished)
+    assert sb.UNDO_DELETED_NOTE in bridge.command_question("undo")
+    link.lose()
+    assert _until(lambda: len(link.tokens) == 4 and not bridge._closed)
     assert not _undo_warns(link)
 
 

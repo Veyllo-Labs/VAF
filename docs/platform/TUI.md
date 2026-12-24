@@ -585,8 +585,8 @@ stores:
   that the reply may still be writing there. After a reconnect that is said no longer, except when
   the same process answers and the reply was in a chat not on screen: then until its end comes, or
   until that chat is opened and nothing runs in it. A chat that was deleted tells neither: its
-  warning stays until VAF is restarted. A deleted chat that is still on screen is waited for; open
-  another one to get `undo` back. Once the start folder itself was deleted, `undo` says so instead
+  warning stays until VAF is restarted, whatever becomes of another reply or of the connection.
+  A deleted chat that is still on screen is waited for; open another one to get `undo` back. Once the start folder itself was deleted, `undo` says so instead
   of asking. In a git project the note names the commit git went back to, or says that git could
   not restore everything, with git's reason. In a folder without git it says how many files it
   wrote, and what it does not restore it names, up to five files with the reason: "Restored 2

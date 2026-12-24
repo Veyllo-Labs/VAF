@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _MARKERS_A_CHILD_LEAVES_BEHIND = (
     "VAF_IN_SUBAGENT_TERMINAL", "VAF_TASK_ID", "VAF_AGENT_TYPE",
     "VAF_SPAWN_MODE", "VAF_PARENT_CWD", "VAF_SESSION_ID", "VAF_ROOM_ID",
-    "VAF_CONVERSATION_ID", "VAF_TERMINAL_TITLE",
+    "VAF_CONVERSATION_ID", "VAF_TERMINAL_TITLE", "VAF_WORK_FOLDER",
 )
 
 
@@ -37,6 +37,13 @@ def test_every_inherited_child_marker_is_scrubbed(monkeypatch):
     import os
     for key in _MARKERS_A_CHILD_LEAVES_BEHIND:
         assert os.environ.get(key) is None, f"{key} survived the birth scrub"
+
+
+def test_the_two_lists_name_the_same_markers():
+    """The list above is written by hand, so a marker added to the module alone was scrubbed by
+    nobody's test: dropped again, the suite stayed green. MUTATION: drop or add a marker in
+    `_SUBAGENT_ENV_MARKERS` - red."""
+    assert set(_SUBAGENT_ENV_MARKERS) == set(_MARKERS_A_CHILD_LEAVES_BEHIND)
 
 
 def test_a_clean_environment_stays_untouched(monkeypatch):

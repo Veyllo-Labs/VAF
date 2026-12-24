@@ -17,6 +17,7 @@ the child works there, while its process runs in the caller's folder.
 """
 import os
 import subprocess as real_subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,8 +67,8 @@ def test_an_explicit_caller_value_wins(monkeypatch, tmp_path):
 
 
 def test_a_declared_folder_crosses_beside_the_callers_cwd(monkeypatch, tmp_path):
-    """MUTATION: put the declared folder into VAF_PARENT_CWD, or leave VAF_WORK_FOLDER out -
-    red."""
+    """MUTATION: put the declared folder into VAF_PARENT_CWD, leave VAF_WORK_FOLDER out, or set
+    it only when a folder is declared (a stale value then reaches the child) - red."""
     import vaf
     project = tmp_path / "project"
     project.mkdir()
@@ -78,8 +79,9 @@ def test_a_declared_folder_crosses_beside_the_callers_cwd(monkeypatch, tmp_path)
                                               "VAF_WORK_FOLDER": "/elsewhere"})
     assert (env["VAF_WORK_FOLDER"], env["VAF_PARENT_CWD"]) == (str(project), str(tmp_path))
     assert given["VAF_WORK_FOLDER"] == "/elsewhere"
-    assert "VAF_WORK_FOLDER" not in _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped"})
     assert "VAF_WORK_FOLDER" not in os.environ
+    monkeypatch.setenv("VAF_WORK_FOLDER", "/stale")
+    assert _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped"})["VAF_WORK_FOLDER"] == ""
 
 
 @pytest.mark.parametrize("parent, caller, carried", [
@@ -171,8 +173,9 @@ def test_the_coder_stays_in_a_project_cwd(monkeypatch, tmp_path):
 def test_a_child_of_a_turn_with_a_folder(monkeypatch, tmp_path):
     """The child's process runs in the caller's folder and the coder works in the turn's. Its
     working memory is the caller's: the chat's, and without a chat the one of the folder both
-    processes run in. MUTATION: read the environment nowhere in `declared_work_folder`, or
+    processes run in. MUTATION: do not take the variable over in `adopt_parent_cwd`, or
     start the child in the turn's folder - red."""
+    from vaf.core import work_folder
     from vaf.core.main_persistence import MainPersistenceManager
     from vaf.tools.coder import CodingAgentTool
     project, service = tmp_path / "project", tmp_path / "service"
@@ -185,11 +188,53 @@ def test_a_child_of_a_turn_with_a_folder(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)                 # where a terminal window starts a child
     monkeypatch.setenv("VAF_PARENT_CWD", str(service))
     monkeypatch.setenv("VAF_WORK_FOLDER", str(project))
+    monkeypatch.setattr(work_folder, "_inherited", "")
     assert Platform.adopt_parent_cwd() is True
     dummy = SimpleNamespace(_generate_project_directory=lambda task, **_: "GENERATED-NEW")
     assert CodingAgentTool._determine_base_dir(dummy, "fix the failing tests") == str(project)
     assert MainPersistenceManager(session_id="web_chat-1").context_dir == chat
     assert MainPersistenceManager().context_dir == folder
+
+
+_ASK = ("import os, vaf; print(vaf.current_work_folder()); "
+        "print(os.environ.get('VAF_WORK_FOLDER', 'not set'))")
+_CHILD = """
+import subprocess, sys
+from vaf.core.platform import Platform
+from vaf.core.processes import agent_env, run_foreground
+from vaf.core.work_folder import current_work_folder
+if sys.argv[1] == "child":
+    Platform.adopt_parent_cwd()
+print(current_work_folder())
+print(run_foreground(sys.argv[2], timeout=60, env=agent_env()).stdout.strip())
+"""
+
+
+def test_the_variable_counts_for_the_child_it_was_meant_for_and_nobody_else(tmp_path):
+    """Real processes. The sub-agent's own works in the turn's folder; a program that a command
+    of it starts after a `cd`, and any VAF process that merely finds the variable in its
+    environment (a shell somebody left behind), work in their own current folder. A name that
+    ends in a blank is kept. MUTATION: read the variable in `declared_work_folder`; leave it in
+    the environment in `adopt_inherited_work_folder`; strip the value - red."""
+    named = "project" if os.name == "nt" else "project "
+    folders = {name: tmp_path / name for name in (named, "other", "service")}
+    for folder in folders.values():
+        folder.mkdir()
+    (tmp_path / "ask.py").write_text(_ASK, encoding="utf-8")
+    cd = "cd /d" if os.name == "nt" else "cd"
+    command = f'{cd} "{folders["other"]}" && "{sys.executable}" "{tmp_path / "ask.py"}"'
+    env = {**os.environ, "VAF_WORK_FOLDER": str(folders[named]),
+           "VAF_PARENT_CWD": str(folders["service"]),
+           "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    seen = {}
+    for kind in ("child", "bystander"):
+        done = real_subprocess.run([sys.executable, "-c", _CHILD, kind, command], text=True,
+                                   cwd=folders["service"], env=env, capture_output=True)
+        assert done.returncode == 0, done.stderr
+        seen[kind] = done.stdout.splitlines()
+    other = os.path.realpath(folders["other"])
+    assert seen["child"] == [str(folders[named]), other, "not set"]
+    assert seen["bystander"][:2] == [os.path.realpath(folders["service"]), other]
 
 
 # ── the verdict must not call an edit a failure ─────────────────────────────────────

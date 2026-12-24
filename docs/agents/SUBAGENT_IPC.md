@@ -54,7 +54,10 @@ spawn site; an explicit `extra_env` value wins), and the sub-agent and workflow 
 adopt it early via `Platform.adopt_parent_cwd()` - a missing directory is a quiet no-op,
 the child then starts in `$HOME` as before. When a folder is declared for the turn
 (`vaf/core/work_folder.py`: VAF's service runs in a folder that belongs to no turn), it goes
-along as `VAF_WORK_FOLDER`, and the child's tools and the coder work there. Two variables and
+along as `VAF_WORK_FOLDER`, and the child's tools and the coder work there. The child takes the
+variable over and off its environment at the same place (`adopt_inherited_work_folder`), and
+nobody else reads it: a command the child runs, and a `vaf run` typed in a shell that holds a
+stale value, work in their own current folder. Two variables and
 not one: the folder the child's process runs in also names the working memory of a run without
 a chat, which stays the caller's. Both are sub-agent markers a main app drops at its start
 (`_SUBAGENT_ENV_MARKERS`). The in-process workflow lane needs neither: it already runs in the

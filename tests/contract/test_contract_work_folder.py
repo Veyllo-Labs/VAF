@@ -66,7 +66,7 @@ def test_the_with_yields_the_folder_and_restores_the_one_before(projects):
     assert vaf.current_work_folder() == os.getcwd()
 
 
-@pytest.mark.parametrize("wrong", ["alpha", "", os.path.join(os.path.abspath(os.sep), "no", "such")])
+@pytest.mark.parametrize("wrong", [None, 7, b"/", "alpha", "", os.path.join(os.path.abspath(os.sep), "no", "such")])
 def test_anything_but_an_existing_absolute_folder_is_refused(projects, wrong):
     with pytest.raises(ValueError):
         with vaf.work_folder(wrong):

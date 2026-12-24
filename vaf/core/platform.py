@@ -658,8 +658,11 @@ class Platform:
         this once, early, so `os.getcwd()` answers the same everywhere - the
         coder's project-root check, VAF.md context, workspace tools. A missing
         or vanished directory is a quiet False: starting in $HOME as before is
-        better than dying before the task is even read.
+        better than dying before the task is even read. The folder of the turn
+        that started it (VAF_WORK_FOLDER) is taken over here as well.
         """
+        from vaf.core.work_folder import adopt_inherited_work_folder
+        adopt_inherited_work_folder()
         target = os.environ.get("VAF_PARENT_CWD", "").strip()
         if not target or not os.path.isdir(target):
             return False
@@ -716,11 +719,10 @@ class Platform:
         _ee.setdefault("VAF_PARENT_CWD", os.getcwd())
         # And a folder declared for this turn (vaf/core/work_folder.py) goes along on its own:
         # the child works in it like the caller, while the folder its process runs in, which
-        # names the working memory of a run without a chat, stays the caller's.
+        # names the working memory of a run without a chat, stays the caller's. Set also when
+        # empty, over a stale value this process inherited.
         from vaf.core.work_folder import WORK_FOLDER_ENV, declared_work_folder
-        _folder = declared_work_folder()
-        if _folder:
-            _ee.setdefault(WORK_FOLDER_ENV, _folder)
+        _ee.setdefault(WORK_FOLDER_ENV, declared_work_folder())
         # A process that refuses local inference by its environment keeps refusing it in the
         # children it opens: a terminal window's shell does not inherit this environment
         # (below), so the variable travels in the per-spawn values. Set, never setdefault:

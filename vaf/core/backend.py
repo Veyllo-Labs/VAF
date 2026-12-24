@@ -240,6 +240,49 @@ def _stop_llama_server(wait: float) -> str:
     return ""
 
 
+def _usable_model_ref(model_name=None) -> tuple:
+    """(model ref, projector): the ref a local llama.cpp start resolves for ``model_name``,
+    else for the configured ``model``; ``projector`` is the configured name it replaced.
+
+    A configured PROJECTOR is not a model, and llama-server dies on it with "unsupported
+    model architecture: 'clip'". The selection surfaces no longer offer one, but a config
+    written before that filter existed would still poison every start, so it counts as
+    "nothing usable configured" and the VRAM default takes its place."""
+    from vaf.core.gpu_detection import recommended_default_model
+    name = (model_name or Config.get("model") or "").strip()
+    if name.lower() == "auto":
+        name = recommended_default_model()
+    if name and not is_selectable_model(_resolve_model_ref(name)[1] or name):
+        return recommended_default_model(), name
+    return name, ""
+
+
+def missing_local_model() -> str:
+    """The model the next local start would download first (a GGUF's file name, a vLLM repo
+    id), or "" when it downloads nothing. For a question before a switch to the local model.
+
+    It walks what ``ensure_model_available`` and ``ServerManager.ensure_model_present`` walk
+    (tests/test_missing_local_model.py compares them) and reads the disk only, no network. It
+    may run nvidia-smi for the default model, so a UI asks it off its own thread."""
+    from vaf.core import inference_profile, local_engine
+    if not inference_profile.local_inference_allowed():
+        return ""
+    if local_engine.is_vllm():
+        from vaf.core import vllm_server
+        repo = local_engine.resolve_vllm_model()
+        known = local_engine.valid_repo_id(repo) and vllm_server.is_installed()
+        return repo if known and not vllm_server.local_snapshot(repo) else ""
+    from vaf.core.gpu_detection import recommended_default_model
+    models_dir = Path(__file__).resolve().parents[2] / "models"
+    for ref in (lambda: _usable_model_ref()[0], recommended_default_model):
+        repo_id, filename = _resolve_model_ref(ref())
+        if filename and (models_dir / filename).is_file():
+            return ""
+        if repo_id and filename:
+            return filename
+    return ""
+
+
 def ensure_model_available(model_name, models_dir) -> str:
     """Resolve a model ref (auto / repo/file / known bare filename) and make sure its GGUF is on disk,
     downloading it from HuggingFace when missing -- then return the local path. THE single model-download
@@ -294,18 +337,10 @@ def ensure_model_available(model_name, models_dir) -> str:
             UI.event("System", "Download complete", style="success")
             return str(local)
 
-    name = (model_name or Config.get("model") or "").strip()
-    if name.lower() == "auto":
-        name = recommended_default_model()
-    # A configured PROJECTOR is not a model, and llama-server dies on it with
-    # "unsupported model architecture: 'clip'". The selection surfaces no
-    # longer offer one, but a config written before that filter existed would
-    # still poison every start - so treat it as "nothing usable configured"
-    # and let the VRAM self-heal below pick a real model, loudly.
-    if name and not is_selectable_model(_resolve_model_ref(name)[1] or name):
-        UI.event("System", f"Configured model '{name}' is a vision projector, not a language "
+    name, projector = _usable_model_ref(model_name)
+    if projector:
+        UI.event("System", f"Configured model '{projector}' is a vision projector, not a language "
                            f"model - falling back to the VRAM-adaptive default.", style="warning")
-        name = recommended_default_model()
 
     # 1) the configured model -- use it if present, else download it when its repo is known
     repo_id, filename = _resolve_model_ref(name)

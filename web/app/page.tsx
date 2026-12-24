@@ -8063,7 +8063,11 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'config_update') {
-                    setConfig(data.config);
+                    // The same configuration again keeps the state: a new object would reset the
+                    // draft of an open Settings and drop what was typed while the answer was on
+                    // its way.
+                    setConfig((prev: any) => (
+                        JSON.stringify(prev) === JSON.stringify(data.config) ? prev : data.config));
                 }
                 else if (data.type === 'config_saved') {
                     // Refetched either way: after a refused save this puts the stored

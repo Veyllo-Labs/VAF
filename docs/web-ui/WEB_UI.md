@@ -710,7 +710,9 @@ A proactive backend message can carry a `kind` tag: `emit_agent_message_append(c
 
 **Settings opens on the stored configuration.** A save sends the whole configuration the page
 holds, so the page asks for it (`get_config`) each time Settings opens: a provider changed in a
-terminal or another window since the page loaded is shown, and the next save keeps it.
+terminal or another window since the page loaded is shown, and the next save keeps it. An answer
+that brings nothing new leaves the open page alone; one that differs replaces the page's values,
+and with them what was typed before it arrived.
 
 Under **Settings → Interface** you can set:
 

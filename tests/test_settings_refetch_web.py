@@ -27,3 +27,13 @@ def test_settings_opens_on_the_stored_configuration():
     guard, send = asking[0].split(".send(", 1)
     assert "isSettingsOpen" in guard and "readyState === WebSocket.OPEN" in guard
     assert "type: 'get_config'" in send
+
+
+def test_the_same_configuration_again_keeps_the_draft():
+    """A new object resets the draft of an open Settings (SettingsModal's effect on `config`).
+    MUTATION: `setConfig(data.config)` for every answer - red."""
+    src = strip_js_comments(_PAGE.read_text(encoding="utf-8"))
+    handler = src.split("data.type === 'config_update'", 1)[1].split("else if", 1)[0]
+    assert re.sub(r"\s+", "", handler).endswith(
+        "setConfig((prev:any)=>(JSON.stringify(prev)===JSON.stringify(data.config)"
+        "?prev:data.config));}")

@@ -38,6 +38,10 @@ ANSWER = "An agent framework is a library that runs a language model in a loop w
 
 
 def main() -> None:
+    # Only the one command this file stands in for. `vaf run` from a terminal would attach to a
+    # running VAF service, whose agent is a real one.
+    if sys.argv[1:2] != ["prompt"]:
+        raise SystemExit("this stand-in answers `vaf prompt` only")
     backend = SB([SB.tool_call("utc_time", {}, text="Let me check. "), ANSWER])
     if "from vaf import CoreAgent" not in inspect.getsource(cli_run._make_cli_agent):
         raise SystemExit("vaf/cli/cmd/run.py no longer builds its agent through "

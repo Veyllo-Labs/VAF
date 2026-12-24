@@ -184,7 +184,7 @@ def test_example_03_runs_against_the_scripted_command(tmp_path, monkeypatch, cap
     command line with a scripted model (the `vaf` command has no offline switch). The
     example runs in this process, its child in the scratch environment of the other
     examples. Popen with a list is used, not a PATH shim: on Windows `Popen(["vaf"])`
-    resolves only `.exe`. MUTATION: in the stand-in, stop binding `Agent` to the scripted
+    resolves only `.exe`. MUTATION: in the stand-in, stop binding `CoreAgent` to the scripted
     model (the child finds no model, the answer is missing); let the example's parser skip
     `tool_start` (the tools line reads none) - red."""
     import runpy
@@ -221,6 +221,18 @@ def test_example_03_runs_against_the_scripted_command(tmp_path, monkeypatch, cap
     assert printed, out[-3000:]
     assert printed.group(1).strip().endswith(answer), out[-3000:]
     assert printed.group(2) == "0", out[-3000:]
+
+
+def test_the_stand_in_answers_the_one_shot_prompt_only(tmp_path):
+    """`vaf run` from a terminal attaches to a running VAF service, whose agent asks a real
+    model: the stand-in refuses everything but `prompt` before the command line starts.
+    MUTATION: drop the refusal - red."""
+    stand_in = ROOT / "tests" / "_scripted_vaf_cli.py"
+    done = subprocess.run([sys.executable, str(stand_in), "run", "hello"], cwd=tmp_path,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                          env=dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
+                                   PYTHONPATH=str(ROOT)))
+    assert done.returncode == 1 and "answers `vaf prompt` only" in done.stderr
 
 
 def test_the_command_line_has_no_scripted_route():

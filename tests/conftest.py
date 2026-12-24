@@ -62,6 +62,12 @@ THE SUITE ALSO NEVER CONNECTS TO VAF'S OWN SERVICE PORTS. In every test that dri
 the push fallback and the terminal heartbeat post to 127.0.0.1:8001; with the app open on
 the same machine, test events reached it. The guard below refuses the ports of
 `scripts/hostile_env.py` in every run; see the comment there.
+
+AND NO TEST HAS A PERSON AT A TERMINAL. pytest gives every test an empty stdin, except under
+`-s`, where the tests and the processes they start had the developer's own terminal: a start of
+VAF then asked it to create an admin account and waited, and `vaf run` attaches to a running
+service when a terminal is there. `pytest_configure` below empties stdin for `-s` too; `--pdb`
+and `--trace` keep it, they need it.
 """
 import pytest
 
@@ -93,6 +99,14 @@ def _exit_handlers_done():
 
 
 _atexit.register(_exit_handlers_done)
+
+
+def pytest_configure(config):
+    if config.option.capture == "no" and not (config.option.usepdb or config.option.trace):
+        import os
+        empty = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(empty, 0)
+        os.close(empty)
 
 
 def pytest_sessionfinish(session, exitstatus):

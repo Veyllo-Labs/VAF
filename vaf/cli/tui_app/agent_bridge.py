@@ -118,11 +118,10 @@ def tool_args_preview(args) -> str:
     return ", ".join(f"{k}={str(v)[:24]}" for k, v in list(args.items())[:3])
 
 
-def show_gate_event(events, evt: dict) -> str:
-    """Show the gate screen for a `gate_required` payload and return the id of the question it
-    shows. One branch for both bridges: the agent's sink event and the service's frame carry
+def show_gate_event(events, evt: dict, chat: str) -> None:
+    """Show the gate screen for a `gate_required` payload of `chat`, with the question it is
+    (chat and id), which its answer names (`answer_gate`). One branch for both bridges: the agent's sink event and the service's frame carry
     the same fields (`vaf/core/confirmation_store.py` builds both)."""
-    gate_id = str(evt.get("gate_id") or "")
     events.presence("waiting", "needs your permission")
     # The arguments were dropped here once: the modal asked the user to approve a tool NAME.
     # The preview is already neutralized and redacted by the gate, and the screen escapes it
@@ -145,8 +144,8 @@ def show_gate_event(events, evt: dict) -> str:
                          offer_standing=offers, trusts_folder=trusts,
                          # Which folder "always" trusts: attached, a question can be of a
                          # browser's turn, which works in another one than this terminal.
-                         folder=str(evt.get("cwd") or "") if offers and trusts else "")
-    return gate_id
+                         folder=str(evt.get("cwd") or "") if offers and trusts else "",
+                         question=(str(chat or ""), str(evt.get("gate_id") or "")))
 
 
 def _write_crash_log():
@@ -172,9 +171,6 @@ class AgentBridge(LocalCommands):
         self.session = session
         self.session_mgr = session_mgr
         self.events = events
-        # The id of the question the gate screen shows (its gate_required event): a
-        # word typed on that screen answers THAT question and no later one.
-        self._shown_gate_id = ""
         # A hand-rolled daemon lane, deliberately NOT a ThreadPoolExecutor:
         # concurrent.futures joins its (non-daemon) workers in an atexit hook,
         # so quitting mid-turn would freeze the closed terminal until the turn
@@ -515,12 +511,11 @@ class AgentBridge(LocalCommands):
                                      str(evt.get("result", "") or ""))
                 self.events.presence("thinking", "")
             elif etype == "gate_required":
-                # Recorded before the screen opens: an answer typed at once names this
-                # question.
-                self._shown_gate_id = str(evt.get("gate_id") or "")
-                show_gate_event(self.events, evt)
+                show_gate_event(self.events, evt,
+                                getattr(self.agent, "current_session_id", None))
             elif etype == "gate_decision":
-                self.events.gate_decision(str(evt.get("decision", "")))
+                self.events.gate_decision(str(evt.get("decision", "")),
+                                          str(evt.get("gate_id") or ""))
             elif etype == "round_start":
                 # A new generation of the turn: its reasoning and text start a bubble of
                 # their own below whatever the previous one left (a re-run without a tool
@@ -536,21 +531,21 @@ class AgentBridge(LocalCommands):
     DECISIONS = {"once": "allow_once", "chat": "allow_chat", "always": "allow_always",
                  "cancel": "cancel"}
 
-    def answer_gate(self, word: str) -> None:
-        """Answer the question the gate screen shows, through `vaf.answer_confirmation`.
+    def answer_gate(self, word: str, question: tuple) -> None:
+        """Answer `question`, the chat and id the gate screen carries, through
+        `vaf.answer_confirmation`.
 
         Runs on its own short thread: the agent lane is the thread BLOCKED in the
         store's wait, and the UI thread must not sleep in the retry loop. The retry
         covers the few microseconds between the sink event that showed the screen
-        and the store opening the question. The id is the one of the screen the
-        word was typed on: when that question is no longer open, nothing is answered.
+        and the store opening the question. When that question is no longer open, nothing is
+        answered.
         """
         decision = self.DECISIONS.get(word, "cancel")
-        gate_id = self._shown_gate_id
+        session_id, gate_id = question
 
         def _resolve():
             from vaf import answer_confirmation
-            session_id = getattr(self.agent, "current_session_id", None)
             for _ in range(40):
                 try:
                     if answer_confirmation(session_id, decision, gate_id=gate_id):

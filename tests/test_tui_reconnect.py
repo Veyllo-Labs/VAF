@@ -840,6 +840,7 @@ def test_a_question_closes_and_comes_again(attached_app, boot):  # noqa: F811
     """Its window closes with the connection; when the service still waits it is asked again, also
     below another overlay. MUTATION: leave the window open; keep the first question in the way of
     the second - red."""
+    from attach_harness import press
     from vaf.cli.tui_app.screens import GateScreen, HelpScreen
     app, service = attached_app.app, attached_app.service
     gate = {"type": "gate_required", "sessionId": CHAT, "gate_id": "g-1", "tool": "host_bash",
@@ -866,7 +867,7 @@ def test_a_question_closes_and_comes_again(attached_app, boot):  # noqa: F811
         app.gate_decided("the connection ended")
         after.push(dict(gate, gate_id="g-3"))
         assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
-        await pilot.press("escape")
+        await press(pilot, "escape")
         assert await _settle(pilot, lambda: any(f["type"] == "gate_response" for f in after.sent))
         assert [f["gate_id"] for f in after.sent if f["type"] == "gate_response"] == ["g-3"]
         assert isinstance(app.screen, HelpScreen)
@@ -982,7 +983,7 @@ def test_nothing_goes_out_before_the_chat_is_open(link):
     assert _until(lambda: "load_session" in after.sent_types())
     assert bridge.submit_turn("hello") is False
     bridge.request_session_list()
-    bridge.answer_gate("once")
+    bridge.answer_gate("once", (CHAT, "g-1"))
     assert after.sent_types() == ["load_session"]
     assert events.of("presence")[-1] == ("connecting", "")
     after.push(after.history(CHAT))

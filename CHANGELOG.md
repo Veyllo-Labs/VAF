@@ -751,6 +751,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- An answer to a confirmation in the terminal app always belongs to the question on the screen.
+  Before, "y" could allow a command of another chat that was never shown, when that chat was
+  opened while a question stood there. The question of a chat you leave now closes and comes back
+  with that chat, and keys you were already typing when a question opens answer nothing.
 - VAF reads `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` (on Windows `LOCALAPPDATA` and
   `APPDATA`) only when they name a folder by its full path. An empty or relative value counts as
   not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to

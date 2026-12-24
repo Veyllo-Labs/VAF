@@ -616,7 +616,6 @@ class ServiceBridge(LocalCommands):
         self._tools_ran = False
         self._streaming = False
         self._tool_starts: Dict[str, str] = {}
-        self._shown_gate_id = ""
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
         # The open request for the tool list, with its timer. The service also sends a list on
@@ -806,10 +805,8 @@ class ServiceBridge(LocalCommands):
             for request in waited:
                 self._cancel_timer(request)
                 self._switch_timed_out(request)
-            if self._shown_gate_id:
-                # The service asks again when the chat is opened, if it still waits.
-                self._shown_gate_id = ""
-                self.events.gate_decision("the connection ended")
+            # The service asks again when the chat is opened, if it still waits.
+            self.events.gate_decision("the connection ended")
         self._forget_requests()
 
     def _forget_requests(self) -> None:
@@ -1690,13 +1687,12 @@ class ServiceBridge(LocalCommands):
 
     def _on_gate(self, frame) -> None:
         from vaf.cli.tui_app.agent_bridge import show_gate_event
-        # Recorded before the screen opens: an answer typed at once names this question.
-        self._shown_gate_id = str(frame.get("gate_id") or "")
         self._seen_running(frame)
-        show_gate_event(self.events, frame)
+        show_gate_event(self.events, frame, str(frame.get("sessionId") or ""))
 
     def _on_gate_decision(self, frame) -> None:
-        self.events.gate_decision(str(frame.get("decision") or ""))
+        self.events.gate_decision(str(frame.get("decision") or ""),
+                                  str(frame.get("gate_id") or ""))
 
     def _on_gate_expired(self, frame) -> None:
         self.events.system_note(GATE_GONE_NOTE)
@@ -1857,11 +1853,12 @@ class ServiceBridge(LocalCommands):
             return False
         return True
 
-    def answer_gate(self, word: str) -> None:
-        """Answer the question the gate screen shows, with its id: a question that is no
-        longer open is answered nothing, and the service says so (`gate_expired`)."""
+    def answer_gate(self, word: str, question: tuple) -> None:
+        """Answer `question`, the chat and id the gate screen carries: one that is no longer
+        open is answered nothing, and the service says so (`gate_expired`)."""
+        chat, gate_id = question
         self._send("gate_response", decision=self.DECISIONS.get(word, "cancel"),
-                   gate_id=self._shown_gate_id, sessionId=str(self.session.id))
+                   gate_id=gate_id, sessionId=chat)
 
     # Each expectation is set BEFORE its frame goes out: the reader may hold the answer
     # before `send` returns.

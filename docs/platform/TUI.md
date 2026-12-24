@@ -179,6 +179,12 @@ Either way there is no second turn implementation:
   when the event's `always_trusts_folder` is false,
   and only "allow once" and "cancel" when `offer_standing` is false (the other
   keys do nothing there). The plain terminal prompt lists the same choices.
+  The window keeps the chat and the id of the question it shows, and an answer names
+  those (`GateScreen.question`). A second question gets a window above the first one, so
+  none is swallowed. A question decided elsewhere closes its own window and no other.
+  Only a key pressed in the window answers. No key counts until none was pressed for half
+  a second while the window stood there, and the window says so: a person who was typing a
+  message when it opened has not read it.
 
 ### Idle cost: only the cells that change are drawn
 
@@ -439,6 +445,10 @@ lists known when it was asked for. A late answer to a switch whose wait ran out 
 never taken for a later new chat (an empty chat opened late was once taken for one, and marked
 for removal as untouched).
 
+A confirmation belongs to its chat: when another chat opens, the window closes without an answer
+and a line says that the question waits there. It comes back when that chat is opened again, as
+long as its turn waits (up to 5 minutes, then the call is cancelled).
+
 The chat on screen is always the one the service sends this terminal: a chat opened, a new chat
 and a message each move the service, and every `history_update` says where it is. When nothing
 newer was asked for and no message was sent since, a chat that opened late is shown with a note
@@ -497,8 +507,8 @@ that the agent works in the service's folder until `vaf restart`.
 **What works.** Typed messages (with their folder and `@path` files, above), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation
 gate with the same choices (it names the folder "always" would trust, which for a question of
-a browser's turn is not this terminal's; its answer names the question's id, and a question
-that is no longer open says so), the narration lines, the context gauge, the sessions panel and
+a browser's turn is not this terminal's; its answer names the question's chat and id, and a
+question that is no longer open says so), the narration lines, the context gauge, the sessions panel and
 `/session` (list, open, new, rename, delete; the chat on screen cannot be deleted),
 standalone messages and wake cards. A round's text arrives whole in every frame; the app is
 fed what it adds, and a frame that does not extend what was shown feeds nothing, so text

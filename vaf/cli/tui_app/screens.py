@@ -19,6 +19,7 @@ pretending.
 import logging
 import os
 import re
+import time
 from contextlib import contextmanager
 
 from textual import events, on
@@ -51,6 +52,11 @@ def fit_line(text, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+# How long no key was pressed before one answers a confirmation (`GateScreen`), in seconds.
+GATE_QUIET_S = 0.5
+GATE_TOO_SOON = "That key came while the question was opening. Read it, then press the key again."
+
+
 class GateScreen(ModalScreen[str]):
     """The confirmation gate as a modal - warning-colored, keyboard-first.
 
@@ -67,6 +73,12 @@ class GateScreen(ModalScreen[str]):
     A question that ignores
     standing answers (`offer_standing` false) offers "once" and "cancel" only,
     and the keys for the other two do nothing there.
+
+    `question`, the chat and the id of the question shown, stays with the window: an answer
+    names those and nothing the bridge learned since. Only a key pressed here answers. A window
+    taken down (`take_down`) answers nothing: the question was decided elsewhere, or its chat
+    left the screen. A key counts once no other was pressed for GATE_QUIET_S while the window
+    stood there: a person who was typing a message when it opened has not read it.
     """
 
     BINDINGS = [
@@ -78,8 +90,13 @@ class GateScreen(ModalScreen[str]):
 
     def __init__(self, tool: str, reason: str, preview: str = "", notes: str = "", *,
                  offer_standing: bool = True, trusts_folder: bool = True,
-                 folder: str = "") -> None:
+                 folder: str = "", question: tuple = ("", "")) -> None:
         super().__init__()
+        self.question = question
+        self._over = False
+        # When the last key came (or the window did), None until it is painted.
+        self._quiet_since = None
+        self._too_soon = True
         self._tool = tool
         self._reason = reason
         self._preview = preview
@@ -111,10 +128,44 @@ class GateScreen(ModalScreen[str]):
                          f"[$text][bold]a[/bold][/] [$vaf-muted]{always}[/]   ")
             keys += "[$text][bold]esc[/bold][/] [$vaf-muted]cancel[/]"
             yield Static(keys, classes="modal-keys")
+            hint = Static(f"[$warning]{GATE_TOO_SOON}[/]", id="gate-too-soon")
+            hint.display = False
+            yield hint
+
+    @property
+    def tool(self) -> str:
+        return self._tool
+
+    def take_down(self) -> None:
+        """Close without an answer: now, or once nothing stands above this window."""
+        self._over = True
+        if self.app.screen is self:         # `dismiss` closes the window on top
+            self.dismiss(None)
+
+    def on_screen_resume(self) -> None:
+        # Opened, or what stood above it is gone.
+        if self._over:
+            self.dismiss(None)
+            return
+        self._quiet_since = None
+        self.call_after_refresh(self._painted)
+
+    def _painted(self) -> None:
+        self._quiet_since = time.monotonic()
+
+    def on_key(self, _event) -> None:
+        # Before the key's action: the bindings are asked once the key has bubbled up.
+        now, since = time.monotonic(), self._quiet_since
+        self._too_soon = since is None or now - since < GATE_QUIET_S
+        if since is not None:
+            self._quiet_since = now
 
     def action_answer(self, result: str) -> None:
-        if not self._offer_standing and result in ("chat", "always"):
-            return                  # not offered here: the key does nothing
+        if self._over or (not self._offer_standing and result in ("chat", "always")):
+            return                  # over, or not offered here: the key does nothing
+        if self._too_soon:
+            self.query_one("#gate-too-soon", Static).display = True
+            return
         self.dismiss(result)
 
 

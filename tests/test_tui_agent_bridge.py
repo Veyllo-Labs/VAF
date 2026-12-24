@@ -54,10 +54,11 @@ class Recorder:
     def tool_end(self, tool, ok, duration, output=""):
         self._rec("tool_end", tool, ok, duration, output)
     def gate_required(self, tool, reason, preview="", notes="", offer_standing=True,
-                      trusts_folder=True, folder=""):
+                      trusts_folder=True, folder="", question=("", "")):
+        self.question = question
         self._rec("gate_required", tool, reason, preview, notes, offer_standing, trusts_folder,
                   folder)
-    def gate_decision(self, decision):       self._rec("gate_decision", decision)
+    def gate_decision(self, decision, gate_id=""): self._rec("gate_decision", decision, gate_id)
     def presence(self, state, detail=""):    self._rec("presence", state)
     def context(self, used, total):          self._rec("context", used, total)
 
@@ -379,7 +380,7 @@ def test_sink_events_dispatch_to_ui_events(quiet_run_module):
                           "args_preview": '{"command": "rm -rf ./x [U+202E]"}',
                           "args_preview_neutralized": 1,
                           "command_categories": ["destructive_removal"]})
-    bridge.on_sink_event({"type": "gate_decision", "decision": "allow_once"})
+    bridge.on_sink_event({"type": "gate_decision", "decision": "allow_once", "gate_id": "g-1"})
     bridge.on_sink_event({"type": "llm_start"})                 # enrichment only
     bridge.on_sink_event({"type": "no_such_event", "x": object()})  # never raises
 
@@ -391,7 +392,7 @@ def test_sink_events_dispatch_to_ui_events(quiet_run_module):
     assert _gate[0] == "run_command" and _gate[1] == "shell access"
     assert "rm -rf ./x" in _gate[2], "the arguments no longer reach the gate screen"
     assert "hidden char" in _gate[3] and "destructive_removal" in _gate[3]
-    assert ("gate_decision", ("allow_once",)) in events.calls
+    assert ("gate_decision", ("allow_once", "g-1")) in events.calls
     assert bridge._tools_ran is True
 
 
@@ -528,7 +529,8 @@ def test_gate_answer_resolves_through_the_web_contract_with_retry(quiet_run_modu
     events = Recorder()
     bridge = AgentBridge(FakeAgent(), FakeSession(), None, events)
     _show(bridge, "g-screen")
-    bridge.answer_gate("always")
+    bridge.agent.current_session_id = "another chat"            # the answer is the question's
+    bridge.answer_gate("always", events.question)
     assert wait_until(lambda: len(attempts) >= 2)      # retried before the question opened
     gate_store.store.open_gate("sess-tui-test", {"type": "gate_required", "gate_id": "g-screen",
                                                  "tool": "host_bash"})
@@ -545,7 +547,7 @@ def test_a_stale_screen_answers_nothing(quiet_run_module, gate_store):
     _show(bridge, "g-old")
     gate_store.store.open_gate("sess-tui-test", {"type": "gate_required", "gate_id": "g-new",
                                                  "tool": "host_bash"})
-    bridge.answer_gate("always")
+    bridge.answer_gate("always", events.question)
     from timing import settle
     settle(2.3)                            # the whole retry window: an absence
     assert gate_store.answered == []

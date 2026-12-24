@@ -218,9 +218,9 @@ class TuiEvents:
     def renderable(self, obj):              self._ui(self._app_call, "add_renderable", obj)
     def tool_start(self, tool, preview):    self._ui(self._app_call, "tool_started", tool, preview)
     def tool_end(self, tool, ok, duration, output=""): self._ui(self._app_call, "tool_ended", tool, ok, duration, output)
-    def gate_required(self, tool, reason, preview="", notes="", offer_standing=True, trusts_folder=True, folder=""):
-        self._ui(self._app_call, "show_gate", tool, reason, preview, notes, offer_standing, trusts_folder, folder)
-    def gate_decision(self, decision):      self._ui(self._app_call, "gate_decided", decision)
+    def gate_required(self, tool, reason, preview="", notes="", offer_standing=True, trusts_folder=True, folder="", question=("", "")):
+        self._ui(self._app_call, "show_gate", tool, reason, preview, notes, offer_standing, trusts_folder, folder, question)
+    def gate_decision(self, decision, gate_id=""): self._ui(self._app_call, "gate_decided", decision, gate_id)
     def presence(self, state, detail=""):   self._ui(self._app_call, "set_presence", state, detail)
     def context(self, used, total):         self._ui(self._app_call, "set_context", used, total)
     def context_status(self, status):       self._ui(self._app_call, "add_context_note", status)
@@ -530,8 +530,8 @@ class VafApp(App):
         self._muted_turn = False
         self._presence_state = "idle"
         self._open_cards: dict = {}
-        self._gate_screen = None
-        self._gate_answered = False
+        # The open confirmation windows, oldest first (`show_gate`).
+        self._gates: list = []
         self._tasks_stop = threading.Event()
         from vaf.cli.autosuggest import create_autosuggest
         self._suggester = create_autosuggest()
@@ -833,6 +833,8 @@ class VafApp(App):
                 # static_text: complete content, no flush ticker - feed/done
                 # against a just-scheduled mount races on_mount.
                 self._mount_scrolled(AgentMessage(when=when, static_text=text))
+        if fresh:
+            self._close_gates_of_other_chats()
 
     def tool_started(self, tool: str, preview: str) -> None:
         card = ToolCard(tool, preview)
@@ -849,41 +851,45 @@ class VafApp(App):
 
     def show_gate(self, tool: str, reason: str, preview: str = "", notes: str = "",
                   offer_standing: bool = True, trusts_folder: bool = True,
-                  folder: str = "") -> None:
-        # One that was decided elsewhere can still stand below another overlay, disarmed.
-        if self._gate_screen is not None and not self._gate_answered:
-            return
+                  folder: str = "", question: tuple = ("", "")) -> None:
+        """Ask the person: one window per question (`GateScreen.question`), a newer one above an
+        older one, so none is swallowed and an answer names the question that was read."""
+        if any(gate.question == question for gate in self._gates):
+            return                      # its chat was opened again, and it is on the screen
         screen = GateScreen(tool, reason, preview, notes, offer_standing=offer_standing,
-                            trusts_folder=trusts_folder, folder=folder)
-        self._gate_screen = screen
-        self._gate_answered = False
+                            trusts_folder=trusts_folder, folder=folder, question=question)
+        self._gates.append(screen)
 
-        def _answered(result) -> None:
-            self._gate_screen = None
-            if self._gate_answered:
-                # Resolved elsewhere (web UI, timeout) while the modal was up -
-                # answering again would cancel a gate that no longer waits.
-                return
-            self._gate_answered = True
-            self._bridge.answer_gate(result or "cancel")
-            self.add_system_note(f"gate: {result or 'cancelled'}")
+        def _answered(word) -> None:
+            if word is None:
+                return                  # taken down: only a key of the person's answers
+            self._gates.remove(screen)
+            self._bridge.answer_gate(word, question)
+            self.add_system_note(f"gate: {word}")
 
         self.push_screen(screen, _answered)
 
-    def gate_decided(self, decision: str) -> None:
-        # Resolved elsewhere (web UI, timeout): take the modal down if it is up.
-        # dismiss() pops the STACK TOP, so only dismiss while the gate modal IS
-        # the top screen - with another overlay above it, leave it; its own
-        # answer path is disarmed via the flag either way.
-        if self._gate_screen is not None:
-            self._gate_answered = True
-            if self.screen is self._gate_screen:
-                screen, self._gate_screen = self._gate_screen, None
-                try:
-                    screen.dismiss(None)
-                except Exception:
-                    pass
+    def _take_gates_down(self, gone) -> list:
+        """Close the windows `gone(gate)` names, without an answer; returns them."""
+        closed = [gate for gate in reversed(self._gates) if gone(gate)]      # the top one first
+        for gate in closed:
+            self._gates.remove(gate)
+            gate.take_down()
+        return closed
+
+    def gate_decided(self, decision: str, gate_id: str = "") -> None:
+        """A question was decided elsewhere (the web UI, the end of its wait): its window closes,
+        and no other one's. Without `gate_id`: every window (the connection ended)."""
+        if self._take_gates_down(lambda gate: gate_id in ("", gate.question[1])):
             self.add_system_note(f"gate: {decision}")
+
+    def _close_gates_of_other_chats(self) -> None:
+        """Another chat is on the screen: a question of the one left is not answered from here.
+        Its turn goes on waiting, and the service asks again when that chat is opened."""
+        shown = str(self._bridge.session.id)
+        for gate in self._take_gates_down(lambda gate: gate.question[0] != shown):
+            self.add_system_note(f"The question about {gate.tool} waits in the chat you left, up "
+                                 "to 5 minutes. Open that chat to answer it.")
 
     # actions ------------------------------------------------------------------------
     def action_palette(self) -> None:

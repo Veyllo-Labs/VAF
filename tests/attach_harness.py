@@ -25,6 +25,9 @@ account that may not change them).
 `successor` is the next connection over the same chats: to the same process, with its queue
 (`running`), or to a new one, whose queue is empty. `store` is the runner's end of a
 turn: the message and its answer go into the chat, stamped now and with the turn's id.
+`ask` opens a confirmation in a chat, which its viewers get at once and a load of the chat brings
+again; `gate_response` answers it (`gate_decision`), or nothing that is open (`gate_expired`);
+`decide` answers it from elsewhere. `press` is a key of a person who has read the question.
 `greeting` is what a `ServiceSocket` keeps of the first frame: which optional fields of `chat`
 the service takes (`chatFields`), none of them with `legacy=True`.
 `Recorder` is an events object that records every call.
@@ -89,6 +92,8 @@ class FakeService:
         self._made = 0
         # What each turn asked.
         self.texts: Dict[str, str] = {}
+        # The open confirmation per chat, as its frame.
+        self.asked: Dict[str, Dict[str, Any]] = {}
         if autoload:
             self._connected(autoload, autoload_messages)
 
@@ -131,6 +136,7 @@ class FakeService:
         after.chats, after.titles, after.texts = self.chats, self.titles, dict(self.texts)
         after.unloadable, after._made = self.unloadable, self._made + 100
         if running:
+            after.asked = self.asked
             after.turns = {sid: list(turns) for sid, turns in self.turns.items()}
             after.running = dict(self.running)
         for name, value in changes.items():
@@ -149,6 +155,19 @@ class FakeService:
         self.running[sid] = turn
         self.end(sid)
         return turn
+
+    def ask(self, sid: str, gate_id: str, **fields: Any) -> None:
+        self.asked[sid] = {"type": "gate_required", "sessionId": sid, "gate_id": gate_id,
+                           "tool": "host_bash", "reason": "runs on the host",
+                           "args_preview": gate_id, **fields}
+        if self.subscribed == sid:
+            self.push(dict(self.asked[sid]))
+
+    def decide(self, sid: str, decision: str = "cancel") -> None:
+        gate = self.asked.pop(sid)
+        if self.subscribed == sid:
+            self.push({"type": "gate_decision", "sessionId": sid, "gate_id": gate["gate_id"],
+                       "decision": decision})
 
     def _turn_id(self) -> str:
         self._made += 1
@@ -247,6 +266,15 @@ class FakeService:
             else:
                 self.subscribed = sid
                 self.push(self.history(sid))
+                if sid in self.asked:
+                    self.push(dict(self.asked[sid]))
+        elif kind == "gate_response":
+            sid = fields.get("sessionId")
+            if self.asked.get(sid, {}).get("gate_id") == fields.get("gate_id"):
+                self.decide(sid, fields.get("decision"))
+            else:
+                self.push({"type": "gate_expired", "sessionId": sid,
+                           "gate_id": fields.get("gate_id")})
         elif kind == "delete_session" and self.hold:
             sid = fields.get("id")
             gone = bool(fields.get("confirmed") or not self.chats.get(sid))
@@ -309,6 +337,15 @@ class FakeService:
 
     def sent_types(self) -> List[str]:
         return [f["type"] for f in self.sent]
+
+
+async def press(pilot, key: str) -> None:
+    """Press `key` on the confirmation on screen, some time after it was painted."""
+    gate = pilot.app.screen
+    while gate._quiet_since is None:
+        await pilot.pause()
+    gate._quiet_since -= 60
+    await pilot.press(key)
 
 
 class Recorder:

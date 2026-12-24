@@ -413,15 +413,16 @@ def test_gate_round_trip(boot):
     i = [c[0] for c in events.calls].index("gate_required")
     assert events.calls[i] == ("gate_required", "host_bash", "runs on the host", "ls",
                                "1 secret(s) redacted")
-    assert events.kwargs[i] == {"offer_standing": False, "trusts_folder": False, "folder": ""}
-    bridge.answer_gate("once")
+    assert events.kwargs[i] == {"offer_standing": False, "trusts_folder": False, "folder": "",
+                                "question": (CHAT, "g-7")}
+    bridge.answer_gate("once", events.kwargs[i]["question"])
     assert boot.service.sent[-1] == {"type": "gate_response", "decision": "allow_once",
                                      "gate_id": "g-7", "sessionId": CHAT}
     boot.service.push({"type": "gate_decision", "sessionId": CHAT, "gate_id": "g-7",
                        "decision": "allow_once"})
     boot.service.push({"type": "gate_expired", "sessionId": CHAT, "gate_id": "g-old"})
     assert _until(lambda: events.of("system_note"))
-    assert events.of("gate_decision") == [("allow_once",)]
+    assert events.of("gate_decision")[0] == ("allow_once", "g-7")
     from vaf.cli.tui_app.service_bridge import GATE_GONE_NOTE
     assert (GATE_GONE_NOTE,) in events.of("system_note")
 
@@ -843,7 +844,9 @@ def test_turn_over_a_real_server(live_service):
             "host_bash", "runs on the host", session_id=sid, timeout=15)), daemon=True)
         asker.start()
         assert _until(lambda: events.of("gate_required"), 10)
-        bridge.answer_gate("once")
+        asked = [k for c, k in zip(events.calls, events.kwargs) if c[0] == "gate_required"][-1]
+        assert asked["question"][0] == sid
+        bridge.answer_gate("once", asked["question"])
         asker.join(10)
         assert box.get("answer") == "allow_once"
         publish("message_complete", {"content": "Hello\n\nDone."}, has("turn_finished"))
@@ -1107,18 +1110,19 @@ def test_the_turn_is_recorded_for_the_chat_it_was_sent_to(boot):
     assert list(bridge._unfinished) == [made.id] and len(bridge._unfinished[made.id]) == 1
 
 
-def test_an_answer_typed_at_once_names_the_question_on_screen(boot):
-    """The gate screen answers from inside its own opening: the id is already recorded.
-    MUTATION: record the id after the screen opened - red."""
+def test_an_answer_names_the_question_and_the_chat_it_was_asked_in(boot):
+    """Whatever chat this terminal has moved to since. MUTATION: send the chat on screen - red."""
     events = Recorder()
     bridge, _ = boot.run(CHAT, events=events)
 
     def _answer_now(*a, **k):
-        bridge.answer_gate("once")
+        bridge.session = SimpleNamespace(id="web_chat-other-0002", name="", messages=[])
+        bridge.answer_gate("once", k["question"])
     events.gate_required = _answer_now
     bridge._on_frame({"type": "gate_required", "sessionId": CHAT, "gate_id": "g-new",
                       "tool": "host_bash", "reason": "r"})
-    assert boot.service.sent[-1]["gate_id"] == "g-new"
+    sent = [f for f in boot.service.sent if f["type"] == "gate_response"]
+    assert [(f["gate_id"], f["sessionId"]) for f in sent] == [("g-new", CHAT)]
 
 
 def test_the_boot_says_which_chat_it_waits_for(boot, capsys):
@@ -1158,21 +1162,21 @@ def test_marks_dense_text_costs_by_its_length():
     assert long <= 40 * short, f"200,000 characters: {long:.4f} s against {short:.4f} s"
 
 
-def test_the_in_process_gate_records_its_id_before_the_screen_opens():
-    """The same order in the in-process bridge. MUTATION: record the id after the screen
-    opened - red."""
+def test_the_in_process_question_carries_its_chat_and_id():
+    """MUTATION: leave out either - red."""
     from vaf.cli.tui_app.agent_bridge import AgentBridge
     events = Recorder()
-    bridge = AgentBridge(SimpleNamespace(), SimpleNamespace(id=CHAT), None, events)
+    bridge = AgentBridge(SimpleNamespace(current_session_id=CHAT), SimpleNamespace(id=CHAT), None,
+                         events)
     seen = []
-    events.gate_required = lambda *a, **k: seen.append(bridge._shown_gate_id)
+    events.gate_required = lambda *a, **k: seen.append(k["question"])
     try:
         bridge.on_sink_event({"type": "gate_required", "gate_id": "g-in", "tool": "t",
                               "reason": "r"})
     finally:
         bridge._queue.put(None)
         bridge._worker.join(5)
-    assert seen == ["g-in"]
+    assert seen == [(CHAT, "g-in")]
 
 
 # ── round 2: answers matched to their requests, a message that did not go out ──────

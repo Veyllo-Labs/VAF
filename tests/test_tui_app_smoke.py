@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from attach_harness import press
 from vaf.cli.tui_app.agent_bridge import AgentBridge
 from vaf.cli.tui_app.app import TuiEvents, VafApp
 from vaf.cli.tui_app.screens import GateScreen, PaletteScreen, SettingsScreen
@@ -165,7 +166,7 @@ def test_gate_overlay_answers_through_the_bridge(smoke_app):
             _ask(bridge, {"type": "gate_required", "tool": "host_bash",
                           "reason": "runs on the host"})
             assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
-            await pilot.press("y")
+            await press(pilot, "y")
             assert await _settle(pilot, lambda: bool(resolved))
             assert resolved[0] == ("sess-smoke-1", "allow_once")
 
@@ -1551,11 +1552,11 @@ def test_a_forced_question_offers_only_once_and_cancel(smoke_app):
                           "always_trusts_folder": False})
             assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
             assert app.screen._offer_standing is False and app.screen._trusts_folder is False
-            await pilot.press("a")
+            await press(pilot, "a")
             await pilot.pause()
             assert isinstance(app.screen, GateScreen), "'always' answered a forced question"
             assert not resolved
-            await pilot.press("y")
+            await press(pilot, "y")
             assert await _settle(pilot, lambda: bool(resolved))
             assert resolved[0] == ("sess-smoke-1", "allow_once")
 

@@ -1020,6 +1020,9 @@ Two semantics worth knowing before you grant anything:
 
 ## Build your own UI
 
+For a page in the browser, read [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md) instead: it is one page
+and needs no Python. This section is about an interface in Python.
+
 VAF is the backend; the interface can be yours. Everything a chat window needs is on the
 facade, and VAF's own web interface gets its tool cards, its context gauge and its
 confirmations through the same names. What each part of a UI uses:
@@ -1076,25 +1079,13 @@ Four things to know, stated plainly:
 - **A Ctrl+C is yours.** An embedded agent installs no signal handler, so a Ctrl+C while
   `run()` is going in your main thread leaves `run()` as a `KeyboardInterrupt`. Catch it and
   go on: the next `run()` works, and VAF's task queue keeps answering your other threads.
-- **A browser UI over VAF's own web server is the other lane.** VAF's web server serves the
-  web interface itself, from a folder of built files (a pip install carries VAF's own, built;
-  a source checkout builds it), and `vaf server ui set <folder>` makes
-  it serve a folder you built yourself instead: on VAF's own address, behind VAF's sign-in
-  ([WEB_UI.md](web-ui/WEB_UI.md#serving-your-own-web-interface)). Your pages then talk to the
-  agent through the WebSocket `/ws`, which is versioned (its message types and the version
-  rule are in [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types)), and
-  through the HTTP routes under `/api`, which are recorded and checked by the tests (every
-  change is listed in the changelog) but not versioned yet: a route can change in a release
-  of its own (named boundary). A browser UI served from another origin is not supported: the
-  backend admits no foreign origin with the sign-in cookie. A program that is not a browser
-  speaks the same `/ws` with a token for programs (Settings, Account, or `vaf users token`) in
-  `?token=` or in the `vaf_token` cookie, and checks the first frame, `auth_state`, for
-  `authenticated` and the `protocolVersion` it was built for; VAF's own terminal app is such a
-  client while the service runs (`vaf run`, `vaf/harness/ws_client.py`, with a token of its own that
-  it keeps in memory and sends to the service on this machine as the cookie, never in an
-  address). VAF's terminal printer is a
-  listener only where VAF's own lanes load it: an agent you build loads no `vaf.cli`, so
-  nothing of VAF prints on your stdout (the end of the events section).
+- **A web page is the other way, and needs no Python.** VAF's web server serves a folder of yours in
+  place of its own interface, behind VAF's sign-in, and the page talks to the agent over the
+  versioned WebSocket `/ws`: [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md). The HTTP routes under
+  `/api` are recorded and checked by the tests, but not versioned yet (named boundary). A program
+  that is not a browser speaks the same `/ws` with a token for programs (`vaf users token`), as
+  VAF's own terminal app does (`vaf/harness/ws_client.py`). VAF's terminal printer listens only in
+  VAF's own lanes: an agent you build prints nothing on your stdout.
 
 ---
 

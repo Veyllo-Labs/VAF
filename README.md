@@ -34,6 +34,7 @@ Pick your path:
 |---|---|
 | **Run VAF** as a desktop app, server, or terminal | [Installation](#installation) below |
 | **Build on VAF** as a library (embed the agent in your app) | [docs/EMBEDDING.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/EMBEDDING.md) · [docs/ARCHITECTURE.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/ARCHITECTURE.md) |
+| **Build your own web interface** for VAF, in place of ours | [docs/BUILD_YOUR_OWN_UI.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/BUILD_YOUR_OWN_UI.md) · [examples/own_web_ui](https://github.com/Veyllo-Labs/VAF/tree/main/examples/own_web_ui) |
 | **Write a tool** (extend the agent, ship it as a pip package) | [vaf/tools/README.md](https://github.com/Veyllo-Labs/VAF/blob/main/vaf/tools/README.md) · [docs/EMBEDDING.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/EMBEDDING.md) |
 | **Contribute to the engine** (the core agent loop) | [vaf/core/README.md](https://github.com/Veyllo-Labs/VAF/blob/main/vaf/core/README.md) · [docs/ARCHITECTURE.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/ARCHITECTURE.md) |
 

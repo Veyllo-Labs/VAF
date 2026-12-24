@@ -207,7 +207,7 @@ def _tools(vaf):
     return [ReadNote(), MakeFile(), SendNote(), HoldOn()]
 
 
-def _reply(sb, backend: dict):
+def _reply(sb, holder: dict):
     """One step per round, chosen by the person's message and by how many tool results the
     turn already holds."""
     def _asked(request) -> tuple:
@@ -228,6 +228,9 @@ def _reply(sb, backend: dict):
         if first == "nobody":
             return sb.failure("the model is gone")
         if results == 0:
+            # The engine ends a turn after ten tool calls in five seconds, counted over turns: a
+            # script answers in milliseconds, so three quick turns would be a runaway loop.
+            holder["agent"]._tool_exec_times = []
             if first == "read":
                 return sb.tool_call("read_note", {"title": "Tea"},
                                     text="<think>Look it up.</think>Let me read it. ")
@@ -241,7 +244,7 @@ def _reply(sb, backend: dict):
             return sb.tool_call("send_note", {"text": "<b>hello</b>"}, text="I will send it. ")
         if first == "twice" and results < 2:
             if results:
-                backend["it"]._calls -= 1           # the next call gets the id of the last one
+                holder["backend"]._calls -= 1           # the next call gets the id of the last one
             return sb.tool_call("read_note", {"title": ("One", "Two")[results]})
         return f"Answer to: {said}"
 
@@ -279,8 +282,8 @@ def main() -> None:
 
     def _agent(*args, **kwargs):
         holder: dict = {}
-        holder["it"] = vaf.ScriptedBackend(_reply(vaf.ScriptedBackend, holder))
-        agent = Agent(*args, backend=holder["it"], **kwargs)
+        holder["backend"] = vaf.ScriptedBackend(_reply(vaf.ScriptedBackend, holder))
+        agent = holder["agent"] = Agent(*args, backend=holder["backend"], **kwargs)
         for tool in _tools(vaf):
             agent.tools[tool.name] = tool
         return agent

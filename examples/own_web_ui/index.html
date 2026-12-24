@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 Veyllo GmbH -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Additional permissions and terms under AGPL Section 7: see LICENSING.md -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>My VAF</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <button id="menu" type="button" aria-expanded="false" aria-controls="side">Chats</button>
+  <h1 id="title">My VAF</h1>
+  <button id="signout" type="button">Sign out</button>
+</header>
+<div id="banner" role="alert" hidden><span id="banner-text"></span> <button id="banner-button" type="button"></button></div>
+<nav id="side" aria-label="Chats">
+  <button id="new" type="button">New chat</button>
+  <ul id="chats"></ul>
+</nav>
+<main>
+  <div id="log" tabindex="0" role="region" aria-label="Conversation"></div>
+  <section id="gate" aria-labelledby="gate-title" hidden>
+    <h2 id="gate-title"></h2>
+    <p id="gate-reason"></p>
+    <pre id="gate-args"></pre>
+    <p id="gate-note" class="quiet"></p>
+    <div id="gate-buttons"></div>
+  </section>
+  <form id="composer">
+    <p id="status" role="status"></p>
+    <label for="text">Message</label>
+    <textarea id="text" rows="2"></textarea>
+    <div class="row">
+      <button id="stop" type="button" hidden>Stop</button>
+      <button id="send" type="submit" class="primary">Send</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>

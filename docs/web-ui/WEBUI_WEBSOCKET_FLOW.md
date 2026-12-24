@@ -4,6 +4,10 @@ This document explains how the WebUI connects to the backend over WebSocket, how
 scoping works, and how to debug missing responses. It is intended to prevent regressions
 like "no answers shown in WebUI while CLI works."
 
+If you build a web interface of your own, read [BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md) first: it
+has the messages a chat page needs, with their fields and the rules a page must keep, on one page.
+This document has every message and how VAF's own page handles them.
+
 ## Architecture Overview
 
 ```mermaid
@@ -40,7 +44,7 @@ purpose - so a reader of this document does not have to wonder which rules apply
 | | `/ws` (this document) | `/ws/a2a/{room_id}` |
 |---|---|---|
 | Who connects | a browser, the desktop shell | an agent, possibly not VAF and possibly on another machine |
-| Credential | access token, or the `vaf_token` cookie; a tokenless localhost socket falls back to the local admin so the desktop is not locked out of its own chats | an access token or a single-use join ticket, in the query string. NO fallback: no credential means no connection |
+| Credential | access token, or the `vaf_token` cookie. A socket without either is refused, also from this machine. With Local Network on, an EXPIRED token from this machine counts as the local admin's, so the desktop is not locked out of its own chats | an access token or a single-use join ticket, in the query string. NO fallback: no credential means no connection |
 | Identity storage | `manager.set_connection_user`, the table every ownership check reads | nothing. A room peer is never filed where a browser is looked up |
 | Origin | judged BEFORE the credential by `ForeignOriginGuard`: a handshake whose `Origin` is not VAF's own page (a page on another localhost port gets the cookie too, as the same site) is closed with 4003 before accept, in every mode | the same guard. An agent sends no `Origin` and is not judged; a web page from another origin is refused |
 | On accept | `manager.connect()`: appended to `active_connections`, sent `state_full`, counted by the tray | `websocket.accept()` alone |
@@ -74,7 +78,7 @@ directly and never passes through the proxy at all. **A new socket is tested ove
 ## Connection Sequence (Happy Path)
 
 1. WebUI opens its WebSocket. Any HTTPS page, and an HTTP page on port 80 or with no explicit port in its URL, dials its own origin (`/ws`): it came through a proxy, and the integrated one relays `/ws` itself. Asking the server instead would name the port the proxy bound, which is not the port the browser dialled once a port forward, a NAT or a load balancer sits in between (measured: a page on a forwarded `:18443` dialled `:8443` and never connected). Every other page asks `/api/network/ws-config`, which names the backend's plain local port (`frontend_port()` in `vaf/network/binding.py`): `ws://<host>:8001/ws` when TLS is off, and plain `ws://127.0.0.1:8005/ws` for the local desktop while TLS is on (it loads `http://127.0.0.1:8005`, which the backend serves itself, and cannot use the proxy's self-signed cert). Pinned by `tests/test_ws_config.py`.
-2. Backend sends `auth_state` first, before anything else on that connection (`{authenticated, accountId, username, role, protocolVersion, chatFields}`; `accountId` is the account the ownership checks use: the token's scope, or the local admin's on the tokenless localhost lane; `protocolVersion` is the version of this protocol, see [Version, registry and errors](#version-registry-and-errors); `chatFields` names the optional `chat` fields this connection may use), then `session_list` and then `history_update` (auto-load latest session, marked `autoLoad: true`; the first CONVERSATION of the list, `first_conversation_id`, never the Veyllo App room's row or an agent room's, which name no session) followed by that chat's `live_replay` and, when the chat waits for an answer, its open question (`gate_required`). A page that already shows a chat (a reconnect) ignores the auto-loaded one and sends `load_session` for its own chat.
+2. Backend sends `auth_state` first, before anything else on that connection (`{authenticated, accountId, username, role, protocolVersion, chatFields}`; `accountId` is the account the ownership checks use: the token's scope, or the local admin's for an expired token from this machine; `protocolVersion` is the version of this protocol, see [Version, registry and errors](#version-registry-and-errors); `chatFields` names the optional `chat` fields this connection may use), then `session_list` and then `history_update` (auto-load latest session, marked `autoLoad: true`; the first CONVERSATION of the list, `first_conversation_id`, never the Veyllo App room's row or an agent room's, which name no session) followed by that chat's `live_replay` and, when the chat waits for an answer, its open question (`gate_required`). A page that already shows a chat (a reconnect) ignores the auto-loaded one and sends `load_session` for its own chat.
 3. Frontend sets `currentSessionId` and starts sending `chat` messages with session ID.
 4. Backend queues the task with metadata (`origin_channel`, `task_class`, `enqueue_session_id`).
 5. Headless agent processes and streams `agent_message_update`.
@@ -178,7 +182,8 @@ so it never routed to `/login` and retried forever - and with no client ever con
 tray's idle check shut the whole Docker stack down (live incident 2026-08-26, twice within
 twenty minutes). An expired token from the machine itself is that machine's own former
 login, so it now falls through with no user context and the localhost local-admin floor
-further down decides, exactly as a tokenless localhost socket already did. A malformed or
+further down decides. That is the only way there: a socket without a token is refused before,
+from this machine too (measured: HTTP 403 at the handshake). A malformed or
 forged token (`InvalidTokenError`) stays a hard reject from every origin, and non-localhost
 clients keep the strict behaviour: expiry means log in again.
 

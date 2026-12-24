@@ -5895,8 +5895,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
     try:
         # The connection says who it is, in its very first frame (`auth_state`): the account
-        # the ownership checks use (the token's scope, the local admin's on the tokenless
-        # localhost lane). A page that reconnects compares it with the account of its first
+        # the ownership checks use (the token's scope, the local admin's for an expired token
+        # from this machine). A page that reconnects compares it with the account of its first
         # connect and reloads when it differs, so nothing of one account's chats stays on
         # screen for another (web/lib/socketAccount.ts).
         _account_id = ((user_context.get("user_scope_id") or user_context.get("user_id"))

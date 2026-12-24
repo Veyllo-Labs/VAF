@@ -4,13 +4,19 @@
 """A web interface of one's own against a whole VAF (tests/_own_ui_world.py: the real server,
 the real runner, a scripted model).
 
-This is a chat page's connection without a page: it sends what a page sends and reads
+The first half is a chat page's connection without a page: it sends what a page sends and reads
 every frame that comes back against the tables docs/BUILD_YOUR_OWN_UI.md is written from
 (`CHAT_FRAME_FIELD_TYPES` and `PAYLOAD_FIELD_TYPES` in vaf/harness/ws_protocol.py). That run is
 what ties the tables to the code: no field undeclared, no value of another type, no declared
 field that nothing sends.
+
+The second half shows examples/own_web_ui, unchanged, in a headless browser against the same
+kind of world. It skips where Playwright's Chromium is missing.
 """
+import re
+import shutil
 import time
+from pathlib import Path
 
 import pytest
 
@@ -175,6 +181,7 @@ def test_the_builders_of_the_other_fields_keep_the_tables(monkeypatch, tmp_path)
     `kind` in `emit_agent_message_append` - red."""
     import vaf
     from vaf.core import agent_events
+    from vaf.harness import web_interface
     from vaf.harness.web_interface import WebInterfaceManager
     from vaf.harness.ws_protocol import error_frame
     manager = object.__new__(WebInterfaceManager)
@@ -190,6 +197,7 @@ def test_the_builders_of_the_other_fields_keep_the_tables(monkeypatch, tmp_path)
             sent.append({"type": event.type, **event.data})
 
     monkeypatch.setattr(agent_events, "_keep_record", lambda *_a, **_k: None)
+    monkeypatch.setattr(web_interface, "post", lambda *_a, **_k: None)      # no server here
     vaf.add_event_listener(_hear)
     try:
         vaf.announce_file("web-1", str(shot), purpose="check")
@@ -199,3 +207,289 @@ def test_the_builders_of_the_other_fields_keep_the_tables(monkeypatch, tmp_path)
         assert undeclared_keys(frame) == [] and conformance_problems(frame) == [], frame
     met = {(frame["type"], key) for frame in sent for key in frame}
     assert set(NOT_IN_A_PLAIN_CHAT) - met == {("gate_required", "command_categories")}
+
+
+
+# ── the example in a browser ──────────────────────────────────────────────────────────
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "own_web_ui"
+# VAF's own sign-in page is a build this run does not have, so the folder brings a small one: the
+# same requests, and the same way back to `/`. The real one beside a folder without any is in
+# tests/test_ui_bundle.py.
+LOGIN = """<!DOCTYPE html><title>Sign in</title><form><input id="name"><input id="password">
+<button>Sign in</button></form><script>
+document.querySelector("form").onsubmit = async (event) => {
+  event.preventDefault();
+  const value = (id) => document.getElementById(id).value;
+  const answer = await fetch("/api/auth/login", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({username: value("name"), password: value("password")})});
+  if (answer.ok) location.replace("/");
+};
+</script>"""
+
+
+@pytest.fixture(scope="module")
+def shown_world(tmp_path_factory):
+    base = tmp_path_factory.mktemp("own-ui-shown")
+    folder = base / "interface"
+    shutil.copytree(EXAMPLE, folder)
+    (folder / "login.html").write_text(LOGIN, encoding="utf-8")
+    with World(base, folder) as running:
+        yield running
+
+
+@pytest.fixture(scope="module")
+def chromium():
+    playwright = pytest.importorskip("playwright.sync_api", exc_type=ImportError)
+    from test_live_view_web import _launch_chromium
+    with playwright.sync_playwright() as pw:
+        browser = _launch_chromium(pw)
+        yield browser
+        browser.close()
+
+
+class Page:
+    """The example in a tab of its own, signed in; a script error or a console error fails."""
+
+    def __init__(self, chromium, world, **options):
+        self.world, self.errors = world, []
+        self.context = chromium.new_context(**options)
+        self.tab = self.context.new_page()
+        self.tab.set_default_timeout(WAIT_S * 1000)
+        self.tab.on("pageerror", lambda error: self.errors.append(str(error)))
+        self.tab.goto(world.base + "/")
+        assert self.tab.url.endswith("/login"), "a page without a sign-in was shown"
+        self.tab.fill("#name", "alice")
+        self.tab.fill("#password", world.users["alice"])
+        self.tab.click("button")
+        self.status("Ready")
+
+    def status(self, words):
+        self.tab.wait_for_function(
+            "words => document.getElementById('status')?.textContent === words", arg=words)
+
+    def say(self, text):
+        self.tab.fill("#text", text)
+        self.tab.keyboard.press("Enter")
+
+    def ask(self, text):
+        self.say(text)
+        self.tab.wait_for_function(
+            "text => [...document.querySelectorAll('.entry.agent .words')].some(e => e.textContent === text)",
+            arg=f"Answer to: {text}")
+        self.status("Ready")
+
+    def texts(self, selector):
+        return [text.strip() for text in self.tab.locator(selector).all_text_contents()]
+
+    def cards(self):
+        """(tool, state, input, output) of every card on screen."""
+        return self.tab.evaluate(
+            "() => [...document.querySelectorAll('.card')].map(c => [c.querySelector('code').textContent,"
+            " c.dataset.state, c.querySelector('.input').textContent, c.querySelector('.output').textContent])")
+
+    def new_chat_on_a_phone(self):
+        assert not self.tab.locator("#side").is_visible()
+        self.tab.click("#menu")
+        self.new_chat()
+        assert not self.tab.locator("#side").is_visible()
+
+    def new_chat(self):
+        before = self.tab.locator("#chats button").count()
+        self.tab.click("#new")
+        self.tab.wait_for_function(
+            "n => document.querySelectorAll('#chats button').length > n", arg=before)
+        self.tab.locator("#log .note").first.wait_for()
+        self.status("Ready")
+
+
+@pytest.fixture
+def page(chromium, shown_world):
+    opened = Page(chromium, shown_world)
+    opened.new_chat()
+    yield opened
+    opened.context.close()
+    assert opened.errors == []
+
+
+def test_the_example_streams_shows_tools_and_keeps_them_over_a_reload(page):
+    """A message and its answer once each, the reasoning folded away, a card per tool call also
+    when two calls share an id, a link to a file that opens, and the same view after a reload.
+    MUTATIONS: append text in `agent_message_update`; find a card by its id for good - red."""
+    page.ask("hello there")
+    page.ask("read it")
+    page.ask("twice")
+    page.ask("file")
+    assert page.texts(".entry.you .words") == ["hello there", "read it", "twice", "file"]
+    answers = ["Answer to: hello there", "Let me read it.", "Answer to: read it",
+               "Answer to: twice", "Answer to: file"]
+    assert page.texts(".entry.agent .body > .words") == answers
+    assert page.texts(".entry.agent details .words") == ["Look it up."]
+    cards = [["read_note", "done", '{"title": "Tea"}', "The note Tea: buy tea"],
+             ["read_note", "done", '{"title": "One"}', "The note One: buy tea"],
+             ["read_note", "done", '{"title": "Two"}', "The note Two: buy tea"],
+             ["make_file", "done", "{}", "made"]]
+    assert page.cards() == cards
+    # The same turn told once more without a round, as some lanes end: the last block, no new one.
+    page.tab.evaluate("""() => receive({type: 'agent_message_update', role: 'assistant',
+        sessionId: current, turnId: lastTurn, content: 'Answer to: file'})""")
+    assert page.texts(".entry.agent .body > .words") == answers
+    link = page.tab.locator(".file a")
+    assert link.text_content() == "tea list.txt" and "tea%20list.txt" in link.get_attribute("href")
+    page.tab.reload()
+    page.status("Ready")
+    assert page.texts(".entry.you .words") == ["hello there", "read it", "twice", "file"]
+    assert page.texts(".entry.agent .body > .words") == answers
+    # The store keeps one result per call id, so of the two calls that shared one the first is left.
+    del cards[2]
+    assert [[c[0], c[1], c[3]] for c in page.cards()] == [[c[0], c[1], c[3]] for c in cards]
+    assert page.texts(".file a") == ["tea list.txt"]
+
+
+def test_the_example_asks_before_a_tool_runs(page):
+    """The question is text, never markup; it is there again after a reload, one answer closes
+    it, and "No" does not run the tool. MUTATIONS: no `gate_required`; send `decision` without
+    `gate_id`; write the preview with innerHTML - red."""
+    page.say("ask me")
+    page.tab.locator("#gate").wait_for()
+    page.status("The agent waits for your answer")
+    assert page.tab.text_content("#gate-title") == "May the agent use send_note?"
+    assert page.tab.text_content("#gate-args") == '{"text": "<b>hello</b>"}'
+    assert page.texts("#gate-buttons button") == ["Only this time", "In this chat", "Always", "No"]
+    page.tab.reload()
+    page.tab.locator("#gate").wait_for()
+    page.tab.get_by_role("button", name="Only this time").click()
+    page.status("Ready")
+    assert not page.tab.locator("#gate").is_visible()
+    assert page.cards()[-1] == ["send_note", "done", '{"text": "<b>hello</b>"}', "sent: <b>hello</b>"]
+    page.say("ask again")
+    page.tab.locator("#gate").wait_for()
+    page.tab.get_by_role("button", name="No", exact=True).click()
+    page.status("Ready")
+    assert page.cards()[-1][:2] == ["send_note", "failed"]
+
+
+def test_the_example_stops_and_says_what_is_unknown(page):
+    """Stop is heard, the turn ends with its own message, and the abandoned tool is neither done
+    nor failed. MUTATION: take `generation_stopped` for the end - red."""
+    page.say("hold on")
+    page.tab.locator(".card[data-state=running]").wait_for()
+    page.status("The agent is working")
+    assert not page.tab.locator("#stop").is_disabled()
+    page.tab.evaluate(
+        "() => { window.stops = []; new MutationObserver(() => window.stops.push("
+        "document.getElementById('status').textContent + '|' + document.querySelector('.card').dataset.state))"
+        ".observe(document.getElementById('status'), {childList: true}); }")
+    page.tab.click("#stop")
+    page.status("Ready")
+    assert page.tab.evaluate("window.stops") == ["Stopping|running", "Ready|outcome unknown"]
+    assert not page.tab.locator("#stop").is_visible()
+    page.ask("and now")
+
+
+def test_the_example_comes_back_to_its_own_chat(page):
+    """After a lost connection the page connects by itself and stays on the chat it showed,
+    though the server opens the newest one, and shows what was said there meanwhile. A turn that
+    ends in another chat marks that chat. MUTATIONS: follow `autoLoad`; do not load the chat
+    again; no mark at `message_complete` - red."""
+    page.ask("first chat")
+    title_row = "#chats button[aria-current]"
+    page.new_chat()
+    assert page.texts(".entry") == []
+    page.ask("second chat")
+    page.tab.locator("#chats button").nth(1).click()
+    page.tab.locator(".entry.you", has_text="first chat").wait_for()
+    page.status("Ready")
+    assert page.tab.locator(title_row).count() == 1
+    page.tab.evaluate("() => { window.same = true; }")
+    page.tab.route("**/api/auth/me", lambda route: route.abort())
+    page.world.drop()
+    page.tab.locator("#banner").wait_for()
+    page.status("Not connected")
+    other = Client(page.world)                      # the same account, in another window
+    rows = other.socket.send("get_sessions") or other.until("session_list")[-1]["sessions"]
+    second = other.chat                             # the newest: the server's pick
+    other.chat = rows[1]["id"]
+    other.turn("said meanwhile")
+    other.chat = second
+    other.turn("and here")                          # the server's pick is the other chat again
+    page.tab.unroute("**/api/auth/me")
+    page.tab.get_by_role("button", name="Try now").click()
+    page.tab.locator(".entry.you", has_text="said meanwhile").wait_for()
+    page.status("Ready")
+    assert page.tab.evaluate("window.same") is True, "the page was loaded again"
+    assert not page.tab.locator("#banner").is_visible()
+    page.ask("still here")
+    assert page.texts(".entry.you .words") == ["first chat", "said meanwhile", "still here"]
+    other.turn("and here again")
+    other.close()
+    page.tab.locator("#chats button", has_text="(new)").wait_for()
+    assert page.tab.locator("#chats button[aria-current]", has_text="(new)").count() == 0
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_the_example_fits_a_phone_in_both_colour_schemes(chromium, shown_world, scheme):
+    """360 px wide: nothing scrolls sideways with a long word, a tool card and a question open,
+    the chat list opens and closes, and the text keeps a contrast of 4.5 on its ground.
+    MUTATIONS: drop `overflow-wrap` from the words; one palette for both schemes - red."""
+    page = Page(chromium, shown_world, viewport={"width": 360, "height": 740}, color_scheme=scheme)
+    try:
+        page.new_chat_on_a_phone()
+        page.say("ask " + "x" * 200)
+        page.tab.locator("#gate").wait_for()
+        page.tab.locator(".card summary").first.click()
+        wide = page.tab.evaluate(
+            "() => [...document.querySelectorAll('body, #log, #gate, .entry, .card')]"
+            ".filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.id || e.className || e.tagName)")
+        assert wide == [] and page.tab.evaluate("document.documentElement.scrollWidth") == 360
+        for box in page.tab.locator("#gate-buttons button").all():
+            assert box.bounding_box()["height"] >= 40
+        page.tab.get_by_role("button", name="No", exact=True).click()
+        page.status("Ready")
+        for selector in (".entry.you .words", ".entry.agent .words", ".quiet", "#status",
+                         ".state", "#send", ".card pre"):
+            assert _contrast(page.tab, selector) >= 4.5, (scheme, selector)
+        ground = page.tab.evaluate("getComputedStyle(document.body).backgroundColor")
+        assert (sum(int(n) for n in re.findall(r"\d+", ground)[:3]) > 380) is (scheme == "light")
+        assert page.errors == []
+    finally:
+        page.context.close()
+
+
+def _contrast(tab, selector) -> float:
+    """The WCAG contrast of the first element of `selector` with the ground behind it."""
+    colours = tab.locator(selector).first.evaluate(
+        "node => { const text = getComputedStyle(node).color; let e = node, ground;"
+        " do { ground = getComputedStyle(e).backgroundColor; e = e.parentElement; }"
+        " while (e && ground === 'rgba(0, 0, 0, 0)'); return [text, ground]; }")
+
+    def _light(colour):
+        parts = [int(n) / 255 for n in re.findall(r"\d+", colour)[:3]]
+        parts = [p / 12.92 if p <= 0.03928 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    low, high = sorted(_light(c) for c in colours)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_the_example_signs_out_and_refuses_another_version(chromium, shown_world):
+    """Signing out ends at the sign-in page and the page is not reachable any more; a server that
+    speaks another version is not talked to. MUTATIONS: no `POST /api/auth/logout`; ignore
+    `protocolVersion` - red."""
+    page = Page(chromium, shown_world)
+    try:
+        page.tab.click("#signout")
+        page.tab.wait_for_url("**/login")
+        page.tab.goto(shown_world.base + "/")
+        assert page.tab.url.endswith("/login")
+        page.tab.add_init_script(
+            "const real = JSON.parse; JSON.parse = (text) => { const value = real(text);"
+            " if (value && value.type === 'auth_state') value.protocolVersion = 2; return value; };")
+        page.tab.fill("#name", "alice")
+        page.tab.fill("#password", shown_world.users["alice"])
+        page.tab.click("button")
+        page.tab.locator("#banner", has_text="version 2").wait_for()
+        assert page.tab.locator("#send").is_disabled()
+        assert page.errors == []
+    finally:
+        page.context.close()

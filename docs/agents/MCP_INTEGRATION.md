@@ -449,7 +449,8 @@ LLM tool schemas, and the `mcp_` prefix marks it as external at a glance.
 A server's command, address, variable names and error text are shown to administrators only; any
 other account sees its name and state (`mcp_registry.servers_for_display`), and of the address of
 a server it can sign in to the scheme, host and port (`mcp_remote.address_origin`), or nothing when
-the host holds a character no host name has. A failed call names the server and never more of its
+the host holds a character no host name has. Blanks around an address in `mcp_servers.json` are
+ignored. A failed call names the server and never more of its
 address than the host.
 
 Admins can manage servers without editing JSON by hand: **Settings → Advanced → MCP** lists the

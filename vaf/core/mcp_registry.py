@@ -111,6 +111,10 @@ def _load_mcp_manifest() -> Dict[str, Any]:
         return {}
     if not isinstance(data, dict):
         return {}
+    servers = data.get("servers")
+    for cfg in servers.values() if isinstance(servers, dict) else ():
+        if isinstance(cfg, dict) and isinstance(cfg.get("url"), str):
+            cfg["url"] = cfg["url"].strip()     # as Settings does; the file can be hand-written
     try:
         from vaf.core.mcp_secrets import move_manifest_secrets
         if move_manifest_secrets(data):

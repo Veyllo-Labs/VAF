@@ -406,7 +406,10 @@ def address_origin(url: str) -> str:
     """Scheme, host and port of a server's address, for everybody to see: its path can hold a
     key as well. "" for an address no request can be made to, whose parts cannot be told
     apart, or whose host holds a character no host name has (`host;k=<key>`, `host <key>`): the
-    parsers take all of that for the host."""
+    parsers take all of that for the host. httpx makes the request, so its reading decides
+    whether there is one: an address with a blank in front is a path to it, and to `urlsplit` it
+    is not. NAMED BOUNDARY: `https://name:123/rest@host/x` is a valid address of the host `name`,
+    so a mistyped user name can be shown as the host."""
     import ipaddress
     from urllib.parse import urlsplit
 
@@ -416,12 +419,18 @@ def address_origin(url: str) -> str:
         if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
             return ""
         if ":" in parts.hostname:
-            ipaddress.IPv6Address(parts.hostname.replace("%", " "))     # and no zone behind it
+            # A zone is a number here: named ones go with link-local addresses, never fetched.
+            host, _, zone = parts.hostname.partition("%")
+            ipaddress.IPv6Address(host)
+            if zone and not zone.isdigit():
+                return ""
         elif any(c.isspace() or (c.isascii() and not (c.isalnum() or c in "-._"))
                  for c in parts.hostname):
             return ""
         parts.port      # raises for one that is no number
-        httpx.URL(str(url))
+        asked = httpx.URL(str(url))
+        if asked.scheme not in ("http", "https") or not asked.host:
+            return ""
     except (ValueError, httpx.InvalidURL):
         return ""
     return display_url(f"{parts.scheme}://{parts.netloc}")

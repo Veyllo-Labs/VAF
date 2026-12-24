@@ -90,7 +90,7 @@ UNREADABLE = [f"http://h.example:{SECRET}/x", f"u:{SECRET}@host/x", f"{SECRET}/x
               f"//h/{SECRET}", "",
               # All of it is the host, for urllib and for httpx.
               *(f"http://127.0.0.1{sign}{SECRET}/x" for sign in (";k=", ",", " ", "%2F", "=", "&", "|", "\u2003")),
-              f"http://[fe80::1%25{SECRET}]/x"]
+              f"http://[fe80::1%25{SECRET}]/x", f"http://[::1%{SECRET}]/x", f"https:/h/{SECRET}"]
 
 
 @pytest.mark.parametrize("url", UNREADABLE)
@@ -112,12 +112,36 @@ def test_an_address_that_cannot_be_read_is_not_repeated(tmp_path, monkeypatch, u
 @pytest.mark.parametrize("url, shown", [
     ("https://mcp.example.com/s/k", "https://mcp.example.com"),
     ("http://my_box-1.lan:8080/x", "http://my_box-1.lan:8080"), ("http://[::1]:99/x", "http://[::1]:99"),
+    ("http://[::1%1]:99/x", "http://[::1%1]:99"),       # a numbered zone, which can be reached
     ("https://m\u00fcller.example/x", "https://m\u00fcller.example"),
     ("https://\u0e17\u0e35\u0e48.example/x", "https://\u0e17\u0e35\u0e48.example")])
 def test_an_ordinary_host_is_shown(url, shown):
     """MUTATION: letters and digits alone, which leaves the Thai vowel signs out - red."""
     from vaf.core.mcp_remote import address_origin
     assert address_origin(url) == shown
+
+
+@pytest.mark.parametrize("url", [
+    f" https://mcp.example.com/s/{SECRET}/mcp?token={SECRET}", f" https://alice:{SECRET}@mcp.example.com/x",
+    f"\n https://mcp.example.com{SECRET}/x"])
+def test_blanks_around_an_address(tmp_path, monkeypatch, url):
+    """The request library reads one as a path, and its refusal quotes the text. MEASURED BEFORE:
+    the model of a regular account got the whole address with its key. A stored address is read
+    without its blanks, so such a server works; one that comes another way is not repeated.
+    MUTATIONS: ask `urlsplit` alone whether there is a host; load the text as it is stored - red."""
+    from vaf.core.mcp_oauth import sign_in_status
+    from vaf.core.mcp_remote import address_origin
+    cfg = {"transport": "http", "url": url, "auth": "none"}
+    said = reg.call_registered_tool("svc", cfg, "echo", {}, user_scope_id=ALICE)
+    assert said.startswith("Error: MCP server 'svc': its address cannot be read.") and SECRET not in said
+    assert address_origin(url) == ""
+    path = tmp_path / "mcp_servers.json"
+    path.write_text(json.dumps({"servers": {"svc": {**cfg, "url": url + " ", "auth": "oauth"},
+                                            "odd": "text", "none": {"url": None}}}), encoding="utf-8")
+    monkeypatch.setattr(reg, "get_mcp_manifest_path", lambda: path)
+    assert reg.load_mcp_manifest()["servers"]["svc"]["url"] == url.strip()
+    [row] = sign_in_status(ALICE)
+    assert row["url"].startswith("https://mcp.example.com")
 
 
 def test_a_failed_call_names_the_server_and_not_its_address():

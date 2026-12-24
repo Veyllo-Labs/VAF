@@ -74,7 +74,7 @@ directly and never passes through the proxy at all. **A new socket is tested ove
 ## Connection Sequence (Happy Path)
 
 1. WebUI opens its WebSocket. Any HTTPS page, and an HTTP page on port 80 or with no explicit port in its URL, dials its own origin (`/ws`): it came through a proxy, and the integrated one relays `/ws` itself. Asking the server instead would name the port the proxy bound, which is not the port the browser dialled once a port forward, a NAT or a load balancer sits in between (measured: a page on a forwarded `:18443` dialled `:8443` and never connected). Every other page asks `/api/network/ws-config`, which names the backend's plain local port (`frontend_port()` in `vaf/network/binding.py`): `ws://<host>:8001/ws` when TLS is off, and plain `ws://127.0.0.1:8005/ws` for the local desktop while TLS is on (it loads `http://127.0.0.1:8005`, which the backend serves itself, and cannot use the proxy's self-signed cert). Pinned by `tests/test_ws_config.py`.
-2. Backend sends `auth_state` first, before anything else on that connection (`{authenticated, accountId, username, role, protocolVersion}`; `accountId` is the account the ownership checks use: the token's scope, or the local admin's on the tokenless localhost lane; `protocolVersion` is the version of this protocol, see [Version, registry and errors](#version-registry-and-errors)), then `session_list` and then `history_update` (auto-load latest session, marked `autoLoad: true`; the first CONVERSATION of the list, `first_conversation_id`, never the Veyllo App room's row or an agent room's, which name no session) followed by that chat's `live_replay`. A page that already shows a chat (a reconnect) ignores the auto-loaded one and sends `load_session` for its own chat.
+2. Backend sends `auth_state` first, before anything else on that connection (`{authenticated, accountId, username, role, protocolVersion, chatFields}`; `accountId` is the account the ownership checks use: the token's scope, or the local admin's on the tokenless localhost lane; `protocolVersion` is the version of this protocol, see [Version, registry and errors](#version-registry-and-errors); `chatFields` names the optional `chat` fields this connection may use), then `session_list` and then `history_update` (auto-load latest session, marked `autoLoad: true`; the first CONVERSATION of the list, `first_conversation_id`, never the Veyllo App room's row or an agent room's, which name no session) followed by that chat's `live_replay`. A page that already shows a chat (a reconnect) ignores the auto-loaded one and sends `load_session` for its own chat.
 3. Frontend sets `currentSessionId` and starts sending `chat` messages with session ID.
 4. Backend queues the task with metadata (`origin_channel`, `task_class`, `enqueue_session_id`).
 5. Headless agent processes and streams `agent_message_update`.
@@ -119,7 +119,9 @@ and it treats `generation_stopped` as the acknowledgement it is, not the turn's 
 stopped turn's own `message_complete` still follows. It names each message it sends
 (`client_id` on `chat`), learns the turn the message became from `chat_queued`, and ends the
 message with that turn's `message_complete` or `turn_left_queue`, whichever comes first;
-another turn's end ends none of its messages. From a server older than `chat_queued` it takes
+another turn's end ends none of its messages. With each message go the folder the terminal
+was started in and the files the message names (`workFolder` and `atFiles`, when `chatFields`
+in the greeting offers them). From a server older than `chat_queued` it takes
 each `message_complete` for the end of its oldest message. It matches an `access_denied` to its
 request by `command` (the oldest outstanding request of that type), and falls back to the
 oldest-request order only for a frame without one, from a server older than that field.
@@ -1083,6 +1085,16 @@ name the snapshot's digest.
   enrollment and answers `speaker_profile` (`{ profile: null }`). All of these act on the
   connection's own scope, or the local admin's for a connection without an account; the
   payload never names a scope.
+- Two more optional fields of `chat`, for a terminal attached to the service
+  (`vaf run --attach`); neither is stored in the chat, and `content` stays the line as typed:
+
+  | Field | Shape | Meaning |
+  |---|---|---|
+  | `workFolder` | text | the absolute folder the message was typed in. The agent works there for this one turn: relative paths, commands, the coder, the project's `VAF.md`, the folder a confirmation trusts. It is a claim of the client, judged for the connection's account when the turn starts ([USER_ISOLATION.md](../security/USER_ISOLATION.md)); a folder that cannot be used is said in the chat (`new_log`), and the turn runs without it. From another machine it is ignored. |
+  | `atFiles` | `[{ path, content }]` | the texts of the files `content` names as `@path`, by the path as typed. The agent reads them in place of the tokens; one that no token names is dropped, and the server opens no path. |
+
+  A field of the wrong type, or files that would make a message of more than 16,777,216
+  characters, answers `invalid_command` with `command: "chat"`, and nothing is queued.
 - An example `chat` frame, with the optional fields of the Document Editor:
 
   ```json
@@ -1628,10 +1640,14 @@ name the snapshot's digest.
   the PCM stream when `server_endpoint` is true. `voice_call_ended` (no payload) answers
   `voice_call_end`; the web UI does not handle it. `voice_turn_end` (`{ reason: "semantic"
   }`): see **Live call (voice agent)** above. All go to the asking socket.
-- `auth_state` (`{ authenticated, accountId, username, role, protocolVersion }`): the first
+- `auth_state` (`{ authenticated, accountId, username, role, protocolVersion, chatFields }`): the first
   frame of every connection, before anything else; see the connection sequence and
   [Version, registry and errors](#version-registry-and-errors). The page decides the protocol
-  version and the account on it before it applies any other frame.
+  version and the account on it before it applies any other frame. `chatFields` is a list of
+  the optional fields of `chat` this connection may use beyond the page's own: `atFiles`, and
+  `workFolder` for a connection from this machine. A server from before it sends none, and a
+  client then sends neither, because an unknown field is dropped without an answer. The web UI
+  uses neither.
 - `state_full` (`{ data }`, `data` = `{ status, last_message, tasks, system_metrics }`): sent by
   `WebInterfaceManager.connect` right after `auth_state`. It carries no log lines and no chat
   content; the web UI does not handle it.

@@ -1017,6 +1017,31 @@ def _send_chat_wait(session_id: str, payload: dict):
     return manager.broadcast_to_session(session_id, payload)
 
 
+def _chat_fields(cmd: dict, typed: str, *, this_machine: bool) -> "tuple[dict, str]":
+    """``(metadata, "")`` from the optional fields of a `chat` frame that travel with the turn,
+    or ``({}, why not)`` for a malformed one.
+
+    `atFiles`: the texts of the files the message names as ``@path``, for the agent's turn; the
+    message itself is stored as typed. No path of it is opened here. `workFolder`: the folder a
+    terminal's message was typed in. It is a claim of the client, which the runner judges for
+    the account when the turn starts, and it counts only from this machine: another one's
+    folder is not here. `chatFields` in the greeting names what a connection may use."""
+    fields: dict = {}
+    folder, files = cmd.get("workFolder"), cmd.get("atFiles")
+    if folder is not None and not isinstance(folder, str):
+        return {}, "workFolder is the path of a folder, as text"
+    if folder and this_machine:
+        fields["work_folder"] = folder
+    if files is not None:
+        from vaf.core.at_files import check_at_files
+        contents, problem = check_at_files(files, typed)
+        if problem:
+            return {}, problem
+        if contents:
+            fields["at_files"] = contents
+    return fields, ""
+
+
 def _chat_wait_sender(loop, session_id):
     """The `on_wait` of a queued web chat turn: `chat_wait {sessionId, position, more,
     eta_ms, waited_ms}` to the connections subscribed to that chat, after the grace. The
@@ -5876,6 +5901,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             # The /ws protocol's version (vaf/harness/ws_protocol.py): a page built for an
             # older one reloads once to fetch the matching bundle (web/lib/socketAccount.ts).
             "protocolVersion": PROTOCOL_VERSION,
+            # Which optional fields of `chat` this connection may use (_chat_fields).
+            "chatFields": ["atFiles", *(["workFolder"] if is_localhost_client else [])],
         })
         # Store user_scope_id for RAG/task metadata (memory_save, memory search). Fallback to user_id if no scope in token.
         if user_context and (user_context.get("user_scope_id") or user_context.get("user_id")):
@@ -7522,6 +7549,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     typed_content = content if isinstance(content, str) else ""
                     files = cmd.get("files", [])  # List of file objects with {name, data, mimeType}
                     sidebar_docs_payload = cmd.get("sidebarDocuments") or []  # Document Viewer docs to inject into this turn
+                    turn_fields, problem = _chat_fields(cmd, typed_content,
+                                                        this_machine=is_localhost_client)
+                    if problem:
+                        # Before anything of the message is learned, stored or queued.
+                        await websocket.send_json(error_frame("invalid_command", problem,
+                                                              command=type))
+                        continue
 
                     if content or files:
                         tray_context.register_activity()
@@ -7869,6 +7903,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if user_scope_id:
                             metadata["enqueue_user_scope_id"] = str(user_scope_id)
                         metadata["task_class"] = "interactive"
+                        metadata.update(turn_fields)
                         log("WebServer", f"Chat message from user_scope_id={user_scope_id}, username={username}")
                         # Mark user activity for thinking mode (idle detection). Off the event
                         # loop: the record reads the whole message for credentials before it

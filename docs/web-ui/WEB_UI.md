@@ -635,8 +635,9 @@ categories, and the reason. Four answers, sent back as `gate_response`:
   agent started from this chat inherits it (it matters there for `python_exec`, which checks
   it itself; the coder runs `host_bash` without asking anyway).
 - **Always allow** (`allow_always`): stored for this person - the tool everywhere, plus trust
-  for the current folder for every gated tool. The button's tooltip says so. For a tool whose
-  effect is not in a folder (`BaseTool.trusted_dir_grants = False`, the event's
+  for every gated tool in the folder the turn works in: the one a message was typed in, for a
+  terminal attached to the service, else the folder VAF runs in. The button's tooltip says so.
+  For a tool whose effect is not in a folder (`BaseTool.trusted_dir_grants = False`, the event's
   `always_trusts_folder: false`) it stores the tool only, and the tooltip says that instead
   (`gateAllowAlwaysToolHint`).
 - **Cancel**.

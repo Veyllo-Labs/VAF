@@ -180,6 +180,55 @@ def project_dir_refusal(path, *, user_scope_id, user_role=None):
         return "it could not be checked"
 
 
+def claimed_work_folder(path, *, user_scope_id, user_role=None):
+    """``(folder, "")`` when this account may work in ``path``, ``folder`` being its real path,
+    or ``("", why not)``.
+
+    For a folder a message names as the one it was typed in (`vaf.core.work_folder`): a claim
+    of whoever sent the message, so the account decides. Any existing folder the account's
+    file jail lets it write in counts, the home directory included, because a terminal is
+    often opened there; whether a folder may be a PROJECT is `project_dir_refusal`'s question,
+    which the coder and the git tools ask on their own. The path is resolved once and that
+    text is judged and returned, so a link is judged by where it points.
+
+    The account is asked before the disk, so nobody learns from the answer whether another
+    account's folder exists. A name with line breaks, control or direction-changing characters
+    is refused, the claimed one and the one a link leads to, because it is written into the
+    prompt and shown where the person decides about trust.
+    Fail-closed: an error is a refusal. The reason is meant to follow "X cannot be used:".
+
+    NAMED BOUNDARY: not on the public facade. An application names its own folder
+    (`vaf.work_folder`); only VAF's terminal and its runner take one from a message."""
+    try:
+        from vaf.core.path_jail import is_overlong_path, is_remote_path
+        from vaf.core.terminal_text import terminal_text
+
+        def unshowable(name):
+            return len(name.splitlines()) > 1 or "\t" in name or terminal_text(name) != name
+        odd = "its name has characters that cannot be shown"
+        if not isinstance(path, str) or not path.strip():
+            return "", "no folder was named"
+        if is_overlong_path(path):
+            return "", "its path is too long"
+        if unshowable(path):
+            return "", odd
+        if is_remote_path(path):
+            return "", REMOTE_PROJECT_DIR
+        if not os.path.isabs(path):
+            return "", "it is not an absolute path"
+        real = os.path.realpath(path)
+        from vaf.tools.filesystem import jail_allows
+        if not jail_allows(real, user_scope_id=user_scope_id, user_role=user_role, mode="write"):
+            return "", OUTSIDE_ACCOUNT
+        if unshowable(real):
+            return "", odd
+        if not os.path.isdir(real):
+            return "", "it does not exist"
+        return real, ""
+    except Exception:
+        return "", "it could not be checked"
+
+
 def assert_safe_workspace(ws: str) -> None:
     """Raise ValueError unless `ws` may be bound read-write into a jail or container."""
     p = Path(ws).resolve()

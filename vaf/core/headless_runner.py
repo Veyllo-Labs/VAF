@@ -38,6 +38,7 @@ from vaf.core.session import (ASKED_AT_KEY, NOT_SENT_KEY, TURN_ID_KEY, TURN_ROUN
                               turn_context_messages_since_last_user)
 from vaf.core.tray_context import TrayContext
 from vaf.core import agent_events
+from vaf.core.at_files import inline_at_files
 from vaf.core.narration import narrate, narrate_failed_turn
 from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
@@ -1680,6 +1681,27 @@ def _front_office_contact_record(task, meta):
     return dict(contact) if isinstance(contact, dict) else None
 
 
+def _typed_in_folder(task, meta, *, by_a_person: bool) -> "tuple[str, str]":
+    """``(folder, "")`` for a message typed in a terminal's folder, ``("", sentence)`` when that
+    folder cannot be used, ``("", "")`` for every other turn.
+
+    The folder is a claim the web server's `chat` handler put into the task, and only for a
+    client on this machine. Judged for the task's account and not before the turn starts,
+    because a message can wait in the queue while its folder goes away. Only a message a
+    person typed over the web lane has one: no contact, no other agent, no wake."""
+    claim = meta.get("work_folder")
+    if not claim or not by_a_person or getattr(task, "source", None) != "web":
+        return "", ""
+    from vaf.core.terminal_text import terminal_text
+    from vaf.core.workspace_guard import claimed_work_folder
+    who = identity_from_metadata(meta)
+    folder, why = claimed_work_folder(claim, user_scope_id=who.scope, user_role=who.role)
+    if folder:
+        return folder, ""
+    shown = " ".join(terminal_text(str(claim)[:200]).split())
+    return "", f"The folder {shown} cannot be used: {why}. This message ran without it."
+
+
 def _task_turn_binding(task, session_mgr) -> TurnBinding:
     """What a queued task's turn is bound to, decided from the task and its chat.
 
@@ -1710,6 +1732,9 @@ def _task_turn_binding(task, session_mgr) -> TurnBinding:
     from vaf.core.agent_origin import APP_AGENT_ORIGIN
     asked_by_agent = (APP_AGENT_ORIGIN if getattr(task, "source", None) == "veyllo_app"
                       and task_meta_for_env.get("app_agent_ask") is True else None)
+    _folder, _folder_refused = _typed_in_folder(
+        task, task_meta_for_env,
+        by_a_person=_turn_is_human and not from_contact and not asked_by_agent)
     return TurnBinding(
         identity=identity_from_metadata(task_meta_for_env),
         source=str(getattr(task, "source", None) or "web"),
@@ -1742,7 +1767,10 @@ def _task_turn_binding(task, session_mgr) -> TurnBinding:
         # A contact's turn gets no project folder: a photo it sent creates the chat's folder
         # under the owner's VAF_Projects, and from it the engine would read the owner's own
         # VAF.md and print its path into the contact's prompt.
-        project_dir="" if from_contact else _chat_project_paths(session_mgr, task.session_id).edit_path,
+        project_dir=("" if from_contact else _folder
+                     or _chat_project_paths(session_mgr, task.session_id).edit_path),
+        work_folder=_folder,
+        work_folder_refused=_folder_refused,
         asked_by_agent=asked_by_agent,
     )
 
@@ -2344,6 +2372,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         except Exception:
                             tq.task_done()
                         continue
+                if _bound and _binding.work_folder_refused:
+                    # The turn's first line for this chat: the page and the terminal get one
+                    # line per chat in a short window, and this one must not be the one dropped.
+                    narrate("System", _binding.work_folder_refused, "warning",
+                            session_id=task.session_id)
                 # Debug: Log user scope for RAG troubleshooting (consolidated in rag.log)
                 append_domain_log("rag", f"[Headless] Task user_scope_id={meta.get('user_scope_id')}, username={meta.get('username')}")
 
@@ -2770,8 +2803,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     # record were bound with the turn (_task_turn_binding).
                     _meta = (task.metadata or {}) if getattr(task, "metadata", None) else {}
 
+                    # What the agent reads: a terminal's `@path` tokens with the files' text in
+                    # their place (vaf/core/at_files.py), as a terminal that runs its own agent
+                    # gives it. `input_text`, what the person typed, is what is stored, searched,
+                    # learned from and shown.
+                    agent_text = inline_at_files(input_text or "", _meta.get("at_files"))
                     # Sidebar documents: inject into this turn only (session history stays clean)
-                    effective_input = input_text or ""
+                    effective_input = agent_text
                     # When message is from a contact (front office), pass contact data so the agent can personalize
                     if _meta.get("from_contact"):
                         # The contact of THIS turn, pinned on the agent with the turn
@@ -2973,7 +3011,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             if _meta.get("from_contact"):
                                 effective_input = effective_input + "\n\n" + sidebar_block
                             else:
-                                effective_input = sidebar_block + "\n\n" + (input_text or "")
+                                effective_input = sidebar_block + "\n\n" + agent_text
                     except Exception as _sidebar_err:
                         append_domain_log("rag", f"SIDEBAR_CHECK_ERR session={task.session_id} err={_sidebar_err!r}")
                         pass  # no session or corrupted session file, use raw input_text
@@ -3155,6 +3193,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     if getattr(agent, "_front_office_mode", False):
                         # Somebody else is answered: the owner's folders are not theirs to see.
                         pass
+                    elif _binding.work_folder:
+                        # Typed in a terminal's folder: that is the project, as for a terminal
+                        # with an agent of its own. The note would name another one.
+                        pass
                     elif _proj.workspace:
                         _workspace, _edit_path = _proj.workspace, _proj.edit_path
                         proj_note = (
@@ -3177,6 +3219,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             f'coding_agent(task="<your edit task>", project_path="{_last_proj}")\n\n'
                         )
                         effective_input = proj_note + effective_input
+                    if _binding.work_folder_refused:
+                        effective_input = (
+                            f"[WORK FOLDER] {_binding.work_folder_refused} "
+                            f"Use absolute paths only.\n\n" + effective_input)
 
                     # Editor write tools depend on whether an editor document is open and whether
                     # selections exist; the turn was bound with the tools that hides
@@ -3267,8 +3313,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             # carries the workspace/front-office enrichment, whose
                             # wording (coding_agent, projects, write_file) steered
                             # the router to wrong templates and leaked into
-                            # extracted variables (live incident).
-                            raw_user_input=(input_text or ""),
+                            # extracted variables (live incident). A file attached with
+                            # `@path` is part of that message, as in a terminal.
+                            raw_user_input=agent_text,
                         )
                     finally:
                         try:

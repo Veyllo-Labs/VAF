@@ -45,8 +45,9 @@ lifetimes (guarded by tests/test_turn_binding.py, which reads the attributes fro
   it for every room (`Agent.note_human_turn`).
 - ``binding``: one turn, set by the lane. Only `bind_turn` and `end_turn` write them.
 
-Plus four per-context variables in `vaf.core.subagent_ipc`: the session, the turn, the room
-and the conversation of its own. `bind_turn` declares all four. A fifth there, the background
+Plus five per-context variables: the session, the turn, the room and the conversation of its
+own in `vaf.core.subagent_ipc`, and the folder the turn works in (`vaf.core.work_folder`).
+`bind_turn` declares all five. A sixth, the background
 run (`set_current_background_run`), is no binding: the thinking lane declares it for its own
 pass, in a context of its own, so a runner lane's thread never sees one and has none to clear.
 
@@ -86,6 +87,7 @@ measured first.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -203,6 +205,12 @@ class TurnBinding:
     because the engine reads an absent marker as a person, `Agent._turn_is_from_a_person`),
     no wake, no room, not synthetic, nothing hidden, no project folder, asked by nobody.
 
+    ``work_folder`` is the folder a terminal's message was typed in, judged for the turn's
+    account by the producer (`workspace_guard.claimed_work_folder`), as a real path: the turn
+    works there as in a process started there. Empty is the usual case, the process's own
+    folder. ``work_folder_refused`` is the sentence for the person when a message named a
+    folder that cannot be used; the turn then runs without one.
+
     ``asked_by_agent`` names the agent that wrote the turn's text when that was not a person
     (`vaf.core.agent_origin.APP_AGENT_ORIGIN`, the agent of the user's Veyllo App). Such a turn
     is never a person's: ``is_human`` is forced to False, so no lane can mark another agent's
@@ -210,7 +218,8 @@ class TurnBinding:
 
     Validated at construction, so a binding that cannot be applied raises before anything
     on the agent changes: ``ValueError`` for an empty source, for both or neither of the
-    session and the conversation, for an empty one of them, for an empty ``asked_by_agent``;
+    session and the conversation, for an empty one of them, for an empty ``asked_by_agent``,
+    for a work folder that is no absolute path;
     ``TypeError`` for an allowed set given as one string
     (`tool_dispatch.normalize_allowed_tools`).
     """
@@ -237,6 +246,8 @@ class TurnBinding:
     synthetic: bool = False
     excluded_tools: Optional[frozenset] = None
     project_dir: str = ""
+    work_folder: str = ""
+    work_folder_refused: str = ""
     asked_by_agent: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -248,6 +259,8 @@ class TurnBinding:
             raise ValueError("an empty conversation key would share one working memory")
         if (self.session_id is None) == (self.conversation is None):
             raise ValueError("a turn runs either on a chat or in a conversation of its own")
+        if self.work_folder and not os.path.isabs(self.work_folder):
+            raise ValueError("a work folder is an absolute path")
         from vaf.core.tool_dispatch import normalize_allowed_tools
         object.__setattr__(self, "allowed_tools", normalize_allowed_tools(self.allowed_tools))
         if self.excluded_tools is not None:
@@ -318,6 +331,7 @@ def bind_turn(agent: Any, binding: TurnBinding) -> None:
     from vaf.core.revocation import account_stands
     from vaf.core.subagent_ipc import (set_current_conversation_id, set_current_room_id,
                                        set_current_session_id, set_current_turn_id)
+    from vaf.core.work_folder import set_work_folder
 
     account = binding.account if binding.account is not None else binding.identity.scope
     if not account_stands(account):
@@ -331,6 +345,7 @@ def bind_turn(agent: Any, binding: TurnBinding) -> None:
     set_current_turn_id(binding.turn_id)
     set_current_room_id(binding.room_id)
     set_current_conversation_id(binding.conversation)
+    set_work_folder(binding.work_folder)
 
     if binding.session_id is not None:
         # The load names the SESSION's owner; the turn's identity is the caller's, which
@@ -359,12 +374,15 @@ def bind_turn(agent: Any, binding: TurnBinding) -> None:
 def end_turn(agent: Any) -> None:
     """Clear what gates and routes once a turn is over: the allowed set, the Front Office
     and room markers, the person, the wake and the requesting agent, the synthetic flag, the
-    hidden tools, the project folder, the decision note, and this context's room and
-    conversation of its own (what runs between two turns writes into no room's store). The
+    hidden tools, the project folder, the decision note, and this context's room,
+    conversation of its own and work folder (what runs between two turns writes into no room's
+    store and works in no terminal's folder). The
     identity, the source and the loaded conversation stay until the next `bind_turn`
     replaces them."""
     from vaf.core.subagent_ipc import set_current_conversation_id, set_current_room_id
+    from vaf.core.work_folder import set_work_folder
 
     _write_markers(agent, None)
     set_current_room_id(None)
     set_current_conversation_id(None)
+    set_work_folder("")

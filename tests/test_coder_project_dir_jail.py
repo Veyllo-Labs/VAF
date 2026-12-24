@@ -386,6 +386,39 @@ def test_the_folder_settled_on_is_asked_once_more(world, monkeypatch):
     assert not (world.b_root / "generated").exists()
 
 
+def test_a_folder_the_file_tools_refuse_is_no_work_folder(world, monkeypatch):
+    """The coder and the file tools give one answer: a run that worked there had every file
+    refused. A named project is refused with the reason; the folder it runs in, the chat's last
+    project and a path the task merely mentions are passed over. MUTATION: ask
+    `project_dir_refusal` alone in `_settled`, for the task's path, for the current folder or for
+    the chat's last project - red."""
+    from vaf.tools.coder import NO_FILE_TOOL_WRITES, CodingAgentTool
+    refused = world.home / "code" / "node_modules" / "site"
+    refused.mkdir(parents=True)
+    assert not fs.is_safe_path(str(refused / "index.html"))[0], "the premise"
+    projects = str(world.home / "Documents" / "VAF_Projects")
+
+    named = _choose("fix the header", str(refused), scope=None)
+    assert named.refusal == f"Error: cannot work in '{refused}': {NO_FILE_TOOL_WRITES}."
+    if os.name != "nt":
+        assert NO_FILE_TOOL_WRITES in _choose("fix it", "/var/www/site", scope=None).refusal
+
+    monkeypatch.chdir(refused)
+    mentioned = _choose(f"build a page from {refused}/index.html", scope=None)
+    assert mentioned.refusal == "" and mentioned.base_dir.startswith(projects)
+    assert mentioned.target_file_hint == "index.html"
+
+    here = _choose("fix the header", scope=None)
+    assert here.refusal == "" and here.base_dir.startswith(projects)
+
+    import vaf.core.session as session_mod
+    import vaf.core.subagent_ipc as ipc
+    monkeypatch.setattr(ipc, "get_current_session_id", lambda: "chat1")
+    monkeypatch.setattr(session_mod, "SessionManager", lambda: SimpleNamespace(
+        load=lambda sid: SimpleNamespace(runtime_state={"last_project_path": str(refused)})))
+    assert CodingAgentTool()._get_session_project_path("fix the header") == ""
+
+
 def test_a_content_only_run_is_not_refused(world):
     """Its folder is a fresh private temporary one that run() makes and removes, outside
     every account's tree, so the account half would refuse every content-only run.

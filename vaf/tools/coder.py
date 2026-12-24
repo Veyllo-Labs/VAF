@@ -2606,15 +2606,33 @@ class _BaseDirChoice(NamedTuple):
     source: str             # "project_path", "content_only" or "chosen"
 
 
+#: The reason `_run_dir_refusal` adds to the ones of `project_dir_refusal`.
+NO_FILE_TOOL_WRITES = ("it lies in a system folder or another place the file tools do not "
+                       "write to")
+
+
+def _run_dir_refusal(path, *, scope, role):
+    """Why a run may not work in ``path``, or None: `project_dir_refusal`, and the file tools'
+    own screen for a write there. Without the second one a run started in a folder such as
+    ``/var/www/site`` and had every file refused."""
+    from vaf.tools.filesystem import is_safe_path
+    reason = project_dir_refusal(path, user_scope_id=scope, user_role=role)
+    if reason is None and not is_safe_path(str(path))[0]:
+        return NO_FILE_TOOL_WRITES
+    return reason
+
+
 def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
     """The project folder a run works in, decided without creating it.
 
     Order: the ``project_path`` argument, a path in the task text, the chat's last project
     (for an edit request), then `_determine_base_dir` (the cwd when it can be worked in, else a
     generated folder). Every candidate is asked `project_dir_refusal` for THIS caller, the
-    file jail's own rule, so an account works only in folders it may write:
-    - ``project_path`` outside the account's folders is refused (an edit request on a named
-      project must not quietly turn into an empty new one); an unsafe one is ignored.
+    file jail's own rule, and the file tools' own screen (`_run_dir_refusal`; for a
+    ``project_path`` in `_settled`), so a run works only in folders it may write:
+    - ``project_path`` outside the account's folders, or where no file tool writes, is refused
+      (an edit request on a named project must not quietly turn into an empty new one); an
+      unsafe one is ignored.
     - a path from the task that is refused falls through with the file-name hint kept: the
       extraction reads free text, and a mentioned path is not always the requested target.
     - the chat's last project and the cwd are skipped when refused.
@@ -2669,7 +2687,7 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
             if _hint:
                 hint = _hint
             _candidate = os.path.abspath(os.path.expanduser(_dir_part))
-            reason = project_dir_refusal(_candidate, user_scope_id=scope, user_role=role)
+            reason = _run_dir_refusal(_candidate, scope=scope, role=role)
             if reason == OUTSIDE_ACCOUNT:
                 notes.append(
                     "Path from task is outside the folders this account may write - "
@@ -2719,7 +2737,7 @@ def _settled(base_dir, hint, notes, source, *, scope, role) -> "_BaseDirChoice":
     this answer is refused rather than worked on, and one swapped before it resolves
     elsewhere and meets the rule here."""
     resolved = os.path.realpath(base_dir)
-    reason = project_dir_refusal(resolved, user_scope_id=scope, user_role=role)
+    reason = _run_dir_refusal(resolved, scope=scope, role=role)
     if reason:
         return _BaseDirChoice(resolved, hint, notes,
                               f"Error: cannot work in '{base_dir}': {reason}.", source)
@@ -3396,14 +3414,14 @@ class CodingAgentTool(BaseTool):
         3. Else -> Generate new project folder in VAF_Projects.
 
         ``owner_scope``/``owner_role`` are the caller's: a path or a cwd this account may
-        not write is never used (`project_dir_refusal`), and a generated folder lands in
+        not write is never used (`_run_dir_refusal`), and a generated folder lands in
         the account's own tree.
         """
         # 1. Explicit path (unless it points to an unsafe location like /home/<user>,
         # or outside the caller's own folders)
         if provided_path:
             _abs = in_work_folder(provided_path)
-            if project_dir_refusal(_abs, user_scope_id=owner_scope, user_role=owner_role) is None:
+            if _run_dir_refusal(_abs, scope=owner_scope, role=owner_role) is None:
                 return _abs
 
         cwd = current_work_folder()
@@ -3413,7 +3431,7 @@ class CodingAgentTool(BaseTool):
         # into /home/<user>) or cannot be written to. No project marker is asked for: "add a
         # page" in a folder without git means this folder.
         cwd_is_project = (
-            project_dir_refusal(cwd, user_scope_id=owner_scope, user_role=owner_role) is None
+            _run_dir_refusal(cwd, scope=owner_scope, role=owner_role) is None
             and os.access(cwd, os.W_OK)
         )
 
@@ -3456,7 +3474,7 @@ class CodingAgentTool(BaseTool):
             _last = (getattr(_sess, "runtime_state", None) or {}).get("last_project_path", "")
             # The screen before the existence probe: a stored path can be a share path,
             # which on Windows the probe already contacts.
-            if (_last and project_dir_refusal(_last, user_scope_id=scope, user_role=role) is None
+            if (_last and _run_dir_refusal(_last, scope=scope, role=role) is None
                     and os.path.isdir(_last)):
                 return _last
         except Exception:

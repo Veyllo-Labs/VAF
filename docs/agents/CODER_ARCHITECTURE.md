@@ -55,8 +55,11 @@ Every printed line goes out without its escape sequences (`terminal_text`), byte
 
 The decision lives in the module-level `_choose_base_dir(tool, task, project_path, *, scope,
 role, content_only)`, which creates nothing; `run()` shows its notes and makes the folder.
-Every candidate is asked `project_dir_refusal` (`vaf/core/workspace_guard.py`) for the caller:
-the unsafe check below plus the file jail's own `jail_allows(..., mode="write")`. For a
+Every candidate is asked `_run_dir_refusal`: `project_dir_refusal` (`vaf/core/workspace_guard.py`)
+for the caller, which is the unsafe check below plus the file jail's own `jail_allows(...,
+mode="write")`, and the file tools' own screen (`is_safe_path`), so a run never settles in a folder
+such as `/var/www/site` where every file it writes is refused: a `project_path` there is refused
+with the reason, any other candidate is passed over. For a
 scope-less caller and an admin identity the account half allows everything, so only the
 unsafe check decides, as before. For anyone else only their own `VAF_Projects/<uid8>/` and the
 shared folders of the rooms they were admitted to are usable. `run()` resolves the project
@@ -106,7 +109,7 @@ deliverable nested inside. `os.makedirs` failures (`FileExistsError` / `NotADire
 return an actionable error string instead of a traceback.
 
 ### `_determine_base_dir(task, provided_path)` (The Smart Switch)
-*   **Account guard:** with `owner_scope`/`owner_role` (the caller's), the explicit path and the cwd are asked `project_dir_refusal`, so a folder outside the caller's own is never used, and `_generate_project_directory` gets the same pair.
+*   **Account guard:** with `owner_scope`/`owner_role` (the caller's), the explicit path and the cwd are asked `_run_dir_refusal`, so a folder outside the caller's own is never used, and `_generate_project_directory` gets the same pair.
 *   **Safety guard:** `is_unsafe_project_dir(path)` (`vaf/core/workspace_guard.py`) rejects the user's home directory itself, the standard user dirs (Documents, Desktop, ... - their subdirectories are fine), VAF's own state (`vaf.is_vaf_state`: `~/.vaf`, the data and the config directory) together with every folder that contains part of it, the home directory's configuration (`vaf.is_host_config`: its dot entries such as `~/.config` and `~/.local`, the app-data and launch-agent folders) together with every folder that contains part of it, and the VAF program tree as work directories. An admin's `project_path` under a dot folder is therefore ignored as unsafe and falls back to `VAF_Projects`. Applied to every path source below; unsafe paths fall through to `_generate_project_directory`. Sub-agent terminals historically spawned with CWD=$HOME on Linux/macOS (terminal emulators do not inherit the spawner's cwd), where home would otherwise be the folder to work in - the guard stays for exactly that shape. Since the VAF_PARENT_CWD handoff (`Platform.open_new_terminal` stamps the caller's cwd, the sub-agent entry adopts it via `Platform.adopt_parent_cwd()`), a coder spawned from a project checkout actually STARTS in that checkout, so the Edit-Mode branch below fires for the directory the user launched `vaf run` in. "CWD" below is the folder the turn works in (`current_work_folder`, `vaf/core/work_folder.py`): a folder declared for the turn counts before the process's own, in the child as well (`VAF_WORK_FOLDER`), and a relative `project_path` is read against it.
 *   **Logic:** Decides whether to work in the current directory or create a new one.
     1.  **Explicit:** If `provided_path` is set (and safe) -> Use it.

@@ -35,8 +35,9 @@ Choose your provider and enter API key when prompted.
   and not encryption; the encoding and the claim are both gone. A key written by
   an older version is still READ from there, so nobody loses one on upgrade.
 - Keys are **masked** when displayed (e.g., `sk-proj1...ab2c`)
-- **Connection testing** before the provider is switched, in `vaf settings` and in
-  the terminal app. A key that fails the test is kept; the provider is not moved.
+- **Connection testing** before a typed key is stored and the provider is switched, in
+  `vaf settings` and in the terminal app. A key the provider rejects replaces nothing: the
+  stored key and the provider stay ([what each answer does](MODEL_AND_PROVIDER_SWITCHING.md#in-the-terminal)).
 
 **Manual Configuration:**
 

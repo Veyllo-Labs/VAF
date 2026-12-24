@@ -376,6 +376,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   check fails for another reason (no connection, no credit, an unknown model), VAF switches and
   says which one it was. A correct key is no longer refused because the model's short test answer
   was empty.
+- A mistyped API key no longer replaces the one that works. The terminal app, `vaf run` and
+  `vaf settings` check a typed key before they store it; when the provider rejects it, the key
+  stored before stays, and VAF says so.
 - An API key that a provider repeats in an error message is hidden in the chat, in the coder's
   output and in the logs.
 - The terminal app no longer ends when the stored API keys cannot be read; it says so.

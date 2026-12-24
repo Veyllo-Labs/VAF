@@ -2291,9 +2291,10 @@ class APIBackendManager:
         return []
 
     @staticmethod
-    def check_connection(provider: str, model: str = "") -> str:
-        """What one short completion with the STORED key, on ``model`` (else the configured one),
-        says about ``provider``:
+    def check_connection(provider: str, model: str = "", key: str = "") -> str:
+        """What one short completion with ``key`` (else the stored one), on ``model`` (else the
+        configured one), says about ``provider``. ``key`` is used for this request and stored
+        nowhere:
 
         - ``ok``: it answered. Judged by the absence of a failure, never by the text: with five
           tokens a reasoning model answers nothing at all, or its reasoning only;
@@ -2308,7 +2309,9 @@ class APIBackendManager:
         Asked of this provider alone: with failover on, a backup would answer in its place."""
         from vaf.core.completion import is_error_reply
         try:
-            mgr = APIBackendManager(provider, config={**Config.load(), "failover_level": "off"})
+            mgr = APIBackendManager(provider, config={**Config.load(), "failover_level": "off"},
+                                    caller_config={f"api_key_{provider.lower()}": key}
+                                    if key else None)
         except Exception:
             return "no_backend"
         if not (mgr.api_key.isascii() and mgr.api_key.isprintable()):

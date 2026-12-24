@@ -531,8 +531,9 @@ Settings) works as in process, and the running service uses the choice from the 
 The terminal makes the switch itself with the one switch of every terminal
 (`provider_switch.switch_provider`: the key check, then the write) and then sends the written
 values to the service as `save_config`, never a key: the service reads the key from the shared
-store when its agents reload. A typed key is checked first, which the terminal says; a reply that
-starts during that check stops the switch before anything but the key is written. The confirmation
+store when its agents reload. A typed key is checked before it is stored, which the terminal says,
+so the service never works with a key the provider rejected; a reply that starts during that check
+stops the switch before anything but the key is written. The confirmation
 comes after the service's answer. When the service refuses it, or does not answer within 10
 seconds, the terminal says that the choice is saved and that `vaf restart` applies it. While a
 reply is being written in the chat on screen, or in another chat this terminal sent a message in,
@@ -924,13 +925,15 @@ What it can change is decided by where a key is READ, not by how it looks:
   opens a masked field, and `k` on a provider row opens it for one that already has a
   key, which is the only way a wrong or expired key can be replaced. The field's three
   answers are distinct on purpose - a typed key, empty for "keep the stored one", escape
-  for "change nothing". A typed key is stored and then checked with one real request
-  before the provider moves ("Checking the API key ..."). A key the provider rejects is kept
-  while the provider stays put, and so is one whose request the provider refuses for a reason
-  of its own (a region, a limit); the note then does not blame the key. The check asks for the
+  for "change nothing". A typed key is checked with one real request ("Checking the API key
+  ...") before it is stored and the provider moves. A key the provider rejects changes
+  nothing: the one stored before stays, and so does the provider; the field is closed by
+  then, so the key is typed again. One whose request the provider refuses for a reason
+  of its own (a region, a limit) is stored while the provider stays put; the note then does not
+  blame the key. The check asks for the
   model the switch leads to. A check that failed for another reason (no connection, a
-  rate limit, no credit, an unknown model) says nothing against the key: the provider
-  moves, and a note says what happened. The check
+  rate limit, no credit, an unknown model) says nothing against the key: it is stored, the
+  provider moves, and a note says what happened. The check
   runs on the agent lane, never on the UI thread, and the key value never reaches a
   note, an event or the transcript. The Settings main row reads "AI Provider: LOCAL ·
   llama.cpp" (or "· vLLM") on the local provider.

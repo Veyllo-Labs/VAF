@@ -796,7 +796,7 @@ class AgentBridge(LocalCommands):
         gate (a provider without a key is REFUSED and nothing is written, or the next
         start would boot into a backend that cannot be built), the check of a typed
         key with one real request (`_check_key`, on this lane and never on the UI
-        thread; a key the provider rejects is kept and the provider stays), the write and
+        thread, before it is stored; a key the provider rejects changes nothing), the write and
         `reload_all_api_backends(force=True)`, which re-reads the config, rebuilds the
         backend under a lock and RE-ATTACHES the event sink. The gate is reached from
         here because every route converges here: the model overlay, the settings rows

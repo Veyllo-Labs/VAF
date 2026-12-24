@@ -40,29 +40,31 @@ provider`. In this order it:
 1. checks the name against the provider registry (`local` or an API provider) and refuses
    `local` under the `api` inference profile with the profile's sentence;
 2. refuses an API provider without a key, or with a stored key that cannot be read; a key
-   typed in that moment is stored first and checked with one real request
-   (`APIBackendManager.check_connection`) for the model the switch leads to. A key the provider
-   rejects (401, Google's 400 for a bad key) is kept while the provider stays, and so is one
-   whose request it refuses with a 403 that names no model. A request that failed for another reason
-   says nothing against the key: the switch goes on, and the result's `note` says what
-   happened (table below). A stored key is not re-tested;
+   typed in that moment is checked with one real request that carries it
+   (`APIBackendManager.check_connection`) for the model the switch leads to, and stored only
+   after the answer. A key the provider rejects (401, Google's 400 for a bad key) changes
+   nothing: the key stored before and the provider stay. One whose request it refuses with a
+   403 that names no model is stored while the provider stays. A request that failed for another
+   reason says nothing against the key: it is stored, the switch goes on, and the result's `note`
+   says what happened (table below). A stored key is not re-tested;
 3. asks the caller once more whether it may write (`before_write`: the attached terminal
    refuses when a reply started during the check), then writes `provider` and
    `api_model_<provider>` under one hold of the config lock;
 4. calls `reload_all_api_backends(force=True)` for the live agents of the process.
 
+Every outcome but the rejected key stores the typed one.
+
 | What the check of a typed key met | What happens | What a person reads |
 |---|---|---|
 | An answer, also an empty one or reasoning only (the check asks for five tokens) | switched | the confirmation |
-| The provider rejects the key | not switched | "... was saved but did not verify, so the provider was not changed. Check the key and try again." |
+| The provider rejects the key | not stored, not switched | "... did not verify, so it was not saved. A key stored before stays, and the provider was not changed. Check the key and try again." |
 | A 403 that names no model (a region, a limit, an API that is switched off) | not switched | "... was saved, but ... refused the request with it, so the provider was not changed. The reason it gave stands above." |
 | No connection, a timeout, a server error | switched | "The API key could not be checked: ... could not be reached." |
 | No credit | switched | "... says that the account has no credit left. Messages fail until you add some." |
 | The model is unknown there, or the account may not use it | switched | "... does not offer the model ... for this key. Choose another model." |
 | A rate limit, any other error | switched | "The API key could not be checked: ..." |
 
-A refusal writes no config key (a typed key that was rejected stays in the key store),
-and no result text carries the key. The switch never resets a
+A refusal writes no config key, and no result text carries the key. The switch never resets a
 lane model itself: `Config.save` does (see "Lane models" above), and the result only names
 what it reset, which `vaf models config provider` prints.
 
@@ -87,7 +89,9 @@ starts a download it asks, with `vaf.core.backend.missing_local_model` (the file
 next local start would download, read from the disk alone).
 
 **Not on this switch, by design:** the web Settings save (it saves the whole page,
-API keys from the same payload included, and answers `requires_refresh`; see above),
+API keys from the same payload included, and answers `requires_refresh`; see above. It stores
+a typed key first and asks the provider afterwards, so there a rejected key replaces the stored
+one, and the key field says that it was rejected),
 `vaf setup` (it writes the key, `provider` and `vision_provider` exactly as the web wizard
 does, before any agent exists), and the rebuild of the prompt-toolkit and classic terminal
 lanes after their settings menu (their writes go through the switch, the rebuild is theirs).

@@ -19,8 +19,8 @@ WHAT THE CLASSIC LANE'S CONTRACT ACTUALLY IS, pinned below because three of its
 four clauses are easy to get backwards:
   - empty input means KEEP the stored key, not clear it;
   - a typed key is verified with a real request before the provider moves;
-  - a key that fails to verify is still STORED (the request can fail on the
-    network as easily as on the key) but the provider stays put;
+  - a key the provider rejects changes nothing: not the stored key, not the
+    provider;
   - an existing key switches WITHOUT a verification request - re-testing a
     working key would spend one on every switch.
 """
@@ -64,7 +64,7 @@ class _Rig:
         monkeypatch.setattr(config_mod.Config, "set_api_key",
                             classmethod(lambda cls, p, k: self.keys_set.append((p, k))))
 
-        def _verify(provider, model):
+        def _verify(provider, model, key):
             self.verified.append(provider)
             self.verify_thread.append(threading.current_thread())
             return verifies
@@ -143,12 +143,11 @@ def test_a_typed_key_is_stored_and_verified_before_the_switch(monkeypatch):
     rig.close()
 
 
-def test_a_key_that_fails_to_verify_is_kept_but_the_provider_stays(monkeypatch):
-    """Parity with `vaf settings`: a rejected key stays where it can be looked at and
-    replaced, instead of being discarded with whatever was mistyped in it."""
-    rig = _Rig(monkeypatch, stored_key="", verifies=False)
+def test_a_key_that_fails_to_verify_changes_nothing(monkeypatch):
+    """Parity with `vaf settings`: a mistyped key must not replace the one that works."""
+    rig = _Rig(monkeypatch, stored_key="sk-stored-key-value", verifies=False)
     rig.apply("anthropic", new_key="sk-typed-key-value")
-    assert rig.keys_set == [("anthropic", "sk-typed-key-value")], "the key was discarded"
+    assert rig.keys_set == [], "a rejected key replaced the stored one"
     assert "provider" not in rig.written, "an unverified provider was switched to"
     assert any("did not verify" in m for _, m in rig.notes), rig.notes
     rig.close()

@@ -18,6 +18,11 @@ MUTATIONS, each turns the named test red:
 - refuse (or stay silent) for a verdict that says nothing against the key ->
   test_a_check_that_settles_nothing_switches_and_says_so;
 - write before `before_write` was asked, or do not ask it -> test_before_write_has_the_last_word;
+- store the typed key before the check, or a rejected one -> test_a_rejected_key_changes_nothing,
+  test_a_check_that_never_ends_leaves_the_stored_key;
+- store only a key that verified -> test_every_other_verdict_stores_the_key;
+- put the stored key back after a rejection -> test_two_switches_at_once_keep_the_good_key;
+- hand `verify` no key -> test_the_check_is_given_the_typed_key;
 - put the key into the `key_unverified` text -> test_key_never_in_text;
 - a direct `Config.set("provider", ...)` in vaf/cli -> test_cli_writes_provider_only_through_the_switch;
 - the settings menu writing by hand -> test_settings_menu_switches_through_core.
@@ -186,13 +191,76 @@ def test_refusals_write_nothing(stored, keys, monkeypatch, cause, provider, code
         assert "acme" in result.text and "anthropic" in result.text
 
 
-def test_unverified_key_is_kept_provider_unchanged(stored, keys):
+@pytest.mark.parametrize("current", ["anthropic", "local"])
+@pytest.mark.parametrize("verdict", [False, "rejected", "no_backend"])
+@pytest.mark.parametrize("before", [{"anthropic": "sk-stored-key-value"}, {}],
+                         ids=["a key was stored", "none was"])
+def test_a_rejected_key_changes_nothing(stored, monkeypatch, before, verdict, current):
+    """Neither the key stored before nor the provider, nor a write that is taken back: the
+    running agents read the store at any time."""
+    stored.write({"provider": current})
+    writes = []
+    monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, p: before.get(p, "")))
+    monkeypatch.setattr(Config, "set_api_key", classmethod(lambda cls, p, k: writes.append(p)))
     result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
-                                             verify=lambda p, m: False)
+                                             verify=lambda p, m, k: verdict)
     assert (result.status, result.code) == ("refused", "key_unverified")
-    assert keys == {"anthropic": "sk-typed-key-value"}, "the key was discarded"
-    assert stored.raw()["provider"] == "local"
-    assert "did not verify" in result.text
+    assert writes == [], "a rejected key reached the store"
+    assert stored.raw()["provider"] == current and stored.reloads == []
+    assert result.text.replace("Anthropic (Claude)", "Anthropic") == (
+        "The API key for Anthropic did not verify, so it was not saved. A key stored before "
+        "stays, and the provider was not changed. Check the key and try again.")
+
+
+@pytest.mark.parametrize("verdict", ["ok", True, "unreachable", "rate_limited", "failed",
+                                     "no_credit", "unknown_model", "forbidden"])
+def test_every_other_verdict_stores_the_key(stored, keys, verdict):
+    """It says nothing against the key, so nobody types it twice."""
+    keys["anthropic"] = "sk-stored-key-value"
+    during = []
+    provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
+                                    verify=lambda p, m, k: during.append(dict(keys)) or verdict)
+    assert during == [{"anthropic": "sk-stored-key-value"}], "stored before the check answered"
+    assert keys == {"anthropic": "sk-typed-key-value"}
+
+
+def test_the_check_is_given_the_typed_key(stored, keys):
+    keys["anthropic"] = "sk-stored-key-value"
+    seen = []
+    provider_switch.switch_provider("anthropic", new_key=" sk-typed-key-value ",
+                                    verify=lambda p, m, k: seen.append((p, k)) or "ok")
+    assert seen == [("anthropic", "sk-typed-key-value")]
+
+
+@pytest.mark.parametrize("end", [KeyboardInterrupt, SystemExit, RuntimeError])
+def test_a_check_that_never_ends_leaves_the_stored_key(stored, keys, end):
+    """The terminal is closed, or something breaks, while the provider is asked."""
+    stored.write({"provider": "anthropic"})
+    keys["anthropic"] = "sk-stored-key-value"
+
+    def verify(provider, model, key):
+        raise end()
+    with pytest.raises(end):
+        provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value", verify=verify)
+    assert keys == {"anthropic": "sk-stored-key-value"}
+    assert stored.raw()["provider"] == "anthropic" and stored.reloads == []
+
+
+def test_two_switches_at_once_keep_the_good_key(stored, keys):
+    """A second terminal stores a good key while the first one's check still runs, and the first
+    one's key is then rejected."""
+    keys["anthropic"] = "sk-stored-key-value"
+
+    def slow(provider, model, key):
+        other = provider_switch.switch_provider("anthropic", new_key="sk-good-key-value",
+                                                verify=lambda p, m, k: "ok")
+        assert other.status == "done"
+        return "rejected"
+    result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
+                                             verify=slow)
+    assert result.code == "key_unverified"
+    assert keys == {"anthropic": "sk-good-key-value"}
+    assert stored.raw()["provider"] == "anthropic"
 
 
 @pytest.mark.parametrize("verdict, note", [
@@ -210,16 +278,9 @@ def test_unverified_key_is_kept_provider_unchanged(stored, keys):
 def test_a_check_that_settles_nothing_switches_and_says_so(stored, keys, verdict, note):
     stored.write({"provider": "local", "api_model_anthropic": "old-model"})
     result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
-                                             verify=lambda p, m: verdict)
+                                             verify=lambda p, m, k: verdict)
     assert result.status == "done" and stored.raw()["provider"] == "anthropic"
     assert result.note.replace("Anthropic (Claude)", "Anthropic") == note
-
-
-@pytest.mark.parametrize("verdict", ["rejected", "no_backend"])
-def test_a_rejected_key_is_refused(stored, keys, verdict):
-    result = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
-                                             verify=lambda p, m: verdict)
-    assert (result.code, stored.raw()["provider"]) == ("key_unverified", "local")
 
 
 @pytest.mark.parametrize("picked, configured, asked", [
@@ -232,7 +293,7 @@ def test_the_check_and_the_note_are_about_the_model_the_switch_leads_to(
     stored.write({"provider": "local", "api_model_anthropic": configured})
     seen = []
 
-    def verify(provider, model):
+    def verify(provider, model, key):
         seen.append(model)
         Config.set("api_model_anthropic", "saved-meanwhile")
         return "unknown_model"
@@ -244,7 +305,7 @@ def test_the_check_and_the_note_are_about_the_model_the_switch_leads_to(
 def test_a_refusal_that_is_not_about_the_key_does_not_blame_it(stored, keys):
     """MUTATION: one sentence for both - red."""
     result = provider_switch.switch_provider("openai", new_key="sk-typed-key-value",
-                                             verify=lambda p, m: "forbidden")
+                                             verify=lambda p, m, k: "forbidden")
     assert (result.code, stored.raw()["provider"]) == ("key_unverified", "local")
     assert result.text == (
         "The API key for OpenAI was saved, but OpenAI refused the request with it, so the "
@@ -257,7 +318,7 @@ def test_before_write_has_the_last_word(stored, keys, typed):
     keys["anthropic"] = "sk-stored-key-value"
     order = []
     result = provider_switch.switch_provider(
-        "anthropic", new_key=typed, verify=lambda p, m: order.append("check") or "ok",
+        "anthropic", new_key=typed, verify=lambda p, m, k: order.append("check") or "ok",
         before_write=lambda: order.append(stored.raw()["provider"]) or "Not now.")
     assert (result.status, result.code) == ("refused", "busy")
     assert order == (["check"] if typed else []) + ["local"]
@@ -282,7 +343,7 @@ def test_key_never_in_text(stored, keys):
     secret = "sk-typed-key-value-1234"
     for verifies in (False, True):
         result = provider_switch.switch_provider("anthropic", new_key=secret,
-                                                 verify=lambda p, m, v=verifies: v)
+                                                 verify=lambda p, m, k, v=verifies: v)
         assert secret not in result.text and secret not in repr(result)
 
 
@@ -391,5 +452,5 @@ def test_refusal_texts_say_what_to_do(stored, keys):
     """MUTATION: drop the next step from either text - red."""
     assert "vaf settings" in provider_switch.switch_provider("anthropic").text
     text = provider_switch.switch_provider("anthropic", new_key="sk-typed-key-value",
-                                           verify=lambda p, m: False).text
+                                           verify=lambda p, m, k: False).text
     assert text.endswith("Check the key and try again.")

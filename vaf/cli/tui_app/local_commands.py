@@ -111,13 +111,13 @@ class LocalCommands:
         rather than raising into a command."""
         emit_optional(self.events, name, *args)
 
-    def _check_key(self, provider: str, model: str = ""):
+    def _check_key(self, provider: str, model: str = "", key: str = ""):
         """The check of a typed key (`provider_switch.check_key`), said before it starts. It is
         a real request, so it never runs on the UI thread; it is its own method so a test can
         answer it without going near the network."""
         from vaf.core import provider_switch
         self.events.system_note(provider_switch.CHECKING_KEY_NOTE)
-        return provider_switch.check_key(provider, model)
+        return provider_switch.check_key(provider, model, key)
 
     def _switch_error(self) -> None:
         """An exception inside a switch: the detail goes to the log, the note says what to

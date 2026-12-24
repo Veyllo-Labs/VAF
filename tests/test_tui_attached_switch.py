@@ -50,11 +50,12 @@ def config_file(tmp_path, monkeypatch):
 def key_check(monkeypatch):
     """The request that checks a typed key: recorded and answered here, never sent."""
     from vaf.core import provider_switch
-    state = SimpleNamespace(asked=[], models=[], answer="ok", during=lambda: None)
+    state = SimpleNamespace(asked=[], models=[], typed=[], answer="ok", during=lambda: None)
 
-    def check(provider, model):
+    def check(provider, model, key):
         state.asked.append(provider)
         state.models.append(model)
+        state.typed.append(key == KEY)
         state.during()
         return state.answer
     monkeypatch.setattr(provider_switch, "check_key", check)
@@ -151,7 +152,8 @@ def test_the_switch_over_the_real_server(live_service, monkeypatch):  # noqa: F8
 def test_the_key_reaches_no_frame_note_or_log(attached_app, config_file, key_check,  # noqa: F811
                                               caplog):
     """Typed into the key field, checked before the provider moves, stored encrypted, and in
-    nothing else. MUTATION: put `api_key_<p>` into the frame; name it in a note - red."""
+    nothing else. MUTATION: put `api_key_<p>` into the frame; name it in a note; check another key
+    than the typed one - red."""
     app, service = attached_app.app, attached_app.service
     caplog.set_level(logging.DEBUG)
     before = []
@@ -175,7 +177,7 @@ def test_the_key_reaches_no_frame_note_or_log(attached_app, config_file, key_che
         said.extend(_notes(app))
     _run(app, drive)
     assert Config.get_api_key("anthropic") == KEY
-    assert key_check.asked == ["anthropic"] and before == ["openai"]
+    assert key_check.asked == ["anthropic"] and before == ["openai"] and key_check.typed == [True]
     assert _saves(service) == [{"provider": "anthropic"}]
     # Asked without the values, so a failure of this test does not print the key either.
     chats = json.dumps([service.chats, attached_app.bridge.session.messages])
@@ -186,12 +188,15 @@ def test_the_key_reaches_no_frame_note_or_log(attached_app, config_file, key_che
 
 
 def test_a_failed_key_check_sends_nothing(boot, key_check):  # noqa: F811
-    """MUTATION: send after a refusal - red."""
+    """The service reads the key from the store, so the one it runs on stays there too. MUTATION:
+    send after a refusal; store the key before the check - red."""
     key_check.answer = "rejected"
+    stored = Config.get_api_key("anthropic")
     bridge, events = boot.run(CHAT)
     _start(bridge)
     bridge.apply_provider_change("anthropic", new_key=KEY)
     assert _switched(bridge)
+    assert Config.get_api_key("anthropic") == stored != KEY
     (note,) = events.of("event_note")
     assert note[0] == "Provider" and "did not verify" in note[1] and note[2] == "warning"
     assert Config.get("provider") == "openai" and _saves(boot.service) == []

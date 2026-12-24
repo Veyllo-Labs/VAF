@@ -17,6 +17,7 @@ MUTATIONS, each turns the named test red:
 - ask for the configured model always -> test_the_check_asks_for_the_given_model;
 - one verdict for every failure -> test_a_failure_that_says_nothing_against_the_key;
 - leave failover on -> test_no_backup_answers_for_the_provider;
+- ask with the stored key although one was typed -> test_a_typed_key_is_asked_with_and_not_stored;
 - send a key no header can carry -> test_a_key_no_request_can_carry_is_not_sent;
 - narrate, log or return the raw error -> test_the_key_is_in_no_text_about_the_failure.
 """
@@ -42,13 +43,17 @@ _GOOGLE_STATUS = {400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISS
 def provider_server(tmp_path, monkeypatch):
     """Every provider's address is this server, which answers `body` with `status` and counts the
     requests; `anthropic`, when set, is what that provider alone answers."""
-    state = SimpleNamespace(status=200, body={}, anthropic=None, seen=0, models=[])
+    state = SimpleNamespace(status=200, body={}, anthropic=None, seen=0, models=[], sent=[],
+                            stored=[], reads=lambda: "")
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             state.seen += 1
             asked = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)))
             state.models.append(asked.get("model"))
+            state.sent.append(next(v for v in (self.headers.get(h) for h in (
+                "authorization", "x-api-key", "x-goog-api-key")) if v).removeprefix("Bearer "))
+            state.stored.append(state.reads())
             backup = state.anthropic if self.path.endswith("/messages") else None
             body = json.dumps(backup or state.body).encode()
             self.send_response(200 if backup else state.status)
@@ -142,6 +147,29 @@ def test_a_rejected_key_is_rejected(provider_server, provider, status, reason):
     result = provider_switch.switch_provider(provider, new_key=KEY)
     assert (result.status, result.code) == ("refused", "key_unverified")
     assert Config.get("provider") == before
+
+
+@pytest.mark.parametrize("before", [KEY, ""], ids=["a key was stored", "none was"])
+@pytest.mark.parametrize("status, kept", [(401, True), (200, False)])
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_typed_key_is_asked_with_and_not_stored(provider_server, monkeypatch, provider, status,
+                                                  kept, before):
+    """The real store and the real clients: the request carries the typed key while the store still
+    holds the old one, and only a key that was not rejected replaces it. MUTATION: store first;
+    ask with the stored key; store a rejected one - red."""
+    from vaf.core.api_keys import delete_api_key
+    typed = "sk-synthetic-typed-0002"
+    if not before:
+        delete_api_key(provider)
+    provider_server.reads = lambda: Config.get_api_key(provider)
+    provider_server.status = status
+    provider_server.body = (_answer(provider, "text") if status == 200
+                            else _error(provider, status, "Incorrect API key provided", "invalid"))
+    result = provider_switch.switch_provider(provider, new_key=typed)
+    assert (result.status == "refused") is kept
+    # Compared one by one, so a failure of this test prints no key of a list.
+    assert provider_server.sent == [typed] and provider_server.stored == [before]
+    assert Config.get_api_key(provider) == (before if kept else typed)
 
 
 @pytest.mark.parametrize("message, verdict", [

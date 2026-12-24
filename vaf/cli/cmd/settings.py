@@ -845,8 +845,8 @@ def api_provider_menu():
                 UI.console.input("[dim]Press Enter to continue...[/dim]")
                 return
             
-            # Stored, then checked with one real request before the provider moves; a key
-            # the provider rejects is kept and the provider stays.
+            # Checked with one real request before it is stored and the provider moves; a key
+            # the provider rejects changes nothing.
             UI.event("Testing", "Verifying API key...", style="dim")
             switched = _switch(selected, new_key=key_input.strip())
             if switched:

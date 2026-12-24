@@ -3,16 +3,16 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The ONE sub-agent spawn implementation (vaf/core/subagent_spawn.py).
 
-Five tools carried this block copy-pasted and drifting (browser_agent's Windows
-branch quoted without escaping inner quotes; every copy repeated the
-cancel-on-failure guard). These tests pin the invariant core - IPC task
+Five tools carried this block copy-pasted and drifting (each put the command line
+together in its own way; every copy repeated the cancel-on-failure guard). These tests pin the invariant core - IPC task
 lifecycle, child env as data, argv shape, marker format, the failure guard -
 and the per-agent data the converted call sites must keep passing.
 """
 import pytest
 
 import vaf.core.subagent_spawn as spawn_mod
-from vaf.core.subagent_spawn import SpawnedSubagent, _escape_cmd, spawn_subagent
+from vaf.core.python_start import vaf_command
+from vaf.core.subagent_spawn import SpawnedSubagent, spawn_subagent
 
 
 class _FakeIpc:
@@ -28,6 +28,7 @@ class _FakeIpc:
 
     def store_task_payload(self, task_id, payload):
         self.payloads[task_id] = payload
+        return True
 
     def mark_task_running(self, task_id):
         self.running.append(task_id)
@@ -42,8 +43,8 @@ def rig(monkeypatch):
     ipc = _FakeIpc()
     opened = {}
 
-    def _open(cmd, title=None, extra_env=None):
-        opened.update(cmd=cmd, title=title, env=dict(extra_env or {}))
+    def _open(argv, title=None, extra_env=None):
+        opened.update(argv=argv, title=title, env=dict(extra_env or {}))
         return opened.get("_ok", True)
 
     monkeypatch.setattr("vaf.core.subagent_ipc.get_ipc", lambda: ipc)
@@ -72,11 +73,9 @@ def test_spawn_builds_task_env_argv_and_marker(rig):
     assert env["VAF_SESSION_ID"] == "sess-ctx"       # context session rides along
     assert env["VAF_PROVIDER"] == "prov-x"
     assert env["VAF_TURN_ID"] == "turn-1"            # caller data survives
-    cmd = opened["cmd"]
-    assert "subagent run coding_agent" in cmd
-    assert "--task 'fix the tests'" in cmd or '--task fix the tests' in cmd
-    assert "--project-path /x/proj" in cmd
-    assert cmd.rstrip().endswith("--task-id tid12345")
+    assert opened["argv"] == vaf_command("subagent", "run", "coding_agent",
+                                         "--project-path", "/x/proj", "--task-id", "tid12345")
+    assert ipc.payloads == {"tid12345": "fix the tests"}
     assert opened["title"] == "VAF Coding Agent [tid12345]"
 
 
@@ -153,15 +152,15 @@ def test_failed_spawn_cancels_the_ipc_task(rig):
     assert ipc.running == []
 
 
-def test_payload_lane_keeps_task_off_argv(rig):
-    """document/research pattern: long or machine-readable specs travel via the
-    IPC payload sidecar, never the OS command line."""
+def test_a_payload_replaces_the_task_for_the_child(rig):
+    """learn/workflow pattern: the child's input is a machine-readable spec, the task its
+    description for people. MUTATION: store the task - red."""
     ipc, opened = rig
     out = spawn_subagent("learn_agent", "learn big.pdf",
-                         include_task_arg=False, payload='{"path": "/x/big.pdf"}')
+                         payload='{"path": "/x/big.pdf"}')
     assert out is not None
     assert ipc.payloads["tid12345"] == '{"path": "/x/big.pdf"}'
-    assert "--task " not in opened["cmd"].replace("--task-id", "")
+    assert opened["argv"] == vaf_command("subagent", "run", "learn_agent", "--task-id", "tid12345")
 
 
 def test_explicit_session_wins_over_context(rig):
@@ -169,32 +168,6 @@ def test_explicit_session_wins_over_context(rig):
     spawn_subagent("librarian_agent", "t", session_id="sess-explicit")
     assert ipc.created[-1][2] == "sess-explicit"
     assert opened["env"]["VAF_SESSION_ID"] == "sess-explicit"
-
-
-def test_windows_escaping_escapes_inner_quotes():
-    """browser_agent's private copy quoted without escaping - a task containing
-    a double quote broke the child argv."""
-    cmd = _escape_cmd(["python", "--task", 'say "hi" now'], windows=True)
-    assert '"say \\"hi\\" now"' in cmd
-    # Unix path quotes via shlex
-    cmd_u = _escape_cmd(["python", "--task", 'say "hi" now'], windows=False)
-    assert "'say \"hi\" now'" in cmd_u
-
-
-def test_windows_escaping_quotes_what_cmd_would_act_on():
-    """A folder may be named `R&D`, without a space. MUTATION: quote for a space only - red."""
-    cmd = _escape_cmd(["C:\\R&D\\python.exe", "C:\\a^b\\vaf", "run", "--x"], windows=True)
-    assert cmd == '"C:\\R&D\\python.exe" "C:\\a^b\\vaf" run --x'
-
-
-def test_windows_escaping_keeps_a_folder_with_a_backslash_at_its_end():
-    """Read back as the C runtime reads it: the last backslash belongs to the folder, not to
-    the closing quote, and the next argument stays one of its own. MUTATION: do not double it -
-    red."""
-    from test_restart_reexec_argv import crt_parse
-    for folder in ("C:\\repo=demo\\", "C:\\my repo\\\\", "C:\\plain\\", "C:\\a b"):
-        parts = ["C:\\R&D\\python.exe", "--project-path", folder, "--task-id", "t1"]
-        assert crt_parse(_escape_cmd(parts, windows=True)) == parts
 
 
 def test_none_extra_env_values_are_dropped(rig):

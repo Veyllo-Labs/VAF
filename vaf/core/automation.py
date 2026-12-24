@@ -2539,8 +2539,7 @@ vaf automation delete <id>   # Delete task
             # Build command to run automation
             # Use 'vaf automation run <id>' command
             from vaf.core.python_start import vaf_command
-            from vaf.core.subagent_spawn import _escape_cmd
-            vaf_cmd = _escape_cmd(vaf_command("automation", "run", task.id), Platform.is_windows())
+            vaf_argv = vaf_command("automation", "run", task.id)
             
             # Try to open in new terminal
             title = f"VAF Automation: {task.name}"
@@ -2556,7 +2555,7 @@ vaf automation delete <id>   # Delete task
             if _auto_sid:
                 _auto_env["VAF_SESSION_ID"] = _auto_sid
 
-            if Platform.open_new_terminal(vaf_cmd, title=title, extra_env=_auto_env):
+            if Platform.open_new_terminal(vaf_argv, title=title, extra_env=_auto_env):
                 # Silent - don't show notification in main terminal
                 return f"Automation '{task.name}' started in new terminal window"
             else:

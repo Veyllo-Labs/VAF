@@ -136,8 +136,8 @@ Qt desktop window; a bare `vaf` / `run_vaf.sh` with no arguments defaults to the
 ### Sub-agent terminal windows
 
 In CLI mode a sub-agent or workflow gets its own terminal window. The emulator is probed in
-order (`gnome-terminal`, `xterm`, `konsole`, `x-terminal-emulator`) and the command runs
-under `bash -c` with **no shell tail after it**.
+order (`gnome-terminal`, `xterm`, `konsole`, `x-terminal-emulator`) and runs the child itself,
+with **no shell in front of it or after it**.
 
 The child, not the shell, decides what happens to the window (`vaf/cli/autoclose.py`):
 a successful run shows a short countdown and closes it, a failed run and `--no-auto-close`
@@ -150,9 +150,9 @@ instead, because support varies between them and versions, and `x-terminal-emula
 Debian alternatives symlink to an unknown emulator.
 
 Per-spawn values (`VAF_SESSION_ID`, `VAF_TASK_ID`, `VAF_AGENT_TYPE`) are embedded into the
-command as an `env K=V ...` prefix rather than passed via `Popen(env=...)`, because
+command as `env K=V ... <program>` rather than passed via `Popen(env=...)`, because
 `gnome-terminal` is a thin D-Bus client of a long-lived `gnome-terminal-server` and whether
-the client's environment reaches the new shell is version dependent.
+the client's environment reaches the new window is version dependent.
 
 Whether a spawn opens a window at all is decided per spawn: an explicit `VAF_SPAWN_MODE` in
 the spawn's own environment wins, otherwise `VAF_WEBUI_ACTIVE`. That flag means "this process

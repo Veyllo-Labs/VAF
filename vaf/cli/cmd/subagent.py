@@ -15,7 +15,7 @@ import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 # Fix Windows encoding issues - must be done BEFORE any output
 if sys.platform == "win32":
@@ -97,19 +97,21 @@ def _ignore_ctrl_c() -> None:
         pass
 
 
+# The defaults are Python's own (Annotated), so a plain call that leaves an argument out gets the
+# default and not typer's option object, which is truthy.
 @app.command(name="run")
 def run_subagent(
-    agent_type: str = typer.Argument(..., help="Sub-agent type: coding_agent, librarian_agent, research_agent, document_agent, or browser_agent"),
-    task: str = typer.Option("", "--task", "-t", help="Task for the sub-agent"),
-    task_id: Optional[str] = typer.Option(None, "--task-id", help="Task ID for IPC tracking"),
-    project_path: Optional[str] = typer.Option(None, "--project-path", "-p", help="Project path (for coding_agent)"),
-    environment: Optional[str] = typer.Option(None, "--environment", help="Sandbox environment id (for coding_agent)"),
-    deploy_to: Optional[str] = typer.Option(None, "--deploy-to", help="The one server a coding_agent run may deploy to: user@host[:port]:/folder (ssh) or ftps://user@host[:port]/folder (ftp)"),
-    resume: bool = typer.Option(False, "--resume", help="Continue the plan stored in --project-path (for coding_agent)"),
-    topic: Optional[str] = typer.Option(None, "--topic", help="Topic (for research_agent)"),
-    format: Optional[str] = typer.Option("html", "--format", help="Output format (for research_agent/document_agent)"),
-    max_results: Optional[int] = typer.Option(5, "--max-results", help="Max results (for research_agent)"),
-    no_auto_close: bool = typer.Option(False, "--no-auto-close", help="Don't auto-close terminal after completion"),
+    agent_type: Annotated[str, typer.Argument(help="Sub-agent type: coding_agent, librarian_agent, research_agent, document_agent, or browser_agent")],
+    task: Annotated[str, typer.Option("--task", "-t", help="Task for the sub-agent (by hand; a sub-agent VAF starts reads its task from the queue)")] = "",
+    task_id: Annotated[Optional[str], typer.Option("--task-id", help="Task ID for IPC tracking; without --task or --topic the task is read from the queue by this ID")] = None,
+    project_path: Annotated[Optional[str], typer.Option("--project-path", "-p", help="Project path (for coding_agent)")] = None,
+    environment: Annotated[Optional[str], typer.Option("--environment", help="Sandbox environment id (for coding_agent)")] = None,
+    deploy_to: Annotated[Optional[str], typer.Option("--deploy-to", help="The one server a coding_agent run may deploy to: user@host[:port]:/folder (ssh) or ftps://user@host[:port]/folder (ftp)")] = None,
+    resume: Annotated[bool, typer.Option("--resume", help="Continue the plan stored in --project-path (for coding_agent)")] = False,
+    topic: Annotated[Optional[str], typer.Option("--topic", help="Topic (for research_agent)")] = None,
+    format: Annotated[Optional[str], typer.Option("--format", help="Output format (for research_agent/document_agent)")] = "html",
+    max_results: Annotated[Optional[int], typer.Option("--max-results", help="Max results (for research_agent)")] = 5,
+    no_auto_close: Annotated[bool, typer.Option("--no-auto-close", help="Don't auto-close terminal after completion")] = False,
 ):
     """
     Run a sub-agent in a separate terminal window.
@@ -225,7 +227,15 @@ def run_subagent(
         if interrupted_at_start:
             raise KeyboardInterrupt()
         result = None
-        
+
+        # The text a parent hands over (a task, a topic, a job spec) travels through the
+        # queue's task store, never the command line. An empty stored text is one (--resume
+        # needs none); no text at all is a failed task, not an empty one.
+        if ipc and not task and not topic:
+            task = ipc.get_task_payload(task_id)
+            if task is None:
+                raise RuntimeError("The task's text could not be read. Start the task again.")
+
         if agent_type == "coding_agent":
             from vaf.tools.coder import CodingAgentTool
             tool = CodingAgentTool()
@@ -271,12 +281,7 @@ def run_subagent(
         elif agent_type == "document_agent":
             from vaf.tools.document_agent import DocumentAgentTool
             tool = DocumentAgentTool()
-            effective_task = task
-            if (not effective_task or len(effective_task) < 50) and task_id and ipc:
-                payload = ipc.get_task_payload(task_id)
-                if payload:
-                    effective_task = payload
-            result = tool.run(task=effective_task)
+            result = tool.run(task=task)
 
             _safe_print()
             _safe_print("="*70)
@@ -286,28 +291,20 @@ def run_subagent(
         elif agent_type == "browser_agent":
             from vaf.tools.browser_agent import BrowserAgentTool
             tool = BrowserAgentTool()
-            effective_task = task
-            if (not effective_task or len(effective_task) < 50) and task_id and ipc:
-                payload = ipc.get_task_payload(task_id)
-                if payload:
-                    effective_task = payload
             # In this child process VAF_IN_SUBAGENT_TERMINAL=1 is set, so BrowserAgentTool.run
             # executes browser-use in-process here (no re-spawn) and streams its live frames
             # via the web interface; the final result is written to IPC by complete_task below.
-            result = tool.run(task=effective_task)
+            result = tool.run(task=task)
             _safe_print(result)
 
         elif agent_type == "learn_agent":
-            # Batched document learning. The machine-readable job spec (JSON)
-            # travels as the IPC payload sidecar - argv cannot carry paths with
-            # spaces plus flags reliably; --task holds only the human summary.
-            # Everything else is inherited: VAF_IN_SUBAGENT_TERMINAL arms
+            # Batched document learning. The task is the machine-readable job
+            # spec (JSON). Everything else is inherited: VAF_IN_SUBAGENT_TERMINAL arms
             # set_run_progress, the heartbeat stamps (done,total) onto the IPC
             # record every 3s (the TUI TasksLine renders it), complete_task
             # below delivers the result exactly once via the runner drain.
             from vaf.tools.learn_job import run_learn_job
-            spec = (ipc.get_task_payload(task_id) if (task_id and ipc) else None) or task
-            result = run_learn_job(spec)
+            result = run_learn_job(task)
             _safe_print(result)
 
         else:

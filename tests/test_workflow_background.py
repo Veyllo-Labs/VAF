@@ -22,7 +22,7 @@ import pytest
 
 import vaf.workflows.background as bg
 from vaf.core.python_start import vaf_command
-from vaf.core.subagent_spawn import SpawnRefused, _escape_cmd, spawn_subagent
+from vaf.core.subagent_spawn import SpawnRefused, spawn_subagent
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,6 +42,7 @@ class _FakeIpc:
 
     def store_task_payload(self, task_id, payload):
         self.payloads[task_id] = payload
+        return True
 
     def get_task_payload(self, task_id):
         return self.payloads.get(task_id)
@@ -68,8 +69,8 @@ def rig(monkeypatch):
     ipc = _FakeIpc()
     opened = {"ok": True, "calls": []}
 
-    def _open(cmd, title=None, extra_env=None):
-        opened["calls"].append({"cmd": cmd, "title": title, "env": dict(extra_env or {})})
+    def _open(argv, title=None, extra_env=None):
+        opened["calls"].append({"argv": argv, "title": title, "env": dict(extra_env or {})})
         return opened["ok"]
 
     monkeypatch.setattr("vaf.core.subagent_ipc.get_ipc", lambda: ipc)
@@ -77,8 +78,11 @@ def rig(monkeypatch):
     monkeypatch.setattr("vaf.core.config.subagent_provider_override", lambda: "")
     monkeypatch.setattr("vaf.core.platform.Platform.open_new_terminal", staticmethod(_open))
     monkeypatch.setattr("vaf.core.platform.Platform.is_windows", staticmethod(lambda: False))
+    # setenv first: `vaf workflow run` sets the markers in this process, and only a recorded
+    # value is put back when the test ends.
     for key in bg._CHILD_MARKERS:
-        monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
     return ipc, opened
 
 
@@ -160,10 +164,9 @@ def test_a_saved_workflow_starts_as_its_own_process(rig):
                          session_id="green123456", language="de")
     assert out.startswith("[SUBAGENT_ASYNC:tid1:workflow:deep_research] ")
     assert "do not start it again" in out
-    cmd = opened["calls"][0]["cmd"]
-    assert " workflow run deep_research " in cmd and "--variables" in cmd and "Solar" in cmd
-    assert cmd.rstrip().endswith("--task-id tid1")
-    assert " --task " not in cmd, "the description stays off the argv"
+    assert opened["calls"][0]["argv"] == vaf_command(
+        "workflow", "run", "deep_research", "--variables-from-task", "--task-id", "tid1")
+    assert json.loads(ipc.payloads["tid1"]) == {"topic": "Solar"}
     env = opened["calls"][0]["env"]
     assert (env["VAF_SESSION_ID"], env["VAF_USER_LANGUAGE"]) == ("green123456", "de")
     assert ipc.running == ["tid1"]
@@ -195,9 +198,8 @@ def test_a_temporary_plan_travels_as_the_payload(rig):
     out = bg.start_temp("-rf report", steps, {"topic": "x"}, session_id="green123456",
                         keep_files=["/tmp/keep.docx"], user_intent="Bericht über x")
     assert out.startswith("[SUBAGENT_ASYNC:tid1:workflow:temp:-rf report] ")
-    cmd = opened["calls"][0]["cmd"]
-    assert " workflow run temp --plan-from-task --task-id tid1" in cmd
-    assert "-rf" not in cmd and "search" not in cmd
+    assert opened["calls"][0]["argv"] == vaf_command(
+        "workflow", "run", "temp", "--plan-from-task", "--task-id", "tid1")
     plan = bg.plan_from_payload(ipc.payloads["tid1"])
     assert plan["name"] == "-rf report" and plan["steps"] == steps
     assert plan["keep_files"] == ["/tmp/keep.docx"] and plan["user_intent"] == "Bericht über x"
@@ -206,9 +208,8 @@ def test_a_temporary_plan_travels_as_the_payload(rig):
 
 def test_spawn_takes_a_command_and_refuses_a_lost_claim(rig):
     ipc, opened = rig
-    out = spawn_subagent("workflow:x", "t", command=("workflow", "run", "x"), include_task_arg=False)
-    assert opened["calls"][0]["cmd"] == _escape_cmd(
-        vaf_command("workflow", "run", "x", "--task-id", "tid1"), windows=False)   # the rig's
+    out = spawn_subagent("workflow:x", "t", command=("workflow", "run", "x"))
+    assert opened["calls"][0]["argv"] == vaf_command("workflow", "run", "x", "--task-id", "tid1")
     assert out.marker.startswith("[SUBAGENT_ASYNC:tid1:workflow:x]")
     ipc.win = False
     with pytest.raises(SpawnRefused):

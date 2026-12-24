@@ -178,12 +178,13 @@ these must hold, otherwise the workflow runs inline as before:
   BOUNDARY: giving the child the full registry means constructing an Agent there, and none of
   the built-in templates needs it.
 
-A temporary plan reaches the child as the IPC payload (`vaf workflow run temp --plan-from-task`,
-never on the argv), exactly as the chat normalised it: repaired steps, the validation flags the
-chat turned on for its content steps, the variables, `keep_files` and the user intent. The
-child runs the same per-step validation (`vaf/workflows/step_validation.py`, the one validator,
-asking the model through `complete()` there) and the same cleanup of throwaway files
-(`engine.remove_temp_intermediates`), and reports the same "THE WORK IS DONE" summary with every
+A saved workflow's values and a temporary plan reach the child the same way, as the task's stored
+text, never on the command line (`vaf workflow run <id> --variables-from-task`,
+`vaf workflow run temp --plan-from-task`). The plan arrives exactly as the chat normalised it:
+repaired steps, the validation flags the chat turned on for its content steps, the variables,
+`keep_files` and the user intent. The child runs the same per-step validation
+(`vaf/workflows/step_validation.py`, the one validator, asking the model through `complete()`
+there) and the same cleanup of throwaway files (`engine.remove_temp_intermediates`), and reports the same "THE WORK IS DONE" summary with every
 step's result. A second launch of the same workflow in the same chat while one runs is refused
 (register-then-verify, `spawn_subagent(exclusive=True)`), never run inline next to it.
 

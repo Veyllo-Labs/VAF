@@ -9,11 +9,12 @@ import os
 import sys
 import platform
 import shutil
+import re
 import shlex
 import subprocess
 import time
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Sequence
 import webbrowser
 
 # Sub-agent child markers that must never survive into the MAIN app's process.
@@ -27,6 +28,7 @@ _SUBAGENT_ENV_MARKERS = (
     "VAF_SESSION_ID",
     "VAF_ROOM_ID",
     "VAF_CONVERSATION_ID",
+    "VAF_TERMINAL_TITLE",
 )
 
 
@@ -627,12 +629,16 @@ class Platform:
             return False
 
     @staticmethod
-    def open_new_terminal(command: str, title: str = None, extra_env: dict = None) -> bool:
+    def open_new_terminal(argv: Sequence[str], title: str = None, extra_env: dict = None) -> bool:
         """
-        Open a new terminal window and execute a command. OS-independent.
+        Run a program in a terminal window of its own, or piped into the web UI. OS-independent.
+
+        No shell reads a line built here: the program gets its arguments as a list, whatever
+        characters they hold. On macOS, where Terminal takes only a line to type, that line
+        names a launch file (`_launch_file`).
 
         Args:
-            command: Command to execute in the new terminal
+            argv: The program and its arguments, as a list. A string raises TypeError.
             title: Optional title for the terminal window
             extra_env: Per-spawn environment overrides for the CHILD (e.g. VAF_SESSION_ID /
                 VAF_TASK_ID / VAF_AGENT_TYPE). Callers should pass session/task context here
@@ -646,6 +652,15 @@ class Platform:
         import subprocess
         from pathlib import Path
         import datetime
+
+        if isinstance(argv, (str, bytes)) or not argv:
+            raise TypeError("open_new_terminal takes the program and its arguments as a list")
+        argv = [str(part) for part in argv]
+        # A window title is one line of plain text: a name in it can come from a person or
+        # the model.
+        if title:
+            from vaf.core.terminal_text import terminal_text
+            title = " ".join(terminal_text(title).split())
 
         # Effective per-spawn context: prefer the explicit extra_env, fall back to the process
         # environment (so unmigrated callers and the single-worker default behave exactly as before).
@@ -699,7 +714,7 @@ class Platform:
             ts = datetime.datetime.now().isoformat()
             webui_check = os.environ.get("VAF_WEBUI_ACTIVE", "NOT SET")
             f.write(f"{ts} === open_new_terminal CALLED ===\n")
-            f.write(f"{ts} Command: {command[:500]}\n")
+            f.write(f"{ts} Command: {repr(argv)[:500]}\n")
             f.write(f"{ts} VAF_WEBUI_ACTIVE={webui_check}\n")
             f.write(f"{ts} VAF_TASK_ID={_eff_task or 'NOT SET'}\n")
             f.write(f"{ts} VAF_SESSION_ID={_eff_session or 'NOT SET'}\n")
@@ -748,26 +763,28 @@ class Platform:
                 import logging
                 logger = logging.getLogger("vaf.platform")
 
-                logger.debug(f"Spawning sub-agent command: {command}")
+                logger.debug(f"Spawning sub-agent command: {argv}")
                 logger.debug(f"VAF_TASK_ID={env.get('VAF_TASK_ID', 'NOT SET')}")
                 logger.debug(f"VAF_AGENT_TYPE={env.get('VAF_AGENT_TYPE', 'NOT SET')}")
 
+                # own_process_group: the child leads a group, so Stop reaches what it started,
+                # and on Windows it gets no console window of its own.
+                from vaf.core.processes import own_process_group
                 proc = subprocess.Popen(
-                    command,
-                    shell=True,
+                    argv,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1,
-                    start_new_session=True,
-                    env=env  # Explicitly pass environment
+                    env=env,  # Explicitly pass environment
+                    **own_process_group()
                 )
                 # Track spawned sub-agent process for hard-stop from Web UI.
                 Platform.register_webui_subagent_process(
                     proc=proc,
                     session_id=_eff_session.strip() or None,
                     task_id=_eff_task.strip() or None,
-                    command=command,
+                    command=repr(argv),
                 )
                 try:
                     import contextvars
@@ -939,111 +956,108 @@ class Platform:
                     logger.error(f"Error setting up sub-agent streaming: {e}")
                 return True
             if Platform.is_windows():
-                # Windows: Use start cmd /c to open new window and close when done
-                # /c = execute command then terminate (terminal closes after exit)
-                # /k = execute command and remain (keeps terminal open - DON'T use!)
-                # Note: os is imported at module level, don't re-import here!
-                cwd = os.getcwd()
+                # A console of its own for the child. It closes when the child ends; keeping
+                # it open on a failure is the child's job (vaf/cli/autoclose.py), and so is
+                # the title, which a process cannot be given at its start: title_window()
+                # reads it from the environment.
+                child = {**os.environ, **_ee}
                 if title:
-                    # Use /D to set working directory and ensure command is properly quoted
-                    cmd = f'start "{title}" /D "{cwd}" cmd /c "{command}"'
-                else:
-                    cmd = f'start /D "{cwd}" cmd /c "{command}"'
-                try:
-                    # env= works here: we spawn the shell ourselves, so the child really
-                    # does inherit what we pass (unlike the macOS Apple-event path).
-                    subprocess.Popen(cmd, shell=True, cwd=cwd, env={**os.environ, **_ee})
-                    return True
-                except Exception as e:
-                    # Fallback: try without title
-                    try:
-                        cmd = f'start cmd /c "{command}"'
-                        subprocess.Popen(cmd, shell=True, cwd=cwd, env={**os.environ, **_ee})
-                        return True
-                    except:
-                        return False
-                
-            elif Platform.is_macos():
-                # macOS: Use osascript to open Terminal.app.
-                # `do script` is an Apple Event to the ALREADY RUNNING Terminal.app, and the
-                # shell it opens inherits Terminal.app's environment, not ours - so passing
-                # env= to the osascript Popen would silently do nothing. The per-spawn values
-                # have to travel inside the command string itself.
-                _mac_cmd = Platform._with_env_prefix(command, _ee)
-                escaped_command = _mac_cmd.replace('"', '\\"')
-                script = f'''
-                tell application "Terminal"
-                    activate
-                    do script "{escaped_command}"
-                end tell
-                '''
-                subprocess.Popen(['osascript', '-e', script])
+                    child["VAF_TERMINAL_TITLE"] = title
+                subprocess.Popen(
+                    argv,
+                    cwd=os.getcwd(),
+                    env=child,
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10),
+                )
                 return True
-                
+
+            elif Platform.is_macos():
+                # Terminal.app opens a window only for a line it types into the person's shell,
+                # and that shell inherits Terminal.app's environment, not ours. The line names
+                # a launch file that holds the values and the command, and reaches the script
+                # as its argument: the script text is the same for every start.
+                launch_file = Platform._launch_file(argv, _ee)
+                try:
+                    subprocess.Popen([
+                        "osascript",
+                        "-e", "on run argv",
+                        "-e", 'tell application "Terminal"',
+                        "-e", "activate",
+                        "-e", "do script (item 1 of argv)",
+                        "-e", "end tell",
+                        "-e", "end run",
+                        "/bin/sh " + shlex.quote(launch_file),
+                    ])
+                except Exception:
+                    os.unlink(launch_file)
+                    raise
+                return True
+
             else:
                 # Linux: Try different terminal emulators
-                # NO shell tail after the command. `; exec bash` used to be appended here,
-                # which replaces the finished child with an interactive shell so the window
-                # could never close - the auto-close countdown fired, printed "Terminal
-                # closing.", exited, and the window stayed on a prompt (live incident
-                # 2026-07-20). Keeping the window open on FAILURE is the child's job now
+                # The emulator runs the program itself, with no shell in front of it or after
+                # it: a window whose command ends in an interactive shell can never close.
+                # Keeping the window open on FAILURE is the child's job
                 # (vaf/cli/autoclose.py): it is Python, so one implementation behaves the same
-                # on Linux, macOS and Windows, unlike a shell tail (macOS `do script` runs the
-                # user's login shell, zsh, where the bash `read -n1 -p` idiom errors out) and
-                # unlike emulator hold flags (support varies and x-terminal-emulator is an
-                # alternatives symlink to an unknown emulator).
-                # Per-spawn values travel INSIDE the command. gnome-terminal is a
-                # thin D-Bus client of a long-lived gnome-terminal-server, so whether
-                # the client's environment reaches the new shell is version dependent,
+                # on Linux, macOS and Windows, unlike emulator hold flags (support varies and
+                # x-terminal-emulator is an alternatives symlink to an unknown emulator).
+                # Per-spawn values travel INSIDE the command, through `env`. gnome-terminal is
+                # a thin D-Bus client of a long-lived gnome-terminal-server, so whether
+                # the client's environment reaches the new window is version dependent,
                 # and x-terminal-emulator is an alternatives symlink to an unknown
                 # emulator. env= on the Popen would therefore be unreliable here.
-                _lin_cmd = Platform._with_env_prefix(command, _ee)
+                program = ["env", *(f"{k}={v}" for k, v in sorted(_ee.items()) if k), *argv]
                 terminals = [
-                    ('gnome-terminal', ['--', 'bash', '-c', _lin_cmd]),
-                    ('xterm', ['-e', 'bash', '-c', _lin_cmd]),
-                    ('konsole', ['-e', 'bash', '-c', _lin_cmd]),
-                    ('x-terminal-emulator', ['-e', 'bash', '-c', _lin_cmd]),
+                    ("gnome-terminal", [f"--title={title}"] if title else [], "--"),
+                    ("xterm", ["-T", title] if title else [], "-e"),
+                    ("konsole", [], "-e"),
+                    ("x-terminal-emulator", [], "-e"),
                 ]
-                
-                for term_name, term_args in terminals:
+                for term_name, title_args, run_option in terminals:
                     if Platform.has_command(term_name):
-                        if title:
-                            # Some terminals support title
-                            if term_name == 'gnome-terminal':
-                                term_args.insert(0, f'--title={title}')
-                            elif term_name == 'xterm':
-                                term_args.insert(0, f'-T')
-                                term_args.insert(1, title)
-                        subprocess.Popen([term_name] + term_args)
+                        subprocess.Popen([term_name, *title_args, run_option, *program])
                         return True
-                
-                # Fallback: try xdg-terminal or just run in background
+
+                # No terminal emulator here: the caller runs the work itself.
                 return False
-                
+
         except Exception:
             return False
 
     @staticmethod
-    def _with_env_prefix(command: str, extra_env: Dict[str, str]) -> str:
-        """Prefix a POSIX shell command with `env K=V ...` so per-spawn values reach the child.
+    def _launch_file(argv: Sequence[str], env: Dict[str, str]) -> str:
+        """Write a POSIX shell file that deletes itself, sets `env` and becomes `argv`; its path.
 
-        The three real-terminal branches all called Popen WITHOUT env=, so `extra_env` was
-        silently discarded and a terminal child lost VAF_SESSION_ID - for which no CLI flag
-        exists, so the child then had no session at all and anything it wrote (a paused
-        workflow record, a sub-agent task) could not be routed back.
+        For macOS, where Terminal starts a program only through a line typed into the person's
+        shell. Such a line passes the shell's line editor, which acts on control characters
+        and cuts long lines, so the values and arguments stay out of it. In the file every one
+        stands in single quotes, where a shell takes each byte as it is.
 
-        Passing env= to Popen does not fix it everywhere: on macOS the window is opened by an
-        Apple event to the already-running Terminal.app, whose shell inherits ITS environment;
-        on Linux gnome-terminal is a D-Bus client of a long-lived server. Putting the
-        assignments in the command itself is the one form that works regardless of who
-        actually forks the shell. `env` is POSIX and present on macOS and every Linux.
+        Owner-only (mkstemp). Raises ValueError for a value no file or path can carry, and
+        leaves no file behind when it raises.
         """
-        if not extra_env:
-            return command
-        parts = " ".join(
-            f"{k}={shlex.quote(str(v))}" for k, v in sorted(extra_env.items()) if k and v is not None
-        )
-        return f"env {parts} {command}" if parts else command
+        import tempfile
+
+        lines = ['rm -f -- "$0"']
+        for key, value in sorted(env.items()):
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                raise ValueError(f"not a variable name: {key!r}")
+            lines.append(f"export {key}={shlex.quote(value)}")
+        lines.append("exec " + " ".join(shlex.quote(part) for part in argv))
+        data = os.fsencode("\n".join(lines) + "\n")
+        if b"\0" in data:
+            raise ValueError("a NUL character cannot be passed to a program")
+
+        fd, path = tempfile.mkstemp(prefix="vaf-", suffix=".sh")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            if not path.isprintable():
+                raise ValueError("the temporary folder's name cannot be typed into a terminal")
+        except Exception:
+            os.unlink(path)
+            raise
+        return path
 
     # Registry of sub-agent processes spawned from WebUI path.
     # Key: pid, Value: metadata dict

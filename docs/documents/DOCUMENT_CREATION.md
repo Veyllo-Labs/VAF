@@ -373,9 +373,13 @@ If the resulting sections still look too generic:
 
 ### Problem: Long document requests fail or truncate
 
-**Cause:** On Windows, command-line length is limited (~8191 chars). Very detailed requests may be cut off.
+**Cause:** Not the length. Every task reaches the sub-agent whole, through
+`subagent_queue/task_payloads/{task_id}.txt` in the VAF data folder. If the sub-agent answers
+"The task's text could not be read. Start the task again.", that file was missing or could not be
+decrypted.
 
-**Solution:** Tasks over 3000 characters are automatically passed via IPC. The sub-agent fetches the full task from `subagent_queue/task_payloads/{task_id}.txt`. No configuration needed.
+**Solution:** Start the task again. If it happens every time, check that VAF may read and write the
+VAF data folder; see [SUBAGENT_IPC.md](../agents/SUBAGENT_IPC.md), "Task Payloads".
 
 ### Problem: Document too small
 

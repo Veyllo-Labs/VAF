@@ -13,8 +13,8 @@ on all three platforms:
   incident 2026-07-20).
 - A shell tail that holds only on a non-zero exit was considered and rejected: macOS
   `do script` runs the user's LOGIN shell, zsh since Catalina, where `read -n1 -p` is a
-  bashism that errors out and closes the window instantly; and the Windows branch is
-  `cmd /c` with no tail at all, so failures would vanish unread.
+  bashism that errors out and closes the window instantly; and on Windows no shell runs in
+  the window at all, so failures would vanish unread.
 - The child is Python, so one implementation covers Windows, macOS and Linux identically.
 
 The contract:
@@ -33,6 +33,20 @@ import time
 
 # Default grace period before a successful run closes its window.
 AUTO_CLOSE_DELAY = 5
+
+
+def title_window() -> None:
+    """Give this process's console window the title its opener chose. Windows only: a console
+    is opened without one there, so `Platform.open_new_terminal` leaves it in
+    VAF_TERMINAL_TITLE. Taken out of the environment, because a process started from here has a
+    window, and a title, of its own. Never raises."""
+    title = os.environ.pop("VAF_TERMINAL_TITLE", "")
+    if title and sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.kernel32.SetConsoleTitleW(title)
+        except Exception:
+            pass
 
 
 def _is_interactive_window() -> bool:

@@ -20,9 +20,12 @@ would then vanish before the error could be read, and `--no-auto-close` (a docum
 worked only BECAUSE of `exec bash`. Holding the window is therefore the child's job now, in
 Python, so Windows, macOS and Linux behave identically. A shell tail could not do that: macOS
 `do script` runs the user's login shell, zsh since Catalina, where the bash `read -n1 -p`
-idiom errors out, and the Windows branch has no tail at all.
+idiom errors out, and on Windows no shell runs in the window at all.
 """
 import ast
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -70,12 +73,11 @@ def test_no_spawn_keeps_a_shell_alive_after_the_command_exits():
     )
 
 
-def test_windows_still_closes_its_window_and_was_not_touched():
-    """cmd /c terminates with the command; /k would keep it open. The Windows branch is
-    correct as it stands and this change must not have edited it."""
+def test_a_windows_console_belongs_to_the_child_alone():
+    """The console closes with the last program in it: nothing but the child runs in it."""
     literals = _command_strings("vaf/core/platform.py")
-    assert any("cmd /c" in s for s in literals), "the Windows branch must still use cmd /c"
-    assert not any("cmd /k" in s.lower() for s in literals), "cmd /k keeps the window open"
+    assert not any("cmd /" in s.lower() for s in literals)
+    assert "CREATE_NEW_CONSOLE" in literals
 
 
 def test_auto_close_lives_in_exactly_one_place():
@@ -195,27 +197,21 @@ def test_the_automation_terminal_child_owns_its_window():
     assert "finish_terminal" in run_cmd
 
 
-def test_per_spawn_values_are_embedded_in_the_command():
+@pytest.mark.skipif(os.name == "nt", reason="a file for the POSIX shell")
+@pytest.mark.parametrize("value", ["sess-a", "a b; exit 3", "it's \"R & D\" $HOME `id`", "ü\n\x15\x1b[201~"])
+def test_the_launch_file_brings_the_values_to_the_child(value):
     """extra_env was silently discarded by all three real-terminal branches (Popen without
     env=), so a terminal child lost VAF_SESSION_ID - for which no CLI flag exists. env= alone
-    cannot fix it: on macOS the window is opened by an Apple event to the already-running
-    Terminal.app, whose shell inherits ITS environment, and on Linux gnome-terminal is a
-    D-Bus client of a long-lived server."""
-    cmd = Platform._with_env_prefix("python -m vaf.main subagent run x", {
-        "VAF_SESSION_ID": "sess-a", "VAF_TASK_ID": "t1",
-    })
-    assert cmd.startswith("env ")
-    assert "VAF_SESSION_ID=sess-a" in cmd and "VAF_TASK_ID=t1" in cmd
-    assert cmd.endswith("python -m vaf.main subagent run x")
-    # No values, no wrapper.
-    assert Platform._with_env_prefix("cmd", {}) == "cmd"
-
-
-def test_env_prefix_quotes_hostile_values():
-    """A value reaches a shell command line, so it must be quoted, not interpolated."""
-    cmd = Platform._with_env_prefix("run", {"VAF_SESSION_ID": "a b; rm -rf /"})
-    assert "; rm -rf /" not in cmd.replace("'a b; rm -rf /'", "")
-    assert "'a b; rm -rf /'" in cmd
+    cannot fix it on macOS: the window is opened by an Apple event to the already-running
+    Terminal.app, whose shell inherits ITS environment. Run by the real /bin/sh; a value is
+    data there, whatever it holds. MUTATION: drop the `export` lines, or their quotes - red."""
+    path = Platform._launch_file(
+        [sys.executable, "-c", "import os, sys; sys.stdout.buffer.write("
+                               "os.environb[b'VAF_SESSION_ID'] + b'|' + os.fsencode(sys.argv[1]))", value],
+        {"VAF_SESSION_ID": value, "VAF_TASK_ID": "t1"})
+    done = subprocess.run(["/bin/sh", path], capture_output=True, timeout=60)
+    assert done.stdout == os.fsencode(f"{value}|{value}"), done.stderr
+    assert not os.path.exists(path), "the file deletes itself"
 
 
 def test_spawn_mode_can_be_decided_per_spawn():

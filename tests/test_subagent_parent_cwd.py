@@ -45,7 +45,7 @@ def _spawn_captured(monkeypatch, extra_env):
     monkeypatch.setattr(Platform, "open_new_terminal", Platform._real_open_new_terminal)
     # Piped lane: env travels as a REAL env dict, so the stamp is observable
     # without opening a terminal window.
-    Platform.open_new_terminal("echo x", extra_env=extra_env)
+    Platform.open_new_terminal(["echo", "x"], extra_env=extra_env)
     return captured.get("env") or {}
 
 
@@ -87,11 +87,11 @@ def test_a_terminal_window_child_keeps_refusing_local_inference(monkeypatch, tmp
     monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", parent)
     monkeypatch.chdir(tmp_path)
-    assert Platform.open_new_terminal("echo x", extra_env={"VAF_SPAWN_MODE": "terminal",
-                                                           **caller})
-    command = launched[-1][-1]                 # xterm -e bash -c <command>
-    assert command.endswith("echo x")
-    assert ("VAF_NO_LOCAL_INFERENCE=1 " in command) is carried, command
+    assert Platform.open_new_terminal(["echo", "x"], extra_env={"VAF_SPAWN_MODE": "terminal",
+                                                                **caller})
+    command = launched[-1]                     # xterm -e env NAME=value ... echo x
+    assert command[-2:] == ["echo", "x"]
+    assert ("VAF_NO_LOCAL_INFERENCE=1" in command) is carried, command
     assert "VAF_NO_LOCAL_INFERENCE=0" not in command
 
 

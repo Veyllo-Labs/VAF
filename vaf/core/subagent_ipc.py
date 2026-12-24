@@ -454,6 +454,9 @@ class SubAgentIPC:
         """
         Create a new sub-agent task and return its ID.
         Called by main agent before spawning sub-agent.
+
+        The record keeps the first 500 characters of the description. The text a child works on
+        is stored by whoever starts one (`store_task_payload`).
         
         Args:
             agent_type: Type of sub-agent (e.g., "librarian_agent")
@@ -486,30 +489,31 @@ class SubAgentIPC:
             pending.append(task.to_dict())
             self._write_json(self.pending_file, pending)
 
-        # Store full task payload for sub-agents that need it (e.g. document_agent with long tasks)
-        # Enables retrieval via get_task_payload() when command-line would exceed OS limits
-        self.store_task_payload(task_id, task_description)
-        
         return task_id
 
-    def store_task_payload(self, task_id: str, payload: str):
-        """Store full task payload in a sidecar file. Used for long tasks exceeding command-line limits."""
+    def store_task_payload(self, task_id: str, payload: str) -> bool:
+        """Store the text a sub-agent works on (its task, a job spec, a workflow's values) in a
+        file of its own. The one way it reaches the child, so the caller must hear when it did
+        not work: False, and the reason is in the queue's log."""
         try:
             self.task_payloads_dir.mkdir(parents=True, exist_ok=True)
             path = self.task_payloads_dir / f"{task_id}.txt"
             # The complete instruction text, which routinely embeds the user's message.
             from vaf.core import data_files
             data_files.write_text_atomic(path, payload)
-        except (IOError, OSError):
-            pass
+            return True
+        except Exception as e:
+            _queue_log(f"The text of task {task_id} could not be stored: {type(e).__name__}")
+            return False
 
     def get_task_payload(self, task_id: str) -> Optional[str]:
-        """Retrieve full task payload. Returns None if not found."""
+        """The text stored for a task, "" when that is what was stored. None when there is none
+        or it cannot be read."""
         try:
             path = self.task_payloads_dir / f"{task_id}.txt"
             if path.exists():
                 from vaf.core import data_files
-                return data_files.read_text(path)
+                return data_files.read_bytes(path).decode("utf-8")
         except (IOError, OSError, ValueError):
             pass
         return None

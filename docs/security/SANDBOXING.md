@@ -654,6 +654,24 @@ purpose, after the confirmation described in their sections.
 `tests/test_python_child_starts.py` keeps a list of every place in `vaf/` that starts a Python
 process; a new one fails the suite until it is listed with its reason.
 
+### How VAF starts its own processes
+
+VAF starts its sub-agents, background workflows and automation windows with a list of
+arguments (`Platform.open_new_terminal`). On Windows and Linux, and for every process without a
+window, VAF puts no shell in between. The list holds ids, paths and options. The text a sub-agent
+works on (a task, a topic, a workflow's values) goes through the task store, encrypted at rest
+([SUBAGENT_IPC.md](../agents/SUBAGENT_IPC.md), "Task Payloads").
+
+- **A macOS window needs a shell**, because Terminal only types a line into one. The line is
+  `/bin/sh` and the path of a launch file VAF wrote for this one start: owner-only, every value and
+  argument in single quotes, deleted as its first step.
+- **The window title** carries the name of the automation or the workflow, as one line of plain
+  text. On Linux it is an argument of the terminal program, as are the settings the window needs,
+  so the name shows in the process list.
+- **Where a shell is right** (a command the agent or a person asked to run, a fixed text) the
+  function stands with its reason in `tests/test_shell_starts.py`. A new use in one of the shapes
+  that test recognises fails the suite until it is listed; the test names the shapes it cannot see.
+
 ## Shell execution surfaces
 
 Beyond the Python sandbox there are several shell-execution surfaces (the coder's `bash`,

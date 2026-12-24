@@ -750,19 +750,22 @@ class SpeechManager:
         system = platform.system().lower()
         try:
             if system == "windows":
+                # The PowerShell texts are fixed and read the file's path from the environment,
+                # because a path may hold any character.
+                player_env = {**os.environ, "VAF_AUDIO_FILE": file_path}
                 # Check file extension to determine player
                 if file_path.lower().endswith('.mp3'):
                     # For MP3: Use Windows Media Player (wmplayer.exe) in silent mode
                     # Alternative: Use PowerShell with Windows.Media.Playback (Win10+)
                     try:
                         # Try modern PowerShell method first (Win10+)
-                        ps_script = f"""
+                        ps_script = """
 Add-Type -AssemblyName PresentationCore
 $player = New-Object System.Windows.Media.MediaPlayer
-$player.Open([System.Uri]::new('{file_path}'))
+$player.Open([System.Uri]::new($env:VAF_AUDIO_FILE))
 $player.Play()
 Start-Sleep -Milliseconds 500
-while ($player.NaturalDuration.HasTimeSpan -eq $false) {{ Start-Sleep -Milliseconds 100 }}
+while ($player.NaturalDuration.HasTimeSpan -eq $false) { Start-Sleep -Milliseconds 100 }
 $duration = $player.NaturalDuration.TimeSpan.TotalSeconds
 Start-Sleep -Seconds $duration
 $player.Stop()
@@ -770,6 +773,7 @@ $player.Close()
 """
                         self._current_player_process = subprocess.Popen(
                              ['powershell', '-NoProfile', '-Command', ps_script],
+                             env=player_env,
                              creationflags=subprocess.CREATE_NO_WINDOW
                         )
                         self._current_player_process.wait(timeout=5)
@@ -778,9 +782,10 @@ $player.Close()
                         pass
                 else:
                     # For WAV: Use SoundPlayer (works reliably)
-                    cmd = f"(New-Object Media.SoundPlayer '{file_path}').PlaySync()"
+                    cmd = "(New-Object Media.SoundPlayer $env:VAF_AUDIO_FILE).PlaySync()"
                     self._current_player_process = subprocess.Popen(
-                        ['powershell', '-c', cmd], 
+                        ['powershell', '-c', cmd],
+                        env=player_env,
                         creationflags=subprocess.CREATE_NO_WINDOW
                     )
                     self._current_player_process.wait()

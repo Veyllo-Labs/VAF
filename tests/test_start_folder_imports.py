@@ -347,8 +347,8 @@ def test_child_env(monkeypatch):
 
 @pytest.mark.parametrize("mode, windows", [("piped", False), ("terminal", True), ("terminal", False)])
 def test_every_way_to_open_a_sub_agent_carries_the_clean_variable(monkeypatch, tmp_path, mode, windows):
-    """The piped child, the Windows console and the command line of a terminal window, whose
-    shell has an environment of its own. MUTATION: drop the line in open_new_terminal - red."""
+    """The piped child, the Windows console and the command line of a terminal window, which
+    has an environment of its own. MUTATION: drop the line in open_new_terminal - red."""
     from vaf.core import platform as platform_mod
     from vaf.core.platform import Platform
     started = []
@@ -372,10 +372,10 @@ def test_every_way_to_open_a_sub_agent_carries_the_clean_variable(monkeypatch, t
         else:
             monkeypatch.setenv("PYTHONPATH", value)
         started.clear()
-        assert Platform._real_open_new_terminal("run it", extra_env={"VAF_SPAWN_MODE": mode})
+        assert Platform._real_open_new_terminal(["run", "it"], extra_env={"VAF_SPAWN_MODE": mode})
         command, kw = started[0]
         if mode == "terminal" and not windows:
-            assert f"PYTHONPATH={shlex.quote(expected)} " in command[-1]
+            assert f"PYTHONPATH={expected}" in command
         else:
             assert kw["env"]["PYTHONPATH"] == expected
 
@@ -663,8 +663,8 @@ def test_the_autostart_entry_carries_any_path(awkward_paths, tmp_path, system):
 @pytest.mark.parametrize("task_id", ["ab12cd34", 123])
 @pytest.mark.parametrize("system", ["windows", "linux"])
 def test_an_automation_window_carries_any_path(awkward_paths, monkeypatch, tmp_path, system, task_id):
-    """Also a numeric task id, which an older record can hold. MUTATION: join the command with
-    spaces - red."""
+    """Also a numeric task id, which an older record can hold. MUTATION: join the command into
+    one string - red."""
     from vaf.core import automation
     from vaf.core.lock_manager import LockManager
     from vaf.core.platform import Platform
@@ -676,11 +676,10 @@ def test_an_automation_window_carries_any_path(awkward_paths, monkeypatch, tmp_p
     monkeypatch.setattr(manager, "_save_last_run_time", lambda: None)
     opened = []
     monkeypatch.setattr(Platform, "open_new_terminal",
-                        staticmethod(lambda cmd, **kw: opened.append(cmd) or True))
+                        staticmethod(lambda argv, **kw: opened.append(argv) or True))
     python, package = awkward_paths(system)
     manager.run_task(task, new_terminal=True)
-    split = _windows_words if system == "windows" else shlex.split
-    assert split(opened[0]) == [python, package, "automation", "run", str(task_id)]
+    assert opened[0] == [python, package, "automation", "run", str(task_id)]
 
 
 # ── the PYTHONPATH rule, fuzzed ──────────────────────────────────────────────

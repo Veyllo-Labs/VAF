@@ -481,7 +481,7 @@ def workflow_cli(monkeypatch):
         outcome["result"] = result
         published.clear()
         wf_cli.run_workflow(workflow_id="w1", variables="{}", task_id=None,
-                            no_auto_close=False, plan_from_task=False)
+                            no_auto_close=False)
         return list(published)
 
     return SimpleNamespace(run=run, ended=ended)
@@ -723,7 +723,7 @@ def _spawn(monkeypatch, extra_env, lines=("[Coder] schreibe index.html\n", "fert
 
     monkeypatch.setattr(threading, "Thread", _Recorded)
     try:
-        ok = Platform.open_new_terminal("vaf subagent run coding_agent",
+        ok = Platform.open_new_terminal(["vaf", "subagent", "run", "coding_agent"],
                                         extra_env={"VAF_SPAWN_MODE": "piped", **extra_env})
         # In start order: the feed thread starts the reader before it ends, so the list is
         # complete once the feed thread has been joined.

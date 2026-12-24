@@ -536,12 +536,11 @@ class ResearchAgentTool(BaseTool):
             # Continue with normal execution below
             pass
         elif Config.get("sub_agents_in_separate_terminals", False):
-            # Spawn via the ONE spawn primitive. Agent-specific data here: the
-            # RAW topic travels as --topic (the child cleans it up itself), so
-            # the generic --task stays off the argv entirely.
+            # Spawn via the ONE spawn primitive. The RAW topic is the task (the
+            # child cleans it up itself).
             from vaf.core.subagent_spawn import spawn_subagent
 
-            _args = ["--topic", raw_topic]
+            _args = []
             if out_format:
                 _args += ["--format", out_format]
             if max_results:
@@ -549,7 +548,6 @@ class ResearchAgentTool(BaseTool):
             spawned = spawn_subagent(
                 "research_agent", raw_topic,
                 args=_args,
-                include_task_arg=False,
                 marker_note=f"Sub-Agent running in separate terminal. Topic: {topic[:80]}...",
             )
             if spawned:

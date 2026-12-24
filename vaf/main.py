@@ -34,6 +34,11 @@ for _vaf_stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
+# The window this process was opened in gets its title here, for a sub-agent, a workflow and
+# an automation alike.
+from vaf.cli.autoclose import title_window
+title_window()
+
 def bootstrap():
     """Checks for ALL dependencies and auto-installs if confirmed."""
     # Safety hatch for App Bundles / CI

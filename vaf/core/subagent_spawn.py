@@ -4,9 +4,9 @@
 """Spawn ONE sub-agent child process, IPC-tracked - the single implementation.
 
 Five tools carried this block copy-pasted (coder, librarian, document, research,
-browser), each ~50 lines, drifting apart in small ways: browser_agent's Windows
-branch quoted without escaping inner quotes, research_agent hand-built the
-payload lane, and every copy repeated the same failure guard. Per Rule 0b the
+browser), each ~50 lines, drifting apart in small ways: each had its own way to put
+the command line together, research_agent hand-built the payload lane, and every copy
+repeated the same failure guard. Per Rule 0b the
 fix for the measured Nth copy is the primitive, not the Nth application - this
 module is that primitive, and the sixth consumer (the learn job) never gets a
 copy of its own.
@@ -17,12 +17,16 @@ What stays AT THE CALL SITE, deliberately, as data rather than knobs:
   decision, this module only knows how;
 - agent-specific env (caller scope/role, VAF_TURN_ID, VAF_ALLOWED_TOOLS) via
   `extra_env` - identity crosses the boundary as DATA, never ambient state;
-- agent-specific argv (--project-path, --topic ...) via `args`;
+- agent-specific argv (--project-path, --format ...) via `args`: ids, paths and options;
 - what happens on spawn failure (most tools fall through to in-process
   execution) - this module only guarantees the IPC record is cancelled so the
   runner never waits on a task that was never started.
 
 Contract points:
+- What a child works on never travels on the command line. A task, a topic or a workflow's
+  values reach the child through the task store (`store_task_payload`, encrypted at rest),
+  whole and whatever they hold; the child reads them by its task id. No length limit applies
+  to them.
 - The child env is built as a dict for `Platform.open_new_terminal(extra_env=)`,
   NEVER written into the parent's os.environ - concurrent workers would clobber
   each other's session (Rule 4.4).
@@ -152,27 +156,7 @@ def _log(line: str) -> None:
         pass
 
 
-def _escape_cmd(cmd_parts: Sequence[str], windows: bool) -> str:
-    """One escaping implementation for both platforms.
-
-    The Windows branch is made for paths: a part with a space or a character
-    cmd.exe acts on (a folder may be named `R&D`) is quoted, and a backslash
-    at its end doubled, so that it does not take the closing quote with it.
-    Inner quotes are escaped for the child's argv - browser_agent's private
-    copy did not, and a task containing a double quote broke it.
-    """
-    if windows:
-        escaped = []
-        for part in cmd_parts:
-            part = str(part)
-            if any(c in part for c in ' "&|<>^(),;='):
-                ends = len(part) - len(part.rstrip("\\"))
-                escaped.append('"' + part.replace('"', '\\"') + "\\" * ends + '"')
-            else:
-                escaped.append(part)
-        return " ".join(escaped)
-    import shlex
-    return " ".join(shlex.quote(str(part)) for part in cmd_parts)
+_NOT_SAVED = "The task's text could not be saved, running in current window"
 
 
 def spawn_subagent(
@@ -180,7 +164,6 @@ def spawn_subagent(
     task: str,
     *,
     args: Sequence[str] = (),
-    include_task_arg: bool = True,
     payload: Optional[str] = None,
     extra_env: Optional[Mapping[str, str]] = None,
     title: Optional[str] = None,
@@ -194,13 +177,12 @@ def spawn_subagent(
     Args:
         agent_type: the dispatcher branch in `vaf/cli/cmd/subagent.py` (also the
             IPC record's agent_type and the marker's second field).
-        task: human-readable task description; recorded on the IPC task and, when
-            `include_task_arg`, passed as `--task` on the child argv.
-        args: extra argv appended flag-paired, e.g. ("--project-path", p).
-        include_task_arg: False keeps `task` OFF the argv (Windows command-line
-            length limits); the child then reads `ipc.get_task_payload(task_id)`.
-        payload: overrides the stored task payload when the machine-readable spec
-            differs from the human description (e.g. a JSON job spec).
+        task: human-readable task description, recorded on the IPC task. It is also what
+            the child reads with `ipc.get_task_payload(task_id)`, unless `payload` is given.
+        args: extra argv appended flag-paired, e.g. ("--project-path", p): ids, paths and
+            options. Free text (a task, a topic, values) belongs in `task` or `payload`.
+        payload: what the child reads instead of `task`, when its input is not the human
+            description (e.g. a JSON job spec).
         extra_env: agent-specific child env; caller wins over the base keys.
         title: terminal window title; default "VAF <Agent Type> [<task_id>]".
         marker_note: text after the marker; default names the task's first 80 chars.
@@ -214,9 +196,9 @@ def spawn_subagent(
             pre-check a caller does with `has_live_task` is check-then-act and misses a twin
             launched in the same instant.
 
-    Returns SpawnedSubagent on success. Returns None when the terminal could not
-    be opened - the IPC task is already cancelled then, and the caller decides
-    what a failed spawn means (most tools fall through to in-process execution).
+    Returns SpawnedSubagent on success. Returns None when the child's text could not be
+    stored or the terminal could not be opened - no IPC task is left behind then, and the
+    caller decides what a failed spawn means (most tools fall through to in-process execution).
     """
     from vaf.core.narration import Narration as UI
     from vaf.core.config import subagent_provider_override
@@ -224,7 +206,13 @@ def spawn_subagent(
     from vaf.core.subagent_ipc import get_current_session_id, get_ipc
 
     ipc = get_ipc()
-    task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id)
+    # A text that cannot be written (a lone surrogate, a full disk) can fail at the record
+    # already. Both mean the same to the caller: nothing starts, and it does the work itself.
+    try:
+        task_id = ipc.create_task(agent_type, task_description=task, session_id=session_id)
+    except Exception:
+        UI.warning(_NOT_SAVED)
+        return None
     if exclusive:
         try:
             won = ipc.claim_task_slot(task_id, agent_type, session_id or get_current_session_id())
@@ -236,8 +224,15 @@ def spawn_subagent(
             except Exception:
                 pass
             raise SpawnRefused(agent_type)
-    if payload is not None:
-        ipc.store_task_payload(task_id, payload)
+    try:
+        stored = ipc.store_task_payload(task_id, task if payload is None else payload)
+    except Exception:
+        stored = False
+    if not stored:
+        # The child would start with nothing to do.
+        UI.warning(_NOT_SAVED)
+        ipc.cancel_task(task_id)
+        return None
 
     # Child env as DATA, never the parent's os.environ (Rule 4.4: concurrent
     # workers must not clobber each other's session).
@@ -274,19 +269,13 @@ def spawn_subagent(
     if extra_env:
         sub_env.update({str(k): str(v) for k, v in extra_env.items() if v is not None})
 
-    head = [str(c) for c in command] if command else ["subagent", "run", agent_type]
-    cmd_parts = vaf_command(*head)
-    if include_task_arg:
-        cmd_parts += ["--task", task]
-    cmd_parts += [str(a) for a in args]
-    cmd_parts += ["--task-id", task_id]
+    argv = vaf_command(*(command or ("subagent", "run", agent_type)), *args, "--task-id", task_id)
 
     display = agent_type.replace("_", " ").title()
-    cmd = _escape_cmd(cmd_parts, Platform.is_windows())
     term_title = title or f"VAF {display} [{task_id}]"
 
     try:
-        opened = Platform.open_new_terminal(cmd, title=term_title, extra_env=sub_env)
+        opened = Platform.open_new_terminal(argv, title=term_title, extra_env=sub_env)
     except Exception:
         # A spawn that raised is a spawn that failed: fall through to the cancel below, or the
         # task would sit pending with nobody to run it.

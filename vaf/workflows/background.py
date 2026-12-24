@@ -98,8 +98,9 @@ def spawn_saved(workflow_id: str, variables: Dict[str, Any], *, name: str,
     return spawn_subagent(
         f"workflow:{workflow_id}", task or f"workflow: {name}",
         command=("workflow", "run", workflow_id),
-        args=("--variables", json.dumps(variables or {}, ensure_ascii=False)),
-        include_task_arg=False, session_id=session_id, exclusive=True,
+        args=("--variables-from-task",),
+        payload=json.dumps(variables or {}, ensure_ascii=False),
+        session_id=session_id, exclusive=True,
         extra_env=_language_env(language),
         title=f"VAF Workflow: {workflow_id}", marker_note=_note(name))
 
@@ -127,9 +128,8 @@ def start_temp(name: str, steps: List[Dict[str, Any]], variables: Dict[str, Any]
                language: Optional[str] = None) -> Optional[str]:
     """Start a TEMPORARY plan in the background. `steps` are the normalised step dicts the
     chat lane built (repaired, validation flags already set), so the child runs exactly the
-    plan the chat would have run. The plan travels as the IPC payload sidecar - argv cannot
-    carry it reliably - and the child reads it with `--plan-from-task`. Same returns as
-    start_saved."""
+    plan the chat would have run. The plan travels as the task's payload and the child reads
+    it with `--plan-from-task`. Same returns as start_saved."""
     from vaf.core.subagent_spawn import SpawnRefused, spawn_subagent
     label = str(name or "temporary workflow").strip() or "temporary workflow"
     agent_type = f"workflow:temp:{label}"
@@ -142,7 +142,7 @@ def start_temp(name: str, steps: List[Dict[str, Any]], variables: Dict[str, Any]
             # The label stays OFF the argv: it is the model's text, and one that starts with
             # "-" would be read as an option. The child takes it from the plan.
             command=("workflow", "run", "temp", "--plan-from-task"),
-            include_task_arg=False, payload=json.dumps(spec, ensure_ascii=False),
+            payload=json.dumps(spec, ensure_ascii=False),
             session_id=session_id, exclusive=True, extra_env=_language_env(language),
             title=f"VAF Workflow: {label}", marker_note=_note(label))
     except SpawnRefused:

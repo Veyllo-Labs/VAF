@@ -65,9 +65,9 @@ def cancel_flag_path(task_id: str) -> Path:
 
 @dataclass
 class LearnJobSpec:
-    """The machine-readable job spec (travels as the IPC payload sidecar -
-    argv cannot carry paths with spaces plus flags reliably). Identity
-    (scope/role/session) crosses in the child ENV, the coder pattern."""
+    """The machine-readable job spec (travels as the task's stored
+    text, `SubAgentIPC.store_task_payload`). Identity (scope/role/session)
+    crosses in the child ENV, the coder pattern."""
     path: str
     document_title: Optional[str] = None
     doc_tag: str = ""

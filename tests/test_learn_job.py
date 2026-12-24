@@ -369,7 +369,6 @@ def test_async_path_spawns_learn_agent_with_json_payload(pdf, monkeypatch):
     out = LearnDocumentTool().run(path=str(pdf), _agent=MagicMock())
     assert out.startswith("[SUBAGENT_ASYNC:t1:learn_agent]")
     assert spawned["agent_type"] == "learn_agent"
-    assert spawned["include_task_arg"] is False
     payload = json.loads(spawned["payload"])
     assert payload["path"] == str(pdf)
     assert payload["resume"] is True and payload["force_relearn"] is False
@@ -423,13 +422,14 @@ def test_scanned_pdf_without_ocr_is_refused_before_any_spawn(pdf, monkeypatch):
     assert not spawn_called, "a hopeless scan spawned a job that would store nothing"
 
 
-def test_dispatcher_branch_prefers_the_payload():
-    """The child reads the JSON spec from the IPC sidecar, not argv."""
+def test_dispatcher_branch_runs_the_stored_spec():
+    """The child reads the JSON spec from the task store, not argv: the one read before the
+    agent branches (tests/test_spawn_without_a_shell.py runs it)."""
     src = Path("vaf/cli/cmd/subagent.py").read_text(encoding="utf-8")
     assert 'agent_type == "learn_agent"' in src
     block = src.split('agent_type == "learn_agent"')[1][:1200]
-    assert "get_task_payload" in block
-    assert "run_learn_job" in block
+    assert "run_learn_job(task)" in block
+    assert "task = ipc.get_task_payload(task_id)" in src.split('agent_type == "coding_agent"')[0]
 
 
 # ---------------------------------------------------------------------------

@@ -97,15 +97,10 @@ Handles documents of any size using section-by-section generation (no context ov
         if os.environ.get("VAF_IN_SUBAGENT_TERMINAL", "").strip() in ("1", "true", "yes"):
             pass
         elif Config.get("sub_agents_in_separate_terminals", False):
-            # Spawn via the ONE spawn primitive. Agent-specific data here: long
-            # tasks stay OFF the argv (Windows cmd.exe limit ~8191 chars) - the
-            # child then reads the IPC payload sidecar create_task already wrote.
+            # Spawn via the ONE spawn primitive.
             from vaf.core.subagent_spawn import spawn_subagent
 
-            spawned = spawn_subagent(
-                "document_agent", task,
-                include_task_arg=(len(task) <= 3000),
-            )
+            spawned = spawn_subagent("document_agent", task)
             if spawned:
                 return spawned.marker
             # Fallback: run normally if terminal opening fails (task already cancelled).

@@ -1244,10 +1244,7 @@ class BrowserAgentTool(BaseTool):
                 # problem falls through to in-process execution (the broad
                 # except is deliberate here). Agent-specific data: the user
                 # scope keeps the per-user browser cookie/login store scoped in
-                # the child too. Side effect of the conversion: the child argv
-                # is escaped by the shared implementation - the private copy
-                # quoted without escaping inner quotes, so a task containing a
-                # double quote broke the child's command line on Windows.
+                # the child too.
                 from vaf.core.subagent_spawn import spawn_subagent
 
                 _sub_env = {}

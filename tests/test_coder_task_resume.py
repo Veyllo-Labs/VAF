@@ -373,8 +373,10 @@ def test_vaf_subagent_run_maps_the_flag_for_the_coder():
     fn = _function(REPO / "vaf" / "cli" / "cmd" / "subagent.py", "run_subagent")
     names = [a.arg for a in fn.args.args]
     default = fn.args.defaults[names.index("resume") - (len(names) - len(fn.args.defaults))]
-    assert ast.unparse(default.func) == "typer.Option"
-    assert [ast.literal_eval(a) for a in default.args[:2]] == [False, "--resume"]
+    assert ast.literal_eval(default) is False
+    kind, option = fn.args.args[names.index("resume")].annotation.slice.elts    # Annotated[bool, ...]
+    assert (kind.id, ast.unparse(option.func)) == ("bool", "typer.Option")
+    assert ast.literal_eval(option.args[0]) == "--resume"
     branch = next(n for n in ast.walk(fn) if isinstance(n, ast.If)
                   and {"agent_type", "coding_agent"} <= _mentions(n.test))
     sets = [n for n in ast.walk(branch) if isinstance(n, ast.Assign)

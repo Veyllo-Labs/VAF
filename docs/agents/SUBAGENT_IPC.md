@@ -487,8 +487,8 @@ two inferences at once. Kill-switch: `subagent_concurrent_chat_enabled`. See
     ├── active_tasks.json            # Running tasks
     ├── completed_results.json       # Completed results
     ├── paused_workflows.json        # Paused workflows waiting for sub-agents
-    └── task_payloads/               # Full task content for long tasks
-        └── {task_id}.txt            # Used when task exceeds command-line limit (~3K chars)
+    └── task_payloads/               # The text every sub-agent works on
+        └── {task_id}.txt            # Its task, a job spec or a workflow's values, whole
 ```
 
 **At rest:** the queue files and `task_payloads/*.txt` go through the shared
@@ -518,7 +518,16 @@ read-modify-write, degrading to the old best-effort behavior after a 5s timeout
 rather than wedging a chat turn. New mutators MUST wrap their read-modify-write in
 this guard.
 
-**Task Payloads:** When a task description exceeds ~3000 characters (e.g., detailed document requests), the full text is stored in `task_payloads/{task_id}.txt`. The sub-agent is spawned with `--task-id` only and retrieves the task via `ipc.get_task_payload(task_id)`. This avoids Windows command-line limits (~8191 chars).
+**Task Payloads:** The text a child works on is stored in `task_payloads/{task_id}.txt`, for every
+task and whatever its length: the task or topic of a sub-agent, the job spec of the learn agent,
+the values of a saved workflow, the plan of a temporary one. The child is started with
+`--task-id` and reads it with `ipc.get_task_payload(task_id)`. So it arrives whole (several lines,
+quotes, any character), has no length limit, and shows neither in a process list nor in VAF's
+start log. `spawn_subagent` is its one writer (`create_task` keeps the first 500 characters of the
+description in the record). A text that cannot be written starts nothing, and the caller does the
+work itself. A child that cannot read it fails its task and says so ("The task's text could not be
+read. Start the task again."). An empty stored text is a text. These files are not deleted when the
+task ends.
 
 ---
 
@@ -567,7 +576,7 @@ from vaf.core.subagent_ipc import get_ipc
 
 ipc = get_ipc()
 
-# Create a task (full description is stored in task_payloads for long tasks)
+# Create a task (its record keeps the first 500 characters of the description)
 task_id = ipc.create_task("librarian_agent", "Show files...")
 
 # Mark task as running
@@ -627,13 +636,31 @@ so those three report nothing instead of inventing a denominator.
 ### Spawning (one implementation)
 
 Every spawner goes through `vaf.core.subagent_spawn.spawn_subagent(agent_type, task,
-...)`: IPC task creation, child env as data (never the parent's `os.environ`), one
-platform-escaping implementation, the `[SUBAGENT_ASYNC:<task_id>:<agent_type>]`
-marker, and `cancel_task` on a failed spawn. Agent-specific behavior stays at the
+...)`: IPC task creation, the text into the task store, child env as data (never the parent's
+`os.environ`), the `[SUBAGENT_ASYNC:<task_id>:<agent_type>]` marker, and `cancel_task` when the
+text cannot be stored or the spawn fails (the caller then runs the work inline).
+Agent-specific behavior stays at the
 call site as DATA (extra env like the coder's `VAF_TURN_ID`/`VAF_TOOL_CALL_ID`/`VAF_ALLOWED_TOOLS`,
-extra argv like `--project-path`, or `payload=` for a machine-readable spec that
-must stay off the OS command line). Five tools used to carry this block copy-pasted;
+extra argv like `--project-path`, or `payload=` for a machine-readable spec the child reads
+instead of the task). Five tools used to carry this block copy-pasted;
 the sixth consumer (the learn agent) is what proved the primitive's shape.
+
+**The child's command line holds ids, paths and options**, never the text it works on.
+`Platform.open_new_terminal(argv, ...)` takes the program and its arguments as a list (a string
+raises `TypeError`) and hands that list to the program without a shell: piped, in a console of its
+own on Windows, through `env NAME=value ...` in a Linux terminal program. Two things to know:
+
+- **Names show.** The window title carries the name of an automation or a workflow, as one line of
+  plain text, and a terminal program on Linux gets the title and the values of `extra_env` as
+  arguments. `VAF_AGENT_TYPE` holds a temporary workflow's name (`workflow:temp:<name>`); the web
+  interface's Sub-Agent window shows it.
+- **macOS uses a shell.** Terminal only types a line into one. That line is `/bin/sh` and the path of
+  a launch file (`Platform._launch_file`: owner-only, every value and argument in single quotes,
+  deletes itself).
+
+A task, a topic or a value belongs in `task` or `payload=`. The nine places that spawn are run in
+`tests/test_spawn_without_a_shell.py`; `tests/test_shell_starts.py` lists the uses of a shell in
+`vaf/` that it can recognise, and says which it cannot.
 
 **The marker counts only for a task the call started.** Any text can carry
 `[SUBAGENT_ASYNC:<id>:<type>]`: a refusal echoes the tool name the model chose, and a fetched
@@ -686,9 +713,8 @@ itself.
 
 ### The learn agent (batched document learning)
 
-`learn_agent` is the sixth dispatcher branch (`vaf/cli/cmd/subagent.py`): it reads a
-JSON job spec from the IPC payload sidecar (`{path, document_title, doc_tag, resume,
-force_relearn}` - argv cannot carry paths with spaces plus flags reliably) and runs
+`learn_agent` is the sixth dispatcher branch (`vaf/cli/cmd/subagent.py`): its stored text is a
+JSON job spec (`{path, document_title, doc_tag, resume, force_relearn}`), and it runs
 `vaf/tools/learn_job.run_learn_job`. Durable per-batch progress lives in a
 **LearnLedger** (`subagent_queue/learn_ledgers/<doc_tag>__<uid8>.json`, one file per
 document and user, single writer, atomic tmp+rename, written AFTER each batch's DB
@@ -706,8 +732,8 @@ from vaf.core.subagent_ipc import get_ipc
 
 ipc = get_ipc()
 
-# Retrieve full task payload when launched with --task-id only (long tasks)
-task_text = ipc.get_task_payload(task_id)  # Returns None if not found
+# The text this child works on
+task_text = ipc.get_task_payload(task_id)  # None if there is none or it cannot be read
 
 # Report success
 ipc.complete_task(task_id, result="### Report\n...")
@@ -904,10 +930,10 @@ vaf subagent status
 # Clear all queues (for debugging)
 vaf subagent clear
 
-# Start sub-agent manually (used internally)
-vaf subagent run librarian_agent --task "..." --task-id "a1b2c3d4"
+# How VAF starts a sub-agent: the task is read from the queue by its id
+vaf subagent run librarian_agent --task-id "a1b2c3d4"
 
-# Start sub-agent without auto-close (for debugging)
+# By hand: the task on the command line, the window stays open
 vaf subagent run librarian_agent --task "..." --no-auto-close
 ```
 
@@ -1130,8 +1156,11 @@ When `sub_agents_in_separate_terminals` is enabled, **entire workflows run in a 
 ### CLI Command
 
 ```bash
-# Run a workflow directly (used internally by the system)
-vaf workflow run deep_research --variables '{"topic": "AI"}' --task-id abc123
+# How VAF starts a saved workflow: its values are read from the queue by the task's id
+vaf workflow run deep_research --variables-from-task --task-id abc123
+
+# By hand: the values on the command line
+vaf workflow run deep_research --variables '{"topic": "AI"}'
 
 # List available workflows
 vaf workflow list

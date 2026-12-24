@@ -476,7 +476,6 @@ class LearnDocumentTool(BaseTool):
             spawned = spawn_subagent(
                 "learn_agent",
                 f"Learn document: {document_title}",
-                include_task_arg=False,
                 payload=spec.to_json(),
                 extra_env=_sub_env,
                 marker_note=(f"Learning \"{document_title}\" into long-term memory "

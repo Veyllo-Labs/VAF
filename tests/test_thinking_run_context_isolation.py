@@ -21,6 +21,7 @@ import concurrent.futures
 import contextvars
 import os
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -96,22 +97,28 @@ def iso(monkeypatch, tmp_path):
     monkeypatch.setattr(Config, "get", classmethod(_get))
 
     spawned = {}
+    real_popen = subprocess.Popen
 
-    def _capture(command, extra_env):
-        spawned[command] = dict(extra_env)
+    def _capture(command, *args, **kwargs):
+        # xterm -e env NAME=value ... vaf-child-<tag>
+        words = list(command)
+        if words[:3] != ["xterm", "-e", "env"]:
+            return real_popen(command, *args, **kwargs)
+        spawned[words[-1]] = dict(word.split("=", 1) for word in words[3:-1])
         raise RuntimeError("captured, no terminal")
 
     # The real spawn funnel (the suite stubs it out), stopped where it would open a terminal.
     monkeypatch.setattr(Platform, "open_new_terminal", Platform._real_open_new_terminal)
     monkeypatch.setattr(Platform, "is_windows", staticmethod(lambda: False))
     monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: False))
-    monkeypatch.setattr(Platform, "_with_env_prefix", staticmethod(_capture))
+    monkeypatch.setattr(Platform, "has_command", staticmethod(lambda name: name == "xterm"))
+    monkeypatch.setattr(subprocess, "Popen", _capture)
     return {"settings": settings, "spawned": spawned, "dir": tmp_path}
 
 
 def _spawn_env(iso, tag: str) -> dict:
     """The environment a sub-agent spawned HERE would start with (the one spawn funnel)."""
-    Platform.open_new_terminal(f"vaf-child-{tag}", extra_env={"VAF_SPAWN_MODE": "terminal"})
+    Platform.open_new_terminal([f"vaf-child-{tag}"], extra_env={"VAF_SPAWN_MODE": "terminal"})
     return iso["spawned"][f"vaf-child-{tag}"]
 
 

@@ -8048,7 +8048,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _sub_env["VAF_USER_ROLE"] = str(_role)
                     spawned = spawn_subagent(
                         "learn_agent", f"Learn document: {_title}",
-                        include_task_arg=False, payload=_spec.to_json(),
+                        payload=_spec.to_json(),
                         extra_env=_sub_env, session_id=session_id,
                         marker_note=f"Learning \"{_title}\" batch by batch.",
                     )

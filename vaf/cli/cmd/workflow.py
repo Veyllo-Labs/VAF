@@ -14,7 +14,7 @@ import sys
 import os
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Optional
 
 # The ONE web mirror/ticker for the whole codebase (vaf/core/web_ticker.py). This lane
 # used to own the only hardened copy; three other lanes had unfiltered ones.
@@ -39,16 +39,22 @@ app = typer.Typer()
 from vaf.cli.autoclose import AUTO_CLOSE_DELAY, finish_terminal  # noqa: F401
 
 
+# The defaults are Python's own (Annotated), so a plain call that leaves an argument out gets the
+# default and not typer's option object, which is truthy.
 @app.command(name="run")
 def run_workflow(
-    workflow_id: str = typer.Argument(..., help="Workflow ID to execute (e.g., deep_research)"),
-    variables: str = typer.Option("{}", "--variables", "-v", help="JSON string of variables"),
-    task_id: Optional[str] = typer.Option(None, "--task-id", help="Task ID for IPC tracking"),
-    no_auto_close: bool = typer.Option(False, "--no-auto-close", help="Don't auto-close terminal"),
-    plan_from_task: bool = typer.Option(
-        False, "--plan-from-task",
+    workflow_id: Annotated[str, typer.Argument(help="Workflow ID to execute (e.g., deep_research)")],
+    variables: Annotated[str, typer.Option("--variables", "-v", help="JSON string of variables")] = "{}",
+    task_id: Annotated[Optional[str], typer.Option("--task-id", help="Task ID for IPC tracking")] = None,
+    no_auto_close: Annotated[bool, typer.Option("--no-auto-close", help="Don't auto-close terminal")] = False,
+    plan_from_task: Annotated[bool, typer.Option(
+        "--plan-from-task",
         help="Run the temporary plan stored as this task's IPC payload (run_temp in the "
-             "background) instead of a saved template; WORKFLOW_ID is then only a label"),
+             "background) instead of a saved template; WORKFLOW_ID is then only a label")] = False,
+    variables_from_task: Annotated[bool, typer.Option(
+        "--variables-from-task",
+        help="Read the variables from this task's IPC payload (a saved workflow in the "
+             "background) instead of --variables")] = False,
 ):
     """
     Run a complete workflow in a separate terminal.
@@ -152,6 +158,17 @@ def run_workflow(
     final_summary = ""
 
     try:
+        # The values a parent hands over travel through the queue's task store, never the
+        # command line.
+        if variables_from_task:
+            variables = ipc.get_task_payload(task_id) if (ipc and task_id) else None
+            if variables is None:
+                error_msg = "The workflow's values could not be read. Start the workflow again."
+                UI.error(error_msg)
+                if ipc and task_id:
+                    ipc.fail_task(task_id, error_msg)
+                finish_terminal(success=False, no_auto_close=no_auto_close)
+
         # Parse variables
         try:
             vars_dict = json.loads(variables)

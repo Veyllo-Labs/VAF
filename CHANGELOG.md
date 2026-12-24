@@ -334,6 +334,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- Spoken answers and VAF's sounds play on Windows when the Windows user name holds an
+  apostrophe.
 - Stopping a reply while it is being written no longer shows an API error, and the chat keeps
   your question and the part of the answer you saw. Before, a stop could remove both from the
   stored chat. A stop now shows one notice, also when it is pressed while the model thinks or
@@ -665,6 +667,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- VAF hands a sub-agent or a background workflow its task privately instead of on the command
+  line, so nobody else on the machine can read it there, and a task with several lines or
+  special characters arrives complete on Windows. The folder it works in may have any
+  characters in its name. A sub-agent's window on Windows shows its title a moment after it
+  opens, and on macOS its first line is a short start command. Restart a running VAF.
 - VAF starts, stops and removes its Docker services only with the compose file of its own
   installation. Before, a compose file in the folder VAF was started in was used instead, so a
   project folder could decide which containers ran and what they could read. If you installed

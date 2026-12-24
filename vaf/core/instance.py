@@ -153,13 +153,16 @@ def forget(pid: int) -> None:
 
 def read_record() -> Optional[Instance]:
     """The recorded instance while its process is alive and runs a tray entry
-    point, else None. Anything else that stands there (a process that is gone,
-    a pid that belongs to something else now, no record at all) is removed too,
-    but only while nothing answers on the singleton port and only while it is
-    still the same. One look can miss a service that runs (a command line that
-    could not be read once, another process namespace over the same home), a
-    VAF that just started may have written its own record since the look, and
-    a terminal attaches only to the service its record names. Never raises."""
+    point, else None. A record that names no such process (it is gone, its pid
+    belongs to something else now, the file cannot be read as a record) is
+    removed, but only while nothing answers on the singleton port and only
+    while the file is still the one that was read. One look can miss a service
+    that runs (a command line that could not be read once, another process
+    namespace over the same home), a VAF that just started may have written
+    its own record since the look, and a terminal attaches only to the service
+    its record names. Named boundary: that last look and the removal are two
+    steps, so a record written between them goes too; attaching works again
+    after the next start of VAF. Never raises."""
     try:
         path = record_path()
         if not path.exists():

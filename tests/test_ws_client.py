@@ -207,6 +207,67 @@ def test_the_handshake_and_the_greeting_share_one_limit(monkeypatch):
     assert waited == [3.0, 0.0] and closed == [0, 0]
 
 
+def test_one_limit_from_the_connection_to_the_greeting(monkeypatch):
+    """What the connection took is gone from the handshake's limit. MUTATION: connect without a
+    limit; give the handshake the whole one - red."""
+    import websockets.sync.client as client
+
+    from vaf.harness import ws_client
+    clock, given = SimpleNamespace(now=50.0), []
+
+    def _opened(where, timeout=None):
+        given.append(timeout)
+        clock.now += 4.0
+        return SimpleNamespace(settimeout=lambda s: None)
+
+    def _handshake(url, open_timeout=None, **k):
+        given.append(open_timeout)
+        raise TimeoutError
+    monkeypatch.setattr(ws_client, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(ws_client, "socket", SimpleNamespace(create_connection=_opened))
+    monkeypatch.setattr(client, "connect", _handshake)
+    with pytest.raises(ws_client.ServiceRefused):
+        ws_client.ServiceSocket.connect(TOKEN, base="http://127.0.0.1:1", open_timeout=10.0)
+    assert given == [10.0, 6.0]
+
+
+def test_an_idle_connection_outlives_the_limit_for_opening_it():
+    """MUTATION: leave the connection's limit on the socket - red (a terminal nobody types in loses
+    its connection after ten seconds)."""
+    from vaf.harness.ws_client import ServiceSocket
+    ask = threading.Event()
+
+    def then(connection):
+        ask.wait(10)
+        connection.send(json.dumps({"type": "session_list"}))
+        connection.recv(timeout=5)
+    with stub_service(_greets(_greeting(), then)) as (base, _seen):
+        sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=0.4)
+        try:
+            with pytest.raises(TimeoutError):
+                sock.recv(timeout=1.2)              # nothing came, and it is still open
+            ask.set()
+            assert sock.recv(timeout=5) == {"type": "session_list"}
+        finally:
+            sock.close()
+
+
+@pytest.mark.parametrize("base, port", [("http://127.0.0.1", 80), ("https://127.0.0.1", 443),
+                                        ("http://127.0.0.1:8001", 8001)])
+def test_an_address_without_a_port_has_its_schemes(monkeypatch, base, port):
+    """MUTATION: hand over the port as it stands in the address - red."""
+    from vaf.harness import ws_client
+    asked = []
+
+    def _refused(where, timeout=None):
+        asked.append(where)
+        raise ConnectionRefusedError
+    monkeypatch.setattr(ws_client, "socket", SimpleNamespace(create_connection=_refused))
+    with pytest.raises(ws_client.ServiceRefused):
+        ws_client.ServiceSocket.connect(TOKEN, base=base)
+    assert asked == [("127.0.0.1", port)]
+
+
 @pytest.mark.parametrize("code", [4001, 4003])
 def test_the_handlers_close_codes_are_refusals(code):
     """MUTATION: map the close codes to nothing (a generic sentence, code 0) - red."""

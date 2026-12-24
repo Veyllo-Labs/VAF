@@ -574,22 +574,22 @@ stores:
 - `repair` checks and repairs the Docker services, also while the terminal is not connected.
 - `undo` rolls back the last snapshot of the folder the terminal was started in, which its
   question and its result name: the service's folder is another one. While a reply is being
-  written it says so instead, before its question and again when it runs, since the reply may
-  be writing there. That counts the chat on screen and every chat this terminal sent a message
-  in, so a reply that `clear` left behind too, which is named with its chat. Named boundary: a
-  reply started elsewhere in a chat that is not on screen, a sub-agent that works on after
-  its reply has ended, and a reply that starts while the files are being rolled back, are not
-  seen. When the connection ended while a reply was being written, or its chat was deleted
-  meanwhile (the chat list no longer has it) and is no longer on screen, nothing is waited for
-  and the question says that the reply may still be writing there. After a reconnect that is said
-  no longer, except when the same process answers and the reply was in a chat not on screen. A
-  deleted chat that is still on screen is waited for; open another one to get `undo` back. Once
-  the start folder itself was deleted, `undo` says so instead of asking. In a git project the note
-  names the commit git went back to, or says that git could not restore everything, with git's
-  reason. In a folder without git it says how many files it wrote, and what it does not restore it
-  names, up to five files with the reason: "Restored 2 files. Left alone: `a.json` (a link).". A
-  stored snapshot whose list is damaged or names something VAF never writes restores nothing, and
-  the note says that instead.
+  written it says so instead, before its question and again when it runs, since the reply may be
+  writing there. That counts the chat on screen and every chat this terminal sent a message in, so
+  a reply that `clear` left behind too, which is named with its chat. Named boundary: a reply
+  started elsewhere in a chat that is not on screen, a sub-agent that works on after its reply has
+  ended, and a reply that starts while the files are being rolled back, are not seen. When the
+  connection ended while a reply was being written, or its chat was deleted meanwhile (the chat
+  list no longer has it) and is no longer on screen, nothing is waited for and the question says
+  that the reply may still be writing there. After a reconnect that is said no longer, except when
+  the same process answers and the reply was in a chat not on screen: then until its end comes, or
+  until that chat is opened and nothing runs in it. A deleted chat that is still on screen is
+  waited for; open another one to get `undo` back. Once the start folder itself was deleted,
+  `undo` says so instead of asking. In a git project the note names the commit git went back to,
+  or says that git could not restore everything, with git's reason. In a folder without git it
+  says how many files it wrote, and what it does not restore it names, up to five files with the
+  reason: "Restored 2 files. Left alone: `a.json` (a link).". A stored snapshot whose list is
+  damaged or names something VAF never writes restores nothing, and the note says that instead.
 - `export <file>` writes the chat that is on screen when the command is given, as the service
   stored it; the note names the whole path. An exchange is stored when its turn ends, so the
   note adds "The reply being written is not in it yet." while one runs, and a new chat says
@@ -675,12 +675,11 @@ again.". Local commands and quitting work in every phase.
 
 The five ends that name `restart` are final: the top bar reads "disconnected" and nothing is tried
 any more. Every try finds the service anew and looks at who listens, as at the start ("Whose port"
-above), and sends the token of the start, never a new one: the service judges it again, so a
-sign-in that was ended stays ended. Named boundary: one that was ended while VAF was stopped is
-accepted when the account store does not answer as VAF starts, until the connection ends. The
-terminal itself stops using it a minute before its 12 hours
-are over, because with the local network on the service takes an expired token from this machine for
-the machine's own window.
+above), and sends the token of the start, never a new one: the service judges it again, so a sign-in
+that was ended stays ended. Named boundary: one that was ended while VAF was stopped is accepted
+when the account store does not answer as VAF starts, until the connection ends. The terminal itself
+stops using it a minute before its 12 hours are over, because with the local network on the service
+takes an expired token from this machine for the machine's own window.
 
 The chat on screen is then opened again, and the service's answer decides about what was open:
 

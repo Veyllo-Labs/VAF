@@ -821,6 +821,29 @@ def test_another_turn_after_the_reconnect_gets_its_own_bubble(link, ends):
     assert events.names().count("agent_message_start") == 2
 
 
+def test_what_a_reconnect_left_open_stays_with_its_chat(link):
+    """A browser's reply that ran a tool goes on after the reconnect, and another chat is opened: a
+    turn there is not taken for the one that followed it, and what it says of itself is its own.
+    MUTATION: keep the turn, or its tools, across the switch - red."""
+    bridge, events = link.opened()
+    link.service.chats[OTHER] = []
+    _stream(link.service, "Half", turn="turn-b")
+    link.service.push({"type": "tool_update", "sessionId": CHAT, "subType": "start",
+                       "name": "web_search", "toolId": "c1", "data": "{}", "turnId": "turn-b"})
+    assert _until(lambda: events.of("tool_start"))
+    after = link.lose(running=True, turns={CHAT: ["turn-b"]})
+    assert link.again() and bridge._carried == "turn-b"
+    bridge.load_session(OTHER)
+    assert _until(lambda: bridge.session.id == OTHER)
+    _stream(after, "Hello", turn="turn-z", sid=OTHER)
+    assert _until(lambda: _said(events)[-1] == "Hello")
+    assert link.notes() == [] == events.of("turn_finished") == events.of("tool_end")
+    # Its own end is cut off next, and no tool had run in it.
+    link.lose()
+    assert _until(lambda: len(link.tokens) == 3 and not bridge._closed)
+    assert link.notes() == [sb.REPLY_CUT_OFF_NOTE] and events.of("turn_finished") == [(False,)]
+
+
 def test_a_message_kept_without_an_answer_does_not_stay_busy(link):
     """The chat keeps this terminal's message and no answer to it, and another turn runs: the first
     frame of that one ends it here. MUTATION: close the bubble alone - red (busy for good)."""
@@ -1115,6 +1138,43 @@ def test_the_warning_of_undo_outlasts_a_second_loss(link):
     assert _until(lambda: sb.UNDO_CUT_OFF_NOTE not in bridge.command_question("undo"))
 
 
+@pytest.mark.parametrize("runs", [False, True])
+def test_the_warning_of_undo_ends_when_the_chat_is_looked_at(link, runs):
+    """A message in another chat that the service had not answered can be named by no later frame:
+    opening that chat shows whether anything runs in it. MUTATION: wait for an end that names it -
+    red (the warning stays until VAF is restarted)."""
+    bridge, _events = link.opened()
+    link.service.chats[OTHER] = []
+    link.service.silent = {"chat"}
+    assert bridge.submit_turn("do it")
+    bridge.load_session(OTHER)
+    assert _until(lambda: bridge.session.id == OTHER)
+    after = link.lose(running=True, silent=set())
+    assert link.again() and sb.UNDO_CUT_OFF_NOTE in bridge.command_question("undo")
+    if runs:
+        after.turns[CHAT] = ["turn-a"]
+    bridge.load_session(CHAT)
+    assert _until(lambda: bridge.session.id == CHAT and not bridge._switches)
+    assert (sb.UNDO_CUT_OFF_NOTE in bridge.command_question("undo")) is runs
+
+
+def test_a_message_whose_files_were_being_read_comes_back(link, monkeypatch):
+    """The connection ends while `@file` is read: the message goes nowhere, leaves no trace in the
+    chat, and the request for the chat on the next connection is not taken for overtaken. MUTATION:
+    go on to the send - red."""
+    from vaf.core import at_files
+    bridge, events = link.opened()
+
+    def _read(text, on_error=None):
+        after = link.lose(silent={"load_session"})
+        assert _until(lambda: "load_session" in after.sent_types())
+        return {}
+    monkeypatch.setattr(at_files, "read_at_files", _read)
+    assert bridge.submit_turn("read @x") is False
+    assert events.of("turn_started") == [] and [r["passed"] for r in bridge._switches] == [""]
+    assert "chat" not in link.service.sent_types() and link.notes()[-1] == sb.CLOSED_NOTE
+
+
 def test_a_send_stays_on_the_connection_that_passed_the_look(link):
     """A thread has seen that the terminal is connected and stops there; meanwhile the connection
     ends and the next one is asked for the chat. Its frame does not go out on that one. MUTATION:
@@ -1149,15 +1209,19 @@ def test_a_send_stays_on_the_connection_that_passed_the_look(link):
 
 
 def test_a_final_end_leaves_nothing_running(link):
-    """Signed out in the middle of a reply: the bubble closes, the sentence comes, and the message
-    is named. MUTATION: leave the bubble open; say nothing about the message - red."""
+    """Signed out in the middle of a reply that had run a tool: the bubble closes, the sentence
+    comes, and the message is named. MUTATION: leave the bubble open; say nothing about the message,
+    or about the tool - red."""
     bridge, events = link.opened()
     _sent(link)
     _streaming(link, "Half")
+    link.service.push({"type": "tool_update", "sessionId": CHAT, "subType": "start",
+                       "name": "web_search", "toolId": "c1", "data": "{}"})
+    assert _until(lambda: events.of("tool_start"))
     link.refuses = _refused(final="signed out")
     link.lose()
     assert _until(lambda: not bridge._reader.is_alive())
-    assert link.notes() == [sb.SIGNED_OUT_NOTE, sb.UNANSWERED_NOTE]
+    assert link.notes() == [sb.SIGNED_OUT_NOTE, sb.UNANSWERED_NOTE + sb.PART_DONE_NOTE]
     assert events.of("turn_finished") and not bridge.busy
     assert bridge.restart_chat == CHAT
 

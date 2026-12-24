@@ -157,7 +157,8 @@ class ServiceSocket:
         address = http_address(url)
         try:
             where = urlsplit(url)
-            opened = socket.create_connection((where.hostname, where.port), timeout=open_timeout)
+            port = where.port or (443 if where.scheme == "wss" else 80)
+            opened = socket.create_connection((where.hostname, port), timeout=open_timeout)
         except OSError:
             raise ServiceRefused(NO_ANSWER.format(address=address)) from None
         try:
@@ -166,7 +167,7 @@ class ServiceSocket:
         except BaseException:
             opened.close()
             raise
-        opened.settimeout(None)
+        opened.settimeout(None)         # that limit was for connecting: a chat can be idle for hours
         try:
             connection = connect(
                 url,

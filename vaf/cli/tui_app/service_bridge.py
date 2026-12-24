@@ -183,14 +183,14 @@ says all of it; a line comes once the wait has lasted SAY_LOST_S.
   stopped, and one that is neither was cut off: that is said, and it is never sent again by
   itself, since the agent may have acted on it already.
 Named boundaries: a message still in the old connection when it is judged as cut off may yet run.
-What a turn wrote while the connection was away is on the screen once its round's next frame or its
-end comes, and one that left nothing in the chat counts as running until another turn's frame
-shows that it is over (`_carried`); a turn of a browser's that this terminal never saw running and that ended within a second
-of the last frame shows when the chat is opened again. The text of a message not answered before
-the connection ended is compared with the chat's, so one that is longer than the service's live
-record keeps, or that repeats the chat's last question word for word, can count as cut off. A chat
-whose file is there and cannot be loaded gets no answer: the terminal goes on trying. An update
-that keeps the version number is not noticed.
+What a turn wrote while the connection was away is on the screen once its round's next frame or
+its end comes, and one that left nothing in the chat counts as running until another turn's frame
+shows that it is over (`_carried`); a turn of a browser's that this terminal never saw running and
+that ended within a second of the last frame shows when the chat is opened again. The text of a
+message not answered before the connection ended is compared with the chat's, so one that is
+longer than the service's live record keeps, or that repeats the chat's last question word for
+word, can count as cut off. A chat whose file is there and cannot be loaded gets no answer: the
+terminal goes on trying. An update that keeps the version number is not noticed.
 
 REFUSALS. Every `access_denied` the service sends names the client type it answers
 (`command`), and goes to the oldest outstanding request of that kind (`_on_denied`). A
@@ -611,10 +611,11 @@ class ServiceBridge(LocalCommands):
         self._opened: Dict[str, Any] = {}
         self._opened_at = self._heard = 0.0
         self._told_update = False
-        # The turn seen running that a reconnect left open, by its id; and the turns of chats not
-        # on screen that were open when a connection to this process ended (`_undo_warning`).
+        # The turn seen running that a reconnect left open in the chat on screen, by its id; and per
+        # chat not on screen the turns that were open when a connection to this process ended, None
+        # for a message the service had not answered (`_undo_warning`, `_settle_left`).
         self._carried: Optional[str] = None
-        self._left: set = set()
+        self._left: Dict[str, set] = {}
         self.events = events
         self._end_token = end_token
         self.session = SimpleNamespace(id="", name="", messages=[])
@@ -985,20 +986,22 @@ class ServiceBridge(LocalCommands):
             if runs:
                 self._unfinished[sid] = runs
             if reply_runs:
-                self._running_seen[sid] = self._carried = seen
-            # In another process none of them runs any more.
-            self._left = {turn for turns in was.elsewhere.values() for turn in turns
-                          } | self._left if same else set()
+                self._running_seen[sid] = seen
+            if not same:
+                self._left.clear()          # none of them runs in another process
+            for chat, turns in was.elsewhere.items() if same else ():
+                self._left.setdefault(chat, set()).update(turns)
             if not self._left:
                 self._undo_warning = ""
+            elif not active:
+                self._settle_left(sid)
         self._streaming = False
         if redraw:
-            self._feed.reset()
-            self._tool_starts.clear()
-            self._tools_ran = False
+            self._forget_turn()
             _optional(self.events, "transcript_replay", self.transcript_entries(), True)
         elif reply_cut or (self._feed.any_bubble and not reply_runs):
             self._close_turn("")
+        self._carried = seen if reply_runs else None
         if gone or not stored:
             self._husks.discard(str(before.id))
             if sid in self._made:
@@ -1170,7 +1173,7 @@ class ServiceBridge(LocalCommands):
             # The app's mount replays it under the banner; opened again, `_take_up` reads it.
             self._shown_id, self._opened = sid, frame
             return
-        self._feed.reset()
+        self._forget_turn()
         if previous.id and previous.id != sid:
             # Only the chat on screen streams here: a turn seen in the one left is no longer
             # seen, and a stop or a note waiting for its bubble is no longer waited for.
@@ -1248,6 +1251,8 @@ class ServiceBridge(LocalCommands):
             return
         if not active:
             self._forget_view(sid)
+            with self._lock:
+                self._settle_left(sid)
         here = {_turn_of(m) for m in messages}
         with self._lock:
             gone = [(client, turn) for client, turn in self._unfinished.get(sid, {}).items()
@@ -1461,6 +1466,18 @@ class ServiceBridge(LocalCommands):
             self._settle_stop(entry["target"])
             self._show_presence()
 
+    def _settle_left(self, sid: str, turn: Any = _NOTHING) -> None:
+        """`turn` of this chat has ended, or without one nothing runs in it: once none is left
+        that can still write, the question before `undo` warns no more. Under `_lock`."""
+        left = self._left.get(sid)
+        if left is None:
+            return
+        left.clear() if turn is _NOTHING else left.discard(turn)
+        if not left:
+            del self._left[sid]
+            if not self._left and self._undo_warning == UNDO_CUT_OFF_NOTE:
+                self._undo_warning = ""
+
     def _end_turn(self, sid: str, turn: Optional[str], *, dropped: bool = False,
                   left: bool = False) -> bool:
         """A frame ended `turn` of this chat (`left`: it is out of the queue): whether that
@@ -1469,10 +1486,7 @@ class ServiceBridge(LocalCommands):
             client = None
             if turn is not None:
                 _remember(self._over, turn, (dropped, left))
-                if turn in self._left:
-                    self._left.discard(turn)
-                    if not self._left and self._undo_warning == UNDO_CUT_OFF_NOTE:
-                        self._undo_warning = ""
+                self._settle_left(sid, turn)
                 client = next((c for c, t in (self._unfinished.get(sid) or {}).items()
                                if t == turn), None)
         if client is not None:
@@ -1647,12 +1661,16 @@ class ServiceBridge(LocalCommands):
         # terminal was not connected.
         for name, _started in self._tool_starts.values():
             self.events.tool_end(name, bool(content.strip()), "", "")
-        self._tool_starts.clear()
         self.events.agent_message_done()
         self.events.turn_finished(self._tools_ran)
         if content.strip():
             self.session.messages.append({"role": "assistant", "content": content})
+        self._forget_turn()
+
+    def _forget_turn(self) -> None:
+        """Nothing is kept of a turn on screen: it is over, or its chat is drawn anew or left."""
         self._feed.reset()
+        self._tool_starts.clear()
         self._tools_ran = False
         self._streaming = False
         self._carried = None

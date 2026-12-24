@@ -352,11 +352,30 @@ class Snapshot:
             cwd=str(self.project_path))
         if result.returncode != 0:
             why = _shown(result.stderr or "", 200)
+            # A git that is ended at its time limit leaves its lock behind, and every later git
+            # stops at it. It is never deleted here: another git may hold it.
+            lock = self._index_lock()
+            if lock and "index.lock" in (result.stderr or ""):      # git takes it first of all
+                self.problem = (f"Nothing was restored: `{lock}` says that another git is working "
+                                "in this project. If none is, delete that file and undo again.")
+                return False
             self.problem = ("git could not restore everything, and some files may already be "
                             "changed" + (f": {why}" if why else "."))
+            if lock:
+                self.problem += (f". `{lock}` is there: if no other git is working in this "
+                                 "project, delete that file before you undo again.")
             return False
         self.came_back = f" (git put the project's files back to commit {commit[:8]})"
         return True
+
+    def _index_lock(self) -> str:
+        """The lock git holds while it changes the index of the repository this folder lies in,
+        as a path to show; "" when there is none."""
+        for folder in (self.project_path, *self.project_path.parents):
+            if (folder / ".git").is_dir():
+                lock = folder / ".git" / "index.lock"
+                return _shown(str(lock), 300) if os.path.lexists(lock) else ""
+        return ""
 
     def _git_diff(self, commit_hash: str = None) -> str:
         """Get Git diff."""

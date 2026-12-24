@@ -378,6 +378,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A document whose plan the model wrote with an empty or a numeric title no longer shows "null" in
   the document window, breaks that window or ends in an error: the title is written out, or the
   section is called "Section 2" and the document "Document".
+- `undo` in a git project says "git took longer than 60 seconds" when git runs into that limit,
+  instead of a part of a command line. When git's `.git/index.lock` stands in the way, it says
+  that nothing was restored, where the file is and when to delete it.
 - When the web interface cannot reach VAF, the page names `vaf start`, the command that starts VAF
   with its web interface.
 - On Windows, an MCP server given as `npx ...` now starts.

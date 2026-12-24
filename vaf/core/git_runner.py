@@ -993,7 +993,8 @@ def run_project_git(args: Sequence[str], cwd: str, *, timeout: float = 60,
     except ProjectGitRefused as e:
         return _failed(argv, "refused", str(e))
     except subprocess.TimeoutExpired as e:
-        return _failed(argv, "timeout", str(e))
+        # Not str(e): that is the whole command line, a private view's hundred arguments first.
+        return _failed(argv, "timeout", f"git took longer than {e.timeout:g} seconds")
     except Exception as e:
         return _failed(argv, "error", str(e))
     finally:

@@ -1025,6 +1025,52 @@ def test_a_git_restore_that_ends_with_an_error_says_so(lab, monkeypatch, words, 
     assert _terminal_undo("vaf/main.py") == [("warning", said + told)]
 
 
+@pytest.mark.parametrize("below", ["", "sub"])
+def test_a_lock_of_another_git_is_named_and_left_alone(lab, below):
+    """The real git stops at it before it touches a file, and names it by a handle nobody can
+    find. MUTATION: show git's words as for every other error; look in the project's own folder
+    alone; delete the lock - red."""
+    _git_snapshot_of(lab)
+    folder = lab.project / below
+    if below:                               # a project below the repository's top folder
+        (folder / "c.txt").write_text("before", encoding="utf-8")
+        _index(SimpleNamespace(store=folder / ".vaf" / "snapshots"),
+               [{"id": _git("rev-parse", "HEAD", cwd=lab.project)[:8], "type": "git"}])
+    snap = Snapshot(str(folder))
+    lock = lab.project.resolve() / ".git" / "index.lock"
+    lock.write_text("", encoding="utf-8")
+    assert snap.undo() is False and lock.exists()
+    assert snap.problem == (
+        f"Nothing was restored: `{lock}` says that another git is working in this project. If "
+        "none is, delete that file and undo again.")
+    assert (lab.project / "tracked.txt").read_text(encoding="utf-8") == "changed since"
+    lock.unlink()
+    assert snap.undo() is True
+
+
+@pytest.mark.parametrize("left", [True, False])
+def test_a_git_that_ran_out_of_time_says_so(lab, monkeypatch, left):
+    """The real runner with no time at all. MUTATION: `str(e)` in `run_project_git`, the whole
+    command line - red; keep the lock that is left to itself - red."""
+    snap = _git_snapshot_of(lab)
+    real, lock = snapshot_mod.run_project_git, lab.project.resolve() / ".git" / "index.lock"
+
+    def _run(args, **kwargs):
+        if args[0] != "checkout":
+            return real(args, **kwargs)
+        if left:
+            lock.write_text("", encoding="utf-8")
+        return real(args, **{**kwargs, "timeout": 0.00001})
+
+    monkeypatch.setattr(snapshot_mod, "run_project_git", _run)
+    said = ("git could not restore everything, and some files may already be changed: "
+            "git took longer than 1e-05 seconds")
+    if left:
+        said += (f". `{lock}` is there: if no other git is working in this project, delete that "
+                 "file before you undo again.")
+    assert snap.undo() is False and snap.problem == said
+
+
 def _git_object(project: Path, kind: bytes, body: bytes) -> str:
     """An object as a repository may bring it along: written as it is, not judged by git."""
     raw = kind + b" %d\0" % len(body) + body

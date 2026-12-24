@@ -378,16 +378,17 @@ Rejections from the layers above are recorded in an always-on security event log
 - **The terminal app's token**: `vaf run` while the service runs talks to it over `/ws`, which
   wants a token from this machine too. The terminal mints one at each such start, after its door
   (the admin password; a command VAF started for the agent is refused first) and only once the
-  service's own process listens on the port it will connect to
-  (`vaf.core.instance.wait_until_serving`, looked at again right before the connection),
-  for the local admin's account (`sessions.mint_terminal_token`): 12 hours, the `this_machine`
-  claim (refused from any other address), recorded as a token for programs named "Terminal
-  app", so Settings, Account and `vaf users sessions` list it and end it. The terminal keeps it
-  in memory only and sends it to the service on this machine as the `vaf_token` cookie over
-  the loopback connection, never in an address; it is never shown, never logged, and ended
-  when the terminal quits or its window closes (SIGINT, SIGTERM, SIGHUP); a terminal killed
-  outright leaves it until it expires. It gives the terminal nothing the in-process `vaf run`
-  behind the same door did not have already.
+  service's own process listens on the port it will connect to. That process must run under the
+  terminal's own account, also when root runs the terminal, and use the terminal's data folder.
+  All of it is looked at again right before the connection
+  (`vaf.core.instance.wait_until_serving`). The token is minted for the local admin's account
+  (`sessions.mint_terminal_token`): 12 hours, the `this_machine` claim (refused from any other
+  address), recorded as a token for programs named "Terminal app", so Settings, Account and `vaf
+  users sessions` list it and end it. The terminal keeps it in memory only and sends it to the
+  service on this machine as the `vaf_token` cookie over the loopback connection, never in an
+  address; it is never shown, never logged, and ended when the terminal quits or its window
+  closes (SIGINT, SIGTERM, SIGHUP); a terminal killed outright leaves it until it expires. It
+  gives the terminal nothing the in-process `vaf run` behind the same door did not have already.
 - **Alerts on new sign-ins and guessing** (`vaf/auth/sign_in_alerts.py`): three moments are said at once on the main messenger and in the notifications, in the language of the person they go to (`vaf/core/vocab/data/signin_*.json`), off the request path. A completed sign-in from an address that completed none for this account within 30 days, on another device, goes to the account (asked before the new session row makes the address known) and is the security event `login_new_address`. The first refusal of a closed account window (repeated wrong passwords from addresses that never signed in to the account) and the closing wrong code of the second-factor window go to the account and to the local admin, once when they are the same. After a correct password (the sign-in, the password change) the second says someone else has the password; at a door a signed-in session uses (a token for programs, an admin's step-up) it says a session of the account entered the wrong codes, since nobody typed the password there. The window counts every door of the account, so the doors of all its wrong codes decide (`vaf/auth/rate_limit.py` keeps them): one code after a correct password is enough for the password warning, which a closing code from a session must not hide. Each notification's title is a short headline (`signin_headlines.json`), so it fits a phone's bell in every language. The account window's name is looked up in the background job, so the request does the same work for an existing name and an unknown one; for an unknown name nothing is sent. A failed messenger still leaves the notification. Not said: a sign-in on the machine itself, the first-run setup, a token for programs (its own event), an unknown name (the security log has it), a new browser at an address already known (devices behind one router or VPN share it).
 - **2FA**: TOTP (RFC 6238), secrets encrypted at rest with AES-256-GCM; a code works once and wrong codes are held per account (Layer 4)
 - **Session Tracking**: one row per completed sign-in, keyed by the token's hash (SHA-256), no plaintext tokens in DB; a token with no live row is refused. A store that cannot be asked keeps the token (the desktop default: failing closed would sign every device out on each database restart, and the refused cookie is deleted, so the sign-out would stick). Two kinds are refused without asking the store. One is a token whose session this process ended: those hashes are remembered, so a token signed out here cannot ride on a store that went away afterwards. The other is a session of the window on this machine presented by another device: its token's `this_machine` claim says so. A token minted before that claim existed is judged by its row alone, so it is kept while the store cannot be asked, until it expires. The sign-out route records the endings the terminal's reset wrote in its own process.

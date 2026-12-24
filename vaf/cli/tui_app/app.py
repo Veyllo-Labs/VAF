@@ -589,8 +589,9 @@ class VafApp(App):
         self._refresh_chrome()
         self._bridge.request_session_list()
 
-        # Attached to the service, the service drains the sub-agent results, consumes the task queue and runs the wake turns: none of the three
-        # starts here, or this process would claim work that is the service's to deliver.
+        # Attached to the service, the service drains the sub-agent results, consumes the task
+        # queue and runs the wake turns: none of the three starts here, or this
+        # process would claim work that is the service's to deliver.
         if not getattr(self._bridge, "attached", False):
             # The classic result-notifier thread, as timers: the drain runs on the
             # bridge lane, the tasks poll on its own daemon (file IO off the UI thread).

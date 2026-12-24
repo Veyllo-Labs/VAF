@@ -59,7 +59,8 @@ rc), run `./run_vaf.sh` directly, or start it from your application menu / deskt
 via the generated **VAF** launcher. Any of these starts the tray plus the native
 Qt desktop window; a bare `vaf` / `run_vaf.sh` with no arguments defaults to the
 `tray` subcommand. Individual CLI subcommands work too, e.g. `vaf run` (a chat in
-the terminal with the running VAF, or on its own when none runs) or `vaf server on`.
+the terminal, with the running VAF or, when none runs or it cannot be reached, with an
+agent of its own) or `vaf server on`.
 
 ## Platform-specific behavior & fixes
 

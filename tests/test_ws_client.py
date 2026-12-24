@@ -13,6 +13,7 @@ import json
 import logging
 import socket
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -115,6 +116,27 @@ def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words):
         assert closed.wait(5), "the client left the refused connection open"
     assert words in caught.value.reason
     assert TOKEN not in str(caught.value)
+
+
+def test_the_handshake_and_the_greeting_share_one_limit(monkeypatch):
+    """MUTATION: give the greeting the whole limit again (twice as long in all) - red."""
+    import websockets.sync.client as client
+
+    from vaf.harness import ws_client
+    clock, waited = SimpleNamespace(now=50.0), []
+
+    def _recv(timeout=None):
+        waited.append(timeout)
+        raise TimeoutError
+    monkeypatch.setattr(ws_client, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    for handshake in (7.0, 12.0):
+        def _connect(url, **k):
+            clock.now += handshake
+            return SimpleNamespace(recv=_recv, close=lambda: None, close_code=None)
+        monkeypatch.setattr(client, "connect", _connect)
+        with pytest.raises(ws_client.ServiceRefused):
+            ws_client.ServiceSocket.connect(TOKEN, base="http://127.0.0.1:1", open_timeout=10.0)
+    assert waited == [3.0, 0.0]
 
 
 @pytest.mark.parametrize("code", [4001, 4003])

@@ -10,6 +10,7 @@ tests/test_run_default_attach.py. Each test names the mutation it catches.
 """
 from types import SimpleNamespace
 
+import click
 import pytest
 from typer.testing import CliRunner
 
@@ -51,7 +52,7 @@ def lane(monkeypatch):
         raise AssertionError("no agent may be built")
     monkeypatch.setattr(CoreAgent, "__init__", _agent)
     monkeypatch.setattr(instance_mod, "find_service", lambda: rec.service)
-    monkeypatch.setattr(instance_mod, "locate_processes", lambda: [])
+    monkeypatch.setattr(instance_mod, "_vaf_starting", lambda: False)
     monkeypatch.setattr(instance_mod, "port_held_by_another", lambda: False)
     # The lane's own check of the server extra sees websockets installed, also on an install
     # without it; the test about that check hides it again.
@@ -66,7 +67,8 @@ def lane(monkeypatch):
 
     def invoke(*args):
         result = CliRunner().invoke(run_mod.app, list(args))
-        return result
+        return SimpleNamespace(exit_code=result.exit_code,
+                               output=click.unstyle(result.output))     # `-s` in a terminal
     rec.invoke = invoke
     return rec
 

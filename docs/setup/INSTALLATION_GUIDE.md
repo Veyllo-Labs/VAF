@@ -282,7 +282,8 @@ vaf stop       # stop
 vaf status     # show what is running
 vaf top        # live view in the terminal: state, load, services, log
 vaf tray       # desktop tray + dashboard window
-vaf run        # chat in the terminal with the running VAF, or on its own when none runs
+vaf run        # chat in the terminal: with the running VAF, or with an agent of its
+               # own in the terminal when none runs or it cannot be reached
 vaf update     # update to the latest release
 vaf repair     # check the Docker services and fix a broken one
 ```

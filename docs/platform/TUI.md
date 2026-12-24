@@ -347,6 +347,8 @@ start the person stopped (Ctrl+C, a closed window), or whom the door refused, en
 | No service runs (`vaf.core.instance.find_service`, the tray's singleton port); only `--attach` says it | at once |
 | Another program, or a VAF of another account of this computer, holds port 8002 | half a second |
 | `websockets` (the `server` extra) is not installed | at once |
+| The running service belongs to another account; that is the case when root runs the terminal, since everybody else cannot see such a service | at once |
+| The service does not use this terminal's data folder (another home folder), or its record there (`instance.json`) is gone, which a restart of VAF writes again | once it serves |
 | The service has just started and does not serve yet | 40 s after its start |
 | The service runs, and its process does not hold the web server's port | 3 s |
 | The service ended while it was waited for | at once |
@@ -359,15 +361,22 @@ start the person stopped (Ctrl+C, a closed window), or whom the door refused, en
 
 **Waiting for the service.** A VAF that was started a moment ago needs seconds until it holds its
 singleton port and then until its web server opens, which first waits up to 25 s for the database.
-`instance.await_service` waits for the first while a tray process younger than 40 s runs, and
-`instance.wait_until_serving` for the second. The terminal says once "The VAF service is starting;
-waiting for it ...". While the service is that young, an account store that refuses is asked again
-every second.
+`instance.await_service` waits for the first while a tray process of this account younger than
+40 s runs, at most 40 s in all, and not when something else holds the port.
+`instance.wait_until_serving` waits for the second. The terminal says once "The VAF service is
+starting; waiting for it ...". While the service is that young, an account store that refuses is
+asked again every second. Each wait counts on a clock of its own, so a changed time of day does not
+make it longer. Named boundary: without a service, every start of the app at a terminal reads the
+start time of every process once (about 35 ms on a Linux machine with 560 processes; Windows and
+macOS are not measured).
 
 **Whose port.** Before the terminal makes its token, and again right before it connects, the
 service's own process must be the one listening on the port (`wait_until_serving` reads that
-process's sockets). A port that answers says nothing about who answers. Named boundary: the look
-at the port and the connection are two moments.
+process's sockets). A port that answers says nothing about who answers. The process must run as the
+terminal's own user, since root's terminal can see every user's service, and its record must stand
+in the terminal's data folder: a terminal with another home folder has other keys, so a sign-in of
+it could not work. A server whose VAF runs as root is used by root's terminal. Named boundary: the
+last look and the connection are two moments, a few milliseconds apart.
 
 **The sign-in.** The service's `/ws` wants a token from this machine too. After the terminal
 door (`require_admin_password`, which refuses a command VAF started for the agent before
@@ -537,7 +546,8 @@ stores:
 - Voice input (`l`, `listen`) records and transcribes here; the text is then sent like a
   typed message, or lands in the input box with "review before send" on. When the connection
   ended meanwhile, the text goes into the input box like a typed message that cannot be sent.
-  The microphone is checked at the start, between the password door and the sign-in, while
+  The microphone is checked at the start, between the password door and the sign-in (once more by
+  the agent's own start when the sign-in then fails), while
   the terminal is still plain (only with speech input on). A machine that cannot record, also
   in process, says what is missing before it records: a package with the install command, or
   the microphone. Quitting ends a running recording.
@@ -651,17 +661,17 @@ chat). The prompt interfaces (`modern`, `classic`, `--web`) do not attach: they 
 their own beside the service. Without a terminal on stdin only `--attach` attaches.
 Neither way starts a server.
 
-**What an attached terminal cannot do**, and where it is done instead; `vaf run --local` does all
+**What an attached terminal cannot do**, and where it is done instead. `vaf run --local` does most
 of it in the terminal:
 
 | Not while attached | Instead |
 |---|---|
 | Switch between llama.cpp and vLLM, change the local model file or vLLM's settings | in the browser: Settings, AI & Model |
 | `/context` | in the browser, the tokens line at the message box |
-| `/restore` | none; the service keeps every message of the chat |
+| `/restore` | none for this chat; the service keeps every message of it |
 | Go on after the service was restarted | quit and run `vaf run` again |
 | Work in the terminal's folder in a turn VAF starts itself (a timer, a sub-agent's summary) | send a message |
-| Spoken interim lines while the agent thinks (off by default) | none |
+| Spoken interim lines while the agent thinks (off by default) | `vaf run --local` |
 
 `/clear` opens a new chat, `/restart` starts only the terminal again (its question says so), and a
 reply goes on after the terminal quits, which the last lines say when one runs.

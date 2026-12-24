@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import click
 import pytest
 from typer.testing import CliRunner
 
@@ -53,6 +54,7 @@ def start(monkeypatch, store):  # noqa: F811
     world = SimpleNamespace(
         boots=[], shown=[], handlers=[], searches=0, store=store, terminal=True, taken=False,
         service=instance.Instance(pid=os.getpid(), mode="tray"), alive=True, left=0.0,
+        record=instance.Instance(pid=os.getpid(), mode="tray"),
         update="", config={"tui_mode": "app"}, run_mod=run_mod, instance=instance, sb=sb,
         in_app=lambda app: None)
     listener = socket.create_server(("127.0.0.1", 0))
@@ -63,7 +65,8 @@ def start(monkeypatch, store):  # noqa: F811
         return world.service
     monkeypatch.setattr(gate, "is_interactive", lambda: world.terminal)
     monkeypatch.setattr(instance, "find_service", _find)
-    monkeypatch.setattr(instance, "locate_processes", lambda: [])
+    monkeypatch.setattr(instance, "_vaf_starting", lambda: False)
+    monkeypatch.setattr(instance, "read_record", lambda: world.record)
     monkeypatch.setattr(instance, "port_held_by_another", lambda: world.taken)
     monkeypatch.setattr(instance, "_is_live_vaf_pid", lambda pid: world.alive)
     monkeypatch.setattr(instance, "startup_left", lambda pid: world.left)
@@ -119,7 +122,7 @@ def start(monkeypatch, store):  # noqa: F811
     def invoke(*args):
         world.output = ""
         result = CliRunner().invoke(run_mod.app, list(args))
-        world.output = " ".join(result.output.split())
+        world.output = " ".join(click.unstyle(result.output).split())     # `-s` in a terminal
         assert result.exception is None or isinstance(result.exception, SystemExit), (
             result.exception)
         return result
@@ -187,6 +190,29 @@ def test_no_terminal_never_attaches(start, args):
     assert start.shown == [(False, [], args[0] if args else None)]
 
 
+def test_stdin_is_no_terminal():
+    """What the next test runs under `pytest -s` in a terminal."""
+    assert not sys.stdin.isatty() and not os.isatty(0)
+
+
+@_posix
+def test_the_suite_never_has_a_person_at_the_terminal(tmp_path):
+    """`pytest -s` typed in a terminal hands it to no test and no process a test starts: `vaf run`
+    would look for the developer's own service there. MUTATION: drop the empty stdin in
+    tests/conftest.py - red."""
+    import pty
+    main, side = pty.openpty()
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "pytest", "-s", "-q", "-p", "no:cacheprovider",
+             f"--basetemp={tmp_path / 'b'}", f"{__file__}::test_stdin_is_no_terminal"],
+            cwd=ROOT, stdin=side, capture_output=True, text=True, timeout=180)
+    finally:
+        os.close(side)
+        os.close(main)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 # ── a start that cannot attach ──────────────────────────────────────────────────────
 
 def _refused_connect(reason):
@@ -205,6 +231,24 @@ def _store_raises(exc):
             raise exc
         monkeypatch.setattr("vaf.auth.database.get_auth_db", _db)
     return _set
+
+
+def _another_account(world, monkeypatch):
+    """The service's process runs as another user than this one, which reads as root's or as a
+    stranger's (`_same_account` itself: tests/test_instance_record.py)."""
+    real = world.instance._process
+
+    class _Stranger:
+        def uids(self):
+            return SimpleNamespace(real=4242, effective=4242)
+
+        def __getattr__(self, name):
+            return getattr(real(os.getpid()), name)
+    calls = []
+    # The first `_process` of each look is the service's, the second this terminal's own.
+    monkeypatch.setattr(world.instance, "_process", lambda pid: (
+        calls.append(pid), _Stranger() if len(calls) % 2 else SimpleNamespace(
+            uids=lambda: SimpleNamespace(real=0, effective=0)))[1])
 
 
 def _no_websockets(world, monkeypatch):
@@ -246,8 +290,8 @@ def _set(**fields):
     return lambda world, monkeypatch: [setattr(world, k, v) for k, v in fields.items()]
 
 
-_STORE = ("The account store cannot be asked for this terminal's sign-in ({}); `vaf repair` "
-          "checks the services.")
+_STORE = ("VAF's account database cannot be used for this terminal's sign-in; `vaf repair` checks "
+          "the services.")
 _REASONS = {
     "port": (_set(service=None, taken=True), "Another program, or a VAF of another account of "
              "this computer, holds VAF's port 8002."),
@@ -261,10 +305,14 @@ _REASONS = {
     "account": (_no_account, "There is no active account named 'admin-test' on this machine "
                 "(`vaf users list` shows them)."),
     "store down": (_store_raises(ConnectionRefusedError("down")),
-                   _STORE.format("ConnectionRefusedError")),
-    "store silent": (_store_raises(TimeoutError("silent")), _STORE.format("TimeoutError")),
+                   _STORE),
+    "store silent": (_store_raises(TimeoutError("silent")), _STORE),
+    "other account": (_another_account, "The VAF that runs on this computer belongs to another "
+                      "account."),
+    "other folder": (_set(record=None), "The running VAF service does not use this terminal's data "
+                     "folder ({folder})."),
     "record": (_record_changed, "This account's record changed."),
-    "unforeseen": (_unforeseen, "The sign-in to the VAF service failed (ModuleNotFoundError)."),
+    "unforeseen": (_unforeseen, "The sign-in to the VAF service failed; the-crash-log has the details."),
     "sign-in": (_refused_connect(lambda c: c.REFUSED_AT_HANDSHAKE), "The VAF service refused this "
                 "terminal's sign-in. Run `vaf run` again. If it keeps happening, `vaf users "
                 "sessions NAME` shows the account's sign-ins, the terminal's among them (`vaf "
@@ -273,8 +321,22 @@ _REASONS = {
                 "connection protocol and this terminal speaks version 1. Update VAF (`vaf "
                 "update`) and restart the service (`vaf restart`) so both run the same version."),
     "chat": (lambda w, m: (_store_chat(w), w.store.service.denied.add(CHAT)),
-             f"This account may not open chat {CHAT}."),
+             f"The VAF service refused to open chat {CHAT}."),
 }
+
+
+@pytest.fixture(autouse=True)
+def crash_log(monkeypatch):
+    """The entries written to the crash log, as (label, text); its path is `the-crash-log`."""
+    logged = []
+    monkeypatch.setattr("vaf.core.log_helper.append_crash_log",
+                        lambda label, text: logged.append((label, text)) or "the-crash-log")
+    return logged
+
+
+def _reason(why):
+    from vaf.core.platform import get_vaf_dir
+    return _REASONS[why][1].replace("{folder}", str(get_vaf_dir()))
 
 
 def _store_chat(world):
@@ -298,8 +360,8 @@ def test_each_reason_falls_back(start, monkeypatch, stored_chat, why):
     """The in-process app starts once, with the reason in its transcript; nothing of the reason
     is printed (the app's screen would cover it), and no token stays open. MUTATION: print
     instead of passing the note; let an unforeseen exception out - red."""
-    setup, reason = _REASONS[why]
-    setup(start, monkeypatch)
+    reason = _reason(why)
+    _REASONS[why][0](start, monkeypatch)
     result = start.invoke("--session", CHAT)
     assert result.exit_code == 0, start.output
     assert start.boots == [("app", CHAT, False)]
@@ -312,23 +374,26 @@ def test_each_reason_falls_back(start, monkeypatch, stored_chat, why):
 def test_each_reason_ends_attach(start, monkeypatch, stored_chat, why):
     """`--attach` prints the reason and how to go on, exit 1, no agent. MUTATION: fall back
     under `--attach` - red."""
-    setup, reason = _REASONS[why]
-    setup(start, monkeypatch)
+    reason = _reason(why)
+    _REASONS[why][0](start, monkeypatch)
     result = start.invoke("--attach", "--session", CHAT)
     assert result.exit_code == 1 and start.boots == start.shown == []
-    assert reason in start.output
+    assert reason.replace(" ", "") in start.output.replace(" ", "")       # a path may be wrapped
     assert "`vaf run --local` runs the agent in this terminal." in start.output
     assert start.store.ended == start.store.minted
 
 
-def test_an_unforeseen_failure_is_in_the_crash_log(start, monkeypatch):
-    """MUTATION: drop the crash log entry - red."""
-    logged = []
-    monkeypatch.setattr("vaf.core.log_helper.append_crash_log",
-                        lambda label, text: logged.append((label, text)))
-    _unforeseen(start, monkeypatch)
+@pytest.mark.parametrize("why, detail", [("unforeseen", "sqlalchemy"),
+                                         ("store down", "ConnectionRefusedError: down"),
+                                         ("store silent", "TimeoutError: silent"), ("web server", "")])
+def test_what_the_sentence_leaves_out_is_in_the_crash_log(start, monkeypatch, crash_log, why,
+                                                          detail):
+    """The sentences name no exception; the log does, once. A refusal without one writes
+    nothing. MUTATION: drop the entry; log an unforeseen failure only - red."""
+    _REASONS[why][0](start, monkeypatch)
     start.invoke()
-    assert [label for label, _t in logged] == ["attach"] and "sqlalchemy" in logged[0][1]
+    assert [label for label, _t in crash_log] == (["attach"] if detail else [])
+    assert not detail or detail in crash_log[0][1]
 
 
 _REAL_STORE = """
@@ -351,8 +416,8 @@ _REAL_STORE = """
 
 
 @pytest.mark.parametrize("hide, reason", [
-    (False, _STORE.format("ConnectionRefusedError")),
-    (True, "The sign-in to the VAF service failed (ModuleNotFoundError)."),
+    (False, _STORE),
+    (True, "The sign-in to the VAF service failed; "),
 ], ids=["down", "no sqlalchemy"])
 def test_the_real_account_store(tmp_path, hide, reason):
     """The real `mint_token`: against a database port nobody listens on, and on an install
@@ -412,12 +477,11 @@ def _stop_in_the_chat(world, monkeypatch):
 
 
 def _stop_in_the_store_wait(world, monkeypatch):
-    world.left = 30.0
+    world.left = 3.0
     world.asked = []
 
     def _db(*a, **k):
         world.asked.append(1)
-        world.left = 30.0 if len(world.asked) == 1 else 0.0     # a second asking ends the wait
         _handler()(signal.SIGINT, None)
         raise ConnectionRefusedError("down")
     monkeypatch.setattr("vaf.auth.database.get_auth_db", _db)
@@ -534,12 +598,53 @@ def test_a_silent_store_is_asked_once(start, monkeypatch):
 
     def _db(*a, **k):
         asked.append(1)
-        start.left = 30.0 if len(asked) == 1 else 0.0           # a second asking ends the wait
         raise TimeoutError("silent")
-    start.left = 30.0
+    start.left = 3.0
     monkeypatch.setattr("vaf.auth.database.get_auth_db", _db)
     start.invoke()
     assert asked == [1] and start.boots == [("app", None, False)]
+
+
+@pytest.mark.parametrize("args, code", [((), 0), (("--attach",), 1)])
+def test_a_refusing_store_is_asked_for_one_limit(start, monkeypatch, args, code):
+    """What was left of the service's start when the asking began is the limit, on a clock of its
+    own: a process start read again and again can stand still (the time of day set back).
+    MUTATION: read what is left anew at every refusal - red."""
+    asked = []
+    start.left = 2.5                                # `startup_left` answers this every time
+
+    def _db(*a, **k):
+        asked.append(1)
+        start.left = 2.5 if len(asked) < 12 else 0.0            # ends an asking without a limit
+        raise ConnectionRefusedError("down")
+    monkeypatch.setattr("vaf.auth.database.get_auth_db", _db)
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(start.sb, "time", SimpleNamespace(
+        monotonic=lambda: clock.now, strftime=time.strftime,
+        sleep=lambda s: setattr(clock, "now", clock.now + s)))
+    assert start.invoke(*args).exit_code == code
+    assert len(asked) == 4                          # at 0, 1, 2 and 3 seconds
+
+
+def test_the_token_goes_to_the_address_that_was_looked_at(start, monkeypatch):
+    """The configuration is read once for both, and the client is loaded before the last look:
+    nothing slow stands between it and the connection. MUTATION: let the connection read the
+    address itself; import after the look - red."""
+    from vaf.harness import ws_client
+    seen = []
+    checked = start.sb._check_serving
+
+    def _check(service, base, *, wait):
+        seen.append(("look", base, "websockets.sync.client" in sys.modules))
+        checked(service, base, wait=wait)
+    monkeypatch.setattr(start.sb, "_check_serving", _check)
+    monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(
+        lambda cls, token, base=None: (seen.append(("connect", base)), start.store.service)[1]))
+    for name in [m for m in sys.modules if m.split(".")[0] == "websockets"]:
+        monkeypatch.delitem(sys.modules, name)
+    start.invoke()
+    base = f"http://127.0.0.1:{start.port}"
+    assert seen == [("look", base, False), ("look", base, True), ("connect", base)]
 
 
 # ── the chat and the first message ──────────────────────────────────────────────────
@@ -592,8 +697,8 @@ def test_a_restarted_terminal_does_not_send_the_message_again(start, monkeypatch
 
 # ── what the person reads ───────────────────────────────────────────────────────────
 
-_ATTACHED = ("Attached to the running VAF service: a reply goes on after you quit. `vaf run "
-             "--local` runs the agent in this terminal instead.")
+_ATTACHED = ("Attached to the running VAF: a reply goes on after you quit. `vaf run --local` runs "
+             "the agent here.")
 _BESIDE = ("This terminal runs an agent of its own beside the VAF service. That takes extra "
            "memory, and with a local model it can load the model twice. `vaf run` uses the "
            "service.")
@@ -647,7 +752,9 @@ def test_a_running_reply_is_named_when_leaving(start):
     start.invoke("count to 40")
     assert ("stays with the VAF service (1 message). The reply being written goes on there."
             in start.output)
-    assert start.output.endswith("To come back to it: vaf run --session web_chat-new-0001")
+    assert start.output.endswith(
+                                 "To come back to it, in the browser or here: "
+                                 "vaf run --session web_chat-new-0001")
 
     def _ended(app):
         app.bridge.start()
@@ -660,6 +767,23 @@ def test_a_running_reply_is_named_when_leaving(start):
     start.in_app = _ended
     start.invoke("count to 40")
     assert "(2 messages)." in start.output and "goes on there" not in start.output
+
+
+def test_a_reply_of_a_chat_without_messages_is_named_when_leaving(start):
+    """A reply a browser asked for runs in a chat this terminal wrote nothing in and whose
+    message the service has not stored: the way back is said all the same. An untouched chat
+    leaves nothing to say. MUTATION: ask for messages alone - red."""
+    def _seen(app):
+        app.bridge.session.messages.clear()
+        with app.bridge._lock:
+            app.bridge._running_seen[str(app.bridge.session.id)] = "turn-1"
+    start.in_app = _seen
+    start.invoke()
+    assert ("stays with the VAF service. The reply being written goes on there. To come back"
+            in start.output)
+    start.store.service, start.in_app = FakeService(), lambda app: None
+    start.invoke()
+    assert "stays with" not in start.output
 
 
 def test_no_sentence_makes_attach_the_only_way_in():

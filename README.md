@@ -116,7 +116,7 @@ Confirm the install works with a one-shot prompt:
 vaf prompt "Hello"
 ```
 
-Then launch the desktop app (system tray + web UI at `http://localhost:8001`) with `vaf tray`, or chat in the terminal with `vaf run`: it uses the running VAF, or starts on its own when none runs. See [Modes](#modes) for all the ways to run VAF.
+Then launch the desktop app (system tray + web UI at `http://localhost:8001`) with `vaf tray`, or chat in the terminal with `vaf run`: with the running VAF, or with an agent of its own in the terminal when none runs or it cannot be reached. See [Modes](#modes) for all the ways to run VAF.
 
 ---
 
@@ -193,11 +193,11 @@ LAN access (HTTPS, usually on port 8443 - plain 443 when the service can bind it
 </p>
 
 Interactive chat in the terminal with themes, session management, and streaming output.
-`vaf run` chats with the running VAF (`vaf start` or `vaf tray`), or starts on its own when none
-runs.
+`vaf run` chats with the running VAF (`vaf start` or `vaf tray`), or runs an agent of its own in
+the terminal when none runs or it cannot be reached.
 
 ```bash
-vaf run                        # Chat with the running VAF, or on its own when none runs
+vaf run                        # Chat with the running VAF, or an agent of its own
 vaf run --session <id>         # Resume a saved session
 vaf run --classic              # Minimal interface (SSH / low-bandwidth)
 vaf run --local                # Run the agent in this terminal, also while VAF runs
@@ -294,7 +294,7 @@ vaf status           # Show service status
 vaf top              # Live dashboard: state, utilization, services, log
 vaf top --once       # One snapshot, for scripts and checks
 
-vaf run              # Chat in the terminal with the running VAF, or on its own
+vaf run              # Chat in the terminal, with the running VAF when one runs
 vaf prompt "..."     # One-shot prompt
 vaf tray             # Desktop app; in a terminal it shows the dashboard
 vaf server on|off|status

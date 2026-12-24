@@ -52,8 +52,9 @@ For developers requiring direct output access or debugging:
 vaf run
 ```
 - **Interface**: Launches the interactive Terminal User Interface (TUI). It chats with the VAF
-  that is already running, or starts an agent of its own when none runs. `vaf run --local` always
-  runs the agent in the terminal, which is what you want for debugging.
+  that is already running, or runs an agent of its own in the terminal when none runs or it cannot
+  be reached. `vaf run --local` always runs the agent in the terminal, which is what you want for
+  debugging.
 - **Web UI**: By default, this mode does not launch the Web UI. Append `--web` to enable it.
 
 ---

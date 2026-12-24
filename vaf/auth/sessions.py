@@ -553,8 +553,9 @@ TERMINAL_TOKEN_AGENT = "vaf run"
 
 
 async def mint_terminal_token(db, user, *, hours: float = TERMINAL_TOKEN_HOURS) -> Tuple[str, str]:
-    """The token the terminal app uses to talk to the running VAF service, minted inside that terminal after its door (`vaf.cli.gate.require_admin_password`): the
-    person at the terminal is the account, as the in-process lane already treats them.
+    """The token the terminal app uses to talk to the running VAF service, minted inside that
+    terminal after its door (`vaf.cli.gate.require_admin_password`): the person at the
+    terminal is the account, as the in-process lane already treats them.
 
     It lives `hours` (12), carries the `this_machine` claim, so a copy presented from another
     address is refused (`refused_by_claim`), and is recorded as a token for programs named

@@ -3,10 +3,12 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """A program's connection to the running VAF service over its versioned `/ws`.
 
-The terminal app attached to the service (`vaf/cli/tui_app/service_bridge.py`) is the first client of it that is not a browser. `ServiceSocket.connect` opens the socket on this machine's own address of the server (`parent_relay.internal_api_base()`: port 8001, or
-the plain internal port 8005 while TLS is on), checks the greeting, and hands back a socket
-that sends only the registered client types (`ws_protocol.CLIENT_TYPES`) and yields every frame
-the server sends as a dict.
+The terminal app attached to the service (`vaf/cli/tui_app/service_bridge.py`) is the first
+client of it that is not a browser. `ServiceSocket.connect` opens the socket on this machine's
+own address of the server (`parent_relay.internal_api_base()`: port 8001, or the plain internal
+port 8005 while TLS is on), checks the greeting, and hands back a socket that sends only
+the registered client types (`ws_protocol.CLIENT_TYPES`) and yields every frame the server
+sends as a dict.
 
 THE TOKEN never forms part of an address. It travels as the `vaf_token` cookie, the way the
 web UI's own socket carries it: an address is what gets written down (the websockets client
@@ -33,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from typing import Any, Dict, Iterator, Optional
 
 from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
@@ -131,6 +134,8 @@ class ServiceSocket:
 
         from vaf.core.log_helper import WS_MAX_SIZE_BYTES
 
+        # One limit for the handshake and the greeting together.
+        deadline = time.monotonic() + open_timeout
         url = service_ws_url(base)
         try:
             connection = connect(
@@ -161,7 +166,7 @@ class ServiceSocket:
                 f"VAF's web server does not answer at {address}. `vaf health` shows "
                 "why.") from None
         try:
-            greeting = json.loads(connection.recv(timeout=open_timeout))
+            greeting = json.loads(connection.recv(timeout=max(0.0, deadline - time.monotonic())))
         except Exception:
             code = _close_code(connection)
             _close_quietly(connection)
@@ -189,8 +194,6 @@ class ServiceSocket:
         """The next frame as a dict, None once the connection has ended. Raises TimeoutError
         when `timeout` passes without a frame. A frame that is not a JSON object is skipped,
         within the same `timeout`: one deadline for the whole call."""
-        import time
-
         from websockets.exceptions import ConnectionClosed
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:

@@ -671,7 +671,7 @@ class ServiceBridge(LocalCommands):
                 raise ChatRefused("The VAF service closed the connection before it opened "
                                   "the chat.")
             if frame.get("type") == "error" and frame.get("code") == "access_denied":
-                raise ChatRefused(f"This account may not open chat {session_id}.")
+                raise ChatRefused(f"The VAF service refused to open chat {session_id}.")
             self._on_frame(frame, booting=True)
 
     def start(self) -> None:
@@ -2062,14 +2062,15 @@ class ServiceBridge(LocalCommands):
 
     def _farewell(self) -> str:
         session_id = str(self.session.id)
-        if not session_id or not self.session.messages:
-            return ""
         count = len(self.session.messages)
+        running = self.turn_running and not self._closed
+        if not session_id or not (count or running):
+            return ""
+        said = f" ({count} message{'' if count == 1 else 's'})" if count else ""
         return "\n".join([
-            f"Chat {session_id} stays with the VAF service "
-            f"({count} message{'' if count == 1 else 's'})."
-            + (FAREWELL_RUNNING if self.turn_running and not self._closed else ""),
-            "", "  To come back to it:",
+            f"Chat {session_id} stays with the VAF service{said}."
+            + (FAREWELL_RUNNING if running else ""),
+            "", "  To come back to it, in the browser or here:",
             f"    vaf run --session {session_id}"])
 
 
@@ -2182,8 +2183,8 @@ SLOW_NOTE_S = 1.0
 
 
 ENDING_NOTE = "Ending this terminal's sign-in ..."
-STAYS_LISTED_NOTE = ("The account store did not answer in time. The sign-in stays listed under "
-                     "Settings, Account until it expires; end it there.")
+STAYS_LISTED_NOTE = ("VAF's account database did not answer in time. The sign-in stays listed "
+                     "under Settings, Account until it expires; end it there.")
 STOPPING_NOTE = "Stopping as soon as the sign-in has finished ..."
 SIGNING_IN_NOTE = "Signing this terminal in ..."
 STARTING_NOTE = "The VAF service is starting; waiting for it ..."
@@ -2345,8 +2346,8 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
         raise AttachRefused(exc.message) from None
     except Exception as exc:
         kind = AttachRefused if isinstance(exc, TimeoutError) else StoreRefused
-        raise kind(f"The account store cannot be asked for this terminal's sign-in "
-                   f"({type(exc).__name__}); `vaf repair` checks the services.") from None
+        raise kind("VAF's account database cannot be used for this terminal's sign-in; `vaf "
+                   "repair` checks the services.") from exc     # the boot logs the cause
     if minted is None:
         raise AttachRefused(f"There is no active account named {username!r} on this machine "
                             "(`vaf users list` shows them).")
@@ -2361,21 +2362,26 @@ def _signalled(guard) -> None:
         raise AttachFailed()
 
 
-def _check_serving(service, *, wait: bool) -> None:
+def _check_serving(service, base: str, *, wait: bool) -> None:
     """Raise `AttachRefused` unless the service's own process (`service`, what `find_service`
-    named) listens on the port this terminal is about to connect to. The token goes to that
-    port, and any program can hold it while the service does not."""
+    named), one of this account and data folder, listens at `base`, the address this terminal
+    is about to connect to. The token goes there, and any program can hold that port while the
+    service does not."""
     from urllib.parse import urlsplit
 
     from vaf.core import instance
-    from vaf.core.parent_relay import internal_api_base
+    from vaf.core.platform import get_vaf_dir
     found = instance.wait_until_serving(
-        service, urlsplit(internal_api_base()).port, wait=wait,
+        service, urlsplit(base).port, wait=wait,
         on_wait=lambda starting: _say_once(STARTING_NOTE if starting else WAITING_NOTE))
     if found != instance.SERVING:
         raise AttachRefused({
             instance.GONE: "The VAF service stopped while this terminal was waiting for it.",
             instance.STILL_STARTING: "The VAF service is still starting.",
+            instance.OTHER_ACCOUNT: "The VAF that runs on this computer belongs to another "
+                                    "account.",
+            instance.OTHER_FOLDER: "The running VAF service does not use this terminal's data "
+                                   f"folder ({get_vaf_dir()}).",
         }.get(found, "The VAF service runs, but its web server does not answer; `vaf health` "
                      "shows why."))
 
@@ -2384,11 +2390,12 @@ def _mint_while_starting(service, guard) -> Tuple[str, Callable[[], None]]:
     """`mint_token`, asked again every second while the service is still starting: it brings up
     the database the account store is in."""
     from vaf.core.instance import startup_left
+    deadline = time.monotonic() + (startup_left(service.pid) if service is not None else 0.0)
     while True:
         try:
             return mint_token()
         except StoreRefused:
-            if service is None or not startup_left(service.pid):
+            if time.monotonic() >= deadline:
                 raise
         _say_once(SIGNING_IN_NOTE)
         time.sleep(1.0)
@@ -2440,12 +2447,14 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         UI.info("Authentication failed.")
         raise AttachFailed()
 
-    socket = bridge = end_token = None
+    socket = bridge = end_token = base = None
     try:
+        if service is not None:
+            from vaf.core.parent_relay import internal_api_base
+            base = internal_api_base()
+            _check_serving(service, base, wait=True)
         # Before anything is owned: a Ctrl+C here ends a start that has nothing to end.
         check_microphone(UI)
-        if service is not None:
-            _check_serving(service, wait=True)
         missing = session_id if new_if_missing and session_id and not _has_file(session_id) else ""
         if missing:
             session_id = None
@@ -2455,10 +2464,12 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         token, end_token = _mint_while_starting(service, guard)
         _signalled(guard)
         if service is not None:
-            # Again right before the token goes out: the account store can take 30 seconds.
-            _check_serving(service, wait=False)
+            # Again right before the token goes out, to the address just looked at: the account
+            # store can take 30 seconds. The client is imported before the look, not after it.
+            import websockets.sync.client  # noqa: F401
+            _check_serving(service, base, wait=False)
         try:
-            socket = ServiceSocket.connect(token)
+            socket = ServiceSocket.connect(token, base=base)
         except ServiceRefused as exc:
             raise AttachRefused(exc.reason) from None
         bridge = ServiceBridge(socket, events, end_token=end_token)
@@ -2494,15 +2505,17 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
                 end_token()
         except Exception:
             logger.debug("ending the terminal's token failed", exc_info=True)
-        if isinstance(exc, Exception):
-            # Not foreseen (a package that is missing, a stored value of another shape): the
-            # crash log has it, and the terminal goes on as for every other refusal.
+        # Not foreseen (a package that is missing, a stored value of another shape), or the
+        # cause of a refusal: the sentences name no exception, the crash log has it.
+        cause = exc if isinstance(exc, Exception) else exc.__cause__
+        if cause is not None:
             import traceback
 
             from vaf.core.log_helper import append_crash_log
-            append_crash_log("attach", traceback.format_exc())
-            raise AttachRefused("The sign-in to the VAF service failed "
-                                f"({type(exc).__name__}).") from None
+            path = append_crash_log("attach", "".join(traceback.format_exception(cause)))
+        if isinstance(exc, Exception):
+            raise AttachRefused("The sign-in to the VAF service failed"
+                                + (f"; {path} has the details." if path else ".")) from None
         raise
 
 

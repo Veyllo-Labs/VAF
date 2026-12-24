@@ -1011,8 +1011,9 @@ LOCAL_INSTEAD = "The agent runs in this terminal instead."
 LOCAL_HINT = "`vaf run --local` runs the agent in this terminal."
 
 # What the start tells the person in the transcript, one per way the app can start.
-ATTACHED_NOTE = ("Attached to the running VAF service: a reply goes on after you quit. "
-                 "`vaf run --local` runs the agent in this terminal instead.")
+# The first stands at every attached start: one line at 110 columns.
+ATTACHED_NOTE = ("Attached to the running VAF: a reply goes on after you quit. `vaf run --local` "
+                 "runs the agent here.")
 LOCAL_BESIDE_SERVICE_NOTE = ("This terminal runs an agent of its own beside the VAF service. That "
                              "takes extra memory, and with a local model it can load the model "
                              "twice. `vaf run` uses the service.")

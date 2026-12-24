@@ -118,10 +118,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   that is already running: the service runs the agent, and the terminal shows the chat, its
   tools and the confirmations without loading a second agent or model. It signs in with a token
   of its own that lives 12 hours, works only on this machine, is listed as "Terminal app" under
-  Settings, Account, and ends when the terminal quits or its window closes. Settings writes
-  the configuration file the service shares; a setting the running service already loaded
-  applies when the service restarts. The engine switch and a few commands are not available in
-  this mode yet and say so.
+  Settings, Account, and ends when the terminal quits or its window closes. Settings writes the
+  configuration file the service shares; a setting the running service already loaded applies
+  when the service restarts. The engine switch and a few commands are not available in this mode
+  yet and say so.
 - The terminal app attached to the VAF service (`vaf run --attach`) can stop the reply being
   written: press `esc` or type `/interrupt`. As with Stop in the web interface, sub-agents keep
   running and messages still waiting behind the reply are dropped too. A terminal that runs its
@@ -138,20 +138,20 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - `vaf run` now chats with the VAF that is already running instead of starting a second agent:
   esc stops a reply, a reply goes on after you quit, and the browser shows the chat at once.
-  When no VAF runs, it starts by itself as before; when the running one cannot be reached, it
-  does so too and says why. `vaf run --local` always runs the agent in the terminal. Switching
-  the engine or the local model file, `/context` and `/restore` are not available while attached.
-  Scripts and pipes, `--web`, `--classic` and the `tui_mode` values `modern` and `classic` work as
-  before.
+  When no VAF runs, it runs an agent of its own in the terminal as before; when the running one
+  cannot be reached, it does so too and says why. `vaf run --local` always runs the agent in the
+  terminal. Switching the engine or the local model file, `/context` and `/restore` are not
+  available while attached. Scripts and pipes, `--web`, `--classic` and the `tui_mode` values
+  `modern` and `classic` work as before.
 - The terminal app attached to the VAF service (`vaf run --attach`) switches the provider, the
   model and API keys, and the running service uses them from the next message on. It asks before
   a switch to the local model starts a download. The context limit, server persistence and the
   input language also take effect there at once.
 - The terminal app attached to the VAF service (`vaf run --attach`) works in the folder it was
   started in, like a terminal with its own agent: relative paths, commands, the coder and the
-  project's `VAF.md`. The confirmation, in the terminal and in the browser, names the folder that "always"
-  trusts. A timer or a sub-agent's summary has no such folder. Restart VAF once after the
-  update, then start the terminal again.
+  project's `VAF.md`. The confirmation, in the terminal and in the browser, names the folder
+  that "always" trusts. A timer or a sub-agent's summary has no such folder. Restart VAF once
+  after the update, then start the terminal again.
 - The coder now works in the folder you start VAF in whenever it can write there, also without
   git or another project file, and no longer picks a project folder it cannot write to. When
   you ask for a new website or project, in English or German, it makes a folder of its own.

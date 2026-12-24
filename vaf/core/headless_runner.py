@@ -1681,17 +1681,23 @@ def _front_office_contact_record(task, meta):
     return dict(contact) if isinstance(contact, dict) else None
 
 
-def _typed_in_folder(task, meta, *, by_a_person: bool) -> "tuple[str, str]":
-    """``(folder, "")`` for a message typed in a terminal's folder, ``("", sentence)`` when that
-    folder cannot be used, ``("", "")`` for every other turn.
+def _turn_folder(task, meta, wake, *, by_a_person: bool) -> "tuple[str, str]":
+    """``(folder, "")`` for a turn that works in a terminal's folder, ``("", sentence)`` when
+    that folder cannot be used, ``("", "")`` for every other turn.
 
-    The folder is a claim the web server's `chat` handler put into the task, and only for a
-    client on this machine. Judged for the task's account and not before the turn starts,
-    because a message can wait in the queue while its folder goes away. Only a message a
-    person typed over the web lane has one: no contact, no other agent, no wake."""
+    Two turns have one: a message a person typed over the web lane, whose folder is a claim
+    the web server's `chat` handler put into the task, only for a client on this machine; and
+    the report that a background command has ended, which goes on in the folder the command
+    was started in (vaf/core/processes.py). No contact, no other agent, no other wake. Judged
+    for the task's account and not before the turn starts, because a turn can wait in the queue
+    while its folder goes away. An empty claim is a terminal whose folder was gone at its
+    start."""
     claim = meta.get("work_folder")
-    if not claim or not by_a_person or getattr(task, "source", None) != "web":
+    if (claim is None or getattr(task, "source", None) != "web"
+            or not (by_a_person or wake == "process")):
         return "", ""
+    if not claim:
+        return "", "The folder this message was typed in cannot be used."
     from vaf.core.terminal_text import terminal_text
     from vaf.core.workspace_guard import claimed_work_folder
     who = identity_from_metadata(meta)
@@ -1699,7 +1705,7 @@ def _typed_in_folder(task, meta, *, by_a_person: bool) -> "tuple[str, str]":
     if folder:
         return folder, ""
     shown = " ".join(terminal_text(str(claim)[:200]).split())
-    return "", f"The folder {shown} cannot be used: {why}. This message ran without it."
+    return "", f"The folder {shown} cannot be used: {why}."
 
 
 def _task_turn_binding(task, session_mgr) -> TurnBinding:
@@ -1732,9 +1738,8 @@ def _task_turn_binding(task, session_mgr) -> TurnBinding:
     from vaf.core.agent_origin import APP_AGENT_ORIGIN
     asked_by_agent = (APP_AGENT_ORIGIN if getattr(task, "source", None) == "veyllo_app"
                       and task_meta_for_env.get("app_agent_ask") is True else None)
-    _folder, _folder_refused = _typed_in_folder(
-        task, task_meta_for_env,
-        by_a_person=_turn_is_human and not from_contact and not asked_by_agent)
+    _folder, _folder_refused = ("", "") if from_contact or asked_by_agent else _turn_folder(
+        task, task_meta_for_env, _wake, by_a_person=_turn_is_human)
     return TurnBinding(
         identity=identity_from_metadata(task_meta_for_env),
         source=str(getattr(task, "source", None) or "web"),
@@ -2372,11 +2377,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         except Exception:
                             tq.task_done()
                         continue
-                if _bound and _binding.work_folder_refused:
+                if _bound and _binding.work_folder_refused and meta.get("work_folder"):
                     # The turn's first line for this chat: the page and the terminal get one
                     # line per chat in a short window, and this one must not be the one dropped.
-                    narrate("System", _binding.work_folder_refused, "warning",
-                            session_id=task.session_id)
+                    # Not for a terminal whose folder was gone at its start: it said so there.
+                    narrate("System", f"{_binding.work_folder_refused} The agent works without "
+                                      "it: give full paths, or start the terminal in another "
+                                      "folder.", "warning", session_id=task.session_id)
                 # Debug: Log user scope for RAG troubleshooting (consolidated in rag.log)
                 append_domain_log("rag", f"[Headless] Task user_scope_id={meta.get('user_scope_id')}, username={meta.get('username')}")
 
@@ -2806,7 +2813,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     # What the agent reads: a terminal's `@path` tokens with the files' text in
                     # their place (vaf/core/at_files.py), as a terminal that runs its own agent
                     # gives it. `input_text`, what the person typed, is what is stored, searched,
-                    # learned from and shown.
+                    # learned from, shown and kept as the chat's goal (`typed_input` below).
                     agent_text = inline_at_files(input_text or "", _meta.get("at_files"))
                     # Sidebar documents: inject into this turn only (session history stays clean)
                     effective_input = agent_text
@@ -3316,6 +3323,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                             # extracted variables (live incident). A file attached with
                             # `@path` is part of that message, as in a terminal.
                             raw_user_input=agent_text,
+                            typed_input=(input_text or ""),
                         )
                     finally:
                         try:
@@ -3676,9 +3684,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                     break
                             # In a Veyllo App chat the same words asked again in a turn of their
                             # own are a second question (the room shows each question while its
-                            # turn runs), not a repeat of the stored one.
+                            # turn runs), not a repeat of the stored one. So is a line that
+                            # names files: it is kept as typed, and their text can be new.
                             if (last_user_msg == _user_input.strip()
-                                    and getattr(task, "source", None) == "veyllo_app"
+                                    and (getattr(task, "source", None) == "veyllo_app"
+                                         or _meta.get("at_files"))
                                     and getattr(task, "turn_id", None)
                                     and str(_last_user_turn or "") != str(task.turn_id)):
                                 last_user_msg = None

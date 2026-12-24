@@ -235,8 +235,8 @@ def test_a_folder_the_agent_cannot_work_in_is_said_once(boot, monkeypatch, folde
     bridge.request_transcript_replay()
     bridge.submit_turn("hello")
     [(note,)] = events.of("system_note")
-    assert why in note and "Use absolute paths." in note
-    assert "workFolder" not in _sent_chat(boot)
+    assert why in note and "full paths" in note and "another folder" in note
+    assert _sent_chat(boot)["workFolder"] == "", "the agent is to learn it as well"
 
 
 def test_files_too_large_to_send_stay_with_the_person(boot, tmp_path, monkeypatch):

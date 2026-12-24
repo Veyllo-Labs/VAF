@@ -108,14 +108,42 @@ def test_only_what_the_message_names_is_kept():
 
 
 def test_many_tokens_of_one_large_file_are_refused_unbuilt(monkeypatch):
-    """100,000 tokens of a 20 KB file would be 2 GB. MUTATION: drop the limit - red; build the
-    text to measure it - red."""
+    """100,000 tokens of a 20 KB file would be 2 GB. The reading of the text ends at the limit.
+    MUTATION: drop the limit - red; build the text to measure it - red; go on after the limit
+    in `_measure` - red."""
     monkeypatch.setattr(at_files, "inline_at_files", None)
     text, content = "@a " * 100_000, "x" * 20_000
     assert inlined_size(text, {"a": content}) > 2 * 10 ** 9
     contents, problem = check_at_files([{"path": "a", "content": content}], text)
     assert contents == {} and "too large" in problem
     assert check_at_files([{"path": "a", "content": ""}], text)[1] == ""
+
+    read = _count_tokens(monkeypatch)
+    check_at_files([{"path": "a", "content": content}], text)
+    assert read[0] <= at_files.AT_FILES_LIMIT // len(content) + 2
+
+
+def _count_tokens(monkeypatch):
+    """How many tokens a check looks at: [count]."""
+    read, real = [0], at_files.AT_FILE_RE
+
+    class Counting:
+        def finditer(self, text):
+            for match in real.finditer(text):
+                read[0] += 1
+                yield match
+    monkeypatch.setattr(at_files, "AT_FILE_RE", Counting())
+    return read
+
+
+def test_a_text_too_long_or_without_files_is_not_read(monkeypatch):
+    """The check runs on a server's event loop. MUTATION: drop the length question, or the
+    return for no files - red."""
+    monkeypatch.setattr(at_files, "AT_FILES_LIMIT", 100)
+    read = _count_tokens(monkeypatch)
+    assert check_at_files([], "@a " * 1000) == ({}, "")
+    contents, problem = check_at_files([{"path": "a", "content": ""}], "@a " * 1000)
+    assert contents == {} and "too large" in problem and read == [0]
 
 
 # ── fuzz ────────────────────────────────────────────────────────────────────────────

@@ -246,6 +246,29 @@ def test_at_file_references_are_inlined_before_the_agent_sees_them(quiet_run_mod
     bridge.shutdown()
 
 
+def test_the_turn_is_told_the_typed_line_beside_the_files(monkeypatch, tmp_path):
+    """What the turn keeps is the line and not the file (`Agent.chat_step`, `typed_input`), in
+    the app as in the plain terminal. MUTATION: drop `typed=` in `AgentBridge._run_turn`, or
+    `typed_input` in `_process_agent_message` - red."""
+    import vaf.cli.cmd.run as run_mod
+    note = tmp_path / "note.txt"
+    note.write_text("the secret ingredient")
+    seen = []
+
+    class Agent(FakeAgent):
+        def chat_step(self, text, stream_callback=None, **kw):
+            seen.append((text, kw))
+            return "ok"
+    bridge = _make_bridge(Agent(), Recorder())
+    bridge.submit_turn(f"summarize @{note}")
+    bridge.submit_turn("nothing attached")
+    assert _wait_for(lambda: len(seen) == 2)
+    bridge.shutdown()
+    assert "the secret ingredient" in seen[0][0]
+    assert seen[0][1] == {"typed_input": f"summarize @{note}"} and seen[1][1] == {}
+    assert run_mod._typed_line("a", None) == {} == run_mod._typed_line("a", "a")
+
+
 def test_failed_attachment_reports_and_keeps_the_token(quiet_run_module):
     """Classic behavior: a failed read is a VISIBLE error and the literal
     @token stays in the message - never a silent drop."""

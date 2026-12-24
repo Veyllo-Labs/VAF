@@ -305,7 +305,8 @@ class AgentBridge(LocalCommands):
 
         from vaf.cli.cmd.run import _process_agent_message
         self.events.agent_message_start()
-        _process_agent_message(self.agent, expanded, _StreamSurface(self), self.session)
+        _process_agent_message(self.agent, expanded, _StreamSurface(self), self.session,
+                               typed=text)
         self.events.agent_message_done()
 
         self._refresh_context()

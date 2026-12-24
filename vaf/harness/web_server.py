@@ -1030,8 +1030,8 @@ def _chat_fields(cmd: dict, typed: str, *, this_machine: bool) -> "tuple[dict, s
     folder, files = cmd.get("workFolder"), cmd.get("atFiles")
     if folder is not None and not isinstance(folder, str):
         return {}, "workFolder is the path of a folder, as text"
-    if folder and this_machine:
-        fields["work_folder"] = folder
+    if folder is not None and this_machine:
+        fields["work_folder"] = folder          # "": the terminal's folder is gone
     if files is not None:
         from vaf.core.at_files import check_at_files
         contents, problem = check_at_files(files, typed)

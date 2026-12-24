@@ -138,6 +138,9 @@ class BackgroundProcess:
     # shell - can still be stopped. After the leader has exited only the GROUP is ever
     # signalled, never the pid, which may belong to an unrelated process by then.
     pgid: Optional[int] = None
+    # The folder the turn that started it worked in (vaf/core/work_folder.py), "" for the
+    # process's own: the turn that reports its end goes on there.
+    work_folder: str = ""
     # The stored credentials the command was handed (vaf/core/user_secrets.py), kept in memory
     # only, to scrub them from what is read back into the conversation.
     secret_env: Dict[str, str] = field(default_factory=dict, repr=False)
@@ -304,6 +307,7 @@ def start(command: str, *, session_id: str, user_scope_id: Any = None,
         id=proc_id, command=command, session_id=session_id, user_scope_id=user_scope_id,
         username=username, role=role, source=source or "web", log_path=log_path, popen=popen,
         pgid=None if os.name == "nt" else popen.pid, secret_env=dict(secret_env or {}),
+        work_folder=declared_work_folder(),
     )
     with _lock:
         _registry[proc_id] = record
@@ -338,7 +342,8 @@ def _watch(record: BackgroundProcess) -> None:
             kind="process", session_id=record.session_id, text=wake_text(record),
             source=record.source, user_scope_id=record.user_scope_id,
             username=record.username, role=record.role,
-            extra={"process_id": record.id},
+            extra={"process_id": record.id,
+                   **({"work_folder": record.work_folder} if record.work_folder else {})},
         )
     except Exception:
         pass

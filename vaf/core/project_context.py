@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 
 DEFAULT_CONTEXT_FILENAMES = (
@@ -35,30 +35,34 @@ class ProjectContext:
     truncated: bool = False
 
 
-def _own_file(folder: Path, name: str) -> Optional[Path]:
+def _own_file(folder: Path, name: str, on_skipped=None) -> Optional[Path]:
     """The real path of ``name`` in ``folder`` (itself a real path), or None when there is no
     such file or its text is not this folder's own.
 
     The text goes into the prompt, and a project's files are often somebody else's work. So a
     link is followed only to a file inside the same folder that the file tools may read
     (`is_safe_path`): one that leads out of the folder, over a linked ``.vaf`` too, is
-    treated as no file."""
+    treated as no file. ``on_skipped(path, why)`` hears of such a link: the link's own path and
+    why in words, never where it leads, and the same whether or not anything is there."""
+    def skipped(why: str) -> None:
+        if on_skipped is not None:
+            on_skipped(folder / name, why)
     candidate = os.path.join(folder, name)
     try:
         real = os.path.realpath(candidate)
         if folder not in Path(real).parents:
-            return None
+            return skipped("it is a link that leads out of its folder")
         if os.path.normcase(real) != os.path.normcase(candidate):
             from vaf.tools.filesystem import is_safe_path
             if not is_safe_path(real, read_only=True)[0]:
-                return None
+                return skipped("it is a link to a protected file")
         return Path(real) if os.path.isfile(real) else None
     except (OSError, ValueError):
         return None
 
 
-def _find(start_dir: Path, filenames: tuple[str, ...],
-          stop_at: Optional[Path]) -> Optional[tuple[Path, Path]]:
+def _find(start_dir: Path, filenames: tuple[str, ...], stop_at: Optional[Path],
+          on_skipped=None) -> Optional[tuple[Path, Path]]:
     """(the file as named, its real path) of the nearest context file, or None."""
     cur = start_dir.resolve()
     ceiling = stop_at.resolve() if stop_at is not None else None
@@ -68,7 +72,7 @@ def _find(start_dir: Path, filenames: tuple[str, ...],
     # Walk upwards until the ceiling or the filesystem root
     while True:
         for name in filenames:
-            real = _own_file(cur, name)
+            real = _own_file(cur, name, on_skipped)
             if real is not None:
                 return cur / name, real
 
@@ -94,12 +98,15 @@ def find_project_context_file(start_dir: Path, filenames: tuple[str, ...] = DEFA
 
 
 def load_project_context(start_dir: Path, max_chars: int = 12_000,
-                         *, stop_at: Optional[Path] = None) -> Optional[ProjectContext]:
+                         *, stop_at: Optional[Path] = None,
+                         on_skipped: Optional[Callable[[Path, str], None]] = None
+                         ) -> Optional[ProjectContext]:
     """
     Load context from VAF.md if present (searching upwards, never above `stop_at`).
-    Content is truncated to max_chars to avoid context overflow.
+    Content is truncated to max_chars to avoid context overflow. `on_skipped(path, why)` is
+    called for a file that is there but not read (`_own_file`).
     """
-    found = _find(start_dir, DEFAULT_CONTEXT_FILENAMES, stop_at)
+    found = _find(start_dir, DEFAULT_CONTEXT_FILENAMES, stop_at, on_skipped)
     if not found:
         return None
     path, real = found

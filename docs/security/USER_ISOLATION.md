@@ -407,9 +407,11 @@ A message from a terminal attached to the service names the folder it was typed 
   whether or not the folder exists. An admin reaches every folder, as with an absolute path.
 - It opens nothing. The file tools, the coder and the project tools judge each path for the
   account as before; the folder only says what a relative path means.
-- Only a message a person typed over the web lane has one. A contact's message, a messenger
-  chat, a request of the Veyllo App's agent, an agent room and every turn VAF starts itself
-  have none, whatever their task carries, and nothing keeps it after the turn (`end_turn`).
+- Only a message a person typed over the web lane has one, and the turn that reports the end of
+  a background command started in such a turn, for which the folder is judged again. A contact's
+  message, a messenger chat, a request of the Veyllo App's agent, an agent room and every other
+  turn VAF starts itself have none, whatever their task carries, and nothing keeps it after the
+  turn (`end_turn`).
 - The project's `VAF.md` is read into the prompt only when the account may read the file,
   because the folder can be a room's, which lies below another account's root.
 

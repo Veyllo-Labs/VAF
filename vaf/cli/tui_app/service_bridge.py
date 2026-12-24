@@ -46,11 +46,12 @@ as `@path` is read here and sent beside the message (`atFiles`), so the chat sto
 typed (vaf/core/at_files.py). The service says in its greeting which of the two it takes
 (`chatFields`). One started before that takes neither: the files then go into the message
 itself, no folder is sent, and the terminal says once what helps (`OLDER_SERVICE_NOTE`).
+An empty `workFolder` tells the agent that this terminal's folder cannot be used.
 
 NAMED BOUNDARIES (part 1 of the attach lane):
-- A turn VAF starts itself (the summary of a sub-agent, a timer, the end of a background
-  command) and an answer regenerated in the browser do not work in this terminal's folder, only
-  with the chat's own project; a regenerated answer has no `@path` files either.
+- A turn VAF starts itself (the summary of a sub-agent, a timer) and an answer regenerated in the
+  browser do not work in this terminal's folder, only with the chat's own project; the report of
+  a background command's end does. A regenerated answer has no `@path` files either.
 - The provider, model and engine switches, `restore` and `context` act on the service's agent
   and have no way there from here yet, and `halt` has nothing to stop: each answers its own
   sentence (`command_refusal`, before any confirmation). Settings writes the configuration
@@ -196,11 +197,13 @@ CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run -
                "again to reconnect.")
 GATE_GONE_NOTE = "That question is no longer open."
 SWITCHING_NOTE = "Still opening the chat you picked; send your message once it is open."
-OLDER_SERVICE_NOTE = ("The running VAF service does not know this terminal's folder yet. "
-                      "`vaf restart` updates it.")
-NO_FOLDER_NOTE = ("The agent cannot work in the folder this terminal was started in: {why}. "
-                  "Use absolute paths.")
-FILES_TOO_LARGE_NOTE = "The files named in this message are too large to send together."
+OLDER_SERVICE_NOTE = ("The running VAF service is older than this terminal, so the agent works in "
+                      "the service's folder and not in yours. Run `vaf restart`, then start this "
+                      "terminal again.")
+NO_FOLDER_NOTE = ("The agent cannot work in the folder this terminal was started in: {why}. Give it "
+                  "full paths, or start the terminal in another folder.")
+FILES_TOO_LARGE_NOTE = ("The files named in this message are too large to send together; name fewer "
+                        "or smaller ones.")
 # How a message that was not sent ends: back in the input box when the box was empty, else
 # only said (the app never replaces what the person typed again).
 BACK_IN_BOX = "Your message is back in the input box."
@@ -1426,8 +1429,8 @@ class ServiceBridge(LocalCommands):
             fields["content"] = at_files.inline_at_files(text, files)
         elif files:
             fields["atFiles"] = [{"path": p, "content": c} for p, c in files.items()]
-        if self.work_folder:
-            fields["workFolder"] = self.work_folder
+        if "workFolder" in self._chat_fields:
+            fields["workFolder"] = self.work_folder     # "": the agent is told there is none
         client = str(uuid.uuid4())
         with self._state_lock:
             # One step with `_on_history`: from here on no answer to an earlier switch moves

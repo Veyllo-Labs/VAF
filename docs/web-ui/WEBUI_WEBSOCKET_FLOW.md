@@ -1086,11 +1086,11 @@ name the snapshot's digest.
   connection's own scope, or the local admin's for a connection without an account; the
   payload never names a scope.
 - Two more optional fields of `chat`, for a terminal attached to the service
-  (`vaf run --attach`); neither is stored in the chat, and `content` stays the line as typed:
+  (`vaf run --attach`); neither is stored, in the chat or as its goal, and `content` stays the line as typed:
 
   | Field | Shape | Meaning |
   |---|---|---|
-  | `workFolder` | text | the absolute folder the message was typed in. The agent works there for this one turn: relative paths, commands, the coder, the project's `VAF.md`, the folder a confirmation trusts. It is a claim of the client, judged for the connection's account when the turn starts ([USER_ISOLATION.md](../security/USER_ISOLATION.md)); a folder that cannot be used is said in the chat (`new_log`), and the turn runs without it. From another machine it is ignored. |
+  | `workFolder` | text | the absolute folder the message was typed in. The agent works there for this one turn: relative paths, commands, the coder, the project's `VAF.md`, the folder a confirmation trusts. It is a claim of the client, judged for the connection's account when the turn starts ([USER_ISOLATION.md](../security/USER_ISOLATION.md)); a folder that cannot be used is said in the chat (`new_log`), and the turn runs without it. Empty says that the terminal's folder is gone: the agent is told to use full paths. From another machine it is ignored. |
   | `atFiles` | `[{ path, content }]` | the texts of the files `content` names as `@path`, by the path as typed. The agent reads them in place of the tokens; one that no token names is dropped, and the server opens no path. |
 
   A field of the wrong type, or files that would make a message of more than 16,777,216

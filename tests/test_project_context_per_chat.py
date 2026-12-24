@@ -237,9 +237,57 @@ def test_a_link_swapped_in_after_the_check_is_not_read(folders, monkeypatch, nam
     assert load_project_context(project) is None
 
 
-def test_the_terminal_lane_reads_no_linked_text_from_outside(agent, folders, monkeypatch):
+@pytest.fixture
+def told(monkeypatch):
+    """(the narration, the log lines) of a process that has said nothing yet."""
+    from vaf.core import agent as engine
+    said, logged = [], []
+    monkeypatch.setattr(engine, "_skipped_vaf_md", set())
+    monkeypatch.setattr(engine, "narrate", lambda source, text, level="info", **k: said.append(text))
+    monkeypatch.setattr(engine, "append_domain_log", lambda domain, text: logged.append(text))
+    return said, logged
+
+
+@pytest.mark.parametrize("how", ["file", "hidden file", "hidden folder"])
+def test_a_terminal_says_once_why_a_linked_file_is_not_read(agent, folders, monkeypatch, told, how):
+    """The person sees why the project's rules vanished and what to do, once per process, and the
+    model sees nothing of it. Where the link leads is named nowhere, and the sentence is the
+    same when nothing is there. MUTATION: drop `on_skipped` in `_project_context_block`, or the
+    memory of what was said - red."""
     project, outside = folders
-    _planted(project, outside, "file")
+    _planted(project, outside, how)
+    monkeypatch.chdir(project)
+    agent._current_chat_source = None
+    assert [agent._project_context_block() for _ in range(3)] == [""] * 3
+    named = project / ("VAF.md" if how == "file" else ".vaf/VAF.md")
+    said, logged = told
+    assert said == [f"{named} was not read: it is a link that leads out of its folder. Put the "
+                    "text into the folder itself."]
+    assert logged == [f"[VAF.md] {said[0]}"] and str(outside) not in said[0]
+    (outside / "VAF.md").unlink()
+    assert agent._project_context_block() == "" and len(said) == 1
+
+
+def test_a_protected_target_is_said_as_such(agent, folders, monkeypatch, told):
+    project, _outside = folders
+    (project / ".env").write_text("KEY=1")
+    os.symlink(".env", project / "VAF.md")
     monkeypatch.chdir(project)
     agent._current_chat_source = None
     assert agent._project_context_block() == ""
+    assert "it is a link to a protected file" in told[0][0] and ".env" not in told[0][0]
+
+
+def test_a_chat_of_the_service_logs_it_only(agent, folders, tmp_path, told):
+    """Nobody works in a chat's project folder by hand, and its reader can be somebody else. A
+    turn that works in a terminal's folder says it, also after the log had it. MUTATION: narrate
+    on every lane; remember the path alone - red."""
+    project, outside = folders
+    _planted(project, outside, "file")
+    agent._current_chat_source = "web"
+    agent._chat_project_dir = str(project)
+    assert agent._project_context_block() == ""
+    assert told[0] == [] and len(told[1]) == 1
+    with work_folder(project):
+        assert agent._project_context_block() == ""
+    assert len(told[0]) == 1

@@ -400,24 +400,25 @@ next request.
 sends the folder with every message (`workFolder`) and the service binds it for that turn
 (`vaf/core/work_folder.py`). Any existing folder the account may write in counts, the home
 directory included; the coder and the project tools still say themselves what may be a project.
-A folder that cannot be used is said once at the start, in the transcript. One that is gone
-when a message's turn starts is said there too ("The folder ... cannot be used: it does not
-exist. This message ran without it."), and the agent is told the same.
+A folder that cannot be used is said once at the start, in the transcript, with what to do (give
+full paths, or start the terminal in another folder). One that is gone when a message's turn
+starts is said there too. The agent is told either way, so it asks for full paths instead of
+reading a relative one in the service's folder. A command started in the background keeps the
+folder: the turn that reports its end goes on there, after the folder was judged again.
 
 `@path` gives the agent the file's text, as in process. The terminal reads the file, in its own
-folder, and sends the text beside the message (`atFiles`), so the chat, the memory search and
-the suggestions keep the line as it was typed (`vaf/core/at_files.py`, the one home of the
+folder, and sends the text beside the message (`atFiles`), so the chat, its goal, the memory
+search and the suggestions keep the line as it was typed (`vaf/core/at_files.py`, the one home of the
 expansion for every terminal lane). Files that would make a message of more than 16 million
 characters are not sent, and the message comes back into the input box.
 
-Named boundaries: a turn VAF starts itself (the summary of a sub-agent, a timer, the end of a
-background command) and an answer regenerated in the browser do not work in the terminal's
-folder, only with the chat's own project, and a regenerated answer has no `@path` files. A
-relative path for `write_file`, `download_file`, `analyze_image` or a transfer lands in the
-chat's workspace, as in process. A service started before this (updated, not restarted) takes
-neither field: the file's text then goes into the message itself, no folder is sent, and the
-terminal says once "The running VAF service does not know this terminal's folder yet.
-`vaf restart` updates it.".
+Named boundaries: a turn VAF starts itself (the summary of a sub-agent, a timer, a draft that was
+sent) and an answer regenerated in the browser do not work in the terminal's folder, only with
+the chat's own project, and a regenerated answer has no `@path` files. A relative path for
+`write_file`, `download_file`, `analyze_image` or a transfer lands in the chat's workspace, as
+in process. A service started before this (updated, not restarted) takes neither field: the
+file's text then goes into the message itself, no folder is sent, and the terminal says once
+that the agent works in the service's folder until `vaf restart` and a new start of the terminal.
 
 **What works.** Typed messages (with their folder and `@path` files, above), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation

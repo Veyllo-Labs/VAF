@@ -138,9 +138,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - The terminal app attached to the VAF service (`vaf run --attach`) works in the folder it was
   started in, like plain `vaf run`: relative paths, commands, the coder and the project's
-  `VAF.md`. The confirmation screen names the folder that "always" trusts. A turn VAF starts
-  itself, such as a timer or a sub-agent's summary, has no such folder. Restart VAF once after
-  the update.
+  `VAF.md`. The confirmation, in the terminal and in the browser, names the folder that "always"
+  trusts. A timer or a sub-agent's summary has no such folder. Restart VAF once after the
+  update, then start the terminal again.
 - The coder now works in the folder you start VAF in whenever it can write there, also without
   git or another project file, and no longer picks a project folder it cannot write to. When
   you ask for a new website or project, in English or German, it makes a folder of its own.
@@ -353,11 +353,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the top of its editor, a remote one too. For a local server the agent hears it as well: its
   program is not on `PATH`, its command names a relative path or starts with a variable. On a
   phone the result of the connection test has a row of its own.
-- A file attached with `@path` in a terminal attached to the VAF service is no longer stored in
-  the chat as typed text; the agent still reads it.
+- Naming a file as `@path` in a terminal attached to the VAF service no longer puts the whole
+  file into the chat: the chat keeps the line you typed, and the agent still reads the file. In
+  every terminal the chat's goal keeps the line too, and no longer the file's text.
 - "Always (tool + this folder)" answered in a terminal attached to the VAF service trusts the
   terminal's folder and no longer the one the service runs in. `vaf trust` shows and removes an
-  answer given before.
+  earlier answer.
 - The terminal app attached to the VAF service (`vaf run --attach`) always shows the chat it
   receives. After a chat took more than 10 seconds to open, it could show one chat while the
   replies of another arrived, and leave an unused empty chat in the list.
@@ -707,8 +708,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   names a variable that is ignored.
 - A chat's project context comes only from a `VAF.md` its account may read, also when the project
   is the shared folder of an agent room.
-- VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when its text is the project's own. A
-  link is followed to a file in the same folder that the file tools may read, and nowhere else.
+- VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when the file really belongs to the
+  project. A link that leads out of the folder is skipped, and the terminal says so once: put
+  the text into the folder itself.
 - VAF hands a sub-agent or a background workflow its task privately instead of on the command
   line, so nobody else on the machine can read it there, and a task with several lines or
   special characters arrives complete on Windows. The folder it works in may have any

@@ -89,7 +89,9 @@ agent.shutdown()       # idempotent cleanup; safe to call manually
   file must also be one the turn's account may read.
   The text must be the folder's own: a `VAF.md`, or a `.vaf`, that is a link is
   followed only to a file inside the same folder that the file tools may read
-  (`vaf/core/project_context.py`).
+  (`vaf/core/project_context.py`). One that is skipped is said once per process: a
+  line in the log and, in a terminal or an embedded agent, a narration line
+  (`new_log`) that says to put the text into the folder. The model is not told.
 - `load_model()` is NOT lazy-called by `chat_step`: in local mode you (or the
   facade, which does this for you) must call it before chatting, else the
   turn aborts with "Agent not initialized". Caveat: it reuses ANY healthy
@@ -118,6 +120,7 @@ chat_step(
     force_tool_choice=None,    # thinking_mode only
     allow_memory_search=False, # thinking_mode only
     raw_user_input=None,       # the message before your own enrichment
+    typed_input=None,          # the line as typed, when the message also holds files
 ) -> str | None
 ```
 
@@ -127,6 +130,11 @@ here: the workflow and skill routers, variable extraction and the tool router cl
 it, while the model still sees the enriched `user_input`. Without it, routing reads
 `user_input`, which is right for a caller that does not enrich. The suggestion notes
 `chat_step` prepends itself never reach the tool router either way.
+
+**`typed_input` is what the turn keeps.** When the message holds more than the person typed
+(VAF's terminals put the text of a file named as `@path` into it), pass the line as typed:
+the chat's goal (`user_intent.md`, which later prompts carry) and the recorded reply to a
+background question hold that line. Routing and the model work on the whole message.
 
 **`stream_callback` may carry a `clear(keep="")` method** when you store what it
 received as the turn's answer. The engine calls it before the generation that follows a

@@ -205,11 +205,12 @@ class TurnBinding:
     because the engine reads an absent marker as a person, `Agent._turn_is_from_a_person`),
     no wake, no room, not synthetic, nothing hidden, no project folder, asked by nobody.
 
-    ``work_folder`` is the folder a terminal's message was typed in, judged for the turn's
-    account by the producer (`workspace_guard.claimed_work_folder`), as a real path: the turn
-    works there as in a process started there. Empty is the usual case, the process's own
-    folder. ``work_folder_refused`` is the sentence for the person when a message named a
-    folder that cannot be used; the turn then runs without one.
+    ``work_folder`` is the folder a terminal's message was typed in, or the background command
+    this turn reports on was started in, judged for the turn's account by the producer
+    (`workspace_guard.claimed_work_folder`), as a real path: the turn works there as in a
+    process started there. Empty is the usual case, the process's own folder.
+    ``work_folder_refused`` says why a folder that was named is not used; the turn then runs
+    without one.
 
     ``asked_by_agent`` names the agent that wrote the turn's text when that was not a person
     (`vaf.core.agent_origin.APP_AGENT_ORIGIN`, the agent of the user's Veyllo App). Such a turn

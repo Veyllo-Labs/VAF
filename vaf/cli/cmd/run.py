@@ -2713,7 +2713,7 @@ Created: {current_session.created_at}
             current_session.add_message("user", typed_input)
 
             # Process with agent (user input already visible from input box)
-            _process_agent_message(agent, user_input, tui, current_session)
+            _process_agent_message(agent, user_input, tui, current_session, typed=typed_input)
             
         except KeyboardInterrupt:
             tui.newline()
@@ -2795,8 +2795,15 @@ def _reply_web_copy(text: str) -> str:
     return own_links_as_labels(text)
 
 
-def _process_agent_message(agent, user_input: str, tui, session):
-    """Process a message through the agent."""
+def _typed_line(user_input: str, typed: "str | None") -> dict:
+    """What a turn is told beside its input when files were put into it: the line as typed,
+    which is what the turn keeps (`Agent.chat_step`, `typed_input`)."""
+    return {"typed_input": typed} if typed and typed != user_input else {}
+
+
+def _process_agent_message(agent, user_input: str, tui, session, *, typed: str = None):
+    """Process a message through the agent. `typed`: the line as the person typed it, when
+    `user_input` also holds the files it names."""
     from vaf.cli import agent_panels
 
     response_parts = []
@@ -2948,7 +2955,8 @@ def _process_agent_message(agent, user_input: str, tui, session):
         with tui.spinner("Thinking..."):
             pass  # Just show spinner briefly
         
-        result_text = agent.chat_step(user_input, stream_callback=stream_callback)
+        result_text = agent.chat_step(user_input, stream_callback=stream_callback,
+                                      **_typed_line(user_input, typed))
         # The stream is over: what it held back is shown (the masking hides a whole value).
         _publish_rest()
         
@@ -3316,9 +3324,11 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
             # (fall through to chat)
 
         # File Attachments (@filename)
+        typed_input = user_input
         user_input = inline_at_files(user_input, read_at_files(user_input, UI.error))
 
-        agent.chat_step(user_input, stream_callback=lambda x: output_stream(x))
+        agent.chat_step(user_input, stream_callback=lambda x: output_stream(x),
+                        **_typed_line(user_input, typed_input))
         
         # Show Usage Bar (or message count for API); the figures of the event port's `stats`
         stats = agent_events.context_stats(agent, request_tokens=False)

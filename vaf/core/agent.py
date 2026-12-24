@@ -164,6 +164,25 @@ _NONPROGRESS_TOOLS = frozenset({
 # thinking mode. This set is for pure LIST/READ verification (the create_automation "verify forever" loop).
 
 
+# The VAF.md links this process has already spoken of, per kind of lane: a line only the log got
+# must not cost the terminal its sentence (`_tell_skipped_vaf_md`).
+_skipped_vaf_md: set = set()
+
+
+def _tell_skipped_vaf_md(in_a_terminal: bool, path, why: str) -> None:
+    """A VAF.md that is there and was not read, said once per process: a line in the log, and
+    where a person works in the folder themselves (a terminal, an embedded agent) the same
+    sentence as narration. Asked on every turn, so without the memory it would be said on every
+    turn. The model is told nothing: the file simply does not count."""
+    if (in_a_terminal, str(path)) in _skipped_vaf_md:
+        return
+    _skipped_vaf_md.add((in_a_terminal, str(path)))
+    said = f"{terminal_text(path)} was not read: {why}. Put the text into the folder itself."
+    append_domain_log("backend", f"[VAF.md] {said}")
+    if in_a_terminal:
+        narrate("System", said, "warning")
+
+
 def _is_nonprogress_tool(name: str) -> bool:
     n = (name or "").strip()
     return n in _NONPROGRESS_TOOLS or n.startswith(("list_", "read_", "get_"))
@@ -6875,7 +6894,10 @@ class Agent:
                 start = current_work_folder()
             n_ctx = self.config.get("n_ctx", 8192)
             max_context_chars = int(min(12_000, (n_ctx * 0.25) * 3))
-            ctx = load_project_context(Path(start), max_chars=max_context_chars, stop_at=stop_at)
+            ctx = load_project_context(
+                Path(start), max_chars=max_context_chars, stop_at=stop_at,
+                on_skipped=functools.partial(
+                    _tell_skipped_vaf_md, not _serves_chats or bool(declared_work_folder())))
             if ctx and _serves_chats:
                 from vaf.tools.filesystem import jail_allows
                 if not jail_allows(str(ctx.path), mode="read",
@@ -10987,6 +11009,7 @@ class Agent:
         allow_memory_search: bool = False,
         thinking_node: str = "",
         raw_user_input: Optional[str] = None,
+        typed_input: Optional[str] = None,
     ):
         """Run one full turn: routing, LLM/tool loop, guardrails, persistence.
 
@@ -11005,6 +11028,11 @@ class Agent:
         advisory, the tool router) - the LLM still sees the enriched
         user_input. Callers that pass the raw message as user_input already
         (CLI) omit it.
+
+        typed_input: the line as the person typed it, when the message holds more
+        than that: the text of files they named as @path. The turn works on the
+        whole message; what it KEEPS beyond the conversation (the chat's goal, the
+        reply to a background question) is this line.
 
         thinking_node: which rung of the thinking ladder this step is
         ("forced_item", "proactive", "getto", ...). Thinking-mode only. It
@@ -11161,7 +11189,7 @@ class Agent:
                 # clear-affirmative gate saw "[SESSION WORKSPACE]..." instead of
                 # "Okay fuehre bitte..." and blocked the user's own workflow
                 # request; the request record stored the preamble as the reply).
-                _reply_text = (raw_user_input or user_input)
+                _reply_text = (typed_input or raw_user_input or user_input)
                 if waiting and (waiting.get("question_text") or "").strip():
                     q_text = waiting["question_text"].strip()
                     _req_id = (waiting.get("request_id") or "").strip() or None
@@ -11361,7 +11389,8 @@ class Agent:
         if (not thinking_mode and getattr(self, "main_persistence", None)
                 and self._turn_is_from_a_person(user_input, skip_input)):
             try:
-                self.main_persistence.update_user_intent(raw_user_input or user_input)
+                self.main_persistence.update_user_intent(
+                    typed_input or raw_user_input or user_input)
                 self.main_persistence.reset_validation_retry_count()
             except Exception:
                 pass

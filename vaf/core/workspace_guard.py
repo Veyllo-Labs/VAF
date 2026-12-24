@@ -204,7 +204,7 @@ def claimed_work_folder(path, *, user_scope_id, user_role=None):
         from vaf.core.terminal_text import terminal_text
 
         def unshowable(name):
-            return len(name.splitlines()) > 1 or "\t" in name or terminal_text(name) != name
+            return name.splitlines() != [name] or "\t" in name or terminal_text(name) != name
         odd = "its name has characters that cannot be shown"
         if not isinstance(path, str) or not path.strip():
             return "", "no folder was named"

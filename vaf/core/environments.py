@@ -1583,6 +1583,10 @@ class EnvironmentManager:
             "session_id": str(session_id or ""), "user_scope_id": owner_scope,
             "username": username, "role": user_role, "started": time.time(),
             "stopped": False, "notified": False, "cleanup": cleanup, "starting": True}
+        # The turn that reports its end goes on in the folder this one works in.
+        from vaf.core.work_folder import declared_work_folder
+        if declared_work_folder():
+            record["work_folder"] = declared_work_folder()
         if watch:
             record["watcher_pid"] = os.getpid()
         # Counted and reserved in one step under the state lock: a placeholder record
@@ -1935,7 +1939,10 @@ class EnvironmentManager:
             from vaf.core.task_queue import enqueue_wake_turn
             enqueue_wake_turn(kind="process", session_id=rec["session_id"], text=text,
                               user_scope_id=rec.get("user_scope_id"), username=rec.get("username"),
-                              role=rec.get("role"), extra={"process_id": handle})
+                              role=rec.get("role"), extra={
+                                  "process_id": handle,
+                                  **({"work_folder": rec["work_folder"]}
+                                     if rec.get("work_folder") else {})})
         except Exception:
             pass
 

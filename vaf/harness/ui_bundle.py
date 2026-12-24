@@ -36,8 +36,15 @@ to one build per process; a page that finds it unbuilt while nothing builds it s
 one), and pages answer 503 with the startup splash until it is there. A pip install has no
 ``web/`` to build from: a package without the folder (a wheel built from a checkout without
 staging) answers 503 with what to install instead, logs that once per process, and nothing is
-built. A custom folder is never built. The 503 pages name folders, the build log and commands
-only to this machine.
+built. A custom folder is never built, but VAF's own is built beside one that has no sign-in
+page. The 503 pages name folders, the build log and commands only to this machine.
+
+VAF's sign-in page beside a custom folder (:func:`sign_in_root`): a custom folder without a
+``login.html`` gets VAF's, so an interface of one's own needs no sign-in, no second factor and
+no first-run setup of its own. For such a folder the paths of :data:`LENT_PATHS` and the files
+below ``/_next/static/`` come from VAF's own folder when the custom one has no such file; the
+custom folder always wins, and nothing else of VAF's folder is reachable. A folder with its own
+``login.html`` keeps that one and gets nothing of VAF's.
 
 What a request gets (:func:`resolve`): ``/`` is ``index.html``; a path ending in ``/`` is
 redirected (308) to the path without it; else the exact file, else ``<path>.html``, else
@@ -46,13 +53,15 @@ with a dot is refused, the file must be a regular file inside the folder after e
 resolved. Only GET and HEAD.
 
 What every page gets:
-- the page gate (:func:`_gate`), when the folder has a ``login.html``: without a valid session
-  a page redirects to ``/login`` (``next=`` the page, ``reason=ended`` and the cookie deleted
-  when one was there but no longer stands), and ``/login`` with a valid session redirects to
-  ``/``. Valid is what the API asks: an access token, its second factor given, its account
-  and session standing (``vaf.auth.middleware.token_account_stands``). The client payloads,
-  the assets and the 404 page pass ungated: they hold no data, and the API and ``/ws`` stay
-  the authority.
+- the page gate (:func:`_gate`), when there is a sign-in page to go to, the folder's own or
+  VAF's beside it: without a valid session a page redirects to ``/login`` (``next=`` the page,
+  ``reason=ended`` and the cookie deleted when one was there but no longer stands), and
+  ``/login`` with a valid session redirects to ``/``. Valid is what the API asks: an access
+  token, its second factor given, its account and session standing
+  (``vaf.auth.middleware.token_account_stands``). The client payloads, the assets and the 404
+  page pass ungated: they hold no data, and the API and ``/ws`` stay the authority. With VAF's own folder missing there is no page to send anybody to, so a
+  custom folder is served without the gate until it is there: a missing build never locks
+  anybody out of their interface.
 - a fresh nonce on every ``<script`` start tag and every script-loading ``<link>`` and the
   report-only script policy (:func:`report_only_policy`) naming it.
 - ``Cache-Control: no-store``. Assets under ``/_next/static`` of VAF's own export are named by
@@ -150,6 +159,11 @@ _COMPRESSIBLE = frozenset({".html", ".js", ".mjs", ".css", ".txt", ".json", ".ma
 GZIP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 IMMUTABLE_PREFIX = "/_next/static/"
+
+# What VAF's own folder serves beside a custom folder that has no sign-in page, with the files
+# below IMMUTABLE_PREFIX: the sign-in page and the two pictures it shows (measured: a complete
+# sign-in asks for nothing else). Exact paths, compared with the decoded path as it arrived.
+LENT_PATHS = frozenset({"/login", "/logo.png", "/icon.png"})
 
 # A page larger than this gets its nonce in a worker thread (the exported pages are about 10 KB).
 INLINE_NONCE_MAX_BYTES = 64 * 1024
@@ -559,6 +573,33 @@ def is_built(root: Path) -> bool:
         return False
 
 
+def _has_sign_in_page(root: Path) -> bool:
+    """Whether ``root`` has a ``login.html`` by the rule that serves it: a regular file inside
+    the folder."""
+    root = Path(root)
+    try:
+        return _regular_file_inside(root.resolve(), root, "login.html") is not None
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def lends_sign_in(bundle: Bundle) -> bool:
+    """Whether VAF's sign-in page stands in: a custom folder without a ``login.html``."""
+    return bundle.source == "custom" and not _has_sign_in_page(bundle.root)
+
+
+def sign_in_root(bundle: Bundle) -> Optional[Path]:
+    """The folder whose ``login.html`` a signed-out browser is sent to: the bundle's own, else
+    for a custom folder VAF's, else None (VAF's is not built, or the package carries none)."""
+    if _has_sign_in_page(bundle.root):
+        return bundle.root
+    if bundle.source == "custom":
+        own = own_bundle_dir()
+        if is_built(own) and _has_sign_in_page(own):
+            return own
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Building VAF's own folder
 # ---------------------------------------------------------------------------
@@ -575,15 +616,19 @@ def build_state() -> dict:
 
 
 def start_build_if_missing() -> bool:
-    """Build VAF's own folder in a thread when it is missing and VAF's own is what is served.
+    """Build VAF's own folder in a thread when it is missing and VAF serves something from it:
+    everything, or the sign-in page of a custom folder that has none.
     Once per process: a second call, from another instance or a later start, does nothing.
     Never in a pip install, which carries no ``web/`` to build from: its folder comes with the
     package or not at all. True when this call started the build."""
     bundle = current_bundle()
-    if bundle.source != "own" or is_built(bundle.root):
+    if bundle.source != "own" and not lends_sign_in(bundle):
+        return False
+    root = own_bundle_dir()
+    if is_built(root):
         return False
     if is_packaged_install():
-        _warn_packaged_empty(bundle.root)
+        _warn_packaged_empty(root)
         return False
     with _build_lock:
         if _build["state"] != "idle":
@@ -615,7 +660,8 @@ def _warn_packaged_empty(root: Path) -> None:
         _packaged_warned = True
     logger.warning("This VAF package carries no web interface: %s holds no index.html (a wheel "
                    "built from a source checkout carries none). Install a VAF release from PyPI "
-                   "(%s), or serve your own with \"vaf server ui set <folder>\".",
+                   "(%s), or serve your own with \"vaf server ui set <folder>\"; it then needs a "
+                   "sign-in page of its own, a login.html in the folder.",
                    root, PACKAGED_REINSTALL)
 
 
@@ -901,10 +947,12 @@ def _redirect(location: str, *, clear_cookie: bool = False):
     return response
 
 
-async def _gate(request, root: Path, page: Path, url_path: str, query: str):
-    """(the redirect a page answers with instead of itself, or None; clear the cookie)."""
-    if not (root / "login.html").is_file():
+async def _gate(request, bundle: Bundle, page: Path, url_path: str, query: str):
+    """(the redirect a page answers with instead of itself, or None; clear the cookie).
+    ``bundle`` is the folder the page is from."""
+    if sign_in_root(bundle) is None:
         return None, False
+    root = Path(bundle.root).resolve()
     is_login = page.name == "login.html" and page.parent == root
     valid, had_cookie = await _session_valid(request)
     stale = had_cookie and not valid
@@ -1002,7 +1050,9 @@ def _unavailable(bundle: Bundle, state: dict, here: bool):
                            f"The folder {bundle.root} holds no index.html: this installation was "
                            "built without it (a wheel built from a source checkout carries "
                            f"none). Install a VAF release from PyPI ({PACKAGED_REINSTALL}), or "
-                           "serve an interface you built with \"vaf server ui set <folder>\".")
+                           "serve an interface you built with \"vaf server ui set <folder>\"; "
+                           "it then needs a sign-in page of its own, a login.html in the "
+                           "folder.")
     if bundle.source == "own" and state["state"] == "building":
         return _splash_page()
     if bundle.source == "own" and state["state"] == "failed":
@@ -1042,6 +1092,19 @@ def _read(path: Path):
     return path.read_bytes(), stat
 
 
+def _lending(bundle: Bundle, url_path: str) -> Bundle:
+    """The folder that answers ``url_path``, one of the lent paths: VAF's own when a custom
+    folder without a sign-in page has no such file and VAF's has, else ``bundle``. The sign-in
+    page itself is VAF's also while VAF's folder is not built, so the browser gets the splash
+    or the reason instead of a 404."""
+    if not lends_sign_in(bundle) or resolve(bundle.root, url_path).kind != "missing":
+        return bundle
+    own = Bundle(own_bundle_dir(), "own")
+    if not is_built(own.root):
+        return own if url_path == "/login" else bundle
+    return own if resolve(own.root, url_path).kind == "file" else bundle
+
+
 async def serve(request):
     """The answer for a path of the web interface."""
     from starlette.concurrency import run_in_threadpool
@@ -1050,7 +1113,12 @@ async def serve(request):
     if request.method not in ("GET", "HEAD"):
         return Response("Method Not Allowed", status_code=405, media_type="text/plain",
                         headers={"Allow": "GET, HEAD"})
+    # The decoded path from the scope, not request.url: Starlette builds that URL from the
+    # decoded path, where a %3F turns the rest into a query.
+    url_path = request.scope.get("path") or "/"
     bundle = current_bundle()
+    if url_path in LENT_PATHS or url_path.startswith(IMMUTABLE_PREFIX):
+        bundle = await run_in_threadpool(_lending, bundle, url_path)
     root = bundle.root
     built = is_built(root)
     if bundle.source == "own" and not built and build_state()["state"] == "idle":
@@ -1060,9 +1128,6 @@ async def serve(request):
     state = build_state()
     if not built or (bundle.source == "own" and state["state"] == "building"):
         return _unavailable(bundle, state, _from_this_machine(request))
-    # The decoded path from the scope, not request.url: Starlette builds that URL from the
-    # decoded path, where a %3F turns the rest into a query.
-    url_path = request.scope.get("path") or "/"
     query = (request.scope.get("query_string") or b"").decode("latin-1")
     found = await run_in_threadpool(resolve, root, url_path)
     if found.kind == "redirect":
@@ -1081,7 +1146,7 @@ async def serve(request):
 
     clear_cookie = False
     if is_html and status == 200:
-        redirect, clear_cookie = await _gate(request, Path(root).resolve(), page, url_path, query)
+        redirect, clear_cookie = await _gate(request, bundle, page, url_path, query)
         if redirect is not None:
             return redirect
 

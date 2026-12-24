@@ -66,6 +66,21 @@ def test_set_accepts_a_built_folder_and_the_server_serves_it_at_once(tmp_path):
     assert "built" in shown.output and "http://localhost:" in shown.output
 
 
+def test_show_names_the_sign_in_page_in_use(tmp_path, monkeypatch):
+    """Whose sign-in page a visitor meets: the folder's, VAF's beside it, or none because
+    VAF's own is not there; nothing for VAF's own interface. MUTATION: one line for all - red."""
+    own = tmp_path / "out"
+    monkeypatch.setattr(ui_bundle, "own_bundle_dir", lambda: own)
+    folder = make_bundle(tmp_path / "mine", login=False)
+    assert "Sign-in" not in _ui("show").output
+    assert _ui("set", str(folder)).exit_code == 0
+    assert "Sign-in: none (no login.html in the folder" in _ui("show").output
+    make_bundle(own)
+    assert "Sign-in: VAF's own page" in _ui("show").output
+    (folder / "login.html").write_text("<html>mine</html>", encoding="utf-8")
+    assert "Sign-in: your own page" in _ui("show").output
+
+
 def test_set_resolves_a_relative_path_against_the_working_folder(tmp_path, monkeypatch):
     make_bundle(tmp_path / "rel")
     monkeypatch.chdir(tmp_path)

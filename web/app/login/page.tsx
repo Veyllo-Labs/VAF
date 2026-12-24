@@ -610,8 +610,9 @@ export default function LoginPage() {
                     setQrCodeBase64(null);
                 }
             } else {
-                // Signed in: the cookie is set, nothing to keep here.
-                router.push('/');
+                // Signed in: the cookie is set, nothing to keep here. A full load, not the
+                // client router: `/` may be an interface of someone else's (vaf server ui set).
+                window.location.replace(`${window.location.origin}/`);
                 return;
             }
         } catch {
@@ -642,7 +643,7 @@ export default function LoginPage() {
                 setIsLoading(false);
                 return;
             }
-            router.push('/');
+            window.location.replace(`${window.location.origin}/`);
         } catch {
             setTwoFAError(tAuth('networkError'));
             setBackendUnreachable(true);

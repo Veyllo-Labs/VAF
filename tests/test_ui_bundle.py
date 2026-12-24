@@ -22,7 +22,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from server_app import shared_app
-from ui_bundle_fixture import PAGE, make_bundle, use_bundle
+from ui_bundle_fixture import PAGE, make_bundle, use_bundle, use_custom_bundle
 
 from vaf.harness import ui_bundle
 
@@ -193,6 +193,157 @@ def test_a_bundle_without_a_login_page_is_served_without_a_gate(tmp_path, monkey
     use_bundle(monkeypatch, make_bundle(tmp_path / "own", login=False))
     r = TestClient(shared_app(), client=LOCAL).get("/", follow_redirects=False)
     assert r.status_code == 200 and ">index<" in r.text
+
+
+# ── VAF's sign-in page beside a folder of one's own ───────────────────────────────
+
+@pytest.fixture
+def lent(tmp_path, monkeypatch):
+    """A folder of someone's own without a sign-in page, and VAF's own folder beside it.
+    Every text of the two folders says whose it is."""
+    own = make_bundle(tmp_path / "out")
+    (own / "login.html").write_text("<html><script src=/a.js></script>VAF signs you in</html>",
+                                    encoding="utf-8")
+    (own / "icon.png").write_bytes(b"vaf icon")
+    custom = tmp_path / "mine"
+    custom.mkdir()
+    (custom / "index.html").write_text("<html>my interface</html>", encoding="utf-8")
+    (custom / "notes.html").write_text("<html>my notes</html>", encoding="utf-8")
+    use_custom_bundle(monkeypatch, own, custom)
+    return own, custom, TestClient(shared_app(), client=LOCAL)
+
+
+def test_a_folder_without_a_sign_in_page_gets_vafs(lent, standing):
+    """Signed out, every page of the folder leads to VAF's sign-in page; signed in, the
+    folder's pages come and the sign-in page leads back to them. A session that ended is sent
+    to the sign-in with the reason and loses its cookie. MUTATIONS: look for the sign-in page
+    in the custom folder only (_gate); never lend (serve) - red."""
+    from vaf.auth import sessions
+    _own, _custom, client = lent
+    r = client.get("/", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login")
+    r = client.get("/notes?x=1", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login?next=%2Fnotes%3Fx%3D1")
+    page = client.get("/login", follow_redirects=False)
+    assert page.status_code == 200 and "VAF signs you in" in page.text
+    assert page.text.count("<script nonce=") == 1 and page.headers["cache-control"] == "no-store"
+    assert page.headers["x-frame-options"] == "DENY"
+    asset = client.get("/_next/static/chunks/page.js")
+    assert asset.status_code == 200 and asset.headers["cache-control"] == ui_bundle.CACHE_IMMUTABLE
+    token = _token()
+    r = client.get("/", headers=_cookie(token), follow_redirects=False)
+    assert r.status_code == 200 and "my interface" in r.text
+    r = client.get("/login", headers=_cookie(token), follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/")
+    standing["session"] = sessions.ENDED
+    r = client.get("/", headers=_cookie(token), follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login?reason=ended")
+    assert "max-age=0" in r.headers["set-cookie"].lower()
+
+
+def test_a_folder_with_its_own_sign_in_page_gets_nothing_of_vafs(lent):
+    """MUTATION: lend although the folder has a login.html - red."""
+    _own, custom, client = lent
+    (custom / "login.html").write_text("<html>my own sign-in</html>", encoding="utf-8")
+    assert client.get("/", follow_redirects=False).headers["location"] == "/login"
+    assert "my own sign-in" in client.get("/login").text
+    for path in ("/logo.png", "/icon.png", "/_next/static/chunks/page.js"):
+        assert client.get(path).status_code == 404, path
+
+
+def test_only_the_sign_in_page_and_its_files_are_lent(lent):
+    """The folder's own file always wins, its own 404 page answers what neither has, and
+    nothing else of VAF's folder is reachable. MUTATIONS: lend every missing path; ask VAF's
+    folder first - red."""
+    own, custom, client = lent
+    assert client.get("/icon.png").content == b"vaf icon"
+    (custom / "logo.png").write_bytes(b"my logo")
+    (custom / "_next" / "static").mkdir(parents=True)
+    (custom / "_next" / "static" / "mine.js").write_text("mine()", encoding="utf-8")
+    (own / "_next" / "static" / "mine.js").write_text("vafs()", encoding="utf-8")
+    assert client.get("/logo.png").content == b"my logo"
+    mine = client.get("/_next/static/mine.js")
+    assert mine.text == "mine()" and mine.headers["cache-control"] == "no-cache"
+    for path in ("/index.txt", "/mail", "/settings", "/login.html", "/login.txt",
+                 "/login/__next._tree.txt", "/pdf.worker.min.mjs", "/404.html", "/_next/static",
+                 "/_next/static/none.js", "/_next/static/../../index.txt", "/LOGIN"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code in (404, 307) and "payload" not in r.text, path
+        assert r.headers.get("location", "/login").startswith("/login"), path
+    (custom / "404.html").write_text("<html>my 404</html>", encoding="utf-8")
+    missing = client.get("/_next/static/none.js")
+    assert missing.status_code == 404 and "my 404" in missing.text
+
+
+def _lending_fuzz(tmp_path, monkeypatch, draws: int, seed: int) -> list:
+    """Requests for drawn paths against two folders whose files name their folder. The
+    oracle: the custom folder's file when the reference finds one there; else VAF's, for the
+    three exact paths and for a file really below its `_next/static`; else 404 without a word
+    of either."""
+    import asyncio
+
+    from starlette.requests import Request
+    own, custom = _tree(tmp_path / "own"), _tree(tmp_path / "custom")
+    for root, word in ((own, b"VAF:"), (custom, b"MINE:")):
+        for file in list(root.rglob("*")):
+            if file.is_file() and not file.is_symlink():
+                file.write_bytes(word + file.relative_to(root).as_posix().encode())
+    (own / "icon.png").write_bytes(b"VAF:icon.png")
+    for name in ("login.html", "logo.png", "404.html", "_next/static/chunks/page.js"):
+        (custom / name).unlink()
+    use_custom_bundle(monkeypatch, own, custom)
+
+    async def _open_gate(*_args):
+        return None, False
+
+    monkeypatch.setattr(ui_bundle, "_gate", _open_gate)
+    lent_forms = ["/login", "/logo.png", "/icon.png", "/_next/static/chunks/page.js",
+                  "/_next/static/chunks/main.js", "/_next/static"]
+    twists = ["", "/", "//", ".", "/.", "/..", "/../index.html", "%2e%2e", "/%2e%2e/mail.txt",
+              "\\", "/..\\..\\mail.txt", ".html", ".txt", " ", "\x00", "::$DATA", "?x"]
+    heads = ["", "/", "/.", "/..", "/x/..", "\\", "/_next/..", "/_next/static/.."]
+    rng = random.Random(seed)
+    static = os.path.realpath(own / "_next" / "static")
+    mismatches = []
+
+    async def _go():
+        for _ in range(draws):
+            if rng.random() < 0.7:
+                path = rng.choice(heads) + rng.choice(lent_forms) + rng.choice(twists)
+            else:
+                path = _draw(rng)
+            kind, file = _reference(custom, path)
+            if kind == "missing":
+                other, vafs = _reference(own, path)
+                below = other == "file" and path.startswith("/_next/static/") and (
+                    os.path.commonpath([vafs, static]) == static)
+                if other == "file" and (path in ("/login", "/logo.png", "/icon.png") or below):
+                    kind, file = other, vafs
+            scope = {"type": "http", "method": "GET", "path": path, "query_string": b"",
+                     "headers": [], "client": LOCAL}
+            answer = await ui_bundle.serve(Request(scope))
+            expected = {"file": 200, "redirect": 308, "missing": 404}[kind]
+            body = Path(file).read_bytes() if kind == "file" else None
+            if answer.status_code != expected or (body is not None and answer.body != body) or (
+                    kind == "missing" and (b"VAF:" in answer.body or b"MINE:" in answer.body)):
+                mismatches.append((path, answer.status_code, answer.body[:40], kind, file))
+
+    asyncio.run(_go())
+    return mismatches
+
+
+def test_fuzz_what_is_lent(tmp_path, monkeypatch):
+    """3,000 seeded draws in the suite (the larger count runs outside it). MUTATIONS: lend
+    every missing path; compare the path without its trailing characters - red."""
+    assert _lending_fuzz(tmp_path, monkeypatch, 3000, seed=839) == []
+
+
+def test_the_sign_in_page_never_leaves_through_the_client_router():
+    """`/` after a sign-in may be an interface of someone else's, so the sign-in page loads it
+    in full. MUTATION: back to router.push('/') - red."""
+    source = (ROOT / "web" / "app" / "login" / "page.tsx").read_text(encoding="utf-8")
+    assert "router.push(" not in source
+    assert source.count("window.location.replace(`${window.location.origin}/`)") == 4
 
 
 # ── criterion 5: the backend's paths stay the backend's ───────────────────────────
@@ -1167,15 +1318,45 @@ def test_npm_missing_page(unbuilt, monkeypatch):
     assert unbuilt["runs"] == []
 
 
+def test_a_custom_folder_without_a_sign_in_page_has_vafs_built(unbuilt, tmp_path, monkeypatch):
+    """The start of the services builds VAF's own folder for its sign-in page, and so does a
+    request for `/login` when no start did. Until it is there the interface is served without
+    the gate and `/login` is the splash, so nobody is locked out and nothing loops; a build
+    that failed says why there. MUTATIONS: gate without looking whether a page exists; build
+    for VAF's own interface only - red."""
+    out = ui_bundle.own_bundle_dir()
+    custom = make_bundle(tmp_path / "custom", login=False)
+    use_custom_bundle(monkeypatch, out, custom)
+    monkeypatch.setattr(ui_bundle, "start_build_if_missing", ui_bundle._real_start_build_if_missing)
+    client = TestClient(shared_app(), client=LOCAL)
+    page = client.get("/", follow_redirects=False)
+    assert page.status_code == 200 and ">index<" in page.text
+    assert client.get("/logo.png").status_code == 200 and unbuilt["runs"] == []
+    (custom / "logo.png").unlink()
+    assert client.get("/logo.png").status_code == 404 and unbuilt["runs"] == []
+    login = client.get("/login")
+    assert login.status_code == 503 and ui_bundle.SPLASH_MESSAGE in login.text
+    assert client.get("/", follow_redirects=False).status_code == 200
+    unbuilt["release"].set()
+    assert _wait_for("done")["state"] == "done" and unbuilt["runs"] == [["run", "build"]]
+    assert ">login<" in client.get("/login").text
+    assert client.get("/", follow_redirects=False).headers["location"] == "/login"
+    import shutil
+    shutil.rmtree(out)
+    ui_bundle._finish("idle")
+    unbuilt["code"] = 1
+    assert ui_bundle._real_start_build_if_missing() is True         # the start of the services
+    assert _wait_for("failed")["state"] == "failed"
+    login = client.get("/login")
+    assert login.status_code == 503 and "exit code 1" in login.text
+    assert client.get("/", follow_redirects=False).status_code == 200
+
+
 def test_custom_dir_never_built(unbuilt, tmp_path, monkeypatch):
-    """A folder of someone's own is never built, even while VAF's own is missing.
-    MUTATION: build whatever folder is served - red."""
-    from vaf.core.config import Config
+    """A folder of someone's own is never built, and beside one with its own sign-in page
+    neither is VAF's own. MUTATION: build whatever folder is served - red."""
     custom = make_bundle(tmp_path / "custom")
-    real_get = Config.get.__func__
-    monkeypatch.setattr(Config, "get", classmethod(
-        lambda cls, key, default=None: str(custom) if key == ui_bundle.CONFIG_KEY
-        else real_get(cls, key, default)))
+    use_custom_bundle(monkeypatch, ui_bundle.own_bundle_dir(), custom)
     assert ui_bundle._real_start_build_if_missing() is False
     assert ui_bundle.build_state()["state"] == "idle" and unbuilt["runs"] == []
     (custom / "index.html").unlink()

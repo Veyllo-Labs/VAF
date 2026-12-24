@@ -138,6 +138,26 @@ def test_a_package_without_the_interface_says_what_to_install(tmp_path, monkeypa
     assert ui_bundle.build_state()["state"] == "idle" and _clean == []
 
 
+def test_a_folder_of_ones_own_in_a_pip_install_borrows_the_packaged_sign_in(
+        tmp_path, monkeypatch, _clean):
+    """With the packaged interface its sign-in page is lent; without it the folder is served
+    ungated, `/login` says what to do about it, and nothing is ever built. MUTATIONS: build in
+    a pip install; keep the 503 page silent about the login.html - red."""
+    packaged = _site(tmp_path, monkeypatch)
+    custom = make_bundle(tmp_path / "mine", login=False)
+    Config.set(ui_bundle.CONFIG_KEY, str(custom))
+    client = TestClient(shared_app(), client=LOCAL)
+    assert client.get("/", follow_redirects=False).headers["location"] == "/login"
+    assert ">login<" in client.get("/login").text
+    (packaged / "index.html").unlink()
+    assert client.get("/", follow_redirects=False).status_code == 200
+    page = client.get("/login")
+    assert page.status_code == 503
+    assert "a login.html in the folder" in html.unescape(" ".join(page.text.split()))
+    assert ui_bundle.start_build_if_missing() is False
+    assert ui_bundle.build_state()["state"] == "idle" and _clean == []
+
+
 def test_a_foreign_requirements_file_in_site_packages_keeps_it_a_pip_install(tmp_path,
                                                                             monkeypatch):
     """Another distribution may drop a requirements.txt at the top of site-packages; without

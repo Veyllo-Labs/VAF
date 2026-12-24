@@ -988,7 +988,8 @@ _PUBLIC_FILES_NOTE = ("Every file in the folder is served to every client VAF ad
 def ui_show():
     """Show which web interface VAF serves.
 
-    VAF's own or yours, its folder, whether it is built, and the local address."""
+    VAF's own or yours, its folder, whether it is built, whose sign-in page goes with it, and
+    the local address."""
     from rich.markup import escape
 
     from vaf.harness import ui_bundle
@@ -1012,6 +1013,15 @@ def ui_show():
         _line("  State:   not built; VAF builds it when it starts (or run `cd web && npm run build`)")
     else:
         _line("  State:   no index.html in the folder")
+    if bundle.source == "custom":
+        # Said for a folder of one's own only: VAF's own interface always brings its page.
+        sign_in = ui_bundle.sign_in_root(bundle)
+        if sign_in is None:
+            _line("  Sign-in: none (no login.html in the folder, and VAF's own page is missing)")
+        elif ui_bundle.lends_sign_in(bundle):
+            _line("  Sign-in: VAF's own page (the folder has no login.html)")
+        else:
+            _line("  Sign-in: your own page (login.html in the folder)")
     _line(f"  Address: http://localhost:{frontend_port()}")
     if bundle.refused:
         UI.error(f"Your folder {bundle.configured} is not served: {bundle.refused}. VAF serves "

@@ -51,6 +51,17 @@ def make_bundle(root: Path, *, login: bool = True) -> Path:
     return root
 
 
+def use_custom_bundle(monkeypatch, own: Path, custom: Path) -> None:
+    """Serve ``custom`` as someone's own folder (`web_ui_dir`), with ``own`` as VAF's."""
+    from vaf.core.config import Config
+    from vaf.harness import ui_bundle
+    use_bundle(monkeypatch, own)
+    real_get = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, key, default=None: str(custom) if key == ui_bundle.CONFIG_KEY
+        else real_get(cls, key, default)))
+
+
 def use_bundle(monkeypatch, root: Path) -> None:
     """Serve ``root`` as VAF's own folder, with no custom folder configured and no build."""
     from vaf.core.config import Config

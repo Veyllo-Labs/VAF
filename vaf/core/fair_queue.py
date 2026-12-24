@@ -496,7 +496,9 @@ class ResourceQueue:
         for number, ref in list(self._tickets.items()):
             ticket = ref()
             if ticket is None:
-                del self._tickets[number]
+                # A finalizer that runs in this loop may have been here before.
+                if self._tickets.get(number) is ref:
+                    self._tickets.pop(number, None)
             elif ticket.granted:
                 found.append(ticket)
         return found
@@ -561,12 +563,13 @@ class ResourceQueue:
         while self._order and self._has_room():
             # The head is granted when it fits, and nobody behind it is while it does not. It
             # leaves the line last: an interrupt before that costs it neither its place nor,
-            # once granted, its slot, and being granted once more changes nothing.
+            # once granted, its slot, the time it began and what it was admitted with.
             head = self._order.head()
-            if not self._fits(head.share):
-                break
-            self._start(head, now)
-            granted += 1
+            if not head.granted:
+                if not self._fits(head.share):
+                    break
+                self._start(head, now)
+                granted += 1
             self._order.pop()
         if granted or not quiet:
             self._cond.notify_all()

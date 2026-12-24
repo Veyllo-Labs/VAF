@@ -1285,6 +1285,44 @@ def test_a_grant_cut_short_is_finished_once():
     assert q._running == 0 and len(q._order) == 0
 
 
+def test_a_grant_cut_short_keeps_its_time_and_what_admitted_it():
+    """The head was granted at 2 and still stands in line when another slot comes free at 5: it
+    has held its slot since 2, on the snapshot it was let in with. MUTATION: grant the head
+    whatever it says - red."""
+    now, room = [0.0], [2]
+    q = ResourceQueue("kept", slots=9, clock=lambda: now[0],
+                      admit=lambda running: running < room[0] and f"at {now[0]}")
+    one, two = q.lease("holder"), q.lease("holder")
+    first = fair_queue._Ticket("a", ("a", None))
+    with q._mutex:
+        q._enter(first)
+    now[0] = 2.0
+    _cut_short(q, one.release)
+    now[0], room[0] = 5.0, 9
+    two.release()
+    assert (first.granted, first.granted_at, first.admitted) == (True, 2.0, "at 2.0")
+    assert len(q._order) == 0
+
+
+def test_a_finalizer_may_ask_the_queue_while_it_counts():
+    """A garbage collection in the middle of the count can release another lease of the same
+    queue, which counts as well and takes the same dead record off. MEASURED BEFORE: a
+    `KeyError` out of an unrelated call at 19 of 199 lines. MUTATION: `del self._tickets[number]`
+    - red."""
+    q = ResourceQueue("collected", slots=2)
+    other = q.lease("a")
+    asked = []
+
+    def _dead():
+        if not asked:
+            asked.append(True)
+            other.release()
+            q.metrics()
+    q._tickets[1] = _dead
+    assert q._running <= 1 and other.released and 1 not in q._tickets
+    assert q._running == 0
+
+
 @pytest.mark.parametrize("what", ["slot", "lease"])
 @pytest.mark.parametrize("one_key", [False, True])
 def test_an_interrupted_caller_leaves_no_slot_taken(what, one_key):

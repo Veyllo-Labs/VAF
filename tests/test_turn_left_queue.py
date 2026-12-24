@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import json
 import os
+import queue as queue_module
 import random
 import re
 import threading
@@ -343,6 +344,51 @@ def test_an_interrupted_stop_tells_the_turns_it_dropped(tq, ends):
             break
     print(f"{lost} of {step} lines lose the ends")
     assert step > 80, "anchor lost: a stop runs almost no line of the queue"
+
+
+@pytest.mark.parametrize("stop", [True, False])
+def test_an_interrupted_get_blocks_no_chat(ends, monkeypatch, stop):
+    """A Ctrl+C on any line of a worker's `get`, then perhaps a Stop in another thread that lives
+    on: the worker's next `get` ends what it had, and the chat's next turn runs. MEASURED BEFORE:
+    after a Stop the chat stayed in flight for good at 16 of 131 lines, because the Stop had
+    ended a turn a worker held; without one it counted as busy at 31. Named boundary: the lines
+    in which the turn leaves its order, before the worker has it (and its place report). MUTATIONS: let a Stop take a
+    turn a worker has; leave the ended turn in the chat's list - red."""
+    asked, answered = queue_module.Queue(), queue_module.Queue()
+    other = threading.Thread(target=lambda: [answered.put(call()) for call in iter(asked.get, None)],
+                             daemon=True)
+    other.start()
+    step = busy = 0
+    while True:
+        step += 1
+        ends.clear()
+        monkeypatch.setattr(TaskQueue, "_instance", None)
+        tq = TaskQueue()  # noqa: F811
+        first = tq.add(CHAT, "one", on_wait=lambda info: None)
+        hit = _interrupted_at(lambda: tq.get(timeout=0, worker_id="w1"), step,
+                              ("task_queue.py", "fair_queue.py"))
+        while tq._mutex._is_owned():        # see `interrupted_at`
+            tq._mutex.release()
+        if stop:
+            asked.put(lambda: tq.stop_chat(CHAT))
+            answered.get(timeout=5)
+        second = tq.add(CHAT, "two")
+        ran = []
+        while (task := tq.get(timeout=0, worker_id="w1")) is not None and len(ran) < 9:
+            ran.append(task.turn_id)
+            tq.task_done(worker_id="w1")
+        assert second.turn_id in ran, f"the chat stayed blocked, line {step}"
+        told = Counter(e.data["turnId"] for e in ends)
+        assert told[second.turn_id] == 1 and told[first.turn_id] <= 1, step
+        assert not tq.is_busy() or not stop, step
+        busy += tq.is_busy_for_session(CHAT)
+        tq.stop_chat(CHAT)                  # clears what the boundary left
+        assert not tq.is_busy_for_session(CHAT), step
+        if not hit:
+            break
+    asked.put(None)
+    print(f"the chat counts as busy after {busy} of {step} lines")
+    assert step > 80 and busy <= (0 if stop else 18), (step, busy)
 
 
 def test_an_interrupted_second_end_tells_no_turn_again(tq, ends):

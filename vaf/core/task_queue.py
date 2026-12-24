@@ -58,11 +58,14 @@ turn per round per band); channel turns get the fair order but no waiting messag
 be an extra outbound message on someone's messenger); thinking and automation runs, the
 voice call reply, sub-agents and the coder do not wait here (see ``fair_queue``). A Ctrl+C in
 the main thread leaves the queue's lock free, no chat counted as running that does not run, and
-the turns a Stop drops with their ends announced. Two residues: one that lands inside the wait
+the turns a Stop drops with their ends announced. Residues: one that lands inside the wait
 of ``get`` can surface as ``RuntimeError`` ("cannot release un-acquired lock") instead of
-``KeyboardInterrupt``; and one in the few lines between two steps (`_finished`) can lose the ends
+``KeyboardInterrupt``; one in the few lines between two steps (`_finished`) can lose the ends
 of the turns a Stop just took out, or leave the flag of a Stop armed whose turn has just ended,
-which then stops the chat's next turn.
+which then stops the chat's next turn; one in the few lines in which ``get`` takes a turn out of
+its order loses that turn, and the chat counts as busy until a Stop, while its next turns run, or
+leaves that turn's place report behind; and one in ``add`` can leave a turn queued that a Stop
+does not find.
 """
 import contextlib
 import itertools
@@ -363,7 +366,11 @@ class TaskQueue:
                 self._leaves_now_locked(task)
 
         with self._mutex:
-            taken += filter(_wanted, self._queued_by_session.get(sid, ()))
+            # Not a turn a worker has: an interrupted `get` can leave it in this list, and its
+            # worker ends it. Ended here, the worker would not, and the chat stayed in flight.
+            held = {id(task) for task in self._inflight_by_worker.values()}
+            taken += [task for task in self._queued_by_session.get(sid, ())
+                      if id(task) not in held and _wanted(task)]
             interrupted = self._finished(_take_out)
         interrupted = self._finished(
             lambda: self._announce_left(taken, dropped=True)) or interrupted
@@ -609,6 +616,8 @@ class TaskQueue:
                         del self._session_inflight[session_id]
                     # Whoever freed it: an interrupt can lie between the two lines.
                     self._disarm_if_idle_locked(session_id)
+                for task in tasks:
+                    self._unqueue_locked(task)      # still listed when its `get` was cut short
                 gone = {id(task) for task in tasks if getattr(task, "announced", False)}
                 for key in [k for k, t in self._inflight_by_worker.items() if id(t) in gone]:
                     self._inflight_by_worker.pop(key, None)

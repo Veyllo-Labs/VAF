@@ -619,7 +619,7 @@ class TopBar(Horizontal):
     session_name = reactive("")
     model_chip = reactive("")
     mic_on = reactive(False)
-    # Attached and the service's connection ended (`vaf run --attach`): set once, for good.
+    # Attached and the service's connection ended: set once, for good.
     disconnected = reactive(False)
     # Attached, a stop of the reply is under way (presence `stopping`).
     stopping = reactive(False)

@@ -3,9 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """A program's connection to the running VAF service over its versioned `/ws`.
 
-The terminal app attached to the service (`vaf run --attach`, `vaf/cli/tui_app/service_bridge.py`)
-is the first client of it that is not a browser. `ServiceSocket.connect` opens the socket on
-this machine's own address of the server (`parent_relay.internal_api_base()`: port 8001, or
+The terminal app attached to the service (`vaf/cli/tui_app/service_bridge.py`) is the first client of it that is not a browser. `ServiceSocket.connect` opens the socket on this machine's own address of the server (`parent_relay.internal_api_base()`: port 8001, or
 the plain internal port 8005 while TLS is on), checks the greeting, and hands back a socket
 that sends only the registered client types (`ws_protocol.CLIENT_TYPES`) and yields every frame
 the server sends as a dict.
@@ -47,8 +45,8 @@ TOKEN_COOKIE = "vaf_token"
 
 # What the handler's refusals mean for this client (`websocket_endpoint`): before it accepts,
 # a close is an HTTP 403 at the handshake; after, the close code.
-REFUSED_AT_HANDSHAKE = ("The VAF service refused this terminal's sign-in. Run `vaf run --attach` "
-                        "again. If it keeps happening, `vaf users sessions NAME` shows the "
+REFUSED_AT_HANDSHAKE = ("The VAF service refused this terminal's sign-in. Run `vaf run` again. "
+                        "If it keeps happening, `vaf users sessions NAME` shows the "
                         "account's sign-ins, the terminal's among them (`vaf users list` "
                         "names the accounts).")
 CLOSE_REASONS = {

@@ -309,7 +309,7 @@ def test_a_broken_web_module_is_reported_and_a_missing_one_is_not(monkeypatch, c
         def __init__(self, **kw):
             pass
 
-    monkeypatch.setattr(run, "Agent", _Stub)
+    monkeypatch.setattr("vaf.framework.CoreAgent", _Stub)
     real_import = builtins.__import__
     for error, logged in ((ModuleNotFoundError("No module named 'fastapi'"), False),
                           (ImportError("cannot import name 'x'"), True)):
@@ -337,7 +337,8 @@ def test_every_cli_lane_installs_the_web_listener_before_its_first_turn():
         "assert 'vaf.harness.web_interface' not in sys.modules, 'imported before the factory'\n"
         "class _Stub:\n"
         "    def __init__(self, **kw): pass\n"
-        "run.Agent = _Stub\n"
+        "import vaf.framework\n"
+        "vaf.framework.CoreAgent = _Stub\n"
         "run._make_cli_agent()\n"
         "installed = 'vaf.harness.web_interface' in sys.modules\n"
         "from vaf.core import agent_events\n"

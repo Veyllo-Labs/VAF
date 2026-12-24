@@ -75,7 +75,7 @@ picker lists `local · llama.cpp` and `local · vLLM` above the API providers; p
 engine that is not the one in use switches the engine first (`local_engine.apply`, asking
 before a vLLM install) and moves the provider only once that switch is done.
 
-**The terminal app attached to the service** (`vaf run --attach`,
+**The terminal app attached to the service** (`vaf run` while one runs,
 `ServiceBridge.apply_provider_change`) owns no agent, so after the same switch it sends the
 written values to the service as `save_config`, without a key. The service queues `RELOAD_CONFIG`
 for it as for a browser's save, and its agents read the configuration and the key again. The

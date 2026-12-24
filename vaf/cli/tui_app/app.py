@@ -589,8 +589,7 @@ class VafApp(App):
         self._refresh_chrome()
         self._bridge.request_session_list()
 
-        # Attached to the service (`vaf run --attach`), the service drains the sub-agent
-        # results, consumes the task queue and runs the wake turns: none of the three
+        # Attached to the service, the service drains the sub-agent results, consumes the task queue and runs the wake turns: none of the three
         # starts here, or this process would claim work that is the service's to deliver.
         if not getattr(self._bridge, "attached", False):
             # The classic result-notifier thread, as timers: the drain runs on the
@@ -1520,27 +1519,32 @@ def _exec_restart() -> None:
 
 
 def run_tui(message: str = None, theme: str = None, session_id: str = None,
-            verbose: bool = False, attach: bool = False) -> None:
+            verbose: bool = False, attach: bool = False, *, service=None,
+            new_if_missing: bool = False, start_notes=()) -> None:
     """Boot the agent classically (plain terminal), then hand the screen to the
     app; tear the listeners down in the reverse order on the way out. The app hears VAF's
     narration as a listener of the event port (`new_log`), and app mode keeps the terminal
     printer off the screen it owns.
 
-    `attach` (`vaf run --attach`): no agent in this process. The bridge is a client of the
-    running service's `/ws` (`service_bridge.boot_service_bridge`), and the signals that end a
+    `start_notes`: sentences for the transcript, below the opened conversation.
+
+    `attach` (`vaf run` while the service runs): no agent in this process. The bridge is a client
+    of the service's `/ws` (`service_bridge.boot_service_bridge`), and the signals that end a
     terminal end the app through its teardown (`service_bridge.exit_on_signals`). The service's
     narration arrives as `new_log` frames of its own process; the listener of this process's
     event port hears what the terminal does itself (a microphone that does not open), so no
-    line appears twice."""
+    line appears twice. `service` and `new_if_missing` are the boot's; it raises
+    `AttachRefused` when it cannot attach, before the app takes the screen."""
     if attach:
         from vaf.cli.tui_app.service_bridge import exit_on_signals
         with exit_on_signals() as guard:
-            _run_tui(message, theme, session_id, verbose, attach, guard)
+            _run_tui(message, theme, session_id, verbose, start_notes, guard,
+                     service=service, new_if_missing=new_if_missing)
     else:
-        _run_tui(message, theme, session_id, verbose, attach, None)
+        _run_tui(message, theme, session_id, verbose, start_notes, None)
 
 
-def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
+def _run_tui(message, theme, session_id, verbose, start_notes, guard, **boot) -> None:
     from vaf import add_event_listener, remove_event_listener
     from vaf.cli.tui import UI
 
@@ -1556,16 +1560,18 @@ def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
     # One try for everything after the boot: an attached bridge's token ends on every way
     # out, a signal (`exit_on_signals`) or a failure in the app's build included.
     try:
-        if attach:
+        if guard is not None:
             from vaf.cli.tui_app.service_bridge import boot_service_bridge
-            bridge = boot_service_bridge(events, theme_key, session_id, guard=guard)
+            bridge = boot_service_bridge(events, theme_key, session_id, guard=guard, **boot)
         else:
             from vaf.cli.tui_app.agent_bridge import boot_bridge
             bridge = boot_bridge(events, theme_key, session_id, verbose)
+        if start_notes:
+            bridge.start_notes = [*start_notes, *bridge.start_notes]
         try:
             app = VafApp(bridge, theme_key=theme_key, initial_message=message)
         except BaseException:
-            if not attach:
+            if guard is None:
                 bridge = None           # in process: no teardown for an app never built
             raise
         if guard is not None:

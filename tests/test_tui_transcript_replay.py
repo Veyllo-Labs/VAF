@@ -16,6 +16,7 @@ construction, no flush ticker - feed/done against a just-scheduled mount
 races on_mount and would leave the 100 ms interval running forever, the
 same class as the avatar-timer leak.
 """
+import threading
 import time
 from types import SimpleNamespace
 
@@ -112,10 +113,21 @@ def test_a_switch_replays_fresh_after_the_switch_note():
 
 
 def test_boot_replay_keeps_the_banner_and_an_empty_session_stays_silent():
+    """The conversation and the start's notes are there when the call returns, whatever the lane
+    does: the app shows the start's first message right after it. MUTATION: replay on the lane;
+    say the notes on every replay - red."""
     session = _session(_MESSAGES)
     b, events = _bridge(session)
+    b.start_notes = ["what this start has to say"]
+    lane = threading.Event()
+    b._submit(lane.wait)
     b.request_transcript_replay()
-    assert _wait(lambda: any(e[0] == "transcript_replay" for e in events))
+    b.request_transcript_replay()
+    lane.set()
+    assert [e[0] for e in events].count("transcript_replay") == 2
+    said = [e for e in events if e[0] in ("transcript_replay", "system_note")]
+    assert said[1] == ("system_note", "what this start has to say"), "once, below the chat"
+    assert [e[0] for e in said].count("system_note") == 1
     replay = next(e for e in events if e[0] == "transcript_replay")
     assert replay[2] is False, "boot must not clear the start banner"
     b.shutdown()

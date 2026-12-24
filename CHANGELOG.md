@@ -114,19 +114,19 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   VAF picks the change up at the next page load. Every file in that folder is served to every
   device VAF admits, so `set` refuses your home folder, VAF's own folders and anything that
   contains them.
-- `vaf run --attach` opens the terminal app as a client of the VAF service that is already
-  running: the service runs the agent, and the terminal shows the chat, its tools and the
-  confirmations without loading a second agent or model. It signs in with a token of its own
-  that lives 12 hours, works only on this machine, is listed as "Terminal app" under
+- `vaf run --attach`, or just `vaf run`, opens the terminal app as a client of the VAF service
+  that is already running: the service runs the agent, and the terminal shows the chat, its
+  tools and the confirmations without loading a second agent or model. It signs in with a token
+  of its own that lives 12 hours, works only on this machine, is listed as "Terminal app" under
   Settings, Account, and ends when the terminal quits or its window closes. Settings writes
   the configuration file the service shares; a setting the running service already loaded
-  applies when the service restarts. The model and engine switches and a few commands are not
-  available in this mode yet and say so.
+  applies when the service restarts. The engine switch and a few commands are not available in
+  this mode yet and say so.
 - The terminal app attached to the VAF service (`vaf run --attach`) can stop the reply being
   written: press `esc` or type `/interrupt`. As with Stop in the web interface, sub-agents keep
-  running and messages still waiting behind the reply are dropped too. Plain `vaf run` says that a
-  reply there cannot be stopped yet. When the service refuses a request from the attached
-  app, the app now names the request it refused instead of guessing which one it was.
+  running and messages still waiting behind the reply are dropped too. A terminal that runs its
+  own agent says that a reply there cannot be stopped yet. When the service refuses a request
+  from the attached app, the app now names the request it refused instead of guessing which one it was.
 - On a narrow terminal the top bar of `vaf run` keeps its state word (such as ready or
   working) in view: the model name and the microphone mark give way first, then a long chat
   name is cut.
@@ -136,13 +136,20 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- `vaf run` now chats with the VAF that is already running instead of starting a second agent:
+  esc stops a reply, a reply goes on after you quit, and the browser shows the chat at once.
+  When no VAF runs, it starts by itself as before; when the running one cannot be reached, it
+  does so too and says why. `vaf run --local` always runs the agent in the terminal. Switching
+  the engine or the local model file, `/context` and `/restore` are not available while attached.
+  Scripts and pipes, `--web`, `--classic` and the `tui_mode` values `modern` and `classic` work as
+  before.
 - The terminal app attached to the VAF service (`vaf run --attach`) switches the provider, the
   model and API keys, and the running service uses them from the next message on. It asks before
   a switch to the local model starts a download. The context limit, server persistence and the
   input language also take effect there at once.
 - The terminal app attached to the VAF service (`vaf run --attach`) works in the folder it was
-  started in, like plain `vaf run`: relative paths, commands, the coder and the project's
-  `VAF.md`. The confirmation, in the terminal and in the browser, names the folder that "always"
+  started in, like a terminal with its own agent: relative paths, commands, the coder and the
+  project's `VAF.md`. The confirmation, in the terminal and in the browser, names the folder that "always"
   trusts. A timer or a sub-agent's summary has no such folder. Restart VAF once after the
   update, then start the terminal again.
 - The coder now works in the folder you start VAF in whenever it can write there, also without
@@ -352,6 +359,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- `restart` in a terminal started with a message (`vaf run "do this"`) no longer sends that
+  message a second time.
+- `vaf run --session` with a chat that does not exist says in the app that it opened a new one.
 - A typed API key that the provider rejects is now recognised in the terminal app, `vaf run` and
   `vaf settings`: the provider stays as it was, and VAF says that the key did not verify. When the
   check fails for another reason (no connection, no credit, an unknown model), VAF switches and

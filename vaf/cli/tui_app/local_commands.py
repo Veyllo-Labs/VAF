@@ -80,6 +80,10 @@ def check_microphone(ui, config=None) -> None:
         ui.warning(f"STT check failed: {exc}")
 
 
+# `--session` named a chat the store does not hold; both kinds of start open a new one.
+SESSION_MISSING_NOTE = "Session {id} not found; this is a new one."
+
+
 class NothingToExport(Exception):
     """The chat has nothing to write yet; its text is what the person is told."""
 
@@ -92,6 +96,15 @@ class LocalCommands:
     # Single-flight for `repair`: a second run would fight the first one for
     # the same containers, and compose is only idempotent one caller at a time.
     _repair_running = False
+    # What this start has to tell the person, in the transcript: a line printed before the app
+    # takes the screen is out of sight until the terminal is quit.
+    start_notes = ()
+
+    def say_start_notes(self) -> None:
+        """Say `start_notes`, once."""
+        notes, self.start_notes = self.start_notes, ()
+        for note in notes:
+            self.events.system_note(note)
 
     def _emit(self, name: str, *args) -> None:
         """Optional event: a lane whose events object predates it stays quiet

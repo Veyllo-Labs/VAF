@@ -49,8 +49,8 @@ def _update_command() -> str:
     return update_check.update_command_hint()
 
 
-def maybe_notify_update() -> None:
-    """Print a one-line 'update available' hint at startup, if enabled.
+def update_notice() -> str:
+    """The one-line 'update available' hint for a terminal's start, or "".
 
     Opt-out via the `update_check_on_start` config flag; throttled to one network
     check per day via an on-disk cache. Fully defensive - any error is ignored,
@@ -59,12 +59,21 @@ def maybe_notify_update() -> None:
     try:
         from vaf.core.config import Config
         if not Config.get("update_check_on_start", True):
-            return
+            return ""
         info = update_check.cached_or_fetch_latest()
         if info and info.get("relevant") and info.get("version"):
-            UI.event("Update", f"Update available: {__version__} -> {info['version']}. Run `{_update_command()}`.")
+            return f"Update available: {__version__} -> {info['version']}. Run `{_update_command()}`."
     except Exception:
         pass
+    return ""
+
+
+def maybe_notify_update() -> None:
+    """Print `update_notice()`, where the start's output stays readable (the prompt interfaces;
+    the full-screen app shows it in its transcript)."""
+    line = update_notice()
+    if line:
+        UI.event("Update", line)
 
 
 # ── checkout / paths ─────────────────────────────────────────────────────────

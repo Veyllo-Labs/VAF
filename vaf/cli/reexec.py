@@ -56,6 +56,11 @@ import sys
 # argument handling on any host.
 _WINDOWS = os.name == "nt"
 
+# Set for the program `reexec()` starts. The command line is repeated as it was typed, so
+# `vaf run "do X"` would give the agent the same order a second time: `vaf run` takes this out
+# of its environment first thing and drops the message.
+RESTARTED_ENV = "VAF_TERMINAL_RESTARTED"
+
 
 def restart_argv() -> list[str]:
     """The command that starts this program again; its first item is the file to exec."""
@@ -69,4 +74,8 @@ def reexec() -> None:
     """Replace this process with `restart_argv()`. Returns only by raising."""
     cmd = restart_argv()
     args = [subprocess.list2cmdline([a]) for a in cmd] if _WINDOWS else cmd
-    os.execl(cmd[0], *args)
+    os.environ[RESTARTED_ENV] = "1"
+    try:
+        os.execl(cmd[0], *args)
+    finally:
+        os.environ.pop(RESTARTED_ENV, None)     # only reached when the exec failed

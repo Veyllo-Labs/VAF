@@ -52,8 +52,8 @@ for Settings, Account and `vaf users sessions`, never a token hash. `mint_progra
 makes a token for a script of the account's own after the caller proved it (the 2FA code in
 the web UI, the terminal's proof in `vaf users token`): the token is shown once, acts as
 the account, and is listed and revoked like a device. `mint_terminal_token` makes the
-terminal app's own (`vaf run --attach`): 12 hours, bound to this machine, never shown, ended
-when the terminal quits.
+terminal app's own (`vaf run` while the service runs): 12 hours, bound to this machine, never
+shown, ended when the terminal quits.
 
 The standing is cached per token for the permission lookups' few seconds and cleared by every
 ending in this process, so an ending here takes effect on the next request.
@@ -546,15 +546,14 @@ async def mint_program_token(db, user, *, name: str, days: int, ip: str = "",
     return token, session_id
 
 
-# The terminal app's token (`vaf run --attach`): how long it lives, and how it is listed.
+# The attached terminal app's token: how long it lives, and how it is listed.
 TERMINAL_TOKEN_HOURS = 12
 TERMINAL_TOKEN_NAME = "Terminal app"
-TERMINAL_TOKEN_AGENT = "vaf run --attach"
+TERMINAL_TOKEN_AGENT = "vaf run"
 
 
 async def mint_terminal_token(db, user, *, hours: float = TERMINAL_TOKEN_HOURS) -> Tuple[str, str]:
-    """The token the terminal app uses to talk to the running VAF service (`vaf run --attach`),
-    minted inside that terminal after its door (`vaf.cli.gate.require_admin_password`): the
+    """The token the terminal app uses to talk to the running VAF service, minted inside that terminal after its door (`vaf.cli.gate.require_admin_password`): the
     person at the terminal is the account, as the in-process lane already treats them.
 
     It lives `hours` (12), carries the `this_machine` claim, so a copy presented from another

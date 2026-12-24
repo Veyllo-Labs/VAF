@@ -1,6 +1,8 @@
 # The Terminal App (`vaf run`)
 
-`vaf run` opens a full-screen terminal app (built on Textual). A session opens
+`vaf run` opens a full-screen terminal app (built on Textual). It chats with the VAF
+service that already runs on this machine (`vaf start`, `vaf tray`), or runs an agent of its
+own when none runs ([Which way a start takes](#which-way-a-start-takes)). A session opens
 with a start block in the shape of `neofetch`, centred rather than pinned to a
 corner: the Veyllo mark as terminal art, then version, the agent's name
 from its identity, the session name and id, the active model, the local date
@@ -35,14 +37,43 @@ theme. The previous lanes remain available:
 
 | Lane | How to get it | What it is |
 |------|---------------|------------|
-| `app` (default) | `vaf run` | The full-screen terminal app described here. |
-| `app`, attached | `vaf run --attach` | The same app as a client of the VAF service that already runs: the service runs the agent ([Attached to the VAF service](#attached-to-the-vaf-service)). |
+| `app` (default), attached | `vaf run` while a VAF service runs | The full-screen terminal app described here, as a client of the service: the service runs the agent ([Attached to the VAF service](#attached-to-the-vaf-service)). |
+| `app`, in process | `vaf run` while none runs, or `vaf run --local` | The same app with an agent of its own in the terminal. |
 | `modern` | `tui_mode: modern` in the config, or `vaf run --web` (unless the `--classic` flag is given) | The prompt-toolkit lane with the bottom toolbar. |
 | `classic` | `vaf run --classic` | The plain text prompt. |
 
 The `tui_mode` config key picks the default lane; the `--classic` flag
 overrides it per invocation (see
 [CONFIG_SCHEMA.md](../setup/CONFIG_SCHEMA.md)).
+
+### Which way a start takes
+
+`_run_app` in `vaf/cli/cmd/run.py` decides, first match wins:
+
+| Typed or set | What starts |
+|---|---|
+| `--attach` with `--local`, `--web` or `--classic` | nothing: one sentence, exit 1 |
+| `--attach` | attached, or one sentence and exit 1 |
+| `--web`, `--classic`, `tui_mode` `modern` or `classic` | that interface, with an agent of its own |
+| `--local` | the app with an agent of its own |
+| no terminal on stdin (a script, a pipe, a unit) | the app with an agent of its own; no service is looked for and nothing is said |
+| no VAF service found | the app with an agent of its own; nothing is said |
+| otherwise | attached; when that cannot work, the app with an agent of its own, and why |
+
+"A terminal on stdin" is the door's own rule (`gate.is_interactive`). A caller with a terminal and
+nobody at it passes the door with `VAF_SKIP_PASSWORD_GATE=1` and then attaches like a person.
+
+What a start has to tell the person stands in the transcript, below the opened conversation
+(`start_notes` on both bridges): a line printed before the app is behind its screen until the
+terminal is quit. An attached start says that it is attached and how to run the agent in the
+terminal, `--local` beside a running service says what a second agent costs, `-v` while attached
+says where the service's log is. The update line follows, and last what the bridge itself has to
+say (a folder the agent cannot work in, a service older than the terminal). A chat asked for with
+`--session` that the store does not hold opens a new one and is named there; with `--attach` the
+service is asked for it instead, which ends the start when it does not open.
+
+`restart` starts the same command line again; a first message in it was sent before and is not
+sent a second time (`RESTARTED_ENV` in `vaf/cli/reexec.py`).
 
 The bottom row carries the key hints on the left and the live context usage on
 the right, and the two do not fit together below roughly 120 columns. Rather
@@ -53,10 +84,11 @@ is shown is always shown whole.
 
 ## Architecture: a client over the framework seams
 
-The app is a client in one of two ways. Started with `vaf run`, it is an in-process
-client of the same seams the web UI uses, with an agent of its own, described in this
-section. Started with `vaf run --attach`, it owns no agent and is a client of the running
-service's versioned `/ws` ([Attached to the VAF service](#attached-to-the-vaf-service)).
+The app is a client in one of two ways. While the VAF service runs, it owns no agent and is
+a client of the service's versioned `/ws`
+([Attached to the VAF service](#attached-to-the-vaf-service)). With an agent of its own (no
+service runs, or `--local`) it is an in-process client of the same seams the web UI uses,
+described in this section.
 Either way there is no second turn implementation:
 
 - **Module map** (`vaf/cli/tui_app/`): `theme_bridge.py` converts the vaf theme
@@ -84,7 +116,7 @@ Either way there is no second turn implementation:
   catalog is dark by contract (pinned by a test): the agent's mark and several
   accents are white, so a light background would make them invisible. `widgets.py` holds transcript and chrome widgets; `screens.py` the
   overlays; `agent_bridge.py` the single agent lane; `service_bridge.py` the same bridge
-  contract over the service's `/ws` (`vaf run --attach`); `local_commands.py` what a terminal
+  contract over the service's `/ws`; `local_commands.py` what a terminal
   does itself whoever runs the agent (voice input, `repair`, `undo`, `export`, the sub-agent
   tasks line, the narration listener), which both bridges inherit; `app.py` the assembly and
   `run_tui` entry point. Textual is imported lazily inside the `vaf run`
@@ -287,8 +319,9 @@ its own.
 
 ## Attached to the VAF service
 
-`vaf run --attach` opens the same app while VAF runs as a service (`vaf start` or
-`vaf tray`), without loading a second agent or model in the terminal. The service runs the
+While VAF runs as a service (`vaf start` or `vaf tray`), `vaf run` opens the app without loading
+a second agent or model in the terminal, or even the engine's code
+(`tests/test_attached_start_imports.py`). The service runs the
 turn; the app shows it. The start banner says so in a row of its own (`mode  attached to the
 VAF service`); its model row is what the shared configuration names.
 
@@ -303,14 +336,42 @@ of [WEBUI_WEBSOCKET_FLOW.md](../web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types)) o
 machine's own address of the server (port 8001, or the plain internal port 8005 while TLS is
 on).
 
-**Refused before anything starts**, each with one sentence and exit code 1: no service
-found (`vaf.core.instance.find_service`, the tray's singleton port), `--attach` with `--web`
-or with `--classic`, and an install without `websockets` (the `server` extra). An explicit
-`--attach` never falls back to the in-process lane.
+**When it cannot attach.** Every reason is one sentence (`AttachRefused`). The default shows it
+in the transcript with "The agent runs in this terminal instead." and starts the app with an
+agent of its own; `--attach` prints it and ends with exit code 1, and never starts an agent. A
+start the person stopped (Ctrl+C, a closed window), or whom the door refused, ends with exit code
+1 either way. The password is asked once: the door stays open for the process.
+
+| Why | Said after at most |
+|---|---|
+| No service runs (`vaf.core.instance.find_service`, the tray's singleton port); only `--attach` says it | at once |
+| Another program, or a VAF of another account of this computer, holds port 8002 | half a second |
+| `websockets` (the `server` extra) is not installed | at once |
+| The service has just started and does not serve yet | 40 s after its start |
+| The service runs, and its process does not hold the web server's port | 3 s |
+| The service ended while it was waited for | at once |
+| No active account of the local admin, or its record was changed | at once |
+| The account store cannot be reached | 1 s; for a service that has just started, 40 s after its start |
+| The account store accepts and stays silent | 30 s, then up to 10 s for the sign-in's end |
+| The service refuses the sign-in, or speaks another protocol version | 10 s |
+| The chat asked for does not open | 10 s |
+| Something unforeseen (a missing package); the details are in the crash log | at once |
+
+**Waiting for the service.** A VAF that was started a moment ago needs seconds until it holds its
+singleton port and then until its web server opens, which first waits up to 25 s for the database.
+`instance.await_service` waits for the first while a tray process younger than 40 s runs, and
+`instance.wait_until_serving` for the second. The terminal says once "The VAF service is starting;
+waiting for it ...". While the service is that young, an account store that refuses is asked again
+every second.
+
+**Whose port.** Before the terminal makes its token, and again right before it connects, the
+service's own process must be the one listening on the port (`wait_until_serving` reads that
+process's sockets). A port that answers says nothing about who answers. Named boundary: the look
+at the port and the connection are two moments.
 
 **The sign-in.** The service's `/ws` wants a token from this machine too. After the terminal
 door (`require_admin_password`, which refuses a command VAF started for the agent before
-anything else), the terminal mints one for the local admin's account
+anything else) and the look at the port, the terminal mints one for the local admin's account
 (`vaf.auth.sessions.mint_terminal_token`): 12 hours, valid only from this machine (the
 `this_machine` claim), listed as "Terminal app" under Settings, Account and in
 `vaf users sessions`, where it can be ended like any session. The terminal keeps it in memory
@@ -318,10 +379,11 @@ only and sends it to the service as the `vaf_token` cookie, never in an address.
 ends it, and so do a refused connection, an error after the mint, closing the terminal window
 (SIGHUP) and SIGTERM or SIGINT from outside.
 
-**Signals while attached** (`exit_on_signals` in `service_bridge.py`, installed by `vaf run
---attach` before anything of the lane runs, so `vaf run`'s own Ctrl+C handler, whose sweep of
+**Signals while attached** (`exit_on_signals` in `service_bridge.py`, installed by `vaf run`
+before it looks for the service, so `vaf run`'s own Ctrl+C handler, whose sweep of
 empty chats would reach every account's chats in the service's store, is never the one a
-signal meets). Before the token is minted (the checks, the password door) a signal ends the
+signal meets; an app with an agent of its own starts after it and has that handler). Before the
+token is minted (the checks, the password door, the wait for the service) a signal ends the
 start: nothing has to end yet. From the mint on, the handler never raises: it records the
 signal, and with the app running it asks the app to exit. The code that owns the token ends
 it at its next step (after the mint, after the connection, while it waits for the chat, in
@@ -351,7 +413,7 @@ process without a handler, so the token stays listed until it expires.
 **The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
 start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits, since
 the service answers nothing for a chat it cannot load, and gives up after 10 seconds); a chat
-the account may not open ends the start with exit 1 before the app takes the screen. Without
+the account may not open is one of the reasons above. Without
 `--session` the service creates a new chat. The chat the service opens on its own at connect
 (`autoLoad`) is never the one shown. A new chat the terminal created and nobody wrote in is
 removed when the terminal leaves it or quits, by the service's own rule (it removes only an
@@ -394,8 +456,8 @@ also with a refusal, so a load it never answered was a chat it could not load. N
 a service slower than the 10-second wait that then refuses that load gives the refusal to the
 next request.
 
-**The folder.** The agent works in the folder the terminal was started in, as in plain
-`vaf run`: relative paths, commands, the coder (also in a process of its own), the project's
+**The folder.** The agent works in the folder the terminal was started in, as in process:
+relative paths, commands, the coder (also in a process of its own), the project's
 `VAF.md` and the folder "always" trusts. The service runs in a folder of its own, so the terminal
 sends the folder with every message (`workFolder`) and the service binds it for that turn
 (`vaf/core/work_folder.py`). Any existing folder the account may write in counts, the home
@@ -585,8 +647,24 @@ first such answer the terminal takes each `message_complete` of the chat for the
 oldest message, so there a browser's turn that ends first ends it early. With more than 20
 messages waiting in one chat, opening another chat and coming back counts an older one as
 ended until its turn shows something (the service keeps the last 20 waiting messages of a
-chat).
-`vaf run` without `--attach` stays the default; it starts no server either.
+chat). The prompt interfaces (`modern`, `classic`, `--web`) do not attach: they run an agent of
+their own beside the service. Without a terminal on stdin only `--attach` attaches.
+Neither way starts a server.
+
+**What an attached terminal cannot do**, and where it is done instead; `vaf run --local` does all
+of it in the terminal:
+
+| Not while attached | Instead |
+|---|---|
+| Switch between llama.cpp and vLLM, change the local model file or vLLM's settings | in the browser: Settings, AI & Model |
+| `/context` | in the browser, the tokens line at the message box |
+| `/restore` | none; the service keeps every message of the chat |
+| Go on after the service was restarted | quit and run `vaf run` again |
+| Work in the terminal's folder in a turn VAF starts itself (a timer, a sub-agent's summary) | send a message |
+| Spoken interim lines while the agent thinks (off by default) | none |
+
+`/clear` opens a new chat, `/restart` starts only the terminal again (its question says so), and a
+reply goes on after the terminal quits, which the last lines say when one runs.
 
 **The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the
 prompt interface) sweep the sub-agent queue of other chats' entries
@@ -821,8 +899,8 @@ What it can change is decided by where a key is READ, not by how it looks:
   boundary from a broken app. The line appears only when the lane actually
   changes, so `tui_mode: modern` stays quiet. (The heartbeat is NOT part of
   that wiring and runs on every interactive lane: it is the only signal the
-  tray has that a CLI session is alive, and without it the tray unloads the
-  local model mid-session.)
+  tray has that a CLI session with an agent of its own is alive, and without it
+  the tray unloads the local model mid-session.)
   The transcript-replay half of that boundary is closed: a session switch
   clears the transcript and repaints the loaded conversation (newest
   `REPLAY_CAP` messages, an honest note names what was trimmed and points at

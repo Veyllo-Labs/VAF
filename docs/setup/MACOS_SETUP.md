@@ -55,7 +55,7 @@ vaf start      # start in the chosen mode (Desktop tray or Server)
 vaf status     # show what's running
 vaf stop       # stop
 vaf tray       # run the desktop tray in the foreground
-vaf run        # interactive terminal session
+vaf run        # chat in the terminal with the running VAF, or on its own when none runs
 ```
 
 First launch opens the setup wizard in your browser - see [FIRST_RUN.md](FIRST_RUN.md).

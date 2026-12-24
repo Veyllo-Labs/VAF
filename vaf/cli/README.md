@@ -27,7 +27,7 @@ The `vaf.cli` module implements the user-facing terminal interface, including th
 The CLI is the main entry point for most users. Commands are structured using Typer and are routed through `vaf/main.py`.
 
 ### Key CLI Actions:
-- `vaf run`: Starts the interactive TUI.
+- `vaf run`: Starts the interactive TUI, as a client of the running VAF service or, when none runs (or with `--local`), with an agent of its own.
 - `vaf top`: Live dashboard (`cmd/top.py`) rendering `vaf.core.system_stats` plus the container health and the service log. It only renders; every number comes from the collector, so an admin endpoint can serve the same values.
 - `vaf session list`: Manages saved conversations.
 

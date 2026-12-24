@@ -375,9 +375,11 @@ Rejections from the layers above are recorded in an always-on security event log
   Minting asks the account's seal. Each one is the security event `program_token_created`
   (the name, the days and where it was made; never the token). Tokens limited to some routes
   are not built.
-- **The terminal app's token** (`vaf run --attach`): the attached terminal talks to the running
-  service over `/ws`, which wants a token from this machine too. The terminal mints it itself,
-  after its door (the admin password; a command VAF started for the agent is refused first),
+- **The terminal app's token**: `vaf run` while the service runs talks to it over `/ws`, which
+  wants a token from this machine too. The terminal mints one at each such start, after its door
+  (the admin password; a command VAF started for the agent is refused first) and only once the
+  service's own process listens on the port it will connect to
+  (`vaf.core.instance.wait_until_serving`, looked at again right before the connection),
   for the local admin's account (`sessions.mint_terminal_token`): 12 hours, the `this_machine`
   claim (refused from any other address), recorded as a token for programs named "Terminal
   app", so Settings, Account and `vaf users sessions` list it and end it. The terminal keeps it

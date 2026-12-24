@@ -51,7 +51,9 @@ For developers requiring direct output access or debugging:
 ```powershell
 vaf run
 ```
-- **Interface**: Launches the interactive Terminal User Interface (TUI).
+- **Interface**: Launches the interactive Terminal User Interface (TUI). It chats with the VAF
+  that is already running, or starts an agent of its own when none runs. `vaf run --local` always
+  runs the agent in the terminal, which is what you want for debugging.
 - **Web UI**: By default, this mode does not launch the Web UI. Append `--web` to enable it.
 
 ---

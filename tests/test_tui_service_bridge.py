@@ -472,7 +472,7 @@ _IMPLEMENTED = {
     "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
     "repair_stack",
     "request_session_list", "request_transcript_replay", "save_service_setting", "session",
-    "show_tools", "shutdown", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
+    "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
 }
 _ENGINE = ("Not from this terminal yet. Switch the engine or the local model in the browser: "
            "Settings, AI & Model.")
@@ -596,6 +596,41 @@ async def _settle(pilot, pred, timeout=6.0):
 def _notes(app):
     from vaf.cli.tui_app.widgets import SystemNote
     return [str(getattr(w, "_text", "") or w.render()) for w in app.query(SystemNote)]
+
+
+def test_start_notes_stand_below_the_conversation(attached_app):
+    """What the start says is read in the app, once, below the opened chat. MUTATION: say it
+    before the replay, or on every replay - red."""
+    from vaf.cli.tui_app.widgets import AgentMessage, SystemNote
+    app, bridge = attached_app.app, attached_app.bridge
+    bridge.start_notes = ["the first line", "the second line"]
+
+    async def drive(pilot):
+        assert await _settle(pilot, lambda: len(_notes(app)) == 2)
+        assert _notes(app) == ["· the first line", "· the second line"]
+        shown = [type(w) for w in app.transcript.children if isinstance(w, (AgentMessage, SystemNote))]
+        assert shown == [AgentMessage, SystemNote, SystemNote]
+        bridge.request_transcript_replay()
+        await pilot.pause()
+        assert len(_notes(app)) == 2
+    _run(app, drive)
+
+
+def test_restart_question(attached_app):
+    """Attached, `restart` ends no reply and leaves the service alone, and says so. MUTATION:
+    ask the registry's question - red."""
+    from vaf.cli.commands import parse
+    from vaf.cli.tui_app.screens import ConfirmScreen
+    app = attached_app.app
+
+    async def drive(pilot):
+        app.run_command(parse("/restart"))
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._question == (
+            "Restart this terminal? The VAF service keeps running, and a reply being written "
+            "goes on there. `vaf restart` restarts the service.")
+        app.pop_screen()
+    _run(app, drive)
 
 
 def test_attached_app_skips_the_drain_queue_and_wake_runner(attached_app, monkeypatch):

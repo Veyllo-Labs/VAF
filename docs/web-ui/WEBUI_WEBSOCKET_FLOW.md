@@ -101,7 +101,7 @@ all the web UI sends: it dials `/ws` with no token in the address, and keeps no 
 token a script could read.
 
 **A client that is not a browser.** The terminal app attached to the service
-(`vaf run --attach`, `vaf/harness/ws_client.py`) dials this machine's own address of the server
+(`vaf run` while it runs, `vaf/harness/ws_client.py`) dials this machine's own address of the server
 (`parent_relay.internal_api_base()`: 8001, or the plain 8005 while TLS is on) and sends its
 token as the `vaf_token` cookie, never in the address, and no `Origin`, so the origin guard
 does not judge it (a request without browser marks). Its token is minted in the terminal after
@@ -1089,8 +1089,8 @@ name the snapshot's digest.
   enrollment and answers `speaker_profile` (`{ profile: null }`). All of these act on the
   connection's own scope, or the local admin's for a connection without an account; the
   payload never names a scope.
-- Two more optional fields of `chat`, for a terminal attached to the service
-  (`vaf run --attach`); neither is stored, in the chat or as its goal, and `content` stays the line as typed:
+- Two more optional fields of `chat`, for a terminal attached to the service;
+  neither is stored, in the chat or as its goal, and `content` stays the line as typed:
 
   | Field | Shape | Meaning |
   |---|---|---|

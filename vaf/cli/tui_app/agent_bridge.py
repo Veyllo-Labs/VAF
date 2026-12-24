@@ -32,7 +32,8 @@ import threading
 import time
 from typing import Optional
 
-from vaf.cli.tui_app.local_commands import LocalCommands, check_microphone
+from vaf.cli.tui_app.local_commands import (
+    SESSION_MISSING_NOTE, LocalCommands, check_microphone)
 from vaf.core.at_files import inline_at_files, read_at_files
 
 
@@ -741,13 +742,15 @@ class AgentBridge(LocalCommands):
 
     def request_transcript_replay(self) -> None:
         """Boot: a resumed session's conversation appears under the start
-        banner instead of an empty screen. A session without messages stays a
-        no-op - a fresh start keeps its clean banner."""
-        def _run():
-            entries = self._transcript_entries(self.session)
-            if entries:
-                self._emit("transcript_replay", entries, False)
-        self._submit(_run)
+        banner instead of an empty screen, and below it what this start has to
+        say (`start_notes`). A session without messages replays nothing - a
+        fresh start keeps its clean banner. Not on the lane: the message a
+        start may bring (`vaf run "..."`) is shown right after this, and the
+        conversation and the notes stand above it."""
+        entries = self._transcript_entries(self.session)
+        if entries:
+            self._emit("transcript_replay", entries, False)
+        self.say_start_notes()
 
     def _farewell(self, path) -> str:
         """What the classic lane printed on the way out, minus its blocking
@@ -1366,12 +1369,12 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
         boot_tui.info("Starting Docker services in the background (memory, sandbox, speech)...")
 
     session_mgr = SessionManager()
-    session = None
+    session = missing = None
     if session_id:
         try:
             session = session_mgr.load(session_id)
         except FileNotFoundError:
-            boot_tui.warning(f"Session {session_id} not found - starting a new one.")
+            missing = session_id
     if session is None:
         from vaf.core.config import get_local_admin_scope_id
         try:
@@ -1461,6 +1464,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     agent.load_session_context(session.id, keep_identity=True)
 
     bridge = AgentBridge(agent, session, session_mgr, events)
+    if missing:
+        bridge.start_notes = (SESSION_MISSING_NOTE.format(id=missing),)
     agent.set_event_sink(bridge.on_sink_event)
     # The tray's liveness signal, started once the bridge that ends it exists: a boot
     # that stops earlier leaves no thread behind, and bridge.shutdown() stops this one.

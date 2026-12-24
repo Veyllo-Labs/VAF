@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Stopping the reply from the terminal app: esc and `interrupt`.
 
-Attached (`vaf run --attach`, vaf/cli/tui_app/service_bridge.py), the bridge sends the
+Attached to the service (vaf/cli/tui_app/service_bridge.py), the bridge sends the
 service's `stop_generation` for the chat on screen, only while a turn runs there, and takes
 `generation_stopped` as the acknowledgement it is: the bubble stays open, and the stopped
 turn's own frames end it. The bridge knows the turn of each message it sent (`chat_queued`),

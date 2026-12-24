@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The full-screen app as a client of the running VAF service (`vaf run --attach`).
+"""The full-screen app as a client of the running VAF service (`vaf run` while one runs).
 
 `AgentBridge` (agent_bridge.py) owns an agent in this process. With VAF already running as a
 service, that is a second agent and a second model beside the service's, writing the same
@@ -21,7 +21,8 @@ tray.
 
 THE CREDENTIAL. The service's `/ws` requires a token from this machine too. The boot mints
 one after the terminal's door (`require_admin_password`, which refuses a command VAF started
-for the agent before anything else): `vaf.auth.sessions.mint_terminal_token`, 12 hours, bound
+for the agent before anything else), and only while the service's own process listens on the
+port it is sent to (`_check_serving`): `vaf.auth.sessions.mint_terminal_token`, 12 hours, bound
 to this machine, listed as "Terminal app" with the account's sessions. It lives in this
 process's memory only, goes to the service as the `vaf_token` cookie, and ends (`end_session`)
 on every way out of the lane: quit, a refused connection, an exception after the mint, the
@@ -181,7 +182,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from vaf.core import at_files
 from vaf.cli.tui_app.local_commands import (
-    LocalCommands, NothingToExport, check_microphone, emit_optional as _optional, start_folder)
+    SESSION_MISSING_NOTE, LocalCommands, NothingToExport, check_microphone,
+    emit_optional as _optional, start_folder)
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +214,7 @@ DOWNLOAD_STARTED_NOTE = ("The VAF service downloads {repo}. The browser shows th
 DOWNLOADED_NOTE = "The local model is downloaded."
 NOT_DOWNLOADED_NOTE = ("The download of {repo} did not finish{why}. A message tries it again; `model` "
                        "switches back to an API.")
+FAREWELL_RUNNING = " The reply being written goes on there."
 CLEARED_NOTE = "Started a new chat with an empty context."
 CLEARED_KEPT_NOTE = " The one before stays in the sessions panel (ctrl+s)."
 CLEARED_RUNNING_NOTE = " Its reply goes on there."
@@ -230,8 +233,10 @@ NOTHING_STORED_RUNNING_NOTE = (" The service stores a message together with its 
 EXPORT_RUNNING_CLAUSE = " · The reply being written is not in it yet."
 TOOLS_FAILED_NOTE = "The VAF service could not list its tools."
 TOOLS_UNANSWERED_NOTE = "The VAF service did not answer with its tools. Try again."
-CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run --attach` "
-               "again to reconnect.")
+CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run` again to "
+               "reconnect.")
+RESTART_QUESTION = ("Restart this terminal? The VAF service keeps running, and a reply being "
+                    "written goes on there. `vaf restart` restarts the service.")
 GATE_GONE_NOTE = "That question is no longer open."
 SWITCHING_NOTE = "Still opening the chat you picked; send your message once it is open."
 OLDER_SERVICE_NOTE = ("The running VAF service is older than this terminal, so the agent works in "
@@ -257,7 +262,7 @@ STOPPED_KEPT_NOTE = " Its sub-agents keep running."
 DROPPED_ELSEWHERE_NOTE = ("Waiting messages were dropped by a stop elsewhere; send them again if "
                           "needed.")
 IN_PROCESS_STOP_NOTE = ("A reply in this terminal cannot be stopped yet; it ends on its own. "
-                        "With vaf run --attach, esc stops it.")
+                        "In a terminal attached to the VAF service, esc stops it.")
 
 # How long the boot waits for the service to open the chosen chat, in seconds.
 OPEN_TIMEOUT_S = 10.0
@@ -611,7 +616,9 @@ class ServiceBridge(LocalCommands):
         taken = greeting.get("chatFields") if isinstance(greeting, dict) else None
         self._chat_fields = frozenset(taken if isinstance(taken, list) else ())
         self.work_folder = ""
-        self._start_note = "" if "workFolder" in self._chat_fields else OLDER_SERVICE_NOTE
+        # Said once under the opened conversation (`request_transcript_replay`); `run_tui` puts
+        # what `vaf run` has to say in front.
+        self.start_notes = [] if "workFolder" in self._chat_fields else [OLDER_SERVICE_NOTE]
 
     def take_folder(self, folder: str) -> None:
         """Work in ``folder``, the one this terminal was started in, when the account it acts as
@@ -624,7 +631,8 @@ class ServiceBridge(LocalCommands):
         self.work_folder, why = claimed_work_folder(
             folder, user_scope_id=get_local_admin_scope_id(), user_role="admin")
         if why:
-            self._start_note = NO_FOLDER_NOTE.format(why=why if folder else "it does not exist")
+            self.start_notes.append(
+                NO_FOLDER_NOTE.format(why=why if folder else "it does not exist"))
 
     # ── opening the chat (boot, before the reader runs) ─────────────────────────────
     def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S,
@@ -1702,9 +1710,7 @@ class ServiceBridge(LocalCommands):
         entries = self.transcript_entries()
         if entries:
             _optional(self.events, "transcript_replay", entries, False)
-        note, self._start_note = self._start_note, ""
-        if note:
-            self.events.system_note(note)       # below the conversation, where it is read
+        self.say_start_notes()                  # below the conversation, where they are read
 
     def note_streaming_started(self) -> None:
         if not self._streaming:
@@ -1847,14 +1853,17 @@ class ServiceBridge(LocalCommands):
         return REPLY_ELSEWHERE_NOTE.format(chat=_chat_label(name, writing[0]), what=what)
 
     def command_question(self, word: str) -> str:
-        """What `undo` and `clear` do while attached is not what the registry's question
-        says: the folder is this terminal's own, and `clear` opens another chat."""
+        """What `undo`, `clear` and `restart` do while attached is not what the registry's
+        question says: the folder is this terminal's own, `clear` opens another chat, and
+        `restart` ends no reply and leaves the service alone."""
         if word == "undo":
             return (f"Undo the last snapshot{self._undo_place()}? Files there are rewritten."
                     + self._undo_warning)
         if word == "clear":
             return CLEAR_QUESTION + (
                 "" if str(self.session.id) in self._husks else CLEAR_KEPT_QUESTION)
+        if word == "restart":
+            return RESTART_QUESTION
         return ""
 
     # ── what the service's agents take over (module docstring) ──────────────────────
@@ -2055,10 +2064,12 @@ class ServiceBridge(LocalCommands):
         session_id = str(self.session.id)
         if not session_id or not self.session.messages:
             return ""
+        count = len(self.session.messages)
         return "\n".join([
-            f"Chat {session_id} stays with the VAF service ({len(self.session.messages)} messages).",
+            f"Chat {session_id} stays with the VAF service "
+            f"({count} message{'' if count == 1 else 's'})."
+            + (FAREWELL_RUNNING if self.turn_running and not self._closed else ""),
             "", "  To come back to it:",
-            f"    vaf run --attach --session {session_id}",
             f"    vaf run --session {session_id}"])
 
 
@@ -2119,17 +2130,25 @@ def _duration(start: str, end: str) -> str:
 # ── the boot (plain terminal, before the app takes the screen) ─────────────────────
 
 class AttachFailed(SystemExit):
-    """The attach boot stops with exit 1; the reason was printed."""
+    """The attach boot stops with exit 1: the person stopped it (Ctrl+C, a closed window), or
+    the door did not open."""
 
     def __init__(self) -> None:
         super().__init__(1)
 
 
-def _fail(reason: str) -> "AttachFailed":
-    from vaf.cli.ui import UI
-    UI.error(reason)
-    UI.info("`vaf run` without --attach chats in this terminal.")
-    return AttachFailed()
+class AttachRefused(AttachFailed):
+    """This terminal cannot attach; `reason` is a sentence for the person. Nothing was printed:
+    whoever asked for the attach decides whether the terminal ends or runs its own agent
+    (`_run_app` in vaf/cli/cmd/run.py)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__()
+        self.reason = reason
+
+
+class StoreRefused(AttachRefused):
+    """The account store failed at once; a service that is starting brings it up."""
 
 
 # ── the token's lifecycle and the signals ───────────────────────────────────────────
@@ -2166,6 +2185,9 @@ ENDING_NOTE = "Ending this terminal's sign-in ..."
 STAYS_LISTED_NOTE = ("The account store did not answer in time. The sign-in stays listed under "
                      "Settings, Account until it expires; end it there.")
 STOPPING_NOTE = "Stopping as soon as the sign-in has finished ..."
+SIGNING_IN_NOTE = "Signing this terminal in ..."
+STARTING_NOTE = "The VAF service is starting; waiting for it ..."
+WAITING_NOTE = "Waiting for the VAF service's web server ..."
 # The lines said once per process: a slow store and the exit wait after it say one line.
 _said: set = set()
 
@@ -2301,8 +2323,9 @@ def _end_token_now(token: str) -> None:
 
 def mint_token() -> Tuple[str, Callable[[], None]]:
     """The terminal's token for the local admin's account, and the function that ends it.
-    Raises AttachFailed, with the reason printed, when there is no such account or the store
-    cannot be asked."""
+    Raises `AttachRefused` when there is no such account or the store cannot be asked:
+    `StoreRefused` when the store failed at once, which is worth another try while the service
+    starts, and not when it accepted and stayed silent."""
     from vaf.auth import sessions
     from vaf.auth.user_admin import find_user
     from vaf.core.config import get_local_admin_username
@@ -2317,15 +2340,16 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
 
     try:
         minted = _run_auth(_mint, undo=_end_session,
-                           slow_note="Signing this terminal in ...", stop_note=STOPPING_NOTE)
+                           slow_note=SIGNING_IN_NOTE, stop_note=STOPPING_NOTE)
     except sessions.ProgramTokenRefused as exc:
-        raise _fail(exc.message) from None
+        raise AttachRefused(exc.message) from None
     except Exception as exc:
-        raise _fail(f"The account store cannot be asked for this terminal's sign-in "
-                    f"({type(exc).__name__}).") from None
+        kind = AttachRefused if isinstance(exc, TimeoutError) else StoreRefused
+        raise kind(f"The account store cannot be asked for this terminal's sign-in "
+                   f"({type(exc).__name__}); `vaf repair` checks the services.") from None
     if minted is None:
-        raise _fail(f"There is no active account named {username!r} on this machine "
-                    "(`vaf users list` shows them).")
+        raise AttachRefused(f"There is no active account named {username!r} on this machine "
+                            "(`vaf users list` shows them).")
     token = minted[0]
     return token, lambda: _end_token_now(token)
 
@@ -2337,12 +2361,64 @@ def _signalled(guard) -> None:
         raise AttachFailed()
 
 
+def _check_serving(service, *, wait: bool) -> None:
+    """Raise `AttachRefused` unless the service's own process (`service`, what `find_service`
+    named) listens on the port this terminal is about to connect to. The token goes to that
+    port, and any program can hold it while the service does not."""
+    from urllib.parse import urlsplit
+
+    from vaf.core import instance
+    from vaf.core.parent_relay import internal_api_base
+    found = instance.wait_until_serving(
+        service, urlsplit(internal_api_base()).port, wait=wait,
+        on_wait=lambda starting: _say_once(STARTING_NOTE if starting else WAITING_NOTE))
+    if found != instance.SERVING:
+        raise AttachRefused({
+            instance.GONE: "The VAF service stopped while this terminal was waiting for it.",
+            instance.STILL_STARTING: "The VAF service is still starting.",
+        }.get(found, "The VAF service runs, but its web server does not answer; `vaf health` "
+                     "shows why."))
+
+
+def _mint_while_starting(service, guard) -> Tuple[str, Callable[[], None]]:
+    """`mint_token`, asked again every second while the service is still starting: it brings up
+    the database the account store is in."""
+    from vaf.core.instance import startup_left
+    while True:
+        try:
+            return mint_token()
+        except StoreRefused:
+            if service is None or not startup_left(service.pid):
+                raise
+        _say_once(SIGNING_IN_NOTE)
+        time.sleep(1.0)
+        _signalled(guard)
+
+
+def _has_file(session_id: str) -> bool:
+    """Whether the store holds this chat. A file that cannot be looked at counts: the service
+    then says whether it opens."""
+    from vaf.core.session import InvalidSessionId, SessionManager, existing_session_files
+    try:
+        return bool(existing_session_files(SessionManager().storage_dir, session_id, first=True))
+    except InvalidSessionId:
+        return False
+    except OSError:
+        return True
+
+
 def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
-                        guard=None) -> ServiceBridge:
-    """The attach lane's boot, in the plain terminal: the door, the token, the connection, the
-    chat; and the microphone check, while the terminal is still plain. Each refusal prints one
-    sentence and ends with exit 1; the token ends on every way out after its mint. Everything
-    the in-process boot does besides (module docstring, WHAT RUNS WHERE) is the service's.
+                        guard=None, service=None, new_if_missing: bool = False) -> ServiceBridge:
+    """The attach lane's boot, in the plain terminal: the door, the wait for the service's web
+    server, the token, the connection, the chat; and the microphone check, while the terminal is
+    still plain. Raises `AttachRefused` with the reason when it cannot attach, and a plain
+    `AttachFailed` when the person stopped it or the door did not open; the token ends on every
+    way out after its mint. Everything the in-process boot does besides (module docstring, WHAT
+    RUNS WHERE) is the service's.
+
+    `service` is the running service (`instance.find_service`); without it (tests) nothing is
+    waited for and nobody asks whose port it is. `new_if_missing`: a `session_id` the store does
+    not hold opens a new chat, as in process, instead of asking the service for it.
 
     With `guard` (`exit_on_signals`): a signal before the mint ends the start at once (nothing
     is owned yet); from the mint on (`guard.owning`) it is only recorded, and the boot stops
@@ -2364,21 +2440,31 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         UI.info("Authentication failed.")
         raise AttachFailed()
 
-    # Before anything is owned: a Ctrl+C here ends a start that has nothing to end.
-    check_microphone(UI)
-
-    if guard is not None:
-        guard.owning = True
-    token, end_token = mint_token()
-    socket = bridge = None
+    socket = bridge = end_token = None
     try:
+        # Before anything is owned: a Ctrl+C here ends a start that has nothing to end.
+        check_microphone(UI)
+        if service is not None:
+            _check_serving(service, wait=True)
+        missing = session_id if new_if_missing and session_id and not _has_file(session_id) else ""
+        if missing:
+            session_id = None
+
+        if guard is not None:
+            guard.owning = True
+        token, end_token = _mint_while_starting(service, guard)
         _signalled(guard)
+        if service is not None:
+            # Again right before the token goes out: the account store can take 30 seconds.
+            _check_serving(service, wait=False)
         try:
             socket = ServiceSocket.connect(token)
         except ServiceRefused as exc:
-            raise _fail(exc.reason) from None
+            raise AttachRefused(exc.reason) from None
         bridge = ServiceBridge(socket, events, end_token=end_token)
         bridge.take_folder(start_folder())
+        if missing:
+            bridge.start_notes.append(SESSION_MISSING_NOTE.format(id=missing))
         if session_id:
             # The service says nothing about a chat it cannot load, so the wait below is
             # silent; this line says what it waits for.
@@ -2387,12 +2473,12 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
             bridge.open_chat(session_id,
                              should_stop=(lambda: guard.signalled) if guard else None)
         except ChatRefused as exc:
-            raise _fail(str(exc)) from None
+            raise AttachRefused(str(exc)) from None
         _signalled(guard)
         if guard is not None:
             guard.bridge = bridge
         return bridge
-    except BaseException:
+    except BaseException as exc:
         # The teardown's one budget starts here (`_teardown_left`): the token's end and the
         # exit wait share it.
         if guard is not None and guard.stopping_at is None:
@@ -2404,13 +2490,23 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         if socket is not None:
             socket.close()
         try:
-            end_token()
+            if end_token is not None:
+                end_token()
         except Exception:
             logger.debug("ending the terminal's token failed", exc_info=True)
+        if isinstance(exc, Exception):
+            # Not foreseen (a package that is missing, a stored value of another shape): the
+            # crash log has it, and the terminal goes on as for every other refusal.
+            import traceback
+
+            from vaf.core.log_helper import append_crash_log
+            append_crash_log("attach", traceback.format_exc())
+            raise AttachRefused("The sign-in to the VAF service failed "
+                                f"({type(exc).__name__}).") from None
         raise
 
 
-# The guard in force, so `vaf run --attach` installs it once, before anything of the lane
+# The guard in force, so `vaf run` installs it once, before anything of the attached lane
 # starts, and `run_tui` takes the same one.
 _ACTIVE_GUARD: list = []
 

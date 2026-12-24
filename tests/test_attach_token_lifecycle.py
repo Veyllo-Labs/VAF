@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The attached terminal's token under signals (`vaf run --attach`, service_bridge.py).
+"""The attached terminal's token under signals (`vaf run`, service_bridge.py).
 
 The rule under test: while the lane owns anything that must end, a signal handler never
 raises; it records, and asks a running app to exit. Only code ends the token, at its points.
@@ -155,7 +155,7 @@ def test_while_the_lane_owns_work_a_signal_never_raises():
 
 
 def test_the_guard_is_installed_once_and_given_back(monkeypatch):
-    """`vaf run --attach` installs it before anything of the lane; `run_tui` takes the same
+    """`vaf run` installs it before anything of the attached lane; `run_tui` takes the same
     one; the previous handlers come back at the end."""
     from vaf.cli.tui_app.service_bridge import exit_on_signals
     before = signal.getsignal(signal.SIGINT)
@@ -169,18 +169,20 @@ def test_the_guard_is_installed_once_and_given_back(monkeypatch):
 
 def test_no_attached_path_meets_vaf_runs_own_sigint_handler(monkeypatch):
     """`vaf run`'s SIGINT handler sweeps every account's empty chats in the shared store: from
-    the first check of `--attach` on, a Ctrl+C meets the lane's handler. MUTATION: install the
-    guard in `run_tui` only (the checks before it meet `vaf run`'s handler) - red."""
+    the search for the service on, a Ctrl+C meets the lane's handler. MUTATION: install the
+    guard in `run_tui` only (the search meets `vaf run`'s handler) - red."""
     import vaf.cli.cmd.run as run_mod
     import vaf.cli.tui_app.app as app_mod
     import vaf.core.instance as instance_mod
     seen = []
-    monkeypatch.setattr(run_mod, "_require_server_extra",
-                        lambda *a, **k: seen.append(signal.getsignal(signal.SIGINT)))
-    monkeypatch.setattr(instance_mod, "find_service", lambda: SimpleNamespace(pid=1))
+    monkeypatch.setattr(instance_mod, "find_service",
+                        lambda: (seen.append(signal.getsignal(signal.SIGINT)),
+                                 SimpleNamespace(pid=1))[1])
+    monkeypatch.setattr("vaf.cli.cmd.update.update_notice", lambda: "")
     monkeypatch.setattr(app_mod, "run_tui",
                         lambda **k: seen.append(signal.getsignal(signal.SIGINT)))
-    run_mod._run_attached(None, None, None, web=False, classic=False)
+    run_mod.run(SimpleNamespace(invoked_subcommand=None), message=None, verbose=False,
+                classic=False, theme=None, session=None, web=False, attach=True)
     assert len(seen) == 2
     assert all(h is not run_mod.signal_handler and h is not signal.default_int_handler
                for h in seen)
@@ -301,7 +303,7 @@ def _markers(words):
     return [w for w in words if w.isupper() and w.isalpha() or w.isdigit()]
 
 
-# The whole attached lane as `vaf run --attach` runs it (`_run_attached`, the real boot and
+# The whole attached lane as `vaf run --attach` runs it (`run`, the real boot and
 # `run_tui`), with a fake account store, service and app. `ON_MINT` runs inside the mint after
 # the commit, `MINT_DELAY` slows the store, `IN_APP` runs in the app's loop, `ON_END` inside the
 # token's end. `vaf run`'s own SIGINT handler is the real one (run.py installs it at import);
@@ -322,6 +324,9 @@ _LANE = """
 
     run_mod._cleanup_before_exit = lambda: print("SWEPT", flush=True)
     instance_mod.find_service = lambda: SimpleNamespace(pid=1)
+    instance_mod.wait_until_serving = lambda *a, **k: instance_mod.SERVING
+    import vaf.cli.cmd.update as update_mod
+    update_mod.update_notice = lambda: ""
     gate.require_admin_password = lambda *a, **k: True
     config_mod.get_local_admin_username = lambda: "admin"
 
@@ -367,7 +372,8 @@ _LANE = """
             asyncio.run(main())
     app_mod.VafApp = App
     try:
-        run_mod._run_attached(None, None, None, web=False, classic=False)
+        run_mod.run(SimpleNamespace(invoked_subcommand=None), message=None, verbose=False,
+                    classic=False, theme=None, session=None, web=False, attach=True)
     except SystemExit as exc:
         print("EXIT", exc.code, flush=True)
     print("DONE", flush=True)

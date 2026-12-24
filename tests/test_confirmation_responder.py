@@ -686,7 +686,7 @@ def test_only_the_classic_lane_asks_on_the_terminal(monkeypatch):
         def set_confirmation_responder(self, responder):
             self.responders.append(responder)
 
-    monkeypatch.setattr(run_mod, "Agent", _FakeAgent)
+    monkeypatch.setattr("vaf.framework.CoreAgent", _FakeAgent)
     assert run_mod._make_cli_agent().responders == []
     assert run_mod._make_cli_agent(ask_on_terminal=True).responders == [terminal_confirmation]
 

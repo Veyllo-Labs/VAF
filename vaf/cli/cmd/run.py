@@ -14,7 +14,6 @@ import re
 import subprocess
 from datetime import datetime
 from rich.panel import Panel
-from vaf import CoreAgent as Agent
 from vaf.core.at_files import inline_at_files, read_at_files
 from vaf.core.completion import split_control_head
 from vaf import list_sessions, returned_turn_copy, stored_turn_copy
@@ -52,16 +51,14 @@ def get_web_interface():
     return _real()
 
 
-def _require_server_extra(modules=("fastapi", "uvicorn"), what: str = "The Web UI") -> None:
-    """Friendly gate for slim installs, checked before any heavy startup: `--web` needs
-    `modules` fastapi and uvicorn, `--attach` only websockets, all three from the server
-    extra."""
+def _require_server_extra() -> None:
+    """Friendly gate for slim installs, checked before any heavy startup of `--web`."""
     import importlib.util
 
-    missing = [m for m in modules if importlib.util.find_spec(m) is None]
+    missing = [m for m in ("fastapi", "uvicorn") if importlib.util.find_spec(m) is None]
     if missing:
         console.print(
-            f"[red]{what} needs VAF's optional server dependencies (missing: {', '.join(missing)}).[/red]"
+            f"[red]The Web UI needs VAF's optional server dependencies (missing: {', '.join(missing)}).[/red]"
         )
         # markup=False: rich would otherwise eat the [server]/[all] extras as tags.
         console.print(
@@ -72,7 +69,7 @@ def _require_server_extra(modules=("fastapi", "uvicorn"), what: str = "The Web U
 
 
 def _make_cli_agent(verbose: bool = False, host_audio: bool = True, *,
-                    ask_on_terminal: bool = False) -> Agent:
+                    ask_on_terminal: bool = False):
     """Create the interactive CLI agent and bind it to the local-admin identity.
 
     Why this exists
@@ -115,9 +112,12 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True, *,
     scoped store reads as the local admin. Keeping the owner here would change memory and
     file-jail scoping on this lane for a session another account owns, unmeasured.
     """
+    # Imported here and nowhere at module level: a terminal attached to the service builds no
+    # agent, and its start does not load the engine (tests/test_attached_start_imports.py).
+    from vaf import CoreAgent
     # host_audio: the interactive CLI is the only lane with a human at this
     # machine's speakers; run_prompt (-p) passes False (machine/script lane).
-    a = Agent(verbose=verbose, run_kind="chat", host_audio=host_audio)
+    a = CoreAgent(verbose=verbose, run_kind="chat", host_audio=host_audio)
     try:
         from vaf.core.identity_binding import bind_identity, resolve_owner_identity
 
@@ -847,7 +847,7 @@ def _cleanup_stale_subagent_tasks() -> bool:
 # word can only arrive while nothing runs, and neither can stop a reply (the modern lane's
 # `interrupt` branch says why Ctrl+C is no stop either).
 _NO_STOP_HERE = ("Nothing is running. This interface cannot stop a reply while it is written; "
-                 "`vaf run --attach` can, with esc.")
+                 "the terminal app attached to the VAF service (`vaf run`) can, with esc.")
 
 
 def _cleanup_before_exit():
@@ -884,33 +884,39 @@ def run(
     session: str = typer.Option(None, "--session", "-s", help="Load a previous session by ID"),
     web: bool = typer.Option(False, "--web/--no-web", help="Start Web UI server (default: False)"),
     attach: bool = typer.Option(False, "--attach",
-                                help="Chat with the running VAF service from the terminal app "
-                                     "(the service runs the agent)"),
+                                help="Use the running VAF service or stop; never run the agent "
+                                     "in this terminal"),
+    local: bool = typer.Option(False, "--local",
+                               help="Run the agent in this terminal, also while the VAF "
+                                    "service runs"),
 ):
     """
-    Start the VAF Agent interaction loop.
+    Chat with the running VAF, or start an agent in this terminal when none runs.
 
     Opens the full-screen terminal app by default. Use --classic for the plain
-    prompt, or set the tui_mode config key to "modern" for the previous lane.
+    prompt, or set the tui_mode config key to "modern" for the previous lane;
+    those two, --web and a start without a terminal always run the agent here.
 
     Examples:
-        vaf run                      Start fresh session (full-screen app)
+        vaf run                      Chat with the running VAF (full-screen app)
         vaf run --session abc123     Resume session abc123
+        vaf run --local              Run the agent in this terminal
         vaf run --classic            Use simple text interface
         vaf run --web                Also start the Web UI (modern lane)
-        vaf run --attach             Chat with the running VAF service
     """
+    from vaf.cli.reexec import RESTARTED_ENV
+    if os.environ.pop(RESTARTED_ENV, None):
+        message = None              # sent before the restart; a second time is a second order
     if ctx.invoked_subcommand:
         return
 
     # `is True`: called as a plain function (the dispatch tests, a wrapper), an argument left
     # out is typer's OptionInfo default, which is truthy.
-    if attach is True:
-        # Every refusal of this lane comes before anything starts: no door, no token, no
-        # socket, no agent. An explicit --attach never falls back to the in-process lane,
-        # which would load a second agent and model beside the service's.
-        _run_attached(message, theme, session, web=web, classic=classic)
-        return
+    attach, local = attach is True, local is True
+    clash = _attach_clash(web=web, classic=classic, local=local) if attach else ""
+    if clash:
+        UI.error(clash)
+        raise typer.Exit(1)
 
     # Slim-install gate: --web needs the [server] extra. Fail fast and friendly
     # here, before any heavy startup (this also prevents the tray auto-start path).
@@ -922,18 +928,11 @@ def run(
 
     from vaf.core.config import Config
 
-    # One-line "update available" hint (throttled; opt out via update_check_on_start).
-    try:
-        from vaf.cli.cmd.update import maybe_notify_update
-        maybe_notify_update()
-    except Exception:
-        pass
-
-    # UI mode: --classic wins, then the tui_mode config key. "app" (default) is
-    # the full-screen terminal app; "modern" the previous prompt-toolkit lane;
-    # "classic" the plain prompt.
-    if classic:
-        ui_mode = "classic"
+    # UI mode: --classic and --attach (the app) win, then the tui_mode config key.
+    # "app" (default) is the full-screen terminal app; "modern" the previous
+    # prompt-toolkit lane; "classic" the plain prompt.
+    if classic or attach:
+        ui_mode = "classic" if classic else "app"
     else:
         ui_mode = str(Config.get("tui_mode", "app") or "app").strip().lower()
         if ui_mode not in ("app", "modern", "classic"):
@@ -966,14 +965,26 @@ def run(
         try:
             from vaf.cli.tui_app.app import run_tui
         except ImportError as e:
+            if attach:
+                UI.error(f"The full-screen app cannot load ({e}); `vaf run --attach` needs it.")
+                raise typer.Exit(1)
             # Same degradation the modern lane grants itself: a missing or
             # broken UI dependency must not cost the user their chat.
             UI.warning(f"Full-screen app unavailable ({e}).")
             UI.info("Falling back to the previous interface...")
             ui_mode = "modern"
         else:
-            run_tui(message=message, theme=theme, session_id=session, verbose=verbose)
+            _run_app(run_tui, message, theme, session, verbose=verbose, attach=attach,
+                     local=local)
             return
+
+    # One-line "update available" hint (throttled; opt out via update_check_on_start). The app
+    # shows it in its transcript.
+    try:
+        from vaf.cli.cmd.update import maybe_notify_update
+        maybe_notify_update()
+    except Exception:
+        pass
 
     # The prompt lanes need the stack as much as the full-screen app (which starts it in its
     # boot): the memory DB, the sandbox, speech. The launcher script no longer starts it for
@@ -987,47 +998,109 @@ def run(
         _run_classic(message, verbose, session)
 
 
+# Why `vaf run` cannot attach, each a whole sentence: `--attach` prints it and ends, the default
+# shows it in the transcript of the agent it starts instead (`_run_app`). The boot has the others
+# (`AttachRefused` in vaf/cli/tui_app/service_bridge.py).
 ATTACH_NO_SERVICE = ("No VAF service runs on this machine. Start it with `vaf start` or "
-                     "`vaf tray`, or run `vaf run` without --attach to chat in this terminal.")
+                     "`vaf tray`.")
+ATTACH_PORT_TAKEN = ("Another program, or a VAF of another account of this computer, holds VAF's "
+                     "port 8002.")
+ATTACH_NEEDS_WEBSOCKETS = ("Attaching to the running VAF service needs the package websockets "
+                           '(pip install "vaf[server]").')
+LOCAL_INSTEAD = "The agent runs in this terminal instead."
+LOCAL_HINT = "`vaf run --local` runs the agent in this terminal."
+
+# What the start tells the person in the transcript, one per way the app can start.
+ATTACHED_NOTE = ("Attached to the running VAF service: a reply goes on after you quit. "
+                 "`vaf run --local` runs the agent in this terminal instead.")
+LOCAL_BESIDE_SERVICE_NOTE = ("This terminal runs an agent of its own beside the VAF service. That "
+                             "takes extra memory, and with a local model it can load the model "
+                             "twice. `vaf run` uses the service.")
+VERBOSE_ATTACHED_NOTE = ("-v shows what an agent in this terminal does; use it with --local. "
+                         "`vaf top` shows the service's log.")
 
 
-def _run_attached(message, theme, session, *, web: bool, classic: bool) -> None:
-    """`vaf run --attach`: the full-screen app as a client of the running service
-    (`vaf/cli/tui_app/service_bridge.py`). Refuses, each with one sentence and exit 1, before
-    anything starts: with --web (that lane hosts a server of its own), with --classic (only
-    the full-screen app attaches), without websockets, and when no service runs.
-
-    The lane's signal guard is installed first, before any of it: `vaf run`'s own SIGINT
-    handler sweeps the session store's empty chats, which are the service's while attached,
-    so it is never the one a Ctrl+C meets here (`service_bridge.exit_on_signals`)."""
-    from vaf.cli.tui_app.service_bridge import exit_on_signals
-    with exit_on_signals():
-        _run_attached_lane(message, theme, session, web=web, classic=classic)
-
-
-def _run_attached_lane(message, theme, session, *, web: bool, classic: bool) -> None:
+def _attach_clash(*, web: bool, classic: bool, local: bool) -> str:
+    """What `--attach` cannot be combined with, or ""."""
+    if local:
+        return ("--local and --attach do not go together: --local runs the agent in this "
+                "terminal, --attach uses the running VAF service.")
     if web:
-        UI.error("--attach and --web do not go together: --attach uses the VAF service that "
-                 "already runs, --web starts a server of its own.")
-        raise typer.Exit(1)
+        return ("--attach and --web do not go together: --attach uses the VAF service that "
+                "already runs, --web starts a server of its own.")
     if classic:
-        UI.error("--attach opens the full-screen app; the plain prompt (--classic) does not "
-                 "attach. Leave out one of the two.")
-        raise typer.Exit(1)
-    _require_server_extra(("websockets",), what="The attached terminal app")
-    from vaf.core.instance import find_service
-    if find_service() is None:
-        UI.error(ATTACH_NO_SERVICE)
-        raise typer.Exit(1)
-    _quiet_cli_http_logs()
-    from vaf.core.config import Config
-    try:
-        from vaf.cli.tui_app.app import run_tui
-    except ImportError as e:
-        UI.error(f"The full-screen app cannot load ({e}); `vaf run --attach` needs it.")
-        raise typer.Exit(1)
-    run_tui(message=message, theme=theme or Config.get("theme", "vaf"), session_id=session,
-            attach=True)
+        return ("--attach opens the full-screen app; the plain prompt (--classic) does not "
+                "attach. Leave out one of the two.")
+    return ""
+
+
+def _service_to_attach_to():
+    """The running VAF service, waiting for one that is just starting; None when none runs.
+    Raises `AttachRefused` when something else holds its port, or when this install cannot
+    speak to it."""
+    import importlib.util
+
+    from vaf.cli.tui_app.service_bridge import STARTING_NOTE, AttachRefused, _say_once
+    from vaf.core import instance
+    service = instance.await_service(on_wait=lambda: _say_once(STARTING_NOTE))
+    if service is None:
+        if instance.port_held_by_another():
+            raise AttachRefused(ATTACH_PORT_TAKEN)
+        return None
+    if importlib.util.find_spec("websockets") is None:
+        raise AttachRefused(ATTACH_NEEDS_WEBSOCKETS)
+    return service
+
+
+def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
+             local: bool) -> None:
+    """The full-screen app, as a client of the running service or with an agent of its own.
+
+    It attaches when a service runs and a person is at the terminal (the door's own rule: a
+    script's or a pipe's start stays in this process and never looks for a service). When it
+    cannot, the reason goes into the transcript of the in-process app; with `attach` the
+    terminal ends instead, with exit 1 and no agent. A person who stopped the start, or whom the
+    door refused, gets neither (`AttachFailed`).
+
+    Everything up to the end of the attached app runs under the lane's own signal guard:
+    `vaf run`'s SIGINT handler sweeps the session store's empty chats, which are the service's
+    while attached (`service_bridge.exit_on_signals`). The in-process app starts after it, with
+    `vaf run`'s handler as before."""
+    from vaf.cli.cmd.update import update_notice
+    from vaf.cli.gate import is_interactive
+    from vaf.cli.tui_app.service_bridge import AttachFailed, AttachRefused, exit_on_signals
+    chat = {"message": message, "theme": theme, "session_id": session}
+    first, update, refused = [], None, None
+    if attach or (not local and is_interactive()):
+        with exit_on_signals() as guard:
+            try:
+                service = _service_to_attach_to()
+                if service is not None:
+                    update = update_notice()
+                    run_tui(**chat, attach=True, service=service, new_if_missing=not attach,
+                            start_notes=[note for note in (
+                                ATTACHED_NOTE, VERBOSE_ATTACHED_NOTE if verbose is True else "",
+                                update) if note])
+                    return
+                if attach:
+                    raise AttachRefused(ATTACH_NO_SERVICE)
+            except AttachRefused as exc:
+                refused = exc
+        if guard.signalled:
+            raise AttachFailed()        # stopped while the refused start was cleaned up
+        if attach:
+            UI.error(refused.reason)
+            UI.info(LOCAL_HINT)
+            raise typer.Exit(1)
+        if refused is not None:
+            first = [f"{refused.reason} {LOCAL_INSTEAD}"]
+    elif local:
+        from vaf.core.instance import find_service
+        if find_service() is not None:
+            first = [LOCAL_BESIDE_SERVICE_NOTE]
+    if update is None:
+        update = update_notice()
+    run_tui(**chat, verbose=verbose, start_notes=[*first, update] if update else first)
 
 
 def prompt_text(positional, option) -> str:

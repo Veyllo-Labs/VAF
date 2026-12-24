@@ -59,7 +59,10 @@ recurse into itself.
 
 ### CLI Integration
 
-When the tray app is running, `vaf run` automatically detects it and uses the shared server instance instead of spinning up a separate one. This drastically reduces startup time for new sessions.
+While the tray (or `vaf start`) runs, `vaf run` in a terminal is a client of it: the tray's process
+runs the agent and holds the model, and the terminal shows the chat
+([TUI.md](TUI.md#attached-to-the-vaf-service)). `vaf run --local` and the prompt interfaces run an
+agent of their own in the terminal beside it.
 
 ## Configuration
 

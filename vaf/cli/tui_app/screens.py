@@ -200,8 +200,8 @@ class ConfirmScreen(ModalScreen[bool]):
 
 
 def _attached_refusal(app) -> bool:
-    """Attached to the service (`vaf run --attach`): a switch to another engine or local model
-    has nothing to act on here. It is said once, and no toast promises progress, no install
+    """Attached to the service: a switch to another engine or local model has nothing to
+    act on here. It is said once, and no toast promises progress, no install
     question is asked and no `after` runs."""
     if not getattr(app._bridge, "attached", False):
         return False

@@ -18,6 +18,25 @@ def test_notify_disabled_does_not_fetch(monkeypatch):
     assert called["n"] == 0  # gate short-circuits before any network call
 
 
+def test_the_line_and_its_printing(monkeypatch):
+    """`update_notice()` answers the sentence, `maybe_notify_update()` prints that one and
+    nothing when there is none. MUTATION: print an empty line - red."""
+    printed = []
+    monkeypatch.setattr(upd.UI, "event", staticmethod(lambda *a, **k: printed.append(a)))
+    monkeypatch.setattr(Config, "get", staticmethod(lambda k, d=None: True))
+    monkeypatch.setattr(uc, "cached_or_fetch_latest",
+                        lambda: {"version": "9.9.9", "relevant": True})
+    line = upd.update_notice()
+    assert line.startswith("Update available: ") and " -> 9.9.9. Run `" in line
+    assert printed == []
+    upd.maybe_notify_update()
+    assert printed == [("Update", line)]
+    monkeypatch.setattr(uc, "cached_or_fetch_latest", lambda: None)
+    assert upd.update_notice() == ""
+    upd.maybe_notify_update()
+    assert len(printed) == 1
+
+
 def test_fresh_cache_skips_fetch(tmp_path, monkeypatch):
     cache = tmp_path / "update_cache.json"
     cache.write_text(json.dumps({

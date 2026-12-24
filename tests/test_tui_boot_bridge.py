@@ -245,6 +245,8 @@ def test_boot_falls_back_to_a_new_session_when_the_id_is_unknown(boot_env):
     bridge = boot_bridge(_events(), "vaf", "no-such-session", False)
     assert bridge.session.id == "new-sess-1"
     assert ("set_sid", "new-sess-1") in boot_env.ipc
+    # Said in the app: a line printed here is behind its screen until the terminal is quit.
+    assert list(bridge.start_notes) == ["Session no-such-session not found; this is a new one."]
     bridge.shutdown()
 
 

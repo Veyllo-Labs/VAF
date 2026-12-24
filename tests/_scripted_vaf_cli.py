@@ -8,17 +8,19 @@ a subprocess. tests/test_examples_offline.py runs that example UNCHANGED and tur
 argv `["vaf", ...]` into `[sys.executable, <this file>, ...]`. This file then runs the real
 command line (`vaf.main.main`, the console script's entry point): the typer parsing,
 `prompt_once`, the local-admin identity binding and the NDJSON emitter. The one difference
-is the model: the CLI module's `Agent` name is bound to `CoreAgent` with a
-`vaf.ScriptedBackend`, so the turn needs no key, reaches no network and books nothing.
+is the model: `vaf.CoreAgent`, which the command line builds its agent with, is bound to a
+`CoreAgent` with a `vaf.ScriptedBackend`, so the turn needs no key, reaches no network and books nothing.
 
 Named boundary: the `vaf` command itself has no offline switch, no flag and no environment
 variable that selects a scripted model. Its one subprocess consumer is example 03, and a
 per-run switch on an installed product command would be a way to make an installation
-answer canned text. The scripted route exists only here, in the test tree, by rebinding a
-module global of `vaf/cli/cmd/run.py`; if that module stops calling `Agent(...)` by that
-name, the example 03 test fails loudly instead of quietly asking a real model.
+answer canned text. The scripted route exists only here, in the test tree, by rebinding
+the class the facade hands out (`vaf.framework.CoreAgent`, read at every access); if
+`_make_cli_agent` stops asking the facade for it, this file refuses to start instead of
+quietly asking a real model.
 """
 import functools
+import inspect
 import os
 import sys
 
@@ -28,6 +30,7 @@ os.environ["VAF_SKIP_DEP_CHECK"] = "1"
 
 import vaf  # noqa: E402
 import vaf.cli.cmd.run as cli_run  # noqa: E402
+import vaf.framework  # noqa: E402
 import vaf.main  # noqa: E402
 
 SB = vaf.ScriptedBackend
@@ -36,10 +39,10 @@ ANSWER = "An agent framework is a library that runs a language model in a loop w
 
 def main() -> None:
     backend = SB([SB.tool_call("utc_time", {}, text="Let me check. "), ANSWER])
-    if not isinstance(getattr(cli_run, "Agent", None), type):
-        raise SystemExit("vaf/cli/cmd/run.py no longer builds its agent through the name "
-                         "`Agent`; the scripted stand-in cannot reach it")
-    cli_run.Agent = functools.partial(vaf.CoreAgent, backend=backend)
+    if "from vaf import CoreAgent" not in inspect.getsource(cli_run._make_cli_agent):
+        raise SystemExit("vaf/cli/cmd/run.py no longer builds its agent through "
+                         "`vaf.CoreAgent`; the scripted stand-in cannot reach it")
+    vaf.framework.CoreAgent = functools.partial(vaf.CoreAgent, backend=backend)
     sys.argv = ["vaf", *sys.argv[1:]]
     vaf.main.main()
 

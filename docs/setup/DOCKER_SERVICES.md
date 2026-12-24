@@ -25,7 +25,7 @@ VAF starts the services its **inference profile** needs (`service_stack.needed_s
 
 ### Start the Services
 
-VAF starts the stack itself with the tray, `vaf start`, the terminal app and `vaf run`.
+VAF starts the stack itself with the tray, `vaf start` and `vaf run` (one attached to the running service leaves it to the service).
 To start it on its own, or after Docker was down:
 
 ```bash
@@ -456,7 +456,7 @@ When a runtime is present (or has just been set up), the installer manages the s
 
 ### When VAF Starts (`vaf tray` or `vaf run`)
 
-When you start VAF (Desktop shortcut, `vaf tray`, or the terminal app `vaf run`), it brings up the Docker stack if Docker is available. The lifecycle lives in one place, `vaf/core/service_stack.py`: engine bootstrap (macOS starts Docker Desktop or Colima, Windows starts Rancher/Docker Desktop), then a two-phase compose up - core registry-image services first (postgres, redis, stt, gotenberg), the locally built ones (tts, vaf-browser) best-effort afterwards, so a failed local build can never take the database down with it. Every step uses the compose file of the checkout the running code belongs to (`find_stack_root`), whatever folder VAF was started in. Under the `api` inference profile both phases leave the speech containers out. `vaf run` starts the stack in the background so booting the model never waits on a compose up.
+When you start VAF (Desktop shortcut, `vaf tray`, or the terminal app `vaf run` with an agent of its own), it brings up the Docker stack if Docker is available. A terminal attached to the running service starts no containers: the service did. The lifecycle lives in one place, `vaf/core/service_stack.py`: engine bootstrap (macOS starts Docker Desktop or Colima, Windows starts Rancher/Docker Desktop), then a two-phase compose up - core registry-image services first (postgres, redis, stt, gotenberg), the locally built ones (tts, vaf-browser) best-effort afterwards, so a failed local build can never take the database down with it. Every step uses the compose file of the checkout the running code belongs to (`find_stack_root`), whatever folder VAF was started in. Under the `api` inference profile both phases leave the speech containers out. `vaf run` starts the stack in the background so booting the model never waits on a compose up.
 
 Note that quitting the TRAY stops the stack (containers and data survive for a fast restart) - and the terminal app starts it as well (see below).
 

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The attached terminal app's token (`vaf run --attach`, `sessions.mint_terminal_token`).
+"""The attached terminal app's token (`vaf run`, `sessions.mint_terminal_token`).
 
 The service's `/ws` requires a token from this machine too, so the terminal mints one after
 its door: 12 hours, the `this_machine` and `is_2fa_verified` claims, recorded as a token for
@@ -84,7 +84,7 @@ def test_token_ended_on_quit_refusal_and_exception(h, monkeypatch):
     """Three ways out after the mint: the person quits, the service refuses the connection,
     something raises while the chat is opened. Each ends the row. MUTATION: skip
     `end_session` on any one of the three paths - red."""
-    from vaf.cli.tui_app.service_bridge import boot_service_bridge
+    from vaf.cli.tui_app.service_bridge import AttachRefused, boot_service_bridge
     from vaf.harness.ws_client import ServiceRefused
     from attach_harness import Recorder
 
@@ -113,7 +113,7 @@ def test_token_ended_on_quit_refusal_and_exception(h, monkeypatch):
     broken = FakeService()
     broken.send_fails = True
     _patch_connect(monkeypatch, lambda token: broken)
-    with pytest.raises(OSError):
+    with pytest.raises(AttachRefused):
         boot_service_bridge(Recorder(), "vaf", None)
     rows = h.sessions()
     assert len(rows) == h2_rows_before + 2 and not any(r.is_active for r in rows)
@@ -158,8 +158,8 @@ def test_token_never_printed(h, monkeypatch, capsys, caplog):
     assert minted, "the boot never minted a token"
     token = minted[0]
     out = capsys.readouterr()
-    assert "web server does not answer at http://127.0.0.1:" in " ".join(
-        (out.out + out.err).split())
-    for text in (out.out, out.err, caplog.text, repr(caught.value), str(caught.value)):
+    assert "web server does not answer at http://127.0.0.1:" in caught.value.reason
+    for text in (out.out, out.err, caplog.text, repr(caught.value), str(caught.value),
+                 caught.value.reason):
         assert token not in text
     assert not any(r.is_active for r in h.sessions())

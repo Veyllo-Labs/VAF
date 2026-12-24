@@ -28,7 +28,10 @@ def dispatch(monkeypatch):
                         lambda **k: calls.append(("app", (), k)))
 
     import vaf.cli.cmd.update as update_mod
-    monkeypatch.setattr(update_mod, "maybe_notify_update", lambda: None)
+    monkeypatch.setattr(update_mod, "update_notice", lambda: "")
+    # No terminal: these rows are about the interface, never about a running service
+    # (tests/test_run_default_attach.py has those).
+    monkeypatch.setattr("vaf.cli.gate.is_interactive", lambda: False)
     monkeypatch.setattr(run_mod, "_quiet_cli_http_logs", lambda: None)
 
     config = {}

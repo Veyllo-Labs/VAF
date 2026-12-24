@@ -1089,7 +1089,7 @@ Four things to know, stated plainly:
   speaks the same `/ws` with a token for programs (Settings, Account, or `vaf users token`) in
   `?token=` or in the `vaf_token` cookie, and checks the first frame, `auth_state`, for
   `authenticated` and the `protocolVersion` it was built for; VAF's own terminal app is such a
-  client under `vaf run --attach` (`vaf/harness/ws_client.py`, with a token of its own that
+  client while the service runs (`vaf run`, `vaf/harness/ws_client.py`, with a token of its own that
   it keeps in memory and sends to the service on this machine as the cookie, never in an
   address). VAF's terminal printer is a
   listener only where VAF's own lanes load it: an agent you build loads no `vaf.cli`, so

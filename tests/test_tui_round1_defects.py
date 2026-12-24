@@ -318,7 +318,8 @@ def test_app_lane_falls_back_when_textual_cannot_be_imported(monkeypatch):
                         lambda *a, **k: calls.append("classic"))
     monkeypatch.setattr(run_mod, "_quiet_cli_http_logs", lambda: None)
     import vaf.cli.cmd.update as update_mod
-    monkeypatch.setattr(update_mod, "maybe_notify_update", lambda: None)
+    monkeypatch.setattr(update_mod, "update_notice", lambda: "")
+    monkeypatch.setattr("vaf.cli.gate.is_interactive", lambda: False)
     import vaf.core.config as config_mod
     monkeypatch.setattr(config_mod.Config, "get",
                         classmethod(lambda cls, key, default=None: default))
@@ -354,7 +355,8 @@ def test_successful_app_run_does_not_also_start_a_second_lane(monkeypatch):
                         lambda *a, **k: calls.append("classic"))
     monkeypatch.setattr(run_mod, "_quiet_cli_http_logs", lambda: None)
     import vaf.cli.cmd.update as update_mod
-    monkeypatch.setattr(update_mod, "maybe_notify_update", lambda: None)
+    monkeypatch.setattr(update_mod, "update_notice", lambda: "")
+    monkeypatch.setattr("vaf.cli.gate.is_interactive", lambda: False)
     import vaf.core.config as config_mod
     monkeypatch.setattr(config_mod.Config, "get",
                         classmethod(lambda cls, key, default=None: default))

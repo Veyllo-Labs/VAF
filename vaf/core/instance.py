@@ -69,6 +69,10 @@ SERVE_GRACE_S = 3.0
 #: How long after its process start a service may take to open its web server: up to 25 s of
 #: waiting for the database (vaf/tray.py start_uvicorn), plus the start itself.
 START_WAIT_S = 40.0
+#: A process start is read against the boot time, which systems keep in whole seconds, so a
+#: process of this moment can seem to start up to a second from now. Later than this in the
+#: future is a clock that was set back, and says nothing.
+_CLOCK_SLACK_S = 2.0
 _POLL_S = 0.25
 #: After this long a wait tells its caller, once.
 _TELL_AFTER_S = 1.0
@@ -78,6 +82,8 @@ SERVING = "serving"            # the service's own process listens on the port
 STILL_STARTING = "starting"    # it had just started, and START_WAIT_S has passed without it
 NOT_SERVING = "not serving"    # it runs, and does not listen there
 GONE = "gone"                  # its process ended
+OTHER_ACCOUNT = "other account"    # it runs as another user, or as one that cannot be read
+OTHER_FOLDER = "other folder"      # it serves, and this data folder's record does not name it
 
 
 @dataclass(frozen=True)
@@ -306,13 +312,19 @@ def find_service() -> Optional[Instance]:
 def await_service(*, on_wait=None) -> Optional[Instance]:
     """`find_service()`, waiting while a VAF that was started a moment ago (`vaf restart`, a
     login) has not reached its singleton port yet: importing the service takes seconds, and
-    until then it looks like no VAF at all. Such a VAF is a tray process (`locate_processes`)
-    younger than START_WAIT_S; without one the answer comes at once. `on_wait()` is called once
-    when it waits. A process that ends (a dashboard whose service failed) ends the wait."""
+    until then it looks like no VAF at all. Such a VAF is a tray process of this account
+    younger than START_WAIT_S (`_vaf_starting`); without one the answer comes at once, and so it
+    does when something else holds the port. START_WAIT_S after the first look the wait ends,
+    whatever has started since. `on_wait()` is called once when it waits.
+
+    NAMED BOUNDARY: without a service every call reads the start time of every process once
+    (measured on Linux with 560 processes: about 35 ms; Windows and macOS not measured)."""
+    deadline = time.monotonic() + START_WAIT_S
     told = False
     while True:
         service = find_service()
-        if service is not None or not any(startup_left(p.pid) for p in locate_processes()):
+        if (service is not None or time.monotonic() >= deadline
+                or port_held_by_another() or not _vaf_starting()):
             return service
         if on_wait is not None and not told:
             told = True
@@ -321,32 +333,70 @@ def await_service(*, on_wait=None) -> Optional[Instance]:
 
 
 def startup_left(pid: int) -> float:
-    """Seconds of START_WAIT_S process `pid` has left since its start; 0.0 for an older one and
-    for one that cannot be asked."""
+    """Seconds of START_WAIT_S process `pid` has left since its start; 0.0 for an older one, for
+    one that cannot be asked, and for a start time in the future. A wait asks once and counts
+    on its own (monotonic) clock from there: the time of day can be set back meanwhile."""
+    proc = _process(pid)
+    return _left_since(_safe_call(proc.create_time, None)) if proc is not None else 0.0
+
+
+def _left_since(started: Optional[float]) -> float:
+    age = time.time() - started if started else START_WAIT_S
+    return min(START_WAIT_S, max(0.0, START_WAIT_S - age)) if age >= -_CLOCK_SLACK_S else 0.0
+
+
+def _vaf_starting() -> bool:
+    """Whether a tray process of this account is younger than START_WAIT_S. Another account's
+    process is not waited for: a terminal does not use that VAF, and a command line proves
+    nothing about a stranger. Reads the command line of the young processes only. Never
+    raises."""
     try:
         import psutil
-        age = time.time() - psutil.Process(pid).create_time()
+        for proc in psutil.process_iter(["create_time"]):
+            if (_left_since(proc.info["create_time"])
+                    and is_tray_entry(_safe_call(proc.cmdline, None)) and _same_account(proc)):
+                return True
     except Exception:
-        return 0.0
-    return min(START_WAIT_S, max(0.0, START_WAIT_S - age))
+        pass
+    return False
+
+
+def _same_account(proc) -> bool:
+    """Whether `proc` runs as the user this process runs as: the real and the effective user id,
+    on Windows the user name. False when it cannot be read. Never raises."""
+    def account(p):
+        if hasattr(p, "uids"):
+            uids = p.uids()
+            return uids.real, uids.effective
+        return p.username()
+    return _safe_call(lambda: account(proc) == account(_process(os.getpid())), False)
 
 
 def wait_until_serving(inst: Instance, port: int, *, wait: bool = True, on_wait=None) -> str:
     """Whether the service's OWN process listens on `port` at an address that answers 127.0.0.1
     (SERVING), waiting for it until the later of SERVE_GRACE_S from now and START_WAIT_S from the
-    process's start; else why not (STILL_STARTING, NOT_SERVING, GONE). Asked before a terminal
-    sends the service something meant for it alone: that the port answers says nothing about
-    who answers. `wait=False` looks once. `on_wait(starting)` is called once when the wait
-    passes a second."""
+    process's start; else why not (the words above). Asked before a terminal sends the service
+    something meant for it alone: that the port answers says nothing about who answers.
+    `wait=False` looks once. `on_wait(starting)` is called once when the wait passes a second.
+
+    Only a service of this account and this data folder counts. The account is asked because
+    `find_service()` names another one's service to root, who can read every process (`vaf
+    status` and `vaf backup` want that). The folder is asked through its record, which the
+    service writes before it opens the web server: a terminal with another home folder has other
+    keys, so no sign-in of it could work there."""
     left = startup_left(inst.pid) if wait else 0.0
     begun = time.monotonic()
     deadline = begun + (max(SERVE_GRACE_S, left) if wait else 0.0)
     told = False
     while True:
+        proc = _process(inst.pid)
         if not _is_live_vaf_pid(inst.pid):
             return GONE
-        if _listens_on(_process(inst.pid), port):
-            return SERVING
+        if not _same_account(proc):
+            return OTHER_ACCOUNT
+        if _listens_on(proc, port):
+            record = read_record()
+            return SERVING if record is not None and record.pid == inst.pid else OTHER_FOLDER
         now = time.monotonic()
         if now >= deadline:
             return STILL_STARTING if left else NOT_SERVING

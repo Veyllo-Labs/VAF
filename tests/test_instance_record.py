@@ -506,10 +506,14 @@ def waiting(monkeypatch):
 
     import psutil
     clock = _Clock()
-    world = SimpleNamespace(age=0.0, serves_after=None, ends_after=None, other=False, told=[],
-                            clock=clock)
+    world = SimpleNamespace(age=0.0, serves_after=None, ends_after=None, told=[], clock=clock,
+                            uid=(1000, 1000), recorded=46)
 
     class _Proc(FakeProc):
+        def uids(self):
+            real, effective = world.uid if self.pid == 46 else (1000, 1000)
+            return SimpleNamespace(real=real, effective=effective)
+
         def create_time(self):
             return 1000.0 - world.age
 
@@ -522,13 +526,16 @@ def waiting(monkeypatch):
 
     def _process(pid):
         if world.ends_after is not None and clock.now - 1000.0 >= world.ends_after:
-            raise psutil.NoSuchProcess(pid)
+            return _Proc(pid, ["something-else"])           # the pid was given out again
         return _Proc(pid, _TRAY)
     monkeypatch.setattr(psutil, "Process", _process)
     # Somebody else listens there all the time: the machine-wide table has it, pid 46 has not.
     monkeypatch.setattr(psutil, "net_connections", lambda kind="tcp": [SimpleNamespace(
         status=psutil.CONN_LISTEN, pid=77, laddr=SimpleNamespace(ip="127.0.0.1", port=8001))])
     monkeypatch.setattr(instance, "time", clock)
+    monkeypatch.setattr(instance, "read_record", lambda: world.recorded and instance.Instance(
+        pid=world.recorded, mode="tray"))
+    world.process = _process
     world.ask = lambda **k: (instance.wait_until_serving(
         instance.Instance(pid=46, mode="tray"), 8001, on_wait=world.told.append, **k),
         round(clock.now - 1000.0, 2))
@@ -545,7 +552,8 @@ def waiting(monkeypatch):
     (0.0, None, 7.0, (instance.GONE, 7.0), [True]),
 ])
 def test_wait_until_serving(waiting, age, serves_after, ends_after, answer, told):
-    """MUTATION: use only the grace; take any process's listener on the port - red."""
+    """MUTATION: use only the grace; take any process's listener on the port; go on waiting once
+    the pid is another program's - red."""
     waiting.age, waiting.serves_after, waiting.ends_after = age, serves_after, ends_after
     assert waiting.ask() == answer
     assert waiting.told == told
@@ -556,29 +564,140 @@ def test_looking_once_does_not_wait(waiting):
     assert waiting.ask(wait=False) == (instance.NOT_SERVING, 0.0)
 
 
-def test_a_vaf_started_a_moment_ago_is_waited_for(monkeypatch, waiting):
-    """`vaf restart` returns before the new process holds its port. A tray process that is old
-    (a dashboard), and none at all, are not waited for. MUTATION: answer with `find_service()`
-    alone; wait for an old tray process - red."""
-    clock, told = waiting.clock, []
-    service = instance.Instance(pid=46, mode="tray")
-    monkeypatch.setattr(instance, "find_service",
-                        lambda: service if clock.now >= 1004.0 else None)
-    monkeypatch.setattr(instance, "locate_processes", lambda: [FakeProc(46, _TRAY)])
+@pytest.mark.parametrize("uid", [(0, 0), (1001, 1001), (1001, 1000), (1000, 1001)])
+def test_another_accounts_service_is_not_this_terminals(waiting, uid):
+    """Root's terminal finds a user's service, and may read its sockets: it is refused at once,
+    in the wait and in the last look. MUTATION: do not ask whose process it is; compare the
+    real user id alone - red."""
+    waiting.age, waiting.serves_after, waiting.uid = 500.0, 0.0, uid
+    assert waiting.ask() == (instance.OTHER_ACCOUNT, 0.0)
+    assert waiting.ask(wait=False) == (instance.OTHER_ACCOUNT, 0.0)
+
+
+def test_root_uses_roots_service(monkeypatch, waiting):
+    """A server whose VAF runs as root. MUTATION: refuse root - red."""
+    waiting.age, waiting.serves_after = 500.0, 0.0
+    monkeypatch.setattr(instance, "_process",
+                        lambda pid: type("P", (type(waiting.process(pid)),), {
+                            "uids": lambda s: type("U", (), {"real": 0, "effective": 0})()})(
+                                pid, _TRAY))
+    assert waiting.ask() == (instance.SERVING, 0.0)
+
+
+class _Named:
+    """A process as psutil shows it on Windows: a user name and no user ids."""
+
+    def __init__(self, name):
+        self._name = name
+
+    def username(self):
+        if self._name is None:
+            raise PermissionError("access denied")
+        return self._name
+
+
+@pytest.mark.parametrize("name, same", [("PC\\ann", True), ("PC\\bob", False), (None, False)])
+def test_the_account_on_windows_is_the_user_name(monkeypatch, name, same):
+    """One that cannot be read is not ours. MUTATION: take an unreadable owner for the own -
+    red."""
+    monkeypatch.setattr(instance, "_process", lambda pid: _Named("PC\\ann"))
+    assert instance._same_account(_Named(name)) is same
+
+
+def test_this_process_runs_as_itself():
+    """The real psutil, on every platform the suite runs on."""
+    import psutil
+    assert instance._same_account(psutil.Process()) is True
+
+
+@pytest.mark.parametrize("recorded", [None, 47])
+def test_a_service_of_another_data_folder_is_refused(waiting, recorded):
+    """The record in this terminal's data folder does not name it: a terminal with another home
+    folder. MUTATION: do not ask the record - red."""
+    waiting.age, waiting.serves_after, waiting.recorded = 500.0, 0.5, recorded
+    assert waiting.ask() == (instance.OTHER_FOLDER, 0.5)
+
+
+@pytest.fixture
+def starting(monkeypatch, waiting):
+    """`await_service` over a process table of (pid, argv, seconds old, uid) that `table()`
+    returns, with `find_service` naming pid 46 from `found_after` on and `held` telling whether
+    something else holds the port. `ask()` -> (found, seconds waited, lines said)."""
+    from types import SimpleNamespace
+
+    import psutil
+    clock = waiting.clock
+    world = SimpleNamespace(table=lambda: [], found_after=None, held=False, ask=None)
+
+    def _iter(attrs=None):
+        for pid, argv, age, uid in world.table():
+            proc = FakeProc(pid, argv)
+            proc.info = {"create_time": clock.now - age}
+            proc.uids = lambda u=uid: SimpleNamespace(real=u, effective=u)
+            yield proc
+    monkeypatch.setattr(psutil, "process_iter", _iter)
+    monkeypatch.setattr(instance, "port_held_by_another", lambda: world.held)
+    monkeypatch.setattr(instance, "find_service", lambda: (
+        instance.Instance(pid=46, mode="tray") if world.found_after is not None
+        and clock.now - 1000.0 >= world.found_after else None))
 
     def _ask():
+        told = []
         found = instance.await_service(on_wait=lambda: told.append(1))
-        return found, clock.now - 1000.0
-    waiting.age = 1.0
-    assert _ask() == (service, 4.0) and told == [1]
-    clock.now, waiting.age = 1000.0, 500.0
-    assert _ask() == (None, 0.0)
-    waiting.age = 0.0
-    monkeypatch.setattr(instance, "find_service", lambda: None)
-    assert _ask() == (None, 40.0)
-    clock.now = 1000.0
-    monkeypatch.setattr(instance, "locate_processes", lambda: [])
-    assert _ask() == (None, 0.0) and told == [1, 1]
+        return found and found.pid, clock.now - 1000.0, len(told)
+    world.ask = _ask
+    return world
+
+
+def test_a_vaf_started_a_moment_ago_is_waited_for(starting, waiting):
+    """`vaf restart` returns before the new process holds its port. MUTATION: answer with
+    `find_service()` alone - red."""
+    clock = waiting.clock
+    starting.table = lambda: [(46, _TRAY, clock.now - 999.0, 1000)]
+    starting.found_after = 4.0
+    assert starting.ask() == (46, 4.0, 1)
+
+
+@pytest.mark.parametrize("row", [
+    (45, _DASHBOARD, 500.0, 1000),                         # an old one: a dashboard
+    (46, _TRAY, 1.0, 1001),                                # another account's
+    (47, ["some-server", "--port", "8002"], 1.0, 1000),    # not VAF
+    (46, _TRAY, -3600.0, 1000),                            # started in the future
+])
+def test_what_is_not_a_starting_vaf_of_ours_is_not_waited_for(starting, row):
+    """MUTATION: drop the age, the account or the command line from the rule; take a start time
+    in the future for a fresh one - red."""
+    starting.table = lambda: [row]
+    assert starting.ask() == (None, 0.0, 0)
+
+
+def test_a_fresh_program_on_the_port_ends_the_wait(starting):
+    """Also while a VAF of this account starts beside it: that one cannot get the port.
+    MUTATION: do not ask who holds the port - red."""
+    starting.table, starting.held = lambda: [(46, _TRAY, 1.0, 1000)], True
+    assert starting.ask() == (None, 0.0, 0)
+
+
+def test_replacements_do_not_prolong_the_wait(starting):
+    """A new tray process every moment, each one fresh: one limit for the whole wait. MUTATION:
+    count from the youngest process only - red."""
+    seen = []
+
+    def _table():
+        seen.append(1)
+        assert len(seen) < 400, "the wait has no end"
+        return [(1000 + len(seen), _TRAY, 0.5, 1000)]
+    starting.table = _table
+    assert starting.ask() == (None, 40.0, 1)
+
+
+@pytest.mark.parametrize("age, left", [(0.0, 40.0), (-1.0, 40.0), (10.0, 30.0), (40.0, 0.0),
+                                       (500.0, 0.0), (-3600.0, 0.0)])
+def test_startup_left(waiting, age, left):
+    """A second in the future is how a process of this moment can read; an hour is a clock that
+    was set back. MUTATION: count any future start as fresh - red."""
+    waiting.age = age
+    assert instance.startup_left(46) == left
 
 
 # ── who else is VAF: the local server is stopped by the last one ─────────────

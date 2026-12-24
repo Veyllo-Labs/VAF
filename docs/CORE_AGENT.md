@@ -85,8 +85,13 @@ agent.shutdown()       # idempotent cleanup; safe to call manually
   (`_chat_project_dir`), never climbing above the person's own
   `VAF_Projects/<uid8>` - the server's working directory is nobody's project. A
   message typed in a terminal attached to the service is looked up like a
-  terminal's own turn, from the folder it was typed in; on every runner lane the
-  file must also be one the turn's account may read.
+  terminal's own turn, from the folder it was typed in, and an automation and a
+  thinking run like a terminal in the service's folder. On every lane the file
+  counts only when the agent's account may read it: an administrator and an agent
+  that names no account read every file, any other account its own projects, the
+  shared folders of its rooms and the skills it sees (`vaf.jail_allows`). So a
+  `VAF.md` in the service's folder reaches the owner's automations and no other
+  account's.
   The text must be the folder's own: a `VAF.md`, or a `.vaf`, that is a link is
   followed only to a file inside the same folder that the file tools may read
   (`vaf/core/project_context.py`). One that is skipped is said once per process: a

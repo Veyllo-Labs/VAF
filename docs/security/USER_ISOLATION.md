@@ -415,6 +415,23 @@ A message from a terminal attached to the service names the folder it was typed 
 - The project's `VAF.md` is read into the prompt only when the account may read the file,
   because the folder can be a room's, which lies below another account's root.
 
+### The service's own folder
+
+An automation, a thinking run and an agent an application builds have no chat folder, so "here"
+is the folder the process runs in, and in VAF's service that folder is the machine owner's. What
+the prompt of a regular account takes from it:
+
+- The text of a `VAF.md` there: never. The account check of the previous section holds on every
+  lane (`Agent._project_context_block`), also for an application's agent with a `user_scope`. The
+  machine owner's own runs and an agent that names no account read it.
+- Its path and its project root, as the two lines of the `<workspace>` section that every chat's
+  prompt has; no name and no text of a file in it. The path opens nothing: the file tools judge
+  every path for the account.
+- The working memory of an agent without a chat is named after the folder and the account, so
+  two accounts in one folder have two (`MainPersistenceManager`).
+
+Guarded by `tests/test_vaf_md_of_the_service_folder.py`.
+
 The texts of files named as `@path` come with the message (`atFiles`). The server opens none of
 those paths, and only a file the stored line names reaches the agent.
 

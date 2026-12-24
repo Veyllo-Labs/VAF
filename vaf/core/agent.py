@@ -6850,8 +6850,11 @@ class Agent:
         belongs to the owner or to everyone. A terminal lane (the CLI, the TUI, an embedder)
         works in the person's own directory, so that is where it looks: the folder declared for
         the turn (vaf/core/work_folder.py), else the process's. A runner's turn that has such a
-        folder is a terminal's too. On a runner lane the file found must also be one the turn's
-        account may read: the folder can be a room's, below another account's root.
+        folder is a terminal's too, and so are an automation and a thinking run, which work in
+        the service's folder without a chat source. On every lane the file found must be one the
+        agent's account may read: a declared folder can be a room's, below another account's
+        root, and the service's folder is the owner's. An administrator reads every file, and so
+        does an agent that names no account (`jail_allows`).
 
         The runner lane used to read the server's working directory too: whatever VAF.md sat
         where `vaf start` was run went into every chat of every person, and a chat's own
@@ -6883,7 +6886,7 @@ class Agent:
             ctx = load_project_context(
                 Path(start), max_chars=max_context_chars, stop_at=stop_at,
                 on_skipped=self._tell_skipped_vaf_md)
-            if ctx and _serves_chats:
+            if ctx:
                 from vaf.tools.filesystem import jail_allows
                 if not jail_allows(str(ctx.path), mode="read",
                                    user_scope_id=getattr(self, "_current_user_scope_id", None),

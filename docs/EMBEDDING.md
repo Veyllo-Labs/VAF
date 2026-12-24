@@ -914,7 +914,8 @@ with vaf.work_folder("/srv/projects/beta"):
 
 - **What follows it:** everything the built-in tools do with a relative path, the folder
   `host_bash`, `python_exec` and background commands run in, the coder's project (also in a
-  process of its own), the `<workspace>` section of the prompt, the `VAF.md` section, and the
+  process of its own), the `<workspace>` section of the prompt, the `VAF.md` section (for an
+  agent with a `user_scope` only when that account may read the file), and the
   folder the confirmation gate asks about and trusts.
 - **What it is not:** access. Every tool still judges each path for its account, and a folder
   the account may not write is refused as before. Nor is it a sandbox: an absolute path is

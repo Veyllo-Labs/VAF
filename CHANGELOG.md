@@ -735,8 +735,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to
   a relative path, set it to the full path of the folder VAF used until now; the log of the start
   names a variable that is ignored.
-- A chat's project context comes only from a `VAF.md` its account may read, also when the project
-  is the shared folder of an agent room.
+- The project context of a chat, an automation and a thinking run comes only from a `VAF.md` the
+  account it works for may read, also when the project is the shared folder of an agent room or
+  the folder the VAF service runs in. For applications built on VAF this holds for an agent with
+  a `user_scope`.
 - VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when the file really belongs to the
   project. A link that leads out of the folder is skipped, and the terminal says so once:
   replace it with a real file.

@@ -127,6 +127,22 @@ def test_unregister_removes_only_its_own_record(home):
     assert not path.exists()
 
 
+def test_a_stale_record_never_takes_the_new_one_with_it(home, monkeypatch):
+    """A terminal that connects again asks every second while VAF starts after a crash: the new
+    instance writes its record between the look at the old one and its removal. MUTATION: remove
+    whatever stands there - red."""
+    def _dead_and_replaced(pid):
+        instance.record_path().write_text(json.dumps(
+            {"pid": 777, "mode": instance.MODE_TRAY}), encoding="utf-8")
+        return pid == 777
+    instance.record_path().parent.mkdir(parents=True, exist_ok=True)
+    instance.record_path().write_text(json.dumps(
+        {"pid": 4321, "mode": instance.MODE_TRAY}), encoding="utf-8")
+    monkeypatch.setattr(instance, "_is_live_vaf_pid", _dead_and_replaced)
+    assert instance.read_record() is None
+    assert instance.read_record().pid == 777
+
+
 def test_forget_removes_the_record_for_a_killed_pid(home):
     path = home / ".vaf" / "instance.json"
     path.parent.mkdir(parents=True)

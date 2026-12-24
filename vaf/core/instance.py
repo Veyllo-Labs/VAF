@@ -171,9 +171,12 @@ def read_record() -> Optional[Instance]:
             mode = str(raw.get("mode") or "")
         except Exception:
             pid, mode = -1, ""
-        if pid <= 0 or mode not in MODES or not _is_live_vaf_pid(pid):
+        if pid <= 0 or mode not in MODES:
+            path.unlink(missing_ok=True)
+            return None
+        if not _is_live_vaf_pid(pid):
             if not singleton_listening():
-                path.unlink(missing_ok=True)
+                forget(pid)     # not the record a VAF that just started may have written since
             return None
         return Instance(
             pid=pid, mode=mode,

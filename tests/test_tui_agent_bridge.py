@@ -116,18 +116,6 @@ class FakeAgent:
         pass
 
 
-class FakeWeb:
-    """Everything `_process_agent_message` mirrors to, as no-ops."""
-
-    def update_status(self, *a, **k): pass
-    def log(self, *a, **k): pass
-    def emit_agent_message(self, *a, **k): pass
-    def emit_message_complete(self, *a, **k): pass
-    def emit_stats(self, *a, **k): pass
-    def push_update(self, *a, **k): pass
-    def register_agent(self, *a, **k): pass
-
-
 @pytest.fixture()
 def quiet_run_module(monkeypatch, tmp_path):
     """Point the classic function's side channels at stubs: web mirror, the
@@ -135,9 +123,6 @@ def quiet_run_module(monkeypatch, tmp_path):
     import vaf.cli.cmd.run as run_mod
     import vaf.core.session as session_mod
     import vaf.core.speech as speech_mod
-
-    web = FakeWeb()
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
 
     saved = []
 
@@ -150,7 +135,7 @@ def quiet_run_module(monkeypatch, tmp_path):
     monkeypatch.setattr(speech_mod, "get_speech_manager",
                         lambda: SimpleNamespace(stop=lambda: None))
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
-    return SimpleNamespace(web=web, saved=saved)
+    return SimpleNamespace(saved=saved)
 
 
 def _make_bridge(agent, events):
@@ -630,10 +615,6 @@ import vaf.cli.cmd.run as rm
 import vaf.core.session as sm
 import vaf.core.speech as sp
 
-class W:
-    def resolve_gate(self, sid, d): return True
-    def __getattr__(self, n): return lambda *a, **k: None
-rm.get_web_interface = lambda: W()
 rm._check_subagent_results = lambda t, a: []
 sm.SessionManager = type("M", (), {"__init__": lambda s, *a, **k: None,
                                    "save": lambda s, x, **k: None,

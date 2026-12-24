@@ -1399,13 +1399,6 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     agent = _make_cli_agent(verbose=verbose)
 
     try:
-        from vaf.cli.cmd.run import get_web_interface
-        web = get_web_interface()
-        if web is not None:
-            web.register_agent(agent)
-    except Exception:
-        pass
-    try:
         session_mgr.state_registry = agent.state_registry
     except Exception:
         pass

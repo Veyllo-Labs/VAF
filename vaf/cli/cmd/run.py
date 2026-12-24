@@ -26,28 +26,6 @@ from vaf.core import agent_events
 import threading
 
 
-class _NullWebInterface:
-    """No-op stand-in when the optional [server] extra is not installed."""
-
-    def __getattr__(self, _name):
-        return lambda *a, **k: None
-
-
-def get_web_interface():
-    """Real WebUI bridge when fastapi is installed; silent no-op on a slim install.
-
-    Deliberately shadows vaf.harness.web_interface.get_web_interface and resolves it
-    at call time: web_interface imports fastapi at module level, which a slim
-    `pip install vaf` does not have. Chat telemetry must degrade to a no-op
-    there, never crash the CLI turn.
-    """
-    try:
-        from vaf.harness.web_interface import get_web_interface as _real
-    except ModuleNotFoundError:
-        return _NullWebInterface()
-    return _real()
-
-
 def _require_server_extra() -> None:
     """Friendly gate for slim installs, checked before any heavy startup of `--web`."""
     import importlib.util
@@ -1425,12 +1403,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None)
         agent = _make_cli_agent(verbose=verbose)
         global_agent = agent
         
-        # Register Agent with Web Interface for 2-way control
-        try:
-            get_web_interface().register_agent(agent)
-        except Exception:
-            pass
-        
         # Connect agent's state registry to session manager for automatic state sync
         if hasattr(agent, 'state_registry'):
             session_mgr.state_registry = agent.state_registry
@@ -2568,28 +2540,6 @@ def _process_agent_message(agent, user_input: str, tui, session, *, typed: str =
             # Simple instantiation is cheap
             mgr = SessionManager()
             mgr.save(session)
-            
-            # Notify Web UI about session list update (so the timestamp/preview
-            # updates). Through the ONE projection and to ONE account, because
-            # this row was hand-built and neither: it shipped id/title/date only,
-            # so every browser read messageCount as undefined - which the trash
-            # icon takes for "empty chat, delete it without asking" - and a room
-            # row arrived without the kind that keeps it out of the session
-            # loader. It was also a global broadcast of an unscoped listing, so
-            # one account's chat titles reached every connected browser.
-            try:
-                from vaf.core.config import get_local_admin_scope_id
-                from vaf.core.session import SESSION_LIST_LIMIT, session_list_payload
-                scope = str((getattr(session, "metadata", None) or {}).get("user_scope_id")
-                            or get_local_admin_scope_id() or "")
-                get_web_interface().push_update_to_user(scope, {
-                    "type": "session_list",
-                    "sessions": session_list_payload(
-                        mgr.list_ui(limit=SESSION_LIST_LIMIT, user_scope_id=scope)),
-                })
-            except Exception:
-                pass
-                
         except Exception:
             pass # Don't crash chat if save fails
         

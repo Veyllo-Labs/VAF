@@ -86,9 +86,11 @@ engine modules that still host a typer group are named in
 ``_ENGINE_TYPER_IMPORTS``: ``core/session.py`` (``vaf session``) and ``core/snapshot.py``
 (``vaf snapshot``).
 
-Named boundary: the CLI's own ``get_web_interface`` (``vaf/cli/cmd/run.py``) shadows the
-real one so a slim install degrades to a no-op; calls through it are not counted by (1). The
-engine cannot reach it without a ``vaf.cli`` import, which (2) counts.
+No terminal process has a web server since ``vaf run --web`` uses the service, so the terminal's
+calls into the web interface (its agent's registration, the session list) reached nobody and went:
+the first count is 12 in 9 files. ``vaf/cli`` keeps two imports, both for posting to the running
+service: the listener (``web_listener.py``) and the heartbeat's memory of a server that does not
+answer (``LOCAL_API_DOWN`` in ``run.py``, shared with the listener's posts).
 """
 import ast
 import functools
@@ -116,7 +118,7 @@ _WEB_CALLS = {
     "vaf/api/auth_routes.py": 2,
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
-    "vaf/cli/cmd/run.py": 2,
+    "vaf/cli/cmd/run.py": 1,        # the heartbeat's `_is_connect_failure`
     # 7, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
     # which this scan cannot count, and now builds each listener's instance by a counted call
     # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005); and its two starts
@@ -649,7 +651,7 @@ def test_the_baselines_only_shrink():
 
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
-    assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 9
+    assert sum(_WEB_CALLS.values()) <= 12 and len(_WEB_IMPORTERS) <= 9
     assert sum(_ENGINE_CLI_IMPORTS.values()) == 0
     assert sum(_ENGINE_TYPER_IMPORTS.values()) <= 2
 

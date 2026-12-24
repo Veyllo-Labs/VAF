@@ -54,7 +54,7 @@ Singleton pattern manager that:
 - `broadcast(message)`: Send message to all clients
 - `broadcast_to_session(session_id, message)`: Send only to connections subscribed to that session
 - `broadcast_to_user(user_id, message)`: Send only to connections for that user (e.g. session list refresh)
-- `push_update(data)`: Thread-safe update from CLI to Web UI
+- `push_update(data)`: Send to all clients from any thread of the server's process
 - `register_agent(agent)`: Link agent instance for control. Exactly ONE agent is linked (the headless runner's worker 1: the web server starts the runner through `_ensure_headless_agent_runner`, the tray's two starts included, and passes this method as the runner's `on_ready`, which only worker 1 calls), so this is a control channel, not a roster: anything that has to reach every agent in the process - re-applying a changed provider or API key, for one - must use `reload_all_api_backends()` from `vaf/core/agent.py` instead. Using this pointer for that is what left four of five chat workers on a replaced key until a restart.
 
 ### Frontend (Next.js)

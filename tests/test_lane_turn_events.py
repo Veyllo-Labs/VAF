@@ -23,7 +23,7 @@ import pytest
 import vaf.harness.web_interface as web_interface
 from test_agent_events_web_sink import ALICE, BOB, CHAT_A, CHAT_B, _take, web  # noqa: F401
 from test_proactive_bubbles_stand_alone import _emit_sites
-from test_tui_agent_bridge import FakeWeb, quiet_run_module  # noqa: F401  (fixture)
+from test_tui_agent_bridge import quiet_run_module  # noqa: F401  (fixture)
 from vaf.core import agent_events
 from vaf.core.agent_events import AgentEvent
 from vaf.core.session import SessionManager, TurnStatus
@@ -61,34 +61,17 @@ def _web_imports(tree) -> list:
     return out
 
 
-def _getter_calls(tree) -> set:
-    """The attribute names called on `get_web_interface()` or on a variable assigned from it."""
-    def is_getter(node):
-        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                and node.func.id == "get_web_interface")
-
-    instances = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                 and is_getter(node.value) for t in node.targets if isinstance(t, ast.Name)}
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            target = node.func.value
-            if is_getter(target) or (isinstance(target, ast.Name) and target.id in instances):
-                names.add(node.func.attr)
-    return names
-
-
 def test_the_lanes_call_no_web_module():
-    """The automation and thinking lanes import nothing of the web interface, and the terminal
-    calls its getter only for what moves later: the agent's registration and the session
-    list (its log lines are narration on the event port). MUTATION: put `get_web_interface().emit_stats(stats)` back into run.py,
-    or the web import back into thinking_mode.py - red."""
+    """The automation and thinking lanes import nothing of the web interface, and neither they
+    nor the terminal reach for its manager: what a browser shows of them goes out on the event
+    port. MUTATION: put `get_web_interface().emit_stats(stats)` back into run.py, or the web
+    import back into thinking_mode.py - red."""
     for path in (AUTOMATION_PY, THINKING_PY):
         tree = _tree(path)
         assert _web_imports(tree) == [], path.name
-        assert "get_web_interface" not in {n.id for n in ast.walk(tree)
+    for path in (AUTOMATION_PY, THINKING_PY, RUN_PY):
+        assert "get_web_interface" not in {n.id for n in ast.walk(_tree(path))
                                            if isinstance(n, ast.Name)}, path.name
-    assert _getter_calls(_tree(RUN_PY)) == {"register_agent", "push_update_to_user"}
 
 
 def _publishes(tree) -> list:

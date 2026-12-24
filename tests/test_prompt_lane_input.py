@@ -177,7 +177,6 @@ def modern_lane(monkeypatch, tmp_path):
                         types.SimpleNamespace(Thread=_NoThread, Event=threading.Event))
     monkeypatch.setattr(run_mod, "_check_and_install_git", lambda tui: True)
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: run_mod._NullWebInterface())
     monkeypatch.setattr(run_mod, "_make_cli_agent", lambda *a, **k: _FakeAgent(rec))
 
     import vaf.cli.cmd.settings as settings_mod

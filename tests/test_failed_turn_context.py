@@ -816,12 +816,6 @@ def test_the_cli_copy_of_an_answered_turn_reads_back_without_the_failure(
     import vaf.cli.cmd.run as run_mod
     import vaf.core.speech as speech_mod
     from vaf.core.session import SessionManager, model_text
-    web = SimpleNamespace(update_status=lambda *a, **k: None, log=lambda *a, **k: None,
-                          emit_agent_message=lambda *a, **k: None,
-                          emit_message_complete=lambda *a, **k: None,
-                          emit_stats=lambda *a, **k: None,
-                          push_update_to_user=lambda *a, **k: None)
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
     monkeypatch.setattr(speech_mod, "get_speech_manager", lambda: SimpleNamespace(stop=lambda: None))
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
     tui = SimpleNamespace(console=SimpleNamespace(print=lambda *a, **k: None),

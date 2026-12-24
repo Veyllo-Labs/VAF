@@ -554,16 +554,10 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
               # A frame pushed to a chat by hand.
               "_push_session_update")
 
-# The calls above that stay outside the web modules, per file, shrink-only, with their reason.
-# The terminal (run.py) publishes its turn; its turn-end block still pushes the session list
-# through its own getter, which moves with the sessions. The router's tool-selection line,
-# once the agent's one direct push to a chat, is narration now. The workflow panel, the
-# document panel and the learning cursor publish their frames; the headless runner has none
-# left, and the confirmation dialog reaches the web interface through the store's listener
-# (`vaf.add_confirmation_listener`).
-_WEB_CALL_ALLOWED = {
-    ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
-}
+# The calls above that stay outside the web modules, per file, shrink-only. None is left: the
+# terminal publishes its turn, and the session list it pushed went with the last web server in a
+# terminal process.
+_WEB_CALL_ALLOWED = {}
 
 
 def _engine_files():

@@ -378,8 +378,6 @@ def test_the_reply_stream_stays_off_a_drawing_panel(monkeypatch):
     monkeypatch.setattr(speech_mod, "get_speech_manager",
                         lambda: SimpleNamespace(stop=lambda: None))
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: SimpleNamespace(
-        push_update_to_user=lambda *a, **k: None))
     monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: SimpleNamespace(
         save=lambda *a, **k: None, list=lambda *a, **k: [], list_ui=lambda **k: []))
     mirrored = []
@@ -415,8 +413,6 @@ def test_reasoning_that_ended_while_a_panel_drew_does_not_dim_the_answer(monkeyp
     monkeypatch.setattr(speech_mod, "get_speech_manager",
                         lambda: SimpleNamespace(stop=lambda: None))
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: SimpleNamespace(
-        push_update_to_user=lambda *a, **k: None))
     monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: SimpleNamespace(
         save=lambda *a, **k: None, list=lambda *a, **k: [], list_ui=lambda **k: []))
     monkeypatch.setattr(agent_events, "_listeners", ())
@@ -678,8 +674,6 @@ def test_a_terminal_turn_narrates_nothing_of_the_input(heard, monkeypatch, fail)
     monkeypatch.setattr(speech_mod, "get_speech_manager",
                         lambda: SimpleNamespace(stop=lambda: None))
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: SimpleNamespace(
-        push_update_to_user=lambda *a, **k: None))
     monkeypatch.setattr("vaf.core.session.SessionManager", lambda *a, **k: SimpleNamespace(
         save=lambda *a, **k: None, list_ui=lambda **k: []))
     tui = SimpleNamespace(console=SimpleNamespace(print=lambda *a, **k: None),

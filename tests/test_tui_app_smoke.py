@@ -66,11 +66,6 @@ class _FakeAgent:
         pass
 
 
-class _FakeWeb:
-    def __getattr__(self, name):          # every emit/log the classic path mirrors to
-        return lambda *a, **k: None
-
-
 def _ask(bridge, event):
     """A question the way the engine asks it: opened on the framework's store of open
     questions for the agent's chat, then announced to the sink with its id."""
@@ -85,8 +80,6 @@ def smoke_app(monkeypatch, tmp_path):
     import vaf.core.session as session_mod
     import vaf.core.speech as speech_mod
 
-    web = _FakeWeb()
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
     monkeypatch.setattr(session_mod, "SessionManager",
                         type("M", (), {"__init__": lambda self, *a, **k: None,
@@ -114,7 +107,7 @@ def smoke_app(monkeypatch, tmp_path):
     bridge = AgentBridge(_FakeAgent(), _FakeSession(), None, events)
     app = VafApp(bridge, theme_key="vaf")
     events.bind(app)
-    yield SimpleNamespace(app=app, bridge=bridge, web=web, resolved=resolved)
+    yield SimpleNamespace(app=app, bridge=bridge, resolved=resolved)
     confirmation_store.remove_confirmation_listener(_heard)
     confirmation_store.cancel_gate("sess-smoke-1")
 

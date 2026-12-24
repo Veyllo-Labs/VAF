@@ -96,8 +96,6 @@ def boot_env(monkeypatch):
     import vaf.core.subagent_ipc as ipc_mod
 
     agent = BootAgent()
-    web = SimpleNamespace(registered=[],
-                          register_agent=lambda a: web.registered.append(a))
     ipc_calls = []
 
     StubMgr.instances = []
@@ -113,7 +111,6 @@ def boot_env(monkeypatch):
     monkeypatch.setattr(run_mod, "_quiet_cli_http_logs", lambda: None)
     monkeypatch.setattr(run_mod, "_warmup_model",
                         lambda tui: ipc_calls.append("warmup"))
-    monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
     monkeypatch.setattr(ipc_mod, "set_current_session_id",
                         lambda sid: ipc_calls.append(("set_sid", sid)))
     monkeypatch.setattr(ipc_mod, "cleanup_other_sessions",
@@ -147,7 +144,7 @@ def boot_env(monkeypatch):
     heartbeats = []
     monkeypatch.setattr(run_mod, "requests", SimpleNamespace(
         post=lambda url, **kwargs: heartbeats.append(url)))
-    yield SimpleNamespace(agent=agent, web=web, ipc=ipc_calls,
+    yield SimpleNamespace(agent=agent, ipc=ipc_calls,
                           langid=langid_calls, stack=stack_calls, heartbeats=heartbeats)
     # Every booted bridge is shut down by its test, and its heartbeat must end with
     # it: a thread left behind posted every five seconds for the rest of the run.
@@ -177,8 +174,7 @@ def test_boot_wires_every_seam_in_the_classic_order(boot_env):
     assert "cleanup_others" in boot_env.ipc
     assert mgr.cleaned == ["new-sess-1"]
 
-    # Web + state registry handshake.
-    assert boot_env.web.registered == [agent]
+    # State registry handshake.
     assert mgr.state_registry == "REGISTRY-SENTINEL"
 
     # No session-tracking swap: `_register_session` draws a fresh id and never took the

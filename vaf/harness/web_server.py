@@ -140,9 +140,8 @@ from vaf.auth.middleware import (  # noqa: E402
 )
 
 # The sidebar list's limit and its ONE projection both live with the store that
-# answers them (vaf/core/session.py), so a surface that is not the web server -
-# the classic CLI pushes this list too - can build the same rows without
-# importing the web application.
+# answers them (vaf/core/session.py), so a surface that is not the web server can
+# build the same rows without importing the web application.
 from vaf.core.session import (SESSION_LIST_LIMIT, first_conversation_id,  # noqa: E402
                               session_list_payload)
 

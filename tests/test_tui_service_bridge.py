@@ -487,7 +487,7 @@ _IMPLEMENTED = {
     "agent", "answer_gate", "apply_provider_change", "begin_stopping", "busy", "cancel_listen",
     "clear_conversation",
     "delete_session", "describe_session", "drain_tick", "export_session", "farewell",
-    "history", "listen_voice", "load_session", "new_session", "on_console_event",
+    "history", "list_sessions", "listen_voice", "load_session", "new_session", "on_console_event",
     "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
     "repair_stack",
     "request_session_list", "request_transcript_replay", "save_service_setting", "session",
@@ -592,12 +592,14 @@ def attached_app(boot, monkeypatch):
     return SimpleNamespace(app=app, bridge=bridge, declared=declared, service=boot.service)
 
 
-def _run(app, drive, size=(110, 32)):
+def _run(app, drive, size=(110, 32), limit=300):
+    """`drive(pilot)` on the running app, at most `limit` seconds: an app that ended hangs a drive
+    that waits for it."""
     import asyncio
 
     async def _go():
         async with app.run_test(size=size) as pilot:
-            await drive(pilot)
+            await asyncio.wait_for(drive(pilot), limit)
     asyncio.run(_go())
 
 

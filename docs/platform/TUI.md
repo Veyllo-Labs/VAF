@@ -182,9 +182,14 @@ Either way there is no second turn implementation:
   The window keeps the chat and the id of the question it shows, and an answer names
   those (`GateScreen.question`). A second question gets a window above the first one, so
   none is swallowed. A question decided elsewhere closes its own window and no other.
-  Only a key pressed in the window answers. No key counts until none was pressed for half
-  a second while the window stood there, and the window says so: a person who was typing a
-  message when it opened has not read it.
+  Only a key pressed in the window answers, and only once the window has stood there for
+  about a second without a key while the app kept up (`GateScreen._beat`): a person who was
+  typing a message when it opened has not read it, and a held key repeats sooner than that.
+  Until then the row with the keys is dim, and a key pressed too early says so. What counts
+  is when the key was pressed, not when the app got to it. A busy app starts the second
+  anew ten times at most, so a slow machine cannot refuse every key for good. Quitting
+  (Ctrl+Q) works at any time. A key and a decision from elsewhere in the same moment: the
+  decision holds, and the key is not sent.
 
 ### Idle cost: only the cells that change are drawn
 
@@ -448,7 +453,7 @@ never taken for a later new chat (an empty chat opened late was once taken for o
 for removal as untouched).
 
 A confirmation belongs to its chat: when another chat opens, the window closes without an answer
-and a line says that the question waits there. It comes back when that chat is opened again, as
+and a line names the chat the question waits in. It comes back when that chat is opened again, as
 long as its turn waits (up to 5 minutes, then the call is cancelled).
 
 The chat on screen is always the one the service sends this terminal: a chat opened, a new chat

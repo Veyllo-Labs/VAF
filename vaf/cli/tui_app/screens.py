@@ -19,6 +19,7 @@ pretending.
 import logging
 import os
 import re
+import sys
 import time
 from contextlib import contextmanager
 
@@ -52,9 +53,14 @@ def fit_line(text, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-# How long no key was pressed before one answers a confirmation (`GateScreen`), in seconds.
-GATE_QUIET_S = 0.5
-GATE_TOO_SOON = "That key came while the question was opening. Read it, then press the key again."
+# When a key answers a confirmation (`GateScreen`), in seconds: after a pause without one, longer
+# than a held key takes to repeat. Beats count the pause. After a gap this long between two of them
+# the app was busy and the window may not have been on the screen, so the pause starts anew; that
+# many times at most, or a slow machine would refuse every key for good.
+GATE_PAUSE_S, GATE_BEAT_S, GATE_GAP_S, GATE_GAPS = 1.0, 0.1, 0.25, 10
+GATE_TOO_SOON = "Too early. Read the question; a key counts as soon as the row above is bright."
+# The clock of an event's `time` (textual/_time.py).
+_event_clock = time.perf_counter if sys.platform == "win32" else time.monotonic
 
 
 class GateScreen(ModalScreen[str]):
@@ -77,8 +83,17 @@ class GateScreen(ModalScreen[str]):
     `question`, the chat and the id of the question shown, stays with the window: an answer
     names those and nothing the bridge learned since. Only a key pressed here answers. A window
     taken down (`take_down`) answers nothing: the question was decided elsewhere, or its chat
-    left the screen. A key counts once no other was pressed for GATE_QUIET_S while the window
-    stood there: a person who was typing a message when it opened has not read it.
+    left the screen.
+
+    A person who is typing a message when the window opens has not read it. So the window arms
+    itself (`_arm`) once it stood there for GATE_PAUSE_S without a key while the app kept up; until
+    then the row with the keys is dim. A key counts only when it was pressed after that, by its own
+    time, since one pressed while the app was busy is handled later. Every key starts the pause
+    again.
+    """
+
+    DEFAULT_CSS = """
+    GateScreen .-waiting { text-opacity: 40%; }
     """
 
     BINDINGS = [
@@ -94,9 +109,14 @@ class GateScreen(ModalScreen[str]):
         super().__init__()
         self.question = question
         self._over = False
-        # When the last key came (or the window did), None until it is painted.
-        self._quiet_since = None
-        self._too_soon = True
+        self._armed_at = None           # since when a key counts, None while none does
+        self._counts = False            # whether the key being handled does
+        self._since = self._beat_at = _event_clock()
+        self._beats, self._gaps = None, 0
+        # Held here: a beat can still come while the window is being taken apart.
+        self._keys = Static(id="gate-keys", classes="modal-keys -waiting")
+        self._hint = Static(f"[$warning]{GATE_TOO_SOON}[/]", id="gate-too-soon")
+        self._hint.display = False
         self._tool = tool
         self._reason = reason
         self._preview = preview
@@ -127,10 +147,9 @@ class GateScreen(ModalScreen[str]):
                 keys += ("[$text][bold]t[/bold][/] [$vaf-muted]for this chat[/]   "
                          f"[$text][bold]a[/bold][/] [$vaf-muted]{always}[/]   ")
             keys += "[$text][bold]esc[/bold][/] [$vaf-muted]cancel[/]"
-            yield Static(keys, classes="modal-keys")
-            hint = Static(f"[$warning]{GATE_TOO_SOON}[/]", id="gate-too-soon")
-            hint.display = False
-            yield hint
+            self._keys.update(keys)
+            yield self._keys
+            yield self._hint
 
     @property
     def tool(self) -> str:
@@ -138,35 +157,59 @@ class GateScreen(ModalScreen[str]):
 
     def take_down(self) -> None:
         """Close without an answer: now, or once nothing stands above this window."""
+        self._close(None)
+
+    def _close(self, word) -> None:
+        """The one way out. `dismiss` pops the window on top, whichever that is, so it is asked for
+        this one only: closed already, or below another one, there is nothing to do (yet)."""
         self._over = True
-        if self.app.screen is self:         # `dismiss` closes the window on top
-            self.dismiss(None)
+        if self.app.screen is self:
+            self.dismiss(word)
 
     def on_screen_resume(self) -> None:
-        # Opened, or what stood above it is gone.
+        # Opened, or what stood above it is gone. It can be closed again by now.
         if self._over:
-            self.dismiss(None)
+            self._close(None)
             return
-        self._quiet_since = None
-        self.call_after_refresh(self._painted)
+        self._gaps = 0
+        self._pause()
 
-    def _painted(self) -> None:
-        self._quiet_since = time.monotonic()
+    def _pause(self) -> None:
+        """No key counts from here on, until the pause has passed."""
+        self._armed_at = None
+        self._since = self._beat_at = _event_clock()
+        if self._beats is not None:
+            self._beats.stop()
+        self._beats = self.set_interval(GATE_BEAT_S, self._beat)
+        self._keys.add_class("-waiting")
 
-    def on_key(self, _event) -> None:
+    def _beat(self) -> None:
+        now = _event_clock()
+        gap, self._beat_at = now - self._beat_at, now
+        if gap > GATE_GAP_S and self._gaps < GATE_GAPS:
+            self._gaps += 1
+            self._since = now
+        elif now - self._since >= GATE_PAUSE_S:
+            self._arm()
+
+    def _arm(self) -> None:
+        self._beats.stop()
+        self._armed_at = _event_clock()
+        self._keys.remove_class("-waiting")
+
+    def on_key(self, event) -> None:
         # Before the key's action: the bindings are asked once the key has bubbled up.
-        now, since = time.monotonic(), self._quiet_since
-        self._too_soon = since is None or now - since < GATE_QUIET_S
-        if since is not None:
-            self._quiet_since = now
+        self._counts = self._armed_at is not None and event.time > self._armed_at
+        if not self._over:
+            self._pause()
 
     def action_answer(self, result: str) -> None:
         if self._over or (not self._offer_standing and result in ("chat", "always")):
             return                  # over, or not offered here: the key does nothing
-        if self._too_soon:
-            self.query_one("#gate-too-soon", Static).display = True
-            return
-        self.dismiss(result)
+        if self._counts:
+            self._close(result)
+        else:
+            self._hint.display = True
 
 
 class VoiceScreen(ModalScreen[str]):

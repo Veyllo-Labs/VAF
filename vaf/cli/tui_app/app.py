@@ -864,8 +864,10 @@ class VafApp(App):
         self._gates.append(screen)
 
         def _answered(word) -> None:
-            if word is None:
-                return                  # taken down: only a key of the person's answers
+            # Not listed any more: taken down. That can also happen between the person's key and
+            # this call; the other decision holds then, and is the one the note names.
+            if screen not in self._gates:
+                return
             self._gates.remove(screen)
             self._bridge.answer_gate(word, question)
             self.add_system_note(f"gate: {word}")
@@ -891,8 +893,11 @@ class VafApp(App):
         Its turn goes on waiting, and the service asks again when that chat is opened."""
         shown = str(self._bridge.session.id)
         for gate in self._take_gates_down(lambda gate: gate.question[0] != shown):
-            self.add_system_note(f"The question about {gate.tool} waits in the chat you left, up "
-                                 "to 5 minutes. Open that chat to answer it.")
+            title = next((str(row.get("name") or "") for row in self._bridge.list_sessions()
+                          if str(row.get("id")) == gate.question[0]), "")
+            where = f'chat "{fit_line(title, 40)}"' if title else "the chat you left"
+            self.add_system_note(f"The question about {gate.tool} waits in {where}, up to 5 "
+                                 "minutes. Open that chat to answer it.")
 
     # actions ------------------------------------------------------------------------
     def action_palette(self) -> None:

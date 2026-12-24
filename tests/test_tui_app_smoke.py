@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from attach_harness import press
+from attach_harness import arm, press
 from vaf.cli.tui_app.agent_bridge import AgentBridge
 from vaf.cli.tui_app.app import TuiEvents, VafApp
 from vaf.cli.tui_app.screens import GateScreen, PaletteScreen, SettingsScreen
@@ -1552,7 +1552,8 @@ def test_a_forced_question_offers_only_once_and_cancel(smoke_app):
                           "always_trusts_folder": False})
             assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
             assert app.screen._offer_standing is False and app.screen._trusts_folder is False
-            await press(pilot, "a")
+            await arm(pilot)
+            await pilot.press("a")
             await pilot.pause()
             assert isinstance(app.screen, GateScreen), "'always' answered a forced question"
             assert not resolved

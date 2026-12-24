@@ -143,18 +143,21 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   terminal. Switching the engine or the local model file, `/context` and `/restore` are not
   available while attached. Scripts and pipes, `--web`, `--classic` and the `tui_mode` values
   `modern` and `classic` work as before.
-  - It connects again by itself after `vaf restart`, `vaf update` or a lost connection, in the
-    same chat. What you type meanwhile stays in the input box; a message that was cut off is
-    named, and VAF does not send it again by itself. A terminal that was open for more than 12
-    hours has to be restarted then with its own `restart` command, which asks for the password
+  - After `vaf restart`, `vaf update` or a lost connection the attached terminal connects again by
+    itself, in the same chat. What you type meanwhile stays in the input box; a message that was
+    cut off is named, and VAF does not send it again by itself. A terminal that has been open for
+    more than 12 hours does not connect again: type `restart` in it, which asks for the password
     and opens the same chat.
-  - It switches the provider, the model and API keys, and the running service uses them from the
-    next message on. It asks before a switch to the local model starts a download. The context
-    limit, server persistence and the input language also take effect there at once.
-  - It works in the folder it was started in, like a terminal with its own agent: relative paths,
-    commands, the coder and the project's `VAF.md`. The confirmation, in the terminal and in the
-    browser, names the folder that "always" trusts. A timer or a sub-agent's summary has no such
-    folder. Restart VAF once after the update.
+  - A confirmation in the attached terminal belongs to its chat: when you open another chat, the
+    question closes and comes back with the chat it was asked in.
+  - The attached terminal switches the provider, the model and API keys, and the running service
+    uses them from the next message on. It asks before a switch to the local model starts a
+    download. The context limit, server persistence and the input language also take effect there
+    at once.
+  - The attached terminal works in the folder it was started in, like a terminal with its own
+    agent: relative paths, commands, the coder and the project's `VAF.md`. The confirmation, in
+    the terminal and in the browser, names the folder that "always" trusts. A timer or a
+    sub-agent's summary has no such folder. Restart VAF once after the update.
 - The coder now works in the folder you start VAF in whenever it can write there, also without
   git or another project file, and no longer picks a project folder it cannot write to. When
   you ask for a new website or project, in English or German, it makes a folder of its own.
@@ -750,10 +753,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
-- An answer to a confirmation in the terminal app always belongs to the question on the screen.
-  Before, "y" could allow a command of another chat that was never shown, when that chat was
-  opened while a question stood there. The question of a chat you leave now closes and comes back
-  with that chat, and keys you were already typing when a question opens answer nothing.
+- A letter you were typing when a confirmation opened in the terminal app could answer it. A key
+  now counts only once the question has been on the screen for about a second without one; until
+  then the row with the keys is dim.
 - VAF reads `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` (on Windows `LOCALAPPDATA` and
   `APPDATA`) only when they name a folder by its full path. An empty or relative value counts as
   not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to

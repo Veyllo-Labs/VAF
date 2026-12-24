@@ -341,14 +341,24 @@ class FakeService:
         return [f["type"] for f in self.sent]
 
 
-async def press(pilot, key: str) -> None:
-    """Press `key` on the confirmation on screen, some time after it was painted."""
+async def arm(pilot) -> None:
+    """The confirmation on screen has stood there long enough."""
     gate = pilot.app.screen
     await pilot.pause()                     # what stood above it may have gone just now
-    while gate._quiet_since is None:
-        await pilot.pause()
-    gate._quiet_since -= 60
-    await pilot.press(key)
+    gate._arm()
+
+
+async def press(pilot, key: str) -> None:
+    """Answer the confirmation on screen with `key`, as somebody who has read it."""
+    gate = pilot.app.screen
+    for _ in range(100):
+        if pilot.app._exception is not None:
+            raise AssertionError("the app has ended") from pilot.app._exception
+        if gate._over or pilot.app.screen is not gate:
+            return
+        await arm(pilot)
+        await pilot.press(key)
+    raise AssertionError(f"{key} does not answer {gate.question}")
 
 
 class Recorder:

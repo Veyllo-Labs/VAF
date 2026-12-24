@@ -1599,6 +1599,28 @@ def test_wait_for_window_sees_the_window(monkeypatch):
     assert desktop_window.wait_for_window(0.05) is True
 
 
+#: Bounds a hang in these listener tests, never a measurement: an answer that arrives ends the
+#: wait, so a runner that pauses for seconds changes nothing.
+_HANG_S = 60.0
+
+
+def _read_whole_request(conn) -> None:
+    """Everything the peer sent before it waits for the answer: one TLS record (a greeting) or
+    an HTTP head. A listener that closes a connection with unread bytes resets it, and the
+    peer can then lose an answer that was already on its way."""
+    got = b""
+    while True:
+        if got[:1] == b"\x16":
+            if len(got) >= 5 and len(got) >= 5 + int.from_bytes(got[3:5], "big"):
+                return
+        elif b"\r\n\r\n" in got:
+            return
+        chunk = conn.recv(65536)
+        if not chunk:
+            return
+        got += chunk
+
+
 def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
     """The printed scheme is the one the listener speaks: TLS when it presents a certificate
     (verification stays on: a refused certificate still is TLS), HTTP only on a real HTTP
@@ -1628,15 +1650,15 @@ def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption()))
 
-    def _listener(kind):
+    def _listener(kind, connections):
         """A listener on a free port: "tls" completes handshakes with its own certificate,
         "http" answers HTTP, "other" answers with something that is not HTTP (an SSH banner),
-        "silent" accepts and says nothing. Its accept loop ends on its
-        own (a timeout), so the thread never outlives the test."""
+        "silent" accepts and says nothing. It takes as many connections as the question
+        makes, so its thread ends with the last one."""
         server = socket.socket()
         server.bind(("127.0.0.1", 0))
         server.listen(4)
-        server.settimeout(1.0)
+        server.settimeout(_HANG_S)
         context = None
         if kind == "tls":
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -1644,19 +1666,20 @@ def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
         held = []
 
         def _serve():
-            while True:
+            for _ in range(connections):
                 try:
                     conn, _addr = server.accept()
                 except OSError:
                     return
                 try:
-                    conn.settimeout(2.0)
+                    conn.settimeout(_HANG_S)
                     if kind == "tls":
                         conn = context.wrap_socket(conn, server_side=True)
                     elif kind == "http":
-                        conn.recv(200)
+                        _read_whole_request(conn)
                         conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
                     elif kind == "other":
+                        _read_whole_request(conn)
                         conn.sendall(b"SSH-2.0-OpenSSH_9.0\r\n")
                     else:
                         held.append(conn)
@@ -1668,12 +1691,16 @@ def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
         thread.start()
         return server, thread, held
 
-    for kind, expected in (("tls", "https"), ("http", "http"), ("other", None), ("silent", None)):
-        server, thread, held = _listener(kind)
+    # Only the silent listener is waited out. TLS is asked first; HTTP only after an answer that
+    # is not TLS.
+    for kind, connections, expected, timeout in (
+            ("tls", 1, "https", _HANG_S), ("http", 2, "http", _HANG_S),
+            ("other", 2, None, _HANG_S), ("silent", 1, None, 0.5)):
+        server, thread, held = _listener(kind, connections)
         try:
-            assert run_mod._served_scheme(server.getsockname()[1], timeout=0.5) == expected, kind
+            assert run_mod._served_scheme(server.getsockname()[1], timeout=timeout) == expected, kind
         finally:
-            thread.join(5)
+            thread.join(_HANG_S)
             assert not thread.is_alive(), kind
             server.close()
             for conn in held:
@@ -1692,7 +1719,8 @@ def test_vaf_run_web_reads_an_http_answer_that_arrives_in_pieces(monkeypatch):
     """A read returns what has arrived, so a real HTTP answer can come as `HT` and then the
     rest. The listener answers in two writes, and this test's connections hand over at most
     two bytes per read (what a short read looks like, every time, not only when the timing
-    happens to split it). MUTATION: compare the first read alone with `HTTP/` - red."""
+    happens to split it). No step is timed: the listener reads each request whole and serves
+    the two connections the question makes. MUTATION: compare the first read alone with `HTTP/` - red."""
     import socket
     import threading
 
@@ -1700,18 +1728,18 @@ def test_vaf_run_web_reads_an_http_answer_that_arrives_in_pieces(monkeypatch):
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(4)
-    server.settimeout(1.0)
+    server.settimeout(_HANG_S)
     port = server.getsockname()[1]
 
     def _serve():
-        while True:
+        for _ in range(2):
             try:
                 conn, _addr = server.accept()
             except OSError:
                 return
             try:
-                conn.settimeout(2.0)
-                conn.recv(200)
+                conn.settimeout(_HANG_S)
+                _read_whole_request(conn)
                 conn.sendall(b"HT")
                 conn.sendall(b"TP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
             except OSError:
@@ -1736,9 +1764,9 @@ def test_vaf_run_web_reads_an_http_answer_that_arrives_in_pieces(monkeypatch):
         return trickle
     monkeypatch.setattr(socket, "create_connection", _connect)
     try:
-        assert run_mod._served_scheme(port, timeout=0.5) == "http"
+        assert run_mod._served_scheme(port, timeout=_HANG_S) == "http"
     finally:
-        thread.join(5)
+        thread.join(_HANG_S)
         assert not thread.is_alive()
         server.close()
 

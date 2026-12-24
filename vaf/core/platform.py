@@ -65,6 +65,24 @@ def scrub_inherited_subagent_env() -> None:
 # PLATFORM DETECTION
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def env_folder(*names: str) -> Optional[str]:
+    """The first of these environment variables that names a folder by a full path, or None.
+
+    An empty value counts as not set, and so does a relative one, as the XDG base directory
+    rules say: both would put VAF's folder into whatever folder the process works in."""
+    for name in names:
+        value = os.environ.get(name, "")
+        if fixed_path(value):
+            return value
+    return None
+
+
+def ignored_env_folders() -> list:
+    """The folder variables that are set and do not count, because they hold no full path."""
+    return [name for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPDATA",
+                              "LOCALAPPDATA") if name in os.environ and not env_folder(name)]
+
+
 class Platform:
     """Cross-platform utilities and detection."""
     
@@ -342,21 +360,19 @@ class Platform:
         - Linux: ~/.config/vaf
         """
         if Platform.is_windows():
-            base = os.environ.get("APPDATA", str(Path.home()))
-            return Path(base) / "vaf"
+            return Path(env_folder("APPDATA") or Path.home()) / "vaf"
         elif Platform.is_macos():
             # An explicitly SET XDG variable wins on macOS too (the common
             # cross-platform convention). It is the only isolation seam this
             # platform has: everything else here derives from HOME alone, so
             # a test run without a throwaway HOME wrote synthetic rows into
             # the REAL ~/Library store. Unset -> native default, unchanged.
-            xdg_config = os.environ.get("XDG_CONFIG_HOME")
+            xdg_config = env_folder("XDG_CONFIG_HOME")
             if xdg_config:
                 return Path(xdg_config) / "vaf"
             return Path.home() / "Library" / "Application Support" / "vaf"
         else:
-            xdg_config = os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))
-            return Path(xdg_config) / "vaf"
+            return Path(env_folder("XDG_CONFIG_HOME") or Path.home() / ".config") / "vaf"
     
     @staticmethod
     def data_dir() -> Path:
@@ -367,17 +383,15 @@ class Platform:
         - Linux: ~/.local/share/vaf
         """
         if Platform.is_windows():
-            base = os.environ.get("LOCALAPPDATA", os.environ.get("APPDATA", str(Path.home())))
-            return Path(base) / "vaf"
+            return Path(env_folder("LOCALAPPDATA", "APPDATA") or Path.home()) / "vaf"
         elif Platform.is_macos():
             # SET XDG wins on macOS too - see config_dir for why.
-            xdg_data = os.environ.get("XDG_DATA_HOME")
+            xdg_data = env_folder("XDG_DATA_HOME")
             if xdg_data:
                 return Path(xdg_data) / "vaf"
             return Path.home() / "Library" / "Application Support" / "vaf"
         else:
-            xdg_data = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
-            return Path(xdg_data) / "vaf"
+            return Path(env_folder("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "vaf"
     
     @staticmethod
     def cache_dir() -> Path:
@@ -388,17 +402,15 @@ class Platform:
         - Linux: ~/.cache/vaf
         """
         if Platform.is_windows():
-            base = os.environ.get("LOCALAPPDATA", os.environ.get("APPDATA", str(Path.home())))
-            return Path(base) / "vaf" / "cache"
+            return Path(env_folder("LOCALAPPDATA", "APPDATA") or Path.home()) / "vaf" / "cache"
         elif Platform.is_macos():
             # SET XDG wins on macOS too - see config_dir for why.
-            xdg_cache = os.environ.get("XDG_CACHE_HOME")
+            xdg_cache = env_folder("XDG_CACHE_HOME")
             if xdg_cache:
                 return Path(xdg_cache) / "vaf"
             return Path.home() / "Library" / "Caches" / "vaf"
         else:
-            xdg_cache = os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))
-            return Path(xdg_cache) / "vaf"
+            return Path(env_folder("XDG_CACHE_HOME") or Path.home() / ".cache") / "vaf"
     
     @staticmethod
     def vaf_dir() -> Path:
@@ -467,8 +479,7 @@ class Platform:
         try:
             cmd_args = Platform._tray_command_args()
             if Platform.is_windows():
-                base = os.environ.get("APPDATA", str(Path.home()))
-                startup_dir = Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+                startup_dir = Path(env_folder("APPDATA") or Path.home()) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
                 startup_dir.mkdir(parents=True, exist_ok=True)
                 entry_path = startup_dir / "VAF Tray.cmd"
                 if enable:
@@ -512,7 +523,7 @@ class Platform:
                 return True
 
             if Platform.is_linux():
-                config_dir = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+                config_dir = Path(env_folder("XDG_CONFIG_HOME") or Path.home() / ".config")
                 autostart_dir = config_dir / "autostart"
                 autostart_dir.mkdir(parents=True, exist_ok=True)
                 entry_path = autostart_dir / "vaf-tray.desktop"

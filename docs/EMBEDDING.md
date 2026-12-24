@@ -924,7 +924,8 @@ instead of disabling the gate:
   explicitly set `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_CACHE_HOME` wins on
   macOS too, which is how a test harness isolates the store there,
   Windows `%APPDATA%/vaf/`; the local admin, and a call without a scope, is
-  `default.json`) - across all projects, not per project.
+  `default.json`) - across all projects, not per project. On every system such a
+  variable counts only when it holds a full path.
 - `vaf.list_standing_grants(user_scope_id)` reads them back
   (`{"tools": {name: {"always", "chats"}}, "dirs": [...]}`, chat grants of this
   process included) and `vaf.revoke_standing_grants(user_scope_id, tools=...,

@@ -129,7 +129,7 @@ def test_the_folders_are_the_ones_the_installers_write():
     assert 'NODE_DIR="$HOME/.vaf/node"' in install_sh
     assert 'Platform.vaf_dir() / "node" / "bin"' in module
     assert 'Join-Path $env:LOCALAPPDATA "Veyllo\\node"' in install_ps1
-    assert '"LOCALAPPDATA", "")) / "Veyllo" / "node"' in module
+    assert 'env_folder("LOCALAPPDATA")' in module and '/ "Veyllo" / "node"' in module
 
 
 _BARE_LOOKUP = re.compile(r"""(?:shutil|Platform)\.which\(\s*["'](?:node|npm|npx)["']""")

@@ -27,7 +27,7 @@ def test_falls_back_to_bundled_mingit_when_not_on_path(monkeypatch, tmp_path):
     monkeypatch.setattr(g.Platform, "which", lambda name: None)
     monkeypatch.setattr(g.os, "name", "nt")
     local = tmp_path
-    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(g, "env_folder", lambda name: str(local) if name == "LOCALAPPDATA" else None)
     mingit = local / "Veyllo" / "git" / "cmd" / "git.exe"
     mingit.parent.mkdir(parents=True)
     mingit.write_text("")

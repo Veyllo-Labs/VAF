@@ -10,6 +10,8 @@ from pathlib import Path
 from collections import defaultdict
 from typing import Dict, Optional, List
 
+from vaf.core.platform import env_folder
+
 class FilesystemMap:
     """OS-agnostic filesystem index for intelligent navigation."""
     
@@ -37,7 +39,7 @@ class FilesystemMap:
                 'pictures': self.home / 'Pictures',
                 'videos': self.home / 'Videos',
                 'music': self.home / 'Music',
-                'appdata': Path(os.getenv('APPDATA', self.home / 'AppData' / 'Roaming')),
+                'appdata': Path(env_folder('APPDATA') or self.home / 'AppData' / 'Roaming'),
                 'temp': Path(os.getenv('TEMP', 'C:\\Windows\\Temp')),
                 'public': Path(os.getenv('PUBLIC', 'C:\\Users\\Public')),
             }
@@ -57,8 +59,8 @@ class FilesystemMap:
             
         else:  # Linux (and other Unix-like)
             # XDG Base Directory Specification
-            xdg_config = os.getenv('XDG_CONFIG_HOME', self.home / '.config')
-            xdg_data = os.getenv('XDG_DATA_HOME', self.home / '.local' / 'share')
+            xdg_config = env_folder('XDG_CONFIG_HOME') or self.home / '.config'
+            xdg_data = env_folder('XDG_DATA_HOME') or self.home / '.local' / 'share'
             
             locations = {
                 'desktop': self.home / 'Desktop',

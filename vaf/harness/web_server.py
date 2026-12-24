@@ -2487,6 +2487,10 @@ async def _wait_for_chat_repair() -> None:
 
 async def _start_process_services() -> None:
     """The process's background services, started by the services instance only."""
+    from vaf.core.platform import Platform, ignored_env_folders
+    for name in ignored_env_folders():
+        log("WebServer", f"{name} holds no full path and is ignored; VAF's data folder is "
+                         f"{Platform.data_dir()}, its settings folder {Platform.config_dir()}")
     # VAF's own web interface, built once when its folder is missing (a fresh checkout, right
     # after `vaf update`); pages show the startup splash until it is there.
     try:

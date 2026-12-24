@@ -685,6 +685,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- VAF reads `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` (on Windows `LOCALAPPDATA` and
+  `APPDATA`) only when they name a folder by its full path. An empty or relative value counts as
+  not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to
+  a relative path, set it to the full path of the folder VAF used until now; the log of the start
+  names a variable that is ignored.
 - VAF hands a sub-agent or a background workflow its task privately instead of on the command
   line, so nobody else on the machine can read it there, and a task with several lines or
   special characters arrives complete on Windows. The folder it works in may have any

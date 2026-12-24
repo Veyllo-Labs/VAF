@@ -45,6 +45,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from vaf.core.python_start import fixed_path
+
 logger = logging.getLogger(__name__)
 
 COMPOSE_FILENAME = "docker-compose.memory.yml"
@@ -178,7 +180,7 @@ def resolve_docker_exe() -> str:
             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Rancher Desktop", "resources", "resources", "win32", "bin", "docker.exe"),
             os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Rancher Desktop", "resources", "resources", "win32", "bin", "docker.exe"),
         ):
-            if c and os.path.exists(c):
+            if fixed_path(c) and os.path.exists(c):     # a variable can be missing
                 return c
     return "docker"  # last resort: subprocess raises FileNotFoundError if truly absent
 
@@ -312,7 +314,7 @@ def attempt_docker_daemon_start(log: Optional[Callable[[str], None]] = None) -> 
                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Docker", "Docker Desktop.exe"),
             ]
             for _exe in _candidates:
-                if _exe and os.path.exists(_exe):
+                if fixed_path(_exe) and os.path.exists(_exe):
                     _say(log, f"Starting container runtime: {os.path.basename(_exe)}...")
                     subprocess.Popen([_exe], start_new_session=True, creationflags=_cf)
                     _launched = True

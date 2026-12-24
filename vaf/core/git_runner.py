@@ -137,7 +137,7 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from vaf.core.platform import Platform
+from vaf.core.platform import Platform, env_folder
 _GIT_EXE: Optional[str] = None
 
 
@@ -155,7 +155,7 @@ def resolve_git() -> str:
         return _GIT_EXE
     exe = Platform.which("git")
     if not exe and os.name == "nt":
-        local = os.environ.get("LOCALAPPDATA", "")
+        local = env_folder("LOCALAPPDATA")
         if local:
             for cand in (
                 os.path.join(local, "Veyllo", "git", "cmd", "git.exe"),   # bootstrap.ps1
@@ -739,7 +739,7 @@ def _namespace_ro() -> List[str]:
         ro.append(os.path.abspath(os.path.expanduser(global_config)))
     else:
         ro.append(os.path.join(home, ".gitconfig"))
-        xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        xdg = env_folder("XDG_CONFIG_HOME") or os.path.join(home, ".config")
         ro.append(os.path.join(xdg, "git"))
     system_config = os.environ.get("GIT_CONFIG_SYSTEM")
     if system_config:

@@ -37,14 +37,15 @@ import re
 from pathlib import Path
 from typing import Dict, List, Mapping, NamedTuple, Optional
 
-from vaf.core.platform import Platform
+from vaf.core.platform import Platform, env_folder
 
 
 def portable_dirs() -> List[Path]:
     """The folders the installers put a portable Node in, in the order they are tried."""
     if Platform.is_windows():
-        root = Path(os.environ.get("LOCALAPPDATA", "")) / "Veyllo" / "node"
-        if not root.is_dir():
+        local = env_folder("LOCALAPPDATA")
+        root = Path(local or "") / "Veyllo" / "node"
+        if not local or not root.is_dir():
             return []
         # install.ps1 removes the folder before it unpacks a Node, so there is one version
         # below it; should there be more (one unpacked by hand), the newest one is tried first.

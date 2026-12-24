@@ -266,6 +266,126 @@ def test_payload_fields_are_the_frameworks():
     assert set(ws_protocol.PAYLOAD_FIELDS) <= SERVER_TYPES
 
 
+# ── a chat page's own frames ────────────────────────────────────────────────
+
+# What a chat page handles; the first five are declared beside VAF's own page.
+CHAT_PAGE_FRAMES = {
+    "history_update", "chat_queued", "chat_wait", "turn_left_queue", "gate_required",
+    "auth_state", "session_list", "live_replay", "agent_message_update", "agent_message_append",
+    "clear_last_assistant", "tool_update", "message_complete", "generation_stopped",
+    "gate_decision", "gate_expired", "session_unread", "error", "file_created"}
+_DECISIONS = "'allow_always'|'allow_chat'|'allow_once'|'cancel'"
+
+
+def test_every_frame_of_a_chat_page_is_declared_once():
+    """In one table each, for registered types only, in the grammar the snapshot reads; a row of
+    the chat list by its shape. MUTATIONS: add `chat_queued` to CHAT_FRAME_FIELD_TYPES - red;
+    delete `gate_expired` from it - red; write `str?` for one of its fields - red."""
+    chat, declared = ws_protocol.CHAT_FRAME_FIELD_TYPES, ws_protocol.PAYLOAD_FIELD_TYPES
+    assert not set(chat) & set(declared), sorted(set(chat) & set(declared))
+    assert set(chat) | (CHAT_PAGE_FRAMES & set(declared)) == CHAT_PAGE_FRAMES
+    assert set(chat) <= SERVER_TYPES and set(ws_protocol.CLIENT_FIELD_TYPES) <= CLIENT_TYPES
+    shapes = ws_protocol.CHAT_SHAPE_TYPES
+    assert not set(shapes) & set(ws_protocol.PAYLOAD_SHAPE_TYPES)
+    referenced = set()
+    for table in (chat, shapes, ws_protocol.CLIENT_FIELD_TYPES):
+        for owner, types in table.items():
+            for field, token in types.items():
+                name = token.removesuffix("[]")
+                if name in shapes:
+                    referenced.add(name)
+                else:
+                    wire.value_type_ts(owner, field, token)       # raises for a wrong form
+    assert referenced == set(shapes)
+    assert not any(ws_protocol.ROUTING_KEYS & set(types) for types in chat.values())
+
+
+def test_the_answers_to_a_question_are_the_trust_modules():
+    """MUTATIONS: a fifth word in the table; drop `cancel` from it - red."""
+    from typing import get_args
+
+    from vaf.core.bounded_run import STOPPED_PREFIX, TIMEOUT_PREFIX
+    from vaf.core.tool_dispatch import abort_kind
+    from vaf.core.trust import Decision
+    words = "|".join(sorted(f"'{word}'" for word in get_args(Decision)))
+    assert words == _DECISIONS
+    assert ws_protocol.CLIENT_FIELD_TYPES["gate_response"]["decision"] == words
+    assert ws_protocol.CHAT_FRAME_FIELD_TYPES["gate_decision"]["decision"] == words
+    aborted = "|".join(sorted(f"'{abort_kind(p)}'" for p in (STOPPED_PREFIX, TIMEOUT_PREFIX)))
+    assert ws_protocol.CHAT_FRAME_FIELD_TYPES["tool_update"]["aborted"] == aborted
+
+
+def _client_reads() -> dict:
+    """Client type -> the keys the handler reads of its frame: `cmd.get(...)` and `cmd[...]`
+    (and its alias `data`) in the branch, and in `_chat_fields` where the branch calls it."""
+    tree = ast.parse(SERVER.read_bytes())
+    functions = {node.name: node for node in ast.walk(tree)
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+    def _keys(nodes):
+        found = set()
+        for node in nodes:
+            for inner in ast.walk(node):
+                target = key = None
+                if (isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute)
+                        and inner.func.attr == "get" and inner.args):
+                    target, key = inner.func.value, inner.args[0]
+                elif isinstance(inner, ast.Subscript):
+                    target, key = inner.value, inner.slice
+                if (isinstance(target, ast.Name) and target.id in ("cmd", "data")
+                        and isinstance(key, ast.Constant)):
+                    found.add(key.value)
+                if (isinstance(inner, ast.Call) and _callee(inner) == "_chat_fields"):
+                    found |= _keys(functions["_chat_fields"].body)
+        return found
+
+    reads = {}
+    for node in ast.walk(functions["websocket_endpoint"]):
+        if (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Name) and node.test.left.id == "type"
+                and isinstance(node.test.ops[0], ast.Eq)):
+            reads[node.test.comparators[0].value] = _keys(node.body)
+    return reads
+
+
+def test_the_client_fields_are_what_the_handler_reads():
+    """MUTATIONS: read `cmd.get("sid")` in the load_session branch - red; read a new key in
+    `_chat_fields` - red; take `scope` out of the table - red."""
+    reads = _client_reads()
+    for kind, types in ws_protocol.CLIENT_FIELD_TYPES.items():
+        assert reads[kind] == set(types), (kind, sorted(reads[kind] ^ set(types)))
+
+
+def test_a_row_of_the_chat_list_is_declared():
+    """A chat, a room, an invitation and the Veyllo App room, as the list sends them: the six
+    keys on every row, every key declared, every value of its type. MUTATIONS: a new key in
+    `session_list_payload` - red; `messageCount` as text there - red."""
+    from _value_types import conformance_problems, undeclared_keys
+
+    from vaf.core.session import session_list_payload
+    room = {"kind": "room", "id": "room:r1", "name": "Plans", "updated_at": "", "message_count": 3,
+            "room_id": "r1", "room_kind": "team", "role": "member", "unread": 1, "members": 2}
+    rows = session_list_payload([
+        {"id": "web-1", "name": "New Chat", "updated_at": "2026-01-01T10:00:00", "message_count": 0},
+        {"id": "web-2", "name": "Tea", "updated_at": "2026-01-01T10:00:00", "message_count": 4,
+         "metadata": {"source": "telegram"}},
+        room, {**room, "invited": True, "invited_by": "Alice", "expires_at": 5},
+        {"kind": "app_room", "id": "app:veyllo_app", "name": "Veyllo App", "updated_at": "",
+         "message_count": 1, "app_room": {"devices": 1, "connected": True}}])
+    frame = {"type": "session_list", "sessions": rows}
+    assert undeclared_keys(frame) == [] and conformance_problems(frame) == []
+    assert set(rows[0]) == ws_protocol.CHAT_SHAPE_REQUIRED["session_row"]
+    assert set().union(*rows) == set(ws_protocol.CHAT_SHAPE_TYPES["session_row"])
+
+
+def test_an_error_frame_holds_declared_fields_only():
+    """MUTATION: `error_frame(..., retry=1)` at one site - red."""
+    allowed = set(ws_protocol.CHAT_FRAME_FIELD_TYPES["error"]) | ws_protocol.ROUTING_KEYS
+    calls, _ = _error_sites()
+    seen = {keyword.arg for call in calls for keyword in call.keywords}
+    assert "client_id" in seen and seen <= allowed, sorted(seen - allowed)
+
+
 # ── error frames ────────────────────────────────────────────────────────────
 
 def _error_sites():

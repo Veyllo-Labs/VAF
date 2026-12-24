@@ -140,6 +140,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   own, second factor and first-run setup included, and sends the browser back to your interface.
   A folder with a `login.html` keeps its own. A page of your folder is now shown only after
   sign-in. `vaf server ui show` says whose sign-in page is used.
+- For whoever builds a web interface on VAF: the fields of every message a chat page sends or
+  receives, each with its value type, are now declared and recorded with the rest of the server
+  API, so a removed or changed one is listed here as a breaking change. No message changes
+  (wire contract `571ec5f7c852`).
 - The connection of a web interface now sends the open permission question of the chat it opens
   right after connecting, so a page that is loaded again while the agent waits for an answer
   shows the question at once.

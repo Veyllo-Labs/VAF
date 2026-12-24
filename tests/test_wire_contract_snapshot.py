@@ -1211,6 +1211,42 @@ def test_the_snapshot_carries_the_value_types(built):
     assert "ShapeNested" not in generated
 
 
+def test_the_snapshot_carries_a_chat_pages_frames(built):
+    """The tables somebody who builds a web interface works from are in ws_types.json, so a
+    change of them changes the digest, and a removed or changed field is a break, as is a field
+    that may newly be missing; an added one is not. They are not in the TypeScript. MUTATIONS:
+    leave `client_value_types` out of build_ws_types - red; drop CHAT_TABLES from the breaking
+    check - red; hand-edit `id` of load_session in ws_types.json - red."""
+    from vaf.harness import ws_protocol
+    tables = {"chat_frame_value_types": ws_protocol.CHAT_FRAME_FIELD_TYPES,
+              "chat_shape_value_types": ws_protocol.CHAT_SHAPE_TYPES,
+              "client_value_types": ws_protocol.CLIENT_FIELD_TYPES}
+    for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
+        for name, table in tables.items():
+            assert source[name] == {owner: dict(types) for owner, types in table.items()}, name
+        assert source["chat_shape_required"] == {
+            shape: sorted(fields) for shape, fields in ws_protocol.CHAT_SHAPE_REQUIRED.items()}
+    ws = built["ws_types.json"]
+    for name, table in tables.items():
+        owner = next(owner for owner, types in sorted(table.items()) if types)
+        field = sorted(table[owner])[0]
+        for value in (None, "json"):
+            changed = json.loads(json.dumps(ws))
+            del changed[name][owner][field]
+            if value:
+                changed[name][owner][field] = value
+            text = wire.describe_drift("ws_types.json", ws, changed)
+            assert text.startswith("BREAKING: ") and f"{name}.{owner}: removed {field}:" in text
+        added = json.loads(json.dumps(ws))
+        added[name][owner]["brandNew"] = "str"
+        assert not wire.describe_drift("ws_types.json", ws, added).startswith("BREAKING")
+        assert f"{name}.<" in wire.WS_LEGEND and name in wire.NOTE
+    missing = json.loads(json.dumps(ws))
+    missing["chat_shape_required"]["session_row"].remove("title")
+    assert wire.describe_drift("ws_types.json", ws, missing).startswith("BREAKING: ")
+    assert "session_row" not in TS_FILE.read_text(encoding="ascii")
+
+
 def test_a_field_that_may_newly_be_missing_is_breaking():
     """A client reads a field every object of a shape carries without a guard, so one a builder
     may now leave out is a break; the other way is none, and neither is a new shape or a new

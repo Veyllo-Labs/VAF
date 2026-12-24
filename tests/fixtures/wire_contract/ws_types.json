@@ -1,4 +1,105 @@
 {
+ "chat_frame_value_types": {
+  "agent_message_append": {
+   "content": "str",
+   "kind": "str",
+   "role": "str",
+   "turnId": "str|null"
+  },
+  "agent_message_update": {
+   "answer": "bool",
+   "content": "str",
+   "role": "str",
+   "round": "int",
+   "turnId": "str|null"
+  },
+  "auth_state": {
+   "accountId": "str|null",
+   "authenticated": "bool",
+   "chatFields": "list",
+   "protocolVersion": "int",
+   "role": "str|null",
+   "username": "str|null"
+  },
+  "clear_last_assistant": {
+   "round": "int"
+  },
+  "error": {
+   "client_id": "str",
+   "code": "str",
+   "command": "str",
+   "message": "str"
+  },
+  "file_created": {
+   "filePath": "str",
+   "purpose": "str",
+   "title": "str",
+   "toolId": "str|null",
+   "turnId": "str|null"
+  },
+  "gate_decision": {
+   "decision": "'allow_always'|'allow_chat'|'allow_once'|'cancel'",
+   "gate_id": "str",
+   "tool": "str"
+  },
+  "gate_expired": {
+   "gate_id": "str"
+  },
+  "generation_stopped": {
+   "subagentsKept": "bool"
+  },
+  "live_replay": {
+   "events": "list"
+  },
+  "message_complete": {
+   "content": "str",
+   "turnId": "str|null"
+  },
+  "session_list": {
+   "sessions": "session_row[]"
+  },
+  "session_unread": {},
+  "tool_update": {
+   "aborted": "'stopped'|'timeout'",
+   "data": "str|null",
+   "name": "str",
+   "subType": "'end'|'error'|'start'",
+   "timestamp": "str",
+   "toolId": "str",
+   "turnId": "str|null"
+  }
+ },
+ "chat_shape_required": {
+  "session_row": [
+   "date",
+   "id",
+   "kind",
+   "messageCount",
+   "source",
+   "title"
+  ]
+ },
+ "chat_shape_value_types": {
+  "session_row": {
+   "appRoom": "dict",
+   "closed": "bool",
+   "date": "str",
+   "expiresAt": "float",
+   "id": "str",
+   "invitationId": "str",
+   "invited": "bool",
+   "invitedBy": "str",
+   "kind": "'app_room'|'chat'|'room'",
+   "members": "int",
+   "messageCount": "int",
+   "role": "str",
+   "roomId": "str",
+   "roomKind": "str",
+   "source": "str|null",
+   "title": "str",
+   "unread": "int"
+  }
+ },
  "client_to_server": [
   "accept_room_invite",
   "add_trusted_source",
@@ -107,6 +208,38 @@
   "voice_call_start",
   "voice_call_turn"
  ],
+ "client_value_types": {
+  "chat": {
+   "atFiles": "list",
+   "client_id": "str",
+   "codeViewerFile": "dict",
+   "content": "str",
+   "editorDocument": "dict",
+   "editorSelections": "list",
+   "files": "list",
+   "imageViewerContext": "dict",
+   "markedRegion": "dict",
+   "sessionId": "str",
+   "sidebarDocuments": "list",
+   "subAgentWindow": "str",
+   "subAgentWindowDetail": "str",
+   "workFolder": "str"
+  },
+  "gate_response": {
+   "decision": "'allow_always'|'allow_chat'|'allow_once'|'cancel'",
+   "gate_id": "str",
+   "sessionId": "str"
+  },
+  "get_sessions": {},
+  "load_session": {
+   "id": "str"
+  },
+  "new_session": {},
+  "stop_generation": {
+   "scope": "'all'",
+   "sessionId": "str"
+  }
+ },
  "error_codes": [
   "access_denied",
   "admin_required",
@@ -127,7 +260,7 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room), payload_value_types and shape_value_types (the value type of every plain declared field) and shape_required (the fields every object of a shape carries) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room), payload_value_types and shape_value_types (the value type of every plain declared field), shape_required (the fields every object of a shape carries), and chat_frame_value_types, chat_shape_value_types, chat_shape_required and client_value_types (the same for the other frames a chat page handles, a row of its chat list and the frames it sends) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",

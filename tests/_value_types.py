@@ -3,7 +3,10 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Whether a real frame keeps the value types its declaration names (vaf/harness/ws_protocol.py,
 `PAYLOAD_FIELD_TYPES` and `PAYLOAD_SHAPE_TYPES`, the grammar at `VALUE_TYPE_NAMES`) and whether its
-nested objects carry the fields every object of their shape has (`SHAPE_REQUIRED`).
+nested objects carry the fields every object of their shape has (`SHAPE_REQUIRED`). The other
+frames of a chat page are read by their own tables the same way (`CHAT_FRAME_FIELD_TYPES`,
+`CHAT_SHAPE_TYPES`, `CHAT_SHAPE_REQUIRED`), and `undeclared_keys` names what a frame of either
+kind holds beyond its declaration.
 
 The byte tests of the declared frames call `assert_conforms` on the frames they already
 capture, so every value a producer really sends is read against its value type: `admits`
@@ -44,23 +47,61 @@ def admits(token: str, value: Any) -> bool:
     return False
 
 
-def _reference(token: str) -> Optional[str]:
-    from vaf.harness.ws_protocol import PAYLOAD_SHAPE_TYPES
+def frame_types() -> dict:
+    """Every declared server frame, type -> field -> value type, of both tables."""
+    from vaf.harness.ws_protocol import CHAT_FRAME_FIELD_TYPES, PAYLOAD_FIELD_TYPES
 
+    return {**PAYLOAD_FIELD_TYPES, **CHAT_FRAME_FIELD_TYPES}
+
+
+def shape_types() -> dict:
+    from vaf.harness.ws_protocol import CHAT_SHAPE_TYPES, PAYLOAD_SHAPE_TYPES
+
+    return {**PAYLOAD_SHAPE_TYPES, **CHAT_SHAPE_TYPES}
+
+
+def _reference(token: str) -> Optional[str]:
     name = token[:-2] if token.endswith("[]") else token
-    return name if name in PAYLOAD_SHAPE_TYPES else None
+    return name if name in shape_types() else None
+
+
+def undeclared_keys(frame: dict) -> List[str]:
+    """Every key of a server frame, or of an object of a shape in it, that no table declares, as
+    `path.key`; a frame of a type no table holds answers its type."""
+    from vaf.harness.ws_protocol import ROUTING_KEYS
+
+    kind, frames, shapes = frame.get("type"), frame_types(), shape_types()
+    if kind not in frames:
+        return [f"{kind}: not declared"]
+    out: List[str] = []
+
+    def _go(path: str, obj: Any, types) -> None:
+        if not isinstance(obj, dict):
+            return
+        for key, value in obj.items():
+            if key not in types:
+                out.append(f"{path}.{key}")
+                continue
+            shape = _reference(types[key])
+            for item in (value if isinstance(value, list) else [value]) if shape else ():
+                _go(f"{path}.{key}", item, shapes[shape])
+
+    _go(kind, {k: v for k, v in frame.items() if k != "type" and k not in ROUTING_KEYS},
+        frames[kind])
+    return out
 
 
 def _walk(path: str, obj: Any, owner: str, types, out: List[str], frame: bool,
           stored: frozenset) -> None:
-    from vaf.harness.ws_protocol import PAYLOAD_SHAPE_TYPES, ROUTING_KEYS, SHAPE_REQUIRED
+    from vaf.harness.ws_protocol import CHAT_SHAPE_REQUIRED, ROUTING_KEYS, SHAPE_REQUIRED
 
+    required, shapes = {**SHAPE_REQUIRED, **CHAT_SHAPE_REQUIRED}, shape_types()
     if not isinstance(obj, dict):
         out.append(f"{path}: {type(obj).__name__}, no object")
         return
     if not frame:
         out += [f"{path}: no {field}, which every {owner} has"
-                for field in sorted(SHAPE_REQUIRED[owner] - set(obj))]
+                for field in sorted(required[owner] - set(obj))]
     for field, value in obj.items():
         if frame and (field == "type" or field in ROUTING_KEYS):
             continue
@@ -76,10 +117,10 @@ def _walk(path: str, obj: Any, owner: str, types, out: List[str], frame: bool,
                 out.append(f"{path}.{field}: {type(value).__name__}, no list of {shape}")
                 continue
             for index, item in enumerate(value):
-                _walk(f"{path}.{field}[{index}]", item, shape, PAYLOAD_SHAPE_TYPES[shape], out,
+                _walk(f"{path}.{field}[{index}]", item, shape, shapes[shape], out,
                       False, stored)
         elif value is not None:
-            _walk(f"{path}.{field}", value, shape, PAYLOAD_SHAPE_TYPES[shape], out, False,
+            _walk(f"{path}.{field}", value, shape, shapes[shape], out, False,
                   stored)
 
 
@@ -90,16 +131,15 @@ def conformance_problems(frame: Any, kind: Optional[str] = None,
     defaults to the frame's own `type`; a frame of a type without declared fields has none. A
     port event's `data` carries no type: name its `kind`. `stored`: the `(owner, field)` pairs
     left out (module docstring); each must be a declared field."""
-    from vaf.harness.ws_protocol import PAYLOAD_FIELD_TYPES, PAYLOAD_SHAPE_TYPES
-
+    frames, shapes = frame_types(), shape_types()
     stored = frozenset(stored)
     for owner, field in stored:
-        assert field in {**PAYLOAD_FIELD_TYPES, **PAYLOAD_SHAPE_TYPES}.get(owner, {}), (
+        assert field in {**frames, **shapes}.get(owner, {}), (
             f"{owner}.{field} is left out of the value check but declares no such field")
 
     if kind is None:
         kind = frame.get("type") if isinstance(frame, dict) else None
-    types = PAYLOAD_FIELD_TYPES.get(kind) if isinstance(kind, str) else None
+    types = frames.get(kind) if isinstance(kind, str) else None
     if types is None:
         return []
     out: List[str] = []

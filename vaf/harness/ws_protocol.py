@@ -87,6 +87,14 @@ The table, in one place:
   break, and generated into the TypeScript (``PayloadValueTypes``, ``ShapeValueTypes``), where a
   /ws listener's frame type gives every plain declared field its value type.
 
+* ``CHAT_FRAME_FIELD_TYPES``, ``CHAT_SHAPE_TYPES`` and ``CLIENT_FIELD_TYPES``: the fields of the
+  other frames a chat page handles, of a row of its chat list, and of the frames it sends, in
+  the same grammar (``sessionId`` beside a server frame stays a routing key; a client frame's is
+  a field, because the client chooses it). With ``PAYLOAD_FIELD_TYPES`` they are what somebody
+  who builds a web interface needs (docs/BUILD_YOUR_OWN_UI.md is written from them and compared
+  with them). Recorded in the snapshot (``chat_frame_value_types``, ``chat_shape_value_types``,
+  ``chat_shape_required``, ``client_value_types``), so a removed or changed field is a break.
+
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
 the web UI's listeners handle that something sends, every frame literal of the two web modules
@@ -98,6 +106,14 @@ when the text is. The registry declares, the snapshot
 measures, the test ties them. web/lib/wsProtocol.ts is generated from this module
 (``scripts/wire_contract.py --write``); the protocol doc is the "Message Types" section of
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
+
+Named boundary of ``CHAT_FRAME_FIELD_TYPES``: it is no part of ``PAYLOAD_FIELDS`` and is not
+generated into the TypeScript. Merged into it, VAF's own page fails to compile in 13 places
+(measured), and the producer guard, which reads literals, cannot tie these frames to the code:
+some are published from a variable and ``error`` equals unrelated constants all over vaf/. What
+ties them is a run: tests/test_own_web_ui.py reads what a real server and runner send to a chat
+page and compares every key and value with the tables; tests/test_ws_protocol.py compares
+``CLIENT_FIELD_TYPES`` with the keys the handler reads.
 
 Named boundaries: the payload fields of a type (``PAYLOAD_FIELDS``) are declared only for the
 frames a page rebuilds field by field whose producers build literal payloads, or spread the
@@ -292,6 +308,22 @@ def _fields(types: Mapping[str, Mapping[str, str]]) -> Mapping[str, frozenset]:
     return MappingProxyType({owner: frozenset(fields) for owner, fields in types.items()})
 
 
+def _plain(declared: Mapping[str, Mapping[str, str]]) -> Mapping[str, Mapping[str, str]]:
+    """A declared shape table with the trailing `?` of each field resolved."""
+    return MappingProxyType({
+        shape: MappingProxyType({field: token.removesuffix("?") for field, token in types.items()})
+        for shape, types in declared.items()
+    })
+
+
+def _required(declared: Mapping[str, Mapping[str, str]]) -> Mapping[str, frozenset]:
+    """The fields of a declared shape table without a trailing `?`: shape -> its fields."""
+    return MappingProxyType({
+        shape: frozenset(field for field, token in types.items() if not token.endswith("?"))
+        for shape, types in declared.items()
+    })
+
+
 def _nesting(types: Mapping[str, Mapping[str, str]]) -> Mapping[str, Mapping[str, str]]:
     """The nested fields of a typed table: owner -> field -> shape reference, for every owner
     that has one."""
@@ -456,15 +488,9 @@ _DECLARED_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = {
 }
 # The same shapes with every field's plain value type. The `?` is resolved here, once, so no
 # reader of a value type meets it; one `?` only, so a second one stays and is refused.
-PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
-    shape: MappingProxyType({field: token.removesuffix("?") for field, token in types.items()})
-    for shape, types in _DECLARED_SHAPE_TYPES.items()
-})
+PAYLOAD_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = _plain(_DECLARED_SHAPE_TYPES)
 # The fields every object of a shape carries: shape -> its fields without the `?`.
-SHAPE_REQUIRED: Mapping[str, frozenset] = MappingProxyType({
-    shape: frozenset(field for field, token in types.items() if not token.endswith("?"))
-    for shape, types in _DECLARED_SHAPE_TYPES.items()
-})
+SHAPE_REQUIRED: Mapping[str, frozenset] = _required(_DECLARED_SHAPE_TYPES)
 PAYLOAD_SHAPES: Mapping[str, frozenset] = _fields(PAYLOAD_SHAPE_TYPES)
 
 # The frames of PAYLOAD_FIELDS (below) with each field's value type, each value its declaration's
@@ -483,6 +509,70 @@ PAYLOAD_NESTED: Mapping[str, Mapping[str, str]] = _nesting(PAYLOAD_FIELD_TYPES)
 # The nested fields of a declared shape: shape -> field -> shape reference, read like
 # PAYLOAD_NESTED. The field is one of the shape's fields (PAYLOAD_SHAPES).
 SHAPE_NESTED: Mapping[str, Mapping[str, str]] = _nesting(PAYLOAD_SHAPE_TYPES)
+
+# The other frames a chat page handles, with each field's value type; the module docstring says
+# why they are a table of their own. Every key a builder of the frame writes is here, without the
+# routing stamp. `decision` is `vaf.core.trust.Decision`; `aborted` is `tool_dispatch.abort_kind`.
+CHAT_FRAME_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    kind: MappingProxyType(types) for kind, types in {
+        "auth_state": {"accountId": "str|null", "authenticated": "bool", "chatFields": "list",
+                       "protocolVersion": "int", "role": "str|null", "username": "str|null"},
+        "session_list": {"sessions": "session_row[]"},
+        # Each event as it was sent live, so its fields are those of its own type.
+        "live_replay": {"events": "list"},
+        "agent_message_update": {"answer": "bool", "content": "str", "role": "str",
+                                 "round": "int", "turnId": "str|null"},
+        "agent_message_append": {"content": "str", "kind": "str", "role": "str",
+                                 "turnId": "str|null"},
+        "clear_last_assistant": {"round": "int"},
+        "tool_update": {"aborted": "'stopped'|'timeout'", "data": "str|null", "name": "str",
+                        "subType": "'end'|'error'|'start'", "timestamp": "str", "toolId": "str",
+                        "turnId": "str|null"},
+        "message_complete": {"content": "str", "turnId": "str|null"},
+        "generation_stopped": {"subagentsKept": "bool"},
+        "gate_decision": {"decision": "'allow_always'|'allow_chat'|'allow_once'|'cancel'",
+                          "gate_id": "str", "tool": "str"},
+        "gate_expired": {"gate_id": "str"},
+        "session_unread": {},
+        "file_created": {"filePath": "str", "purpose": "str", "title": "str",
+                         "toolId": "str|null", "turnId": "str|null"},
+        "error": {"client_id": "str", "code": "str", "command": "str", "message": "str"},
+    }.items()
+})
+
+# A row of `session_list` (`session_list_payload` in vaf/core/session.py): the six keys every row
+# has, and what a room's or the Veyllo App room's row adds. Written like the shapes above, with
+# the trailing `?`.
+_DECLARED_CHAT_SHAPES: Mapping[str, Mapping[str, str]] = {
+    "session_row": {"appRoom": "dict?", "closed": "bool?", "date": "str",
+                    "expiresAt": "float?", "id": "str", "invitationId": "str?",
+                    "invited": "bool?", "invitedBy": "str?",
+                    "kind": "'app_room'|'chat'|'room'", "members": "int?",
+                    "messageCount": "int", "role": "str?", "roomId": "str?",
+                    "roomKind": "str?", "source": "str|null", "title": "str",
+                    "unread": "int?"},
+}
+CHAT_SHAPE_TYPES: Mapping[str, Mapping[str, str]] = _plain(_DECLARED_CHAT_SHAPES)
+CHAT_SHAPE_REQUIRED: Mapping[str, frozenset] = _required(_DECLARED_CHAT_SHAPES)
+
+# The frames a chat page sends: every key the handler reads of each (`cmd.get` in the branch, and
+# `_chat_fields` for `chat`), with the value it takes. `scope` stops the chat's sub-agents too
+# when it is `all`.
+CLIENT_FIELD_TYPES: Mapping[str, Mapping[str, str]] = MappingProxyType({
+    kind: MappingProxyType(types) for kind, types in {
+        "get_sessions": {},
+        "new_session": {},
+        "load_session": {"id": "str"},
+        "chat": {"atFiles": "list", "client_id": "str", "codeViewerFile": "dict",
+                 "content": "str", "editorDocument": "dict", "editorSelections": "list",
+                 "files": "list", "imageViewerContext": "dict", "markedRegion": "dict",
+                 "sessionId": "str", "sidebarDocuments": "list", "subAgentWindow": "str",
+                 "subAgentWindowDetail": "str", "workFolder": "str"},
+        "stop_generation": {"scope": "'all'", "sessionId": "str"},
+        "gate_response": {"decision": "'allow_always'|'allow_chat'|'allow_once'|'cancel'",
+                          "gate_id": "str", "sessionId": "str"},
+    }.items()
+})
 
 # The routing stamps the web interface and the server write into a frame beside its payload:
 # the chat (`sessionId`) and the room (`roomId`) it belongs to. Any frame may carry them, and

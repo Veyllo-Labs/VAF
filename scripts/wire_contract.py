@@ -100,7 +100,12 @@ modules does not churn it:
   value type is a break, a narrowing included;
 - shape_required: the fields every object of a declared shape carries (`SHAPE_REQUIRED`), shape ->
   sorted field names. A client reads such a field without a guard, so a field that may newly be
-  missing leaves the list and is a break; one that is newly always there is added and is not.
+  missing leaves the list and is a break; one that is newly always there is added and is not;
+- chat_frame_value_types, chat_shape_value_types with chat_shape_required, and
+  client_value_types: the fields of the other frames a chat page handles, of a row of its chat
+  list and of the frames it sends (`CHAT_FRAME_FIELD_TYPES`, `CHAT_SHAPE_TYPES`,
+  `CLIENT_FIELD_TYPES`), field -> value type, a nested field's being its shape reference. Not in
+  the TypeScript (the registry says why); a removed or changed one is a break like above.
 
 The drift text starts with BREAKING: when something leaves the wire: an HTTP operation, a
 schema, a socket path, a dispatched client type, a type the server sent before and sends no
@@ -108,8 +113,8 @@ more (handled_by_the_web_ui minus handled_without_a_sender, and of those only th
 ones once the snapshot carries the registry's types, plus sent_without_a_handler), a registered
 server type, an error code, a declared payload field, a declared nested field (a shape's field,
 a nesting or a shape nesting, a changed container included), a routing key, a declared value type
-(a changed one included) or a shape's field from the ones that are always there; and when the
-protocol version changes (it goes up only for a break). An added error code, payload field, nested
+(a changed one included) or a shape's field from the ones that are always there, a chat page's
+tables included; and when the protocol version changes (it goes up only for a break). An added error code, payload field, nested
 field, routing key, value type or always present field is listed. A type that is still sent and only
 moves between the lists (the UI starts or stops handling it) is listed, not marked. A changed
 operation or schema is listed as changed and never marked: whether a renamed field breaks a client
@@ -148,8 +153,10 @@ NOTE = ("Characterisation snapshot of the /ws message types: the lists are measu
         "the frames a page rebuilds field by field), payload_shapes, payload_nested and "
         "shape_nested (their declared nested objects), routing_keys (the stamps that "
         "route a frame to its chat or room), payload_value_types and shape_value_types (the "
-        "value type of every plain declared field) and shape_required (the fields every "
-        "object of a shape carries) are the versioned registry's "
+        "value type of every plain declared field), shape_required (the fields every "
+        "object of a shape carries), and chat_frame_value_types, chat_shape_value_types, "
+        "chat_shape_required and client_value_types (the same for the other frames a chat page "
+        "handles, a row of its chat list and the frames it sends) are the versioned registry's "
         "(vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and "
         "name the printed digest in CHANGELOG.md.")
 
@@ -197,6 +204,9 @@ TS_HOW_TO_ACCEPT = (
     f"{TS_REL} is generated from vaf/harness/ws_protocol.py: run venv/bin/python "
     "scripts/wire_contract.py --write and never edit it by hand.")
 
+# The typed tables of a chat page's own frames (CHAT_FRAME_FIELD_TYPES and its two siblings).
+CHAT_TABLES = ("chat_frame_value_types", "chat_shape_value_types", "client_value_types")
+
 # One line per ws_types.json list, for a reader who meets the names in the drift text.
 WS_LEGEND = (
     "  (client_to_server: types the /ws handler dispatches on; handled_by_the_web_ui: types "
@@ -210,7 +220,10 @@ WS_LEGEND = (
     "shape's nested fields, the same way; routing_keys: the stamps that route a frame to its "
     "chat or room; payload_value_types.<type> and shape_value_types.<shape>: the value types "
     "of the plain declared fields as field:type; shape_required.<shape>: the fields every "
-    "object of the shape carries, so a removed one may now be missing)")
+    "object of the shape carries, so a removed one may now be missing; "
+    "chat_frame_value_types.<type>, chat_shape_value_types.<shape>, chat_shape_required.<shape> "
+    "and client_value_types.<type>: the same for the other frames a chat page handles, a row of "
+    "its chat list and the frames it sends)")
 
 
 class ExtractorError(RuntimeError):
@@ -481,6 +494,12 @@ def build_ws_types(root: Path = ROOT, registry: Optional[Dict[str, Any]] = None)
                                     in sorted((registry.get("shape_value_types") or {}).items())}
         out["shape_required"] = {shape: sorted(fields) for shape, fields
                                  in sorted((registry.get("shape_required") or {}).items())}
+        for table in CHAT_TABLES:
+            out[table] = {owner: dict(sorted(types.items())) for owner, types
+                          in sorted((registry.get(table) or {}).items())}
+        out["chat_shape_required"] = {
+            shape: sorted(fields) for shape, fields
+            in sorted((registry.get("chat_shape_required") or {}).items())}
     return out
 
 
@@ -921,6 +940,18 @@ def _emit(outdir: str) -> int:
                     for shape, types in sorted(ws_protocol.PAYLOAD_SHAPE_TYPES.items())},
                 "shape_required": {shape: sorted(fields) for shape, fields
                                    in sorted(ws_protocol.SHAPE_REQUIRED.items())},
+                "chat_frame_value_types": {
+                    kind: dict(types)
+                    for kind, types in sorted(ws_protocol.CHAT_FRAME_FIELD_TYPES.items())},
+                "chat_shape_value_types": {
+                    shape: dict(types)
+                    for shape, types in sorted(ws_protocol.CHAT_SHAPE_TYPES.items())},
+                "chat_shape_required": {
+                    shape: sorted(fields)
+                    for shape, fields in sorted(ws_protocol.CHAT_SHAPE_REQUIRED.items())},
+                "client_value_types": {
+                    kind: dict(types)
+                    for kind, types in sorted(ws_protocol.CLIENT_FIELD_TYPES.items())},
                 "value_type_names": list(ws_protocol.VALUE_TYPE_NAMES),
                 "step_list_source_words": list(ws_protocol.STEP_LIST_SOURCE_WORDS)}
     (out / "registry.json").write_bytes(json.dumps(registry, sort_keys=True).encode("utf-8"))
@@ -1036,14 +1067,15 @@ def _ws_lists(obj: Dict[str, Any]) -> Dict[str, List[str]]:
         lists[f"shape_nested.{shape}"] = [f"{field}:{ref}" for field, ref
                                           in sorted((nested or {}).items())]
     # The value types as field:type, so a changed one is one removed and one added entry.
-    for table in ("payload_value_types", "shape_value_types"):
+    for table in ("payload_value_types", "shape_value_types", *CHAT_TABLES):
         for owner, types in sorted((obj.get(table) or {}).items()):
             lists[f"{table}.{owner}"] = [f"{field}:{token}" for field, token
                                          in sorted((types or {}).items())]
     # The fields that are always there: one that may now be missing is a removed entry, one that
     # is newly always there an added one.
-    for shape, fields in sorted((obj.get("shape_required") or {}).items()):
-        lists[f"shape_required.{shape}"] = fields or []
+    for table in ("shape_required", "chat_shape_required"):
+        for shape, fields in sorted((obj.get(table) or {}).items()):
+            lists[f"{table}.{shape}"] = fields or []
     return lists
 
 
@@ -1092,7 +1124,8 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
                            "server_to_client.registered", "routing_keys") or key.startswith(
                                ("payload_fields.", "payload_shapes.", "payload_nested.",
                                 "shape_nested.", "payload_value_types.",
-                                "shape_value_types.", "shape_required.")):
+                                "shape_value_types.", "shape_required.", "chat_shape_required.",
+                                *(f"{table}." for table in CHAT_TABLES))):
                     breaking = True
             for item in sorted(new_set - old_set):
                 lines.append(f"  {key}: added {item}")

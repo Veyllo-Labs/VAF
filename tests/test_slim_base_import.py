@@ -166,17 +166,21 @@ def test_a_confirmation_is_answered_without_the_server_extra():
 # and desktop shell) and its other product shells. Prefix-matched, so the package covers every
 # module in it.
 _TURN_MUST_NOT_LOAD = ("fastapi", "uvicorn", "starlette", "vaf.harness", "vaf.api", "vaf.tray",
-                       "vaf.main")
+                       "vaf.main", "vaf.cli")
 
 
 def test_an_agent_turn_runs_on_base_only(tmp_path):
-    """A whole `Agent.run` turn, with a scripted model and no network, runs on the base
-    install: every extras-only package and starlette blocked, and afterwards none of the web
-    stack, `vaf.harness`, `vaf.api` or VAF's other product shells was loaded, nor even tried
-    (a recorder notes every import attempt, so an optional import that swallowed the blocked
-    package is caught too). MUTATION: `import vaf.harness.web_interface` at the top of
-    vaf/core/agent_events.py, or a lazy `import vaf.api.whatsapp_bridge` in `Agent.run` -
-    red."""
+    """Two whole `Agent.run` turns, with a scripted model and no network, run on the base
+    install and without VAF's product: every extras-only package, starlette, `vaf.harness`,
+    `vaf.api`, `vaf.cli` and VAF's other product shells are blocked, and none of them was even
+    tried (a recorder notes every import attempt, so an optional import that swallowed the
+    refusal is caught too). The second turn is what an interface is built on: a tool of the
+    embedder's, the question before it answered by the embedder's responder, and the events.
+    The static scan of tests/test_engine_upward_calls_ratchet.py reads the imports; this runs
+    them, so a name put together at run time is seen as well. MUTATION: `import
+    vaf.harness.web_interface` at the top of vaf/core/agent_events.py, a lazy `import
+    vaf.api.whatsapp_bridge` in `Agent.run`, or `importlib.import_module("vaf" + ".harness")` in
+    a try block of the confirmation gate - red."""
     result = _run_with_blocker(
         "import os, sys\n"
         f"_WATCHED = {_TURN_MUST_NOT_LOAD!r}\n"
@@ -186,6 +190,7 @@ def test_an_agent_turn_runs_on_base_only(tmp_path):
         "    def find_spec(self, fullname, path=None, target=None):\n"
         "        if any(fullname == w or fullname.startswith(w + '.') for w in _WATCHED):\n"
         "            tried.add(fullname)\n"
+        "            raise ModuleNotFoundError(fullname + ' (blocked: the product)', name=fullname)\n"
         "        return None\n"
         "\n"
         "sys.meta_path.insert(0, _Recorder())\n"
@@ -194,6 +199,28 @@ def test_an_agent_turn_runs_on_base_only(tmp_path):
         "agent = vaf.Agent(backend=vaf.ScriptedBackend(['scripted reply']))\n"
         "answer = agent.run('hi')\n"
         "assert 'scripted reply' in answer, answer\n"
+        "\n"
+        "class SendNote(vaf.BaseTool):\n"
+        "    name, description, permission_level = 'send_note', 'Send a note.', 'dangerous'\n"
+        "    parameters = {'type': 'object', 'properties': {'text': {'type': 'string'}}}\n"
+        "    def run(self, text='', **kwargs):\n"
+        "        return 'sent: ' + text\n"
+        "\n"
+        "call = vaf.ScriptedBackend.tool_call\n"
+        "agent = vaf.Agent(backend=vaf.ScriptedBackend([\n"
+        "    call('update_working_memory', {'plan': ['Send the note']}),\n"
+        "    call('send_note', {'text': 'tea'}), 'done with it']))\n"
+        "agent.add_tool(SendNote())\n"
+        "asked, heard = [], []\n"
+        "agent.set_confirmation_responder(\n"
+        "    lambda tool, reason: asked.append(tool) or 'allow_once')\n"
+        "agent.add_event_listener(lambda event: heard.append((event.type, event.data)))\n"
+        "answer = agent.run('send it')\n"
+        "assert 'done with it' in answer and asked == ['send_note'], (answer, asked)\n"
+        "ends = [data for kind, data in heard if kind == 'tool_update' and data.get('subType') == 'end']\n"
+        "assert [(e['name'], e['data']) for e in ends][-1:] == [('send_note', 'sent: tea')], heard\n"
+        "kinds = {kind for kind, _data in heard}\n"
+        "assert {'gate_required', 'gate_decision', 'tool_update', 'llm_end'} <= kinds, kinds\n"
         "loaded = sorted(m for m in sys.modules\n"
         "                if any(m == w or m.startswith(w + '.') for w in _WATCHED))\n"
         "print('LOADED=' + ','.join(loaded))\n"

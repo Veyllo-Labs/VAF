@@ -56,9 +56,14 @@ For anything beyond a small fix, please open an issue first to discuss the chang
       (its path is on the `reusing ...` or `building ...` line of the gate's output).
       The tests find the browser in your account's cache even though the suite runs in a home
       folder of its own; a run that sets its own `XDG_CACHE_HOME` has to set
-      `PLAYWRIGHT_BROWSERS_PATH` as well. The GitHub CI installs neither, so these tests run
-      only on your machine. `pytest -rs` lists the skipped tests grouped by location and
-      reason, with a count.
+      `PLAYWRIGHT_BROWSERS_PATH` as well. On GitHub the job `own-interface` installs both and runs
+      every browser test; the other jobs skip them. `pytest -rs` lists the skipped tests grouped
+      by location and reason, with a count.
+    - **Without a Chromium** the browser tests skip in a plain `pytest` run and fail where
+      `VAF_REQUIRE_CHROMIUM=1` is set: in that job and in `scripts/ci_check.sh`. The failure names
+      the install command. On a machine that cannot have one (Playwright needs Python 3.11), run
+      `VAF_REQUIRE_CHROMIUM=0 scripts/ci_check.sh`: it warns, skips them, and the GitHub job is the
+      first to run them.
 
 4.  **Lint & Check**
     Run the same checks CI gates on before committing:
@@ -257,6 +262,43 @@ changed, and exits 1 on any difference. After a rebase onto another wire change 
 changes again: run `--write` once more and update the digest in your line. When a newer FastAPI renders the
 spec differently (the daily newest-dependencies run shows it first), regenerate together with
 the lock bump.
+
+## What protects interfaces of others
+
+VAF is a backend, and its web interface is one client of it. People put web pages of their own on it
+([BUILD_YOUR_OWN_UI.md](../docs/BUILD_YOUR_OWN_UI.md)) and build programs on the Python package
+([EMBEDDING.md](../docs/EMBEDDING.md)). Their code is not in this repository: no test here sees it and
+nobody here can repair it. So a change must not break it. Ask three questions about every change:
+
+- **Does the framework still run alone?** `vaf/core`, `vaf/tools` and the names you import from `vaf` load
+  nothing from `vaf.harness`, `vaf.api`, `vaf.tray` or `vaf.main`. A program built on the package has no
+  web server, and an import of one would end it.
+- **Can another interface do this too?** Whatever VAF's own page can do goes through a documented message
+  or route, or through a public name of `vaf`. What only our page knows, nobody else can build.
+- **Does an interface written earlier still work?** A new message or field is fine, because a page ignores
+  what it does not know. Removing or renaming one, or giving it another meaning, breaks pages that are
+  already in use: raise `PROTOCOL_VERSION` and say under `### Breaking changes` who is affected and what
+  to do.
+
+The second question is for you and the review. These tests ask the other two:
+
+| Test | What it proves | When it is red |
+|---|---|---|
+| `tests/test_wire_contract_snapshot.py` | no route, message or field changes without a line in the changelog | follow the three steps [above](#when-you-change-an-http-route-or-a-websocket-message) |
+| `tests/test_build_your_own_ui_doc.py` | the page for builders names every message and field a chat page meets | correct `docs/BUILD_YOUR_OWN_UI.md`, or the change it caught |
+| `tests/test_older_web_ui.py` | a page written for the current protocol version, and never changed since, still holds a whole conversation in a browser | the page is right: see below |
+| `tests/test_own_web_ui.py` | the example and the smallest page of its README work, and a real run sends only declared fields | fix the server; change the example only when it was wrong |
+| `tests/test_engine_upward_calls_ratchet.py`, `tests/test_slim_base_import.py` | the framework answers, uses a tool, asks and publishes its events without VAF's own product | move what the engine needs into the framework, or let the product register it |
+
+**Never adapt one of these tests only to make it green.** That hides what the change does to everybody
+else. The page in `tests/fixtures/own_ui_protocol_1/` is therefore frozen, and a test pins its content.
+When it stops working, either keep the message compatible (the old field or type as before, the new one
+beside it), or raise the version as above and freeze a new page beside the old one. The old page stays:
+from then on its test proves that it says it needs an update instead of misreading the messages. The
+docstring of the test has the steps.
+
+All of them run on every push in the job `own-interface` of `ci.yml`, which fails when one is skipped. It
+does not block a merge by itself: the required checks are set in the repository's ruleset.
 
 ## PR Guidelines
 

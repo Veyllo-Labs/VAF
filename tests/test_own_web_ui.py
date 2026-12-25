@@ -266,9 +266,8 @@ def shown_world(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def chromium():
-    playwright = pytest.importorskip("playwright.sync_api", exc_type=ImportError)
-    from test_live_view_web import _launch_chromium
-    with playwright.sync_playwright() as pw:
+    from test_live_view_web import _launch_chromium, _playwright_api
+    with _playwright_api().sync_playwright() as pw:
         browser = _launch_chromium(pw)
         yield browser
         browser.close()
@@ -573,7 +572,11 @@ def test_the_example_asks_again_about_a_message_when_the_running_turn_ends(page)
     `isActive`, and nothing about the message that is gone. The end of that turn asks once more; a
     message that waits on screen asks for nothing. MUTATIONS: leave the second look out; look also
     for what is on screen - red."""
+    page.tab.evaluate("""() => { window.left = 0; const real = on.turn_left_queue;
+        on.turn_left_queue = (frame) => { left += 1; real(frame); }; }""")
     page.ask("the one that ran")
+    # The answer is there before its turn leaves the line, and that end would be the one below.
+    page.tab.wait_for_function("() => left === 1")
     page.tab.evaluate("""() => { window.loads = 0; const real = WebSocket.prototype.send;
         WebSocket.prototype.send = function (text) {
           if (JSON.parse(text).type === 'load_session') loads += 1; real.call(this, text); };
@@ -779,8 +782,8 @@ def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
     try:
         tab = page.tab
         page.context.clear_cookies()
-        page.context.add_cookies([{"name": "vaf_token", "value": shown_world.sign_in("bob"),
-                                   "url": shown_world.base}])
+        signed_in = {"name": "vaf_token", "value": shown_world.sign_in("bob"), "url": shown_world.base}
+        page.context.add_cookies([signed_in])
         tab.goto(shown_world.base + "/smallest")
 
         def _state(words):
@@ -815,10 +818,10 @@ def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
         tab.goto(shown_world.base + "/smallest")
         _state("Not connected. Load the page again.")
         tab.unroute("**/api/auth/me")
-        tab.route("**/api/auth/me", lambda route: route.fulfill(status=401, body="{}"))
-        tab.goto(shown_world.base + "/smallest")
-        tab.wait_for_url(re.compile(r"/(login)?$"))
-        tab.unroute("**/api/auth/me")
+        page.context.clear_cookies()                # the sign-in has ended, and the page asks again
+        tab.evaluate("() => { connect(); }")
+        tab.wait_for_url("**/login")
+        page.context.add_cookies([signed_in])
         tab.add_init_script(
             "const real = JSON.parse; JSON.parse = (text) => { const value = real(text);"
             " if (value && value.type === 'auth_state') value.protocolVersion = 2; return value; };")

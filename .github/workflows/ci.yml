@@ -78,6 +78,84 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 scripts/stage_web_ui.py --target "$RUNNER_TEMP/web_ui"
 
+  own-interface:
+    # VAF is the backend and its web interface is one client of it, so what others built on it must
+    # keep working. This job runs what proves that: a page frozen as it was written
+    # (tests/test_older_web_ui.py), the example and the smallest page of its README
+    # (tests/test_own_web_ui.py), the recorded wire and the page that describes it, and the
+    # framework answering without the product (tests/test_slim_base_import.py and the scan of its
+    # imports). With them run all other tests that drive a real browser. In the test matrix the
+    # browser tests skip, because nothing there installs Playwright's Chromium; here it is
+    # installed and nothing may skip.
+    #
+    # Three things keep this job from passing without having tested anything:
+    # VAF_REQUIRE_CHROMIUM turns a missing or broken browser into a failure, pytest ends with an
+    # error when a file is gone or no test is collected, and the last step reads the report and
+    # fails on any skipped test, whatever its reason.
+    #
+    # Linux and one Python only: the page runs in the browser, and the server's own suite covers
+    # the other systems. Playwright is in the lock for Python 3.11 and later.
+    #
+    # NOT in the branch ruleset's required checks, like narrow-console: it reports without
+    # blocking until the ruleset names it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The browser build is the one download here without a hash: the job's token can only read.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # A fresh venv, never the runner's own Python (_test.yml says why).
+      - name: Create a clean venv
+        shell: bash
+        run: python scripts/ci_venv.py "$RUNNER_TEMP/ci-venv"
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y python3-dev
+      # The lock, the same way as the test matrix (_test.yml explains each line).
+      - name: Install dependencies (requirements.lock)
+        run: |
+          bash scripts/install_lock.sh
+          python -m pip install --no-deps --no-build-isolation -e .
+          python scripts/check_requirements_lock.py --drift
+      # The browser build the locked Playwright names, with the system packages it needs. Only the
+      # headless shell: no test opens a window. It is no pip install, so no hash is checked: the
+      # build number comes with the hash-checked package, the file from Playwright's own server.
+      - name: Install Chromium
+        run: python -m playwright install --with-deps --only-shell chromium
+      # The dialog tests run the web interface's own TypeScript: the compiler and the sanitizer,
+      # from the committed lock, without any package's install script.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the web packages from the committed lock
+        working-directory: web
+        run: npm ci --ignore-scripts
+      - name: Run the tests of the interfaces
+        env:
+          VAF_REQUIRE_CHROMIUM: "1"
+        run: >
+          pytest -rs --junitxml="$RUNNER_TEMP/interface-tests.xml" -o faulthandler_timeout=120
+          tests/test_older_web_ui.py
+          tests/test_own_web_ui.py
+          tests/test_dialog_focus_web.py
+          tests/test_live_view_web.py
+          tests/test_playwright_browsers_pass_through.py
+          tests/test_wire_contract_snapshot.py
+          tests/test_build_your_own_ui_doc.py
+          tests/test_slim_base_import.py
+          tests/test_engine_upward_calls_ratchet.py
+      - name: No test may have been skipped
+        run: |
+          if ! grep -q ' skipped="0"' "$RUNNER_TEMP/interface-tests.xml"; then
+            echo "::error::a test was skipped (listed above with its reason), and this job is here to run them all."
+            exit 1
+          fi
+
   lock-sync:
     # Supply-chain gate: requirements.lock is the hash-pinned resolution of requirements.txt,
     # and every push, the nightly matrix, the release gate and scripts/ci_check.sh install

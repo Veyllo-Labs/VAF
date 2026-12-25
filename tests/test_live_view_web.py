@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1434,11 +1435,31 @@ def _headless_shells(cache):
     return [shell for shell in found if shell.is_file() and shell.suffix in ("", ".exe")]
 
 
+# Set to 1, a browser test that finds no Chromium fails instead of skipping. The `own-interface`
+# job of ci.yml and scripts/ci_check.sh set it, because a skip there reads as a green nobody earned;
+# a plain pytest run keeps the skip (.github/CONTRIBUTING.md, "Browser tests").
+REQUIRE_CHROMIUM = "VAF_REQUIRE_CHROMIUM"
+
+
 def _skip_without_chromium(reason):
-    """Skip with the first line of a failed launch's error and how to install a browser."""
+    """Skip, or fail where ``REQUIRE_CHROMIUM`` is 1, with the first line of a failed launch's
+    error and how to install a browser."""
     first = next((line.strip() for line in str(reason).splitlines() if line.strip()),
                  type(reason).__name__)
-    pytest.skip(f"Playwright Chromium is not available: {first}; {_INSTALL_HINT}")
+    text = f"Playwright Chromium is not available: {first}; {_INSTALL_HINT}"
+    if os.environ.get(REQUIRE_CHROMIUM) == "1":
+        pytest.fail(f"{text}. {REQUIRE_CHROMIUM}=1 asks for one, {REQUIRE_CHROMIUM}=0 skips "
+                    "the browser tests", pytrace=False)
+    pytest.skip(text)
+
+
+def _playwright_api():
+    """``playwright.sync_api``; without the package the test has no Chromium either."""
+    try:
+        import playwright.sync_api as sync_api
+    except ImportError as exc:
+        _skip_without_chromium(exc)
+    return sync_api
 
 
 def _launch_chromium(pw):
@@ -1462,7 +1483,10 @@ def test_a_missing_chromium_skips_in_one_line_with_the_install_hint(tmp_path, mo
     """Without a browser, each skip names the first line of Playwright's error and the one
     install command, never the banner that follows it. No browser is started: the launcher
     is a stand-in that fails the way Playwright does.
-    MUTATION: put the whole error into the reason - red; drop the hint - red."""
+    With the switch the same words fail the test, and a missing package counts like a missing
+    browser. MUTATION: put the whole error into the reason - red; drop the hint - red; skip
+    whatever the switch says, or fail whatever it says - red; `importorskip` in
+    `_playwright_api` - red."""
     banner = ("BrowserType.launch: Executable doesn't exist at /x/chrome-headless-shell\n"
               "╔════════════╗\n║ Looks like Playwright was just installed or updated. ║\n"
               "║ Please run the following command to download new browsers: ║\n╚════════════╝")
@@ -1472,13 +1496,34 @@ def test_a_missing_chromium_skips_in_one_line_with_the_install_hint(tmp_path, mo
             raise RuntimeError(banner)
 
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path))   # no headless shell here
-    with pytest.raises(pytest.skip.Exception) as skipped:
-        _launch_chromium(type("PW", (), {"chromium": _Chromium()})())
-    reason = str(skipped.value)
+    playwright = type("PW", (), {"chromium": _Chromium()})()
+
+    def _outcome(call, *args):
+        # Both caught: a skip that left this test would skip it, and a skip is no red.
+        try:
+            call(*args)
+        except (pytest.skip.Exception, pytest.fail.Exception) as raised:
+            return type(raised), str(raised)
+
+    monkeypatch.delenv(REQUIRE_CHROMIUM, raising=False)
+    kind, reason = _outcome(_launch_chromium, playwright)
+    assert kind is pytest.skip.Exception
+    for value in ("", "0"):
+        monkeypatch.setenv(REQUIRE_CHROMIUM, value)
+        assert _outcome(_launch_chromium, playwright) == (kind, reason)
     assert "\n" not in reason and "Looks like" not in reason, reason
     assert reason == ("Playwright Chromium is not available: BrowserType.launch: Executable "
                       "doesn't exist at /x/chrome-headless-shell; " + _INSTALL_HINT)
     assert "install chromium` in the venv the checks use" in _INSTALL_HINT
+    monkeypatch.setenv(REQUIRE_CHROMIUM, "1")
+    kind, text = _outcome(_launch_chromium, playwright)
+    assert kind is pytest.fail.Exception
+    assert text.startswith(reason) and "VAF_REQUIRE_CHROMIUM=0 skips" in text
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", None)
+    kind, text = _outcome(_playwright_api)
+    assert kind is pytest.fail.Exception and "playwright" in text
+    monkeypatch.setenv(REQUIRE_CHROMIUM, "0")
+    assert _outcome(_playwright_api)[0] is pytest.skip.Exception
 
 
 def test_model_markup_cannot_pose_as_a_dialog_or_an_unsaved_edit():
@@ -1502,7 +1547,7 @@ def test_model_markup_cannot_pose_as_a_dialog_or_an_unsaved_edit():
     sanitize_js, socket_js = _transpiled(SANITIZE), _transpiled(SOCKET)
     if not _PURIFY.is_file():
         pytest.skip("web/node_modules/dompurify is not installed")
-    sync_api = pytest.importorskip("playwright.sync_api")
+    sync_api = _playwright_api()
     with sync_api.sync_playwright() as pw:
         browser = _launch_chromium(pw)
         try:

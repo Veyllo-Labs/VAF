@@ -151,8 +151,11 @@ The page owns everything that is seen: layout, colours, words, and which of the 
 or changes its meaning; a new one keeps it, so a page ignores what it does not know. The message
 types and the HTTP routes are recorded in
 [tests/fixtures/wire_contract/](../tests/fixtures/wire_contract/), and a test fails when one changes
-without a line in the changelog. The HTTP routes have no version number of their own yet. A program
-that is not a browser can use the same `/ws` with a token for programs (`vaf users token`).
+without a line in the changelog. A page written for the current version and never changed since is run
+through a whole conversation in a browser on every push
+([what protects interfaces of others](../.github/CONTRIBUTING.md#what-protects-interfaces-of-others)).
+The HTTP routes have no version number of their own yet. A program that is not a browser can use the
+same `/ws` with a token for programs (`vaf users token`).
 
 ---
 

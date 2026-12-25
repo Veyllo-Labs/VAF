@@ -1372,6 +1372,8 @@ def main() -> int:
             # Tells the two tests that MEASURE this platform's home semantics that the
             # windows-home axis has replaced them on purpose.
             VAF_SIMULATED_WINDOWS_HOME="1",
+            # playwright is hidden below, so the browser tests skip here whatever the caller asked.
+            VAF_REQUIRE_CHROMIUM="0",
             PYTHONIOENCODING="cp1252",
             PYTHONPATH=os.pathsep.join([str(site), str(ROOT)]),
             DOCKER_HOST=_NO_DOCKER,

@@ -220,9 +220,9 @@ def test_a_default_launch_writes_nothing_into_the_browsers_dir(tmp_path, monkeyp
     import os
 
     import conftest
-    from test_live_view_web import _headless_shells, _skip_without_chromium
+    from test_live_view_web import _headless_shells, _playwright_api, _skip_without_chromium
 
-    sync_api = pytest.importorskip("playwright.sync_api")
+    sync_api = _playwright_api()
     if not conftest.PLAYWRIGHT_BROWSERS_PASSED:
         pytest.skip("the conftest passed no Playwright browsers through in this run")
     name = _wanted_headless_shell()
@@ -257,8 +257,10 @@ def test_a_browser_that_cannot_start_skips_the_launch_test(tmp_path, monkeypatch
     stand-in install and a launcher that fails the way Playwright does; no browser runs.
     MUTATION: launch the probe without its skip - red (the launch error escapes)."""
     import conftest
+    from test_live_view_web import REQUIRE_CHROMIUM, _playwright_api
 
-    sync_api = pytest.importorskip("playwright.sync_api")
+    monkeypatch.delenv(REQUIRE_CHROMIUM, raising=False)
+    sync_api = _playwright_api()
     installed = tmp_path / "browsers" / _wanted_headless_shell()
     shell = installed / "chrome-headless-shell-linux64" / "chrome-headless-shell"
     shell.parent.mkdir(parents=True)
@@ -376,7 +378,7 @@ def test_the_gate_pytest_lists_skips_and_keeps_its_scratch_home():
     it), still under the scratch HOME and USERPROFILE, and the script never sets
     PLAYWRIGHT_BROWSERS_PATH itself (the conftest is the one copy of Playwright's rule).
     MUTATION: drop `-rs` - red; drop the scratch HOME - red; add an export of the
-    variable - red."""
+    variable - red; drop the VAF_REQUIRE_CHROMIUM line - red."""
     gate = REPO / "scripts" / "ci_check.sh"
     lines = _code_lines(gate)
     # Anchored on the stage name, not its number (see tests/test_web_build_gates.py).
@@ -389,13 +391,19 @@ def test_the_gate_pytest_lists_skips_and_keeps_its_scratch_home():
     assert prefix.rstrip().endswith("\\"), prefix
     assert 'HOME="$VAF_CI_HOME"' in prefix.split() and 'USERPROFILE="$VAF_CI_HOME"' in prefix.split()
     assert not any(re.search(r"\bPLAYWRIGHT_BROWSERS_PATH=", line) for line in lines)
+    # A machine without a Chromium hears of it: the tests fail with the install command, unless
+    # the caller said 0, and then the gate warns.
+    assert stage[run - 2].strip() == 'VAF_REQUIRE_CHROMIUM="${VAF_REQUIRE_CHROMIUM:-1}" \\', stage[run - 2]
+    assert any("WARNING: VAF_REQUIRE_CHROMIUM=" in line for line in stage)
 
 
 def test_the_hostile_run_lists_skips_and_still_hides_playwright(monkeypatch):
     """`python scripts/hostile_env.py` with no argument (stage 7 of the gate) runs pytest
     over tests/ with the GPU file left out, `-q` and `-rs`; playwright stays hidden, so its
     browsers do not matter there and the browser tests skip by design.
-    MUTATION: drop `-rs` from the defaults - red; take playwright out of OPTIONAL_PACKAGES - red."""
+    A caller that asks for a Chromium does not reach that run, where the tests could only fail.
+    MUTATION: drop `-rs` from the defaults - red; take playwright out of OPTIONAL_PACKAGES - red;
+    drop VAF_REQUIRE_CHROMIUM from its environment - red."""
     from types import SimpleNamespace
 
     module = _hostile_module()
@@ -407,10 +415,73 @@ def test_the_hostile_run_lists_skips_and_still_hides_playwright(monkeypatch):
 
     def fake_run(command, cwd, env):
         seen.append(list(command))
+        assert env["VAF_REQUIRE_CHROMIUM"] == "0"
         return SimpleNamespace(returncode=0)
+    monkeypatch.setenv("VAF_REQUIRE_CHROMIUM", "1")
     monkeypatch.setattr(module.subprocess, "run", fake_run)
     assert module.main() == 0
     command = seen[-1]
     for arg in ("tests/", "--ignore=tests/test_gpu_inference.py", "-q", "-rs"):
         assert arg in command, (arg, command)
     assert "playwright" in module.OPTIONAL_PACKAGES
+
+
+# ── the one job on GitHub that has a browser ─────────────────────────────────────
+
+def _browser_job():
+    import yaml
+
+    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    return workflow["jobs"]["own-interface"]
+
+
+def test_every_browser_test_runs_in_the_job_on_github():
+    """Everywhere else on GitHub these tests skip, so a module that launches a browser and is not
+    in the job's list never runs there. The modules without a browser that keep VAF usable for an
+    interface of somebody else (the wire, its description, the framework alone) are in it too. A Python below 3.11 has no Playwright in the lock. MUTATION: take a file out of the
+    job; `continue-on-error: true` or an `if:` on the job or a step; the switch out of the step's
+    environment; the browser after the tests; the job's `permissions` - red."""
+    job = _browser_job()
+    text = str(job)
+    assert "continue-on-error" not in text and "|| true" not in text
+    assert job["permissions"] == {"contents": "read"}
+    assert "if" not in job and not any("if" in step for step in job["steps"])
+    runs = [step.get("run", "") for step in job["steps"]]
+    (tests,) = [i for i, run in enumerate(runs) if run.startswith("pytest ")]
+    (browser,) = [i for i, run in enumerate(runs) if f"{_PLAY} " "install" in run]
+    (packages,) = [i for i, run in enumerate(runs) if run.startswith("npm ci")]
+    assert max(browser, packages) < tests
+    assert job["steps"][tests]["env"] == {"VAF_REQUIRE_CHROMIUM": "1"}
+    listed = {word for word in runs[tests].split() if word.startswith("tests/")}
+    launching = {f"tests/{path.name}" for path in (REPO / "tests").glob("*.py")
+                 if re.search(r"\b_launch_chromium\b|\bsync_playwright\(|\bdef test_\w+\([^)]*\bchromium\b",
+                              "\n".join(_code_lines(path)))}
+    assert {"tests/test_older_web_ui.py", "tests/test_own_web_ui.py"} <= launching
+    assert listed == launching | {
+        "tests/test_wire_contract_snapshot.py", "tests/test_build_your_own_ui_doc.py",
+        "tests/test_slim_base_import.py", "tests/test_engine_upward_calls_ratchet.py"}
+    versions = [step["with"]["python-version"] for step in job["steps"] if "setup-python" in step.get("uses", "")]
+    assert [tuple(int(n) for n in version.split(".")) >= (3, 11) for version in versions] == [True]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux")
+@pytest.mark.parametrize("body, code", [
+    ("def test_a(): pass", 0),
+    ("import pytest\ndef test_a(): pass\ndef test_b(): pytest.skip('no reason')", 1),
+])
+def test_the_job_fails_on_a_skipped_test(tmp_path, body, code):
+    """The job's last step, run as it is written on a real report: green when every test ran, red
+    when one skipped. MUTATION: search for `skipped=` alone; leave out the `exit 1` - red."""
+    import os
+    import subprocess
+
+    (step,) = [s["run"] for s in _browser_job()["steps"] if "skipped=" in s.get("run", "")]
+    sample = tmp_path / "test_sample.py"
+    sample.write_text(body, encoding="utf-8")
+    report = tmp_path / "interface-tests.xml"
+    subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir", str(tmp_path),
+                    f"--junitxml={report}", str(sample)], cwd=tmp_path, check=True, capture_output=True, timeout=120,
+                   env={key: value for key, value in os.environ.items() if key != "PYTEST_ADDOPTS"})
+    done = subprocess.run(["bash", "-e", "-c", step], env=dict(os.environ, RUNNER_TEMP=str(tmp_path)),
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == code, done.stdout + done.stderr

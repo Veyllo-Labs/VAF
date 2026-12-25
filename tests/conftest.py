@@ -46,14 +46,12 @@ Named boundaries of the HOME redirect:
   (the room workspace, the workflow engine, the session workspace). Failing them would
   mean editing about 80 tests or keeping an allowlist; a fresh home per session already
   removes both the risk to real data and the second-run failure.
-- The tests that drive a real Chromium run only on a developer machine. Playwright's
-  browsers pass through the redirect as read-only input (see the block before
-  `_SESSION_ROOT`), but the GitHub CI installs neither those browsers nor
-  `web/node_modules`, so the same tests skip on every runner at the node check first.
-  Running them there would mean `npm ci` plus downloading Playwright's
-  `chromium-headless-shell` (about 260 MB) on every test job of the push matrix; the local
-  gate, whose `pytest -rs` lists the skips grouped by location and reason with a count, is
-  where they run.
+- The tests that drive a real Chromium run on a developer machine and in ONE job on GitHub,
+  `own-interface` in ci.yml. Playwright's browsers pass through the redirect as read-only
+  input (see the block before `_SESSION_ROOT`). The jobs of the test matrix install neither
+  those browsers nor `web/node_modules`, so there these tests skip: doing it on every one of
+  them would repeat the same run. That job and the local gate set VAF_REQUIRE_CHROMIUM=1, with
+  which a missing Chromium fails (tests/test_live_view_web.py).
 - A run that brings its own XDG_CACHE_HOME (Linux) gets Playwright's rule unchanged: the
   browsers are looked for under that cache only, so such a run sets PLAYWRIGHT_BROWSERS_PATH
   itself or the browser tests skip.

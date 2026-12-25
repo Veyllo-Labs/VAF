@@ -260,8 +260,17 @@ echo "=== 6/9  Pytest ==="
 # caches. -rs lists the skipped tests grouped by location and reason, each group
 # with its count, so a gate that silently stops running a group of tests shows it
 # here instead of only in the total.
+# VAF_REQUIRE_CHROMIUM=1 makes a browser test fail where it would skip because no Chromium
+# starts: this gate expects one, as the own-interface job of ci.yml does. The failure names the
+# install command. A machine that cannot have one (Python 3.10 has no Playwright in the lock)
+# runs the gate with VAF_REQUIRE_CHROMIUM=0, and that job is then the first to run those tests.
+if [ "${VAF_REQUIRE_CHROMIUM:-1}" != "1" ]; then
+    echo "    WARNING: VAF_REQUIRE_CHROMIUM=$VAF_REQUIRE_CHROMIUM - without a Chromium the browser"
+    echo "    tests skip, the ones that protect interfaces of others among them."
+fi
 VAF_CI_HOME="$(mktemp -d)"
 mkdir -p "$VAF_CI_HOME/.vaf"
+VAF_REQUIRE_CHROMIUM="${VAF_REQUIRE_CHROMIUM:-1}" \
 HOME="$VAF_CI_HOME" USERPROFILE="$VAF_CI_HOME" \
     pytest tests/ --ignore=tests/test_gpu_inference.py -q -rs
 rm -rf "$VAF_CI_HOME"

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- SPDX-FileCopyrightText: 2026 Veyllo GmbH -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Additional permissions and terms under AGPL Section 7: see LICENSING.md -->
+<!-- Frozen, together with index.html. Never edit it: tests/test_older_web_ui.py says what to do instead. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Sign in</title>
+<link rel="icon" href="data:,">
+<form>
+  <label>Name <input id="name" autocomplete="username"></label>
+  <label>Password <input id="password" type="password" autocomplete="current-password"></label>
+  <button>Sign in</button>
+</form>
+<p id="problem" role="alert"></p>
+<script>
+"use strict";
+document.querySelector("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const answer = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: document.getElementById("name").value,
+      password: document.getElementById("password").value,
+    }),
+  });
+  const said = await answer.json().catch(() => ({}));
+  if (answer.ok && said.user) location.assign("/");
+  else document.getElementById("problem").textContent = said.requires_2fa
+    ? "This page has no second step." : "That did not work.";
+});
+</script>
+</html>

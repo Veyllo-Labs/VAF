@@ -162,6 +162,7 @@ def _refuse_the_outside(port: dict) -> None:
 
 
 def _tools(vaf):
+    from vaf.core.session import get_session_workspace_dir
     from vaf.core.subagent_ipc import get_current_session_id
 
     class ReadNote(vaf.BaseTool):
@@ -180,7 +181,9 @@ def _tools(vaf):
         parameters = {"type": "object", "properties": {}}
 
         def run(self, **kwargs) -> str:
-            path = Path(tempfile.mkdtemp(dir=Path.cwd())) / "tea list.txt"
+            # In the chat's own folder, where the account may load it from the link.
+            folder = get_session_workspace_dir(get_current_session_id(), create=True)
+            path = Path(tempfile.mkdtemp(dir=folder)) / "tea list.txt"
             path.write_text("tea", encoding="utf-8")
             vaf.announce_file(get_current_session_id(), str(path))
             return "made"
@@ -216,7 +219,9 @@ def _reply(sb, holder: dict):
             content = message.get("content")
             if message.get("role") == "user" and isinstance(content, str) and (
                     not content.lstrip().startswith("<turn")):
-                said, results = content, 0
+                # Once the chat has a folder, the runner's note about it stands before the words.
+                note = content.startswith("[SESSION WORKSPACE]")
+                said, results = content.partition("\n\n")[2] if note else content, 0
             elif message.get("role") == "tool":
                 results += 1
         return said.strip().splitlines()[0] if said.strip() else "", results

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from test_live_view_web import _between, _launch_chromium, _transpiled
+from test_live_view_web import _between, _launch_chromium, _playwright_api, _transpiled
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -73,7 +73,7 @@ _LOAD = """([js, wrap]) => {
 @pytest.fixture(scope="module")
 def browser_page():
     js = _transpiled(LIB)
-    sync_api = pytest.importorskip("playwright.sync_api")
+    sync_api = _playwright_api()
     with sync_api.sync_playwright() as pw:
         browser = _launch_chromium(pw)
         try:

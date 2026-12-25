@@ -2,8 +2,9 @@
 # Install requirements.lock into one interpreter, with every file hash-checked.
 # Usage: bash scripts/install_lock.sh [python]   (default: the python on PATH)
 #
-# Every gating CI lane (.github/workflows/_test.yml, ci.yml narrow-console, the release
-# gate) and the check venv of scripts/ci_check.sh run this, so the steps live in one place.
+# Every CI lane that installs the lock (.github/workflows/_test.yml, ci.yml narrow-console and
+# own-interface, the release gate) and the check venv of scripts/ci_check.sh run this, so the
+# steps live in one place.
 # The project itself is not installed here: each caller installs it editable with --no-deps
 # and then proves the result with `check_requirements_lock.py --drift`.
 #

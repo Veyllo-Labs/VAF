@@ -123,8 +123,8 @@ class RenderCheckTool(BaseTool):
         "agent: no clicking, no forms; for multi-step flows use browser_agent. "
         "localhost URLs are reachable only if the dev server listens on 0.0.0.0 "
         "(e.g. `next dev -H 0.0.0.0`, `python -m http.server --bind 0.0.0.0`); a server "
-        "bound to 127.0.0.1 is invisible to the sandbox browser. Never start a server that "
-        "way when it passes requests on to VAF: whoever reaches it would be VAF's owner "
+        "bound to 127.0.0.1 is invisible to the sandbox browser. Never start a server on "
+        "0.0.0.0 when it passes requests on to VAF: whoever reaches it would be VAF's owner "
         "without signing in."
     )
 

@@ -106,6 +106,7 @@ def test_a_chat_pages_whole_life_holds_declared_frames_only(world, client):
     assert texts[-1]["content"].strip() == "Answer to: read it" and texts[-1]["answer"] is True
     assert [f["subType"] for f in _of(first, "tool_update")] == ["start", "end"]
     assert len(_of(first, "message_complete")) == 1
+    assert not _of(first, "session_list"), "the page says that no list comes after a turn"
     twice = _of(client.turn("twice"), "tool_update")
     assert [f["subType"] for f in twice] == ["start", "end", "start", "end"]
     assert len({f["toolId"] for f in twice}) == 1, "the anchor of two calls under one id is gone"
@@ -130,7 +131,11 @@ def test_a_chat_pages_whole_life_holds_declared_frames_only(world, client):
     client.until("chat_wait")
     client.socket.send("load_session", id=client.chat)
     loaded = client.until("live_replay")
-    assert _of(loaded, "history_update")[0]["chatWait"]["position"] >= 1
+    history = _of(loaded, "history_update")[0]
+    assert history["chatWait"]["position"] >= 1 and history["isActive"] is True
+    # What runs and what waits stand at the end, each with its turn, the running one first.
+    assert [(m["content"], m["turnId"]) for m in history["messages"][-2:]] == [
+        ("hold on", held), ("and then this", waiting)]
     assert {"tool_update"} <= {e["type"] for e in loaded[-1]["events"]}
     client.socket.send("stop_generation", sessionId=client.chat)
     client.until("generation_stopped")
@@ -147,8 +152,16 @@ def test_a_chat_pages_whole_life_holds_declared_frames_only(world, client):
     fresh = client.until("history_update")
     assert fresh[-1]["messages"] == [] and fresh[-1]["sessionId"] != before
     assert "live" not in fresh[-1] and _of(fresh, "session_list")
+    client.turn("older chat, newest words")
+    client.socket.send("get_sessions")
+    rows = [r["id"] for r in client.until("session_list")[-1]["sessions"]]
+    assert rows[:2] == [before, fresh[-1]["sessionId"]], "sorted by the last change, newest first"
     client.socket.send("load_session", id=before)
     history = client.until("history_update", sessionId=before)[-1]
+    # A message that was dropped is the one the list does not name while nothing runs.
+    assert history["isActive"] is False and "live" in history
+    assert {held} <= {m.get("turnId") for m in history["messages"]}
+    assert waiting not in {m.get("turnId") for m in history["messages"]}
     assert {m["toolStatus"] for m in history["messages"] if m["role"] == "tool"} >= {
         "completed", "unknown"}
 
@@ -494,14 +507,15 @@ def test_the_example_keeps_two_words_of_vafs_own_apart(page):
         for part in (text[:5], text):
             page.tab.evaluate(FRAME, {"type": "agent_message_update", "role": "assistant",
                                       "turnId": None, "content": part})
-        page.tab.evaluate(FRAME, {"type": "message_complete", "turnId": None, "content": text})
+        for _ in range(2):                          # a second end adds nothing
+            page.tab.evaluate(FRAME, {"type": "message_complete", "turnId": None, "content": text})
     assert page.texts(".entry.agent .words") == ["First helper", "Second helper"]
 
 
 def test_the_example_loses_no_text_of_the_person(page):
     """A message VAF refused, and one that went out as the connection broke, are back in the box
-    before what the person writes meanwhile. MUTATIONS: put only the message there; put nothing
-    back - red."""
+    before what the person writes meanwhile, several in the order they were written. MUTATIONS:
+    put only the message there; put nothing back; put each one at the top - red."""
     page.tab.evaluate("() => { WebSocket.prototype.send = () => {}; }")
     page.say("not taken")
     page.tab.fill("#text", "my draft")
@@ -510,11 +524,84 @@ def test_the_example_loses_no_text_of_the_person(page):
     assert page.tab.input_value("#text") == "not taken\nmy draft"
     assert page.texts(".entry.you") == []
     page.tab.fill("#text", "")
+    page.say("one")
+    page.say("two")
+    page.tab.fill("#text", "three")
+    for _ in range(2):                              # refused one after the other: their order stays
+        page.tab.evaluate(FRAME, {"type": "error", "command": "chat", "code": "failed",
+                                  "message": "It did not work."})
+    assert page.tab.input_value("#text") == "one\ntwo\nthree"
+    page.tab.fill("#text", "")
     page.say("on its way")
     page.tab.fill("#text", "next draft")
     page.world.drop()
     page.tab.locator(".note", has_text="back in the text box").wait_for()
     assert page.tab.input_value("#text") == "on its way\nnext draft"
+
+
+def test_the_example_gives_back_a_message_that_was_dropped_elsewhere(page):
+    """A message waits in line, the person looks at another chat, and a Stop in another window
+    drops it: opening the chat again says so and puts the text back; a message that ran stays
+    where it is. MUTATIONS: forget what was accepted; ask only for the chat on screen - red."""
+    page.say("hold on")
+    page.tab.locator(".card[data-state=running]").wait_for()
+    page.say("this one waits")
+    page.tab.wait_for_function("() => accepted.size === 2")
+    title = page.tab.evaluate("current")
+    page.new_chat()
+    other = Client(page.world)
+    other.socket.send("stop_generation", sessionId=title)
+    other.until("generation_stopped")
+    other.close()
+    page.tab.wait_for_function("() => accepted.size === 1")         # the one that ran has ended
+    page.tab.evaluate("(id) => open(id)", title)
+    page.tab.locator(".note", has_text="never ran").wait_for()
+    assert page.tab.input_value("#text") == "this one waits"
+    assert page.texts(".entry.you .words") == ["hold on"]
+
+
+def test_the_example_draws_the_open_chat_again_when_vaf_changed_it(page):
+    """A `history_update` without `live` for the chat on screen, with no replay behind it, is
+    drawn at once; one for the chat on screen does not end the wait for another chat. MUTATIONS:
+    want `live`; take the chat on screen before the one asked for - red."""
+    page.ask("first words")
+    page.tab.evaluate(FRAME, {"type": "history_update", "isActive": False, "messages": [
+        {"role": "user", "content": "[redacted]"}]})
+    assert page.texts(".entry .words") == ["[redacted]"]
+    page.tab.evaluate("""() => { waitFor('elsewhere'); receive({type: 'history_update',
+        sessionId: current, isActive: false, live: false, messages: []}); }""")
+    assert page.texts(".entry .words") == ["[redacted]"]
+    assert page.tab.evaluate("asked") == "elsewhere"
+    page.tab.evaluate("() => forgetAsked()")
+
+
+def test_the_example_keeps_its_small_promises(page):
+    """One line each: a connection that is not signed in is closed, the chat list is asked for
+    after a turn, a network that is back is tried at once, the offline line interrupts nobody,
+    and the skip link leads to the text box, or to the question while one hides it on a low
+    screen. MUTATIONS: leave one of the lines out - red."""
+    page.tab.evaluate("""() => { window.sent = []; const real = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (text) { sent.push(JSON.parse(text).type); real.call(this, text); }; }""")
+    page.ask("hello")
+    assert page.tab.evaluate("sent") == ["chat", "get_sessions"]
+    page.tab.focus("#skip")
+    page.tab.keyboard.press("Enter")
+    assert page.tab.evaluate("document.activeElement.id") == "text"
+    page.tab.set_viewport_size({"width": 640, "height": 360})
+    page.tab.evaluate(FRAME, {"type": "gate_required", "gate_id": "g1", "tool": "send_note"})
+    page.tab.focus("#skip")
+    page.tab.keyboard.press("Enter")
+    assert page.tab.evaluate("document.activeElement.id") == "gate"
+    page.tab.evaluate(FRAME, {"type": "gate_decision", "gate_id": "g1"})
+    page.tab.route("**/api/auth/me", lambda route: route.abort())
+    page.tab.evaluate("() => receive({type: 'auth_state', authenticated: false,"
+                      " protocolVersion: 1, accountId: account})")
+    page.status("Not connected")
+    assert page.tab.get_attribute("#banner", "role") == "status"
+    page.tab.evaluate("() => clearTimeout(retryTimer)")
+    page.tab.unroute("**/api/auth/me")
+    page.tab.evaluate("() => { clearTimeout(retryTimer); dispatchEvent(new Event('online')); }")
+    page.status("Ready")
 
 
 def test_the_example_opens_the_new_chat_although_another_one_loads(page):

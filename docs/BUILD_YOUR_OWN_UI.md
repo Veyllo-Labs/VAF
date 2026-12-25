@@ -115,21 +115,23 @@ turn at a time. A message sent meanwhile is fine: it waits in line.
 
 ### You receive
 
-A field can be missing. Take a missing true or false as false, but a missing `always_trusts_folder` as
-true. `sessionId` names the chat a message belongs to. It is in every message about a chat and is not
-repeated here. Times are the clock of VAF's machine, without a time zone: `2026-01-05T10:00:01.123456`.
+A field can be missing. Take a missing true or false as false. Two are different: a missing
+`always_trusts_folder` counts as true, and whether `live` is there at all tells you something (see
+`history_update`). `sessionId` names the chat a message belongs to. It is in every message about a chat and
+is not repeated here. Times are the clock of VAF's machine, without a time zone: `2026-01-05T10:00:01.123456`.
 
 `turnId` is null when VAF speaks by itself, for example about the result of a helper. Such text is one
-message of its own, up to the next `message_complete` with null.
+message of its own, up to the next `message_complete` with null. That one only ends it: its text always came
+before, so do not show its `content`.
 
 | `type` | Fields | What to do |
 |---|---|---|
 | `auth_state` | `authenticated` true or false; `protocolVersion` number; `accountId` string or null; `username` string or null; `role` string or null; `chatFields` list | **Needed.** Check the version, keep `accountId`. If `authenticated` is not true, close the socket and ask `/api/auth/me` again. Ignore the rest |
-| `session_list` | `sessions` list of chat rows | **Needed.** Draw the chat list, newest first. It replaces the old one. It does not come after a turn: ask with `get_sessions` |
-| `history_update` | `messages` list of stored messages; `autoLoad` true or false; `isActive` true or false; `live` true or false; `currentStatus` string; `chatWait` object or null | **Needed.** Draw this chat from scratch. `isActive`: a turn is running or waits. `chatWait`: like `chat_wait`. `live` is missing in the answer to `new_session`. Ignore `currentStatus` |
+| `session_list` | `sessions` list of chat rows | **Needed.** Draw the chat list. It is sorted already, the newest chat first, and replaces the old one. It does not come after a turn: ask with `get_sessions` |
+| `history_update` | `messages` list of stored messages; `autoLoad` true or false; `isActive` true or false; `live` true or false; `currentStatus` string; `chatWait` object or null | **Needed.** Draw this chat from scratch. `isActive`: a turn is running or waits. `chatWait`: like `chat_wait`. With `live` (true or false) it is a chat that was loaded, and one `live_replay` follows. Without `live` it is a new, empty chat, or the chat on screen once more because VAF changed it, and no `live_replay` follows: draw it at once. Ignore `currentStatus` |
 | `live_replay` | `events` list | **Needed.** Handle each event as if it had just arrived |
 | `chat_queued` | `client_id` string; `turnId` string | **Needed.** Your message was accepted and is this turn now |
-| `chat_wait` | `position` number; `more` true or false; `eta_ms` number or null; `waited_ms` number | Useful. The place in line; 0 means the turn starts. `more`: the line is longer than VAF counts |
+| `chat_wait` | `position` number; `more` true or false; `eta_ms` number or null; `waited_ms` number | Useful. The place in line; 0 means the turn starts. With `more` true it is this place or a later one: VAF stops counting at 20 |
 | `agent_message_update` | `role` string; `content` string; `round` number; `answer` true or false; `turnId` string or null | **Needed.** The agent's text. **Replace what you show, never append.** See the first rule below. Ignore `answer`; `role` is always `assistant` |
 | `tool_update` | `subType` "start", "end" or "error"; `toolId` string; `name` string; `data` string or null; `aborted` "stopped" or "timeout"; `turnId` string or null; `timestamp` string | **Needed.** A tool starts or ends. See the rule for tools below |
 | `gate_required` | `gate_id` string; `tool` string; `reason` string; `args_preview` string; `args_preview_truncated` true or false; `args_preview_redacted` number; `args_preview_neutralized` number; `command_categories` list; `cwd` string; `offer_standing` true or false; `always_trusts_folder` true or false | **Needed.** Ask the person. See the rule for questions below |
@@ -203,39 +205,40 @@ turn's last block, or is its first. The agent's reasoning comes inside the text 
 and the last one may still be open. Show it folded, or leave it out.
 
 **The end.** A turn is over at its `message_complete` or its `turn_left_queue`, whichever comes first. A
-turn that VAF had to give up has only the second one. `message_complete` can come twice, or for a turn
-whose text you never got: show its `content` then. `generation_stopped` is not the end. Show Stop while a
-turn runs, also when a chat you load says `isActive`. A tool that is still open when its turn is over has an
-unknown outcome.
+turn that VAF had to give up has only the second one. A second `message_complete` for the same turn changes
+nothing. If you got no text of the turn at all, show the `content` of its `message_complete`.
+`generation_stopped` is not the end. Show Stop while a turn runs, also when a chat you load says `isActive`.
+A tool that is still open when its turn is over has an unknown outcome.
 
 **Tools.** Find a card by `turnId` and `toolId` together. A `start` makes a new card. The next call may
 use the same id again once the first has ended, so forget a card's id at its `end` or `error`. `data` is
 the input as JSON text on `start`, and the result on `end` and `error`, cut after 800 characters. With
 `aborted`, say that the outcome is unknown. An `error` whose `data` begins with `[CANCELLED]` is a tool the
-person said no to, or stopped while it asked. A tool may fail first with a note that a plan is required.
-That is normal: the agent makes the plan and tries again.
+person said no to, or stopped while it asked. The stored message of that tool begins the same way. A tool
+may fail first with a note that a plan is required. That is normal: the agent makes the plan and tries again.
 
 **Questions.** Show `tool`, `reason` and `args_preview`. A chat has one open question at most. Offer the four
 answers only when `offer_standing` is true: only this time, in this chat, always, no. When it is false **or
 missing**, offer only the first and the last. "Always" also trusts the folder `cwd`, unless
 `always_trusts_folder` is false, so say so. If `args_preview_truncated` is true, say that the text is cut;
 if `args_preview_redacted` is above 0, that secrets are hidden; if `args_preview_neutralized` is above 0,
-that invisible characters are written out. Send the `gate_id` back.
-The agent waits five minutes, then the answer is no. However the question ends (an answer in any window,
-Stop, the five minutes), a `gate_decision` closes it.
+that invisible characters are written out. Send the `gate_id` back. The agent waits five minutes, then the
+answer is no. However the question ends (an answer in any window, Stop, the five minutes), a `gate_decision`
+closes it.
 
-**One chat at a time.** You get the live messages of the chat you opened or wrote to last. Ignore a
-message whose `sessionId` is not the chat on screen, with four exceptions:
+**One chat at a time.** VAF sends you the live messages of one chat: the one you opened last, or the one you
+wrote to if that was later. Ignore a message whose `sessionId` is not the chat on screen. These four types are
+the exceptions:
 
-- `history_update` is the answer to `load_session` and `new_session`: this chat is on screen from now on.
-  Take it when it is the chat you asked for last. For `new_session` it is the one without `live`, for a
-  chat that is not on screen.
-- `chat_queued` belongs to the message you sent.
-- `message_complete` and `session_unread` say that another chat has something new. `session_unread` can name
-  a chat that is not in your list. Ignore that one.
+- `history_update`. After `load_session`, take the one whose `sessionId` is the `id` you asked for, and put
+  that chat on screen; if you asked for two chats, only the second counts. After `new_session`, take the first
+  one that has no `live` and names a chat that is not on screen.
+- `chat_queued`. It belongs to the message you sent.
+- `message_complete`. Another chat has something new.
+- `session_unread`. The same. It can name a chat that is not in your list: ignore it then.
 
-A question somebody writes in another window comes in no message, only its answer does. Load the chat again
-to see it.
+What a person writes in another window of the same chat reaches you in no live message, only the agent's
+answer does. Load the chat again to see it.
 
 **When the connection breaks.** Ask `/api/auth/me` again, then connect again: after 1 second, then 2,
 then 4, up to 30. If `accountId` is another one than before, reload the page, because somebody else has
@@ -243,11 +246,17 @@ signed in. If you already show a chat, ignore the `history_update` with `autoLoa
 `load_session` for yours. A message you sent without getting its `chat_queued` may or may not have
 arrived: show it to the person again and let them decide. You need no ping. The browser answers VAF's.
 
-**Loading a chat.** After `history_update` comes one `live_replay`. While a turn runs, `messages` ends with
-the person's question, and the text and the tools so far are in `live_replay`. That can repeat a
-`tool_update` or a `file_created` that also comes live, before or after it. One from `live_replay` and a
-live one are the same when `turnId`, `toolId`, `subType` and `timestamp` (or `filePath`) are the same. Give up after 15 seconds, also on
-`new_session`: a chat that cannot be read is sometimes answered with nothing.
+**Loading a chat.** After a `history_update` with `live` comes one `live_replay`. While turns run or wait,
+`messages` ends with what the person wrote for them, each with its `turnId`, the running one first. The
+agent's text and tools so far are in `live_replay`. Draw everything in the order it arrives. The same
+`tool_update` or `file_created` can arrive twice, once live and once inside `live_replay`: draw it once. It is
+the same when `turnId`, `toolId`, `subType` and `timestamp` (for a file `turnId` and `filePath`) are the same.
+Give up after 15 seconds, also on `new_session`: a chat that cannot be read is sometimes answered with nothing.
+
+**A message that never ran.** You hear that a waiting message was dropped only while its chat is on screen. So
+keep the `turnId` and the text of each message until its turn is over. When a chat you load says that
+`isActive` is false and `messages` does not name that `turnId`, it was dropped: tell the person, and give the
+text back.
 
 **Never as HTML.** Put everything VAF sends into the page as text (`textContent`). The text comes from a
 model, from web pages and from other people. Shown as HTML it could run code with the person's sign-in.

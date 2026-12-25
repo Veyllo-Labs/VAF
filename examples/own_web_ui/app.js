@@ -38,6 +38,8 @@ let ended = new Set();
 let busyOnLoad = false;         // the chat was busy when it was loaded
 let lastTurn = null, place = 0, stopping = false, question = null, answered = false;
 let unsent = [];                // messages the server has not confirmed yet, oldest first
+const accepted = new Map();     // turn -> {chat, text}: confirmed messages whose turn is not over
+let givenBack = "";             // what stands in the text box because it came back, in lines
 
 /* ---------- 1. sign in, 2. connect, 8. reconnect ---------- */
 
@@ -119,7 +121,7 @@ const on = {
   history_update(f) {
     if (f.autoLoad && asked !== "first") return;                // the server's pick, and we have ours
     // A new chat comes without `live`; with it, this answers an older request for another chat.
-    const wanted = asked === "new" ? f.live === undefined && f.sessionId !== current : f.sessionId === asked || f.sessionId === current;
+    const wanted = asked === "new" ? f.live === undefined && f.sessionId !== current : f.sessionId === (asked || current);
     if (!f.autoLoad && !wanted) return;
     forgetAsked();
     current = f.sessionId;
@@ -140,15 +142,21 @@ const on = {
         showCard(card(m.toolName), refused(m.content) ? "refused" : state, null, m.content);
       }
     }
+    // Dropped while this chat was not on screen: nothing runs, and the list does not name it.
+    for (const [turn, message] of f.isActive || f.live === undefined ? [] : accepted) {
+      if (message.chat !== current) continue;
+      accepted.delete(turn);
+      if (f.messages.some((m) => m.turnId === turn)) continue;
+      note("A message of yours was taken out of the line and never ran. It is back in the text box.");
+      backInTheBox([message]);
+    }
     if (!f.messages.length) note("Nothing here yet. Write the first message.").classList.add("first");
     drawChats();
     $("log").scrollTop = $("log").scrollHeight;
   },
 
   live_replay(f) {                                              // what the running turn did so far
-    replaying = true;
-    f.events.forEach(receive);
-    replaying = false;
+    replaying = true; f.events.forEach(receive); replaying = false;
   },
 
   session_unread(f) { markUnread(f.sessionId); },
@@ -160,6 +168,7 @@ const on = {
     if (index < 0) return;
     const [message] = unsent.splice(index, 1);
     message.entry.dataset.turn = f.turnId;
+    accepted.set(f.turnId, { chat: f.sessionId, text: message.text });
     if (f.sessionId === current) runs(f.turnId);
   },
 
@@ -188,9 +197,10 @@ const on = {
   },
 
   message_complete(f) {                                         // the end of a turn; it can come twice
+    accepted.delete(f.turnId);
     if (f.sessionId !== current) return markUnread(f.sessionId);
     const shown = [...blocks.keys()].some((key) => key.startsWith(`${f.turnId}|`));
-    if (!shown && f.content.trim() && !ended.has(f.turnId)) blocks.set(`${f.turnId}|all`, say("agent", f.content));
+    if (f.turnId && !shown && f.content.trim() && !ended.has(f.turnId)) blocks.set(`${f.turnId}|all`, say("agent", f.content));
     answered = !stopping;
     over(f.turnId);
     send("get_sessions");                                       // the list is not sent again by itself
@@ -284,8 +294,12 @@ function notOpened(why) {
   forgetAsked();
   note(`The chat could not be opened. ${why} Choose another one.`);
 }
-function backInTheBox(messages) {                               // before what the person is writing now
-  $("text").value = [...messages.map((message) => message.text), $("text").value].filter(Boolean).join("\n");
+function backInTheBox(messages) {                               // in their order, before what is being written now
+  const written = $("text").value ? $("text").value + "\n" : "";
+  if (!written.startsWith(givenBack)) givenBack = "";
+  const draft = written.slice(givenBack.length);
+  givenBack += messages.map((message) => message.text + "\n").join("");
+  $("text").value = (givenBack + draft).slice(0, -1);
 }
 function clearChat() {
   $("log").replaceChildren();
@@ -296,15 +310,14 @@ function clearChat() {
 }
 function runs(turn) {
   if (!turn || ended.has(turn)) return;
-  running.add(turn);
-  answered = false;
+  running.add(turn); answered = false;
 }
 function over(turn) {
   for (const [key, node] of cards) {                            // a tool that never told its end
     if (key.startsWith(`${turn}|`) && cards.delete(key)) showCard(node, "outcome unknown");
   }
   busyOnLoad = false; stopping = false; place = 0;
-  if (turn) { ended.add(turn); running.delete(turn); return; }
+  if (turn) { ended.add(turn); running.delete(turn); accepted.delete(turn); return; }
   // Without a turn VAF spoke by itself, about a helper's result: its next words are a new message.
   for (const key of blocks.keys()) if (key.startsWith("null|")) blocks.delete(key);
 }
@@ -316,8 +329,7 @@ function once(key) {
 function refused(result) { return (result || "").startsWith("[CANCELLED]"); }
 function closeGate() {
   const inside = $("gate").contains(document.activeElement);
-  question = null;
-  $("gate").hidden = true;
+  question = null; $("gate").hidden = true;
   if (inside && matchMedia("(pointer: fine)").matches) $("text").focus();
 }
 function markUnread(id) { unread.add(id); drawChats(); }
@@ -430,6 +442,8 @@ $("composer").onsubmit = (event) => {
 $("text").onkeydown = (event) => {                              // on a touch keyboard Enter stays a new line
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(pointer: fine)").matches) { event.preventDefault(); $("composer").requestSubmit(); }
 };
+// On a low screen an open question hides the text box, so the link leads to the question.
+$("skip").onclick = (event) => { if (question) { event.preventDefault(); $("gate").focus(); } };
 $("stop").onclick = () => { stopping = send("stop_generation", { sessionId: current }); refresh(); };
 $("new").onclick = () => { menu(false); if (send("new_session")) waitFor("new"); refresh(); };
 $("menu").onclick = () => menu(!document.body.classList.contains("menu"));

@@ -28,6 +28,7 @@ MUTATIONS, each turns the named test red:
 - skip the segment switch on `round_start`, put `keep` into the segment instead of `parts`,
   or drop the unthrottled flush -> test_chat_turn_stream_segments;
 - leave the flush at a tool's start out -> test_a_rounds_text_is_whole_before_its_tool_starts;
+- send at every start, or at a tool's end too -> test_a_tools_start_sends_only_what_is_not_out_yet;
 - store the rounds for a single round -> test_rounds_metadata_only_for_multi_round;
 - compute the rounds before the draft branch -> test_draft_turn_stores_no_rounds;
 - leave the sink installed after the turn -> test_runner_streams_and_stores_a_turn_per_round;
@@ -380,6 +381,33 @@ def test_a_rounds_text_is_whole_before_its_tool_starts(runner_world, monkeypatch
     before = [content.strip() for name, content in names[:first_tool]]
     assert before[-1] == said, names[:first_tool + 1]
     assert before.count(said) == 1, "the same text went out twice before the tool"
+
+
+def test_a_tools_start_sends_only_what_is_not_out_yet():
+    """Two tools of one round send its text once; a tool's end sends nothing, and what came after
+    the first start goes with the next one. MUTATIONS: send at every start; send at an end too -
+    red."""
+    from vaf.core.agent_events import AgentEvent
+    from vaf.core.headless_runner import _ChatTurnStream
+    sent = []
+    stream = _ChatTurnStream(SESSION, emit=lambda text, n, answer: sent.append((text, n)),
+                             clock=lambda: 1000.0)
+
+    def tool(kind):
+        stream.on_event(AgentEvent("tool_update", {"subType": kind}, None, None, None, None, None,
+                                   None, False))
+
+    stream("I ")
+    stream("look it up.")
+    tool("start")
+    tool("start")
+    assert sent == [("I ", 1), ("I look it up.", 1)]
+    stream(" Then")
+    tool("end")
+    tool("error")
+    assert len(sent) == 2
+    tool("start")
+    assert sent[2:] == [("I look it up. Then", 1)]
 
 
 def test_rounds_metadata_only_for_multi_round():

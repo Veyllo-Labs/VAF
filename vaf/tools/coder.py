@@ -5427,7 +5427,8 @@ Task {task_idx + 1}: {current_task}
                                  "and still blank. "
                                  "Pass a project-relative path like 'index.html'. For a dev server use "
                                  "http://localhost:<port>/ - it is reachable only if the server listens on "
-                                 "0.0.0.0 (start it that way, e.g. `python3 -m http.server --bind 0.0.0.0`). "
+                                 "0.0.0.0 (start it that way, e.g. `python3 -m http.server --bind 0.0.0.0`; never a server that passes "
+                                 "requests on to VAF, whoever reaches it would be VAF's owner). "
                                  "Single look, no clicking; fix with edit_file, then render_check again.")
                             ),
                             "parameters": {
@@ -5467,7 +5468,8 @@ Task {task_idx + 1}: {current_task}
                                 "(a form, a game, navigation). Describe the test in plain language, e.g. "
                                 "'open http://localhost:8000/, fill the contact form with test data, "
                                 "submit, and report what the page shows'. A localhost dev server is "
-                                "reachable only if it listens on 0.0.0.0."
+                                "reachable only if it listens on 0.0.0.0; never one that passes requests "
+                                "on to VAF."
                             ),
                             "parameters": {
                                 "type": "object",

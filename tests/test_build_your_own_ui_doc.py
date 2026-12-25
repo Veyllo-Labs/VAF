@@ -184,7 +184,11 @@ def test_the_words_of_the_sign_in_part_are_the_servers():
             assert set(re.findall(r"\w+", row[1])) <= set(bodies[path].model_fields), row
             required = {n for n, f in bodies[path].model_fields.items() if f.is_required()}
             assert set(re.findall(r"\w+", row[1])) == required, row
-    assert {"username", "password", "setup_code"} <= set(auth_routes.BootstrapRequest.model_fields)
+    setup = re.search(r"`POST /api/auth/bootstrap` with `\{([^}]*)\}`", " ".join(text.split())).group(1)
+    model = auth_routes.BootstrapRequest.model_fields
+    assert set(re.findall(r"\w+", setup)) == {n for n, f in model.items() if f.is_required()}
+    assert "with `setup_code` too when `setup_code_required` is true" in " ".join(text.split())
+    assert "setup_code" in model
     # What comes back, against the source of the route that writes it.
     source = inspect.getsource(auth_routes) + inspect.getsource(rate_limit)
     for word in ("requires_2fa", "needs_2fa_setup", "temp_token", "qr_code_base64", "secret",
@@ -204,16 +208,23 @@ def test_the_words_of_the_sign_in_part_are_the_servers():
 
 def test_the_page_and_the_example_keep_the_same_rules():
     """The rules a reader copies, said in the page and done in the example: the messages of
-    another chat that count, a refused tool, a lasting permission. MUTATIONS: "with three
-    exceptions"; take `history_update` out of `anyChat`; offer unless `false` - red."""
+    another chat that count, a refused tool, a lasting permission. MUTATIONS: "These three
+    types"; take `history_update` out of `anyChat`; offer unless `false` - red."""
     from vaf.core.tool_dispatch import FUNNEL_FAILURE_OPENERS
     text, app = " ".join(_text().split()), APP.read_text(encoding="utf-8")
     part = text[text.index("**One chat at a time.**"):text.index("**When the connection breaks.**")]
     exceptions = set(re.findall(r'"(\w+)"', re.search(r"const anyChat = new Set\(\[(.*?)\]\)", app).group(1)))
-    assert {"three": 3, "four": 4, "five": 5}[re.search(r"with (\w+) exceptions", part).group(1)] == len(exceptions)
+    assert {"three": 3, "four": 4, "five": 5}[re.search(r"These (\w+) types are the exceptions", part).group(1)] == len(exceptions)
     assert all(f"`{kind}`" in part for kind in exceptions), sorted(exceptions)
     assert "`[CANCELLED]`" in text and 'startsWith("[CANCELLED]")' in app
     assert any(opener.startswith("[CANCELLED]") for opener in FUNNEL_FAILURE_OPENERS)
+    # Said here, measured in tests/test_own_web_ui.py's run through a chat page's whole life.
+    for measured in ("sorted already, the newest chat first", "It does not come after a turn",
+                     "drops the messages of this chat that wait in line",
+                     "`isActive` is false and `messages` does not name that `turnId`, it was dropped"):
+        assert measured in text, measured
+    from vaf.core.task_queue import PLACES_COUNTED
+    assert f"VAF stops counting at {PLACES_COUNTED}" in text
     assert "only when `offer_standing` is true" in text and "f.offer_standing === true" in app
 
 

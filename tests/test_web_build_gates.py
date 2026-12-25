@@ -175,6 +175,22 @@ def test_the_dev_server_listens_on_this_machine_only():
         assert "on this machine only" in text or "on 127.0.0.1 only" in text, name
 
 
+def test_the_advice_to_listen_everywhere_names_its_exception():
+    """The sandbox browser reaches a server on this machine only when it listens on 0.0.0.0, so
+    three tool descriptions tell the agent to start one that way. Each says in the same breath
+    never to do it with a server that passes requests on to VAF. MUTATION: take the half
+    sentence out of one of them - red."""
+    found = 0
+    for name in ("render_check.py", "coder.py"):
+        text = (_REPO / "vaf" / "tools" / name).read_text(encoding="utf-8")
+        flat = re.sub(r'"\s*\n\s*"', "", text)         # a description is written in pieces
+        for advice in re.finditer(r"only if (?:the (?:dev )?server|it) listens on 0\.0\.0\.0", flat):
+            found += 1
+            assert re.search(r"passes requests on to VAF", flat[advice.end():advice.end() + 330]), (
+                name, flat[advice.start():advice.end() + 120])
+    assert found == 3, found
+
+
 def test_no_page_needs_a_server_at_runtime():
     """A static export has no request: a page that reads headers() or cookies(), or a route
     handler, fails the build or the request. The layout used to read headers() for the nonce

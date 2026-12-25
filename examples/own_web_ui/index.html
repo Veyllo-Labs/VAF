@@ -13,19 +13,20 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
+<a class="skip" href="#text">Skip to the message</a>
 <header>
   <button id="menu" type="button" aria-expanded="false" aria-controls="side">Chats</button>
   <h1 id="title">My VAF</h1>
   <button id="signout" type="button">Sign out</button>
 </header>
-<div id="banner" role="alert" hidden><span id="banner-text"></span> <button id="banner-button" type="button"></button></div>
+<div id="banner" role="status" hidden><span id="banner-text"></span> <button id="banner-button" type="button"></button></div>
 <nav id="side" aria-label="Chats">
   <button id="new" type="button">New chat</button>
   <ul id="chats"></ul>
 </nav>
 <main>
   <div id="log" tabindex="0" role="region" aria-label="Conversation"></div>
-  <section id="gate" aria-labelledby="gate-title" hidden>
+  <section id="gate" tabindex="-1" aria-labelledby="gate-title" hidden>
     <h2 id="gate-title"></h2>
     <p id="gate-reason"></p>
     <pre id="gate-args"></pre>

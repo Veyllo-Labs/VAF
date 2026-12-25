@@ -25,12 +25,14 @@ model. Do this first: your own page has no settings window. You can go back to V
 
 3. Open the address `show` prints (usually `http://localhost:8001`) and sign in. You see your page.
 
-Change a file and reload the page. VAF needs no restart, not even for `set` and `reset`.
+Change a file and reload the page. VAF needs no restart, not even for `set` and `reset`. The page works
+only at VAF's address: opened from the disk or from another port, VAF refuses it.
 
 What to know about the folder:
 
-- **It is public to everybody who can reach VAF.** The pages need a sign-in, the other files do not.
-  Keep no secret in it.
+- **Keep no secret in any file, pages included.** Everybody who can reach VAF can load the files. The
+  pages normally need a sign-in, but not while VAF's own sign-in page is missing (a VAF you cloned and
+  that could not build its interface), and never the `404.html`.
 - **Serve only a folder you trust.** Its scripts run with the sign-in of everyone who opens the page.
 - VAF refuses your home folder, its own folders and every folder that contains one of them.
 - Write addresses from the top: `/style.css`, not `style.css`.
@@ -53,8 +55,7 @@ of your page by itself.
 
 ### If you want a sign-in page of your own
 
-Put a `login.html` into the folder. VAF then shows yours, and the first setup of a new installation
-is yours to build as well. All bodies and answers are JSON:
+Put a `login.html` into the folder. VAF then shows yours. All bodies and answers are JSON:
 
 | Request | You send | You get |
 |---|---|---|
@@ -68,6 +69,12 @@ When it fails, look at the status first and then at `code` in the answer:
 - 401 without a `code`: wrong name, wrong password, or wrong six digits.
 - 400 with `code: "code_spent"`: these six digits were used already. Wait for the next ones.
 - 429: too many tries. The header `Retry-After` says how many seconds to wait.
+
+A new VAF has no account yet, and with your own page the first setup is yours too. If VAF is set up
+already, you need none of this. `GET /api/auth/needs-setup` answers `{needs_setup, setup_code_required}`.
+When `needs_setup` is true, `POST /api/auth/bootstrap` with `{username, password}` makes the first account,
+and with `setup_code` too when `setup_code_required` is true (`vaf setup code` shows it on VAF's machine).
+You get `{temp_token, user}`; go on with `setup-2fa`.
 
 ## Connect
 
@@ -83,14 +90,17 @@ Every message is one JSON object with a `type`, in both directions.
 - **You must check `protocolVersion` in it.** This page describes version 1. On any other number, say
   that your page needs an update and stop.
 - **You must ignore every `type` you do not know.** VAF sends more than a chat page needs.
+- If `auth_state` has not come after 15 seconds, close the socket and connect again.
 
 VAF then sends the chat list (`session_list`), the newest chat (`history_update` with `autoLoad: true`),
-what its running turn did so far (`live_replay`), and its open permission question, if there is one.
+what its running turn did so far (`live_replay`), and its open permission question, if there is one. The
+newest chat is never a room. An account without any chat gets a new, empty one.
 
 ## The messages
 
 "Turn" means one message of a person and everything the agent does to answer it. "Round" means one
-stretch of the agent's text inside a turn: before a tool call and after it are two rounds.
+stretch of the agent's text inside a turn: before a tool call and after it are two rounds. A chat runs one
+turn at a time. A message sent meanwhile is fine: it waits in line.
 
 ### You send
 
@@ -99,36 +109,40 @@ stretch of the agent's text inside a turn: before a tool call and after it are t
 | `load_session` | `id` string | Opens a chat. You get `history_update`, `live_replay` and an open question |
 | `new_session` | none | Makes a chat. You get `session_list`, then an empty `history_update` with the new `sessionId` |
 | `get_sessions` | none | Asks for the chat list again |
-| `chat` | `content` string; `sessionId` string; `client_id` string; `files` list | Sends a message. `client_id` is a UUID you make up, it comes back in `chat_queued`. `files` is a list of `{name, mimeType, data}` with `data` in base64 |
-| `stop_generation` | `sessionId` string; `scope` "all" | Stops the reply. With `scope: "all"` also the helpers the agent started |
+| `chat` | `content` string; `sessionId` string; `client_id` string; `files` list | Sends a message. `client_id` is a UUID you make up (`crypto.randomUUID()`), it comes back in `chat_queued`. Anything that is not a UUID comes back as an empty string. `files` is a list of `{name, mimeType, data}` with `data` in base64 |
+| `stop_generation` | `sessionId` string; `scope` "all" | Stops the reply, **and drops the messages of this chat that wait in line** (each gets a `turn_left_queue` with `dropped: true`). An open question ends with `gate_decision`. With `scope: "all"` also the helpers the agent started |
 | `gate_response` | `gate_id` string; `sessionId` string; `decision` "allow_once", "allow_chat", "allow_always" or "cancel" | Answers a permission question |
 
 ### You receive
 
-A field can be missing, so read it with care. `sessionId` names the chat a message belongs to. It is in
-every message about a chat and is not repeated here.
+A field can be missing. Take a missing true or false as false, but a missing `always_trusts_folder` as
+true. `sessionId` names the chat a message belongs to. It is in every message about a chat and is not
+repeated here. Times are the clock of VAF's machine, without a time zone: `2026-01-05T10:00:01.123456`.
+
+`turnId` is null when VAF speaks by itself, for example about the result of a helper. Such text is one
+message of its own, up to the next `message_complete` with null.
 
 | `type` | Fields | What to do |
 |---|---|---|
-| `auth_state` | `authenticated` true or false; `protocolVersion` number; `accountId` string or null; `username` string or null; `role` string or null; `chatFields` list | **Needed.** Check the version, keep `accountId` |
-| `session_list` | `sessions` list of chat rows | **Needed.** Draw the chat list. It replaces the old one |
-| `history_update` | `messages` list of stored messages; `autoLoad` true or false; `isActive` true or false; `live` true or false; `currentStatus` string; `chatWait` object or null | **Needed.** Draw this chat from scratch. `isActive`: a turn is running or waits. `chatWait`: like `chat_wait` |
+| `auth_state` | `authenticated` true or false; `protocolVersion` number; `accountId` string or null; `username` string or null; `role` string or null; `chatFields` list | **Needed.** Check the version, keep `accountId`. If `authenticated` is not true, close the socket and ask `/api/auth/me` again. Ignore the rest |
+| `session_list` | `sessions` list of chat rows | **Needed.** Draw the chat list, newest first. It replaces the old one. It does not come after a turn: ask with `get_sessions` |
+| `history_update` | `messages` list of stored messages; `autoLoad` true or false; `isActive` true or false; `live` true or false; `currentStatus` string; `chatWait` object or null | **Needed.** Draw this chat from scratch. `isActive`: a turn is running or waits. `chatWait`: like `chat_wait`. `live` is missing in the answer to `new_session`. Ignore `currentStatus` |
 | `live_replay` | `events` list | **Needed.** Handle each event as if it had just arrived |
 | `chat_queued` | `client_id` string; `turnId` string | **Needed.** Your message was accepted and is this turn now |
 | `chat_wait` | `position` number; `more` true or false; `eta_ms` number or null; `waited_ms` number | Useful. The place in line; 0 means the turn starts. `more`: the line is longer than VAF counts |
-| `agent_message_update` | `role` string; `content` string; `round` number; `answer` true or false; `turnId` string or null | **Needed.** The agent's text. See the first rule below |
+| `agent_message_update` | `role` string; `content` string; `round` number; `answer` true or false; `turnId` string or null | **Needed.** The agent's text. **Replace what you show, never append.** See the first rule below. Ignore `answer`; `role` is always `assistant` |
 | `tool_update` | `subType` "start", "end" or "error"; `toolId` string; `name` string; `data` string or null; `aborted` "stopped" or "timeout"; `turnId` string or null; `timestamp` string | **Needed.** A tool starts or ends. See the rule for tools below |
 | `gate_required` | `gate_id` string; `tool` string; `reason` string; `args_preview` string; `args_preview_truncated` true or false; `args_preview_redacted` number; `args_preview_neutralized` number; `command_categories` list; `cwd` string; `offer_standing` true or false; `always_trusts_folder` true or false | **Needed.** Ask the person. See the rule for questions below |
 | `gate_decision` | `gate_id` string; `decision` "allow_once", "allow_chat", "allow_always" or "cancel"; `tool` string | **Needed.** Close the question with this id |
 | `gate_expired` | `gate_id` string | **Needed.** The question was no longer open. Close it and say so |
-| `message_complete` | `content` string; `turnId` string or null | **Needed.** The turn is over. `content` is its last text |
-| `turn_left_queue` | `turnId` string; `dropped` true or false | **Needed.** With `dropped: true` the message was taken out of the line and never ran |
-| `generation_stopped` | `subagentsKept` true or false | May ignore. Your Stop arrived. The turn is not over yet |
+| `message_complete` | `content` string; `turnId` string or null | **Needed.** The turn is over. `content` is what the agent said |
+| `turn_left_queue` | `turnId` string; `dropped` true or false | **Needed.** The turn is over, also when no `message_complete` came. With `dropped: true` it was taken out of the line and never ran |
+| `generation_stopped` | `subagentsKept` true or false | May ignore. Your Stop arrived. The turn is not over yet. `subagentsKept`: a helper keeps working |
 | `clear_last_assistant` | `round` number | Useful. Remove the text of this round of the running turn: the agent tries again |
-| `agent_message_append` | `content` string; `role` string; `kind` string; `turnId` string or null | Useful. A complete message on its own, such as a reminder |
-| `file_created` | `filePath` string; `title` string; `purpose` string; `toolId` string or null; `turnId` string or null | Useful. The agent made a file. Show a link |
+| `agent_message_append` | `content` string; `role` string; `kind` string; `turnId` string or null | Useful. A complete message on its own, such as a reminder. With `role` `user` VAF wrote it: do not show it as the agent's or the person's words |
+| `file_created` | `filePath` string; `title` string; `purpose` string; `toolId` string or null; `turnId` string or null | Useful. The agent made a file. Show a link. With `purpose` `check` it is a picture for the agent itself |
 | `session_unread` | none | Useful. There is something new in that chat |
-| `error` | `code` string; `message` string; `command` string; `client_id` string | **Needed.** VAF refused what you sent. `command` is the `type` you sent. Decide by `code`; `message` is an English sentence for a person. `client_id` comes only with messages to rooms |
+| `error` | `code` string; `message` string; `command` string; `client_id` string | **Needed.** VAF refused what you sent. `command` is the `type` you sent. Decide by `code`; `message` is an English sentence for a person. An `error` for `chat` is about your oldest message that has no `chat_queued` yet: VAF answers them in order. `client_id` comes only with messages to rooms |
 
 The codes a chat page can meet: `access_denied` (not a chat of this account, or no such chat),
 `invalid_command` (a message without text or file), `failed` (VAF tried and could not), `unknown_type`
@@ -152,12 +166,12 @@ One stored message:
 | `role` | string | `user`, `assistant` or `tool` |
 | `content` | string | The text, or the result of the tool |
 | `timestamp` | string | When |
-| `turnId` | string | The turn, the same as in the live messages |
+| `turnId` | string | The turn, the same as in the live messages. Missing on tools and in old chats: the order of the list says what belongs together |
 | `round` | number | The round, the same as in the live messages |
 | `kind` | string | Present on a message VAF wrote itself, such as a reminder. Do not show it as the person's |
 | `toolName` | string | For `tool`: the tool |
 | `toolStatus` | string | For `tool`: `running`, `completed`, `error` or `unknown` (stopped, nobody knows how far it came) |
-| `images` | list | Each `{name, url}`; `url` is ready for an `<img>` |
+| `images` | list | Each `{name, url}`; `url` is a file of VAF (below) or the picture itself (`data:`), ready for an `<img>` |
 | `files` | list | Each `{name, path}`, files the agent made |
 
 ### One conversation
@@ -183,64 +197,86 @@ VAF's with `<`. Ids are shortened.
 ## The rules
 
 **Text.** `content` is always the whole text so far. Replace what you show, never append. Keep one block
-of text per `turnId` and `round`. A round's last words can arrive after its tool has started or ended.
-They belong in the block above the tool. If `round` is missing, the text replaces the turn's last block.
-The agent's reasoning comes inside the text as `<think>...</think>`, and the last one may still be open.
-Show it folded, or leave it out. The rest is Markdown; the example shows it as plain text.
+of text per `turnId` and `round`. The text of a round is there in full before its first tool starts. It can
+be sent once more later: replace the block where it stands. If `round` is missing, the text replaces the
+turn's last block, or is its first. The agent's reasoning comes inside the text as `<think>...</think>`,
+and the last one may still be open. Show it folded, or leave it out.
 
-**The end.** A turn runs until its `message_complete`. That can come twice, and it can come for a turn
-whose text you never got: show its `content` then. `generation_stopped` is not the end. Show Stop while
-a turn runs, also when a chat you load says `isActive`.
+**The end.** A turn is over at its `message_complete` or its `turn_left_queue`, whichever comes first. A
+turn that VAF had to give up has only the second one. `message_complete` can come twice, or for a turn
+whose text you never got: show its `content` then. `generation_stopped` is not the end. Show Stop while a
+turn runs, also when a chat you load says `isActive`. A tool that is still open when its turn is over has an
+unknown outcome.
 
 **Tools.** Find a card by `turnId` and `toolId` together. A `start` makes a new card. The next call may
 use the same id again once the first has ended, so forget a card's id at its `end` or `error`. `data` is
 the input as JSON text on `start`, and the result on `end` and `error`, cut after 800 characters. With
-`aborted`, say that the outcome is unknown. A tool may fail first with a note that a plan is required.
+`aborted`, say that the outcome is unknown. An `error` whose `data` begins with `[CANCELLED]` is a tool the
+person said no to, or stopped while it asked. A tool may fail first with a note that a plan is required.
 That is normal: the agent makes the plan and tries again.
 
-**Questions.** Show `tool`, `reason` and `args_preview`. Offer the four answers: only this time, in this
-chat, always, no. When `offer_standing` is false, offer only the first and the last. "Always" also trusts
-the folder `cwd`, unless `always_trusts_folder` is false, so say so. If `args_preview_truncated` is true,
-say that the text is cut; if `args_preview_redacted` is above 0, that secrets are hidden; if
-`args_preview_neutralized` is above 0, that invisible characters are written out. Send the `gate_id` back.
-The agent waits five minutes, then the answer is no. The question closes in every open window of the chat
-when somebody answers.
+**Questions.** Show `tool`, `reason` and `args_preview`. A chat has one open question at most. Offer the four
+answers only when `offer_standing` is true: only this time, in this chat, always, no. When it is false **or
+missing**, offer only the first and the last. "Always" also trusts the folder `cwd`, unless
+`always_trusts_folder` is false, so say so. If `args_preview_truncated` is true, say that the text is cut;
+if `args_preview_redacted` is above 0, that secrets are hidden; if `args_preview_neutralized` is above 0,
+that invisible characters are written out. Send the `gate_id` back.
+The agent waits five minutes, then the answer is no. However the question ends (an answer in any window,
+Stop, the five minutes), a `gate_decision` closes it.
 
 **One chat at a time.** You get the live messages of the chat you opened or wrote to last. Ignore a
-message whose `sessionId` is not the chat on screen. Three are the exception: `chat_queued` belongs to
-the message you sent, and `message_complete` and `session_unread` say that another chat has something
-new. `session_unread` can name a chat that is not in your list. Ignore that one.
+message whose `sessionId` is not the chat on screen, with four exceptions:
+
+- `history_update` is the answer to `load_session` and `new_session`: this chat is on screen from now on.
+  Take it when it is the chat you asked for last. For `new_session` it is the one without `live`, for a
+  chat that is not on screen.
+- `chat_queued` belongs to the message you sent.
+- `message_complete` and `session_unread` say that another chat has something new. `session_unread` can name
+  a chat that is not in your list. Ignore that one.
+
+A question somebody writes in another window comes in no message, only its answer does. Load the chat again
+to see it.
 
 **When the connection breaks.** Ask `/api/auth/me` again, then connect again: after 1 second, then 2,
 then 4, up to 30. If `accountId` is another one than before, reload the page, because somebody else has
 signed in. If you already show a chat, ignore the `history_update` with `autoLoad: true` and send
 `load_session` for yours. A message you sent without getting its `chat_queued` may or may not have
-arrived.
+arrived: show it to the person again and let them decide. You need no ping. The browser answers VAF's.
 
-**Loading a chat.** After `history_update` comes one `live_replay`. While a turn runs, its text and its
-tools are in there and not in `messages`. It can repeat a `tool_update` you
-just got live. It is the same one when `turnId`, `toolId`, `subType` and `timestamp` are the same.
-Give up after 15 seconds: a chat that cannot be read is sometimes answered with nothing.
+**Loading a chat.** After `history_update` comes one `live_replay`. While a turn runs, `messages` ends with
+the person's question, and the text and the tools so far are in `live_replay`. That can repeat a
+`tool_update` or a `file_created` that also comes live, before or after it. One from `live_replay` and a
+live one are the same when `turnId`, `toolId`, `subType` and `timestamp` (or `filePath`) are the same. Give up after 15 seconds, also on
+`new_session`: a chat that cannot be read is sometimes answered with nothing.
 
 **Never as HTML.** Put everything VAF sends into the page as text (`textContent`). The text comes from a
 model, from web pages and from other people. Shown as HTML it could run code with the person's sign-in.
 
+**Markdown.** The agent writes Markdown. The example shows it as plain text. If you draw it: no raw HTML,
+links only to `http`, `https` and `mailto`, and pictures only from VAF's own address. A picture from
+elsewhere loads by itself, and a page the agent read could use its address to send the chat away.
+
 **Files.** The address of a file is `/api/file?path=` followed by the path, encoded with
-`encodeURIComponent`.
+`encodeURIComponent`. The browser always saves it, also an HTML file, and never opens it as a page.
 
 ## Working with a build tool
 
 Any tool works that writes plain files with an `index.html`: Vite, Astro, a static export of Next.js.
 Let it write into the folder VAF serves and reload the page.
 
-- Your page can talk to VAF only from VAF's own address. A page on another address is refused.
 - For a development server with live reload, start VAF with that server's address in
   `VAF_WEB_UI_DEV_ORIGIN`, let the server pass `/api` and `/ws` on to VAF, and sign in at VAF's address
   first. [WEB_UI.md](web-ui/WEB_UI.md#running-frontend-locally) shows it with VAF's own interface.
+- **Such a server must listen on this machine only** (`next dev -H 127.0.0.1`; with Vite, never `--host`).
+  To VAF everything it passes on comes from this machine: whoever reaches the server counts as VAF's owner,
+  without signing in. When you are done, start VAF without the variable.
 - The browser's console may say that a script "would" be blocked. That is a report. Nothing is blocked.
 - Names in the browser's storage that start with `vaf_` belong to VAF. Use others.
 - Use no service worker. It would stay in the browser after `vaf server ui reset` and keep showing your
   page. If you have one, unregister it before you go back.
+
+To try the hard parts: ask the agent to run a command on this computer (a question), to write a long story
+(Stop), and run `vaf restart` while it writes (a broken connection).
 
 ## Where the rest is
 

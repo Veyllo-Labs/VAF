@@ -3,12 +3,12 @@
 /* Additional permissions and terms under AGPL Section 7: see LICENSING.md */
 :root {
   color-scheme: light dark;
-  --page: #f6f7f9; --panel: #ffffff; --text: #1c2330; --quiet: #586174; --line: #d5dae2;
+  --page: #f6f7f9; --panel: #ffffff; --text: #1c2330; --quiet: #586174; --line: #d5dae2; --edge: #7b8494;
   --accent: #1f5fd0; --on-accent: #ffffff; --you: #e6eefc; --bad: #b3261e; --warn: #fff4d6;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: #14171c; --panel: #1d2128; --text: #e7eaf0; --quiet: #a3acbb; --line: #343b47;
+    --page: #14171c; --panel: #1d2128; --text: #e7eaf0; --quiet: #a3acbb; --line: #343b47; --edge: #7d889b;
     --accent: #8ab4ff; --on-accent: #0d1a33; --you: #243047; --bad: #ff9a92; --warn: #3a3118;
   }
 }
@@ -22,12 +22,14 @@ body {
 header { grid-area: head; display: flex; gap: .75rem; align-items: center; padding: .5rem 1rem; background: var(--panel); border-bottom: 1px solid var(--line); }
 h1 { flex: 1; min-width: 0; margin: 0; font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 h2 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
-button, textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
-button { min-height: 2.5rem; padding: .35rem .9rem; cursor: pointer; }
+button, textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; }
+button { min-height: 2.75rem; padding: .35rem .9rem; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .55; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.skip { position: absolute; left: .5rem; top: -4rem; z-index: 2; padding: .5rem; background: var(--panel); }
+.skip:focus { top: .5rem; }
 .quiet { color: var(--quiet); font-size: .9rem; }
 a { color: var(--accent); }
 
@@ -36,11 +38,11 @@ a { color: var(--accent); }
 #side { grid-area: side; padding: .75rem; overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); }
 #side button { width: 100%; }
 #chats { list-style: none; margin: .75rem 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; }
-#chats button { text-align: left; border-color: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#chats button { text-align: left; border-color: transparent; overflow-wrap: anywhere; }
 #chats button[aria-current] { background: var(--you); font-weight: 600; }
 
 main { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-#log { flex: 1; overflow-y: auto; padding: 1rem; }
+#log { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; padding: 1rem; }
 #log > * { max-width: 46rem; margin: 0 auto .75rem; }
 .entry { padding: .6rem .9rem; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
 .entry.you { background: var(--you); }
@@ -57,9 +59,9 @@ summary { cursor: pointer; }
 pre { margin: .4rem 0; padding: .6rem; max-height: 14rem; overflow-y: auto; background: var(--page); border: 1px solid var(--line); border-radius: 6px; font: .85rem/1.45 ui-monospace, monospace; }
 
 #gate, #composer { width: min(48rem, 100%); margin: 0 auto; }
-#gate { width: min(46rem, 100% - 2rem); padding: .9rem; max-height: 60vh; overflow-y: auto; background: var(--panel); border: 2px solid var(--accent); border-radius: 10px; }
+#gate { width: min(46rem, 100% - 2rem); padding: .9rem .9rem 0; max-height: 60vh; overflow-y: auto; background: var(--panel); border: 2px solid var(--accent); border-radius: 10px; }
 #gate p { margin: .4rem 0; overflow-wrap: anywhere; }
-#gate-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+#gate-buttons { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: .5rem; padding: .5rem 0 .9rem; background: var(--panel); }
 #composer { padding: .5rem 1rem 1rem; }
 #status { margin: 0 0 .25rem; color: var(--quiet); font-size: .9rem; }
 #composer label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -72,4 +74,14 @@ textarea { width: 100%; padding: .6rem; resize: vertical; }
   #side { display: none; grid-area: main; z-index: 1; border-right: 0; }
   .menu #side { display: block; }
   #gate-buttons button { flex: 1 1 40%; }
+}
+/* A low screen (a phone on its side, a page zoomed to 200 %): the question gets the room, its
+   answers stay in view, and the message box waits. */
+@media (max-height: 600px) {
+  #gate { flex: 0 1 auto; max-height: none; padding-top: .5rem; }
+  #gate p { margin: .1rem 0; }
+  #gate-buttons { padding-bottom: .5rem; }
+  #gate-buttons button { flex: 1 1 auto; padding: .35rem .5rem; }
+  #gate:not([hidden]) ~ #composer > :not(#status) { display: none; }
+  #gate:not([hidden]) ~ #composer { padding-bottom: .25rem; }
 }

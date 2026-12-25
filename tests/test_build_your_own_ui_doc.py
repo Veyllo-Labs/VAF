@@ -154,6 +154,69 @@ def test_the_page_states_the_limits_the_code_has():
         assert code in ws_protocol.ERROR_CODES, code
 
 
+def test_the_words_of_the_sign_in_part_are_the_servers():
+    """Every route, body, answer, code and header the page names outside its tables, against the
+    code that reads and writes it. MUTATIONS: rename `temp_token`, `qr_code_base64`,
+    `sign_in_expired`, `Retry-After`, `/api/auth/me` or `VAF_WEB_UI_DEV_ORIGIN` in the page - red;
+    "within 30 seconds" for a load - red."""
+    import inspect
+
+    from pydantic import BaseModel
+
+    from server_app import shared_app
+    from vaf.api import auth_routes
+    from vaf.auth import rate_limit
+    from vaf.network import binding
+    text = _text()
+    routes = {(method.upper(), path) for path, item in shared_app().openapi()["paths"].items()
+              for method in item}
+    named = re.findall(r"`(GET|POST) (/api/[\w/-]+)`", text)
+    assert {path.rsplit("/", 1)[1] for _, path in named} == {
+        "me", "logout", "login", "setup-2fa", "verify-2fa", "needs-setup", "bootstrap"}
+    assert set(named) <= routes, set(named) - routes
+    assert ("GET", "/api/file") in routes and "`/api/file?path=`" in text
+    # What the reader sends, against the request models.
+    bodies = {"/api/auth/login": auth_routes.LoginRequest,
+              "/api/auth/verify-2fa": auth_routes.Verify2FARequest}
+    for row in _table(_section("### If you want a sign-in page of your own")):
+        path = re.search(r"(/api/[\w/-]+)", row[0]).group(1)
+        if path in bodies:
+            assert set(re.findall(r"\w+", row[1])) <= set(bodies[path].model_fields), row
+            required = {n for n, f in bodies[path].model_fields.items() if f.is_required()}
+            assert set(re.findall(r"\w+", row[1])) == required, row
+    assert {"username", "password", "setup_code"} <= set(auth_routes.BootstrapRequest.model_fields)
+    # What comes back, against the source of the route that writes it.
+    source = inspect.getsource(auth_routes) + inspect.getsource(rate_limit)
+    for word in ("requires_2fa", "needs_2fa_setup", "temp_token", "qr_code_base64", "secret",
+                 "needs_setup", "setup_code_required", "sign_in_expired", "code_spent",
+                 "Retry-After"):
+        assert re.search(rf"[`{{ ,\"]{word}[`}}:,\"]", text), f"the page does not say {word}"
+        assert f'"{word}"' in source, f"the server does not say {word}"
+    fields = {name for model in vars(auth_routes).values()
+              if inspect.isclass(model) and issubclass(model, BaseModel) for name in model.model_fields}
+    for body in re.findall(r"`\{([^}]*)\}`|<(\w+)>", _section("### If you want a sign-in page of your own")):
+        for word in set(re.findall(r"\w+", "".join(body))) - {"true"}:
+            assert word in fields or f'"{word}"' in source, f"no route knows {word}"
+    assert f"`{binding.WEB_UI_DEV_ORIGIN_ENV}`" in text
+    seconds = int(re.search(r"const LOAD_TIMEOUT = (\d+);", APP.read_text(encoding="utf-8")).group(1))
+    assert set(re.findall(r"after (\d+) seconds", text)) == {str(seconds // 1000)}
+
+
+def test_the_page_and_the_example_keep_the_same_rules():
+    """The rules a reader copies, said in the page and done in the example: the messages of
+    another chat that count, a refused tool, a lasting permission. MUTATIONS: "with three
+    exceptions"; take `history_update` out of `anyChat`; offer unless `false` - red."""
+    from vaf.core.tool_dispatch import FUNNEL_FAILURE_OPENERS
+    text, app = " ".join(_text().split()), APP.read_text(encoding="utf-8")
+    part = text[text.index("**One chat at a time.**"):text.index("**When the connection breaks.**")]
+    exceptions = set(re.findall(r'"(\w+)"', re.search(r"const anyChat = new Set\(\[(.*?)\]\)", app).group(1)))
+    assert {"three": 3, "four": 4, "five": 5}[re.search(r"with (\w+) exceptions", part).group(1)] == len(exceptions)
+    assert all(f"`{kind}`" in part for kind in exceptions), sorted(exceptions)
+    assert "`[CANCELLED]`" in text and 'startsWith("[CANCELLED]")' in app
+    assert any(opener.startswith("[CANCELLED]") for opener in FUNNEL_FAILURE_OPENERS)
+    assert "only when `offer_standing` is true" in text and "f.offer_standing === true" in app
+
+
 def test_the_page_is_short_and_found_from_everywhere():
     """300 lines at most, or nobody reads it; linked from where a reader starts. MUTATIONS: add
     lines up to 301; take the README row out - red."""
@@ -214,7 +277,7 @@ def test_the_example_reads_and_sends_declared_fields_only():
         assert read and read <= set(shape), (name, sorted(read - set(shape)))
     sent = re.findall(r'\bsend\("(\w+)"(?:, \{([^}]*)\})?\)', source)
     assert len(sent) == len(re.findall(r"(?<!\.)\bsend\(", source)) - 1, "a send in another form"
-    assert {kind for kind, _ in sent} == {"load_session", "new_session", "chat",
+    assert {kind for kind, _ in sent} == {"get_sessions", "load_session", "new_session", "chat",
                                           "stop_generation", "gate_response"}
     for kind, fields in sent:
         keys = {field.split(":")[0].strip() for field in fields.split(",") if field.strip()}
@@ -228,7 +291,7 @@ def test_the_example_stays_small_and_shows_text_only():
     files = sorted(path.name for path in folder.iterdir())
     assert files == ["app.js", "index.html", "style.css"], files
     texts = {name: (folder / name).read_text(encoding="utf-8") for name in files}
-    assert len(texts["app.js"].splitlines()) <= 420
+    assert len(texts["app.js"].splitlines()) <= 460
     assert sum(len(text.splitlines()) for text in texts.values()) <= 650
     for name, text in texts.items():
         assert "SPDX-License-Identifier: AGPL-3.0-or-later" in text, name

@@ -31,11 +31,12 @@ const unread = new Set();
 // What the chat on screen shows and does.
 let blocks = new Map();         // "turn|round" -> a text block of the agent
 let cards = new Map();          // "turn|tool id" -> the card of a tool that runs
-let seen = new Set();           // tool messages already shown: a replay may bring one again
+let seen = [new Set(), new Set()];  // what came live and what a replay brought: one may repeat the other
+let replaying = false;
 let running = new Set();        // the turns that are not over
 let ended = new Set();
 let busyOnLoad = false;         // the chat was busy when it was loaded
-let lastTurn = null, place = 0, stopping = false, question = null;
+let lastTurn = null, place = 0, stopping = false, question = null, answered = false;
 let unsent = [];                // messages the server has not confirmed yet, oldest first
 
 /* ---------- 1. sign in, 2. connect, 8. reconnect ---------- */
@@ -52,6 +53,7 @@ async function connect() {
   socket = mine;
   mine.onmessage = (event) => { if (socket === mine) receive(JSON.parse(event.data)); };
   mine.onclose = () => { if (socket === mine) lost(); };
+  setTimeout(() => { if (socket === mine && !ready) mine.close(); }, LOAD_TIMEOUT);
 }
 
 function lost() {
@@ -60,8 +62,8 @@ function lost() {
   closeGate();
   // A message without its chat_queued may or may not have arrived: the person decides.
   if (unsent.length) {
-    note("The connection broke while a message was sent. It is back in the box: check the chat before you send it again.");
-    $("text").value = unsent.map((message) => message.text).concat($("text").value || []).join("\n");
+    note("The connection broke while a message was sent. Your message is back in the text box. Check the chat before you send it again.");
+    backInTheBox(unsent);
     unsent = [];
   }
   if (!stopped) retry();
@@ -70,7 +72,7 @@ function lost() {
 function retry() {
   const wait = Math.min(30, 2 ** tries);                        // 1 s, 2 s, 4 s ... 30 s
   tries += 1;
-  banner(`No connection to VAF. Next try in ${wait} s.`, "Try now", connect);
+  banner("No connection to VAF. Trying again soon.", "Try now", connect);
   clearTimeout(retryTimer);
   retryTimer = setTimeout(connect, wait * 1000);
   refresh();
@@ -93,6 +95,7 @@ const anyChat = new Set(["history_update", "chat_queued", "message_complete", "s
 
 const on = {
   auth_state(f) {
+    if (!f.authenticated) return socket.close();                // the next try asks /api/auth/me again
     if (f.protocolVersion !== PROTOCOL) {
       stopped = true;
       socket.close();
@@ -115,7 +118,9 @@ const on = {
 
   history_update(f) {
     if (f.autoLoad && asked !== "first") return;                // the server's pick, and we have ours
-    if (!f.autoLoad && asked !== "new" && f.sessionId !== asked && f.sessionId !== current) return;
+    // A new chat comes without `live`; with it, this answers an older request for another chat.
+    const wanted = asked === "new" ? f.live === undefined && f.sessionId !== current : f.sessionId === asked || f.sessionId === current;
+    if (!f.autoLoad && !wanted) return;
     forgetAsked();
     current = f.sessionId;
     clearChat();
@@ -124,13 +129,15 @@ const on = {
     for (const m of f.messages) {
       if (m.role === "user") {
         const entry = m.kind ? note(m.content) : say("you", m.content);
+        entry.dataset.turn = m.turnId || "";
         for (const image of m.images || []) picture(entry, image);
       } else if (m.role === "assistant" && m.content.trim()) {
         const entry = say("agent", m.content);
-        if (m.round != null) blocks.set(`${m.turnId}|${m.round}`, entry);
+        if (m.turnId && m.round != null) blocks.set(`${m.turnId}|${m.round}`, entry);
         for (const file of m.files || []) link(file.path, file.name);
       } else if (m.role === "tool") {
-        showCard(card(m.toolName), { completed: "done", error: "failed", running: "running" }[m.toolStatus] || "outcome unknown", null, m.content);
+        const state = { completed: "done", error: "failed", running: "running" }[m.toolStatus] || "outcome unknown";
+        showCard(card(m.toolName), refused(m.content) ? "refused" : state, null, m.content);
       }
     }
     if (!f.messages.length) note("Nothing here yet. Write the first message.").classList.add("first");
@@ -138,7 +145,11 @@ const on = {
     $("log").scrollTop = $("log").scrollHeight;
   },
 
-  live_replay(f) { f.events.forEach(receive); },                // what the running turn did so far
+  live_replay(f) {                                              // what the running turn did so far
+    replaying = true;
+    f.events.forEach(receive);
+    replaying = false;
+  },
 
   session_unread(f) { markUnread(f.sessionId); },
 
@@ -180,10 +191,12 @@ const on = {
     if (f.sessionId !== current) return markUnread(f.sessionId);
     const shown = [...blocks.keys()].some((key) => key.startsWith(`${f.turnId}|`));
     if (!shown && f.content.trim() && !ended.has(f.turnId)) blocks.set(`${f.turnId}|all`, say("agent", f.content));
+    answered = !stopping;
     over(f.turnId);
+    send("get_sessions");                                       // the list is not sent again by itself
   },
 
-  turn_left_queue(f) {
+  turn_left_queue(f) {                                          // the end too, when no message_complete came
     const mine = $("log").querySelector(`[data-turn="${CSS.escape(f.turnId)}"]`);
     if (f.dropped && mine) mine.append(el("p", "quiet", "Not answered: it was taken out of the line."));
     over(f.turnId);
@@ -201,7 +214,7 @@ const on = {
       if (!cards.has(key)) cards.set(key, card(f.name));
       return showCard(cards.get(key), "running", f.data, null);
     }
-    const state = f.aborted ? "outcome unknown" : f.subType === "error" ? "failed" : "done";
+    const state = f.aborted ? "outcome unknown" : refused(f.data) ? "refused" : f.subType === "error" ? "failed" : "done";
     showCard(cards.get(key) || card(f.name), state, null, f.data);
     cards.delete(key);                                          // the next call may use the id again
   },
@@ -218,7 +231,7 @@ const on = {
     if (f.args_preview_truncated) notes.push("The text above is cut. The real call is longer.");
     if (f.args_preview_redacted) notes.push("Passwords and keys in it are hidden.");
     if (f.args_preview_neutralized) notes.push("Invisible characters in it are written out.");
-    const standing = f.offer_standing !== false;
+    const standing = f.offer_standing === true;                 // missing means no lasting permission
     if (standing) notes.push(f.cwd && f.always_trusts_folder !== false
       ? `"Always" allows this tool in every chat and trusts the folder ${f.cwd}.`
       : '"Always" allows this tool in every chat.');
@@ -228,6 +241,7 @@ const on = {
       .filter(([decision]) => standing || decision === "allow_once" || decision === "cancel")
       .map(([decision, label]) => button(label, () => send("gate_response", { decision, gate_id: f.gate_id, sessionId: current }))));
     keepingTheEnd(() => { $("gate").hidden = false; });
+    if (!$("text").value) $("gate").focus();                    // the question, not a button: Enter must not answer
   },
   gate_decision(f) { if (f.gate_id === question) closeGate(); },
   gate_expired(f) {
@@ -245,9 +259,9 @@ const on = {
   error(f) {
     if (f.command === "load_session" || f.command === "new_session") return notOpened(f.message);
     if (f.command === "chat" && unsent.length) {
-      const message = unsent.shift();
+      const message = unsent.shift();                           // answers come in order: the oldest one
       message.entry.remove();
-      $("text").value = message.text;
+      backInTheBox([message]);
     }
     note(`VAF refused: ${f.message}`);
   },
@@ -270,21 +284,42 @@ function notOpened(why) {
   forgetAsked();
   note(`The chat could not be opened. ${why} Choose another one.`);
 }
+function backInTheBox(messages) {                               // before what the person is writing now
+  $("text").value = [...messages.map((message) => message.text), $("text").value].filter(Boolean).join("\n");
+}
 function clearChat() {
   $("log").replaceChildren();
-  blocks = new Map(); cards = new Map(); seen = new Set(); running = new Set(); ended = new Set();
-  lastTurn = null; place = 0; stopping = false;
+  blocks = new Map(); cards = new Map(); seen = [new Set(), new Set()]; running = new Set(); ended = new Set();
+  lastTurn = null; place = 0; stopping = false; answered = false;
   unread.delete(current);
   closeGate();
 }
-function runs(turn) { if (turn && !ended.has(turn)) running.add(turn); }
-function over(turn) {
-  ended.add(turn);
-  running.delete(turn);
-  busyOnLoad = false; stopping = false; place = 0;
+function runs(turn) {
+  if (!turn || ended.has(turn)) return;
+  running.add(turn);
+  answered = false;
 }
-function once(key) { return !seen.has(key) && !!seen.add(key); }
-function closeGate() { question = null; $("gate").hidden = true; }
+function over(turn) {
+  for (const [key, node] of cards) {                            // a tool that never told its end
+    if (key.startsWith(`${turn}|`) && cards.delete(key)) showCard(node, "outcome unknown");
+  }
+  busyOnLoad = false; stopping = false; place = 0;
+  if (turn) { ended.add(turn); running.delete(turn); return; }
+  // Without a turn VAF spoke by itself, about a helper's result: its next words are a new message.
+  for (const key of blocks.keys()) if (key.startsWith("null|")) blocks.delete(key);
+}
+function once(key) {
+  if (seen[replaying ? 0 : 1].has(key)) return false;
+  seen[replaying ? 1 : 0].add(key);
+  return true;
+}
+function refused(result) { return (result || "").startsWith("[CANCELLED]"); }
+function closeGate() {
+  const inside = $("gate").contains(document.activeElement);
+  question = null;
+  $("gate").hidden = true;
+  if (inside && matchMedia("(pointer: fine)").matches) $("text").focus();
+}
 function markUnread(id) { unread.add(id); drawChats(); }
 
 // Whoever reads at the end stays at the end; whoever scrolled up is left alone.
@@ -351,14 +386,14 @@ function button(label, action) {
 
 function drawChats() {
   $("chats").replaceChildren(...chats.map((row) => {
-    const pick = button(row.title + (unread.has(row.id) ? " (new)" : ""), () => { menu(false); if (row.id !== current) open(row.id); });
+    const pick = button(row.title + (unread.has(row.id) ? " (new)" : ""), () => { menu(false); if (row.id !== current || asked) open(row.id); });
     if (row.id === current) pick.setAttribute("aria-current", "true");
     const item = el("li");
     item.append(pick);
     return item;
   }));
   const shown = chats.find((row) => row.id === current);
-  $("title").textContent = shown ? shown.title : "My VAF";
+  $("title").textContent = $("title").title = shown ? shown.title : "My VAF";
 }
 function refresh() {
   const busy = ready && (busyOnLoad || running.size > 0);
@@ -367,19 +402,21 @@ function refresh() {
   $("send").disabled = !ready || !current || !!asked;
   $("new").disabled = !ready;
   const words = !ready ? "Not connected" : asked ? "Opening the chat" : !current ? "Choose a chat" : question ? "The agent waits for your answer"
-    : stopping ? "Stopping" : place > 0 ? `Waiting in line, place ${place}` : busy ? "The agent is working" : "Ready";
+    : stopping ? "Stopping" : place > 0 ? `Waiting in line, place ${place}` : busy ? "The agent is working" : answered ? "The answer is there" : "Ready";
   if ($("status").textContent !== words) $("status").textContent = words;
 }
 function banner(text, label = "", action = null) {
   keepingTheEnd(() => { $("banner").hidden = !text; });
-  $("banner-text").textContent = text;
+  if ($("banner-text").textContent !== text) $("banner-text").textContent = text;     // announced once
   $("banner-button").textContent = label;
   $("banner-button").onclick = action;
 }
 function menu(show) {
   document.body.classList.toggle("menu", show);
   $("menu").setAttribute("aria-expanded", String(show));
+  document.querySelector("main").inert = show;                  // it is behind the list on a phone
 }
+matchMedia("(max-width: 700px)").onchange = () => menu(false);
 // crypto.randomUUID needs HTTPS or localhost, and VAF is reached in no other way.
 $("composer").onsubmit = (event) => {
   event.preventDefault();
@@ -397,10 +434,12 @@ $("stop").onclick = () => { stopping = send("stop_generation", { sessionId: curr
 $("new").onclick = () => { menu(false); if (send("new_session")) waitFor("new"); refresh(); };
 $("menu").onclick = () => menu(!document.body.classList.contains("menu"));
 $("signout").onclick = async () => {
-  try { await fetch("/api/auth/logout", { method: "POST" }); } catch { return note("VAF does not answer. You are still signed in."); }
-  location.assign("/login");
+  const answer = await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
+  if (answer && answer.ok) return location.assign("/login");
+  note("The sign-out did not work. You are still signed in. Try again.");
 };
 addEventListener("keydown", (event) => { if (event.key === "Escape") menu(false); });
+addEventListener("online", connect);
 
 refresh();
 connect();

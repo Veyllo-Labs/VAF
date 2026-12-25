@@ -98,6 +98,10 @@ def test_a_chat_pages_whole_life_holds_declared_frames_only(world, client):
     MUTATIONS: take `turnId` out of a table; add a key in `emit_tool_update`; send
     `subagentsKept` as text - red."""
     first = client.turn("read it")
+    kinds = [(f["type"], f.get("subType")) for f in first]
+    before = [f for f in first[:kinds.index(("tool_update", "start"))]
+              if f["type"] == "agent_message_update"]
+    assert before[-1]["content"].strip() == "<think>Look it up.</think>Let me read it."
     texts = [f for f in _of(first, "agent_message_update") if f["round"] == 2]
     assert texts[-1]["content"].strip() == "Answer to: read it" and texts[-1]["answer"] is True
     assert [f["subType"] for f in _of(first, "tool_update")] == ["start", "end"]
@@ -120,8 +124,9 @@ def test_a_chat_pages_whole_life_holds_declared_frames_only(world, client):
     client.socket.send("gate_response", decision="allow_always", **answer)
     assert client.until("gate_expired")[-1]["gate_id"] == question["gate_id"]
 
-    held, waiting = client.say("hold on"), client.say("and then this")
-    client.until("tool_update", subType="start")
+    held = client.say("hold on")
+    client.until("tool_update", subType="start")        # before the next wait could swallow it
+    waiting = client.say("and then this")
     client.until("chat_wait")
     client.socket.send("load_session", id=client.chat)
     loaded = client.until("live_replay")
@@ -265,8 +270,10 @@ class Page:
         self.status("Ready")
 
     def status(self, words):
+        """Wait for the status line. "Ready" is also said as the news that an answer came."""
         self.tab.wait_for_function(
-            "words => document.getElementById('status')?.textContent === words", arg=words)
+            "words => words.includes(document.getElementById('status')?.textContent)",
+            arg=[words, "The answer is there"] if words == "Ready" else [words])
 
     def say(self, text):
         self.tab.fill("#text", text)
@@ -354,6 +361,11 @@ def test_the_example_asks_before_a_tool_runs(page):
     page.tab.locator("#gate").wait_for()
     page.status("The agent waits for your answer")
     assert page.tab.text_content("#gate-title") == "May the agent use send_note?"
+    # What the agent says before it asks is there in full, above the card of the tool.
+    assert page.texts(".entry.agent .words")[-1] == "I will send it."
+    # The question has the focus, none of its answers: a hurried Enter decides nothing.
+    assert page.tab.evaluate("document.activeElement.id") == "gate"
+    page.tab.keyboard.press("Enter")
     assert page.tab.text_content("#gate-args") == '{"text": "<b>hello</b>"}'
     assert page.texts("#gate-buttons button") == ["Only this time", "In this chat", "Always", "No"]
     page.tab.reload()
@@ -361,12 +373,16 @@ def test_the_example_asks_before_a_tool_runs(page):
     page.tab.get_by_role("button", name="Only this time").click()
     page.status("Ready")
     assert not page.tab.locator("#gate").is_visible()
+    assert page.tab.evaluate("document.activeElement.id") == "text"
     assert page.cards()[-1] == ["send_note", "done", '{"text": "<b>hello</b>"}', "sent: <b>hello</b>"]
     page.say("ask again")
     page.tab.locator("#gate").wait_for()
     page.tab.get_by_role("button", name="No", exact=True).click()
     page.status("Ready")
-    assert page.cards()[-1][:2] == ["send_note", "failed"]
+    assert page.cards()[-1][:2] == ["send_note", "refused"]
+    page.tab.reload()
+    page.status("Ready")
+    assert page.cards()[-1][:2] == ["send_note", "refused"]
 
 
 def test_the_example_stops_and_says_what_is_unknown(page):
@@ -427,6 +443,134 @@ def test_the_example_comes_back_to_its_own_chat(page):
     assert page.tab.locator("#chats button[aria-current]", has_text="(new)").count() == 0
 
 
+FRAME = """(frame) => receive({sessionId: current, timestamp: '2026-01-05T10:00:01.123456', ...frame})"""
+
+
+def test_the_example_offers_a_lasting_permission_only_when_vaf_does(page):
+    """`offer_standing` true: four answers; false or missing: this time, or no. MUTATION: offer
+    them unless it is false - red."""
+    for value, answers in ((True, 4), (False, 2), (None, 2)):
+        question = {"type": "gate_required", "gate_id": f"g{answers}{value}", "tool": "send_note"}
+        page.tab.evaluate(FRAME, question if value is None else {**question, "offer_standing": value})
+        shown = page.texts("#gate-buttons button")
+        assert len(shown) == answers and shown[0] == "Only this time" and shown[-1] == "No"
+
+
+def test_the_example_tells_a_repeated_message_from_a_repeated_id(page):
+    """What came live comes once more in the replay of a load, and the other way round, and is
+    one card and one file; two calls that share an id AND a timestamp are two cards, because both
+    came live. MUTATIONS: no check; one set for both ways - red."""
+    call = {"type": "tool_update", "toolId": "k1", "turnId": "t1", "name": "read_note"}
+    start, end = {**call, "subType": "start", "data": "{}"}, {**call, "subType": "end", "data": "tea"}
+    made = {"type": "file_created", "turnId": "t1", "filePath": "/x/a.txt", "title": "a.txt"}
+    for frame in (start, end, start, end, made):
+        page.tab.evaluate(FRAME, frame)
+    assert [card[1] for card in page.cards()] == ["done", "done"]
+    stamp = {"timestamp": "2026-01-05T10:00:01.123456"}
+    page.tab.evaluate(FRAME, {"type": "live_replay", "events": [
+        {**start, **stamp}, {**end, **stamp}, made,
+        {**start, "toolId": "k2", **stamp}]})
+    assert [card[1] for card in page.cards()] == ["done", "done", "running"]
+    page.tab.evaluate(FRAME, {**start, "toolId": "k2"})             # the live copy, a moment late
+    assert len(page.cards()) == 3 and page.texts(".file a") == ["a.txt"]
+
+
+def test_the_example_ends_a_turn_that_only_leaves_the_line(page):
+    """A turn whose worker died has no `message_complete`: `turn_left_queue` ends it, and the
+    tool that never told its end is unknown. MUTATIONS: end it only when `dropped`; leave the
+    card - red."""
+    page.tab.evaluate(FRAME, {"type": "tool_update", "toolId": "k1", "turnId": "t1",
+                              "name": "read_note", "subType": "start", "data": "{}"})
+    page.status("The agent is working")
+    page.tab.evaluate(FRAME, {"type": "turn_left_queue", "turnId": "t1", "dropped": False})
+    page.status("Ready")
+    assert page.cards()[0][1] == "outcome unknown" and not page.tab.locator("#stop").is_visible()
+
+
+def test_the_example_keeps_two_words_of_vafs_own_apart(page):
+    """Text without a turn is VAF speaking by itself, about a helper's result; the next one is a
+    message of its own. MUTATION: one block for all of them - red."""
+    for text in ("First helper", "Second helper"):
+        for part in (text[:5], text):
+            page.tab.evaluate(FRAME, {"type": "agent_message_update", "role": "assistant",
+                                      "turnId": None, "content": part})
+        page.tab.evaluate(FRAME, {"type": "message_complete", "turnId": None, "content": text})
+    assert page.texts(".entry.agent .words") == ["First helper", "Second helper"]
+
+
+def test_the_example_loses_no_text_of_the_person(page):
+    """A message VAF refused, and one that went out as the connection broke, are back in the box
+    before what the person writes meanwhile. MUTATIONS: put only the message there; put nothing
+    back - red."""
+    page.tab.evaluate("() => { WebSocket.prototype.send = () => {}; }")
+    page.say("not taken")
+    page.tab.fill("#text", "my draft")
+    page.tab.evaluate(FRAME, {"type": "error", "command": "chat", "code": "failed",
+                              "message": "It did not work."})
+    assert page.tab.input_value("#text") == "not taken\nmy draft"
+    assert page.texts(".entry.you") == []
+    page.tab.fill("#text", "")
+    page.say("on its way")
+    page.tab.fill("#text", "next draft")
+    page.world.drop()
+    page.tab.locator(".note", has_text="back in the text box").wait_for()
+    assert page.tab.input_value("#text") == "on its way\nnext draft"
+
+
+def test_the_example_opens_the_new_chat_although_another_one_loads(page):
+    """New chat, pressed while another chat is still on its way: that chat's answer does not take
+    its place. MUTATION: take any answer for the new chat - red."""
+    page.ask("in the first")
+    page.new_chat()
+    page.ask("in the second")
+    page.tab.evaluate("""() => { const other = chats.find((row) => row.id !== current);
+                                 open(other.id); document.getElementById('new').click(); }""")
+    page.tab.locator("#log .first").wait_for()
+    page.status("Ready")
+    assert page.texts(".entry") == []
+    page.ask("in the third")
+
+
+def test_the_example_says_when_the_sign_out_failed(page):
+    """MUTATION: go to the sign-in page whatever the answer is - red."""
+    page.tab.route("**/api/auth/logout", lambda route: route.fulfill(status=503, body="{}"))
+    page.tab.click("#signout")
+    page.tab.locator(".note", has_text="still signed in").wait_for()
+    assert not page.tab.url.endswith("/login")
+
+
+@pytest.mark.parametrize("width,height", [(740, 360), (640, 360), (320, 568)])
+def test_the_example_can_be_answered_on_a_low_screen(chromium, shown_world, width, height):
+    """A phone on its side, a page zoomed to 200 %, a small phone: every answer is in view and
+    can be pressed, also with long arguments, and the message box is back afterwards.
+    MUTATIONS: let the answers scroll away; keep the message box - red."""
+    page = Page(chromium, shown_world, viewport={"width": width, "height": height})
+    try:
+        page.new_chat_on_a_phone() if width <= 700 else page.new_chat()
+        page.say("ask me")
+        page.tab.locator("#gate").wait_for()
+        page.tab.evaluate("() => { document.getElementById('gate-args').textContent = 'x '.repeat(400); }")
+        hidden = page.tab.evaluate("""() => [...document.querySelectorAll('#gate-buttons button')]
+            .filter((button) => { const box = button.getBoundingClientRect();
+                const x = box.left + box.width / 2, y = box.top + box.height / 2;
+                return ![[box.left + 2, y], [box.right - 2, y], [x, box.top + 2], [x, box.bottom - 2]].every(
+                    ([x, y]) => button.contains(document.elementFromPoint(x, y))); })
+            .map((button) => button.textContent)""")
+        assert hidden == []
+        # What is being asked is in view too: at least a line of the arguments above the answers.
+        seen = page.tab.evaluate("""() => document.getElementById('gate-buttons').getBoundingClientRect().top
+            - document.getElementById('gate-args').getBoundingClientRect().top""")
+        assert seen >= 30, seen
+        shown = page.tab.locator("#gate-title").bounding_box()
+        assert shown["y"] >= page.tab.locator("header").bounding_box()["height"]
+        assert not page.tab.locator("#text").is_visible()
+        page.tab.get_by_role("button", name="No", exact=True).click()
+        page.status("Ready")
+        assert page.tab.locator("#text").is_visible() and page.errors == []
+    finally:
+        page.context.close()
+
+
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_the_example_fits_a_phone_in_both_colour_schemes(chromium, shown_world, scheme):
     """360 px wide: nothing scrolls sideways with a long word, a tool card and a question open,
@@ -443,12 +587,21 @@ def test_the_example_fits_a_phone_in_both_colour_schemes(chromium, shown_world, 
             ".filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.id || e.className || e.tagName)")
         assert wide == [] and page.tab.evaluate("document.documentElement.scrollWidth") == 360
         for box in page.tab.locator("#gate-buttons button").all():
-            assert box.bounding_box()["height"] >= 40
+            assert box.bounding_box()["height"] >= 44
         page.tab.get_by_role("button", name="No", exact=True).click()
         page.status("Ready")
         for selector in (".entry.you .words", ".entry.agent .words", ".quiet", "#status",
                          ".state", "#send", ".card pre"):
             assert _contrast(page.tab, selector) >= 4.5, (scheme, selector)
+        for selector in ("#text", "#menu"):                     # the edge of a box, on both sides
+            for ground in (selector, "body", "header"):
+                assert _contrast(page.tab, selector, "borderTopColor", ground) >= 3, (
+                    scheme, selector, ground)
+        # The open list covers the chat, so Tab does not wander behind it.
+        page.tab.click("#menu")
+        assert page.tab.evaluate("document.querySelector('main').inert") is True
+        page.tab.keyboard.press("Escape")
+        assert page.tab.evaluate("document.querySelector('main').inert") is False
         ground = page.tab.evaluate("getComputedStyle(document.body).backgroundColor")
         assert (sum(int(n) for n in re.findall(r"\d+", ground)[:3]) > 380) is (scheme == "light")
         assert page.errors == []
@@ -456,12 +609,13 @@ def test_the_example_fits_a_phone_in_both_colour_schemes(chromium, shown_world, 
         page.context.close()
 
 
-def _contrast(tab, selector) -> float:
-    """The WCAG contrast of the first element of `selector` with the ground behind it."""
+def _contrast(tab, selector, colour="color", ground=None) -> float:
+    """The WCAG contrast of the first element of `selector` with the ground behind it, or behind
+    the first element of `ground`."""
     colours = tab.locator(selector).first.evaluate(
-        "node => { const text = getComputedStyle(node).color; let e = node, ground;"
-        " do { ground = getComputedStyle(e).backgroundColor; e = e.parentElement; }"
-        " while (e && ground === 'rgba(0, 0, 0, 0)'); return [text, ground]; }")
+        "(node, [name, other]) => { const text = getComputedStyle(node)[name];"
+        " let e = other ? document.querySelector(other) : node, ground; do { ground = getComputedStyle(e).backgroundColor; e = e.parentElement; }"
+        " while (e && ground === 'rgba(0, 0, 0, 0)'); return [text, ground]; }", [colour, ground])
 
     def _light(colour):
         parts = [int(n) / 255 for n in re.findall(r"\d+", colour)[:3]]

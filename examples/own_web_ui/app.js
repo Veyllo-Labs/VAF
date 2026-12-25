@@ -147,7 +147,7 @@ const on = {
       if (message.chat !== current) continue;
       accepted.delete(turn);
       if (f.messages.some((m) => m.turnId === turn)) continue;
-      note("A message of yours was taken out of the line and never ran. It is back in the text box.");
+      note("A message of yours never ran, or VAF ended in the middle of it. It is back in the text box.");
       backInTheBox([message]);
     }
     if (!f.messages.length) note("Nothing here yet. Write the first message.").classList.add("first");

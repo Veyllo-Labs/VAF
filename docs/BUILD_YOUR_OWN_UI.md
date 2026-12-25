@@ -14,7 +14,7 @@ You need a VAF that runs and answers in its own web interface. If you have none 
 model. Do this first: your own page has no settings window. You can go back to VAF's at any time.
 
 1. Put the three files of `examples/own_web_ui` into a folder of your own. (In a VAF you cloned with
-   git you can also use the folder where it is.)
+   git you can try the folder where it is. Copy it before you change it, or `vaf update` stops there.)
 2. Tell VAF to serve the folder:
 
    ```bash
@@ -172,7 +172,7 @@ One stored message:
 | `round` | number | The round, the same as in the live messages |
 | `kind` | string | Present on a message VAF wrote itself, such as a reminder. Do not show it as the person's |
 | `toolName` | string | For `tool`: the tool |
-| `toolStatus` | string | For `tool`: `running`, `completed`, `error` or `unknown` (stopped, nobody knows how far it came) |
+| `toolStatus` | string | For `tool`: `running`, `completed`, `error` or `unknown` (stopped, nobody knows how far it came). A tool the person refused can also say `completed` here: its `content` begins with `[CANCELLED]` |
 | `images` | list | Each `{name, url}`; `url` is a file of VAF (below) or the picture itself (`data:`), ready for an `<img>` |
 | `files` | list | Each `{name, path}`, files the agent made |
 
@@ -255,8 +255,8 @@ Give up after 15 seconds, also on `new_session`: a chat that cannot be read is s
 
 **A message that never ran.** You hear that a waiting message was dropped only while its chat is on screen. So
 keep the `turnId` and the text of each message until its turn is over. When a chat you load says that
-`isActive` is false and `messages` does not name that `turnId`, it was dropped: tell the person, and give the
-text back.
+`isActive` is false and `messages` does not name that `turnId`, it was dropped, or VAF ended while it ran and
+may have done part of it: tell the person so, and give the text back.
 
 **Never as HTML.** Put everything VAF sends into the page as text (`textContent`). The text comes from a
 model, from web pages and from other people. Shown as HTML it could run code with the person's sign-in.

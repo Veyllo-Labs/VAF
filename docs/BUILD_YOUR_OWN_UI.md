@@ -256,7 +256,8 @@ Give up after 15 seconds, also on `new_session`: a chat that cannot be read is s
 **A message that never ran.** You hear that a waiting message was dropped only while its chat is on screen. So
 keep the `turnId` and the text of each message until its turn is over. When a chat you load says that
 `isActive` is false and `messages` does not name that `turnId`, it was dropped, or VAF ended while it ran and
-may have done part of it: tell the person so, and give the text back.
+may have done part of it: tell the person so, and give the text back. If `isActive` is still true, load the
+chat once more after the next `turn_left_queue`.
 
 **Never as HTML.** Put everything VAF sends into the page as text (`textContent`). The text comes from a
 model, from web pages and from other people. Shown as HTML it could run code with the person's sign-in.

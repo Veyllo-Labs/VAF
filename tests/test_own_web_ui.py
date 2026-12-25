@@ -560,6 +560,29 @@ def test_the_example_gives_back_a_message_that_was_dropped_elsewhere(page):
     assert page.texts(".entry.you .words") == ["hold on"]
 
 
+def test_the_example_asks_again_about_a_message_when_the_running_turn_ends(page):
+    """The chat was loaded in the moment between the answer and the end of its turn: it still says
+    `isActive`, and nothing about the message that is gone. The end of that turn asks once more; a
+    message that waits on screen asks for nothing. MUTATIONS: leave the second look out; look also
+    for what is on screen - red."""
+    page.ask("the one that ran")
+    page.tab.evaluate("""() => { window.loads = 0; const real = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (text) {
+          if (JSON.parse(text).type === 'load_session') loads += 1; real.call(this, text); };
+        accepted.set('waits', {chat: current, text: 'still in line'});
+        say('you', 'still in line').dataset.turn = 'waits';
+        receive({type: 'turn_left_queue', sessionId: current, turnId: 'other', dropped: false}); }""")
+    assert page.tab.evaluate("loads") == 0
+    page.tab.evaluate("""() => { accepted.clear(); accepted.set('gone', {chat: current, text: 'dropped meanwhile'});
+        waitFor(current); receive({type: 'history_update', sessionId: current, isActive: true, live: true,
+          messages: [{role: 'user', content: 'the one that ran', turnId: 'ran'}]}); }""")
+    assert page.tab.evaluate("accepted.size") == 1 and page.tab.input_value("#text") == ""
+    page.tab.evaluate("""() => receive({type: 'turn_left_queue', sessionId: current, turnId: 'ran',
+                                        dropped: false})""")
+    page.tab.locator(".note", has_text="never ran").wait_for()
+    assert page.tab.input_value("#text") == "dropped meanwhile"
+
+
 def test_the_example_draws_the_open_chat_again_when_vaf_changed_it(page):
     """A `history_update` without `live` for the chat on screen, with no replay behind it, is
     drawn at once; one for the chat on screen does not end the wait for another chat. MUTATIONS:

@@ -207,9 +207,9 @@ const on = {
   },
 
   turn_left_queue(f) {                                          // the end too, when no message_complete came
-    const mine = $("log").querySelector(`[data-turn="${CSS.escape(f.turnId)}"]`);
-    if (f.dropped && mine) mine.append(el("p", "quiet", "Not answered: it was taken out of the line."));
-    over(f.turnId);
+    if (f.dropped) said(f.turnId)?.append(el("p", "quiet", "Not answered: it was taken out of the line."));
+    over(f.turnId);                                             // now ask about a message the chat did not name
+    if (!asked && [...accepted].some(([turn, message]) => message.chat === current && !said(turn))) open(current);
   },
 
   file_created(f) { if (once(`${f.turnId}|${f.filePath}`)) link(f.filePath, f.title); },
@@ -308,6 +308,7 @@ function clearChat() {
   unread.delete(current);
   closeGate();
 }
+function said(turn) { return $("log").querySelector(`[data-turn="${CSS.escape(turn)}"]`); }
 function runs(turn) {
   if (!turn || ended.has(turn)) return;
   running.add(turn); answered = false;

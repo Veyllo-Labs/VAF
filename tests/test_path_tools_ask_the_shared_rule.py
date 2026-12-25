@@ -40,12 +40,13 @@ WHAT THIS FILE CAN SEE, measured rather than asserted. It reads tool classes und
   DECISIONS      1 of 4. Where containment is actually decided is mostly NOT in reach:
                    `is_safe_path`        vaf/tools/filesystem.py          <- seen
                    `contained_path`      vaf/core/thinking_workspace.py   <- not seen
-                   automation runner     vaf/core/automation.py           <- not seen (no check)
+                   automation runner     vaf/core/automation.py           <- not seen (half: no
+                                                                             account's jail)
                    `/api/file` allowlist vaf/harness/web_server.py           <- not seen
 
 That asymmetry cuts BOTH ways, and it is why `CONTAINED_ELSEWHERE` exists as its own set. The
 guard cannot see a hole that opens after the path leaves a tool - `create_automation` hands a
-model-written `output_path` to a runner that `mkdir`s it with no check at all - and it cannot
+model-written `output_path` to a runner that `mkdir`s it without asking whose it is - and it cannot
 see a containment that lives outside either, which is why the two thinking-workspace tools look
 unguarded here while `contained_path` demonstrably contains them. Both entries had to be decided by
 measuring the receiving end, not by reading this file.
@@ -95,13 +96,13 @@ UNGUARDED = {
     "create_automation":
         "MEASURED 2026-07-30, and worse than 'hands it on': the tool itself never opens the "
         "path, but the runner does - vaf/core/automation.py does expanduser() and then "
-        "mkdir(parents=True) on it, and that whole file contains is_safe_path, user_jail and "
-        "compute_user_jail zero times. The value is model-written ('e.g. Documents, Desktop'). "
-        "What is NOT yet measured is what gets written into the directory afterwards, which is "
-        "what decides the severity.",
+        "mkdir(parents=True) on it. The value is model-written ('e.g. Documents, Desktop'). The "
+        "output file itself is opened with open_for_write, so it lands neither in VAF's state, "
+        "nor in the folder set as VAF's web interface, nor in the home directory's "
+        "configuration, nor behind a link; the account's own jail is not asked.",
     "update_automation":
-        "Same path, same runner, same absence of any check - it edits the value that "
-        "create_automation stored, so both feed one unguarded write site.",
+        "Same path, same runner, same missing jail - it edits the value that "
+        "create_automation stored, so both feed one write site.",
 }
 
 # Tools that do NOT ask `is_safe_path` and are nevertheless contained, by a different mechanism

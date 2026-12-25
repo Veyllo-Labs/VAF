@@ -467,7 +467,7 @@ as the container, so `host_process(action="log")` still reads it after the repor
 these tools is offered to thinking runs or on a 4k context.
 
 **Housekeeping.**
-- **Reaper.** The web server runs one: it removes expired temporary environments, stops idle project environments, clears records and labelled volumes or networks a crash left behind, and reports background processes that ended with nobody else watching them.
+- **Reaper.** The web server runs one: it removes expired temporary environments, stops idle project environments, stops a running one whose project folder was set as the web interface since, clears records and labelled volumes or networks a crash left behind, and reports background processes that ended with nobody else watching them.
 - **Restore.** A restore on another machine brings back the records and volumes, not the containers, and the reaper would clear such a record and its volume as a crash leftover. `vaf backup restore` calls `EnvironmentManager.readopt()` first: each project environment gets its container back from its record (with today's image), a temporary one is dropped, and one whose mounted host folder is missing here is reported. The host folder a restored record names passes the same checks as a new environment's mount (not the home directory, not a system folder) and is stored resolved; a refused one is reported as failed. The rest of the record is held to what `create` allows as well: the id is the record file's, the container, volume and network names are derived from it and the owner (they are what removing an environment deletes, so a record never names them), a network profile that is no profile becomes `none` rather than the open network, and the network and memory are capped by today's limits instead of refused, which would hand the work to the reaper. For the same reason the reaper clears an orphan record with only the volume and network VAF names for that id. Before anything is replaced, a restore whose backup holds project environments makes sure the environment image is available and refuses otherwise. The restored volume is handed to this machine's environment user, which need not be the uid the files had on the old one.
 - **Busy.** It is asked of docker, not of the reaper's memory: a process inside that carries a VAF run marker (`VAF_RUN_ID`, `VAF_PROC_ID`) keeps an environment alive. When the answer cannot be had, the environment counts as busy.
 - **Repeatable removal.** Removing an environment twice does no harm, because several reapers may race.
@@ -514,7 +514,9 @@ host sees as ordinary entries: a link at the name a tool is about to write, or a
 swapped for a link in between. So every tool that writes a file under a name a model chose
 opens it with `vaf.open_for_write`: the folder is opened first, a link as the last component
 is refused instead of followed, the folder's real path (the kernel's answer for the open
-handle) is asked `is_vaf_state` and `is_host_config` again, and only a regular file is written (a pipe is refused
+handle) is asked `is_vaf_state` and `is_host_config` again and must not be VAF's own code (the
+source tree VAF runs from, or the `vaf` package folder of a pip install; `in_vaf_code` in
+`vaf/core/workspace_guard.py`), and only a regular file is written (a pipe is refused
 without blocking). That covers `download_file` and the `.part` files of the `ssh` and `ftp`
 downloads, `document_writer`, `document_agent` and `research_agent` (text, Markdown and Word),
 `render_check`'s screenshot, and the coder's own writes into its project (the `PARTIAL_` backup,
@@ -573,6 +575,58 @@ file there without asking again; VAF neither loads nor runs anything from that f
 and runs without a confirmation, so in the admin's own web chat it still writes and loads
 Python that the agent composed, as it is meant to. That is the one remaining agent lane to
 code VAF loads; text injected into the admin's web chat can reach it.
+
+### The folder set as the web interface
+
+`vaf server ui set <folder>` makes VAF serve a folder of your own as its web interface. Its pages
+run with the sign-in of whoever opens them, so one file written there reaches every account.
+VAF's own interface lies in VAF's folder, which the file tools never write; a folder of one's own
+gets the same answer while it is set (`web_ui_dir`), for every account and lane, the machine
+owner included:
+
+- `vaf.is_vaf_state(path)` counts it for a write, so everything that asks that question has the
+  answer: the file tools, `open_for_write` with every writer behind it, `copy_out` of a sandbox
+  environment, `move_file` (also for a folder that holds it) and the output file of an automation.
+- The folder and every folder that holds it are no project and no mount
+  (`vaf.project_dir_refusal`, `is_unsafe_project_dir`, `assert_safe_workspace`): not for the
+  coder, its jailed shell, the git and notes tools, nor a sandbox environment. An environment made
+  before the folder was set is asked again at every command, refused and stopped, and works again
+  after a reset. While a folder is set, an environment also has to run with the folder at its
+  recorded path: one whose project folder was moved or replaced since its start is refused and
+  stopped the same way. On a daemon in a virtual machine only a folder that is gone or became a
+  link is seen; where VAF cannot look into the container (a rootless daemon) the folder counts as
+  moved.
+- Reading stays allowed (`mode="read"` answers for VAF's state alone): the server hands the same
+  files to every admitted client.
+- The key is read at every question. After `vaf server ui reset`, or `set` with another folder, the
+  old one is an ordinary folder again, in processes that already run as well.
+
+The refusal says so and names what to do: work in a copy, or ask the person who runs VAF, go back
+to VAF's own interface and set the folder again afterwards. Paths are compared like VAF's state, in
+every spelling, and an error refuses. No folder set means nothing to protect.
+
+Protected is the configured value, also while the server does not serve it: a folder that is being
+rebuilt has no `index.html` for a moment. The exception is a value that names more than an
+interface: a relative path, the root of a file system, or a folder that is or holds the home
+folder, VAF's state, the projects folder or VAF's code. The server serves none of them, only a
+hand-edited configuration can hold one, and protecting it would refuse every write on the machine.
+A value that is one of those folders only in another spelling (in capitals, with a dot behind it) is
+compared exact for the same reason.
+
+**Named boundaries.**
+- The code-running tools (`host_bash`, `python_exec`) write anything the OS user can, and are
+  confirmed. The same holds for the program of an MCP server, and for a person's own editor and
+  terminal, `undo` there included.
+- The web UI's save routes let a signed-in admin save into it when it lies in one of the folders
+  they serve, as they do for VAF's own folder: a person's save, not a lane a model drives.
+- A command already running in a sandbox environment when the folder is set goes on until the next
+  command there or the reaper's next look, about a minute later.
+- A folder moved out of a project while a program runs in it stays reachable for that program,
+  because a mount follows its folders. So copy a finished build to the folder you set instead of
+  moving it out of the project, or stop the project's environment first.
+- A hand-edited value that is a link, pointed elsewhere while VAF runs: the server keeps the old
+  target until its restart, the protection follows the link. `vaf server ui set` stores the
+  resolved folder.
 
 ## File tools and the home directory's configuration
 

@@ -32,7 +32,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 def windowless_kwargs() -> dict:
@@ -72,6 +72,14 @@ def container_state(name: str) -> Optional[str]:
     if r.returncode != 0:
         return None
     return r.stdout.strip() or None
+
+
+def container_state_and_pid(name: str) -> Tuple[Optional[str], int]:
+    """`container_state` and the host's id of the container's main process (0 when it has
+    none), from one call. ``(None, 0)`` when docker does not say."""
+    r = docker(["inspect", name, "--format", "{{.State.Status}} {{.State.Pid}}"], timeout=20)
+    state, _, pid = ((r.stdout or "").strip() if r.returncode == 0 else "").partition(" ")
+    return (state or None), (int(pid) if pid.isdigit() else 0)
 
 
 def container_gone(name: str) -> bool:

@@ -50,9 +50,12 @@ class FakeDocker:
         self.shares_kernel = True
         self.fail_stop = False     # `stop` and `kill` leave the container running
         self.fail_rm = False       # `rm -f` leaves the container listed
+        self.silent = False        # `inspect` for the state and process gets no answer
         self.identity_calls = []
 
-    def mounted_identity(self, container, inside=envmod.WORKSPACE):
+    def mounted_identity(self, container, inside=envmod.WORKSPACE, pid=0):
+        if not pid:
+            containers.docker(["inspect", container, "--format", "{{.State.Status}} {{.State.Pid}}"])
         self.identity_calls.append(container)
         c = self.containers.get(container)
         if not c or c["state"] != "running":
@@ -177,6 +180,10 @@ class FakeDocker:
             c = self.containers.get(name)
             if not c:
                 return _done(1, "", "no such object")
+            if "{{.State.Status}} {{.State.Pid}}" == args[-1]:
+                if self.silent:
+                    return _done(1, "", "Cannot connect to the Docker daemon")
+                return _done(0, f"{c['state']} {4242 if c['state'] == 'running' else 0}\n")
             if "{{.State.Status}}" == args[-1]:
                 return _done(0, c["state"] + "\n")
             fmt = args[-1]
@@ -833,6 +840,409 @@ def test_the_reaper_stops_idle_project_environments(docker, mgr, tmp_path, monke
     assert mgr.reap_once()["stopped"] == 1
     assert docker.containers[env.container]["state"] == "exited"
     assert env.container in docker.containers                  # stopped, never removed
+
+
+@pytest.fixture
+def web_ui(tmp_path, docker, monkeypatch):
+    """Sets the web interface's folder the way `vaf server ui set` does; reset afterwards. A
+    command answers like docker's client: 0 in a running container, the daemon's refusal in a
+    stopped one."""
+    from vaf.core.config import Config
+
+    def _exec_bounded(container, argv, **kw):
+        if docker.containers[container]["state"] != "running":
+            return 1, "", f"Error response from daemon: container {container} is not running", False, False
+        docker.calls.append(["exec", container, *argv])
+        return 0, "", "", False, False
+
+    monkeypatch.setattr(containers, "exec_bounded", _exec_bounded)
+    yield lambda folder: Config.set("web_ui_dir", str(folder) if folder else "")
+    Config.set("web_ui_dir", "")
+
+
+def test_the_web_interfaces_folder_and_what_holds_it_are_not_mounted(docker, mgr, tmp_path, web_ui):
+    """MUTATION: drop web_ui_refusal from _safe_mount_path and from the workspace guard - red."""
+    ui = tmp_path / "site" / "dist"
+    ui.mkdir(parents=True)
+    web_ui(ui)
+    for folder in (ui, ui.parent):
+        with pytest.raises(EnvironmentRefused, match="web interface.*vaf server ui reset"):
+            mgr.create(ALICE, kind="project", project_path=str(folder))
+    assert not [c for c in docker.calls if c[0] == "run"]
+    web_ui("")
+    assert mgr.create(ALICE, kind="project", project_path=str(ui)).project_path == str(ui.resolve())
+
+
+def test_an_environment_stops_working_once_its_folder_is_the_web_interface(docker, mgr, tmp_path,
+                                                                           web_ui):
+    """Made first, set afterwards: the mount is read-write and was judged when it was made. The
+    next command is refused and the container stopped, a stopped one is not started again, and
+    after a reset the same environment works.
+
+    MUTATION: drop the question at the top of _ensure_running - red."""
+    proj = tmp_path / "site"
+    (proj / "dist").mkdir(parents=True)
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    web_ui(proj / "dist")
+    docker.calls.clear()
+    for _ in range(2):
+        with pytest.raises(EnvironmentRefused, match="web interface.*vaf server ui reset"):
+            mgr.exec(ALICE, env.id, "echo x > dist/index.html")
+        assert docker.containers[env.container]["state"] == "exited"
+    assert not [c for c in docker.calls if c[0] in ("exec", "start")]
+    web_ui("")
+    mgr.exec(ALICE, env.id, "ls")
+    assert docker.containers[env.container]["state"] == "running"
+
+
+def test_the_object_a_caller_keeps_starts_again_after_a_reset(docker, mgr, tmp_path, web_ui,
+                                                              monkeypatch):
+    """A tool holds the environment it fetched. After a stop that took it reads "exited", so the
+    same object is started again once the folder is free; a stop that did not take leaves it
+    "running", because it is.
+
+    MUTATION: drop `env.state = "exited"` in _ensure_running - red. Set it without asking what
+    _quarantine answered - red."""
+    proj = tmp_path / "site"
+    proj.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    web_ui(proj)
+    with monkeypatch.context() as patch:
+        patch.setattr(mgr, "_quarantine", lambda container: False)
+        with pytest.raises(EnvironmentRefused, match="web interface"):
+            mgr.exec_in(env, ["ls"])
+    assert env.state == "running"
+    with pytest.raises(EnvironmentRefused, match="web interface"):
+        mgr.exec_in(env, ["ls"])
+    assert env.state == "exited" and docker.containers[env.container]["state"] == "exited"
+    web_ui("")
+    mgr.exec_in(env, ["ls"])
+    assert docker.containers[env.container]["state"] == "running"
+
+
+@pytest.mark.parametrize("then", ["reset", "another folder is set"])
+def test_the_object_a_caller_keeps_starts_again_after_the_reaper_stopped_it(docker, mgr, tmp_path,
+                                                                            web_ui, then):
+    """The coder holds its environment for a whole run, and the reaper stops it from another
+    process: the object still reads "running" once the folder is free again. Docker is asked
+    before the command, so the environment is started and the command runs, once.
+
+    MUTATION: drop the state's question in _ensure_running - red."""
+    proj = tmp_path / "site"
+    proj.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    web_ui(proj)
+    assert mgr.reap_once()["stopped"] == 1
+    (tmp_path / "other").mkdir()
+    web_ui("" if then == "reset" else tmp_path / "other")
+    assert env.state == "running"
+    docker.calls.clear()
+    assert mgr.exec_in(env, ["ls"]).returncode == 0
+    assert [c[0] for c in docker.calls if c[-1] == "ls" or c[0] == "start"] == ["start", "exec"]
+
+
+@pytest.mark.parametrize("stopped_by", ["taking the account's access away", "vaf env stop"])
+def test_a_stop_during_a_command_stays_a_stop(docker, mgr, monkeypatch, stopped_by):
+    """The command writes its own error text, so nothing it answers starts it a second time: it
+    ran once, its result comes back, and the environment stays stopped.
+
+    MUTATION: start the environment and run the command again when it answers like the daemon and
+    the container is stopped - red."""
+    env = mgr.create(ALICE)
+    seen = []
+
+    def _exec_bounded(container, argv, **kw):
+        seen.append(argv)
+        if stopped_by == "vaf env stop":
+            mgr.stop(ALICE, env.id)
+        else:
+            assert mgr.stop_all_for(ALICE) == 1
+        return (1, "", "Error response from daemon: container x is not running", False, False)
+
+    monkeypatch.setattr(containers, "exec_bounded", _exec_bounded)
+    result = mgr.exec_in(env, ["make"])
+    assert result.returncode == 1 and "is not running" in result.stderr
+    assert seen == [["make"]]
+    assert docker.containers[env.container]["state"] == "exited"
+
+
+def test_a_command_asks_docker_for_the_state_once(docker, mgr, tmp_path, web_ui):
+    """One look before the command answers both questions, whether the container runs and which
+    folder it has. An environment that was stopped meanwhile is started, not taken for a moved
+    one, and when docker does not say, the object is believed.
+
+    MUTATION: hand _mounts_web_ui no pid in _ensure_running - red (two looks). Ask for the state
+    after _mounts_web_ui - red (the stopped one is refused)."""
+    proj, ui = tmp_path / "proj", tmp_path / "ui"
+    proj.mkdir()
+    ui.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj), network="none")
+    web_ui(ui)
+
+    def _looks():
+        return len([c for c in docker.calls if c[0] == "inspect"])
+
+    docker.calls.clear()
+    assert mgr.exec_in(env, ["ls"]).returncode == 0 and _looks() == 1
+    docker.containers[env.container]["state"] = "exited"
+    assert env.state == "running"
+    assert mgr.exec_in(env, ["ls"]).returncode == 0
+    assert docker.containers[env.container]["state"] == "running"
+    web_ui("")
+    docker.silent = True
+    docker.calls.clear()
+    assert mgr.exec_in(env, ["ls"]).returncode == 0
+    assert not [c for c in docker.calls if c[0] == "start"]
+
+
+@pytest.mark.parametrize("left_behind", ["nothing", "another folder"])
+@pytest.mark.parametrize("who_asks", ["a command", "the reaper"])
+def test_an_environment_whose_folder_was_moved_and_set_is_stopped(docker, mgr, tmp_path, web_ui,
+                                                                  monkeypatch, who_asks,
+                                                                  left_behind):
+    """The normal way to one's own interface: the build is moved out of the project folder and
+    set. A mount keeps the folder it was made with, so the environment is asked for the folder
+    it really has and not only for the path in its record.
+
+    MUTATION: ask only web_ui_refusal(env.project_path) in _mounts_web_ui - all four red. Drop
+    the comparison with _mounted_identity - the "another folder" cases go red."""
+    proj, live = tmp_path / "proj", tmp_path / "live"
+    proj.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    monkeypatch.setattr(mgr, "busy", lambda e: True)
+    st = os.stat(proj)
+    docker.mount_identity = f"{st.st_dev}:{st.st_ino}"      # the mount follows the folder
+    os.rename(proj, live)
+    if left_behind == "another folder":
+        proj.mkdir()
+    web_ui(live)
+    if who_asks == "the reaper":
+        assert mgr.reap_once()["stopped"] == 1
+    else:
+        with pytest.raises(EnvironmentRefused, match="moved away from there or replaced"):
+            mgr.exec(ALICE, env.id, "echo x > index.html")
+    assert docker.containers[env.container]["state"] == "exited"
+
+
+def test_a_healthy_environment_keeps_running_whatever_folder_is_set(docker, mgr, tmp_path, web_ui,
+                                                                    monkeypatch):
+    """Only the folder it has counts: one that still has its own runs on beside a set interface,
+    and without a folder set nobody asks which folder is mounted.
+
+    MUTATION: drop `not web_ui_is_set()` in _mounts_web_ui - red at the second half."""
+    proj, ui = tmp_path / "proj", tmp_path / "ui"
+    proj.mkdir()
+    ui.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    monkeypatch.setattr(mgr, "busy", lambda e: True)
+    web_ui(ui)
+    mgr.exec(ALICE, env.id, "ls")
+    assert mgr.reap_once()["stopped"] == 0
+    web_ui("")
+
+    def _asked(*_a, **_k):
+        raise AssertionError("the mount was asked for without a folder set")
+
+    monkeypatch.setattr(EnvironmentManager, "_mounted_identity", staticmethod(_asked))
+    os.rename(proj, tmp_path / "moved")
+    mgr.exec(ALICE, env.id, "ls")
+    assert mgr.reap_once()["stopped"] == 0
+    assert docker.containers[env.container]["state"] == "running"
+
+
+def test_the_reaper_stops_a_busy_environment_on_the_web_interface(docker, mgr, tmp_path, web_ui,
+                                                                  monkeypatch):
+    """A dev server left running in it goes on writing without another command, so the reaper,
+    which runs where the pages are served, stops it, busy or not; the others stay.
+
+    MUTATION: drop the question in reap_once, or ask busy() there - red."""
+    mine, other = tmp_path / "site", tmp_path / "other"
+    mine.mkdir()
+    other.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(mine))
+    kept = mgr.create(ALICE, kind="project", project_path=str(other))
+    monkeypatch.setattr(mgr, "busy", lambda e: True)
+    assert mgr.reap_once()["stopped"] == 0
+    web_ui(mine)
+    assert mgr.reap_once()["stopped"] == 1
+    assert docker.containers[env.container]["state"] == "exited"
+    assert docker.containers[kept.container]["state"] == "running"
+
+
+def test_an_error_in_the_process_look_does_not_keep_an_environment_running(docker, mgr, tmp_path,
+                                                                          web_ui, monkeypatch):
+    """The look at the background processes writes their record, which can fail on its own (a full
+    or read-only disk). The environment on the web interface's folder is stopped all the same.
+
+    MUTATION: look at the processes first in reap_once - red."""
+    proj = tmp_path / "site"
+    proj.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    web_ui(proj)
+    states = []
+
+    def _broken(seen_env, now):
+        states.append(seen_env.state)
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(mgr, "_watch_processes", _broken)
+    assert mgr.reap_once()["stopped"] == 1
+    assert docker.containers[env.container]["state"] == "exited"
+    assert states == ["exited"], "the processes are looked at as those of a stopped environment"
+
+
+def test_a_mount_that_docker_does_not_answer_for_counts_as_moved(docker, mgr, tmp_path, web_ui,
+                                                                 monkeypatch):
+    """MUTATION: catch only OSError in _mounts_web_ui - red (the error skips the stop)."""
+    import subprocess
+    proj, ui = tmp_path / "proj", tmp_path / "ui"
+    proj.mkdir()
+    ui.mkdir()
+    env = mgr.create(ALICE, kind="project", project_path=str(proj))
+    web_ui(ui)
+
+    def _silent(container, inside=envmod.WORKSPACE, pid=0):
+        raise subprocess.TimeoutExpired(["docker", "inspect"], 20)
+
+    monkeypatch.setattr(EnvironmentManager, "_mounted_identity", staticmethod(_silent))
+    assert mgr.reap_once()["stopped"] == 1
+    assert docker.containers[env.container]["state"] == "exited"
+
+
+def _copying(docker, monkeypatch, files, during=lambda: None):
+    """`docker exec tar` answers with ``files``; ``during`` runs while it is read."""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in files:
+            info = tarfile.TarInfo(name)
+            info.size = 7
+            tar.addfile(info, io.BytesIO(b"payload"))
+    real = docker.__call__
+
+    def _docker(args, timeout=60, **kw):
+        if args[0] == "exec" and "tar" in args and "-cf" in args:
+            during()
+            return types.SimpleNamespace(returncode=0, stdout=buf.getvalue(), stderr=b"")
+        return real(args, timeout, **kw)
+
+    monkeypatch.setattr(containers, "docker", _docker)
+
+
+def _exchange(folder, target):
+    os.rename(folder, folder.with_name(folder.name + ".old"))
+    _symlink_or_skip(folder, target)
+
+
+@pytest.mark.parametrize("when", ["while docker is read", "after a folder was judged"])
+@pytest.mark.parametrize("which", ["the host folder", "a folder in it"])
+def test_copy_out_stays_in_the_folder_it_was_given(docker, mgr, tmp_path, monkeypatch, which, when):
+    """The host folder, or one in it, is replaced by a link while the copy runs: nothing is
+    written behind the link, and the answer says that the copy ended.
+
+    MUTATION: resolve the host folder after docker was read - red. MUTATION: hand open_for_write
+    no expect_folder, or write with open() - red at the folder that was judged."""
+    chat, elsewhere = tmp_path / "chat", tmp_path / "elsewhere"
+    (chat / "out").mkdir(parents=True)
+    (elsewhere / "out").mkdir(parents=True)
+    swapped = chat if which == "the host folder" else chat / "out"
+    target = elsewhere if which == "the host folder" else elsewhere / "out"
+    swap = lambda: _exchange(swapped, target)       # noqa: E731
+    env = mgr.create(ALICE)
+    if when == "while docker is read":
+        _copying(docker, monkeypatch, ["out/a.js", "out/b.js"], during=swap)
+    else:
+        _copying(docker, monkeypatch, ["out/a.js", "out/b.js"])
+        from vaf.core import path_jail
+        real_answer, done = path_jail.folder_below, []
+
+        def answer_then_swap(root, parts, **kw):
+            answer = real_answer(root, parts, **kw)
+            if tuple(parts)[-1:] == ("out",) and not done:
+                done.append(True)
+                swap()
+            return answer
+
+        monkeypatch.setattr(path_jail, "folder_below", answer_then_swap)
+    try:
+        mgr.copy_out(ALICE, env.id, "out", str(chat))
+    except EnvironmentRefused as e:
+        assert "was replaced while it ran" in str(e)
+    else:
+        # A link out of the host folder, there before the files are judged, drops them.
+        assert (which, when) == ("a folder in it", "while docker is read")
+    assert [p for p in elsewhere.rglob("*") if p.is_file()] == []
+
+
+def test_copy_out_makes_the_folders_and_keeps_an_ordinary_link(docker, mgr, tmp_path, monkeypatch):
+    """A host folder that is not there yet, folders of the stream, a file that is already there,
+    and a link in the host folder that stays inside it."""
+    env = mgr.create(ALICE)
+    _copying(docker, monkeypatch, ["out/sub/a.txt", "out/b.txt", "same/c.txt", "../d.txt"])
+    dest = tmp_path / "new" / "deep"
+    mgr.copy_out(ALICE, env.id, "out", str(dest))
+    (dest / "out" / "b.txt").write_text("a longer text than before")
+    import shutil
+    shutil.rmtree(dest / "same")
+    _symlink_or_skip(dest / "same", dest / "out")
+    written = mgr.copy_out(ALICE, env.id, "out", str(dest))
+    found = sorted(p.relative_to(dest).as_posix() for p in (dest / "out").rglob("*") if p.is_file())
+    assert found == ["out/b.txt", "out/c.txt", "out/sub/a.txt"] and len(written) == 3
+    assert (dest / "out" / "b.txt").read_bytes() == b"payload"
+    assert not (tmp_path / "new" / "d.txt").exists()
+
+
+def test_copy_out_is_held_to_the_jail_of_the_running_tool(docker, mgr, tmp_path, monkeypatch):
+    """The tool judged the folder's name; the manager judges the folder it resolves to.
+    MUTATION: drop the jail's question in copy_out - red."""
+    from vaf.tools.filesystem import narrowed_jail
+    mine, theirs = tmp_path / "mine", tmp_path / "theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    _symlink_or_skip(mine / "out", theirs)
+    env = mgr.create(ALICE)
+    _copying(docker, monkeypatch, ["a.txt"])
+    with narrowed_jail([str(mine)]):
+        with pytest.raises(EnvironmentRefused, match="outside your own data"):
+            mgr.copy_out(ALICE, env.id, "a.txt", str(mine / "out"))
+        assert mgr.copy_out(ALICE, env.id, "a.txt", str(mine))
+    assert list(theirs.iterdir()) == []
+
+
+def test_copy_out_writes_nothing_into_the_web_interfaces_folder(docker, mgr, tmp_path, web_ui,
+                                                                monkeypatch):
+    """Straight into it, and from the folder above through a member that names it.
+
+    MUTATION: ask in_state_roots instead of is_vaf_state in path_jail._protected - red; drop
+    the web interface from holds_vaf_state - the second half goes red."""
+    import io
+    import tarfile
+    ui = tmp_path / "site" / "dist"
+    ui.mkdir(parents=True)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in ("notes.txt", "dist/index.html"):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    env = mgr.create(ALICE)
+    real = docker.__call__
+
+    def _docker(args, timeout=60, **kw):
+        if args[0] == "exec" and "tar" in args and "-cf" in args:
+            return types.SimpleNamespace(returncode=0, stdout=buf.getvalue(), stderr=b"")
+        return real(args, timeout, **kw)
+
+    monkeypatch.setattr(containers, "docker", _docker)
+    web_ui(ui)
+    for target in (ui, ui.parent):
+        with pytest.raises(EnvironmentRefused, match="web interface"):
+            mgr.copy_out(ALICE, env.id, "out", str(target))
+    assert [p for p in ui.parent.rglob("*") if p.is_file()] == []
+    web_ui("")
+    mgr.copy_out(ALICE, env.id, "out", str(ui.parent))
+    assert (ui / "index.html").exists()
 
 
 def test_the_reaper_stops_the_proxy_when_no_registries_environment_runs(docker, mgr):
@@ -1558,7 +1968,7 @@ def test_the_mount_is_read_from_the_host_never_from_the_container(monkeypatch, t
 
     def _docker(args, timeout=60, **kw):
         asked.append(args)
-        return _done(0, f"{os.getpid()}\n")
+        return _done(0, f"running {os.getpid()}\n")
 
     monkeypatch.setattr(containers, "docker", _docker)
     folder = tmp_path / "work"
@@ -1566,7 +1976,7 @@ def test_the_mount_is_read_from_the_host_never_from_the_container(monkeypatch, t
     st = os.stat(folder)
     read = EnvironmentManager._mounted_identity
     assert read("c1", inside=str(folder)) == f"{st.st_dev}:{st.st_ino}"
-    assert asked == [["inspect", "-f", "{{.State.Pid}}", "c1"]]
+    assert asked == [["inspect", "c1", "--format", "{{.State.Status}} {{.State.Pid}}"]]
     link = tmp_path / "link"
     try:
         os.symlink(folder, link, target_is_directory=True)
@@ -1577,6 +1987,6 @@ def test_the_mount_is_read_from_the_host_never_from_the_container(monkeypatch, t
     (tmp_path / "file").write_text("x", encoding="utf-8")
     with pytest.raises(OSError):
         read("c1", inside=str(tmp_path / "file"))
-    monkeypatch.setattr(containers, "docker", lambda *a, **k: _done(0, "0\n"))
+    monkeypatch.setattr(containers, "docker", lambda *a, **k: _done(0, "exited 0\n"))
     with pytest.raises(OSError, match="no running process"):
         read("c1", inside=str(folder))

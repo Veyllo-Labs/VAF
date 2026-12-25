@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from vaf.core.path_jail import describe_error
 from vaf.core.work_folder import in_work_folder
+from vaf.core.workspace_guard import WEB_UI_FOLDER, WEB_UI_WAY_OUT
 from vaf.tools.base import BaseTool
 from pathlib import Path
 from typing import List, Tuple
@@ -540,6 +541,9 @@ VAF_SETTINGS_WRITE_REFUSAL = (
     "or the configuration), which the file tools do not change; settings have their own "
     "commands")
 _STATE_CONTENT_FOLDERS = frozenset({"custom_tools", "skills", "workflows"})
+WEB_UI_WRITE_REFUSAL = (
+    f"Access denied: this is {WEB_UI_FOLDER}. Its pages run with the sign-in of everybody who "
+    f"opens them, so the file tools do not change it: {WEB_UI_WAY_OUT}")
 VAF_STATE_READ_REFUSAL = "Access denied: VAF's own data directory"
 REMOTE_PATH_REFUSAL = (
     "Access denied: a network share or device path (\\\\server\\share, //server/share, "
@@ -608,7 +612,10 @@ def _vaf_state_refusal(path) -> str:
     """The refusal for a write into VAF's state at ``path``: the content kinds that have a tool
     of their own get those tools named, everything else the settings answer. Both spellings:
     a link in Documents that points at custom_tools names no content folder itself, its
-    target does."""
+    target does. The folder set as VAF's web interface has an answer of its own."""
+    from vaf.core.data_stores import in_state_roots
+    if not in_state_roots(path):
+        return WEB_UI_WRITE_REFUSAL
     try:
         real = os.path.realpath(path)
     except (OSError, ValueError):
@@ -646,7 +653,9 @@ def is_safe_path(path, *, read_only=False):
         # Each registry (create_agent_tool, create_skill, create_agent_workflow) checks what
         # it saves; a generic write would skip that and work on every lane at once, the
         # messenger chats, workflows and automations included. The roots are
-        # data_stores.roots() less the projects (one list), compared in every spelling.
+        # data_stores.roots() less the projects (one list), compared in every spelling. The
+        # folder set as VAF's web interface counts for a write as well (is_vaf_state): its
+        # pages run with everybody's sign-in.
         # Before the ~/.vaf screen below, so a write into skills/ or workflows/ gets this
         # answer and not the credential-store one.
         #
@@ -1827,16 +1836,17 @@ class MoveFileTool(BaseTool):
         # with it (Documents/cfg holding vaf/trust/ moved to where the config folder's parent
         # belongs), and one that lands where a missing parent of the home directory's
         # configuration belongs brings that (Documents/Library holding LaunchAgents/ moved to
-        # a missing ~/Library).
-        if os.path.isdir(res_src) and not os.path.islink(res_src):
-            from vaf.core.data_stores import holds_vaf_state
-            from vaf.core.workspace_guard import holds_host_config
-            if holds_vaf_state(landing):
+        # a missing ~/Library). A link that lands there counts as the folder it leads to, and a
+        # folder that holds one of them now is not moved either.
+        if os.path.isdir(res_src) or os.path.islink(res_src):
+            from vaf.core.path_jail import _protected_below
+            what = _protected_below(res_src)
+            if what:
+                return f"Source Error: Access denied: {res_src} is not moved, it holds {what}"
+            what = _protected_below(landing)
+            if what:
                 return (f"Dest Error: Access denied: the folder would become {landing}, which "
-                        "holds VAF's own data; move it somewhere else")
-            if holds_host_config(landing):
-                return (f"Dest Error: Access denied: the folder would become {landing}, which "
-                        "holds the home directory's configuration; move it somewhere else")
+                        f"holds {what}; move it somewhere else")
 
         try:
             shutil.move(res_src, res_dst)

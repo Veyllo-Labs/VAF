@@ -141,6 +141,7 @@ import os
 import posixpath
 import re
 import secrets
+import subprocess
 import tarfile
 import threading
 import time
@@ -673,16 +674,20 @@ class EnvironmentManager:
         """The resolved directory, when it may be mounted at /workspace at all: not the home
         directory or a folder above it, not VAF's own data, the home directory's
         configuration or VAF's code (the `:z` relabel must
-        never reach those), and not a network share or device path, refused before anything
+        never reach those), not the folder set as VAF's web interface or one that holds it,
+        and not a network share or device path, refused before anything
         resolves it (on Windows that already contacts the share). Raises EnvironmentRefused."""
         from vaf.core.path_jail import is_remote_path
         from vaf.core.workspace_guard import (REMOTE_PROJECT_DIR, assert_safe_workspace,
-                                              is_unsafe_project_dir)
+                                              is_unsafe_project_dir, web_ui_refusal)
         if is_remote_path(str(project_path)):
             raise EnvironmentRefused(f"{project_path} cannot be mounted: {REMOTE_PROJECT_DIR}")
         p = os.path.realpath(os.path.expanduser(str(project_path)))
         if not os.path.isdir(p):
             raise EnvironmentRefused(f"{project_path} is not a directory")
+        web_ui = web_ui_refusal(p)
+        if web_ui:
+            raise EnvironmentRefused(f"{p} cannot be mounted: {web_ui}")
         if is_unsafe_project_dir(p):
             raise EnvironmentRefused(f"{p} cannot be mounted: it is the home directory, a "
                                      f"standard folder itself, VAF's own data, the home "
@@ -716,7 +721,7 @@ class EnvironmentManager:
                 f"project") from None
 
     @staticmethod
-    def _mounted_identity(container: str, inside: str = WORKSPACE) -> str:
+    def _mounted_identity(container: str, inside: str = WORKSPACE, pid: int = 0) -> str:
         """`dev:ino` of the folder mounted at ``inside`` in the running container, asked of
         the host's kernel: `/proc/<the container's process>/root` reaches the container's own
         root, so nothing of the container runs for the answer. A tool inside the container
@@ -724,13 +729,10 @@ class EnvironmentManager:
         planted `stat` passed the check with another folder mounted). The last part is not
         followed (a link at /workspace would resolve against the host's root) and must be a
         folder. Raises OSError when it cannot be read: no process, or a daemon whose
-        container runs under another user (rootless, userns-remap)."""
+        container runs under another user (rootless, userns-remap). ``pid`` is the process a
+        caller just asked docker for; without it docker is asked here."""
         import stat as _stat
-        r = containers.docker(["inspect", "-f", "{{.State.Pid}}", container], timeout=20)
-        try:
-            pid = int((r.stdout or "").strip()) if r.returncode == 0 else 0
-        except ValueError:
-            pid = 0
+        pid = pid or containers.container_state_and_pid(container)[1]
         if pid <= 0:
             raise OSError("the container has no running process")
         st = os.stat(f"/proc/{pid}/root{inside}", follow_symlinks=False)
@@ -1110,7 +1112,56 @@ class EnvironmentManager:
                     containers.docker(["network", "connect", st["net"], PROXY_CONTAINER], timeout=30)
 
     # -- running -------------------------------------------------------------------
+    @staticmethod
+    def _mounts_web_ui(env: Environment, pid: int = 0) -> str:
+        """Why the environment's project folder may not be mounted now, or "": it is or holds
+        the folder set as VAF's web interface. `_safe_mount_path` asked when the environment
+        was made; the folder can have been set since, and the mount is read-write.
+
+        The record names a path, and a mount keeps the folder it was made with, wherever that
+        folder is moved. So while a folder is set, a running environment must also still have
+        the folder at its recorded path mounted (`_held_mount`, `_mounted_identity`); one that
+        cannot be checked counts as moved. Without a folder set nothing is asked. NAMED
+        BOUNDARY: a daemon in a VM shows other numbers, so there only a recorded folder that
+        is gone or became a link is seen."""
+        if not env.project_path:
+            return ""
+        from vaf.core.data_stores import web_ui_is_set
+        from vaf.core.workspace_guard import web_ui_refusal
+        why = web_ui_refusal(env.project_path)
+        if why or env.state != "running" or not web_ui_is_set():
+            return why
+        try:
+            with EnvironmentManager._held_mount(env) as held:
+                if (not containers.docker_shares_kernel()
+                        or EnvironmentManager._mounted_identity(env.container, pid=pid)
+                        == held.identity):
+                    return ""
+        except (EnvironmentRefused, OSError, subprocess.SubprocessError):
+            pass
+        return ("it still runs with a folder that was moved away from there or replaced, which "
+                "is not allowed while a folder is set as VAF's web interface. Put the folder "
+                "back and run the command again, or delete the environment and create a new one")
+
     def _ensure_running(self, env: Environment) -> None:
+        # The object can be older than the container's last stop: a coder holds its environment
+        # for a whole run, and the reaper or a person stops it from another process. Asked before
+        # the command and never after it: what a command answers is its own text, so it says
+        # nothing about whether it ran. When docker does not say, the object is believed.
+        pid = 0
+        if env.state == "running":
+            try:
+                state, pid = containers.container_state_and_pid(env.container)
+            except (OSError, subprocess.SubprocessError):
+                state = None
+            if state == "exited":
+                env.state = state
+        web_ui = self._mounts_web_ui(env, pid)
+        if web_ui:
+            if env.state == "running" and self._quarantine(env.container):
+                env.state = "exited"    # a caller that keeps this object starts it again later
+            raise EnvironmentRefused(f"environment {env.id} works in {env.project_path}: "
+                                     f"{web_ui}")
         # Not asked of the record's project path: a record that is gone (a removal that did
         # not take) must not turn a marked start into an unchecked one.
         if env.state == "running" and self._unverified_file(env.id).exists():
@@ -1381,14 +1432,28 @@ class EnvironmentManager:
         target is dropped, so code in the environment cannot plant a pointer to a host
         file (docker cp would have copied a link as a link).
 
-        Nothing lands in VAF's own state (`data_stores.is_vaf_state`) or in the home
+        Nothing lands in VAF's own state (`data_stores.is_vaf_state`, the folder set as VAF's
+        web interface included) or in the home
         directory's configuration (`workspace_guard.is_host_config`: a member ``.bashrc``
         copied into the home folder): the folders of the
         stream are chosen inside the environment, so a host folder that only CONTAINS that
         state (the parent of the data directory) would let a member named
         ``vaf/custom_tools/...`` plant code VAF runs. Every member is checked before the
-        first one is written, and one that would land there refuses the whole copy."""
+        first one is written, and one that would land there refuses the whole copy.
+
+        The host folder is resolved once, before docker is asked, and judged by the file jail
+        the running tool is held to. From then on it is that folder: its levels are opened one
+        below the other (`folder_below`) and every file is held to the folder it was meant for
+        (`open_for_write(expect_folder=)`), so a folder replaced while the copy runs ends it."""
+        from vaf.core.path_jail import (PathEscape, WriteRefused, _protected, _protected_below,
+                                        folder_below, open_for_write)
+        from vaf.tools.filesystem import _librarian_jail_ok
         env = self.get(owner_scope, env_id)
+        dest_root = Path(host_dir).resolve()
+        what = _protected(dest_root)
+        if what or not _librarian_jail_ok(str(dest_root)):
+            raise EnvironmentRefused(f"cannot copy into {dest_root}: it is "
+                                     f"{what or 'outside your own data'}; pick another folder")
         self._ensure_running(env)
         p = _container_path(path)
         parent, base = posixpath.split(p)
@@ -1409,57 +1474,62 @@ class EnvironmentManager:
                                      f"{(r.stderr or b'').decode(errors='replace').strip()[:200]}")
         if len(r.stdout) > TRANSFER_LIMIT_BYTES:
             raise EnvironmentRefused(f"{p} is larger than {TRANSFER_LIMIT_BYTES // (1024 * 1024)} MB")
-        from vaf.core.data_stores import holds_vaf_state, is_vaf_state
-        from vaf.core.workspace_guard import holds_host_config, is_host_config
-        dest_root = Path(host_dir).resolve()
-        if is_vaf_state(dest_root):
-            raise EnvironmentRefused(f"cannot copy into {dest_root}: it is VAF's own data; "
-                                     "pick another folder")
-        if is_host_config(dest_root):
-            raise EnvironmentRefused(f"cannot copy into {dest_root}: it is the home directory's "
-                                     "configuration; pick another folder")
-        dest_root.mkdir(parents=True, exist_ok=True)
         written: List[str] = []
+
+        def _folder(path: Path) -> str:
+            """``path`` (the host folder or one in it) as a real folder, made level by level."""
+            base, missing = dest_root, []
+            while not base.is_dir() and base.parent != base:
+                missing.insert(0, base.name)
+                base = base.parent
+            return folder_below(base, (*missing, *path.relative_to(dest_root).parts), create=True)
+
         # A target outside dest_root is dropped, so only a dest_root that holds state or the
         # home directory's configuration (the home itself: a member named .bashrc) can
         # receive a member inside it; the per-member check is skipped otherwise.
-        check = holds_vaf_state(dest_root) or holds_host_config(dest_root)
+        check = bool(_protected_below(dest_root))
 
         def _target(member: tarfile.TarInfo) -> Optional[Path]:
             target = (dest_root / member.name).resolve()
             if target != dest_root and dest_root not in target.parents:
                 return None
-            if check and is_vaf_state(target):
+            folders = target if member.isdir() else target.parent
+            if any("\\" in part for part in folders.relative_to(dest_root).parts):
+                return None                     # no folder name on every host
+            what = _protected(target) if check else ""
+            if what:
                 raise EnvironmentRefused(f"cannot copy {member.name} into {dest_root}: it "
-                                         f"would write into VAF's own data; pick another folder")
-            if check and is_host_config(target):
-                raise EnvironmentRefused(f"cannot copy {member.name} into {dest_root}: it "
-                                         "would write into the home directory's configuration; "
-                                         "pick another folder")
+                                         f"would write into {what}; pick another folder")
             return target
 
         with tarfile.open(fileobj=io.BytesIO(r.stdout), mode="r") as tar:
             members = [m for m in tar.getmembers() if m.isfile() or m.isdir()]
             for member in members:
                 _target(member)  # the whole stream is judged before anything is written
-            for member in members:
-                # Resolved again right before the write, as before the pass existed: a
-                # mounted project can change while the earlier members are written.
-                target = _target(member)
-                if target is None:
-                    continue
-                if member.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.is_symlink():
-                    target.unlink()
-                src = tar.extractfile(member)
-                if src is None:
-                    continue
-                with open(target, "wb") as f:
-                    f.write(src.read())
-                written.append(str(target))
+            try:
+                _folder(dest_root)
+                for member in members:
+                    # Resolved again right before the write, as before the pass existed: a
+                    # mounted project can change while the earlier members are written.
+                    target = _target(member)
+                    if target is None:
+                        continue
+                    if member.isdir():
+                        _folder(target)
+                        continue
+                    src = tar.extractfile(member)
+                    if src is None:
+                        continue
+                    folder = _folder(target.parent)
+                    with open_for_write(target, "wb", expect_folder=folder) as f:
+                        f.write(src.read())
+                    written.append(str(target))
+            except (PathEscape, WriteRefused) as e:
+                logger.warning("Copy out of environment %s ended: %s", env.id, e)
+                raise EnvironmentRefused(
+                    f"the copy into {dest_root} was ended after {len(written)} files: a folder or "
+                    f"a file there is a link or was replaced while it ran. Check the folder and "
+                    f"copy again") from None
         self._touch(env)
         return written
 
@@ -2046,8 +2116,10 @@ class EnvironmentManager:
 
     def reap_once(self, now: Optional[float] = None) -> Dict[str, int]:
         """One pass: expired temporary environments are removed, idle project ones are
-        stopped, records left by a crash are cleared, and a background process that ended
-        with nobody else watching it is reported to its chat. Never raises."""
+        stopped, a running one that may still write into the folder set as VAF's web interface
+        is stopped whatever runs in it (`_mounts_web_ui`), records left by a crash are cleared,
+        and a background process that ended with nobody else watching it is reported to its
+        chat. Never raises."""
         now = time.time() if now is None else now
         summary = {"removed": 0, "stopped": 0, "orphans": 0}
         try:
@@ -2062,7 +2134,15 @@ class EnvironmentManager:
                 registries_running = True
             try:
                 env = self._from_row(row)
+                # Before anything that can fail on its own, such as the look at the processes:
+                # an error there skips the rest of this environment's turn.
+                refused = env.state == "running" and self._mounts_web_ui(env)
+                if refused and self._quarantine(env.container):
+                    env.state = "exited"
+                    summary["stopped"] += 1
                 self._watch_processes(env, now)
+                if refused:
+                    continue
                 if env.kind in ("temporary", SCRATCH_KIND):
                     if env.expires and env.expires < now and not self.busy(env):
                         if self._remove(env):

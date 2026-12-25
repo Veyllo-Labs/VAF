@@ -3140,7 +3140,12 @@ vaf automation delete <id>   # Delete task
                                 output_file = output_path / filename
                                 UI.warning(f"Could not write to Desktop, using Documents instead: {output_file}")
                 
-                output_file.write_text(content, encoding='utf-8')
+                # The agent chooses the folder (create_automation), so the write is judged like
+                # its file tools' are: not VAF's own state, not the folder set as VAF's web
+                # interface, not the home directory's configuration, never through a link.
+                from vaf.core.path_jail import open_for_write
+                with open_for_write(output_file, "w", encoding="utf-8") as sink:
+                    sink.write(content)
                 saved_output_path = str(output_file)
 
                 UI.success(f"Output saved: {output_file}")

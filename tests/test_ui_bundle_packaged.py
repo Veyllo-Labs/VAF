@@ -179,7 +179,7 @@ def test_source_tree_ignores_a_staged_bundle(tmp_path, monkeypatch, _clean):
     (tree / "vaf" / "version.py").write_text('__version__ = "0.0.0"\n', encoding="utf-8")
     (tree / "requirements.txt").write_text("", encoding="utf-8")
     (tree / "web").mkdir()
-    (tree / "web" / "package.json").write_text("{}", encoding="utf-8")
+    (tree / "web" / "package.json").write_text('{"name": "vaf-web-ui"}', encoding="utf-8")
     staged = make_bundle(tree / "vaf" / "web_ui")
     monkeypatch.setattr(ui_bundle, "checkout_root", lambda: tree)
     monkeypatch.setattr(ui_bundle, "PACKAGED_BUNDLE_DIR", staged)

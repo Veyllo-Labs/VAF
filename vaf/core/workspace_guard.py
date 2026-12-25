@@ -38,6 +38,11 @@ another account's tree, and the unsafe half alone does not see that. The jailed 
 (`vaf.tools.workspace_exec.run_in_workspace`) asks it too, for the folder it is about to
 bind.
 
+The folder set as VAF's web interface (``vaf server ui set``) counts as VAF's own state for
+the first two questions, itself and every folder that holds it: a project or a mount there
+would let the agent's project tools write pages that run with everybody's sign-in.
+`web_ui_refusal` says so in words.
+
 The home directory's configuration is the fourth thing no agent may use: `is_host_config`
 (and `holds_host_config` for a folder above it). Files there run or steer programs outside
 every VAF containment at the next login, shell or Python start (shell start files,
@@ -84,6 +89,70 @@ _STANDARD_DIRS = ("Documents", "Desktop", "Downloads", "Pictures",
                   "Music", "Videos", "Public", "Templates")
 
 
+#: What a refusal calls the folder ``web_ui_dir`` names, and the way out it goes with. "Set
+#: as", not "in use": the folder is protected by the configured value.
+WEB_UI_FOLDER = "the folder set as VAF's web interface"
+WEB_UI_WAY_OUT = ("work in a copy; to change the folder itself, ask the person who runs VAF "
+                  "before you run `vaf server ui reset`, note the folder `vaf server ui show` "
+                  "names and set it again afterwards")
+
+#: The reason `project_dir_refusal` gives for that folder and for one that holds it.
+WEB_UI_PROJECT_DIR = f"it is or holds {WEB_UI_FOLDER}; {WEB_UI_WAY_OUT}"
+
+
+def is_vaf_checkout(root) -> bool:
+    """Whether ``root`` is VAF's own source tree (a git checkout, a downloaded archive, the
+    installers' folder) and not the folder a pip install put the package into, which holds
+    other people's files as well: with ``pip install --target`` an application's own, whose
+    ``requirements.txt`` and ``web/package.json`` lie where VAF's do. So the web sources have to
+    be VAF's by the name in their ``package.json``."""
+    root = Path(root)
+    if not all((root / part).is_file() for part in ("vaf/version.py", "requirements.txt")):
+        return False
+    try:
+        return b'"vaf-web-ui"' in (root / "web" / "package.json").read_bytes()
+    except OSError:
+        return False
+
+
+def in_vaf_code(path, *, holds: bool = False) -> bool:
+    """Whether ``path`` is VAF's own code or lies inside it, VAF's web interface (``web/out``)
+    included; with ``holds`` whether it lies strictly inside ``path``. The source tree VAF runs
+    from, or in a pip install the package folder ``vaf`` alone. Compared like VAF's state, in
+    every spelling. Fail-closed: any error answers True.
+
+    One folder in it is no code, with the files directly in it: ``.git/vaf-audit``, the memory
+    of the code audit, which somebody working on VAF keeps in their checkout like in any other
+    repository, and a linked worktree's, ``.git/worktrees/<name>/vaf-audit``."""
+    from vaf.core.data_stores import _lies, _spellings
+    try:
+        root = _VAF_ROOT if is_vaf_checkout(_VAF_ROOT) else _VAF_ROOT / "vaf"
+        roots = _spellings(root)
+        mine = _spellings(path)
+        if not _lies(mine, roots, holds):
+            return False
+
+        def _is_memory(parts) -> bool:
+            for below in (parts[len(r):] for r in roots if parts[:len(r)] == r):
+                if below[:2] == (".git", "vaf-audit") and len(below) <= 3:
+                    return True
+                if (below[:2] == (".git", "worktrees") and below[3:4] == ("vaf-audit",)
+                        and len(below) <= 5):
+                    return True
+            return False
+
+        return holds or not all(_is_memory(parts) for parts in mine)
+    except Exception:
+        return True
+
+
+def web_ui_refusal(path) -> str:
+    """`WEB_UI_PROJECT_DIR` when ``path`` is, lies in or holds the folder set as VAF's web
+    interface, else "" (always while none is set). Fail-closed like `is_vaf_state`."""
+    from vaf.core.data_stores import in_web_ui
+    return WEB_UI_PROJECT_DIR if in_web_ui(path) or in_web_ui(path, holds=True) else ""
+
+
 def is_unsafe_project_dir(path: str) -> bool:
     """True if `path` must never be used as a project/work directory for agents.
 
@@ -97,6 +166,7 @@ def is_unsafe_project_dir(path: str) -> bool:
     - the home directory's configuration (`is_host_config`: the dot entries of home,
       autostart, the Python user site, ...) and every folder that contains part of it
     - anything inside the VAF program/source tree
+    - the folder set as VAF's web interface and every folder that contains it
 
     Also used by web_server/headless_runner to refuse persisting or re-injecting
     poisoned last_project_path values (self-heal for sessions that recorded
@@ -106,6 +176,14 @@ def is_unsafe_project_dir(path: str) -> bool:
     (`vaf.is_remote_path`): on Windows resolving it already opens an SMB connection to
     that host with the account's NTLM login attempt, and the path is often the model's.
     """
+    if _is_never_a_project(path):
+        return True
+    return bool(web_ui_refusal(path))
+
+
+def _is_never_a_project(path) -> bool:
+    """`is_unsafe_project_dir` without the web interface's folder, which is one only while it
+    is set: a refusal names that way out only where it helps."""
     from vaf.core.path_jail import is_remote_path
     if is_remote_path(str(path or "")):
         return True
@@ -125,8 +203,8 @@ def is_unsafe_project_dir(path: str) -> bool:
         return True
 
     # VAF's own state and every folder that contains part of it
-    from vaf.core.data_stores import holds_vaf_state, is_vaf_state
-    if is_vaf_state(p) or holds_vaf_state(p):
+    from vaf.core.data_stores import in_state_roots
+    if in_state_roots(p) or in_state_roots(p, holds=True):
         return True
 
     # The home directory's configuration, and every folder that contains part of it
@@ -153,7 +231,8 @@ def project_dir_refusal(path, *, user_scope_id, user_role=None):
     """Why this caller may not use ``path`` as a project folder, or None when it may.
 
     Two halves, asked in this order: `is_unsafe_project_dir` (no account may use it: the
-    home directory, a standard folder itself, VAF's own data or code), then the per-account
+    home directory, a standard folder itself, VAF's own data or code, the folder set as VAF's
+    web interface or one that holds it: `WEB_UI_PROJECT_DIR`), then the per-account
     file jail in write mode (`jail_allows`: an empty scope or an admin identity reaches
     everything the first half allows; anyone else reaches their own
     ``VAF_Projects/<uid8>/`` and the shared folders of the rooms they were admitted to).
@@ -169,6 +248,8 @@ def project_dir_refusal(path, *, user_scope_id, user_role=None):
         if is_remote_path(str(path or "")):
             return REMOTE_PROJECT_DIR
         if is_unsafe_project_dir(str(path)):
+            if not _is_never_a_project(str(path)):
+                return WEB_UI_PROJECT_DIR
             return ("it is the home directory, a standard folder itself, VAF's own data, "
                     "the home directory's configuration or VAF's code, not a project folder")
         from vaf.tools.filesystem import jail_allows
@@ -235,8 +316,8 @@ def assert_safe_workspace(ws: str) -> None:
     root = _VAF_ROOT
     if p == root or root.is_relative_to(p) or p.is_relative_to(root):
         raise ValueError(f"refusing to run: workspace {p} overlaps the VAF source tree {root}")
-    from vaf.core.data_stores import holds_vaf_state, is_vaf_state
-    if is_vaf_state(p) or holds_vaf_state(p):
+    from vaf.core.data_stores import in_state_roots
+    if in_state_roots(p) or in_state_roots(p, holds=True):
         raise ValueError(f"refusing to run: workspace {p} is or contains VAF's own data; "
                          "choose a folder under Documents")
     if is_host_config(p) or holds_host_config(p):
@@ -250,6 +331,9 @@ def assert_safe_workspace(ws: str) -> None:
     if home.is_relative_to(p) or p == Path(p.anchor):
         raise ValueError(f"refusing to run: workspace {p} is the home directory, a folder above "
                          "it or the root directory, not a project")
+    web_ui = web_ui_refusal(p)
+    if web_ui:
+        raise ValueError(f"refusing to run in workspace {p}: {web_ui}")
 
 
 # Seams, read at call time so a test's HOME, USERPROFILE and environment redirect applies,

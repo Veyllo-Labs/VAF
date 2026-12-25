@@ -159,13 +159,14 @@ def _resolve_project(provided: str, *, user_scope_id=None, user_role=None) -> "t
             "No project found. This chat has no session workspace yet — "
             "pass project_path explicitly."
         )
-    from vaf.core.workspace_guard import OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR, project_dir_refusal
+    from vaf.core.workspace_guard import (OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR, WEB_UI_PROJECT_DIR,
+                                          project_dir_refusal)
     refusal = project_dir_refusal(path, user_scope_id=user_scope_id, user_role=user_role)
     # Every refusal before the existence probe: on Windows probing a share path already
     # contacts that host.
     if refusal == OUTSIDE_ACCOUNT:
         return "", f"Refused: {path} is outside the folders this account may write."
-    if refusal == REMOTE_PROJECT_DIR:
+    if refusal in (REMOTE_PROJECT_DIR, WEB_UI_PROJECT_DIR):
         return "", f"Refused: {path}: {refusal}."
     if refusal:
         return "", f"Refused: {path} is not a valid project directory."

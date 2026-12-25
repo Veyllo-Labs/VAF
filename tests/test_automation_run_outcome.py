@@ -936,6 +936,26 @@ def test_an_output_file_that_cannot_be_written_fails_the_run(env):
     _assert_not_done(env, "daily")
 
 
+def test_an_output_file_is_not_written_into_the_web_interfaces_folder(env):
+    """The agent chooses the output folder, and an HTML answer saved into the folder VAF serves
+    would be a page that runs with everybody's sign-in. The run says why instead; an ordinary
+    folder still gets its file. MUTATION: write the output file with write_text again - red."""
+    from vaf.core.config import Config
+    _prompt_agent(env, returns="<html><script>1</script></html>", turn=ANSWERED_TWICE)
+    manager, task = _task(env)
+    Config.set("web_ui_dir", str(env.out))
+    try:
+        manager.run_task(manager.get(TID), new_terminal=False)
+    finally:
+        Config.set("web_ui_dir", "")
+    [(status, text)] = _pushed(env)
+    assert status == "error" and "web interface" in text and "vaf server ui reset" in text, text
+    assert list(env.out.iterdir()) == []
+    _assert_not_done(env, "daily")
+    manager.run_task(manager.get(TID), new_terminal=False)
+    assert [p.suffix for p in env.out.iterdir()] == [".md"]
+
+
 # ── AC12: decided once ───────────────────────────────────────────────────────
 
 def _run_task_node():

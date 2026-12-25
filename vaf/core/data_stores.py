@@ -74,7 +74,7 @@ import fnmatch
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 KEY = "key"
 DATA = "data"
@@ -365,12 +365,121 @@ def _state_root_spellings() -> List[Tuple[str, ...]]:
     return out
 
 
+def _exact_spellings(path: Any) -> List[Tuple[str, ...]]:
+    """`_spellings` compared the way ``Path`` compares on this host: exact, case-folded on
+    Windows only. The resolved spelling comes last."""
+    raw = _pathmod.expanduser(os.fspath(path))
+    out: List[Tuple[str, ...]] = []
+    for spelled in (_pathmod.abspath(raw), _pathmod.realpath(raw)):
+        parts = _exact_parts(_pathmod.normcase(spelled))
+        if parts in out:
+            out.remove(parts)
+        out.append(parts)
+    return out
+
+
+def _web_ui_folder() -> Tuple[List[Tuple[str, ...]], Callable[[Any], List[Tuple[str, ...]]]]:
+    """The folder ``web_ui_dir`` names (``vaf server ui set``) as spelled parts, and the
+    speller to compare a path with them; no parts when there is nothing to protect. Read at
+    call time, so a folder that was reset is writable again at once, in every process.
+
+    Protected by the configured value, also while the server does not serve it: a folder that
+    is being rebuilt has no ``index.html`` for a moment and is served again right after.
+    Nothing is protected for a value that can never be served because it names more than an
+    interface (`vaf.harness.ui_bundle.custom_dir_refusal`): a relative path, the root of a file
+    system, or a folder that holds the home folder, VAF's state, the projects or VAF's code.
+    Only a hand-edited configuration holds one, and protecting it would refuse every write on
+    the machine. Those folders are compared exact like the server compares them, so what is
+    served is never taken for one of them.
+
+    A path is compared with the folder by `_spellings`, which folds case and cuts trailing dots
+    and streams. A value that is one of the large folders only after that folding (the home
+    folder in capitals, or with a dot behind it) is another folder or none at all on this host,
+    and is compared exact, or the folding would protect the whole home folder with it.
+    NAMED BOUNDARY: on a case-insensitive POSIX volume (macOS) such a spelling opens the home
+    folder itself, and the server may serve it (the case boundary in ui_bundle); then only that
+    spelling of it is protected."""
+    from vaf.core.config import Config
+    value = str(Config.get("web_ui_dir", "") or "").strip()
+    if not value or not _pathmod.isabs(value):
+        return [], _spellings
+    try:
+        real = _pathmod.realpath(value)
+        if _pathmod.dirname(real) == real:
+            return [], _spellings
+        from vaf.core.workspace_guard import _VAF_ROOT
+        large = (Path.home(), _VAF_ROOT, *roots().values())
+        exact = _exact_spellings(value)
+        if any(_exact_spellings(held)[-1][:len(exact[-1])] == exact[-1] for held in large):
+            return [], _spellings
+        folded = [parts for parts in _spellings(value) if parts]
+        if any(spelled[:len(parts)] == parts for parts in folded
+               for held in large for spelled in _spellings(held)):
+            return exact, _exact_spellings
+        return folded, _spellings
+    except (OSError, ValueError):       # a value no folder can have (a NUL in it)
+        return [], _spellings
+
+
+def web_ui_is_set() -> bool:
+    """Whether a folder is protected as VAF's web interface now. Fail-closed: an error answers
+    True."""
+    try:
+        return bool(_web_ui_folder()[0])
+    except Exception:
+        return True
+
+
+def _lies(mine: List[Tuple[str, ...]], spelled_roots: List[Tuple[str, ...]], holds: bool) -> bool:
+    """Whether one of the spellings ``mine`` is or lies inside one of the roots; with ``holds``
+    whether a root lies strictly inside one of them."""
+    if holds:
+        return any(len(parts) < len(root) and root[:len(parts)] == parts
+                   for root in spelled_roots for parts in mine)
+    return any(parts[:len(root)] == root for root in spelled_roots for parts in mine)
+
+
+def in_state_roots(path: Any, *, holds: bool = False) -> bool:
+    """Whether ``path`` is a state root or lies inside one; with ``holds`` whether a state root
+    lies strictly inside ``path``. The half of `is_vaf_state` without the web interface, for
+    who must tell the two apart: the server's own check of the folder it is about to serve, a
+    person's undo in their own project, and the wording of a refusal. Fail-closed: any error
+    answers True.
+
+    NAMED BOUNDARY: not on the facade. Measured: outside ``vaf/core`` only the file tools (for
+    the wording) and `vaf.harness.ui_bundle.custom_dir_refusal` ask it, and only the latter
+    decides something with it: the folder it is about to serve is the one `is_vaf_state` answers
+    True for. An application that serves a folder somebody else names would need the same half;
+    none does so far."""
+    try:
+        return _lies(_spellings(path), _state_root_spellings(), holds)
+    except Exception:
+        return True
+
+
+def in_web_ui(path: Any, *, holds: bool = False) -> bool:
+    """Whether ``path`` is the folder set as VAF's web interface (`_web_ui_folder`) or lies
+    inside it; with ``holds`` whether that folder lies strictly inside ``path``. False for every
+    path while none is set. Fail-closed: any error answers True."""
+    try:
+        folder, spell = _web_ui_folder()
+        return bool(folder) and _lies(spell(path), folder, holds)
+    except Exception:
+        return True
+
+
 def is_vaf_state(path: Any, *, mode: str = "write") -> bool:
     """Whether ``path`` is one of VAF's own state roots or lies inside one: ``~/.vaf`` (or
     ``$VAF_CONFIG_DIR`` in Docker mode), ``Platform.data_dir()`` and ``Platform.config_dir()``,
     taken from `roots()` at call time. ``mode="write"`` (the default) asks whether a write
     there must be refused, ``mode="read"`` whether a read must be; any other mode answers
     True.
+
+    For a write the folder set as VAF's web interface counts as well (`in_web_ui`): its pages
+    run with the sign-in of everybody who opens them, so one written file reaches every
+    account. It is part of this question and not a second one beside it, so every surface that
+    already asks before it writes, a third party's included, has the answer. Reading it is not
+    refused: the server hands those files to every admitted client.
 
     Those folders hold what VAF executes or obeys later: the custom tools, whose Python runs
     at every agent load; the MCP server list, whose commands VAF starts; the standing tool
@@ -410,7 +519,10 @@ def is_vaf_state(path: Any, *, mode: str = "write") -> bool:
     into place, which resolves the folder again at the rename; a folder swapped for a link
     in that window carries the rename with it. A hard link is not seen at all, but a sandbox
     environment cannot make one to a file outside its mount, and a mount that holds VAF's
-    state is refused (`holds_vaf_state`). Windows 8.3 short names are expanded by the resolved
+    state is refused (`holds_vaf_state`). The web interface's folder is the one ``web_ui_dir``
+    names now: a hand-edited value that is a link, pointed elsewhere while VAF runs, protects
+    the new target while the server keeps the old one until its restart (``vaf server ui set``
+    stores the resolved folder). Windows 8.3 short names are expanded by the resolved
     half (``realpath`` asks for the final path); a short name of a folder that does not exist
     yet has nothing to expand and stays unseen. The web UI's own save routes let a signed-in
     admin save into the data directory on purpose (``_allowed_file_path`` in web_server.py):
@@ -419,17 +531,9 @@ def is_vaf_state(path: Any, *, mode: str = "write") -> bool:
     try:
         if mode not in ("write", "read"):
             return True
-        mine = _spellings(path)
-        inside = False
-        for root in _state_root_spellings():
-            for parts in mine:
-                if parts[:len(root)] == root:
-                    inside = True
-        if not inside:
-            return False
-        if mode == "read" and is_agent_readable_state(path):
-            return False
-        return True
+        if in_state_roots(path):
+            return not (mode == "read" and is_agent_readable_state(path))
+        return mode == "write" and in_web_ui(path)
     except Exception:
         return True
 
@@ -478,19 +582,11 @@ def is_agent_readable_state(path: Any) -> bool:
 
 
 def holds_vaf_state(path: Any) -> bool:
-    """Whether a state root (see `is_vaf_state`) lies strictly inside ``path``: a folder
-    that contains VAF's own data, such as the parent of the data directory. A project, a
-    mount or a copy target there would reach the state below it. Fail-closed: any error
-    answers True."""
-    try:
-        mine = _spellings(path)
-        for root in _state_root_spellings():
-            for parts in mine:
-                if len(parts) < len(root) and root[:len(parts)] == parts:
-                    return True
-        return False
-    except Exception:
-        return True
+    """Whether a state root or the folder set as VAF's web interface (see `is_vaf_state`) lies
+    strictly inside ``path``: a folder that contains VAF's own data, such as the parent of the
+    data directory. A project, a mount or a copy target there would reach what lies below it.
+    Fail-closed: any error answers True."""
+    return in_state_roots(path, holds=True) or in_web_ui(path, holds=True)
 
 
 def _rows_for(root_path: Path, named: Dict[str, Path]) -> List[Store]:

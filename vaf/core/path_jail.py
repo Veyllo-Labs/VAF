@@ -635,15 +635,35 @@ def _fd_path(fd: int, fallback: str) -> str:
 
 def _protected(path) -> str:
     """What ``path`` would write into that no writer of a chosen name may touch, or "":
-    VAF's own state (`vaf.core.data_stores.is_vaf_state`) or the home directory's
-    configuration (`vaf.core.workspace_guard.is_host_config`), which runs outside every
-    containment at the next login, shell or Python start."""
-    from vaf.core.data_stores import is_vaf_state
-    from vaf.core.workspace_guard import is_host_config
+    VAF's own state (`vaf.core.data_stores.is_vaf_state`, the folder set as VAF's web
+    interface included), the home directory's configuration
+    (`vaf.core.workspace_guard.is_host_config`), which runs outside every containment at the
+    next login, shell or Python start, or VAF's own code (`in_vaf_code` there)."""
+    from vaf.core.data_stores import in_state_roots, is_vaf_state
+    from vaf.core.workspace_guard import (WEB_UI_FOLDER, WEB_UI_WAY_OUT, in_vaf_code,
+                                          is_host_config)
     if is_vaf_state(path):
-        return "VAF's own data"
+        return ("VAF's own data" if in_state_roots(path)
+                else f"{WEB_UI_FOLDER} ({WEB_UI_WAY_OUT})")
     if is_host_config(path):
         return "the home directory's configuration"
+    if in_vaf_code(path):
+        return "VAF's own code"
+    return ""
+
+
+def _protected_below(path) -> str:
+    """The same question for a folder: what of it lies strictly inside ``path``, or ""."""
+    from vaf.core.data_stores import holds_vaf_state, in_state_roots
+    from vaf.core.workspace_guard import (WEB_UI_FOLDER, WEB_UI_WAY_OUT, holds_host_config,
+                                          in_vaf_code)
+    if holds_vaf_state(path):
+        return ("VAF's own data" if in_state_roots(path, holds=True)
+                else f"{WEB_UI_FOLDER} ({WEB_UI_WAY_OUT})")
+    if holds_host_config(path):
+        return "the home directory's configuration"
+    if in_vaf_code(path, holds=True):
+        return "VAF's own code"
     return ""
 
 
@@ -664,8 +684,10 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     - The last component is opened with ``O_NOFOLLOW``: a link there is refused, never
       followed (an existing link is not replaced either; delete it first).
     - The folder's real path (the kernel's, from the handle) plus the name must not be VAF's
-      own state (`vaf.core.data_stores.is_vaf_state`) or the home directory's configuration
-      (`vaf.core.workspace_guard.is_host_config`), and neither may the path as given.
+      own state (`vaf.core.data_stores.is_vaf_state`, with the folder set as VAF's web
+      interface), the home directory's configuration
+      (`vaf.core.workspace_guard.is_host_config`) or VAF's own code (`in_vaf_code` there), and
+      neither may the path as given.
     - Only a regular file is written; a pipe or a device is refused without blocking.
     - An existing file is truncated only after all of that, so a refusal changes nothing.
 
@@ -730,6 +752,9 @@ class JudgedRoot:
     dot folder is taken: that is the difference to `open_for_write`, and it is why the
     folder has to be the person's own choice, never a name from a model, a request or a peer.
 
+    The folder set as VAF's web interface is no reason to refuse here (`in_state_roots`): the
+    project is the person's own, and so is the undo in it.
+
     Every other check of `open_for_write` stays (links, the kind of file, the opened folder),
     and ``expect_folder`` is required and must lie inside the root. The opened folder is
     compared with it, so the file lies inside the root as well.
@@ -739,12 +764,13 @@ class JudgedRoot:
     pinned by a test."""
 
     def __init__(self, root):
-        from vaf.core.data_stores import holds_vaf_state, is_vaf_state
+        from vaf.core.data_stores import in_state_roots
         from vaf.core.workspace_guard import holds_host_config
         self.root = os.path.abspath(os.fspath(root))
         if os.path.normcase(os.path.realpath(self.root)) != os.path.normcase(self.root):
             raise WriteRefused(f"{self.root} is not its own real path (a link on the way)")
-        if is_vaf_state(self.root) or holds_vaf_state(self.root) or holds_host_config(self.root):
+        if (in_state_roots(self.root) or in_state_roots(self.root, holds=True)
+                or holds_host_config(self.root)):
             raise WriteRefused(f"{self.root} is or holds VAF's own data or the home directory's "
                                "configuration")
 
@@ -1187,6 +1213,7 @@ def _open_without_dir_fd(raw: str, flags: int, expected: Optional[str] = None,
         finally:
             if fd >= 0:
                 os.close(fd)
-        raise WriteRefused(f"refusing to write {raw}: it lands in VAF's own data or the home "
-                           "directory's configuration, or is a link; choose another folder")
+        raise WriteRefused(f"refusing to write {raw}: it lands in VAF's own data or code, the folder "
+                           "set as VAF's web interface or the home directory's configuration, "
+                           "or is a link; choose another folder")
     return fd

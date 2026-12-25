@@ -100,7 +100,7 @@ There is no third-party scheduler behind it any more. The `schedule` package use
 | `time` | yes | HH:MM format. Must be confirmed with the user. Minimum 10 min gap from any existing automation. |
 | `weekday` | for `weekly` | e.g. `monday` |
 | `day` | for `monthly` | Day of month (1–31). Text and numbers are read alike and clamped to 1 to 31; a value that does not parse is dropped |
-| `output_path` | no | Save location for a produced file. **Omit it for a chat-only run** (the result is delivered to the Web UI/messenger without writing a file). When file output is wanted but no path is given, it falls back to `Documents`. See *File vs chat-only output*. |
+| `output_path` | no | Save location for a produced file. **Omit it for a chat-only run** (the result is delivered to the Web UI/messenger without writing a file). When file output is wanted but no path is given, it falls back to `Documents`. The file is never written into VAF's own data, the folder set as VAF's web interface, the home directory's configuration or through a link at its name; the run fails with that reason. See *File vs chat-only output*. |
 | `parameters` | no | Extra context: `city`, `category`, etc. |
 | `max_retries` | no | Times to retry on failure (0–5). Only set if user explicitly requests retry behaviour. |
 | `retry_delay_minutes` | no | Minutes between retries. Only relevant with `max_retries > 0`. |

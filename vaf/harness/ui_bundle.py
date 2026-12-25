@@ -80,7 +80,7 @@ NAMED BOUNDARIES.
   folder that is or contains a state root is refused, and why dot files are never served.
 - Case: the protected folders are compared as resolved paths, case-exact on POSIX. On a
   case-insensitive file system (macOS) another spelling of the home folder may not compare
-  equal; ``is_vaf_state`` folds case for the state roots, this check does not. Not measured
+  equal; ``in_state_roots`` folds case for the state roots, this check does not. Not measured
   on macOS.
 - A single-page app that routes on the client gets ``404.html`` (or a plain 404) for a deep
   link, not its ``index.html``: the resolution follows the shape of a static export.
@@ -431,12 +431,11 @@ def web_dir() -> Path:
 
 def is_packaged_install() -> bool:
     """True when VAF runs from a pip install, not from a source tree: the updater's probe
-    (``update_check.is_source_tree``), and the web sources that ``web/out`` is built from.
+    (``workspace_guard.is_vaf_checkout``), and the web sources that ``web/out`` is built from.
     The second file keeps a pip install a pip install when another distribution drops a
     ``requirements.txt`` at the top of site-packages."""
-    from vaf.core.update_check import is_source_tree
-    root = checkout_root()
-    return not (is_source_tree(root) and (root / "web" / "package.json").is_file())
+    from vaf.core.workspace_guard import is_vaf_checkout
+    return not is_vaf_checkout(checkout_root())
 
 
 def own_bundle_dir() -> Path:
@@ -453,7 +452,7 @@ def _protected_roots() -> list:
     data and the config folder) and the projects folder. ``inside_too``: a folder inside it
     is refused as well. The projects folder holds every account's project trees, which each
     account's agent writes, so a page from there would run that agent's script with every
-    account's cookie. The state roots are refused inside by ``is_vaf_state`` already."""
+    account's cookie. The state roots are refused inside by ``in_state_roots`` already."""
     own_root = "VAF's installation folder" if is_packaged_install() else "VAF's checkout"
     found = [("your home folder", Path.home(), False), (own_root, checkout_root(), False)]
     try:
@@ -503,15 +502,13 @@ def custom_dir_refusal(value) -> Optional[str]:
         if inside_too and _inside(resolved, root_resolved):
             return (f"it lies inside {words}, which every account's agent writes to, so its "
                     "pages would run with every account's sign-in")
-    # mode="write", not "read": the read mode lets the rows through that the agent's file
-    # tools may read (skills, workflows, custom tools), and a folder there would be served to
-    # every admitted device without a sign-in.
-    try:
-        from vaf import is_vaf_state
-        if is_vaf_state(resolved, mode="write"):
-            return "it lies inside VAF's own state"
-    except Exception:
-        return "VAF's own state could not be checked"
+    # The state roots alone: is_vaf_state's read mode lets the rows through that the agent's
+    # file tools may read (skills, workflows, custom tools), and a folder there would be served
+    # to every admitted device without a sign-in; its write mode answers True for the very
+    # folder that is set, which would refuse it to the server.
+    from vaf.core.data_stores import in_state_roots
+    if in_state_roots(resolved):
+        return "it lies inside VAF's own state"
     # The entry page by the rule that serves it: a regular file inside the folder.
     if _regular_file_inside(resolved, resolved, "index.html") is None:
         return "it holds no index.html"

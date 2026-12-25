@@ -788,6 +788,16 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- The agent does not write into the folder of your own web interface while it is set
+  (`vaf server ui set`), as it never writes into VAF's own folder: its pages run with the sign-in
+  of whoever opens them. This holds for the file tools, the coder, git and notes tools, the
+  sandbox environments and the output file of an automation, for every account. An environment
+  made for that folder earlier is stopped. The refusal says what to do: let the agent work in a
+  copy, or run `vaf server ui reset` before it changes the folder. Reading stays allowed, and
+  your own editor and terminal are not affected. `vaf.is_vaf_state` answers for the folder too,
+  so a tool of your own that asks it needs no change.
+- An automation saves its output file only into an ordinary folder. If a run says that its
+  output folder is refused, choose another one, such as Documents.
 - For developers of the web interface: its development server (`npm run dev` in `web/`) now listens
   on 127.0.0.1 only. It listened on every address, and VAF takes what it passes on for this
   machine's own, so while it ran, any device that could reach it read VAF's accounts and settings

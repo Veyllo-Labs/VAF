@@ -53,9 +53,9 @@ class WorkspaceManager:
     def _has_marker(cls, folder: Path) -> bool:
         """Whether a project marker lies in `folder`. VAF's own ``~/.vaf`` is none: it would
         make the home folder the project of every plain folder below it."""
-        from vaf.core.data_stores import is_vaf_state
+        from vaf.core.data_stores import in_state_roots
         return any((folder / marker).exists()
-                   and not (marker == ".vaf" and is_vaf_state(folder / marker))
+                   and not (marker == ".vaf" and in_state_roots(folder / marker))
                    for marker in cls.PROJECT_MARKERS)
 
     def get_context_info(self) -> Dict[str, str]:

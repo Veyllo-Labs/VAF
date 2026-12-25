@@ -2432,7 +2432,9 @@ Hard limits you must respect (they are architecture, not fine print):
   STORE, ask `vaf.is_vaf_state(path)` and `vaf.is_host_config(path)` and refuse on True
   for either, for every caller, an admin included: VAF's own state (the custom tools it
   runs, the MCP commands it starts, the tool grants, the skills and workflows) is written
-  by its own registries, never by a generic save, and the home directory's configuration
+  by its own registries, never by a generic save, the folder set as VAF's web interface
+  (`is_vaf_state` answers for it too) holds pages that run with everybody's sign-in, and the
+  home directory's configuration
   (`~/.bashrc`, `~/.config`, the Python user site, autostart entries) runs outside any
   containment at the next login or start. Then open the
   file with `vaf.open_for_write(path, mode)` instead of `open()`: a check and a later
@@ -4742,7 +4744,10 @@ Stable public surface (safe to build on):
 - `vaf.is_vaf_state(path, *, mode="write") -> bool` - whether a path is VAF's own state or
   lies inside it: `~/.vaf` (or `$VAF_CONFIG_DIR` in Docker mode), the platform data
   directory (with `custom_tools/` and `mcp_servers.json`) and the config directory (with
-  the tool grants). A tool or a route that writes a file on a model's, a request's or a
+  the tool grants). For a write it answers for one more folder, the one set as VAF's web
+  interface with `vaf server ui set`, while it is set: its pages run with the sign-in of
+  everybody who opens them. There is no third question to ask for it. A tool or a route that
+  writes a file on a model's, a request's or a
   peer's behalf asks it and refuses on True, whoever the caller is; VAF's own file tools,
   project checks and sandbox copy-out do. With `mode="read"` it answers whether a READ must
   be refused: True for all of the state except the folders a tool hands a model paths into
@@ -4765,7 +4770,8 @@ Stable public surface (safe to build on):
   this caller may not use a folder as a project, workspace or shell root, or None when it
   may: the folder is not a network share or a device path (asked first, before anything
   resolves it), not the home directory, a standard folder itself, VAF's own data, the
-  home directory's configuration or VAF's code, and it lies where the caller's file jail
+  home directory's configuration or VAF's code, not the folder set as VAF's web interface or
+  one that holds it, and it lies where the caller's file jail
   lets it write (`jail_allows(..., mode="write")`; an admin or an empty scope reaches every
   tree). Ask it for a folder a stored record names, or one a model names in a tool argument
   (declare `identity_kwargs = ("user_scope_id", "user_role")`, ask it for that argument and
@@ -4787,7 +4793,7 @@ Stable public surface (safe to build on):
   `vaf.WriteRefused` - the open that goes with that answer, for a file under a name a
   model, a request or a peer chose (and the `.part` beside one). It opens the folder first
   and the file relative to it, refuses a link as the last component instead of following
-  it, asks `is_vaf_state` and `is_host_config` again on the folder's real path (the kernel's
+  it, refuses VAF's own code, asks `is_vaf_state` and `is_host_config` again on the folder's real path (the kernel's
   answer for the open handle), writes only a regular file (a pipe or a device is refused without blocking) and
   truncates an existing file only after all of that, so a refusal changes nothing. `mode` is
   `"w"` or `"wb"`, or `"a"` or `"ab"` to append (the same checks, `O_APPEND`, never

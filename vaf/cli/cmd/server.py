@@ -1059,6 +1059,8 @@ def ui_set(folder: str = typer.Argument(..., help="The folder of your built web 
     UI.success(f"VAF serves {resolved} as its web interface from the next page load on, no "
                "restart needed.")
     UI.info(_PUBLIC_FILES_NOTE)
+    UI.info("While it is set, the agent's file tools do not write into it: let an agent work in a "
+            "copy, or run `vaf server ui reset` before it changes this folder.")
 
 
 @ui_app.command("reset")

@@ -45,7 +45,8 @@ from vaf.core.persistence import PersistenceManager, ProjectState, Task, coerce_
 # Project directory safety lives in core (vaf/core/workspace_guard.py): the session store,
 # the web server and the headless runner ask the same question.
 from vaf.core.workspace_guard import (  # noqa: E402
-    OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR, is_unsafe_project_dir, project_dir_refusal,
+    OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR, WEB_UI_PROJECT_DIR, is_unsafe_project_dir,
+    project_dir_refusal,
 )
 from vaf.core.local_engine import reasoning_text  # noqa: E402
 from vaf.core.work_folder import current_work_folder, in_work_folder  # noqa: E402
@@ -2631,8 +2632,9 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
     file jail's own rule, and the file tools' own screen (`_run_dir_refusal`; for a
     ``project_path`` in `_settled`), so a run works only in folders it may write:
     - ``project_path`` outside the account's folders, or where no file tool writes, is refused
-      (an edit request on a named project must not quietly turn into an empty new one); an
-      unsafe one is ignored.
+      (an edit request on a named project must not quietly turn into an empty new one), and so
+      is the folder set as VAF's web interface or one that holds it; another unsafe one is
+      ignored.
     - a path from the task that is refused falls through with the file-name hint kept: the
       extraction reads free text, and a mentioned path is not always the requested target.
     - the chat's last project and the cwd are skipped when refused.
@@ -2658,7 +2660,7 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
         project_path = _pp_abs
     if project_path:
         reason = project_dir_refusal(project_path, user_scope_id=scope, user_role=role)
-        if reason in (OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR):
+        if reason in (OUTSIDE_ACCOUNT, REMOTE_PROJECT_DIR, WEB_UI_PROJECT_DIR):
             return _BaseDirChoice("", hint, notes,
                                   f"Error: cannot work in '{project_path}': {reason}.",
                                   "project_path")
@@ -2694,6 +2696,9 @@ def _choose_base_dir(tool, task, project_path, *, scope, role, content_only):
                     + (f"creating '{hint}' in this account's own project folder instead" if hint
                        else "working in this account's own project folder instead")
                 )
+            elif reason == WEB_UI_PROJECT_DIR:
+                # Not a refusal: "copy this folder and change the copy" names it as well.
+                notes.append(f"Not working in {_candidate}: {reason}")
             elif reason:
                 # Unsafe dirname (file directly in $HOME, Documents root, ...):
                 # fall through to the generated VAF_Projects dir but KEEP the

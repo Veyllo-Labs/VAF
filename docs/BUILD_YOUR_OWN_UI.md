@@ -34,6 +34,7 @@ What to know about the folder:
   pages normally need a sign-in, but not while VAF's own sign-in page is missing (a VAF you cloned and
   that could not build its interface), and never the `404.html`.
 - **Serve only a folder you trust.** Its scripts run with the sign-in of everyone who opens the page.
+- An agent of VAF works on your page in a copy, or after `reset`: it writes nothing into the set folder.
 - VAF refuses your home folder, its own folders and every folder that contains one of them.
 - Write addresses from the top: `/style.css`, not `style.css`.
 - `/about` shows `about.html`. An address without a file shows your `404.html`, not `index.html`.
@@ -290,8 +291,7 @@ To try the hard parts: ask the agent to run a command on this computer (a questi
 
 ## Where the rest is
 
-- [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md): every message VAF knows, rooms and voice
-  included.
+- [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md): all messages, rooms and voice included.
 - [OBSERVABILITY.md](OBSERVABILITY.md#event-types): the fields of a permission question in detail.
 - [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests, and
   tokens for programs that are not a browser.

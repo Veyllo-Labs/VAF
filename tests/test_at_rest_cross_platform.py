@@ -727,6 +727,40 @@ def test_windows_neighbours_and_parents_of_a_state_root(monkeypatch):
     assert not data_stores.holds_vaf_state(r"C:\Users\Alice\Documents")
 
 
+@pytest.mark.parametrize("value,is_protected", [
+    (r"C:\Sites\my-ui", True),
+    ("c:/sites/MY-UI", True),
+    (r"C:\Users\Alice", False),              # the home folder, and every folder above it
+    (r"c:\users\alice", False),              # ... in another case, which Windows opens as the same
+    ("C:\\", False),
+    ("D:\\", False),                          # a drive's root that holds nothing of VAF's
+    (r"Sites\my-ui", False),                 # not absolute: never served
+])
+def test_the_web_interfaces_folder_as_windows_spells_it(monkeypatch, value, is_protected):
+    """MUTATION: drop normcase in data_stores._exact_spellings - the home folder in another case
+    goes red (it would refuse every write in the home folder). Drop the check for a file system's
+    root in _web_ui_folder - the second drive goes red."""
+    import ntpath
+    from pathlib import Path
+
+    from vaf.core import data_stores
+    from vaf.core.config import Config
+    monkeypatch.setattr(data_stores, "_pathmod", ntpath)
+    monkeypatch.setattr(data_stores, "roots", lambda: dict(_WIN_ROOTS))
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: r"C:\Users\Alice"))
+    real_get = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, key, default=None: value if key == "web_ui_dir"
+        else real_get(cls, key, default)))
+    for spelled in (r"C:\Sites\my-ui\app.js", r"c:\sites\My-UI.\app.js", "C:/Sites/my-ui::$DATA"):
+        assert data_stores.is_vaf_state(spelled) is is_protected, spelled
+        assert data_stores.is_vaf_state(spelled, mode="read") is False
+    assert data_stores.holds_vaf_state(r"C:\Sites") is is_protected
+    for other in (r"C:\Sites\my-ui-2\a.js", r"C:\Users\Alice\Documents\VAF_Projects\a.py",
+                  r"D:\work\a.js", r"c:\users\alice\notes\a.js"):
+        assert data_stores.is_vaf_state(other) is False, other
+
+
 def test_a_macos_case_variant_of_the_data_root_is_state(monkeypatch):
     """APFS is case-insensitive by default and keeps the case a path was typed in, so
     resolving does not repair it: ``.../Application Support/VAF/custom_tools`` is the real

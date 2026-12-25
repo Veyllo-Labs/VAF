@@ -117,8 +117,9 @@ def test_stop_ends_the_wait_with_cancel(store):
 
 
 def test_a_tab_that_opens_the_chat_later_sees_the_open_question(store):
-    """MUTATION: drop the re-send from load_session (the source pin below), or keep no
-    payload in open_gate."""
+    """What `_send_open_question` sends is the store's open question, and load_session calls it.
+    MUTATION: drop the call from load_session (the source pin below), or keep no payload in
+    open_gate."""
     from pathlib import Path
     store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash", "args_preview": "ls"})
     shown = store.pending_confirmation(SESSION)
@@ -126,8 +127,7 @@ def test_a_tab_that_opens_the_chat_later_sees_the_open_question(store):
     src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     load = src[src.index('elif type == "load_session":'):src.index('elif type == "delete_session":')]
-    assert "from vaf import pending_confirmation as _pending_confirmation" in load
-    assert "_pending_confirmation(sid)" in load and "send_json(_open_gate)" in load
+    assert "await _send_open_question(websocket, sid)" in load
 
 
 def test_the_socket_drops_an_answer_without_its_question(store, monkeypatch):

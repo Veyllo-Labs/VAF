@@ -27,6 +27,7 @@ MUTATIONS, each turns the named test red:
 - send no round with the retraction -> test_retraction_names_its_round;
 - skip the segment switch on `round_start`, put `keep` into the segment instead of `parts`,
   or drop the unthrottled flush -> test_chat_turn_stream_segments;
+- leave the flush at a tool's start out -> test_a_rounds_text_is_whole_before_its_tool_starts;
 - store the rounds for a single round -> test_rounds_metadata_only_for_multi_round;
 - compute the rounds before the draft branch -> test_draft_turn_stores_no_rounds;
 - leave the sink installed after the turn -> test_runner_streams_and_stores_a_turn_per_round;
@@ -358,6 +359,27 @@ def test_chat_turn_stream_segments(make, monkeypatch):
     assert stream.emit_rounds(agent.last_turn.rounds, clean=_strip_tool_calls_json) == 3
     assert [(n, answer) for _, n, answer in emits] == [(1, False), (2, False), (3, True)]
     assert "".join(stream.parts) == STORED_BEFORE
+
+
+def test_a_rounds_text_is_whole_before_its_tool_starts(runner_world, monkeypatch):
+    """Through the real runner and VAF's own web listener: when a tool starts, the text of its
+    round is out in full, once, and ahead of the tool's card, although every chunk but the first
+    fell inside the throttle window. A tool that asks first asks right then, so the person reads
+    the sentence before deciding."""
+    import vaf.core.headless_runner as hr
+    monkeypatch.setattr(hr, "STREAM_EMIT_THROTTLE_SEC", 3600.0)
+    real = hr._ChatTurnStream.__init__
+    monkeypatch.setattr(hr._ChatTurnStream, "__init__",
+                        lambda self, *a, **k: real(self, *a, **{**k, "throttle": 3600.0}))
+    said = "Ich installiere jetzt die Pakete."
+    run = _run_one_turn(monkeypatch, runner_world, ASK, ScriptedBackend(
+        [ScriptedBackend.tool_call(TASK, {}, text=said), "Fertig."], aside="ok"))
+    names = [(name, kw.get("content")) for name, _, kw in run.web.events
+             if name in ("emit_agent_message", "emit_tool_update")]
+    first_tool = next(i for i, (name, _) in enumerate(names) if name == "emit_tool_update")
+    before = [content.strip() for name, content in names[:first_tool]]
+    assert before[-1] == said, names[:first_tool + 1]
+    assert before.count(said) == 1, "the same text went out twice before the tool"
 
 
 def test_rounds_metadata_only_for_multi_round():

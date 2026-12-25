@@ -726,7 +726,11 @@ class _ChatTurnStream:
     `round_start` event (`on_event`, a listener of the turn's agent for this turn only) closes
     the current segment and opens the next one, so each round's reasoning and text reach every
     UI as their own bubble, tagged with the round, in the order the rounds ran and between the
-    tool cards of the rounds that called them. A segment goes out as an `agent_message_update`
+    tool cards of the rounds that called them. A round's text is complete when its first tool
+    starts, so it goes out in full there: the tool may ask the person first, and the sentence
+    that explains the call would otherwise stay cut inside the throttle window for as long as
+    the person decides. This listener is the agent's own and hears the start before the process's
+    listeners do, so the text arrives before the tool's card. A segment goes out as an `agent_message_update`
     event of `agent` on the port (`agent_events.publish`, for `session_id`), masked by the
     chat's credentials like every event; VAF's web interface and the Veyllo App link are two of
     its listeners. `emit(text, round, answer)` replaces the publish (the segmentation's own
@@ -783,11 +787,17 @@ class _ChatTurnStream:
         self._sent[self.current] = 0
 
     def on_event(self, event) -> None:
-        """A listener of the turn's agent (`vaf.AgentEvent`): acts on `round_start` alone, so
-        the update it publishes from inside that delivery comes back to it and ends there."""
-        if getattr(event, "type", None) != "round_start":
-            return
+        """A listener of the turn's agent (`vaf.AgentEvent`): acts on `round_start` and on the
+        start of a tool alone, so the update it publishes from inside that delivery comes back
+        to it and ends there."""
+        kind = getattr(event, "type", None)
         data = getattr(event, "data", None)
+        if kind == "tool_update" and isinstance(data, dict) and data.get("subType") == "start":
+            # Only what is not out yet: a round may start several tools.
+            if self._sent.get(self.current, 0) < len(self.segment_text(self.current)):
+                self._emit_round(self.current, throttled=False)
+        if kind != "round_start":
+            return
         try:
             number = int(data.get("round"))
         except (AttributeError, TypeError, ValueError):

@@ -139,6 +139,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- What the agent says before it uses a tool is now shown in full before the tool starts. A
+  permission question no longer appears below half a sentence.
 - A web interface of your own (`vaf server ui set`) no longer needs a sign-in page: VAF shows its
   own, second factor and first-run setup included, and sends the browser back to your interface.
   A folder with a `login.html` keeps its own. A page of your folder is now shown only after

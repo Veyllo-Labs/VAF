@@ -1131,9 +1131,9 @@ def test_a_path_level_field_does_not_break_the_drift_text():
 
 def test_the_acceptance_text_names_every_step():
     """What a contributor reads when the snapshot drifted: review the diff, the marker the
-    line contains, the Breaking: rule and the rebase case."""
+    line contains, where a removal goes and the rebase case."""
     for needle in ("--write", "git diff tests/fixtures/wire_contract/", "contains the marker",
-                   "### Changed", "Breaking:", "After a rebase", "update the digest"):
+                   "### Breaking changes", "who is affected", "After a rebase", "update the digest"):
         assert needle in wire.HOW_TO_ACCEPT, needle
     wire.HOW_TO_ACCEPT.encode("ascii")
     wire.WS_LEGEND.encode("ascii")

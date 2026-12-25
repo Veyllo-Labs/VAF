@@ -248,8 +248,8 @@ remove or change a route, a request or response model or a message type on purpo
    digest and the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of
    each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
-   marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
-   "Breaking:".
+   marker, ``wire contract `<digest>` ``. A removal goes under `### Breaking changes`
+   and says who is affected and what to do.
 
 The test fails until both files match the code and the changelog names their digest. Without
 `--write`, the script checks, prints `wire contract unchanged, digest <digest>` when nothing

@@ -198,7 +198,8 @@ HOW_TO_ACCEPT = (
     "If the change is deliberate: run venv/bin/python scripts/wire_contract.py --write, review "
     "git diff tests/fixtures/wire_contract/, and add a line to CHANGELOG.md [Unreleased] that "
     "says what changed and contains the marker it prints (wire contract `<digest>`). A removal "
-    "(BREAKING: above) goes under ### Changed and starts with \"Breaking:\". After a rebase onto "
+    "(BREAKING: above) goes under ### Breaking changes and says who is affected and what to do. "
+    "After a rebase onto "
     "another wire change, run --write again and update the digest in your line.")
 TS_HOW_TO_ACCEPT = (
     f"{TS_REL} is generated from vaf/harness/ws_protocol.py: run venv/bin/python "
@@ -1227,8 +1228,8 @@ def main(argv: List[str]) -> int:
             print("Review git diff tests/fixtures/wire_contract/, then add a line to "
                   "CHANGELOG.md [Unreleased] that says what changed and contains this marker:")
             print(f"  ({changelog_marker(value)})")
-            print("A removal (BREAKING: above) goes under ### Changed and starts with "
-                  "\"Breaking:\". If your line already names an older digest, update it.")
+            print("A removal (BREAKING: above) goes under ### Breaking changes and says who is "
+                  "affected and what to do. If your line already names an older digest, update it.")
         elif not drift and not ts_drift:
             print("unchanged")
         return status

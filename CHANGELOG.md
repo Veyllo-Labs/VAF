@@ -11,6 +11,128 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+**Milestone: the framework and its web interface are separate parts.** VAF's web interface is now a
+folder of plain files that reaches the agent only through VAF's HTTP API and one WebSocket. In the
+code the web server and the desktop window are a package of their own, `vaf.harness`, which the
+framework does not import. So you can put an interface of your own on VAF:
+`vaf server ui set <folder>` serves it at VAF's address and behind VAF's sign-in,
+`docs/BUILD_YOUR_OWN_UI.md` describes every message a chat page needs, and `examples/own_web_ui` is
+a working one in three files. The WebSocket protocol carries a version number, the API is recorded
+in the repository, and every change to it is listed here. The terminal is another client of it:
+`vaf run` opens the chats of the VAF that is already running.
+
+### Breaking changes
+
+Each entry says who is affected and what to do.
+
+For everybody who runs VAF:
+
+- **Port 3000 and the separate Node.js web server are gone.** VAF serves its web interface itself.
+  Affected: a bookmark, a script or a reverse proxy of your own that names port 3000, and whoever
+  set `VAF_WEB_UI_PORT`, which has no effect any more. Open `http://localhost:8001` instead, or
+  `http://localhost:8005` while HTTPS is on, and send every path of a reverse proxy there
+  (`docs/setup/NGINX_REVERSE_PROXY.md`). A firewall rule of your own for port 3000 can go. The
+  address for other devices (`https://<LAN-IP>:8443`) stays. Set your theme and language again:
+  they fall back to the defaults once, because the page moved to a new address, and in the
+  desktop window once more when you first switch Local Network on or off.
+- **`vaf run` chats with the VAF that is already running** instead of starting a second agent: esc
+  stops a reply, a reply goes on after you quit, and the browser shows the chat at once. Affected:
+  whoever wants the agent in the terminal itself, and whoever switches the engine or the local
+  model file or uses `/context` or `/restore` there, which an attached terminal cannot do. Use
+  `vaf run --local`. When no VAF runs, `vaf run` runs an agent of its own as before; when the
+  running one cannot be reached, it does so too and says why. Scripts and pipes, `--classic` and
+  the `tui_mode` values `modern` and `classic` work as before.
+- **`vaf run --web` leaves VAF running when you quit.** It uses the VAF service instead of a server
+  of its own in the terminal: it starts VAF when it does not run, shows the address of the web
+  interface and opens the chat, and messengers, mail, timers and every account are served then, as
+  with `vaf start`. Affected: whoever ended VAF by ending that terminal; run `vaf stop`. In a
+  script it prints the address and ends. `--web` is refused together with `--classic` or
+  `--local`, or with a message in a script (use `vaf prompt`), and `web_ui_enabled` no longer
+  affects it. Quit a `vaf run --web` left open from before this update: it still runs its own web
+  server on port 8001, and VAF's web interface cannot open until it is gone.
+- **The agent's working memory (goal, plan, tasks, notes) lies in `~/.vaf/main`** and no longer in
+  `.vaf/main` of the folder you start VAF in. Affected: whoever started VAF in another folder than
+  the home folder, and automations and other agents without a chat everywhere. Their plans, tasks
+  and notes start empty once; the chats are untouched. To keep them, stop VAF and copy `sessions`
+  and `conversations` from that folder's `.vaf/main` to `~/.vaf/main`; for an agent without a chat,
+  `docs/DEBUGGING.md` says how to find its new folder.
+- **Local MCP servers start in a folder of VAF's own,** `mcp` in its data folder. Affected: a
+  server whose command names a relative path; write the full path, VAF tells you when such a
+  server does not start. A server whose option names a file without its folder, such as
+  `--db-path data.db` or Docker's `-v ./data:/data`, starts with new, empty data there, which the
+  agent's file tools do not read: name the full path of the old data. On Windows a command that
+  runs a `.cmd` or `.bat` file may not hold characters the command prompt acts on, such as `&`
+  or `%`.
+- **`XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` count only as full paths** (on Windows
+  `LOCALAPPDATA` and `APPDATA`). Affected: whoever set one of them to an empty or relative value.
+  VAF treats it as not set and uses its folder in your home; the log of the start names the
+  variable. Set it to the full path of the folder VAF used until now.
+- **`PATH` and `PYTHONPATH` count only with full paths.** Affected: whoever has relative or empty
+  entries in them; name absolute folders. On Windows, commands the agent runs that call a script
+  of the current folder by its bare name are affected too: call it with its folder,
+  `.\build.bat` or `.\gradlew build`.
+- **A launcher of your own for VAF should call `run_vaf.sh`** (`run_vaf.bat` on Windows). Affected:
+  whoever starts VAF with a script of their own that runs Python directly.
+- **VAF starts its Docker services only with the compose file of its own installation.** Affected:
+  whoever installed VAF with pip and starts it inside VAF's own source checkout. Install it from
+  there with `pip install -e .` to keep the automatic start.
+- **A `VAF.md` that is a link out of its project is skipped,** and the terminal says so once.
+  Affected: projects that share one `VAF.md` that way. Replace the link with a real file.
+- **An automation saves its output file only into an ordinary folder.** Affected: automations whose
+  output folder is a hidden or settings folder of your home folder, a folder of VAF's own, or the
+  web interface you set. Such a run fails and says so. Choose an ordinary folder, such as
+  Documents.
+- **An account's folder and a chat's folder have to be ordinary folders.** Affected: whoever
+  replaced one of them below `VAF_Projects`, or a folder VAF makes in it, with a link. VAF saves
+  nothing there. Make it an ordinary folder again; `VAF_Projects` itself may be a link.
+
+For programs of your own that talk to VAF's server:
+
+- **`GET /` is the web interface** and no longer answers `{"status": "VAF Backend Online"}`.
+  Affected: a script or a monitor that reads that answer. Ask `GET /api/health`, or for the
+  version `GET /api/version`, which needs a sign-in from another device
+  (wire contract `3e382ea01f7a`).
+- **A page on port 3000 is no longer trusted with your session.** Affected: developers who run the
+  interface's development server, or a page of their own there. Start VAF with that server's
+  address in `VAF_WEB_UI_DEV_ORIGIN`, such as `http://localhost:3000`.
+- **The interface's development server finds VAF by `VAF_DEV_BACKEND`.** `VAF_API_HOST`,
+  `VAF_API_PORT`, `VAF_INTERNAL_API_PORT` and `VAF_TLS_ENABLED` are no longer read there. Affected:
+  developers who run `npm run dev` in `web/` against a VAF with HTTPS on or on another port. Set
+  `VAF_DEV_BACKEND=http://127.0.0.1:8005` while HTTPS is on, or your VAF's address; without it,
+  `http://127.0.0.1:8001` is used.
+- **An unknown or malformed WebSocket message is answered with an `error`** instead of being
+  ignored. Affected: a client that sends types VAF does not know, or that takes every `error` for
+  the end of a reply. Send only the types in `docs/web-ui/WEBUI_WEBSOCKET_FLOW.md` and decide by
+  the `code` of the error.
+
+For applications built on VAF's library:
+
+- **Six modules are no longer in `vaf.core`.** `web_server`, `web_interface`, `live_view`,
+  `desktop_window` and `display_platform` moved to `vaf.harness`, and `frontend_manager` is gone
+  with the Node.js server. Affected: code that imports one of them; none was ever public API, and
+  no alias is left behind. Import from `vaf`, as `docs/EMBEDDING.md` describes: `vaf.harness` is
+  VAF's product layer, not framework surface.
+- **`Agent(session=...)` refuses a chat without an owner for any account but the machine owner's.**
+  Affected: an application that passes a `user_scope` and still has chats saved without one. Open
+  those with the machine owner's scope, or without a `user_scope`, and give the account a chat of
+  its own with `Agent.new_session`.
+- **A gated tool nobody can confirm is refused.** With `VAF_NONINTERACTIVE=0`, no confirmation
+  responder and no saved conversation, VAF used to ask on the terminal. Affected: applications
+  that relied on that question. Register a responder (`agent.set_confirmation_responder(fn)`, see
+  docs/EMBEDDING.md).
+- **VAF prints nothing on your application's stdout.** Building an agent no longer loads VAF's
+  terminal printer. Affected: applications that read or show the coder's progress from stdout.
+  Take the `coder_output` events of `vaf.add_event_listener` instead (`vaf.UI_EVENT_TYPES` names
+  every event).
+- **A tool no longer receives an account, a name, a role or a chat it did not ask for.** Affected:
+  tools of your own that read such a value from their arguments. Declare it in `identity_kwargs`,
+  and the tool gets the caller's own; a value the model writes counts only for a parameter the
+  tool lists itself. The keys the chat lane hands built-in tools (`_agent`, `_session_id`,
+  `_session_workspace`, `hold`, `hold_session`) are removed from the model's arguments as well.
+- **An exception raised by `on_token` ends the turn and comes out of `run()` unchanged** instead of
+  being taken for a provider failure. Affected: applications whose callback can raise. Catch it in
+  the callback, or around `run()` when the turn is meant to end there.
+
 ### Added
 
 - Build your own web interface for VAF: one page, `docs/BUILD_YOUR_OWN_UI.md`, with everything a
@@ -92,8 +214,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   listed here, so an app that talks to VAF's server can see when it changed
   (wire contract `72558ccb0b2b`).
 - VAF's web server now states the version of its WebSocket protocol (`protocolVersion` in the
-  first message, version 1), lists every message type in one table and one document, and
-  answers an unknown or malformed message with an error instead of ignoring it. Every `error`
+  first message, version 1) and lists every message type in one table and one document. Every `error`
   message carries a stable `code` beside its text, and the web interface gets the type lists
   as generated TypeScript; it looks and behaves the same. For your own Python UI,
   `vaf.UI_EVENT_TYPES` names every event VAF publishes for a screen
@@ -152,26 +273,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The connection of a web interface now sends the open permission question of the chat it opens
   right after connecting, so a page that is loaded again while the agent waits for an answer
   shows the question at once.
-- `vaf run` now chats with the VAF that is already running instead of starting a second agent:
-  esc stops a reply, a reply goes on after you quit, and the browser shows the chat at once.
-  When no VAF runs, it runs an agent of its own in the terminal as before; when the running one
-  cannot be reached, it does so too and says why. `vaf run --local` always runs the agent in the
-  terminal. Switching the engine or the local model file, `/context` and `/restore` are not
-  available while attached. Scripts and pipes, `--classic` and the `tui_mode` values
-  `modern` and `classic` work as before.
+- A terminal attached to the running VAF (`vaf run`):
   - After `vaf restart`, `vaf update` or a lost connection the attached terminal connects again by
     itself, in the same chat. What you type meanwhile stays in the input box; a message that was
     cut off is named, and VAF does not send it again by itself. A terminal that has been open for
     more than 12 hours does not connect again: type `restart` in it, which asks for the password
     and opens the same chat.
-  - `vaf run --web` uses the VAF service instead of running a server of its own in the terminal: it
-    starts VAF when it does not run, shows the address of the web interface and opens the chat.
-    VAF keeps running after you quit; `vaf stop` ends it. Messengers, mail, timers and every
-    account are served then, as with `vaf start`. In a script it prints the address and ends.
-    `web_ui_enabled` no longer affects the flag, and `--web` is refused together with
-    `--classic` or `--local`, or with a message in a script (`vaf prompt` is for that).
-    Quit a `vaf run --web` left open from before this update: it still runs its own web server on
-    port 8001, and VAF's web interface cannot open until it is gone.
   - A confirmation in the attached terminal belongs to its chat: when you open another chat, the
     question closes and comes back with the chat it was asked in.
   - The attached terminal switches the provider, the model and API keys, and the running service
@@ -266,14 +373,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - For your own UI: the type and the section titles in the document window's `document_state` are
   always text now and never null. The /ws snapshot reports the narrower types as a break; no
   message changes (wire contract `77bd521586aa`).
-- The web interface is now served by VAF's own server on its own address
-  (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
-  on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of
-  memory; VAF builds the interface once at its first start after an install or an update and
-  shows its loading screen meanwhile. Your theme and language in the desktop window fall back
-  to the defaults once, because the page moved to a new address; set them again in Settings.
-  Switching Local Network on or off moves the window between two addresses, so this happens
-  once for each.
+- VAF needs about 230 MB less memory, because no separate Node.js server runs for the web
+  interface. VAF builds the interface once at its first start after an install or an update and
+  shows its loading screen meanwhile.
 - `./vaf.sh stop` also frees port 8005, VAF's plain channel while HTTPS is on. On 8001, 8005
   and 8080 its port check stops only VAF's own listener (VAF itself or the llama server):
   another program that holds the port is left running and named, for example "Port 8005 is
@@ -281,10 +383,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   that only mentions `vaf.main` in its command line. Before the port check it still stops,
   by name, every Python process that runs the `vaf.main` module and every process whose
   command line contains `llama-server`, whichever port they hold.
-- Breaking: `GET /` no longer answers `{"status": "VAF Backend Online"}`; it is the web
-  interface. A page on port 3000 is no longer trusted with your session by default; a
-  developer running the interface's development server names its origin in
-  `VAF_WEB_UI_DEV_ORIGIN` (wire contract `3e382ea01f7a`).
 - Settings, the setup wizards, the skill, tool, MCP server and workflow editors and the
   automation form are now named dialogs for screen readers.
 - The classic terminal (`vaf run --classic`, and a one-shot `vaf prompt` or `vaf run prompt`
@@ -326,22 +424,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   initialized") no longer appears in whichever web chat happens to be open; it shows in the
   terminal and the service log only.
 - The debug file `stream_debug_*.txt` is no longer written.
-- VAF's own web server, web interface, live chat record, frontend process manager, desktop
-  window and display check moved from `vaf.core` into a package of their own,
-  `vaf.harness`, apart from the framework; the engine imports nothing from it. The old
-  `vaf.core.<name>` import paths of these six modules (`web_server`, `web_interface`,
-  `live_view`, `frontend_manager`, `desktop_window`, `display_platform`; none of them was
-  ever public API) no longer exist, and no alias is left behind: VAF's own code imports
-  them from `vaf.harness` under the same name. `vaf.harness` is VAF's product layer, not
-  framework surface; an application built on VAF imports from `vaf`, as
-  `docs/EMBEDDING.md` describes.
 - Library: applications built on VAF hear VAF's status lines (the router, the context, the
   runner's steps) as `new_log` events on `vaf.add_event_listener`; VAF's terminal, its
   terminal app and its web interface are listeners of the same event.
-- Library: a chat saved without an owner belongs to the machine owner. With a `user_scope`
-  other than the machine owner's, `Agent(session=...)` now refuses such a chat instead of
-  resuming it and taking it over on the next save; VAF's web interface already refused that
-  account opening it.
 - Library: `save_session()` now also stores the agent's context state (the compressed
   summary and the goal) and the state of your own tools' state providers with the chat;
   switching to another chat starts them fresh and brings each chat's own state back.
@@ -353,9 +438,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   reply does.
 - The document editor tool now says the file can open in the web interface while the chat is
   open there and the web interface may read the file, instead of saying it opens.
-- Library: with `VAF_NONINTERACTIVE=0` and no confirmation responder, a gated tool outside a
-  saved conversation is refused instead of asking on the terminal; register a responder to
-  ask (`agent.set_confirmation_responder(fn)`, see EMBEDDING.md).
 - The background thinker asks less: after a no or an unanswered question it stops asking
   for a day (longer after repeated no's), asks a get-to-know question at most once a day and
   follows a proposal up only once. Instead it tells you which chats and mails have been
@@ -368,9 +450,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   or box borders. A burst of lines no longer disappears without a trace: what the output
   skips to keep up, it counts ("[... 25 lines skipped]"). A coder started by VAF's server or
   tray no longer writes its panel into the service log.
-- An application built on VAF gets nothing of VAF on its stdout: building an agent no longer
-  loads VAF's terminal printer, and the coder's progress arrives as `coder_output` events for
-  your own UI (`vaf.UI_EVENT_TYPES`).
 - Every answer of VAF's web server that reports a failure (an admin-only action, a missing
   field, something not found, a busy or switched-off service, a failed save) now carries a
   stable `code` beside its text, from the one table of the WebSocket protocol. An `error`
@@ -458,9 +537,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A contact is sent nothing from a reply you stopped, also when it was already finished on your
   screen but had not left yet, and nothing once the account lost its access. The chat keeps the
   text for you; the agent, the inbox and its memory no longer take it for sent.
-- For applications: an exception raised by `on_token` ends the turn and comes out of `run()`
-  unchanged instead of being taken for a provider failure, and `last_turn.stopped` says that a
-  turn was stopped.
+- For applications: `last_turn.stopped` says that a turn was stopped.
 - VAF installed in a folder with a space, `&` or a quote in its name starts at login
   once you turn the switch in Settings off and on, and `./vaf.sh stop` finds it there. That
   command also looks at each program's own arguments now before it ends one, so another
@@ -669,11 +746,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   started from a chat writes now appears in that chat's workspace, instead of in
   `VAF_Documents`. A background suggestion is
   always saved for the account whose run made it.
-- For tool builders: a tool no longer receives an account, a name, a role or a chat that the
-  model wrote into its call unless the tool declares it in `identity_kwargs` (then it gets the
-  caller's own) or lists it as a parameter of its own. The keys the chat lane hands built-in
-  tools (`_agent`, `_session_id`, `_session_workspace`, `hold`, `hold_session`) are removed
-  from the model's arguments the same way.
 - Automatic read-aloud now works in the web interface: with it switched on in Settings,
   each reply is read aloud. It never actually started before. The same repair makes several
   things work that silently did nothing: a first message typed before any chat existed is
@@ -796,11 +868,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   copy, or run `vaf server ui reset` before it changes the folder. Reading stays allowed, and
   your own editor and terminal are not affected. `vaf.is_vaf_state` answers for the folder too,
   so a tool of your own that asks it needs no change.
-- VAF saves its files only into ordinary folders of an account and a chat. If you replaced one of
-  them below `VAF_Projects` with a link, make it an ordinary folder again. `VAF_Projects` itself
-  may be a link.
-- An automation saves its output file only into an ordinary folder. If a run says that its
-  output folder is refused, choose another one, such as Documents.
 - For developers of the web interface: its development server (`npm run dev` in `web/`) now listens
   on 127.0.0.1 only. It listened on every address, and VAF takes what it passes on for this
   machine's own, so while it ran, any device that could reach it read VAF's accounts and settings
@@ -809,35 +876,21 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A letter you were typing when a confirmation opened in the terminal app could answer it. A key
   now counts only once the question has been on the screen for about a second without one; until
   then the row with the keys is dim.
-- VAF reads `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` (on Windows `LOCALAPPDATA` and
-  `APPDATA`) only when they name a folder by its full path. An empty or relative value counts as
-  not set, as the XDG rules say, and VAF uses its folder in your home. If you set one of them to
-  a relative path, set it to the full path of the folder VAF used until now; the log of the start
-  names a variable that is ignored.
 - The project context of a chat, an automation and a thinking run comes only from a `VAF.md` the
   account it works for may read, also when the project is the shared folder of an agent room or
   the folder the VAF service runs in. For applications built on VAF this holds for an agent with
   a `user_scope`.
 - VAF reads a project's `VAF.md` (or `.vaf/VAF.md`) only when the file really belongs to the
-  project. A link that leads out of the folder is skipped, and the terminal says so once:
-  replace it with a real file.
+  project.
 - VAF hands a sub-agent or a background workflow its task privately instead of on the command
   line, so nobody else on the machine can read it there, and a task with several lines or
   special characters arrives complete on Windows. The folder it works in may have any
   characters in its name. A sub-agent's window on Windows shows its title a moment after it
   opens, and on macOS its first line is a short start command. Restart a running VAF.
-- VAF keeps the agent's working memory (goal, plan, tasks, notes) in `~/.vaf/main` and no
-  longer in `.vaf/main` of the folder you start it in. It no longer reads or changes that
-  folder's `.vaf/main`, so a goal, plan or note that a downloaded folder brings along there has
-  no effect. A chat now has the same working memory wherever you open it.
-  - Your chats are untouched. Plans, tasks and notes kept in another folder start empty once.
-    To keep them, stop VAF and copy `sessions` and `conversations` from that folder's
-    `.vaf/main` to `~/.vaf/main`.
-  - The working memory of an agent without a chat, such as an automation, also starts empty
-    once, in the home folder too. `docs/DEBUGGING.md` says how to find its new folder; copy the
-    old files there.
-  - The service deletes the working memory of a chat after 48 idle hours. This now also covers
-    chats you use in a terminal, in any folder. The chat itself stays.
+- VAF no longer reads or changes `.vaf/main` of the folder it is started in, so a goal, plan or
+  note that a downloaded folder brings along there has no effect. A chat has the same working
+  memory wherever you open it. The service deletes the working memory of a chat after 48 idle
+  hours, now also for chats you use in a terminal, in any folder. The chat itself stays.
 - An automation reads and writes only the working memory of its own account. An application's
   agents without a stored chat have one per `user_scope`.
 - VAF keeps no intermediate files of a research in the folder it is started in. The sections
@@ -845,29 +898,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   beginning when you ask again, and research also works in a folder VAF cannot write to. Files
   left in `.vaf/tmp/research_checkpoints` are not used and can be deleted. Restart a running
   VAF.
-- VAF starts, stops and removes its Docker services only with the compose file of its own
-  installation. Before, a compose file in the folder VAF was started in was used instead, so a
-  project folder could decide which containers ran and what they could read. If you installed
-  VAF with pip and started it inside VAF's own source checkout, install it from there with
-  `pip install -e .` to keep the automatic start.
+- The folder VAF is started in has no say in which containers run: VAF's services are started,
+  stopped and removed from its own installation alone.
 - What VAF's own launchers and processes start no longer loads Python modules from the current
-  folder, and an entry of `PYTHONPATH` that is not an absolute path is not passed on. If you
-  set `PYTHONPATH` yourself, name absolute folders in it; if you wrote your own launcher for
-  VAF, let it call `run_vaf.sh` (`run_vaf.bat` on Windows). Restart a running VAF.
+  folder, and an entry of `PYTHONPATH` that is not an absolute path is not passed on. Restart a
+  running VAF.
 - VAF looks up the programs it starts, such as git and Docker, only in the absolute folders of
   `PATH`, no longer in the current folder. This also holds for the commands the agent runs: on
   every system they get a `PATH` without its empty and relative entries (with `~` written out on
-  Linux and macOS), and on Windows a script of the current folder is called with its folder
-  there, `.\build.bat` or `.\gradlew build`. Restart a running VAF.
+  Linux and macOS). Restart a running VAF.
 - An MCP server's command, address and error text are sent to administrators only. Any other
   account gets the server's name and state, and the host of a server it can sign in to. When a
   call fails, the agent's answer names the server, not its address.
-- Local MCP servers start in a folder of VAF's own, `mcp` in its data folder. If a server's
-  command names a relative path, write the full path; VAF tells you so when such a server does
-  not start. A server whose option names a file without its folder, such as `--db-path data.db`
-  or Docker's `-v ./data:/data`, starts with new, empty data in the new folder, which the agent's
-  file tools do not read. On Windows a command that runs a `.cmd` or `.bat` file may not hold
-  characters the command prompt acts on, such as `&` or `%`.
 - `undo` and `vaf snapshot` treat a folder's stored snapshots as untrusted. In a folder that
   came from somebody else, such as a cloned repository, `undo` could overwrite files outside
   it or its git configuration, and `vaf snapshot clean` could delete other folders. In a

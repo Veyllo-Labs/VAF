@@ -13,7 +13,8 @@ Each test plants a link in a fake chat workspace that points at a file in a fake
 folder (every root under ``tmp_path``, never the real home), calls the writer through its
 normal API under the link's name, and asserts the refusal and the untouched target. Each
 names the mutation that turns it red. The last part is a guard: a new raw write in
-``vaf/tools`` that is not on its reviewed list fails the suite.
+``vaf/tools`` or in one of the other modules that save into a chat's folder, and is not on its
+reviewed list, fails the suite.
 """
 import ast
 import base64
@@ -1145,6 +1146,314 @@ def test_the_sync_engine_holds_a_remote_path_inside_the_sync_folder(lab, monkeyp
         assert (sync / lands).read_bytes() == b"x"
 
 
+# -- what VAF itself saves into a chat's folder ------------------------------------------------
+
+_SCOPE = "ab12cd34-0000-4000-8000-000000000000"
+_TEXT = "Ein ganz gewöhnlicher Text. " * 20
+
+
+def _save_draft(lab, monkeypatch):
+    from vaf.core import headless_runner
+    headless_runner._maybe_open_draft_in_editor(
+        "chat1", "Schreib mir einen Text", _TEXT, "web", user_scope_id=_SCOPE)
+
+
+def _save_export(lab, monkeypatch):
+    from vaf.core import containers
+    from vaf.tools.python_sandbox import PythonSandboxTool
+
+    def _cp(cmd, *a, **kw):
+        assert cmd[0] == "cp"
+        Path(cmd[-1]).write_bytes(b"payload")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(containers, "docker", _cp)
+    return PythonSandboxTool()._export_artifacts(["page.html"], "/tmp/vaf_abc",
+                                                 container="c", session_id="chat1")
+
+
+def _save_upload(lab, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from vaf.harness import web_server
+
+    async def _root(*a, **k):
+        return str(lab.ws)
+
+    monkeypatch.setattr(web_server, "_workspace_root", _root)
+    monkeypatch.setattr(web_server, "_requester_name", lambda request: "alice")
+    monkeypatch.setattr(web_server, "connection_client_ip", lambda request: "127.0.0.1")
+    try:
+        return asyncio.run(web_server.upload_session_workspace_file(
+            web_server.WorkspaceUploadRequest(
+                sessionId="chat1", filename="page.html",
+                content_base64=base64.b64encode(b"payload").decode()), None))
+    except HTTPException as e:
+        assert e.status_code == 409 and "is a link" in e.detail and str(lab.ws) not in e.detail
+        return e
+
+
+def _save_room_file(lab, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from vaf.harness import web_server
+
+    class _Request:
+        async def body(self):
+            return b"payload"
+
+    monkeypatch.setattr(web_server, "_a2a_workspace_for_seat", lambda *a: (None, lab.ws))
+    monkeypatch.setattr(web_server, "connection_client_ip", lambda request: "127.0.0.1")
+    try:
+        return asyncio.run(web_server.a2a_workspace_push("room1", _Request(), seat="s",
+                                                         path="shared/page.html"))
+    except HTTPException as e:
+        # 400: a link the name resolution already sees; 409: the folder or the open refused it.
+        assert e.status_code in (400, 409) and str(lab.ws) not in str(e.detail), e.detail
+        return e
+
+
+def _save_image(lab, monkeypatch):
+    from vaf.harness import web_server
+    return web_server._persist_attached_images_to_files(
+        [{"data": base64.b64encode(b"payload").decode(), "mime_type": "image/png",
+          "name": "a.png"}], "chat", _SCOPE)
+
+
+def _save_document(lab, monkeypatch):
+    import asyncio
+
+    from vaf.harness import web_server
+    return asyncio.run(web_server.process_files_to_sidebar_list(
+        [{"name": "a.txt", "data": base64.b64encode(b"payload").decode(),
+          "mimeType": "text/plain"}], "chat", user_scope_id=_SCOPE))
+
+
+def _save_app_file(lab, monkeypatch):
+    from vaf.core.app_link import bridge
+    return bridge.save_files(_SCOPE, "alice", "chat1", [{"name": "page.html", "data": b"payload"}])
+
+
+def _save_voice_clip(lab, monkeypatch):
+    import vaf.core.messaging_connections as messaging
+    from vaf.core import speaker_confirm
+    monkeypatch.setattr(speaker_confirm, "is_enabled", lambda: True)
+    monkeypatch.setattr(speaker_confirm, "get_pending", lambda scope: None)
+    monkeypatch.setattr(speaker_confirm, "_cooldown_active", lambda *a: False)
+    monkeypatch.setattr(speaker_confirm, "_write_pending", lambda *a: None)
+    monkeypatch.setattr(messaging, "send_to_main_messenger", lambda *a, **k: (False, None))
+    return speaker_confirm.maybe_request_confirmation(_SCOPE, "alice", b"payload",
+                                                      {"label": "unsure", "score": 0.5})
+
+
+def _save_label(lab, monkeypatch):
+    from vaf.core.session import write_workspace_label
+    return write_workspace_label(lab.ws, "My chat")
+
+
+# lane -> (what saves, the folder below the account's folder it saves into, the fixed name it
+# opens there or None for a name nobody can know in advance, the text it leaves there).
+CHAT_SAVES = {
+    "draft": (_save_draft, "chat/drafts", "entwurf.md", b"Text."),
+    "sandbox export": (_save_export, "chat", "page.html", b"payload"),
+    "upload": (_save_upload, "chat", "page.html", b"payload"),
+    "room file": (_save_room_file, "chat/shared", "page.html", b"payload"),
+    "chat image": (_save_image, "chat/attachments", None, b"payload"),
+    "chat document": (_save_document, "chat/attachments", None, b"payload"),
+    "app file": (_save_app_file, "chat/from_veyllo_app", "page.html", b"payload"),
+    "voice clip": (_save_voice_clip, "voice_confirm", None, b"payload"),
+    "label": (_save_label, "chat", ".vaf_workspace.json.tmp", b"My chat"),
+}
+
+
+def _elsewhere(lab):
+    """A folder that is not the chat's and is no state of VAF's either: only the folder's own
+    judgement keeps a file out of it. It holds a file under every name a lane opens."""
+    folder = lab.home / "elsewhere"
+    for _save, _where, name, _text in CHAT_SAVES.values():
+        for sub in ("", "drafts", "shared", "attachments", "from_veyllo_app", "voice_confirm"):
+            (folder / sub).mkdir(parents=True, exist_ok=True)
+            if name:
+                (folder / sub / name).write_bytes(b"kept")
+    return folder
+
+
+def _account(lab):
+    return lab.ws.parent
+
+
+@pytest.mark.parametrize("lane", CHAT_SAVES)
+def test_what_vaf_saves_into_a_chats_folder_lands_there(lab, monkeypatch, lane):
+    """An ordinary folder, made by the save itself where it is missing; a second save under a
+    fixed name replaces the first, or (the app's files) takes a name of its own."""
+    save, where, _name, text = CHAT_SAVES[lane]
+    for _ in range(2):
+        save(lab, monkeypatch)
+    saved = [p for p in (_account(lab) / where).iterdir() if p.is_file()]
+    assert len(saved) == (2 if lane in ("chat image", "chat document", "app file", "voice clip")
+                          else 1), saved
+    assert all(text in p.read_bytes() for p in saved), saved
+
+
+@pytest.mark.parametrize("lane", [k for k, v in CHAT_SAVES.items() if v[2]])
+def test_what_vaf_saves_into_a_chats_folder_does_not_follow_a_link_at_its_name(lab, monkeypatch,
+                                                                              lane):
+    """A link that lies at the name a save opens: its target keeps its content.
+
+    MUTATION: open the file with open() instead of open_for_write in the lane's own writer -
+    that lane goes red (the export: copy into the chat's folder with docker cp and keep the
+    link)."""
+    save, where, name, _text = CHAT_SAVES[lane]
+    elsewhere = _elsewhere(lab)
+    before = _files(elsewhere)
+    folder = _account(lab) / where
+    folder.mkdir(parents=True, exist_ok=True)
+    _link(folder / name, elsewhere / name)
+    save(lab, monkeypatch)
+    assert _files(elsewhere) == before
+
+
+@pytest.mark.parametrize("which", ["the folder it adds", "the chat's folder"])
+@pytest.mark.parametrize("lane", CHAT_SAVES)
+def test_what_vaf_saves_into_a_chats_folder_does_not_follow_a_linked_folder(lab, monkeypatch,
+                                                                           lane, which):
+    """The chat's folder, or the one a save adds to it, is a link: nothing is written behind it.
+
+    MUTATION: resolve the folder in chat_folder_for_write instead of judging it - red. MUTATION:
+    resolve the room's folder in a2a_workspace_push without asking for it - its case red."""
+    save, where, _name, _text = CHAT_SAVES[lane]
+    elsewhere = _elsewhere(lab)
+    before = _files(elsewhere)
+    if which == "the chat's folder" and "/" in where:
+        linked = _account(lab) / where.split("/")[0]
+        _swap_for_link(linked, elsewhere)
+    else:
+        linked = _account(lab) / where
+        if linked.is_dir():
+            linked.rename(linked.with_name("old"))
+        _link(linked, elsewhere)
+    save(lab, monkeypatch)
+    assert _files(elsewhere) == before
+
+
+@pytest.mark.parametrize("lane", CHAT_SAVES)
+def test_a_chats_folder_replaced_right_before_the_save_is_refused_by_the_open(lab, monkeypatch,
+                                                                             lane):
+    """The folder is replaced by a link after the lane asked for it and before it opens the
+    file. MUTATION: hand open_for_write no expect_folder in the lane's writer - that lane goes
+    red."""
+    import vaf.core.session as session_mod
+    save, where, _name, _text = CHAT_SAVES[lane]
+    elsewhere = _elsewhere(lab)
+    before = _files(elsewhere)
+    folder = _account(lab) / where
+    real_answer = session_mod.chat_folder_for_write
+
+    def answer_then_swap(*args, **kwargs):
+        answer = real_answer(*args, **kwargs)
+        # The last question of a lane is for the folder its file goes into.
+        if Path(answer) == Path(os.path.realpath(folder)) and not folder.is_symlink():
+            if not lane.startswith("chat ") or _asked_from_the_writer():
+                _swap_for_link(folder, elsewhere)
+        return answer
+
+    monkeypatch.setattr(session_mod, "chat_folder_for_write", answer_then_swap)
+    save(lab, monkeypatch)
+    assert folder.is_symlink(), "the lane never asked for its folder"
+    assert _files(elsewhere) == before
+
+
+def _asked_from_the_writer() -> bool:
+    """The attachment lanes ask twice: when the folder is made and right before the write."""
+    import sys
+    frame = sys._getframe(2)
+    return frame.f_code.co_name != "get_session_attachments_dir"
+
+
+@pytest.mark.parametrize("error", ["the folder is replaced", "the disk is full"])
+def test_the_apps_files_are_saved_all_or_none(lab, monkeypatch, error):
+    """A later file that cannot be saved takes the earlier ones away again, so the answer
+    "nothing was saved" is true. A folder replaced meanwhile keeps what lies in it: only the
+    very files written here are removed.
+
+    MUTATION: drop the discard_written loop in save_files - red."""
+    import vaf.core.session as session_mod
+    from vaf.core.app_link import bridge
+    folder = lab.ws / "from_veyllo_app"
+    folder.mkdir()
+    (folder / "mine.txt").write_text("kept")
+    real_answer, asked = session_mod.chat_folder_for_write, []
+
+    def second_fails(*args, **kwargs):
+        asked.append(1)
+        if len(asked) == 2:
+            if error == "the disk is full":
+                raise OSError(28, "No space left on device")
+            raise path_jail.PathEscape("a link")
+        return real_answer(*args, **kwargs)
+
+    monkeypatch.setattr(session_mod, "chat_folder_for_write", second_fails)
+    files = [{"name": n, "data": b"payload"} for n in ("a.txt", "b.txt")]
+    if error == "the disk is full":
+        with pytest.raises(OSError, match="No space"):
+            bridge.save_files(_SCOPE, "alice", "chat1", files)
+    else:
+        assert bridge.save_files(_SCOPE, "alice", "chat1", files) is None
+    assert [p.name for p in folder.iterdir()] == ["mine.txt"]
+
+
+def test_an_uploads_subfolder_is_one_in_the_chats_folder(lab, monkeypatch):
+    """A folder the upload names: an ordinary one, or a link that stays inside the chat's folder,
+    which leads where it points. One that is not there is refused, and so is a chat's folder that
+    was replaced while the subfolder was looked up.
+
+    MUTATION: drop the comparison with the resolved subfolder in chat_folder_for_write - the last half red."""
+    import vaf.core.session as session_mod
+    from vaf.core.path_jail import PathEscape
+    (lab.ws / "docs").mkdir()
+    _link(lab.ws / "same", lab.ws / "docs")
+    real = os.path.realpath(lab.ws)
+    for named in ("docs", "same"):
+        assert session_mod.chat_folder_for_write(lab.ws, named) == os.path.join(real, "docs")
+    with pytest.raises(PathEscape):
+        session_mod.chat_folder_for_write(lab.ws, "missing")
+    elsewhere = _elsewhere(lab)
+    (elsewhere / "docs").mkdir()
+    real_answer = session_mod.contained_path
+
+    def swap_then_answer(*args, **kwargs):
+        _swap_for_link(lab.ws, elsewhere)
+        return real_answer(*args, **kwargs)
+
+    monkeypatch.setattr(session_mod, "contained_path", swap_then_answer)
+    with pytest.raises(PathEscape, match="replaced"):
+        session_mod.chat_folder_for_write(lab.ws, "docs")
+
+
+def test_no_attachments_folder_is_made_behind_a_link(lab):
+    """MUTATION: make the folder with mkdir in get_session_attachments_dir - red."""
+    from vaf.core.session import get_session_attachments_dir
+    elsewhere = lab.home / "elsewhere"
+    elsewhere.mkdir()
+    _swap_for_link(lab.ws, elsewhere)
+    assert get_session_attachments_dir("chat", _SCOPE, create=True) is None
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_linked_projects_folder_is_the_persons_own(lab, monkeypatch):
+    """VAF_Projects on another disk: the saves go on. MUTATION: judge VAF_Projects itself in
+    chat_folder_for_write - red."""
+    projects = _account(lab).parent
+    projects.rename(lab.home / "disk")
+    _link(projects, lab.home / "disk")
+    _save_draft(lab, monkeypatch)
+    assert (lab.home / "disk" / "ab12cd34" / "chat" / "drafts" / "entwurf.md").is_file()
+
+
 def test_the_refusal_says_what_to_do(lab):
     """MUTATION: drop "; choose another folder" from the state refusal - red."""
     with pytest.raises(WriteRefused) as caught:
@@ -1154,8 +1463,8 @@ def test_the_refusal_says_what_to_do(lab):
 
 # -- the guard: no new raw write in vaf/tools ------------------------------------------------
 
-# (module, enclosing function) -> (number of raw writes, why it is not a write under a name a
-# model chose into a folder sandbox code can reach). A writer of such a name opens through
+# (module, enclosing function) -> (number of raw writes, why it is not a write into a folder
+# sandbox code can reach). A writer of such a name opens through
 # open_for_write instead; one added here instead is the bug this file exists for.
 RAW_WRITES = {
     ("vaf/core/ftp.py", "_save"): (1, "the account's server list in VAF's own store"),
@@ -1163,6 +1472,25 @@ RAW_WRITES = {
     ("vaf/core/ssh.py", "ensure_identity"): (1, "the account's public key in its own ssh folder"),
     ("vaf/core/code_audit.py", "_ruff_findings"):
         (1, "the reviewed text into the run's own fresh TemporaryDirectory"),
+    ("vaf/core/browser_interactive.py", "_sync_workspace_to_container"):
+        (1, "a copy into the run's own fresh staging folder"),
+    ("vaf/core/browser_interactive.py", "_sweep_container_downloads"):
+        (1, "docker cp into a fresh temporary file"),
+    ("vaf/core/environments.py", "EnvironmentManager._write_state"):
+        (1, "VAF's own record of an environment"),
+    ("vaf/core/environments.py", "EnvironmentManager._write_procs"):
+        (1, "VAF's own record of its processes"),
+    ("vaf/core/environments.py", "EnvironmentManager._mark_unverified"):
+        (1, "VAF's own mark of a start"),
+    ("vaf/core/headless_runner.py", "report_stalls"): (1, "the queue's log in VAF's log folder"),
+    ("vaf/core/headless_runner.py", "run_headless_agent"):
+        (20, "the queue's log in VAF's log folder, one line per call"),
+    ("vaf/core/session.py", "export_session"): (1, "the file the person names at the terminal"),
+    ("vaf/core/speaker_confirm.py", "_write_pending"): (1, "VAF's own store of open questions"),
+    ("vaf/harness/web_server.py", "websocket_endpoint"):
+        (1, "the queue's log in VAF's own log folder"),
+    ("vaf/tools/python_sandbox.py", "PythonSandboxTool._export_artifacts"):
+        (1, "docker cp into a fresh private temp folder"),
     ("vaf/tools/browser_agent.py", "_decrypt_session_to_tmp"):
         (1, "O_EXCL in a fresh private temp folder"),
     ("vaf/tools/cloud_storage.py", "_action_save"):
@@ -1179,9 +1507,13 @@ RAW_WRITES = {
 # providers write what a remote owner named, so all of vaf/cloud is scanned too. persistence.py
 # writes the coder's state and the notes tools' files into a project's .vaf, and code_audit.py
 # its state into the project's .git: folders the project's sandbox code can fill with links.
-# snapshot.py writes into the same .vaf and, at undo, over the project's files.
+# snapshot.py writes into the same .vaf and, at undo, over the project's files. The second line
+# saves into a chat's or an account's folder by itself, under names of its own or a request's.
 _SINKS = ("vaf/core/ftp.py", "vaf/core/ssh.py", "vaf/core/document_formatting.py",
-          "vaf/core/persistence.py", "vaf/core/code_audit.py", "vaf/core/snapshot.py")
+          "vaf/core/persistence.py", "vaf/core/code_audit.py", "vaf/core/snapshot.py",
+          "vaf/core/session.py", "vaf/core/headless_runner.py", "vaf/core/speaker_confirm.py",
+          "vaf/core/app_link/bridge.py", "vaf/core/browser_interactive.py",
+          "vaf/core/a2a/room.py", "vaf/core/environments.py", "vaf/harness/web_server.py")
 _SINK_FOLDERS = ("vaf/tools", "vaf/cloud")
 
 
@@ -1203,6 +1535,10 @@ def _writes(mode, *, computed_counts: bool) -> bool:
 
 def _raw_write(call: ast.Call) -> bool:
     func = call.func
+    first = call.args[0] if call.args else None
+    if (isinstance(first, (ast.List, ast.Tuple)) and first.elts
+            and isinstance(first.elts[0], ast.Constant) and first.elts[0].value == "cp"):
+        return True                                         # docker cp, by name
     if any(kw.arg == "fileobj" for kw in call.keywords):
         return False                                        # an archive in memory
     if isinstance(func, ast.Name):
@@ -1251,13 +1587,14 @@ def test_no_new_raw_write_in_the_tools():
 
 
 def test_the_guard_sees_the_shapes_it_names():
-    """The guard's own detector: a write-mode open, Path.open("w"), write_text, os.open and
-    shutil.copy2 count; a read, an archive in memory and Image.open do not."""
+    """The guard's own detector: a write-mode open, Path.open("w"), write_text, os.open,
+    shutil.copy2 and docker cp count; a read, an archive in memory and Image.open do not."""
     def hit(src):
         return _raw_write(ast.parse(src).body[0].value)
 
     for src in ("open(p, 'w')", "open(p, mode)", "p.open('wb')", "p.write_text(s)",
-                "p.write_bytes(b)", "os.open(p, f)", "shutil.copy2(a, b)", "io.open(p, 'a')"):
+                "p.write_bytes(b)", "os.open(p, f)", "shutil.copy2(a, b)", "io.open(p, 'a')",
+                "docker(['cp', a, b], timeout=60)"):
         assert hit(src), src
     for src in ("open(p)", "open(p, 'rb')", "p.open()", "Image.open(p)",
                 "tarfile.open(fileobj=b, mode='w')", "open_for_write(p, 'w')"):
@@ -1277,6 +1614,9 @@ def test_the_writers_named_in_the_docs_use_the_safe_open():
         "vaf/tools/coder_templates/__init__.py",
         "vaf/tools/cloud_storage.py", "vaf/cloud/google_drive.py", "vaf/cloud/onedrive.py",
         "vaf/cloud/dropbox_provider.py", "vaf/cloud/nextcloud.py", "vaf/cloud/icloud.py",
+        "vaf/core/session.py", "vaf/core/headless_runner.py", "vaf/core/speaker_confirm.py",
+        "vaf/core/app_link/bridge.py", "vaf/core/browser_interactive.py",
+        "vaf/core/automation.py", "vaf/core/environments.py", "vaf/harness/web_server.py", "vaf/tools/python_sandbox.py",
     }
     users = set()
     for rel in expected:

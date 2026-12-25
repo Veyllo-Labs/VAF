@@ -436,7 +436,9 @@ class PythonSandboxTool(BaseTool):
         "sandbox_persist"): the base64-through-context lane truncates anything
         beyond the model's output budget (live incident: a 400KB chart arrived
         as 2.5KB of corrupt PNG). docker cp runs BEFORE the per-exec workdir is
-        removed. Only files inside THIS run's working directory may be named
+        removed, into a private temporary folder; what arrives there is copied into
+        the workspace through `open_for_write`, because docker cp opens its target by
+        name. Only files inside THIS run's working directory may be named
         (see _export_source); the DESTINATION is always the chat workspace - the
         model never chooses a host path. Returns human/model-readable note
         lines; never raises.
@@ -445,8 +447,10 @@ class PythonSandboxTool(BaseTool):
         try:
             if not container:
                 return ["[export failed: no sandbox container available]"]
+            import tempfile
             from vaf.core import containers
-            from vaf.core.session import resolve_agent_output_dir
+            from vaf.core.path_jail import PathEscape, discard_written, open_for_write
+            from vaf.core.session import chat_folder_for_write, resolve_agent_output_dir
             dest_dir = resolve_agent_output_dir(
                 Platform.documents_dir() / "VAF_Projects", session_id=session_id
             )
@@ -461,28 +465,49 @@ class PythonSandboxTool(BaseTool):
                     continue
                 base = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(cpath.rstrip("/"))) or "artifact"
                 dest = str(Path(dest_dir) / base)
+                try:
+                    real = chat_folder_for_write(dest_dir)
+                except PathEscape:
+                    notes.append(f"[export refused: {p} - this chat's folder is a link, not an "
+                                 f"ordinary folder]")
+                    continue
                 if os.path.islink(dest):
-                    # docker cp would write THROUGH a link left at the destination.
-                    os.unlink(dest)
+                    # A link left at the destination is replaced, never written through.
+                    os.unlink(os.path.join(real, base))
                 elif os.path.exists(dest) and not os.path.isfile(dest):
-                    # docker cp would copy INTO an existing folder, and the non-file check
-                    # below would then remove that folder - one the person already had.
                     notes.append(f"[export skipped: {p} - {base} already exists in the chat "
                                  f"workspace and is not a file]")
                     continue
-                try:
-                    r = containers.docker(["cp", f"{container}:{cpath}", dest], timeout=60)
-                except Exception as e:
-                    notes.append(f"[export failed: {p}: {e}]")
-                    continue
-                refused = self._refuse_copied_non_file(dest)
-                if refused:
-                    notes.append(f"[export refused: {p} - {refused}]")
-                    continue
-                if r.returncode != 0 or not os.path.isfile(dest):
-                    reason = (r.stderr or "").strip() or "file not found in sandbox"
-                    notes.append(f"[export failed: {p}: {reason[:150]}]")
-                    continue
+                with tempfile.TemporaryDirectory(prefix="vaf_export_",
+                                                 ignore_cleanup_errors=True) as staging:
+                    staged = os.path.join(staging, base)
+                    try:
+                        r = containers.docker(["cp", f"{container}:{cpath}", staged], timeout=60)
+                    except Exception as e:
+                        notes.append(f"[export failed: {p}: {e}]")
+                        continue
+                    refused = self._refuse_copied_non_file(staged)
+                    if refused:
+                        notes.append(f"[export refused: {p} - {refused}]")
+                        continue
+                    if r.returncode != 0 or not os.path.isfile(staged):
+                        reason = (r.stderr or "").strip() or "file not found in sandbox"
+                        notes.append(f"[export failed: {p}: {reason[:150]}]")
+                        continue
+                    try:
+                        with open(staged, "rb") as src, \
+                                open_for_write(dest, "wb", expect_folder=real) as out:
+                            try:
+                                shutil.copyfileobj(src, out)
+                                out.flush()             # a full disk shows here, not at close
+                                if os.chmod in os.supports_fd:      # as docker cp leaves it
+                                    os.chmod(out.fileno(), os.stat(staged).st_mode & 0o777)
+                            except OSError:
+                                discard_written(dest, out)
+                                raise
+                    except OSError as e:
+                        notes.append(f"[export failed: {p}: {e}]")
+                        continue
                 size = os.path.getsize(dest)
                 notes.append(f"Exported to chat workspace: {dest} ({size:,} bytes)")
                 try:

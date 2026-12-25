@@ -340,10 +340,12 @@ def test_a_push_the_host_cannot_store_answers_without_the_host_folder(
         assert answer.json()["detail"] == "path is too long for this host"
     assert _listing(seated["workspace"]) == before
 
-    def refusing_write(self, data):
-        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+    from vaf.harness import web_server
 
-    monkeypatch.setattr(Path, "write_bytes", refusing_write)
+    def refusing_open(path, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(web_server, "open_for_write", refusing_open)
     answer = answering_client.post("/api/a2a/rooms/room-seatfs/file",
                                    params={"seat": seated["seat"], "path": "sub/new.bin"},
                                    content=b"x")

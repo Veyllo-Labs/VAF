@@ -18,7 +18,8 @@ from typing import Callable, Dict, Any, Iterator, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict, fields
 
 from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS, CHAT_SESSION_PREFIXES
-from vaf.core.path_jail import PathEscape, is_rooted, safe_entry_name
+from vaf.core.path_jail import (PathEscape, contained_path, folder_below, is_rooted,
+                                open_for_write, safe_entry_name)
 
 #: One lock per session, so two background lanes appending to the SAME chat cannot
 #: lose a message. The sequence is read-modify-write against a whole file: both callers
@@ -2732,6 +2733,46 @@ def get_user_downloads_dir(user_scope_id: Optional[str]) -> Optional[Path]:
     return real
 
 
+def chat_folder_for_write(folder, subpath: str = "") -> str:
+    """The REAL path of a chat's folder, made when it is missing, or of ``subpath`` in it: what
+    a writer of a file there passes to `open_for_write(..., expect_folder=)`. The one answer for
+    every lane that saves into a chat or account folder by itself: the editor's draft, the
+    sandbox's exported files, uploads and attachments, the Veyllo App's files, a room's shared
+    files, the folder's display label.
+
+    Below ``VAF_Projects`` every level is judged by `folder_below`: a link at the account's
+    folder, the chat's or one the lane adds (``drafts``, ``attachments``) raises `PathEscape`,
+    because whoever works in these folders (a sandbox environment, the coder's shell) can
+    replace them. ``VAF_Projects`` itself, and a home or Documents folder above it, may be a
+    link: they are the person's own. A ``subpath`` is an existing folder a request names, held
+    inside the folder by `contained_path`; a link in it that stays inside the chat's folder
+    leads where it points. A folder outside ``VAF_Projects`` (a project recorded before the per-chat
+    folders) is taken as it resolves.
+
+    Ask it right before the write: the open compares the folder it opened with this answer, so
+    a folder replaced in between is refused.
+
+    NAMED BOUNDARY: not on the facade. The folder layout is VAF's own; an application keeps its
+    own folders and passes their real path to ``vaf.open_for_write(expect_folder=)``."""
+    import os
+    from vaf.core.platform import Platform
+    projects = Platform.documents_dir() / "VAF_Projects"
+    parts = _relative_in(Path(folder), projects)
+    if parts is None:
+        os.makedirs(folder, exist_ok=True)
+        real = os.path.realpath(folder)
+    else:
+        os.makedirs(projects, exist_ok=True)
+        real = folder_below(os.path.realpath(projects), parts, create=True)
+    if not str(subpath or "").strip():
+        return real
+    inner = contained_path(real, subpath, must_exist=True)
+    # Compared as text: a folder replaced by a link still is "the same folder" to the disk.
+    if Path(real) not in (inner, *inner.parents):
+        raise PathEscape("the folder was replaced while it was looked up")
+    return str(inner)
+
+
 def get_session_attachments_dir(
     session_id: Optional[str],
     user_scope_id: Optional[str] = None,
@@ -2745,7 +2786,8 @@ def get_session_attachments_dir(
     which reads it from saved session metadata) so it is correct on the very FIRST turn — before
     the session has been persisted with its scope. Falls back to the un-scoped
     VAF_Projects/<session_id>/ for the local-admin / no-scope case, matching get_session_workspace_dir.
-    Returns None without a usable session_id; with create=True the folder is created."""
+    Returns None without a usable session_id; with create=True the folder is created, and None
+    is the answer as well when it cannot be, or when it or the chat's folder is a link."""
     import re as _re
     folder = _re.sub(r'[^a-zA-Z0-9_-]', '', (session_id or "").strip())[:32]
     if not folder:
@@ -2757,7 +2799,7 @@ def get_session_attachments_dir(
     target = base / folder / "attachments"
     if create:
         try:
-            target.mkdir(parents=True, exist_ok=True)
+            chat_folder_for_write(target)
             _apply_channel_workspace_label(target.parent, session_id)
         except Exception:
             return None
@@ -2859,17 +2901,19 @@ def read_workspace_label(folder: Path) -> Optional[str]:
 
 def write_workspace_label(folder: Path, label: str) -> bool:
     """Set the workspace display label (a small dotfile INSIDE the workspace, so it survives session
-    deletion -> orphans stay renamable). Never renames the folder. Atomic write. Returns success."""
+    deletion -> orphans stay renamable). Never renames the folder. Atomic write, only into the
+    folder itself (`chat_folder_for_write`) and never through a link. Returns success."""
     import os as _os
     try:
         folder = Path(folder)
         if not folder.is_dir():
             return False
         label = str(label or "").strip()[:200]
-        p = folder / WORKSPACE_LABEL_FILE
-        tmp = folder / (WORKSPACE_LABEL_FILE + ".tmp")
-        tmp.write_text(json.dumps({"label": label}, ensure_ascii=False), encoding="utf-8")
-        _os.replace(str(tmp), str(p))
+        real = chat_folder_for_write(folder)
+        p = _os.path.join(real, WORKSPACE_LABEL_FILE)
+        with open_for_write(p + ".tmp", "w", encoding="utf-8", expect_folder=real) as f:
+            f.write(json.dumps({"label": label}, ensure_ascii=False))
+        _os.replace(p + ".tmp", p)
         return True
     except Exception:
         return False

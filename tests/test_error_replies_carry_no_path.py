@@ -604,7 +604,7 @@ def test_the_workspace_routes_answer_the_reason_without_the_path(workspace, monk
     from vaf.harness import web_server
 
     with monkeypatch.context() as patch:
-        patch.setattr(web_server, "open", _too_long, raising=False)
+        patch.setattr(web_server, "open_for_write", _too_long)
         detail = _detail_of(web_server.upload_session_workspace_file(
             web_server.WorkspaceUploadRequest(sessionId="s1", filename="a.txt",
                                               content_base64="aGk="), _request()))

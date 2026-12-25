@@ -242,8 +242,8 @@ def _await_result(session, pending: Pending, row: Dict[str, Any], scope: str, us
         sid = chat_session_id or f"{CHANNEL}_task"
         out = bridge.save_files(scope, username, sid, pending.files, origin=CHANNEL)
         if out is None:
-            text = ("The Veyllo App answered with a file that VAF refused (it is on the "
-                    "known-bad list); nothing was saved.")
+            text = ("The Veyllo App answered with a file that VAF did not accept or could not "
+                    "save here; nothing was saved.")
             return text, text, "file_refused"
         saved = out
     prefix = ""

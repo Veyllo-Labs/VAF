@@ -39,7 +39,8 @@ from vaf.core.channel_secrets import has_channel_secret
 from vaf import __version__
 from vaf.core.log_helper import append_domain_log, get_dated_log_path, is_debug_logging_enabled
 from pathlib import Path
-from vaf import PathEscape, contained_path, describe_error, safe_entry_name
+from vaf import (PathEscape, WriteRefused, contained_path, describe_error, open_for_write,
+                 safe_entry_name)
 from vaf.core.path_jail import FolderMoved
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
@@ -3844,7 +3845,7 @@ async def upload_session_workspace_file(req: WorkspaceUploadRequest, request: Re
     root = await _workspace_root(req.sessionId, request, create=True)
     if not root:
         raise HTTPException(status_code=404, detail="Session has no workspace")
-    path = _resolve_workspace_subdir(root, req.subpath)
+    _resolve_workspace_subdir(root, req.subpath)      # 404 or 400 before the upload is read
     try:
         name = safe_entry_name(req.filename)
     except PathEscape:
@@ -3864,10 +3865,16 @@ async def upload_session_workspace_file(req: WorkspaceUploadRequest, request: Re
                                    ip=connection_client_ip(request))
     if _verdict.blocked:
         raise HTTPException(status_code=403, detail=_verdict.message(name))
-    target = os.path.join(path, name)
+    from vaf.core.session import chat_folder_for_write
     try:
-        with open(target, "wb") as f:
+        folder = chat_folder_for_write(root, req.subpath)
+        with open_for_write(os.path.join(folder, name), "wb", expect_folder=folder) as f:
             f.write(data)
+    except (PathEscape, WriteRefused) as e:
+        log("WebServer", f"workspace upload refused: {e}")
+        raise HTTPException(status_code=409, detail=(
+            "Not saved: this folder, or an entry with this name in it, is a link. Replace it "
+            "with an ordinary folder or remove the entry."))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Write failed: {describe_error(e)}")
     return {"ok": True, "name": name, "size": len(data)}
@@ -11282,11 +11289,19 @@ async def a2a_workspace_push(room_id: str, request: Request,
         raise HTTPException(status_code=403, detail=_verdict.message(path or "the file"))
 
     def _push():
+        from vaf.core.session import chat_folder_for_write
         _room, workspace = _a2a_workspace_for_seat(room_id, seat, request)
-        target = _a2a_workspace_member_path(workspace, path)
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(body)
+            workspace = Path(chat_folder_for_write(workspace))
+            target = _a2a_workspace_member_path(workspace, path)
+            target.relative_to(workspace)           # a ValueError when it left the folder
+            folder = chat_folder_for_write(target.parent)
+            with open_for_write(target, "wb", expect_folder=folder) as f:
+                f.write(body)
+        except (WriteRefused, ValueError) as e:     # PathEscape is a ValueError
+            log("WebServer", f"room file not stored: {e}")
+            raise HTTPException(status_code=409, detail=(
+                "not stored: the room's folder, or an entry with this name in it, is a link"))
         except OSError as e:
             # The peer chose the path, so a name this host cannot store is the peer's error;
             # any other failure is ours. Neither answer carries the host's workspace path.
@@ -11568,7 +11583,7 @@ def _persist_attached_images_to_files(attached_images: list, session_id, user_sc
     import re as _re
     import time as _time
     import uuid as _uuid
-    from vaf.core.session import get_session_attachments_dir
+    from vaf.core.session import chat_folder_for_write, get_session_attachments_dir
     try:
         attach_dir = get_session_attachments_dir(session_id, user_scope_id, create=True)
     except Exception:
@@ -11602,7 +11617,9 @@ def _persist_attached_images_to_files(attached_images: list, session_id, user_sc
             stem = _re.sub(r'[^A-Za-z0-9._-]', '_', _os.path.splitext(name)[0])[:60] or "image"
             ext = _mt.guess_extension(str(mime).split(";")[0].strip()) or ".img"
             fpath = attach_dir / f"{int(_time.time())}_{_uuid.uuid4().hex[:8]}_{stem}{ext}"
-            fpath.write_bytes(raw_bytes)
+            with open_for_write(fpath, "wb", exclusive=True,
+                                expect_folder=chat_folder_for_write(attach_dir)) as f:
+                f.write(raw_bytes)
             out.append({"name": name, "mime_type": mime, "path": str(fpath)})
         except Exception as e:
             log("WebServer", f"attach image to file failed ({name}): {e}")
@@ -11843,7 +11860,10 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                         _stem = _re.sub(r'[^A-Za-z0-9._-]', '_',
                                         Path(filename).stem)[:60] or "document"
                         fpath = attach_dir / f"{int(_time.time())}_{_uuid.uuid4().hex[:8]}_{_stem}{file_ext}"
-                        fpath.write_bytes(decoded_data)
+                        from vaf.core.session import chat_folder_for_write
+                        with open_for_write(fpath, "wb", exclusive=True,
+                                            expect_folder=chat_folder_for_write(attach_dir)) as f:
+                            f.write(decoded_data)
                         persisted_path = str(fpath)
                     except Exception as _pe:
                         log("WebServer", f"attach document to file failed ({filename}): {_pe}")

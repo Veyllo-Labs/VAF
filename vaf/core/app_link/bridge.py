@@ -497,34 +497,54 @@ def _remember(device_id: str, message_id: str) -> None:
 def save_files(scope: str, username: str, chat_sid: str, files: List[Dict[str, Any]],
                *, origin: str = CHANNEL) -> Optional[List[str]]:
     """Check every file (threat database) and save them into the chat's workspace. The
-    workspace paths, or None when one file is refused (then none is saved)."""
+    workspace paths, or None when one file is refused or the chat's folder is no ordinary
+    folder to write into. All or none: the files stay open until the last one is written, and
+    a file that cannot be saved takes the ones before it away again (`discard_written`, which
+    only ever removes the very files opened here)."""
     from vaf.core import threat_db
-    from vaf.core.path_jail import PathEscape, safe_entry_name
+    from vaf.core.path_jail import (PathEscape, WriteRefused, discard_written, open_for_write,
+                                    safe_entry_name)
     for item in files:
         verdict = threat_db.inspect_upload(item["data"], filename=item["name"], origin=origin,
                                            username=username)
         if verdict.blocked:
             return None
-    from vaf.core.session import get_session_workspace_dir
+    from vaf.core.session import chat_folder_for_write, get_session_workspace_dir
     folder = get_session_workspace_dir(chat_sid, create=True, user_scope_id=scope)
     if folder is None:
         return None
     # Files saved before the folder had this name stay under `from_phone`; their stored
     # paths keep working.
     folder = Path(folder) / "from_veyllo_app"
-    folder.mkdir(parents=True, exist_ok=True)
-    saved = []
-    for item in files:
-        try:
-            name = safe_entry_name(item["name"])
-        except PathEscape:
-            name = f"file-{uuid.uuid4().hex[:8]}"
-        target = folder / name
-        if target.exists():
-            target = folder / f"{target.stem}-{uuid.uuid4().hex[:6]}{target.suffix}"
-        target.write_bytes(item["data"])
-        saved.append(str(target))
-    return saved
+    opened = []
+    try:
+        for item in files:
+            try:
+                name = safe_entry_name(item["name"])
+            except PathEscape:
+                name = f"file-{uuid.uuid4().hex[:8]}"
+            target = folder / name
+            if os.path.lexists(target):
+                target = folder / f"{target.stem}-{uuid.uuid4().hex[:6]}{target.suffix}"
+            f = open_for_write(target, "wb", exclusive=True,
+                               expect_folder=chat_folder_for_write(folder))
+            opened.append((target, f))
+            f.write(item["data"])
+            f.flush()
+    except (OSError, PathEscape) as e:
+        for target, f in opened:
+            discard_written(target, f)
+        if not isinstance(e, (PathEscape, WriteRefused)):
+            raise
+        logger.warning("The Veyllo App's files were not saved: %s", e)
+        return None
+    finally:
+        for _target, f in opened:
+            try:
+                f.close()
+            except OSError:
+                pass
+    return [str(target) for target, _f in opened]
 
 
 def _on_msg(session, row, message, files) -> None:

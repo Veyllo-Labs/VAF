@@ -534,9 +534,20 @@ holds each remote path inside the local sync folder (a rooted path is refused, n
 The sync's download direction therefore does not run today, for two reasons: the providers
 name remote files with a leading `/`, which is refused as rooted, and the sync folder lies in
 VAF's own state, so `open_for_write` would refuse the write as well. It needs matching keys and
-a write lane of its own. A guard test
-(`tests/test_writes_do_not_follow_links.py`) refuses a new raw write in `vaf/tools` and
-`vaf/cloud` that is not on its reviewed list.
+a write lane of its own.
+
+What VAF itself saves into a chat's or an account's folder goes the same way. Each such writer
+asks `chat_folder_for_write` (`vaf/core/session.py`) right before it opens its file. The account's
+folder, the chat's and the folder VAF adds in it have to be ordinary folders (`folder_below`), and
+the open is held to that answer (`expect_folder`); where one of them is a link nothing is saved,
+and the caller is told so where the writer has an answer. `VAF_Projects` itself, and the folders
+above it, may be links, and so may a folder somebody made inside the chat's folder that an upload
+names, as long as it leads to a place in the chat's folder. An exported sandbox file is copied into
+a private temporary folder first, so it needs its size free there as well.
+
+A guard test (`tests/test_writes_do_not_follow_links.py`) refuses a new raw write in `vaf/tools`,
+`vaf/cloud`, the sandbox environments and the modules that save into a chat's folder that is not
+on its reviewed list.
 
 A file snapshot writes in both directions: into the project's `.vaf/snapshots`, and at `undo`
 over the project's own files. Its list of files lies in the project, so it is input, and a

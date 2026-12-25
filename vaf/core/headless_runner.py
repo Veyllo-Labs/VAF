@@ -1251,14 +1251,16 @@ def _maybe_open_draft_in_editor(
     if len(clean) < 200:
         return
     try:
-        from vaf.core.session import DRAFTS_DIR, get_session_workspace_dir
+        from vaf.core.path_jail import open_for_write
+        from vaf.core.session import (DRAFTS_DIR, chat_folder_for_write,
+                                      get_session_workspace_dir)
         workspace = get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id)
         if workspace is None:
             return
-        draft_dir = workspace / DRAFTS_DIR
-        draft_dir.mkdir(parents=True, exist_ok=True)
-        draft_path = draft_dir / "entwurf.md"
-        draft_path.write_text(clean, encoding="utf-8")
+        draft_path = workspace / DRAFTS_DIR / "entwurf.md"
+        with open_for_write(draft_path, "w", encoding="utf-8",
+                            expect_folder=chat_folder_for_write(draft_path.parent)) as f:
+            f.write(clean)
         from vaf.core.agent_events import announce_document
         announce_document(session_id, str(draft_path.resolve()), title="Entwurf")
     except Exception:

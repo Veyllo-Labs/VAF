@@ -303,15 +303,17 @@ def maybe_request_confirmation(
         if get_pending(scope_id) is not None or _cooldown_active(scope_id, cooldown):
             return None
 
-        from vaf.core.session import get_user_projects_root
+        from vaf.core.path_jail import open_for_write
+        from vaf.core.session import chat_folder_for_write, get_user_projects_root
         root = get_user_projects_root(scope_id)
         if root is None:
             return None
         seg_dir = root / "voice_confirm"
-        seg_dir.mkdir(parents=True, exist_ok=True)
         confirm_id = uuid.uuid4().hex[:12]
         audio_path = seg_dir / f"segment_{confirm_id}.wav"
-        audio_path.write_bytes(wav_bytes)
+        with open_for_write(audio_path, "wb", exclusive=True,
+                            expect_folder=chat_folder_for_write(seg_dir)) as f:
+            f.write(wav_bytes)
         try:
             import os
             os.chmod(audio_path, 0o600)

@@ -992,9 +992,9 @@ def folder_below(root, parts, *, create: bool = False) -> str:
     folder; no file, because the open compares the folder again.
 
     NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: its callers are the
-    snapshots (`vaf.core.snapshot`) and the project notes (`vaf.core.persistence`), both in
-    ``vaf/core``. It joins the facade with its first caller outside the core, as
-    `open_folder` does. The remaining walks of this kind (``PersistenceManager._open_base``,
+    snapshots (`vaf.core.snapshot`), the project notes (`vaf.core.persistence`) and the chat
+    folders (`vaf.core.session.chat_folder_for_write`), all in ``vaf/core``. It joins the
+    facade with its first caller outside the core, as `open_folder` does. The remaining walks of this kind (``PersistenceManager._open_base``,
     the code audit's state folder) keep a handle or the folder's identity across the step,
     which a path cannot carry."""
     base = os.fspath(root)

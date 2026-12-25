@@ -796,6 +796,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   copy, or run `vaf server ui reset` before it changes the folder. Reading stays allowed, and
   your own editor and terminal are not affected. `vaf.is_vaf_state` answers for the folder too,
   so a tool of your own that asks it needs no change.
+- VAF saves its files only into ordinary folders of an account and a chat. If you replaced one of
+  them below `VAF_Projects` with a link, make it an ordinary folder again. `VAF_Projects` itself
+  may be a link.
 - An automation saves its output file only into an ordinary folder. If a run says that its
   output folder is refused, choose another one, such as Documents.
 - For developers of the web interface: its development server (`npm run dev` in `web/`) now listens

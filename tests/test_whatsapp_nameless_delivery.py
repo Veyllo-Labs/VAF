@@ -242,7 +242,7 @@ def test_an_old_reminder_without_a_name_is_delivered_as_its_scope(world, monkeyp
     assert seen == ["alice"]
 
 
-def test_a_speaker_question_without_a_name_is_delivered_as_its_scope(world, monkeypatch):
+def test_a_speaker_question_without_a_name_is_delivered_as_its_scope(world, monkeypatch, tmp_path):
     from vaf.core import speaker_confirm as sc
     seen = []
     monkeypatch.setattr(mc, "send_to_main_messenger",
@@ -251,7 +251,7 @@ def test_a_speaker_question_without_a_name_is_delivered_as_its_scope(world, monk
     monkeypatch.setattr(sc, "is_enabled", lambda: True)
     monkeypatch.setattr(sc, "_store_dir", lambda: Platform.data_dir() / "pending")
     (Platform.data_dir() / "pending").mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr("vaf.core.session.get_user_projects_root", lambda scope: Platform.data_dir() / "p" / scope)
+    monkeypatch.setattr("vaf.core.session.get_user_projects_root", lambda scope: tmp_path / "projects" / scope)
     rec = sc.maybe_request_confirmation(ALICE_SCOPE, None, b"\x00" * 400, {"label": "unsure", "score": 0.57},
                                         session_id="s1")
     assert rec is not None and rec["username"] == "alice" and seen == ["alice"]

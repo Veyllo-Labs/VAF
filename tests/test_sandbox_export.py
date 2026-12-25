@@ -9,6 +9,7 @@ the code produced are now copied out of the container into the chat workspace
 via docker cp BEFORE the per-exec workdir is removed; the model names container
 scratch paths only - the destination is always the chat workspace.
 """
+import os
 import re
 import types
 from pathlib import Path
@@ -137,6 +138,69 @@ def test_an_export_never_lands_on_a_folder_the_person_has(export_env, monkeypatc
         ["report"], "/tmp/vaf_abc", container="vaf-env-ab12cd34ef56-scratch", session_id="chat1")
     assert (mine / "notes.txt").read_text() == "keep me" and calls == []
     assert any("already exists" in n for n in notes), notes
+
+
+def test_an_export_replaces_a_link_at_its_name(export_env, monkeypatch, tmp_path):
+    """A link left where the export goes is replaced by the exported file, and what it leads to
+    keeps its content. MUTATION: leave the link in place - red (the open refuses it)."""
+    dest, _ = export_env
+    other = tmp_path / "other.png"
+    other.write_text("kept")
+    try:
+        (dest / "chart.png").symlink_to(other)
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot create symlinks")
+    monkeypatch.setattr("vaf.core.containers.docker", _fake_cp_success(dest))
+    notes = PythonSandboxTool()._export_artifacts(
+        ["chart.png"], "/tmp/vaf_abc", container="vaf-env-ab12cd34ef56-scratch", session_id="c")
+    assert any("Exported" in n for n in notes), notes
+    assert not (dest / "chart.png").is_symlink()
+    assert (dest / "chart.png").read_bytes() == b"\x89PNG-fake" and other.read_text() == "kept"
+
+
+@pytest.mark.skipif(os.chmod not in os.supports_fd, reason="no modes on this host")
+def test_an_exported_script_stays_executable(export_env, monkeypatch):
+    """docker cp keeps the mode of a file. MUTATION: drop the chmod in _export_artifacts - red."""
+    dest, _ = export_env
+
+    def _cp(cmd, *a, **kw):
+        Path(cmd[-1]).write_text("#!/bin/sh")
+        os.chmod(cmd[-1], 0o755)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("vaf.core.containers.docker", _cp)
+    PythonSandboxTool()._export_artifacts(
+        ["run.sh"], "/tmp/vaf_abc", container="vaf-env-ab12cd34ef56-scratch", session_id="c")
+    assert (dest / "run.sh").stat().st_mode & 0o777 == 0o755
+
+
+def test_an_export_that_fills_the_disk_leaves_no_partial_file(export_env, monkeypatch):
+    """A small file stays in Python's buffer until the end, so a full disk shows at the last
+    flush. MUTATION: drop the flush in _export_artifacts - red (an empty file stays)."""
+    import io
+
+    from vaf.core import path_jail
+    if not path_jail._DIR_FD:
+        pytest.skip("no folder handles on this host: an open file cannot be removed there")
+    dest, notified = export_env
+    monkeypatch.setattr("vaf.core.containers.docker", _fake_cp_success(dest))
+    real_open = path_jail.open_for_write
+
+    class _FullDisk(io.FileIO):
+        def write(self, data):
+            raise OSError(28, "No space left on device")
+
+    def _full(path, *a, **k):
+        out = real_open(path, *a, **k)
+        fd = os.dup(out.fileno())
+        out.close()
+        return io.BufferedWriter(_FullDisk(fd, "wb"))
+
+    monkeypatch.setattr(path_jail, "open_for_write", _full)
+    notes = PythonSandboxTool()._export_artifacts(
+        ["chart.png"], "/tmp/vaf_abc", container="vaf-env-ab12cd34ef56-scratch", session_id="c")
+    assert "No space left" in notes[0] and notified == []
+    assert list(dest.iterdir()) == []
 
 
 def test_cp_failure_yields_note_not_crash(export_env, monkeypatch):

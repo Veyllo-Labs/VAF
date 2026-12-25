@@ -67,6 +67,12 @@ main chat loop; the `local_api_url` key redirects only the API-backend
 consumers (browser agent, local vision, cloud-to-local failover). See
 [EMBEDDING.md](EMBEDDING.md) and [PROVIDER_MODES.md](llm/PROVIDER_MODES.md).
 
+**Can I use my own interface instead of VAF's?**
+Yes. `vaf server ui set <folder>` serves your own web files in its place, behind VAF's sign-in, and
+`vaf server ui reset` goes back. The contract is [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md), a
+finished page is [examples/own_web_ui](../examples/own_web_ui/README.md). For an interface without a
+browser, see [ARCHITECTURE.md](ARCHITECTURE.md#how-an-interface-connects).
+
 **How do I integrate VAF from a non-Python application?**
 Spawn `vaf prompt --output-format stream-json` and parse the NDJSON event
 stream. Contract and a runnable parser:

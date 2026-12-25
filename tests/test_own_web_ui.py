@@ -246,12 +246,20 @@ document.querySelector("form").onsubmit = async (event) => {
 </script>"""
 
 
+def _smallest_page() -> str:
+    """The page the example's README prints, as it is printed."""
+    text = (EXAMPLE / "README.md").read_text(encoding="utf-8")
+    (page,) = re.findall(r"```html\n(.*?)```", text, re.DOTALL)
+    return page
+
+
 @pytest.fixture(scope="module")
 def shown_world(tmp_path_factory):
     base = tmp_path_factory.mktemp("own-ui-shown")
     folder = base / "interface"
     shutil.copytree(EXAMPLE, folder)
     (folder / "login.html").write_text(LOGIN, encoding="utf-8")
+    (folder / "smallest.html").write_text(_smallest_page(), encoding="utf-8")
     with World(base, folder) as running:
         yield running
 
@@ -755,5 +763,67 @@ def test_the_example_signs_out_and_refuses_another_version(chromium, shown_world
         page.tab.locator("#banner", has_text="version 2").wait_for()
         assert page.tab.locator("#send").is_disabled()
         assert page.errors == []
+    finally:
+        page.context.close()
+
+
+def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
+    """The page in the example's README, taken out of it: it answers in the chat, one paragraph
+    per round holding the text once, and shows a turn that failed; it leaves out another chat and
+    what VAF says by itself, goes to the sign-in when the session has ended, says when there is no
+    connection, and does not talk to another version. The account is new: the server makes its
+    first chat, and Send works in it. MUTATIONS, in the README: append in `agent_message_update`;
+    leave `round` out of the key; send `text` instead of `content`; no look at `sessionId`, at
+    `turnId`, at the 401, at `authenticated` or at `protocolVersion`; no `catch` - red."""
+    page = Page(chromium, shown_world)
+    try:
+        tab = page.tab
+        page.context.clear_cookies()
+        page.context.add_cookies([{"name": "vaf_token", "value": shown_world.sign_in("bob"),
+                                   "url": shown_world.base}])
+        tab.goto(shown_world.base + "/smallest")
+
+        def _state(words):
+            tab.wait_for_function("w => document.getElementById('state')?.textContent === w", arg=words)
+
+        def _said(last):
+            tab.wait_for_function(
+                "last => [...document.querySelectorAll('#log p')].pop()?.textContent.trim() === last", arg=last)
+            return page.texts("#log p")
+        _state("Ready")
+        account = Client(shown_world, "bob")
+        assert [row["id"] for row in _of(account.frames, "session_list")[-1]["sessions"]] == [
+            tab.evaluate("chat")], "the account had a chat before"
+        account.close()
+        page.say("read it")
+        assert _said("Agent: Answer to: read it") == [
+            "You: read it", "Agent: <think>Look it up.</think>Let me read it.",
+            "Agent: Answer to: read it"]
+        page.say("and now")
+        assert len(_said("Agent: Answer to: and now")) == 5
+        page.say("nobody")
+        tab.wait_for_function("() => document.querySelectorAll('#log p').length === 7")
+        assert "the model is gone" in page.texts("#log p")[-1]
+        for other in ({"sessionId": "another"}, {"turnId": None}):
+            tab.evaluate("(other) => receive({type: 'agent_message_update', sessionId: chat, turnId: 't9',"
+                         " round: 1, content: 'not here', ...other})", other)
+        assert len(page.texts("#log p")) == 7
+        tab.evaluate("receive({type: 'auth_state', authenticated: false, protocolVersion: 1})")
+        _state("Not connected. Load the page again.")
+        assert tab.locator("button").is_disabled()
+        tab.route("**/api/auth/me", lambda route: route.abort())
+        tab.goto(shown_world.base + "/smallest")
+        _state("Not connected. Load the page again.")
+        tab.unroute("**/api/auth/me")
+        tab.route("**/api/auth/me", lambda route: route.fulfill(status=401, body="{}"))
+        tab.goto(shown_world.base + "/smallest")
+        tab.wait_for_url(re.compile(r"/(login)?$"))
+        tab.unroute("**/api/auth/me")
+        tab.add_init_script(
+            "const real = JSON.parse; JSON.parse = (text) => { const value = real(text);"
+            " if (value && value.type === 'auth_state') value.protocolVersion = 2; return value; };")
+        tab.goto(shown_world.base + "/smallest")
+        _state("This page needs an update.")
+        assert tab.locator("button").is_disabled() and page.errors == []
     finally:
         page.context.close()

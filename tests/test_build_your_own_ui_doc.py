@@ -238,6 +238,47 @@ def test_the_page_is_short_and_found_from_everywhere():
     assert "examples/own_web_ui" in _text()
 
 
+def _anchors(path: Path) -> set:
+    """The names GitHub gives the headings of a Markdown file."""
+    text = re.sub(r"(?ms)^```.*?^```", "", path.read_text(encoding="utf-8"))
+    return {re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+            for heading in re.findall(r"(?m)^#+ (.+)$", text)}
+
+
+def test_a_visitor_finds_the_way_to_an_interface_of_their_own():
+    """The README's section, the choice of a way, the example's own README and its picture are
+    there and lead to the page, and every link from them into a section meets a heading, which
+    scripts/check_doc_links.py does not look at. MUTATIONS: take the section out of the README;
+    delete the picture; `#the-rule` in ARCHITECTURE.md; lead the FAQ to another page - red."""
+    blob = "https://github.com/Veyllo-Labs/VAF/blob/main/"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = readme.split("\n### Bring your own interface\n")[1].split("\n---\n")[0]
+    ways = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    ways = ways.split("\n## How an interface connects\n")[1].split("\n---\n")[0]
+    faq = (ROOT / "docs" / "FAQ.md").read_text(encoding="utf-8")
+    faq = faq.split("**Can I use my own interface instead of VAF's?**\n")[1].split("\n\n")[0]
+    example = (APP.parent / "README.md").read_text(encoding="utf-8")
+    parts = [(ROOT / "README.md", section), (ROOT / "docs" / "ARCHITECTURE.md", ways),
+             (ROOT / "docs" / "FAQ.md", faq), (APP.parent / "README.md", example)]
+    into_a_section = 0
+    for source, text in parts:
+        assert re.search(r"\]\([^)\s]*BUILD_YOUR_OWN_UI\.md[)#]", text) and "own_web_ui" in text, text[:60]
+        for link in re.findall(r"\]\(([^)\s]+)\)", text):
+            base, target = (ROOT, link[len(blob):]) if link.startswith(blob) else (source.parent, link)
+            name, _, anchor = target.partition("#")
+            if target.startswith("http"):
+                continue
+            page = base / name if name else source      # `#section` alone: the same file
+            assert page.exists(), link
+            if anchor:
+                assert anchor in _anchors(page), link
+                into_a_section += 1
+    assert into_a_section >= 12, "the links are not read any more"
+    picture = ROOT / "docs" / "assets" / "own-web-ui.png"
+    assert picture.stat().st_size < 100_000
+    assert "/VAF/main/docs/assets/own-web-ui.png" in section and "docs/assets/own-web-ui.png" in example
+
+
 def test_no_document_lets_a_browser_in_without_a_sign_in():
     """A socket without a cookie is refused, also from this machine (vaf/harness/web_server.py,
     measured: HTTP 403 with Local Network off and on); only an expired token from this machine
@@ -297,9 +338,10 @@ def test_the_example_reads_and_sends_declared_fields_only():
 
 
 def test_the_example_stays_small_and_shows_text_only():
-    """MUTATIONS: `innerHTML` for the answer; a script from another server - red."""
+    """The page is three files; beside them lies only the README. MUTATIONS: `innerHTML` for the
+    answer; a script from another server; a fourth file - red."""
     folder = APP.parent
-    files = sorted(path.name for path in folder.iterdir())
+    files = sorted(path.name for path in folder.iterdir() if path.name != "README.md")
     assert files == ["app.js", "index.html", "style.css"], files
     texts = {name: (folder / name).read_text(encoding="utf-8") for name in files}
     assert len(texts["app.js"].splitlines()) <= 460

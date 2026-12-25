@@ -106,6 +106,56 @@ seams with an agent of its own (no service runs, or `--local`).
 
 ---
 
+## How an interface connects
+
+An interface of your own needs no change in VAF's code. There are three ways, and the first
+question is where your interface runs:
+
+| | A page in the browser | A Python application | Another process |
+|---|---|---|---|
+| Choose it when | people use VAF in a browser, on this machine or in your network | the agent is part of your program, without a server | your program is not in Python, or asks one question and waits for its answer |
+| How it connects | HTTP and one WebSocket, `/ws` | function calls and callbacks | `vaf prompt --output-format stream-json`, one JSON object per line on stdout |
+| VAF does | serves your folder, signs people in, runs the agent, keeps the chats and files, asks before a tool runs | runs the agent in your process, keeps the chats you save, asks through your callback | runs one turn and ends; a tool that needs a yes is refused, because nobody can answer |
+| You build | the page: HTML, CSS and JavaScript | the window, its threads, and the sign-in if several people use it | starting the process, reading its lines, showing them |
+| Contract | [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md) | [EMBEDDING.md](EMBEDDING.md#build-your-own-ui) | [OBSERVABILITY.md](OBSERVABILITY.md#vaf-prompt-scripting-and-subprocess-integration) |
+| Example | [own_web_ui](../examples/own_web_ui/README.md) | [14_own_ui.py](../examples/14_own_ui.py) | [03_stream_json_subprocess.py](../examples/03_stream_json_subprocess.py) |
+| Versioned by | `protocolVersion`, in the first message of every connection | the names in `vaf.__all__`, under the rules in [RELEASING.md](setup/RELEASING.md) | nothing yet: the lines carry no version number |
+
+**What a page gets from VAF.** Each of these is there before you write a line, and each can be checked:
+
+- A sign-in page with the second factor and the first setup. Your folder needs no
+  `login.html` where VAF's own interface is built (`vaf server ui show` says whose page is used).
+- The permission question. The agent waits on the server, and your page only shows the question and
+  sends the answer. Without an answer the tool does not run: after five minutes it is a no.
+- One chat history per account, stored by VAF. The terminal app of the same account lists the same chats.
+- The running turn once more after a lost connection: opening the chat again brings its stored
+  messages and then one message, `live_replay`, with what the turn did so far.
+- Files under `/api/file`, behind the same sign-in.
+
+The page owns everything that is seen: layout, colours, words, and which of the messages it uses.
+
+**Where to read what** in [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md):
+
+| You want to | Read |
+|---|---|
+| Show the agent's text as it streams | [The rules](BUILD_YOUR_OWN_UI.md#the-rules), "Text" and "The end" |
+| Show what tools do | [The rules](BUILD_YOUR_OWN_UI.md#the-rules), "Tools" |
+| Ask before a tool runs | [One conversation](BUILD_YOUR_OWN_UI.md#one-conversation), then "Questions" in [The rules](BUILD_YOUR_OWN_UI.md#the-rules) |
+| Stop a reply | `stop_generation` in [You send](BUILD_YOUR_OWN_UI.md#you-send) |
+| Come back after a lost connection | [The rules](BUILD_YOUR_OWN_UI.md#the-rules), "When the connection breaks" and "Loading a chat" |
+| Attach files | `files` of `chat` in [You send](BUILD_YOUR_OWN_UI.md#you-send) |
+| Make a sign-in page of your own | [If you want a sign-in page of your own](BUILD_YOUR_OWN_UI.md#if-you-want-a-sign-in-page-of-your-own) |
+| Work with a development server | [Working with a build tool](BUILD_YOUR_OWN_UI.md#working-with-a-build-tool) |
+
+**When VAF's messages change.** `protocolVersion` goes up only when a message or a field is removed, renamed
+or changes its meaning; a new one keeps it, so a page ignores what it does not know. The message
+types and the HTTP routes are recorded in
+[tests/fixtures/wire_contract/](../tests/fixtures/wire_contract/), and a test fails when one changes
+without a line in the changelog. The HTTP routes have no version number of their own yet. A program
+that is not a browser can use the same `/ws` with a token for programs (`vaf users token`).
+
+---
+
 ## Terminology (read this before arguing about words)
 
 - **Framework** - the foundation you build on: Layers 1 + 2 (engine + stable

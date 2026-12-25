@@ -60,6 +60,39 @@ heavy features are opt-in extras like `vaf[memory]` and `vaf[server]`.
 Developer guide: [docs/EMBEDDING.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/EMBEDDING.md) ·
 runnable examples: [examples/](https://github.com/Veyllo-Labs/VAF/tree/main/examples/)
 
+### Bring your own interface
+
+VAF's web interface is a folder of web files that talks to VAF's server. A folder of yours can take
+its place. VAF keeps the sign-in, the chats, the files and the question "may the agent run this
+tool?", and your page decides how they look.
+
+```text
+  VAF's web interface        your page        terminal app
+           |                     |                 |
+   HTTP and WebSocket   HTTP and WebSocket     WebSocket
+           |                     |                 |
+           +---------------------+-----------------+
+                                 |
+  VAF server: sign-in, chats, files, permission questions
+                                 |
+      agent: tools, memory, a local or a cloud model
+```
+
+With VAF [installed](#installation) and running (the example comes with a clone, not with the pip package):
+
+```bash
+vaf server ui set examples/own_web_ui   # or the folder with your own index.html
+vaf server ui show                      # the folder in use and the address
+vaf server ui reset                     # back to VAF's own interface
+```
+
+<img src="https://raw.githubusercontent.com/Veyllo-Labs/VAF/main/docs/assets/own-web-ui.png" width="720"
+     alt="The example interface: a chat list, a question, the card of a tool with its input and result, and the answer">
+
+The page above is [examples/own_web_ui](https://github.com/Veyllo-Labs/VAF/tree/main/examples/own_web_ui): HTML, CSS and JavaScript, no build step.
+The contract: [Build your own web interface](https://github.com/Veyllo-Labs/VAF/blob/main/docs/BUILD_YOUR_OWN_UI.md). No browser, or no server?
+[How an interface connects](https://github.com/Veyllo-Labs/VAF/blob/main/docs/ARCHITECTURE.md#how-an-interface-connects) compares the three ways.
+
 ---
 
 <p align="center">

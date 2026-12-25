@@ -149,6 +149,32 @@ def test_the_build_is_a_static_export_and_the_dev_server_relays_the_api():
     assert "start" not in package["scripts"], "`next start` cannot serve a static export"
 
 
+def test_the_dev_server_listens_on_this_machine_only():
+    """The development server relays /api to the backend, which takes what a relay on this
+    machine sends for this machine's own and asks no sign-in: on every address, `next dev`'s
+    default, it gave the account list to a device on the network (measured). So every script that
+    starts it names 127.0.0.1, nothing else in the repo starts it, and the documents that show how
+    to run it say why. MUTATIONS: take `-H 127.0.0.1` out of `dev` or `dev:insecure`; start
+    `next dev` in a shell script - red."""
+    scripts = json.loads((_REPO / "web" / "package.json").read_text(encoding="utf-8"))["scripts"]
+    starts = {name: run for name, run in scripts.items() if "next dev" in run}
+    assert {"dev", "dev:insecure"} <= set(starts)
+    for name, run in starts.items():
+        assert run.endswith("next dev -H 127.0.0.1"), (name, run)
+    tracked = subprocess.run(["git", "ls-files"], cwd=_REPO, capture_output=True, text=True)
+    if tracked.returncode != 0:
+        pytest.skip("not a git checkout")
+    lines = [(name, line.strip()) for name in tracked.stdout.splitlines()
+             if name.endswith((".sh", ".bat", ".cmd", ".ps1", ".yml", ".yaml", ".command"))
+             or "Dockerfile" in name
+             for line in (_REPO / name).read_text(encoding="utf-8", errors="replace").splitlines()
+             if re.search(r"next dev|npm run dev", line)]
+    assert lines == [("vaf.sh", 'NEXT_PIDS=$(pgrep -f "next dev" 2>/dev/null || true)')], lines
+    for name in ("docs/web-ui/WEB_UI.md", "web/README.md", "docs/BUILD_YOUR_OWN_UI.md"):
+        text = " ".join((_REPO / name).read_text(encoding="utf-8").split())
+        assert "on this machine only" in text or "on 127.0.0.1 only" in text, name
+
+
 def test_no_page_needs_a_server_at_runtime():
     """A static export has no request: a page that reads headers() or cookies(), or a route
     handler, fails the build or the request. The layout used to read headers() for the nonce

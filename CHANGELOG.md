@@ -788,6 +788,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- For developers of the web interface: its development server (`npm run dev` in `web/`) now listens
+  on 127.0.0.1 only. It listened on every address, and VAF takes what it passes on for this
+  machine's own, so while it ran, any device that could reach it read VAF's accounts and settings
+  without signing in. An installation that only runs VAF never starts it.
 - A letter you were typing when a confirmation opened in the terminal app could answer it. A key
   now counts only once the question has been on the screen for about a second without one; until
   then the row with the keys is dim.

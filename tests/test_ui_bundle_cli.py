@@ -74,9 +74,15 @@ def test_show_names_the_sign_in_page_in_use(tmp_path, monkeypatch):
     folder = make_bundle(tmp_path / "mine", login=False)
     assert "Sign-in" not in _ui("show").output
     assert _ui("set", str(folder)).exit_code == 0
-    assert "Sign-in: none (no login.html in the folder" in _ui("show").output
+    shown = _ui("show").output
+    assert "Sign-in: none, your pages are shown without one\n" in shown
+    assert "VAF builds it when it starts" in shown and "only its pages need" not in shown
+    monkeypatch.setattr(ui_bundle, "is_packaged_install", lambda: True)
+    assert "put a login.html into the folder" in _ui("show").output
+    monkeypatch.setattr(ui_bundle, "is_packaged_install", lambda: False)
     make_bundle(own)
     assert "Sign-in: VAF's own page" in _ui("show").output
+    assert "only its pages need a sign-in" in " ".join(_ui("show").output.split())
     (folder / "login.html").write_text("<html>mine</html>", encoding="utf-8")
     assert "Sign-in: your own page" in _ui("show").output
 

@@ -1573,7 +1573,8 @@ Targets:
   hard limit, stated in the tool description because no rewrite can remove it:
   the dev server must listen on `0.0.0.0` (`next dev -H 0.0.0.0`,
   `python -m http.server --bind 0.0.0.0`); a server bound to `127.0.0.1` is
-  invisible to any container. The mapping adds a NAME, not reachability - the
+  invisible to any container. Never VAF's own `web/` or another server that passes requests on to
+  VAF: whoever reaches such a server counts as this machine and needs no sign-in. The mapping adds a NAME, not reachability - the
   host's docker bridge address was always routable from the container.
 - **Public URLs** pass through unchanged.
 

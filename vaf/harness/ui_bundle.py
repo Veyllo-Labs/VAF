@@ -947,13 +947,14 @@ def _redirect(location: str, *, clear_cookie: bool = False):
     return response
 
 
-async def _gate(request, bundle: Bundle, page: Path, url_path: str, query: str):
+async def _gate(request, bundle: Bundle, url_path: str, query: str):
     """(the redirect a page answers with instead of itself, or None; clear the cookie).
     ``bundle`` is the folder the page is from."""
     if sign_in_root(bundle) is None:
         return None, False
-    root = Path(bundle.root).resolve()
-    is_login = page.name == "login.html" and page.parent == root
+    # By the requested path, not by the file it names: a login.html that is a link to another
+    # page of the folder resolves to that page, and `/login` would redirect to itself forever.
+    is_login = url_path.strip("/") in ("login", "login.html")
     valid, had_cookie = await _session_valid(request)
     stale = had_cookie and not valid
     if is_login:
@@ -1146,7 +1147,7 @@ async def serve(request):
 
     clear_cookie = False
     if is_html and status == 200:
-        redirect, clear_cookie = await _gate(request, bundle, page, url_path, query)
+        redirect, clear_cookie = await _gate(request, bundle, url_path, query)
         if redirect is not None:
             return redirect
 

@@ -1017,7 +1017,11 @@ def ui_show():
         # Said for a folder of one's own only: VAF's own interface always brings its page.
         sign_in = ui_bundle.sign_in_root(bundle)
         if sign_in is None:
-            _line("  Sign-in: none (no login.html in the folder, and VAF's own page is missing)")
+            _line("  Sign-in: none, your pages are shown without one")
+            if ui_bundle.is_packaged_install():
+                _line("           This package has no page of VAF's: put a login.html into the folder")
+            else:
+                _line("           VAF's own page is not built yet; VAF builds it when it starts")
         elif ui_bundle.lends_sign_in(bundle):
             _line("  Sign-in: VAF's own page (the folder has no login.html)")
         else:
@@ -1027,7 +1031,9 @@ def ui_show():
         UI.error(f"Your folder {bundle.configured} is not served: {bundle.refused}. VAF serves "
                  "its own instead; fix the folder or run `vaf server ui reset`.")
     if bundle.source == "custom":
-        UI.info(_PUBLIC_FILES_NOTE)
+        UI.info(_PUBLIC_FILES_NOTE if ui_bundle.sign_in_root(bundle) is not None else
+                "Everything in the folder is served to every client VAF admits. The chats still "
+                "need a sign-in. Keep nothing in it that is not part of the interface.")
     _line()
 
 

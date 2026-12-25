@@ -31,7 +31,10 @@ module.exports = (phase) => {
     // `next dev`, the development lane: the pages come from the dev server, the API, the
     // sounds and the sockets from a running VAF backend (VAF_DEV_BACKEND, default the plain
     // 8001). The backend admits this page's origin cross-origin only when it was started with
-    // VAF_WEB_UI_DEV_ORIGIN naming it (docs/web-ui/WEB_UI.md, Development).
+    // VAF_WEB_UI_DEV_ORIGIN naming it (docs/web-ui/WEB_UI.md, Development). To the backend all
+    // that these rewrites pass on comes from this machine, whose requests need no sign-in, so the
+    // server listens on 127.0.0.1 only (package.json, "dev"): on the network it would hand VAF to
+    // everybody who reaches it.
     const backend = (process.env.VAF_DEV_BACKEND || 'http://127.0.0.1:8001').replace(/\/+$/, '')
     return {
       ...shared,

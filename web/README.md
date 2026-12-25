@@ -35,7 +35,7 @@ npm ci
 npm run dev
 ```
 
-`next dev` relays `/api` and `/sounds` to `VAF_DEV_BACKEND` (default `http://127.0.0.1:8001`); the WebSocket goes to the backend's port directly. See [WEB_UI.md](../docs/web-ui/WEB_UI.md#development).
+`next dev` relays `/api` and `/sounds` to `VAF_DEV_BACKEND` (default `http://127.0.0.1:8001`); the WebSocket goes to the backend's port directly. It listens on this machine only, on purpose: what it relays counts as this machine's own and needs no sign-in, so never start it with `-H 0.0.0.0`. See [WEB_UI.md](../docs/web-ui/WEB_UI.md#development).
 
 ## Serving your own web interface
 

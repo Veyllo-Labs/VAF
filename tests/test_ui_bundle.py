@@ -251,6 +251,24 @@ def test_a_folder_with_its_own_sign_in_page_gets_nothing_of_vafs(lent):
         assert client.get(path).status_code == 404, path
 
 
+def test_a_sign_in_page_that_is_a_link_to_another_page_does_not_loop(lent, standing):
+    """One page that is both, `login.html` linked to `index.html`: signed out it is shown at
+    `/login` and nowhere else. MUTATION: decide by the file's own name - red (`/login` redirects
+    to `/login?next=%2Flogin` and so on)."""
+    _own, custom, client = lent
+    try:
+        os.symlink(custom / "index.html", custom / "login.html")
+    except (OSError, NotImplementedError):
+        pytest.skip("no symlinks on this machine")
+    for path in ("/login", "/login.html"):
+        page = client.get(path, follow_redirects=False)
+        assert page.status_code == 200 and "my interface" in page.text, path
+    for path in ("/", "/index", "/notes"):
+        assert client.get(path, follow_redirects=False).headers["location"].startswith("/login"), path
+    signed_in = client.get("/login", headers=_cookie(_token()), follow_redirects=False)
+    assert (signed_in.status_code, signed_in.headers["location"]) == (307, "/")
+
+
 def test_only_the_sign_in_page_and_its_files_are_lent(lent):
     """The folder's own file always wins, its own 404 page answers what neither has, and
     nothing else of VAF's folder is reachable. MUTATIONS: lend every missing path; ask VAF's

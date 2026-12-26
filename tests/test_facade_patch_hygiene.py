@@ -9,8 +9,9 @@ returns its attribute on every access, and nothing is stored in `vars(vaf)`. So
 `vaf.core.confirmation_store.answer_confirmation`, and a test that patches the store module
 is heard by every caller that imports through the facade.
 
-`monkeypatch.setattr(vaf, name, fake)` breaks that for the rest of the process. It reads the
-old value through `__getattr__` (the real function) and its undo WRITES that value into
+`monkeypatch.setattr(vaf, name, fake)` breaks that for the rest of the process (up to pytest
+9.1; 9.2 deletes a key that was absent, and requirements.txt allows both). It reads the old
+value through `__getattr__` (the real function) and its undo WRITES that value into
 `vars(vaf)` instead of deleting the key. From then on the facade serves a frozen copy, and a
 later test's patch of the core module is bypassed. Seen as a CI failure that only an order
 could produce: a live-view test patched `vaf.stop_session` and `vaf.answer_confirmation`, and
@@ -110,7 +111,8 @@ def test_the_scan_sees_each_shape(source, expected):
 
 
 def test_the_safe_spelling_leaves_the_facade_lazy():
-    """The reason for the rule, measured: setattr's undo caches the value, setitem's does not."""
+    """The reason for the rule, measured: before pytest 9.2 setattr's undo caches the value;
+    setitem's never does. MUTATION: patch the first half with setattr - red before 9.2."""
     import vaf
     # Light names only: reading `Agent` through __getattr__ would import the whole engine
     # (390 modules) into a process that may not have loaded it. Several candidates, so a
@@ -125,6 +127,6 @@ def test_the_safe_spelling_leaves_the_facade_lazy():
         assert name not in vars(vaf)
         mp.setattr(vaf, name, object(), raising=False)
         mp.undo()
-        assert name in vars(vaf)
+        assert (name in vars(vaf)) == (pytest.version_tuple < (9, 2))
     finally:
         vars(vaf).pop(name, None)

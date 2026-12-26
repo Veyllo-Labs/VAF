@@ -1179,7 +1179,7 @@ def test_the_code_editors_icon_font_is_served_as_a_font(client, bundle):
     assert answer.status_code == 200
     assert answer.headers["content-type"] == "font/ttf"
     assert answer.headers["content-encoding"] == "gzip"
-    assert answer.headers["vary"] == "Accept-Encoding"
+    assert _varies_by_encoding(answer)
     assert answer.content == font     # the client decoded it
 
     (media / "icons.ab12cd34.woff2").write_bytes(b"wOF2" + b"\x00" * 2000)
@@ -1190,13 +1190,21 @@ def test_the_code_editors_icon_font_is_served_as_a_font(client, bundle):
 
 # ── criterion 8: compression and caching ──────────────────────────────────────────
 
+def _varies_by_encoding(answer) -> bool:
+    """Whether the answer names the encoding as what it depends on. The CORS layer around the
+    bundle may add Origin (starlette 1.11 does on every answer); anything else in the header
+    would keep a cache from ever reusing the file."""
+    named = {name.strip().lower() for name in answer.headers.get("vary", "").split(",")}
+    return named - {"origin"} == {"accept-encoding"}
+
+
 def test_gzip_and_cache_headers(client, bundle):
     """MUTATIONS: drop Vary; drop the immutable rule for /_next/static - red."""
     raw = (bundle / "_next" / "static" / "chunks" / "main.js").read_bytes()
     r = client.get("/_next/static/chunks/main.js", headers={"Accept-Encoding": "gzip"})
     assert r.headers["content-encoding"] == "gzip"
     assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
-    assert r.headers["vary"] == "Accept-Encoding"
+    assert _varies_by_encoding(r)
     assert r.content == raw     # the client decoded it
     assert int(r.headers["content-length"]) <= 0.3 * len(raw)
     plain = client.get("/_next/static/chunks/main.js", headers={"Accept-Encoding": "identity"})
@@ -1559,7 +1567,7 @@ def test_the_validator_follows_the_folder_and_the_encoding(client, bundle, tmp_p
     assert zipped.headers["etag"] != plain.headers["etag"]
     again = client.get(path, headers={"Accept-Encoding": "gzip",
                                       "If-None-Match": zipped.headers["etag"]})
-    assert again.status_code == 304 and again.headers["vary"] == "Accept-Encoding"
+    assert again.status_code == 304 and _varies_by_encoding(again)
     assert client.get(path, headers={"Accept-Encoding": "identity",
                                      "If-None-Match": zipped.headers["etag"]}).status_code == 200
     other = tmp_path / "other"

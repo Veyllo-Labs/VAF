@@ -1,0 +1,560 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A coder run survives a dropped connection to its model, and says honestly when it cannot.
+
+One refused or reset connection used to end the whole run with "Error: VAF Server offline.",
+although no VAF server was involved, and that sentence was all the main agent got: it told
+the person nothing had been built while two finished files lay in the folder. A stream that
+broke off was retried, but its counter was reset by every 200, which a provider sends before
+it drops the same stream again, so that retry had no end.
+
+The rig drives the real run() through scripted answers: no network, no model, no real wait.
+"""
+import json
+import socket
+import ssl
+from types import SimpleNamespace
+
+import pytest
+import requests
+from urllib3.exceptions import (MaxRetryError, NewConnectionError, ProtocolError,
+                                ReadTimeoutError)
+
+import vaf.tools.coder as coder
+from vaf.core import agent_events
+from vaf.core.connection_failure import (ADDRESS, LOST, PROXY, SILENT, TLS,
+                                         connection_failure, error_chain)
+
+KEY = "sk-rig-0123456789abcdef"
+URL = "https://api.deepseek.com/v1/chat/completions"
+LOCAL_URL = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+class _Stop(BaseException):
+    """The rig's end: raised by the first request past the script."""
+
+
+def _refused(host="api.deepseek.com"):
+    cause = NewConnectionError(None, f"Failed to establish a new connection to {host}")
+    return requests.exceptions.ConnectionError(
+        MaxRetryError(None, f"/v1/chat/completions?key={KEY}", cause))
+
+
+def _broken_off():
+    return requests.exceptions.ChunkedEncodingError(
+        ProtocolError("Connection broken", ConnectionResetError(104, "reset by peer")))
+
+
+def _bad_certificate():
+    return requests.exceptions.SSLError(MaxRetryError(
+        None, "/v1", ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED]")))
+
+
+def _delta(finish=None, **delta):
+    return {"choices": [{"delta": delta, "finish_reason": finish}]}
+
+
+def _call(call_id, name, **arguments):
+    return _delta(tool_calls=[{"index": 0, "id": call_id,
+                               "function": {"name": name, "arguments": json.dumps(arguments)}}])
+
+
+def _sse(*chunks, done=True):
+    return ([("data: " + json.dumps(c)).encode() for c in chunks]
+            + ([b"data: [DONE]"] if done else []))
+
+
+PLAN = _sse(_call("c1", "set_todos", tasks=["Write style.css with the colours",
+                                            "Write script.js with the menu"]))
+WRITE = _sse(_call("c2", "write_file", path="style.css", content="body { color: black; }\n"))
+READ = _sse(_call("c3", "read_file", path="index.html"))
+
+
+def _dropping(*chunks, error=None):
+    """An answer that starts with a 200 and breaks off after ``chunks``."""
+    return (_sse(*chunks, done=False), error or _broken_off())
+
+
+@pytest.fixture
+def rig(monkeypatch, tmp_path):
+    for var in ("VAF_USER_SCOPE_ID", "VAF_USER_ROLE", "VAF_SESSION_ID", "VAF_PARENT_CWD",
+                "VAF_IN_WORKFLOW_TERMINAL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+    monkeypatch.setenv("VAF_PROVIDER", "deepseek")
+    monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", "1")
+    import vaf.core.subagent_debug as subagent_debug
+    monkeypatch.setattr(subagent_debug, "get_debug_root_dir", lambda: tmp_path / "debug")
+    from vaf.core.config import Config
+    monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, *_a, **_k: KEY))
+
+    rec = SimpleNamespace(events=[], requests=[], waits=[], timeouts=[], script=[], opened=[],
+                          url=URL, stop_in_wait=False, stopped=False, documents=0)
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: rec.events.append(e.data) if e.type == "coder_output" else None,))
+
+    def _get(url, *_a, **_k):
+        if url == "http://127.0.0.1:8080/health":
+            return SimpleNamespace(status_code=200)
+        if url == "http://127.0.0.1:8080/v1/models":
+            return SimpleNamespace(status_code=200, json=lambda: {"data": [{"id": "rig-model"}]})
+        raise AssertionError(f"unexpected request to {url}")
+
+    def _post(url, *_a, **k):
+        assert url == rec.url, f"unexpected request to {url}"
+        rec.requests.append(json.loads(json.dumps(k.get("json"))))
+        rec.timeouts.append(k.get("timeout"))
+        if not rec.script:
+            raise _Stop()
+        step = rec.script.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        if isinstance(step, int):
+            return SimpleNamespace(status_code=step, text=f"no for {KEY}", headers={},
+                                   json=lambda: {"error": "no"})
+        lines, error = step if isinstance(step, tuple) else (step, None)
+
+        def _lines():
+            yield from lines
+            if error is not None:
+                raise error
+        return SimpleNamespace(status_code=200, text="", headers={}, iter_lines=_lines)
+
+    def _no_server(*_a, **_k):
+        raise AssertionError("a model server start was attempted")
+
+    monkeypatch.setattr(coder.requests, "get", _get)
+    monkeypatch.setattr(coder.requests, "post", _post)
+    import vaf.core.backend as backend
+    monkeypatch.setattr(backend.ServerManager, "start_server", _no_server)
+    monkeypatch.setattr(backend.ServerManager, "ensure_server_exists", _no_server)
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "open_path", lambda p: rec.opened.append(p) or False)
+
+    def _document(self, *_a, **_k):
+        rec.documents += 1
+        return ""
+    monkeypatch.setattr(coder.CodingAgentTool, "_run_document_phase", _document)
+
+    def _wait(seconds, stopped):
+        rec.waits.append(seconds)
+        rec.stopped = rec.stop_in_wait
+        return stopped()
+    monkeypatch.setattr(coder, "_wait_unless_stopped", _wait)
+    from vaf.core.task_queue import TaskQueue
+    monkeypatch.setattr(TaskQueue, "should_stop", lambda self, _sid: rec.stopped)
+
+    rec.project = tmp_path / "proj"
+    rec.project.mkdir()
+    (rec.project / "index.html").write_text("<p>hi</p>\n", encoding="utf-8")   # edit mode
+
+    def run(*script, session="rig-chat", **kwargs):
+        import contextvars
+        from vaf.core.subagent_ipc import set_current_session_id
+        rec.script = list(script)
+
+        def go():
+            set_current_session_id(session)
+            return coder.CodingAgentTool().run(
+                task="Add a style and a menu to index.html", project_path=str(rec.project),
+                **kwargs)
+        return contextvars.copy_context().run(go)
+
+    rec.run = run
+    rec.kinds = lambda kind: [e for e in rec.events if e.get("kind") == kind]
+    return rec
+
+
+def _roles(request):
+    return [(m["role"], (m.get("content") or "")[:80]) for m in request["messages"]]
+
+
+# ── 1. Survived ───────────────────────────────────────────────────────────────────────────
+
+def test_a_refused_connect_is_tried_again_with_the_same_request(rig):
+    """MUTATION: drop the `continue` lane (`_wait = None`) - red. MUTATION: append any message
+    to `history` before the retry - red (the two requests differ)."""
+    with pytest.raises(_Stop):
+        rig.run(_refused(), PLAN)
+    assert rig.waits == [3.0]
+    assert len(rig.requests) == 3
+    assert rig.requests[0] == rig.requests[1]
+    # The connect is bounded; the read keeps its five minutes.
+    assert rig.timeouts[0] == (20.0, 300)
+
+
+def test_the_wait_is_shown_in_plain_words(rig):
+    """MUTATION: drop the set_action or the line - red. MUTATION: quote the exception - red."""
+    with pytest.raises(_Stop):
+        rig.run(_refused(), PLAN)
+    actions = [e["action"] for e in rig.kinds("action")]
+    assert "No connection to DeepSeek - next try in 3s (1 of 4)" in actions
+    said = [e["line"] for e in rig.kinds("line") if "was lost" in e["line"]]
+    assert len(said) == 1 and "Trying again in 3s" in said[0]
+    assert KEY not in json.dumps(rig.events)
+
+
+def test_a_stream_that_breaks_off_leaves_nothing_behind(rig):
+    """Half of a write_file call arrived: no file, no message, and the same request again.
+    MUTATION: append `msg` or a note to the history in the except branch - red. MUTATION: drop
+    the emptied partial line at the drop - red."""
+    half = _delta(tool_calls=[{"index": 0, "id": "c2", "function": {
+        "name": "write_file", "arguments": '{"path": "style.css", "content": "body {'}}])
+    with pytest.raises(_Stop):
+        rig.run(PLAN, _dropping(_delta(content="I will wri"), half), WRITE)
+    assert len(rig.requests) == 4
+    assert rig.requests[1] == rig.requests[2]
+    after = _roles(rig.requests[3])
+    assert not any("I will wri" in text for _role, text in after)
+    assert sum(role == "tool" for role, _t in after) == 1, after
+    assert (rig.project / "style.css").read_text(encoding="utf-8") == "body { color: black; }\n"
+    # The half line does not stay on the screen while the run waits: it is emptied before the
+    # wait is announced.
+    shown = [e.get("text", e.get("action", "")) for e in rig.events
+             if e.get("kind") in ("partial", "action")]
+    half_line = shown.index("I will wri")
+    announced = next(i for i, text in enumerate(shown) if text.startswith("No connection to"))
+    assert "" in shown[half_line:announced]
+
+
+def test_the_waits_grow_and_the_count_starts_again_after_an_answer(rig):
+    """MUTATION: drop the reset after a whole answer - red (the third outage gets 24 s and
+    then the end)."""
+    with pytest.raises(_Stop):
+        rig.run(_refused(), _refused(), _refused(), PLAN,
+                _broken_off(), _refused(), WRITE,
+                _refused(), READ)
+    assert rig.waits == [3.0, 6.0, 12.0, 3.0, 6.0, 3.0]
+
+
+def test_a_stream_that_always_breaks_off_comes_to_an_end(rig):
+    """Every try gets its 200 first. MUTATION: reset the count at the 200 - red (it asks
+    until the script runs out)."""
+    out = rig.run(PLAN, *[_dropping(_delta(content="Let me"))] * 9)
+    assert rig.waits == [3.0, 6.0, 12.0, 24.0]
+    assert len(rig.requests) == 6
+    assert out.startswith("Error: DeepSeek could not be reached: the connection failed 5 times")
+
+
+def test_a_drop_after_a_long_stream_is_not_taken_for_an_idle_model(rig, monkeypatch):
+    """The idle watchdog counts from the last answer, and a stream may take minutes.
+    MUTATION: drop `loop.record_activity()` before the retry - red."""
+    loops = []
+    real = coder.AgenticLoop.__init__
+
+    def _init(self, *a, **k):
+        real(self, *a, **k)
+        loops.append(self)
+    monkeypatch.setattr(coder.AgenticLoop, "__init__", _init)
+    error = _broken_off()
+
+    def _slow_lines():
+        loops[0].last_activity -= 400
+        yield from _sse(_delta(content="x"), done=False)
+        raise error
+    post = coder.requests.post
+
+    def _post(url, *a, **k):
+        answer = post(url, *a, **k)
+        if len(rig.requests) == 2:
+            answer.iter_lines = _slow_lines
+        return answer
+    monkeypatch.setattr(coder.requests, "post", _post)
+    with pytest.raises(_Stop):
+        rig.run(PLAN, READ, WRITE)
+    assert len(rig.requests) == 4
+
+
+def test_a_failed_try_is_no_loop_of_the_task(rig):
+    """A task may take 15 loops before it counts as stuck; an outage must not use them up.
+    MUTATION: drop `loop.loop_count -= 1` - red."""
+    with pytest.raises(_Stop):
+        rig.run(_refused(), _refused(), PLAN)
+    sent = [e["line"] for e in rig.kinds("line") if "Sending LLM request" in e["line"]]
+    assert [line.split("(Loop ")[1].split(",")[0] for line in sent] == ["1", "1", "1", "2"]
+
+
+def test_a_drop_after_the_finish_reason_ends_the_answer(rig):
+    """The reply was cut at the length limit, so the run saved the partial file and told the
+    model; then the connection broke before [DONE]. Asked again, both would happen twice.
+    MUTATION: re-raise in `_stream_lines` without asking `answer_complete` - red."""
+    cut = _delta(tool_calls=[{"index": 0, "id": "c2", "function": {
+        "name": "write_file",
+        "arguments": '{"path": "style.css", "content": "' + "a{} " * 40}}])
+    with pytest.raises(_Stop):
+        rig.run(PLAN, _dropping(cut, _delta(finish="length")), READ)
+    assert rig.waits == []
+    notes = [t for _r, t in _roles(rig.requests[2]) if "RESPONSE TRUNCATED" in t]
+    assert len(notes) == 1, _roles(rig.requests[2])
+
+
+# ── 2. Given up ───────────────────────────────────────────────────────────────────────────
+
+def test_the_end_names_the_provider_the_files_and_the_open_tasks(rig):
+    """MUTATION: return the bare report instead of `_unfinished(...)` - red. MUTATION: quote
+    the exception in `_model_failure_report` - red (the key in the address)."""
+    from vaf.core.context import tool_result_is_error
+    from vaf.workflows.engine import _step_failure_reason
+    out = rig.run(PLAN, WRITE, *[_refused()] * 5)
+    assert rig.waits == [3.0, 6.0, 12.0, 24.0]
+    assert out.startswith(
+        "Error: DeepSeek could not be reached: the connection failed 5 times in a row. "
+        "The job is not finished, but 1 file was written and kept.\n")
+    assert "style.css" in out and str(rig.project) in out
+    assert "0/2 tasks completed" in out
+    assert "- Write style.css with the colours" in out and "- Write script.js with the menu" in out
+    assert "resume=true" in out
+    assert "offline" not in out.lower() and KEY not in out and "MaxRetryError" not in out
+    # Every lane still reads it as a failed call, and a workflow's 200 characters say it all.
+    assert tool_result_is_error(out) and tool_result_is_error(out, content_carrying=True)
+    assert "1 file was written" in _step_failure_reason(out)
+    # A workflow would start the coder again at once on these words (Agent._try_workflow).
+    assert "Task Partially Complete" not in out
+
+
+def test_giving_up_leaves_the_folder_and_the_plan_as_they_are(rig):
+    """No commit, no README, no folder opened: the work stays uncommitted and the plan can be
+    continued. MUTATION: leave through the common end (`break`) - red."""
+    from vaf.core.git_runner import run_project_git
+    from vaf.tools.coder import TaskManager
+    rig.run(PLAN, WRITE, *[_refused()] * 5)
+    status = run_project_git(["status", "--porcelain"], cwd=str(rig.project),
+                             expect_folder=str(rig.project)).stdout
+    assert "?? style.css" in status
+    assert rig.documents == 0 and rig.opened == []
+    assert TaskManager.stored_unfinished_plan(str(rig.project))
+
+
+def test_nothing_written_is_said_too(rig):
+    """The person's own index.html and the plan store under .vaf are no files of the run.
+    MUTATION: list `_rescue_edited_outcome(...)` instead of the recorded files - red."""
+    out = rig.run(*[_refused()] * 5)
+    assert out.startswith("Error: DeepSeek could not be reached")
+    assert "wrote no file in this run." in out and "kept" not in out
+    assert "index.html" not in out and "tasks.json" not in out
+    assert "resume=true" in out
+
+
+def test_a_swallowed_connect_ends_within_the_time_budget(rig, monkeypatch):
+    """A network that swallows every packet costs the connect timeout per try.
+    MUTATION: do not count the failed connects (`_spent +=`) - red (four waits)."""
+    now = [1000.0]
+    clock = SimpleNamespace(**{n: getattr(coder.time, n) for n in dir(coder.time)
+                               if not n.startswith("_")})
+    clock.monotonic = lambda: now[0]
+    monkeypatch.setattr(coder, "time", clock)
+    post = coder.requests.post
+
+    def _slow(url, *a, **k):
+        now[0] += 20.0
+        return post(url, *a, **k)
+    monkeypatch.setattr(coder.requests, "post", _slow)
+    out = rig.run(*[requests.exceptions.ConnectTimeout("timed out")] * 9)
+    assert rig.waits == [3.0, 6.0, 12.0]
+    assert "the connection failed 4 times in a row" in out
+
+
+@pytest.mark.parametrize("error, said", [
+    (_bad_certificate(), "the certificate or the TLS settings were refused"),
+    (requests.exceptions.ProxyError("Tunnel connection failed: 407 user:secret@proxy"),
+     "the configured proxy did not pass the request on"),
+    (requests.exceptions.InvalidURL(f"no host in https://?key={KEY}"),
+     "The address set for DeepSeek is not valid"),
+    (requests.exceptions.ReadTimeout("read timeout=300"), "sent nothing for 300 seconds"),
+], ids=["certificate", "proxy", "address", "silence"])
+def test_what_waiting_cannot_cure_is_not_tried_again(rig, error, said):
+    """MUTATION: retry on every requests ConnectionError - red (certificate and proxy).
+    MUTATION: put 180 back into the silence text - red."""
+    out = rig.run(PLAN, WRITE, error)
+    assert rig.waits == [] and len(rig.requests) == 3
+    assert out.startswith("Error: ") and said in out
+    assert "1 file was written" in out and "style.css" in out
+    assert KEY not in out and "secret" not in out
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 503])
+def test_an_answer_that_refuses_is_not_tried_again_and_names_the_files(rig, status):
+    """MUTATION: return the bare status text - red."""
+    out = rig.run(PLAN, WRITE, status)
+    assert rig.waits == [] and len(rig.requests) == 3
+    assert out.startswith(f"Error: Server {status} - ") and KEY not in out
+    assert "1 file was written" in out and "style.css" in out
+
+
+def test_silence_in_the_middle_of_a_stream_is_silence(rig):
+    """requests raises a ConnectionError for it, not a Timeout.
+    MUTATION: drop the ReadTimeoutError check of `connection_failure` - red."""
+    quiet = requests.exceptions.ConnectionError(ReadTimeoutError(None, None, "Read timed out."))
+    out = rig.run(PLAN, _dropping(_delta(content="Let"), error=quiet))
+    assert rig.waits == []
+    assert out.startswith("Error: DeepSeek sent nothing for 300 seconds")
+
+
+def test_an_error_of_another_kind_is_not_called_a_connection(rig):
+    out = rig.run(PLAN, _dropping(_delta(content="x"), error=KeyError(KEY)))
+    assert rig.waits == []
+    assert out.startswith("Error: The answer of DeepSeek could not be processed (KeyError")
+    assert KEY not in out
+
+
+# ── 3. Stop ───────────────────────────────────────────────────────────────────────────────
+
+def test_a_stop_during_the_wait_ends_the_run_without_another_request(rig):
+    """MUTATION: ask the model for the README after such a stop - red. MUTATION: drop the
+    stop check at the loop's start - red (another request)."""
+    rig.stop_in_wait = True
+    out = rig.run(PLAN, _refused(), READ)
+    assert len(rig.requests) == 2 and rig.waits == [3.0]
+    assert rig.documents == 0
+    assert not out.startswith("Error:")
+
+
+def test_the_wait_asks_for_a_stop_four_times_a_second():
+    """MUTATION: sleep the whole wait at once - red."""
+    now, slept = [0.0], []
+
+    def _sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    def _wait(seconds, stopped):
+        return coder._wait_unless_stopped(seconds, stopped, sleep=_sleep, clock=lambda: now[0])
+    assert _wait(24.0, lambda: now[0] >= 1.0) is True
+    assert now[0] == 1.0 and max(slept) <= 0.25
+    now[0] = 0.0
+    assert _wait(3.0, lambda: False) is False
+    assert now[0] == 3.0
+    slept.clear()
+    assert _wait(3.0, lambda: True) is True and slept == []
+
+
+# ── 4. The local server ───────────────────────────────────────────────────────────────────
+
+def test_a_local_server_that_is_gone_is_said_at_once(rig, monkeypatch):
+    """No wait, no server start. MUTATION: drop the `_is_api_mode or stream_response` half of
+    the condition - red."""
+    monkeypatch.setenv("VAF_PROVIDER", "local")
+    rig.url = LOCAL_URL
+    out = rig.run(PLAN, WRITE, _refused("127.0.0.1"))
+    assert rig.waits == [] and rig.timeouts[0] == 300
+    assert out.startswith("Error: The local model server (port 8080) cannot be reached.")
+    assert "1 file was written" in out and "offline" not in out.lower()
+
+
+def test_a_local_stream_that_breaks_off_is_tried_again(rig, monkeypatch):
+    monkeypatch.setenv("VAF_PROVIDER", "local")
+    rig.url = LOCAL_URL
+    out = rig.run(PLAN, _dropping(_delta(content="Let")), _refused("127.0.0.1"))
+    assert rig.waits == [3.0]
+    assert out.startswith("Error: The local model server (port 8080) cannot be reached.")
+
+
+# ── 5. The kinds ──────────────────────────────────────────────────────────────────────────
+
+def _caused(outer, cause):
+    outer.__cause__ = cause
+    return outer
+
+
+@pytest.mark.parametrize("error, kind", [
+    (_refused(), LOST),
+    (_broken_off(), LOST),
+    (requests.exceptions.ConnectTimeout("t"), LOST),
+    (requests.exceptions.ConnectionError(MaxRetryError(None, "/", NewConnectionError(
+        None, "resolve"))), LOST),
+    (ConnectionResetError(104, "reset"), LOST),
+    (requests.exceptions.SSLError(ssl.SSLEOFError(8, "EOF occurred")), LOST),
+    (requests.exceptions.SSLError(ssl.SSLError(1, "[SSL: UNEXPECTED_EOF_WHILE_READING]")), LOST),
+    (_caused(requests.exceptions.ConnectionError("x"), socket.gaierror(-3, "try again")), LOST),
+    (_bad_certificate(), TLS),
+    (requests.exceptions.SSLError("wrong version number"), TLS),
+    (requests.exceptions.ProxyError(MaxRetryError(None, "/", OSError("407"))), PROXY),
+    (requests.exceptions.InvalidURL("x"), ADDRESS),
+    (requests.exceptions.MissingSchema("x"), ADDRESS),
+    (requests.exceptions.ReadTimeout("x"), SILENT),
+    (requests.exceptions.ConnectionError(ReadTimeoutError(None, None, "x")), SILENT),
+    (requests.exceptions.JSONDecodeError("x", "doc", 0), ""),
+    (requests.exceptions.ContentDecodingError("x"), ""),
+    (KeyError("ConnectionResetError"), ""),
+    (RuntimeError("Connection reset"), ""),
+])
+def test_the_kind_is_read_from_the_exception_not_from_its_words(error, kind):
+    """MUTATION: answer LOST for every SSLError - red; TLS for every SSLError - red."""
+    assert connection_failure(error) == kind
+
+
+@pytest.fixture
+def one_answer():
+    """A loopback server that reads one request and answers it with the given bytes, then
+    closes, or first keeps quiet for ``hold`` seconds."""
+    import threading
+    listeners, threads = [], []
+
+    def serve(answer=b"", hold=0.0):
+        listener = socket.create_server(("127.0.0.1", 0))
+        listener.settimeout(10)
+        listeners.append(listener)
+
+        def go():
+            try:
+                conn, _peer = listener.accept()
+                with conn:
+                    conn.settimeout(10)
+                    conn.recv(65536)
+                    if answer:
+                        conn.sendall(answer)
+                    done.wait(hold)
+            except OSError:
+                pass
+        thread = threading.Thread(target=go, daemon=True)
+        threads.append(thread)
+        thread.start()
+        return f"127.0.0.1:{listener.getsockname()[1]}"
+    done = threading.Event()
+    yield serve
+    done.set()
+    for listener in listeners:
+        listener.close()
+    for thread in threads:
+        thread.join(5)
+
+
+_CHUNKED = (b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n")
+
+
+def test_the_kinds_of_real_connections(one_answer):
+    """What requests really raises, on loopback: the hand-built exceptions above stand for
+    these. MUTATION: drop ChunkedEncodingError from `connection_failure` - red."""
+    session = requests.Session()
+    session.trust_env = False            # no proxy from the environment
+
+    def kind(url, timeout=5):
+        with pytest.raises(requests.exceptions.RequestException) as failed:
+            list(session.post(url, json={}, timeout=timeout, stream=True).iter_lines())
+        return connection_failure(failed.value)
+
+    with socket.create_server(("127.0.0.1", 0)) as probe:
+        closed = probe.getsockname()[1]
+    assert kind(f"http://127.0.0.1:{closed}/v1") == LOST
+    assert kind(f"http://{one_answer()}/v1") == LOST                    # closed, no answer
+    cut = _CHUNKED + b"8\r\ndata: {}\r\n"
+    assert kind(f"http://{one_answer(cut)}/v1") == LOST                 # cut in the stream
+    assert kind(f"http://{one_answer(cut, hold=30)}/v1", timeout=0.3) == SILENT
+    assert kind(f"http://{one_answer(hold=30)}/v1", timeout=0.3) == SILENT
+    plain = b"HTTP/1.1 400 Bad Request\r\n\r\n"
+    assert kind(f"https://{one_answer(plain)}/v1") == TLS               # no TLS on that port
+    assert kind("https://") == ADDRESS
+
+
+def test_a_destination_the_policy_refuses_is_not_waited_for():
+    from vaf.network.egress import EgressRefused
+    assert connection_failure(EgressRefused("not allowed")) == ADDRESS
+
+
+def test_the_chain_ends_on_a_circle_and_ignores_text():
+    a, b = ValueError("a"), ValueError("b")
+    a.__cause__, b.__context__ = b, a
+    a.reason = "a text"
+    assert error_chain(a) == [a, b]

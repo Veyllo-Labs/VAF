@@ -695,13 +695,14 @@ def test_the_plan_store_prints_its_errors_without_escape_sequences(tmp_path, mon
 # ── 6. No display sleeps ─────────────────────────────────────────────────────────────────
 
 def test_the_run_waits_only_for_the_provider():
-    """The waits left are the pause before retrying after a context compression, the
-    rate-limit wait and the pause before reconnecting a lost stream.
+    """The waits left are the pause before retrying after a context compression and the
+    rate-limit wait; the wait before reconnecting asks for a stop meanwhile
+    (`_wait_unless_stopped`, tests/test_coder_connection_loss.py).
     MUTATION: put back `time.sleep(0.1)` after "Sending LLM request" - red."""
     calls = sorted((n for n in ast.walk(_run_node())
                     if isinstance(n, ast.Call) and ast.unparse(n.func) == "time.sleep"),
                    key=lambda n: n.lineno)
-    assert [ast.unparse(n.args[0]) for n in calls] == ["1", "_wait", "5"]
+    assert [ast.unparse(n.args[0]) for n in calls] == ["1", "_wait"]
 
 
 def test_the_wrapper_keeps_the_source_readers_working():

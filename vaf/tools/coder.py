@@ -295,6 +295,19 @@ _ORIENT_FRESH = "## EXISTING PROJECT ORIENTATION\nFresh project - no existing fi
 # a fourth attempt sends the same request again and can only repeat the failure.
 _MAX_COMPRESSION_LEVELS = 3
 
+# A lost connection to the model (vaf/core/connection_failure.py) is waited out this often in
+# a row, each wait longer than the last, 45 seconds together: a router that reconnects or a
+# provider that restarts a node is back within that. Not api_retry_attempts, whose two short
+# waits (1 s, 2 s) suit a chat turn that a person sends again; here the next try is a run of
+# many minutes that would be lost.
+_RECONNECT_WAITS = (3.0, 6.0, 12.0, 24.0)
+# The waits plus the time spent on connects that got no answer: a network that swallows
+# every packet costs the whole connect timeout per try, and the count alone would then be
+# minutes of standing still.
+_RECONNECT_BUDGET = 90.0
+# How long a model request may stay silent, in seconds.
+_LLM_READ_TIMEOUT = 300
+
 
 def _project_walk(base_dir: str, **how):
     """`walk_allowed` over a coder project, for what VAF itself looks at in one: nothing a file
@@ -765,6 +778,67 @@ def coder_rate_limit_wait(gate, parsed_wait: Optional[float], cap: float) -> flo
         if held > 0:
             return held
     return min((2.0 if parsed_wait is None else parsed_wait) + 0.25, cap)
+
+
+def _reconnect_wait(losses: int, spent: float) -> Optional[float]:
+    """Seconds to wait before the next try, or None when this outage is given up: ``losses``
+    tries were waited out in a row already, ``spent`` seconds went into it so far."""
+    if losses >= len(_RECONNECT_WAITS):
+        return None
+    wait = _RECONNECT_WAITS[losses]
+    return wait if spent + wait <= _RECONNECT_BUDGET else None
+
+
+def _wait_unless_stopped(seconds: float, stopped, *, sleep=time.sleep,
+                         clock=time.monotonic) -> bool:
+    """Wait ``seconds``, asking ``stopped()`` four times a second. True when it said stop."""
+    end = clock() + seconds
+    while True:
+        if stopped():
+            return True
+        left = end - clock()
+        if left <= 0:
+            return False
+        sleep(min(0.25, left))
+
+
+def _stream_lines(response, answer_complete):
+    """The lines of a streamed answer. A connection that breaks off after the model finished
+    (``answer_complete()``: its finish_reason was read) ends the stream like ``[DONE]``: only
+    the usage figures were still to come, and the run has acted on that finish already (a
+    reply cut at the length limit saved its partial file), so the request must not go again."""
+    from vaf.core.connection_failure import connection_failure
+    try:
+        yield from response.iter_lines()
+    except Exception as e:
+        if not (answer_complete() and connection_failure(e)):
+            raise
+        yield b"data: [DONE]"
+
+
+def _model_failure_report(who: str, kind: str, losses: int, local: bool) -> str:
+    """Why the model could not be asked, for a person and for the main agent. ``who`` is the
+    provider's label. The exception is never quoted: its text can carry an address with a
+    key or a proxy's password in it."""
+    from vaf.core import connection_failure as cf
+    if kind == cf.SILENT:
+        return (f"Error: {who[0].upper()}{who[1:]} sent nothing for {_LLM_READ_TIMEOUT} "
+                "seconds, so the request was given up.")
+    if kind == cf.TLS:
+        return (f"Error: There is no secure connection to {who}: the certificate or the TLS "
+                "settings were refused. Waiting does not cure this; check this computer's "
+                "clock and any proxy or virus scanner in between.")
+    if kind == cf.PROXY:
+        return (f"Error: {who[0].upper()}{who[1:]} could not be reached: the configured proxy "
+                "did not pass the request on. Check the proxy settings.")
+    if kind == cf.ADDRESS:
+        return f"Error: The address set for {who} is not valid, so nothing was sent."
+    if local:
+        return ("Error: The local model server (port 8080) cannot be reached. Start it, then "
+                "continue.")
+    times = f"{losses + 1} times in a row" if losses else "once"
+    return (f"Error: {who[0].upper()}{who[1:]} could not be reached: the connection failed "
+            f"{times}.")
 
 
 def _coder_deepseek_auto_model(in_workflow: bool, subagent_model: Optional[str]) -> str:
@@ -2936,6 +3010,56 @@ def _resume_requested(value) -> bool:
 _INSTRUCTIONS_MAX_CHARS = 24_000
 
 
+def _plan_status(task_mgr, continuation: str = "") -> str:
+    """The plan's section of an answer: how many tasks are done, which failed, which are
+    open, and with open or failed ones the call that continues it. "" without a plan."""
+    if not (task_mgr and task_mgr.todos):
+        return ""
+    todos = task_mgr.todos
+    completed = len([t for t in todos if t["status"] == "completed"])
+    failed = task_mgr.failed_tasks()
+    remaining = [t["task"] for t in todos if t["status"] not in ("completed", "failed")]
+    text = f"\n\n**📋 Task Status**: {completed}/{len(todos)} tasks completed"
+    if failed:
+        text += f"\n**❌ Failed tasks ({len(failed)})** (goal verification failed after retries):\n"
+        text += "\n".join(
+            f"- {t['task']}: {(t.get('result') or 'failed')[:120]}" for t in failed[:5]
+        )
+    if remaining:
+        text += f"\n**⚠️ Remaining tasks ({len(remaining)})**:\n" + "\n".join(f"- {t}" for t in remaining[:5])
+        if len(remaining) > 5:
+            text += f"\n- ... and {len(remaining) - 5} more"
+    if (failed or remaining) and continuation:
+        text += f"\n\n**💡 To complete all tasks, continue with:**\n`{continuation}`"
+    return text
+
+
+def _unfinished_outcome(report: str, files: list, base_dir: str, task_mgr,
+                        continuation: str = "") -> str:
+    """The answer of a run that ended because the model could not be asked any further.
+
+    ``report`` opens it, and it opens with "Error:", which every lane reads as a failed call
+    (``vaf.core.context``). The first line also says that the job is unfinished and how much
+    exists, because a workflow shows only the first 200 characters of a failed step. The bare
+    error alone made the main agent say that nothing had been built while the files lay in
+    the folder. Nothing is committed and no README is written here: the work stays in the
+    folder as the last call left it, and ``continuation`` goes on from there."""
+    written = [f for f in dict.fromkeys(files)
+               if os.path.exists(f if os.path.isabs(f) else os.path.join(base_dir, f))]
+    if written:
+        count = "1 file was" if len(written) == 1 else f"{len(written)} files were"
+        said = f"The job is not finished, but {count} written and kept."
+        listed = (f"**📄 Files written in this run ({len(written)})**:\n"
+                  f"{_format_file_links(written, base_dir)}")
+    else:
+        said = "The job is not finished."
+        listed = "The coder's file tools wrote no file in this run."
+    plan = _plan_status(task_mgr, continuation)
+    if continuation and continuation not in plan:
+        plan += f"\n\n**💡 To continue:**\n`{continuation}`"
+    return f"{report} {said}\n\n**Full Path**: `{base_dir}`\n{listed}{plan}"
+
+
 def _bounded_instructions(text: str) -> str:
     """A task's stored instructions as they go into its context: cut at
     `_INSTRUCTIONS_MAX_CHARS`, with the cut said, so a planted file cannot fill the window."""
@@ -4081,6 +4205,13 @@ Thumbs.db
             _llm_model = None  # fetched from /v1/models below
             _llm_chat_url = "http://127.0.0.1:8080/v1/chat/completions"
             _llm_models_url = "http://127.0.0.1:8080/v1/models"
+        from vaf.core.provider_registry import provider_label
+        _llm_name = provider_label(_provider) if _is_api_mode else "the local model server"
+        # The connect is bounded like the SDK lane's: a network that swallows packets would
+        # otherwise hold every try for the whole read timeout.
+        _request_timeout = (
+            (float(Config.get("api_timeout_connect", 20.0) or 20.0), _LLM_READ_TIMEOUT)
+            if _is_api_mode else _LLM_READ_TIMEOUT)
         # The key's request window (vaf/core/rate_limit_gate.py): every POST to
         # _llm_chat_url goes through send_gated, which holds while the window is closed
         # and feeds each answer back. None in local mode and for every provider without
@@ -5831,6 +5962,16 @@ Task {task_idx + 1}: {current_task}
 
         files_created = list(template_files)  # Start with template files
         
+        def _unfinished(report: str) -> str:
+            """The answer of a run the provider ended (`_unfinished_outcome`). The files are
+            the ones write_file and edit_file recorded, never `_rescue_edited_outcome`: in a
+            run that wrote nothing yet, git's untracked files are the person's own and the
+            plan store under .vaf."""
+            return _unfinished_outcome(
+                report, files_created, base_dir, task_mgr,
+                # A content-only run's folder is temporary and holds no plan to come back to.
+                "" if skip_template else _continuation_call(base_dir, _deploy))
+
         # Track files created per task (for validation)
         task_file_map: Dict[int, List[str]] = {}  # task_idx -> [list of files]
         write_file_calls_in_session = 0  # Track total write_file calls
@@ -6814,9 +6955,10 @@ Task {task_idx + 1}: {current_task}
                 # Allow model to choose tools freely after TODOs are set
                 tool_choice = "auto"
             
+            stream_response = None          # no answer yet: a loss now is a connect that failed
             try:
                 # CRITICAL: Add debug output before LLM request with context info
-                append_with_context(f"[INFO] Sending LLM request (Loop {loop.loop_count}, temp={current_temp:.2f}, timeout=180s, context={context_info})...")
+                append_with_context(f"[INFO] Sending LLM request (Loop {loop.loop_count}, temp={current_temp:.2f}, timeout={_LLM_READ_TIMEOUT}s, context={context_info})...")
                 
                 _trace("Sending LLM request...")
                 _req_headers = {"Content-Type": "application/json"}
@@ -6901,6 +7043,7 @@ Task {task_idx + 1}: {current_task}
                     # 429 budget, so a 429 right after it gets only what is left. Runs
                     # inside gate.wait: a failing display must not stop the wait or the run.
                     try:
+                        loop.request_sent_at = time.monotonic() + _secs   # no part of an outage
                         loop.rate_limit_waited = getattr(loop, "rate_limit_waited", 0.0) + _secs
                         tui.set_action(f"Request limit reached - waiting {_secs:.0f}s...")
                         append_with_context(
@@ -6909,6 +7052,7 @@ Task {task_idx + 1}: {current_task}
                     except Exception:
                         pass
 
+                loop.request_sent_at = time.monotonic()
                 try:
                     stream_response = send_gated(
                         _rate_gate,
@@ -6916,7 +7060,7 @@ Task {task_idx + 1}: {current_task}
                             _llm_chat_url,
                             headers=_req_headers,
                             json=_req_body,
-                            timeout=300,
+                            timeout=_request_timeout,
                             stream=True
                         ),
                         max_wait=_rate_budget - getattr(loop, "rate_limit_waited", 0.0),
@@ -6931,9 +7075,10 @@ Task {task_idx + 1}: {current_task}
                                      budget=_rate_budget, held=round(_held.seconds, 1))
                     except Exception:
                         pass
-                    return (f"Error: the provider's request limit stays closed for "
-                            f"{_held.seconds:.0f}s, past the {_rate_budget:.0f}s budget; "
-                            "nothing was sent.")
+                    return _unfinished(
+                        f"Error: the provider's request limit stays closed for "
+                        f"{_held.seconds:.0f}s, past the {_rate_budget:.0f}s budget; "
+                        "nothing was sent.")
                 
                 # What a refusal said, for the panel, the event log and the result: without the
                 # key, which a provider or a proxy may repeat. Read before anything is cut.
@@ -7015,9 +7160,10 @@ Task {task_idx + 1}: {current_task}
                                                  levels=_MAX_COMPRESSION_LEVELS, body=error_msg[:600])
                                 except Exception:
                                     pass
-                                return (f"Error: the provider rejected the request {loop.consecutive_400} times "
-                                        f"and compressing the history did not help, so it was not a context "
-                                        f"problem. Provider said: {error_msg[:400]}")
+                                return _unfinished(
+                                    f"Error: the provider rejected the request {loop.consecutive_400} times "
+                                    f"and compressing the history did not help, so it was not a context "
+                                    f"problem. Provider said: {error_msg[:400]}")
 
                             tui.set_action(f"Context error (400). Compression Level {loop.consecutive_400}...")
                             append_with_context(f"[WARN] Context limit reached (Level {loop.consecutive_400}). Compressing...")
@@ -7115,16 +7261,14 @@ Task {task_idx + 1}: {current_task}
                                      budget=_rl_budget, body=_rl_text)
                     except Exception:
                         pass
-                    return (f"Error: the provider rate-limited every request for {_rl_budget:.0f}s. "
-                            f"Provider said: {_rl_text}")
+                    return _unfinished(
+                        f"Error: the provider rate-limited every request for {_rl_budget:.0f}s. "
+                        f"Provider said: {_rl_text}")
 
                 # Reset consecutive 400 counter on success
                 if stream_response.status_code == 200:
                     if hasattr(loop, 'consecutive_400'):
                         loop.consecutive_400 = 0
-                    # Reset stream-retry counter on any successful connection
-                    if hasattr(loop, '_stream_retries'):
-                        loop._stream_retries = 0
                     # A successful request means the window drained: give the next 429
                     # a fresh budget instead of bleeding this one across the whole run.
                     loop.rate_limit_waited = 0.0
@@ -7132,7 +7276,8 @@ Task {task_idx + 1}: {current_task}
                 if stream_response.status_code != 200:
                     error_text = _refusal[:200] or "No error details"
                     append_with_context(f"[ERROR] Server returned {stream_response.status_code}: {error_text}")
-                    return f"Error: Server {stream_response.status_code} - {error_text}"
+                    return _unfinished(
+                        f"Error: Server {stream_response.status_code} - {error_text}")
                 
                 # Collect streamed response
                 collected_content = ""
@@ -7140,8 +7285,9 @@ Task {task_idx + 1}: {current_task}
                 current_line = ""  # Buffer for current line
                 _in_reasoning_phase = False  # Track DeepSeek reasoning phase for <think> wrapping
                 update_counter = 0  # Throttle updates for performance
+                _answer_complete = False  # The model's finish_reason was read
                 
-                for line in stream_response.iter_lines():
+                for line in _stream_lines(stream_response, lambda: _answer_complete):
                     if not line:
                         continue
                     
@@ -7191,6 +7337,8 @@ Task {task_idx + 1}: {current_task}
                         
                         # Check finish_reason
                         finish_reason = choices[0].get('finish_reason')
+                        if finish_reason:
+                            _answer_complete = True
                         if finish_reason == 'length':
                             tui.append_stream("[WARN] Response truncated (length limit).")
                             
@@ -7414,6 +7562,10 @@ Task {task_idx + 1}: {current_task}
                             pass
                         continue
                 
+                # The whole answer arrived: the next lost connection starts a new count. Not at
+                # the 200, which a provider sends before it drops the same long stream again.
+                loop.connection_losses, loop.reconnect_seconds = 0, 0.0
+
                 # Close any open <think> block before building the message
                 if _in_reasoning_phase:
                     collected_content += "</think>"
@@ -7728,56 +7880,59 @@ Task {task_idx + 1}: {current_task}
                 else:
                     append_with_context(f"[WARN] Empty response received (no content, no tool calls)")
                 
-            except requests.exceptions.Timeout:
-                try:
-                    if lg:
-                        lg.event("llm_timeout", timeout=300)
-                except Exception:
-                    pass
-                tui.end_stream()
-                append_with_context(f"[ERROR] Request timed out after 180s - no response from server")
-                return "Error: Request timed out after 180 seconds"
-            except requests.exceptions.ConnectionError:
-                try:
-                    if lg:
-                        lg.event("llm_connection_error", error="ConnectionError")
-                except Exception:
-                    pass
-                tui.end_stream()  # Mark stream as finished even on error
-                return "Error: VAF Server offline."
             except Exception as e:
+                # The history and the files are as they were before this request: no assistant
+                # message and no tool result of it exists yet. So the same request can go again.
+                from vaf.core.connection_failure import LOST, connection_failure
+                _failure = connection_failure(e)
+                _losses = getattr(loop, "connection_losses", 0)
+                _spent = getattr(loop, "reconnect_seconds", 0.0)
+                if stream_response is None:
+                    _spent += time.monotonic() - getattr(loop, "request_sent_at", time.monotonic())
                 try:
                     if lg:
-                        lg.event("llm_stream_error", error=str(e), traceback=str(e))
+                        lg.event("llm_connection_error" if _failure else "llm_stream_error",
+                                 kind=_failure, mid_stream=stream_response is not None,
+                                 losses=_losses, error=type(e).__name__,
+                                 detail=hide_key(str(e), _llm_api_key)[:600])
                 except Exception:
                     pass
                 tui.end_stream()
+                tui.set_partial_line("")
 
-                # Retry transient network errors (ConnectionResetError, ChunkedEncodingError).
-                # These typically happen when the DeepSeek API drops a long-running stream
-                # (large files take 2-5+ minutes to generate). History is intact at this
-                # point — no assistant message or tool results were added yet — so continuing
-                # the outer while-True loop safely resends the same request.
-                _e_str = str(e)
-                _is_transient = (
-                    isinstance(e, (ConnectionResetError,
-                                   requests.exceptions.ChunkedEncodingError))
-                    or "Connection reset" in _e_str
-                    or "ConnectionResetError" in _e_str
-                    or "ChunkedEncodingError" in _e_str
-                    or "RemoteDisconnected" in _e_str
-                )
-                _stream_retries = getattr(loop, "_stream_retries", 0)
-                if _is_transient and _stream_retries < 3:
-                    loop._stream_retries = _stream_retries + 1
-                    tui.append_stream(
-                        f"[WARN] Stream connection lost ({loop._stream_retries}/3). "
-                        f"Retrying in 5s..."
-                    )
-                    time.sleep(5)
-                    continue  # restart the while-True loop with the same history
+                # Another try after a wait, for a lost connection only: a refused certificate or
+                # address stays refused, and a request that was silent for its whole timeout has
+                # cost five minutes, more than an outage may, and is paid for again. A local
+                # server that refuses the connect is not running, and waiting starts none.
+                _wait = (_reconnect_wait(_losses, _spent)
+                         if _failure == LOST and (_is_api_mode or stream_response is not None)
+                         else None)
+                if _wait is not None:
+                    loop.connection_losses = _losses + 1
+                    loop.reconnect_seconds = _spent + _wait
+                    tui.set_action(f"No connection to {_llm_name} - next try in {_wait:.0f}s "
+                                   f"({loop.connection_losses} of {len(_RECONNECT_WAITS)})")
+                    append_with_context(
+                        f"[WARN] The connection to {_llm_name} was lost. Trying again in "
+                        f"{_wait:.0f}s ({loop.connection_losses} of {len(_RECONNECT_WAITS)}). "
+                        "Everything written so far is kept.")
+                    _emit_coder_state()
+                    _wait_unless_stopped(_wait, _user_requested_stop)
+                    # The idle watchdog counts from the last answer: without this, a drop after
+                    # a stream of several minutes ends the run instead of being retried.
+                    loop.record_activity()
+                    # A failed try is no loop of the task, whose loops are limited.
+                    loop.loop_count -= 1
+                    continue        # a stop during the wait is answered at the loop's start
 
-                return f"Error: Stream failed - {e}"
+                if _failure:
+                    _report = _model_failure_report(_llm_name, _failure, _losses,
+                                                    local=not _is_api_mode)
+                else:
+                    _report = (f"Error: The answer of {_llm_name} could not be processed "
+                               f"({type(e).__name__}: {hide_key(str(e), _llm_api_key)[:200]}).")
+                append_with_context(f"[ERROR] {_report.removeprefix('Error: ')}")
+                return _unfinished(_report)
                 
             # ═══════════════════════════════════════════════════════════════
             # PROCESS STREAMED RESPONSE
@@ -11007,7 +11162,10 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                 _phases["audit"] = "skipped"
             _set_phase("document")
             try:
-                _doc_note = self._run_document_phase(base_dir, _run_start_sha, tui)
+                # Stopped while the model could not be reached: asking it for a README would
+                # wait for it once more, and a stop ends the run now.
+                _doc_note = ("" if getattr(loop, "connection_losses", 0)
+                             else self._run_document_phase(base_dir, _run_start_sha, tui))
                 if _doc_note and lg:
                     lg.event("document_phase", note=_doc_note)
             except Exception:
@@ -11072,30 +11230,12 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
         # Check task status for Main Agent. Built once for both outcomes below: a run that
         # stops before its first file still has a plan, and the caller needs its open tasks
         # to continue.
-        task_status = ""
-        has_incomplete_tasks = False
-        failed_list = []
-        if task_mgr and task_mgr.todos:
-            completed_count = len([t for t in task_mgr.todos if t["status"] == "completed"])
-            total_count = len(task_mgr.todos)
-            failed_list = task_mgr.failed_tasks()
-            remaining = [t["task"] for t in task_mgr.todos if t["status"] not in ("completed", "failed")]
-            task_status = f"\n\n**📋 Task Status**: {completed_count}/{total_count} tasks completed"
-            if failed_list:
-                has_incomplete_tasks = True
-                task_status += f"\n**❌ Failed tasks ({len(failed_list)})** (goal verification failed after retries):\n"
-                task_status += "\n".join(
-                    f"- {t['task']}: {(t.get('result') or 'failed')[:120]}" for t in failed_list[:5]
-                )
-            if remaining:
-                has_incomplete_tasks = True
-                task_status += f"\n**⚠️ Remaining tasks ({len(remaining)})**:\n" + "\n".join(f"- {t}" for t in remaining[:5])
-                if len(remaining) > 5:
-                    task_status += f"\n- ... and {len(remaining) - 5} more"
-            # A content-only run's folder is temporary and holds no plan to come back to.
-            if (failed_list or remaining) and not skip_template:
-                task_status += f"\n\n**💡 To complete all tasks, continue with:**\n"
-                task_status += f"`{_continuation_call(base_dir, _deploy)}`"
+        # A content-only run's folder is temporary and holds no plan to come back to.
+        task_status = _plan_status(
+            task_mgr, "" if skip_template else _continuation_call(base_dir, _deploy))
+        failed_list = task_mgr.failed_tasks() if task_mgr and task_mgr.todos else []
+        has_incomplete_tasks = bool(task_mgr and task_mgr.todos
+                                    and not task_mgr.is_all_completed())
 
         if files_created:
             # ═══════════════════════════════════════════════════════════════

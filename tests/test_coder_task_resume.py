@@ -570,21 +570,42 @@ def test_a_kept_plan_is_not_told_to_call_set_todos():
 # ── AC8, AC9, AC11: the recommended call ────────────────────────────────────────────────
 
 def test_the_answer_recommends_the_resume_call():
-    """MUTATION: write the literal text again - red. MUTATION: drop the deploy target - red.
+    """Both ends of a run hand the plan's section the one call that continues it, with the
+    deploy target, and none for a content-only run, whose temporary folder holds no plan to
+    come back to.
+    MUTATION: write the literal text again - red. MUTATION: drop the deploy target - red.
     MUTATION: drop the content-only gate - red."""
     tree = _run_tree()
-    built = [n for n in ast.walk(tree) if isinstance(n, ast.AugAssign)
-             and ast.unparse(n.target) == "task_status"
-             and (_calls(n, "_continuation_call")
-                  or any("coding_agent(" in s for s in _strings(n)))]
-    assert len(built) == 1 and not any("coding_agent(" in s for s in _strings(built[0]))
-    call = _calls(built[0], "_continuation_call")[0]
-    assert [ast.unparse(a) for a in call.args] == ["base_dir", "_deploy"]
     assert "resume=true" in _continuation_call("/p")
-    # A content-only run's temporary folder holds no plan to come back to.
-    gate = [n for n in _ifs_naming(tree, "skip_template", "failed_list", "remaining")
-            if built[0] in n.body]
-    assert len(gate) == 1
+    gated = [n for n in ast.walk(tree) if isinstance(n, ast.IfExp)
+             and _calls(n, "_continuation_call")]
+    assert [ast.unparse(n) for n in gated] == [
+        "'' if skip_template else _continuation_call(base_dir, _deploy)"] * 2
+    assert len(_calls(tree, "_continuation_call")) == 2
+    holders = [ast.unparse(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)
+               and any(arg in gated for arg in n.args)]
+    assert sorted(holders) == ["_plan_status", "_unfinished_outcome"]
+
+
+def test_the_plan_section_shows_the_call_only_with_open_or_failed_tasks():
+    """MUTATION: show the call on a finished plan - red. MUTATION: drop the failed tasks from
+    the condition - red."""
+    from types import SimpleNamespace
+
+    from vaf.tools.coder import _plan_status
+
+    def section(*statuses, call="CALL"):
+        todos = [{"task": f"t{i}", "status": s, "result": "why"} for i, s in enumerate(statuses)]
+        return _plan_status(SimpleNamespace(
+            todos=todos, failed_tasks=lambda: [t for t in todos if t["status"] == "failed"]), call)
+    assert _plan_status(None, "CALL") == "" and section() == ""
+    done = section("completed", "completed")
+    assert "2/2 tasks completed" in done and "CALL" not in done
+    failed = section("completed", "failed")
+    assert "1/2 tasks completed" in failed and "- t1: why" in failed and "`CALL`" in failed
+    opened = section(*["pending"] * 7)
+    assert "Remaining tasks (7)" in opened and "... and 2 more" in opened and "`CALL`" in opened
+    assert "continue with" not in section("pending", call="")
 
 
 def test_the_continue_note_appears_only_with_the_call():

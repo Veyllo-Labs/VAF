@@ -511,6 +511,40 @@ answer crosses instead).
     already closed before the request is shown in the TUI and counted against the same
     budget. A hold longer than what is left of the budget ends the run at once without
     sending (`rate_limit_exhausted` with `held`).
+*   **Lost connection:** `connection_failure()` (`vaf/core/connection_failure.py`) reads from
+    the exception's causes what happened, never from its words, and only `lost` is tried again:
+    a refused or reset connect, a stream that broke off (also a TLS one cut off by an EOF), a
+    host name that does not resolve, a connect that timed out. The run waits 3, 6, 12 and
+    24 seconds (`_RECONNECT_WAITS`) and sends the same request again. History, plan and files
+    are untouched by a failed try, it is no loop of the task, and it counts as activity for
+    the idle watchdog. The count ends with an answer that arrived whole, not with a 200,
+    because a provider sends the 200 before it drops the same long stream again. The waits
+    plus the time spent on connects without an answer stay within `_RECONNECT_BUDGET` (90 s);
+    in API mode one connect takes at most `api_timeout_connect`. While it waits, the action
+    line reads "No connection to DeepSeek - next try in 6s (2 of 4)", and Stop ends the wait
+    within a quarter of a second (without asking the model for a README, which could not
+    answer).
+    *   A connection that breaks off after the model's `finish_reason` ends the answer like
+        `[DONE]` (`_stream_lines`): the run has acted on that finish already, and a second
+        request would save a cut-off file twice.
+    *   **Not tried again:** a refused certificate or TLS setting, a proxy that does not pass
+        the request on, a malformed address, every HTTP refusal (400, 401, 403, 5xx), and
+        silence for the whole read timeout (300 s, before or in the middle of an answer): one
+        such try costs more time than the whole outage budget and is billed again.
+    *   **Local mode:** a server that refuses the connect is not running, so the run ends at
+        once and says so; it starts none (one model server only). A local stream that breaks
+        off is tried again like any other.
+    *   **Named boundary:** a server that closes a stream without an error, without
+        `finish_reason` and without `[DONE]` cannot be told from one that never sends those
+        two, and its answer is taken as it is. Chunked HTTP reports a cut stream as an error.
+*   **When the model cannot be asked any further** (the cases above, and a 429 or a request
+    limit past its budget), the run ends with `_unfinished_outcome()`: a first line with
+    `Error:`, the provider's label, and how many files exist, then the files `write_file` and
+    `edit_file` recorded in this run, the task status and the call that continues the plan.
+    The opening keeps it a failed call for every lane; the rest keeps the main agent from
+    saying that nothing was built. The exception's own text is never quoted for a connection
+    failure, because an address in it can carry a key or a proxy's password. `events.jsonl`
+    has `llm_connection_error` with its `kind`.
 *   **400 (context):** a 400 whose text mentions context/length/tokens triggers the
     compression ladder (3 levels, down to system prompt plus one sentence), capped by
     `_MAX_COMPRESSION_LEVELS`: a 400 that survives the last level was never a context error,
@@ -698,7 +732,7 @@ The prompt has always stated these rules ("run_tests must be green before `task_
     4.  End-of-run cleanup of stale `PARTIAL_*` files.
     5.  DOCUMENT phase (section 5a): one model call writes or updates the README from what git says changed. It runs after the audit, so the README it writes is not reviewed.
     6.  Final commit, then the summary: files, task status, the commit line and the audit outcome line. With open or failed tasks, the task status ends with the call that continues the plan, `_continuation_call(base_dir, deploy_to)` (`resume=true`, and the run's deploy target when it has one; see "The plan store" in section B); the answer of a run that created no files carries the same section.
-*   **Final Commit (every exit path):** before the final summary is built, `_final_commit(base_dir, message)` runs `git add -A` and commits when changes exist. Each code audit round commits through the same helper first (`... Code audit round k: the state under review`), so the final commit may find nothing new besides the README. The commit message is `VAF Coder: <task excerpt>` plus a status line (`Status: COMPLETE|PARTIAL (n/m tasks)`); runs with failed or remaining tasks commit too, so no work is ever left untracked. If no git identity is configured, the commit retries once with a one-off VAF identity (`-c user.name=... -c user.email=...`, the user's git config is never modified); `commit_project_state` in `vaf/tools/project_git.py` holds that retry for both this commit and the rollback's own. Unsafe directories and CONTENT_ONLY temp dirs are excluded. The result line appears in the final summary. These commits are what powers the history/rollback delegation (section 3.A0).
+*   **Final Commit (every exit through the end of the loop):** a run that ends because the model could not be asked any further (section 3.E, `_unfinished_outcome`) leaves earlier: no README, no commit, no folder opened. Its work stays uncommitted in the folder and the plan stays open for `resume=true`. On every other exit, before the final summary is built, `_final_commit(base_dir, message)` runs `git add -A` and commits when changes exist. Each code audit round commits through the same helper first (`... Code audit round k: the state under review`), so the final commit may find nothing new besides the README. The commit message is `VAF Coder: <task excerpt>` plus a status line (`Status: COMPLETE|PARTIAL (n/m tasks)`); runs with failed or remaining tasks commit too, so no work is ever left untracked. If no git identity is configured, the commit retries once with a one-off VAF identity (`-c user.name=... -c user.email=...`, the user's git config is never modified); `commit_project_state` in `vaf/tools/project_git.py` holds that retry for both this commit and the rollback's own. Unsafe directories and CONTENT_ONLY temp dirs are excluded. The result line appears in the final summary. These commits are what powers the history/rollback delegation (section 3.A0).
 *   **Logic:**
     *   The run's wrapper `_ends_with_the_run` publishes the run's `end` on every exit, a raising one included, so VAF's CLI closes the panel and gives the narration back to the terminal.
     *   Cleans up temporary handles.

@@ -1978,13 +1978,30 @@ def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
 
 
 def _in_bash(tmp_path, code: str) -> str:
-    """Run from a file: Windows takes no command line over 32767 characters, and the bash of Git
-    for Windows reads a backslash and a quote in one by rules of its own."""
+    """Run from a file: Windows takes no command line over 32767 characters, and Git's bash there
+    ran only the first 8 KB of a script of 12.6 KB after `-c`: the text ended inside the line
+    that defines `process_arguments`, which it then took for a command."""
     import subprocess
     script = tmp_path / "block.sh"
     script.write_bytes(code.encode("utf-8"))
-    done = subprocess.run([_bash(), "-eu", script.as_posix()], capture_output=True, text=True,
-                          encoding="utf-8", timeout=60)
+
+    def run(*options, command=None):
+        argv = [_bash(), *options, *(["-c", command] if command else [script.as_posix()])]
+        done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                              errors="backslashreplace", timeout=60)
+        # Shown by pytest with a failure alone, a wrong answer included: the whole look there is
+        # at a system nobody can sit at.
+        print(f"{argv!r}\n  exit {done.returncode}, output {done.stdout[-3000:]!a}\n"
+              f"  errors {done.stderr[-3000:]!a}")
+        return done
+
+    done = run("-eu")
+    print(f"PATH={os.environ.get('PATH')!a}\n" + "\n".join(
+        f"{no:4} {ascii(line)}" for no, line in enumerate(code.splitlines()[:260], 1)))
+    if done.returncode:
+        run("-n")                       # what it cannot read
+        run("-eux")                     # and how far it came
+        run(command="uname -a; bash --version; command -v seq sed cat")
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
 

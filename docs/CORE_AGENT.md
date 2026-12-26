@@ -533,7 +533,9 @@ still runs a hidden tool, but never one outside the allowed set.
   `config_overrides` guard live inside the per-instance method, so it reaches exactly the
   agents meant to follow the file. It never raises - one agent refusing must not stop the
   rest from being repaired. Agents are held weakly; note that an Agent stays reachable for
-  the life of the process anyway, because `__init__` registers an `atexit` handler.
+  the life of the process anyway: `__init__` hands it to the process's one exit handler
+  (`_stop_server_at_exit`), which keeps a list of every agent it may have to stop a model
+  server for.
   Deliberately NOT on the public facade: it declines for every agent built with config
   overrides, which is every agent an embedder builds the documented way. See
   `tests/test_api_backend_broadcast.py` and the boundary in `docs/EMBEDDING.md`.

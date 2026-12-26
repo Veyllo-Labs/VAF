@@ -1083,7 +1083,7 @@ class VafApp(App):
         and the completion menu. Cheap enough to run per keystroke - the
         suggester is an in-memory lookup and `complete()` only touches the
         filesystem for an `@` token."""
-        box = event.text_area
+        box = event.text_area       # the input box: the app has no other text area
         before = box._text_before_cursor()
         try:
             box.suggestion = self._suggester.suggest(before) or ""

@@ -390,33 +390,20 @@ _ALLOWED = {
 # keyed their debt dicts on str(relative_to(...)), so on a Windows checkout
 # every hit file read as NEW and the leg went red 45 minutes in - the exact
 # class this file pins, sitting in the one tree it did not scan.
-# Every scan below reads the same thousand files, and a third of the module's time was parsing
-# them again (measured: 215 s, 139 s with one parse each). Let go when the module is done.
-_PARSED: dict = {}
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _parsed_once():
-    yield
-    _PARSED.clear()
-
-
-def _parse(source: str) -> ast.Module:
-    """The tree of ``source``, for a reader that changes nothing in it."""
-    tree = _PARSED.get(source)
-    if tree is None:
-        tree = _PARSED[source] = ast.parse(source)
-    return tree
-
-
-def _tracked_python_files(roots=("vaf/", "scripts/", "tests/")):
+def _tracked_python_files(roots=("vaf/", "scripts/", "tests/"), mention=""):
+    """(rel, path) of every tracked module, with ``mention`` only of those whose text matches
+    it. A scan gives there what every hit of its own must contain, so that it parses a few
+    files and not the thousand each scan reads (measured: 215 s for this module without it,
+    and none of the trees is kept)."""
     out = subprocess.run(
         ["git", "ls-files", "-z", *roots],
         cwd=_REPO, capture_output=True, check=True,
     ).stdout.decode("utf-8", errors="ignore")
     for rel in out.split("\0"):
-        if rel.endswith(".py") and (_REPO / rel).is_file():
-            yield rel, _REPO / rel
+        path = _REPO / rel
+        if rel.endswith(".py") and path.is_file() and (not mention or re.search(
+                mention, path.read_text(encoding="utf-8", errors="ignore"))):
+            yield rel, path
 
 
 def test_the_class_is_real_on_windows_paths():
@@ -483,7 +470,7 @@ def _unnormalized_newline_needles(source: str):
     readers in this repo are usually a helper (`_css()`) or a module constant,
     not the call site of the assertion.
     """
-    tree = _parse(source)
+    tree = ast.parse(source)
     tainted_names, tainted_funcs = set(), set()
 
     def taint_from(value) -> bool:
@@ -538,7 +525,7 @@ def test_the_newline_class_is_real():
 
 def test_no_newline_needle_against_unnormalized_bytes():
     hits = []
-    for rel, path in _tracked_python_files(("tests/",)):
+    for rel, path in _tracked_python_files(("tests/",), "read_bytes"):
         try:
             found = _unnormalized_newline_needles(
                 path.read_text(encoding="utf-8", errors="ignore"))
@@ -695,7 +682,7 @@ def _env_region(env_node, tree, owner):
 
 def _posix_only_envs(source: str):
     """(line, reason) for every spawn whose env= cannot start a Python on Windows."""
-    tree = _parse(source)
+    tree = ast.parse(source)
     owner = _innermost_function(tree)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and _is_spawn(node)):
@@ -741,7 +728,7 @@ def test_the_env_class_is_real():
 
 def test_no_posix_only_subprocess_env():
     hits = []
-    for rel, path in _tracked_python_files(("vaf/", "scripts/", "tests/")):
+    for rel, path in _tracked_python_files(mention=r"\benv\s*="):
         try:
             found = list(_posix_only_envs(
                 path.read_text(encoding="utf-8", errors="ignore")))
@@ -761,8 +748,24 @@ def test_no_posix_only_subprocess_env():
 
 
 def _data_folders_half_moved(tree) -> list:
-    """Lines of an environment that moves XDG_DATA_HOME and not LOCALAPPDATA."""
+    """Lines of an environment that moves XDG_DATA_HOME and not LOCALAPPDATA: a dict, the
+    keywords of a call, or `env["XDG_DATA_HOME"] = ...`, where the other name must be set by
+    itself on the same variable of the same function."""
     lines = []
+    for scope in ast.walk(tree):
+        if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        pending, stored = list(scope.body), {}
+        while pending:
+            node = pending.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            pending += ast.iter_child_nodes(node)
+            if (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store)
+                    and isinstance(node.slice, ast.Constant)):
+                stored.setdefault(ast.dump(node.value), {})[node.slice.value] = node.lineno
+        lines += [names["XDG_DATA_HOME"] for names in stored.values()
+                  if "XDG_DATA_HOME" in names and "LOCALAPPDATA" not in names]
     for node in ast.walk(tree):
         if isinstance(node, ast.Dict):
             names = {k.value for k in node.keys if isinstance(k, ast.Constant)}
@@ -772,14 +775,20 @@ def _data_folders_half_moved(tree) -> list:
             continue
         if "XDG_DATA_HOME" in names and "LOCALAPPDATA" not in names:
             lines.append(node.lineno)
-    return lines
+    return sorted(lines)
 
 
 def test_no_child_keeps_the_data_folder_of_the_run():
-    """MUTATION: take LOCALAPPDATA out of `_child_env` of the automation store's test - red."""
+    """MUTATION: take LOCALAPPDATA out of `_child_env` of the automation store's test, or out of
+    the environment tests/test_local_api_outage.py builds name by name - red."""
     assert _data_folders_half_moved(ast.parse("dict(e, XDG_DATA_HOME=d)\n{'XDG_DATA_HOME': d}")) == [1, 2]
     assert _data_folders_half_moved(ast.parse("e.update(XDG_DATA_HOME=d, LOCALAPPDATA=d)")) == []
-    hits = [f"{rel}:{line}" for rel, tree, _source in _test_trees()
+    by_name = "def f(e, g):\n    e['XDG_DATA_HOME'] = d\n    {}['LOCALAPPDATA'] = d\n"
+    assert _data_folders_half_moved(ast.parse(by_name.format("g"))) == [2]
+    assert _data_folders_half_moved(ast.parse(by_name.format("e"))) == []
+    assert _data_folders_half_moved(ast.parse(
+        "def f(e):\n    if x:\n        e['XDG_DATA_HOME'] = d\ndef g(e):\n    e['LOCALAPPDATA'] = d\n")) == [3]
+    hits = [f"{rel}:{line}" for rel, tree, _source in _test_trees(mention="XDG_DATA_HOME")
             for line in _data_folders_half_moved(tree)]
     assert hits == [], (
         "VAF's data folder follows XDG_DATA_HOME, and on Windows LOCALAPPDATA. A child that gets "
@@ -905,10 +914,10 @@ def _posix_patches_without_a_guard(path: Path):
     """(line_no, attr) for each patch of a POSIX-only os attribute without `raising=False`
     that the Windows leg reaches (`_windows_runs`, section 5)."""
     source = path.read_text(encoding="utf-8")
-    if "setattr" not in source:
+    if "setattr" not in source or not any(name in source for name in _POSIX_ONLY_OS_ATTRS):
         return []
     out = []
-    for fn, last_line in _windows_runs(_parse(source)):
+    for fn, last_line in _windows_runs(ast.parse(source)):
         for call in ast.walk(fn):
             attr = _posix_patch(call)
             if attr and call.lineno <= last_line:
@@ -1192,7 +1201,7 @@ def _exec_stub_functions(path: Path):
     if not _SHEBANG_LITERAL.search(source):
         return []
     offenders = []
-    for node in _functions_run_on_windows(_parse(source)):
+    for node in _functions_run_on_windows(ast.parse(source)):
         segment = ast.get_source_segment(source, node) or ""
         if _SHEBANG_LITERAL.search(segment) and _marks_something_executable(segment):
             offenders.append((node.lineno, node.name))
@@ -1359,7 +1368,7 @@ def _posix_literal_expectations(source: str):
     """(line_no, function, literal) per literal a test passes to Path(...) and asserts bare.
     A literal compared with an `.as_posix()` is right on every host and is left alone."""
     hits = []
-    for fn in _functions_run_on_windows(_parse(source)):
+    for fn in _functions_run_on_windows(ast.parse(source)):
         wrapped, path_args = set(), set()
         for node in ast.walk(fn):
             if (isinstance(node, ast.Call) and node.args
@@ -1547,7 +1556,7 @@ def _built_path(node) -> bool:
 
 def _which_of_a_built_path(source: str):
     hits = []
-    for node in ast.walk(_parse(source)):
+    for node in ast.walk(ast.parse(source)):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "which" and node.args and _built_path(node.args[0])):
             hits.append(node.lineno)
@@ -1569,7 +1578,7 @@ def test_no_program_is_looked_up_by_a_built_path():
     """MUTATION: put `shutil.which(os.path.join(cuda_home, "bin", "nvcc"))` back into
     vaf/core/vllm_server.py's flashinfer_buildable - red."""
     hits = []
-    for rel, path in _tracked_python_files():
+    for rel, path in _tracked_python_files(mention="which"):
         if rel == "tests/test_windows_path_hygiene.py":
             continue
         try:
@@ -1619,7 +1628,7 @@ def _node_newline_needles(source: str):
     normalizes, or that holds nothing read from disk, clears it. A read that only feeds
     `JSON.parse` is indifferent to CRLF and does not count. A normalization elsewhere in the
     module, or after the search, exempts nothing."""
-    constants = sorted((node.lineno, node.col_offset, node.value) for node in ast.walk(_parse(source))
+    constants = sorted((node.lineno, node.col_offset, node.value) for node in ast.walk(ast.parse(source))
                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
     tainted, hits = set(), set()
     for lineno, _, text in constants:
@@ -1681,7 +1690,7 @@ def test_no_node_script_searches_a_source_it_read_for_a_newline():
     `_SECTION` (`fs.readFileSync(... 'SettingsModal.tsx' ...)` and `indexOf('\\n}\\n', i)`)
     - red."""
     hits = []
-    for rel, path in _tracked_python_files(("tests/",)):
+    for rel, path in _tracked_python_files(("tests/",), "readFile"):
         if rel == "tests/test_windows_path_hygiene.py":
             continue
         try:
@@ -1701,14 +1710,15 @@ def test_no_node_script_searches_a_source_it_read_for_a_newline():
 _SELF = "tests/test_windows_path_hygiene.py"
 
 
-def _test_trees(roots=("tests/",)):
-    """(rel, tree, source) of every tracked module under `roots` but this one."""
-    for rel, path in _tracked_python_files(roots):
+def _test_trees(roots=("tests/",), mention=""):
+    """(rel, tree, source) of every tracked module under `roots` but this one; ``mention`` as
+    in `_tracked_python_files`."""
+    for rel, path in _tracked_python_files(roots, mention):
         if rel == _SELF:
             continue
         source = path.read_text(encoding="utf-8", errors="ignore")
         try:
-            yield rel, _parse(source), source
+            yield rel, ast.parse(source), source
         except SyntaxError:
             continue
 
@@ -2300,7 +2310,7 @@ def test_the_fd_redirection_scanner_reads_every_call_form():
 
 def test_no_shell_redirection_names_a_two_digit_fd():
     """MUTATION: put back `read x <&{rr}` in tests/test_folder_mount.py - red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(("vaf/", "scripts/", "tests/"))
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(("vaf/", "scripts/", "tests/"), "&")
             for no in _fd_redirections(tree)]
     assert hits == [], ("dash (/bin/sh on Ubuntu) reads one digit in `<&n`/`>&n`; pass the "
                         "descriptor as stdin or as /proc/self/fd/<n>: " + ", ".join(hits))
@@ -2322,7 +2332,8 @@ def test_no_text_with_its_own_line_ends_is_written_in_text_mode():
     assert _doubled_returns(ast.parse('p.write_text("a\\r\\n", encoding="utf-8")')) == [1]
     assert _doubled_returns(ast.parse('p.write_text(f"{a}\\r\\n")')) == [1]
     assert _doubled_returns(ast.parse('p.write_text("a\\r\\n", newline="")\np.write_text("a\\n")')) == []
-    hits = [f"{rel}:{line}" for rel, tree, _source in _test_trees(("tests/", "vaf/", "scripts/"))
+    hits = [f"{rel}:{line}" for rel, tree, _source in _test_trees(
+                ("tests/", "vaf/", "scripts/"), "write_text")
             for line in _doubled_returns(tree)]
     assert hits == [], (
         "Text mode writes every \\n as \\r\\n on Windows, so \\r\\n becomes \\r\\r\\n there, an empty "
@@ -2344,7 +2355,8 @@ def _retitled_python(tree) -> list:
 def test_no_test_retitles_the_python_it_starts():
     """MUTATION: spawn the fake server as `[title, "-c", ...]` with
     `executable=sys.executable` again in tests/test_ci_running_app_guard.py - red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees() for no in _retitled_python(tree)]
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention=r"\bexecutable\s*=")
+            for no in _retitled_python(tree)]
     assert hits == [], ("the macOS framework Python executes itself again and drops a "
                         "retitled argv[0]; start a program that does not (/bin/sleep): "
                         + ", ".join(hits))
@@ -2372,7 +2384,7 @@ def test_the_legacy_console_class_is_real():
 def test_every_console_of_an_osc8_test_rules_out_the_legacy_console():
     """MUTATION: drop `legacy_windows=False` from `_console` in tests/test_terminal_markup.py
     - red."""
-    hits = [f"{rel}:{no}" for rel, tree, source in _test_trees() if "]8;" in source
+    hits = [f"{rel}:{no}" for rel, tree, source in _test_trees(mention=r"\]8;")
             for no in _consoles_without_legacy_choice(tree)]
     assert hits == [], ("a test that reads OSC 8 links builds a console that Rich makes a "
                         "legacy Windows one on the Windows runner, which writes no link; pass "
@@ -2489,7 +2501,7 @@ def test_the_read_only_class_is_real(tmp_path):
 def test_no_git_test_removes_a_repository_without_a_read_only_handler():
     """MUTATION: `shutil.rmtree(folder)` without the handler in
     tests/test_code_audit_folder_pinned.py - red."""
-    hits = [f"{rel}:{no}" for rel, tree, source in _test_trees()
+    hits = [f"{rel}:{no}" for rel, tree, source in _test_trees(mention="rmtree")
             for no in _bare_rmtrees(tree, source, rel)]
     assert hits == [], ("git's objects are read-only and Windows refuses to delete them; "
                         "pass an onexc/onerror handler that clears the bit: " + ", ".join(hits))
@@ -2521,7 +2533,8 @@ def test_no_link_helper_makes_every_link_a_directory_link():
     tests/test_git_and_notes_folder_pinned.py's `_symlink_or_skip` - red."""
     assert _fixed_kind_link_helpers(ast.parse(
         "def f(link, target):\n    os.symlink(target, link, target_is_directory=True)\n")) == [2]
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees() for no in _fixed_kind_link_helpers(tree)]
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="symlink")
+            for no in _fixed_kind_link_helpers(tree)]
     assert hits == [], ("a directory link to a file cannot be opened as a file on Windows; "
                         "decide the kind from the target: " + ", ".join(hits))
 
@@ -2544,7 +2557,9 @@ def _runner_prefix_needles(tree) -> list:
 def test_no_needle_matches_the_runners_temporary_folder():
     """MUTATION: `"C:\\\\Users"` back into `_SHARE_MARKS` in tests/test_remote_path_refused.py -
     red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees() for no in _runner_prefix_needles(tree)]
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(
+                mention="Users|AppData|runneradmin|/private/var|/home/runner")
+            for no in _runner_prefix_needles(tree)]
     assert hits == [], ("the Windows runner's tmp_path is under its account's profile in C:\\Users and the "
                         "macOS one under /private/var; make the needle the spelling itself: "
                         + ", ".join(hits))
@@ -2574,7 +2589,8 @@ def _exact_sleep_bounds(tree) -> list:
 def test_no_monotonic_elapsed_is_held_to_the_exact_sleep():
     """MUTATION: measure `time.monotonic() - start >= 0.05` again in
     tests/test_sleep_patch_hygiene.py - red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees() for no in _exact_sleep_bounds(tree)]
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="monotonic")
+            for no in _exact_sleep_bounds(tree)]
     assert hits == [], ("time.monotonic() ticks at about 15.6 ms on Windows; measure a real "
                         "wait with time.perf_counter(): " + ", ".join(hits))
 
@@ -2587,7 +2603,7 @@ _CHILD_QUERY = re.compile(r"\.children\[-?\d+\]\.query_one\(")
 def test_no_textual_test_queries_into_a_child_it_did_not_wait_for():
     """MUTATION: `lv.children[0].query_one("Static")` after a settle on the count, back in
     tests/test_app_link_room.py - red."""
-    hits = [f"{rel}:{no}" for rel, _tree, source in _test_trees()
+    hits = [f"{rel}:{no}" for rel, _tree, source in _test_trees(mention="query_one")
             for no, line in enumerate(source.splitlines(), 1) if _CHILD_QUERY.search(line)]
     assert hits == [], ("a list's items are mounted before their own children; settle on the "
                         "query itself: " + ", ".join(hits))
@@ -2630,7 +2646,8 @@ def test_no_shorthand_address_reaches_a_resolver_unasked():
     tests/test_service_port_guard.py - red."""
     assert _unasked_shorthand_dials(ast.parse(
         "def t():\n    for h in ('127.1',):\n        socket.create_connection((h, 1))\n")) == [2]
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees() for no in _unasked_shorthand_dials(tree)]
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="create_connection|getaddrinfo")
+            for no in _unasked_shorthand_dials(tree)]
     assert hits == [], ("Windows' getaddrinfo refuses 127.1 (error 11001) before any connect; "
                         "ask _resolver_takes first: " + ", ".join(hits))
 
@@ -2705,7 +2722,7 @@ def _separator_matches(source: str):
     """(line, outermost function, needle as written) per piece of a path's str() a filesystem
     stub matches with `.endswith`, `.startswith` or `in`, in a function the Windows leg runs."""
     hits = []
-    for fn in _functions_run_on_windows(_parse(source)):
+    for fn in _functions_run_on_windows(ast.parse(source)):
         local_defs = {n.name: n for n in ast.walk(fn)
                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not fn}
         stubs = [s for n in ast.walk(fn) if isinstance(n, ast.Call)
@@ -2784,7 +2801,7 @@ def test_the_separator_match_class_is_real():
 def test_no_filesystem_stub_matches_a_separator_piece():
     """MUTATION: `str(src).endswith(a) and str(dst).endswith(b)` back in
     tests/test_tts_container_verified.py's `_failing_renames` - red."""
-    hits = [f"{rel}:{no} {fn} {needle}" for rel, _tree, source in _test_trees()
+    hits = [f"{rel}:{no} {fn} {needle}" for rel, _tree, source in _test_trees(mention="setattr")
             for no, fn, needle in _separator_matches(source)
             if (rel, fn, needle) not in _SEPARATOR_MATCH_ALLOWED]
     assert hits == [], ("str() of a Path renders the host's separator, so a stub matching a "
@@ -2830,7 +2847,8 @@ def test_no_clock_reading_is_made_an_order_in_a_file_name():
     tests/test_whatsapp_send_request_claim.py - red."""
     assert _clock_arithmetic_in_fstrings(ast.parse('n = f"{time.time_ns() + 1}_x.json"')) == [1]
     assert _clock_arithmetic_in_fstrings(ast.parse('n = f"{time.time_ns()}_x.json"')) == []
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees() for no in _clock_arithmetic_in_fstrings(tree)]
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention=r"\btime\s*\.\s*time")
+            for no in _clock_arithmetic_in_fstrings(tree)]
     assert hits == [], ("time.time_ns() ticks every 15.625 ms on Windows before Python 3.13, so "
                         "readings in a row are equal; spell the order with fixed names: "
                         + ", ".join(hits))
@@ -2975,7 +2993,7 @@ def test_the_lane_patch_scanner_reads_lambdas_functions_and_the_string_form():
 def test_the_lane_is_turned_on_only_through_the_shared_helper():
     """MUTATION: a raw `monkeypatch.setattr(wx, "_bwrap_available", lambda: True)` back in
     tests/test_workspace_exec.py - red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees()
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="|".join(_LANE_SWITCHES))
             for no in _truthy_lane_patches(tree) if rel != _LANE_HELPER]
     assert hits == [], ("the namespace lane runs on Linux only and folder_mount.run_guarded "
                         "calls os.set_blocking, which Windows has from Python 3.12; turn the "
@@ -2998,7 +3016,7 @@ def test_the_fchmod_probe_scanner_wants_a_platform_probe_beside_it():
 def test_no_fchmod_probe_stands_for_posix_alone():
     """MUTATION: `if not hasattr(os, "fchmod")` alone back in
     tests/test_browser_interactive.py's owner-only sweep test - red."""
-    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees()
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="[fl]chmod")
             for no in _fchmod_probes_without_a_platform_probe(tree)]
     assert hits == [], ("Windows has os.fchmod and os.lchmod from Python 3.13, where they set "
                         "only the read-only flag, so hasattr is no POSIX probe; add "
@@ -3151,7 +3169,8 @@ def test_the_oserror_filename_class_is_real():
 def test_no_test_searches_an_oserror_for_its_raw_filename():
     """MUTATION: `assert any(tried in line for line in bridge.logged)` back at the end of
     tests/test_whatsapp_outbound_model.py's staging-folder test - red, naming its line."""
-    hits = [f"{rel}:{line}: {name}: {needle}" for rel, tree, _ in _test_trees()
+    hits = [f"{rel}:{line}: {name}: {needle}" for rel, tree, _ in _test_trees(
+                mention=rf"\b(?:{'|'.join(sorted(_OSERROR_FAMILY))})\s*\(")
             for line, name, needle in _filename_searches(tree)]
     assert hits == [], (
         "str(OSError) renders its filename with repr(), which doubles every backslash of a "
@@ -3201,7 +3220,7 @@ def _own_process_signals(source: str):
     process's script) is not a call here. Named boundary: a pattern guard over those
     resolvers, not a data-flow analysis - an annotated alias (`pid: int = os.getpid()`) and a
     pid passed in from a helper are not followed."""
-    tree = _parse(source)
+    tree = ast.parse(source)
     imports = _imports(tree)
     declared = _declared(tree)
     module_names = _bindings(tree, {}, declared)
@@ -3309,9 +3328,8 @@ def test_a_program_is_only_a_module_nothing_imports():
 def test_no_test_signals_its_own_process_on_windows():
     """MUTATION: the attached-lane test that sent SIGTERM to its own process from inside a
     mint, back without a skip - red, naming its line."""
-    trees = list(_test_trees())
-    imported = _imported_modules(trees)
-    hits = [f"{rel}:{line}: {name}: {call}" for rel, tree, source in trees
+    imported = _imported_modules(_test_trees())
+    hits = [f"{rel}:{line}: {name}: {call}" for rel, tree, source in _test_trees(mention=r"\bkill")
             if not _a_program(rel, tree, imported)
             for line, name, call in _own_process_signals(source)]
     assert hits == [], (

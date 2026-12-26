@@ -226,11 +226,54 @@ def test_npx_takes_no_package_from_a_folder_of_the_person(lab, where, spec):
     assert lab.ran() == [] and not planted_cache.exists()
 
 
-def _through_cmd(name: str) -> str:
-    """What cmd.exe itself says when it is to run ``name``, for a start that failed."""
-    done = subprocess.run(["cmd", "/c", name], stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, errors="replace", timeout=60)
-    return f"exit {done.returncode}: {done.stdout}{done.stderr}"
+def _start_report(command: str) -> str:
+    """Everything about a start that gave no server, for a system nobody can look at: what is
+    started and where, what it finds there, and what the same start says and ends with when it
+    is asked the client's first question."""
+    from vaf.core.processes import own_process_group
+    argv, reason = mcp_registry.local_start(command)
+    folder, path = mcp_registry.server_folder(), os.environ.get("PATH", "")
+    asked = '{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}\n'
+    lines = [f"command: {command!r}", f"started: {argv!r} in {folder!r}", f"reason: {reason!r}"]
+    lines += [f"{name}={os.environ.get(name)!r}" for name in (
+        "PATH", "PATHEXT", "ComSpec", "NoDefaultCurrentDirectoryInExePath")]
+    lines += [f"PATH part {part!r}: {sorted(os.listdir(part))[:20] if os.path.isdir(part) else None}"
+              for part in path.split(os.pathsep)[:3]]
+
+    def run(argv, path=path):
+        try:
+            done = subprocess.run(argv, input=asked.encode(), capture_output=True, cwd=folder,
+                                  env={**os.environ, "PATH": path}, timeout=60, **own_process_group())
+        except (OSError, subprocess.SubprocessError) as exc:
+            return lines.append(f"  {argv!r}: {exc!r}")
+        lines.append(f"  {subprocess.list2cmdline(argv)}\n    exit {done.returncode}, "
+                     f"output {done.stdout[-1500:]!r}, errors {done.stderr[-1500:]!r}")
+
+    if argv:
+        lines.append("the same start, then with an empty first part of PATH:")
+        run(argv)
+        run(argv, os.pathsep + path)
+    if os.name == "nt" and argv:
+        name = argv[2] if os.path.basename(argv[0]).lower() == "cmd.exe" else argv[0]
+        found = Platform.which(name) or name
+        lines.append(f"cmd.exe on its own, {found!r} holds "
+                     f"{Path(found).read_bytes()[:600] if os.path.isfile(found) else None!r}:")
+        for words in (["where", name], ["set", "PATH"], [name], [found]):
+            run([os.path.join(os.environ["SystemRoot"], "System32", "cmd.exe"), "/c", *words])
+    return "\n".join(lines)
+
+
+def test_a_start_that_gives_no_server_is_reported_whole(lab):
+    """The one look at another system there is. MUTATION: leave the exit code, the errors or PATH
+    out - red."""
+    (lab.data / "mcp").mkdir()
+    (lab.data / "mcp" / "ends.py").write_text(
+        "import sys\nprint('said', len(sys.stdin.readline()) > 9)\nsys.exit('why it ended')\n",
+        encoding="utf-8")
+    said = _start_report(f"{sys.executable} ends.py")
+    for part in ("ends.py", repr(str(lab.data / "mcp")), f"PATH={os.environ['PATH']!r}", "exit 1, ",
+                 "said True", "why it ended"):
+        assert part in said, said
 
 
 @windows_only
@@ -240,8 +283,9 @@ def test_npx_like_programs_start_on_windows(lab, monkeypatch):
     VAF (`programs_from_path_only`). MUTATION: hand the bare name to Popen - red."""
     monkeypatch.setenv("PATH", os.environ["PATH"].lstrip(os.pathsep))
     lab.program(lab.on_path, "vafmcp", "path")
-    assert lab.folder_of("vafmcp -y a") == (lab.data / "mcp").resolve()
-    assert lab.folder_of("cmd /c vafmcp -y b") == (lab.data / "mcp").resolve(), _through_cmd("vafmcp")
+    assert lab.folder_of("vafmcp -y a") == (lab.data / "mcp").resolve(), _start_report("vafmcp -y a")
+    assert lab.folder_of("cmd /c vafmcp -y b") == (lab.data / "mcp").resolve(), (
+        _start_report("cmd /c vafmcp -y b"))
     said = lab.client.call_stdio("vafmcp -y a&b", "folder", {})
     assert "the command holds the character '&'" in said and lab.ran() == ["path", "path"]
 

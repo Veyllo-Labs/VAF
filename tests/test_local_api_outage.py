@@ -326,8 +326,8 @@ def test_the_heartbeat_ends_quietly_on_a_slim_install(tmp_path):
     (home / ".vaf").mkdir(parents=True)
     # The snippet reads "~" the Windows way (USERPROFILE); both point at a home of its own.
     env["HOME"] = env["USERPROFILE"] = str(home)
-    env["XDG_DATA_HOME"] = str(tmp_path / "xdg-data")
-    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg-config")
+    env["XDG_DATA_HOME"] = env["LOCALAPPDATA"] = str(tmp_path / "xdg-data")
+    env["XDG_CONFIG_HOME"] = env["APPDATA"] = str(tmp_path / "xdg-config")
     out = subprocess.run([sys.executable, "-c", _SLIM_CHILD, str(snippet)],
                          capture_output=True, text=True, timeout=120, env=env, cwd=str(root))
     assert out.returncode == 0, out.stderr

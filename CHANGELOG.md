@@ -100,6 +100,10 @@ For programs of your own that talk to VAF's server:
   developers who run `npm run dev` in `web/` against a VAF with HTTPS on or on another port. Set
   `VAF_DEV_BACKEND=http://127.0.0.1:8005` while HTTPS is on, or your VAF's address; without it,
   `http://127.0.0.1:8001` is used.
+- **The interface's development server answers this machine only.** `npm run dev` in `web/` listens
+  on 127.0.0.1 instead of every address. Affected: developers who opened it from another device,
+  such as a tablet. Build the interface (`npm run build`) and open VAF itself from there, at
+  `https://<LAN-IP>:8443` with Local Network on.
 - **An unknown or malformed WebSocket message is answered with an `error`** instead of being
   ignored. Affected: a client that sends types VAF does not know, or that takes every `error` for
   the end of a reply. Send only the types in `docs/web-ui/WEBUI_WEBSOCKET_FLOW.md` and decide by

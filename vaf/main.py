@@ -645,13 +645,14 @@ def _run_tray_with_dashboard() -> None:
     the service log, and THIS process becomes the live dashboard following it.
 
     Leaving the dashboard with Ctrl+C stops the tray we spawned - the contract
-    of the old foreground tray. Attaching to an ALREADY running VAF opens the
-    dashboard only, and leaving it stops nothing (we did not start that one).
+    of the old foreground tray. An ALREADY running VAF is asked to show its
+    window and followed (service.join_running), and leaving that stops nothing
+    (we did not start that one).
     Closing the terminal window outright leaves VAF running (own session);
     `vaf stop` ends it.
     """
     from pathlib import Path
-    from vaf.cli.cmd.service import _pid_file
+    from vaf.cli.cmd.service import _pid_file, join_running
     from vaf.cli.cmd.top import cmd_top
     from vaf.cli.ui import UI
     from vaf.core import instance
@@ -662,11 +663,8 @@ def _run_tray_with_dashboard() -> None:
     # to it, opened no window and said nothing (measured on macOS, where every
     # icon start runs through a terminal).
     running = instance.find_service()
-    existing = running.pid if running is not None else None
-    if existing:
-        UI.info(f"VAF is already running (PID {existing}) - attaching the dashboard "
-                "(Ctrl+C detaches, VAF keeps running).")
-        cmd_top(interval=2.0, once=False, logs=True)
+    if running is not None:
+        join_running(running, dashboard=True)
         return
     if instance.port_held_by_another():
         UI.error(f"Port {instance.TRAY_SINGLETON_PORT} is taken by another program (or by a VAF "
@@ -694,9 +692,7 @@ def _run_tray_with_dashboard() -> None:
         return
     if started.pid != proc.pid:
         # Another start won the race; ours exited on its singleton check.
-        UI.info(f"VAF is already running (PID {started.pid}) - attaching the dashboard "
-                "(Ctrl+C detaches, VAF keeps running).")
-        cmd_top(interval=2.0, once=False, logs=True)
+        join_running(started, dashboard=True)
         return
     UI.success(f"VAF tray started (PID {proc.pid}) - dashboard takes over; Ctrl+C stops VAF.")
     try:
@@ -721,6 +717,11 @@ def tray_command(
     """Start the VAF System Tray application (Persistent Background Service)."""
     if not isinstance(show_top, bool):
         show_top = True  # direct callers bypass typer; OptionInfo is not an answer
+
+    # `vaf run`'s module sets a Ctrl+C handler for the whole CLI that ends the process at once.
+    # The dashboard then never got to stop the VAF it had started, and said that it had failed.
+    import signal
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
     # Interactive terminal: the person WATCHES this terminal, so give them the
     # dashboard with the live log below instead of a raw scrollback. The real
@@ -749,6 +750,20 @@ def tray_command(
         except Exception:
             pass
 
+    # A VAF that already runs is asked from here. This process does not get as far as importing
+    # vaf.tray, which arranges for the end of a VAF (its exit and signal handlers stop the model
+    # server and the services) and clears away a model server that does not answer yet, whoever
+    # started it. Whoever starts VAF without a window asks for none.
+    from vaf.core import instance
+    if instance.singleton_listening():
+        _log_tray_error(f"Port {instance.TRAY_SINGLETON_PORT} is taken - not starting another VAF")
+        if os.environ.get(instance.HEADLESS_ENV) == "1":
+            print("VAF is already running.")
+        else:
+            from vaf.cli.cmd.service import join_running
+            join_running()
+        return
+
     try:
         _log_tray_error("Tray command started (main.py)")
         # Duplicate stdout/stderr into the service log (fd-level, children
@@ -762,10 +777,8 @@ def tray_command(
                 tee_stdio_to_file(_Path.home() / ".vaf" / "logs" / "vaf_run.log")
         except Exception:
             pass
-        # Check if launched from native macOS Swift wrapper
+        # `vaf start`, the systemd unit and the macOS menu-bar app: no window, no icon
         if os.environ.get("VAF_NATIVE_WRAPPER") == "1":
-            # Native wrapper handles tray icon - run headless (backend + frontend only)
-            print("[VAF] Native wrapper detected - running headless (no Python tray)")
             from vaf.tray import run_headless
             run_headless()
         else:

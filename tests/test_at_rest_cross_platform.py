@@ -614,16 +614,29 @@ def test_the_headless_wait_loop_does_not_depend_on_a_posix_only_call():
     that runs the server's lifespan, so nothing the service was started for ever
     ran. Nobody saw it because the default Windows start is the tray, not this.
 
-    MUTATION: call signal.pause() unguarded again and this goes red.
+    The main thread waits on an event in slices of a second now, because it also has to hear
+    a request for the window; Python on Windows runs no signal handler during a wait without
+    an end.
+
+    MUTATION: call signal.pause() in the loop again, or wait without a time limit - red.
     """
+    import ast
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parent.parent / "vaf/tray.py").read_text(encoding="utf-8")
-    block = src.split("Headless mode active")[1][:900]
+    tree = ast.parse((Path(__file__).resolve().parent.parent / "vaf/tray.py").read_text(encoding="utf-8"))
+    lane = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)
+            and node.name in ("run_headless", "_wait_without_window")}
+    assert len(lane) == 2, f"the headless lane moved: {sorted(lane)}"
+    calls = [node for func in lane.values() for node in ast.walk(func) if isinstance(node, ast.Call)]
+    called = [ast.unparse(call.func) for call in calls]
+    assert "_wait_without_window" in called, "run_headless no longer waits"
 
-    assert "getattr(sig_module, \"pause\", None)" in block, (
-        "the headless wait loop calls a POSIX-only function without a guard")
-    assert "_time.sleep" in block, "no portable fallback for platforms without signal.pause"
+    posix_only = {"pause", "sigwait", "sigwaitinfo", "sigtimedwait", "alarm", "setitimer"}
+    assert not [name for name in called if name.split(".")[-1] in posix_only], (
+        "the headless wait loop calls a POSIX-only function")
+    waits = [call for call in calls if ast.unparse(call.func) == "_window_wanted.wait"]
+    assert waits and all(call.args or call.keywords for call in waits), (
+        "the headless wait loop waits without a time limit")
 
 
 # ── the sub-agent queue on Windows ───────────────────────────────────────────

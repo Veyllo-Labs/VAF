@@ -204,8 +204,10 @@ scripts and pipes never get it), and `vaf tray` runs the real tray as a
 background child writing the service log while the terminal shows the
 dashboard with that log live underneath (`--no-top` restores the raw
 foreground run). Leaving the `vaf tray` dashboard with Ctrl+C stops the tray
-it started - the same contract as the old foreground tray; attaching to an
-already running VAF only detaches on Ctrl+C and stops nothing. Closing the
+it started - the same contract as the old foreground tray; with a VAF already
+running, `vaf tray` has it show its window (about 550 MB more memory if it had
+none), or says that it cannot open one, and its dashboard only detaches on Ctrl+C
+and stops nothing. Closing the
 terminal window outright leaves VAF running; `vaf stop` ends it.
 
 Below the dashboard, `vaf top` follows the service's live output in a log pane

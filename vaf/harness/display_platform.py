@@ -66,6 +66,28 @@ def _x_socket_available(display: str) -> bool:
         return True
 
 
+def no_display_reason(env: Optional[MutableMapping[str, str]] = None) -> str:
+    """Why a process with this Linux environment has no screen of its own, or "".
+
+    A display on another machine (`DISPLAY=localhost:10.0`, what `ssh -X` sets) counts as none:
+    it goes with the connection, and a service outlives that. A local display without its socket is
+    gone. Whether one with a socket answers is not decided here (`desktop_window.why_no_window`
+    tries it)."""
+    env = os.environ if env is None else env
+    display = str(env.get("DISPLAY", "") or "").strip()
+    if display:
+        host = display.rpartition(":")[0]
+        if host and host != "unix" and not host.startswith("/"):
+            return f"the display {display!r} belongs to another machine"
+        if _x_socket_available(display):
+            return ""
+    if str(env.get("WAYLAND_DISPLAY", "") or "").strip():
+        return ""
+    if display:
+        return f"the display {display!r} is gone"
+    return "it was started without a display (DISPLAY and WAYLAND_DISPLAY are empty)"
+
+
 # NVIDIA proprietary driver presence marker; scopes the GL workaround below.
 _NVIDIA_PROC_VERSION = "/proc/driver/nvidia/version"
 GL_THREADED_OPT_ENV = "__GL_THREADED_OPTIMIZATIONS"

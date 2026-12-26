@@ -229,6 +229,19 @@ def start_service() -> str:
     return ""
 
 
+def _relaunch_mode(previous: Optional[Instance]) -> str:
+    """The mode to bring `previous` back in: its own, but headless where this process has no display
+    to give it (Linux: `vaf restart` or `vaf update` over SSH). With a window it would end at
+    once there, and VAF would stay down."""
+    if previous is None or previous.mode != instance.MODE_TRAY:
+        return instance.MODE_HEADLESS
+    if platform.system() == "Linux":
+        from vaf.harness.display_platform import no_display_reason
+        if no_display_reason():
+            return instance.MODE_HEADLESS
+    return instance.MODE_TRAY
+
+
 def relaunch(previous: Optional[Instance]) -> Optional[int]:
     """Start VAF again the way `previous` ran: its mode, interpreter and working
     directory. Returns the new pid.
@@ -241,11 +254,12 @@ def relaunch(previous: Optional[Instance]) -> Optional[int]:
     if _is_server_mode():
         _systemctl("start")             # raises typer.Exit with systemctl's code
         return None
-    mode = instance.MODE_HEADLESS
+    mode = _relaunch_mode(previous)
+    if previous is not None and mode != previous.mode:
+        UI.warning("There is no screen here, so VAF starts without its window. The web interface: "
+                   + _web_ui_url())
     python = cwd = None
     if previous is not None:
-        if previous.mode in instance.MODES:
-            mode = previous.mode
         python = previous.python or None
         cwd = previous.cwd or None
     if python and not os.path.exists(python):
@@ -380,6 +394,66 @@ def _web_ui_url() -> str:
     return f"http://localhost:{frontend_port()}"
 
 
+_WINDOW_THERE = {
+    instance.WINDOW_SHOWN: "VAF's window is in front now.",
+    instance.WINDOW_OPENED: "VAF was running without a window; the window opens now.",
+}
+_START_AGAIN = ("`vaf stop`, then `vaf tray`, starts VAF with its window; that ends replies being "
+                "written.")
+_NO_WINDOW = {
+    instance.WINDOW_SLOW: "VAF is opening its window, but it is taking long.",
+    instance.WINDOW_NO_SCREEN: "VAF was started without access to your screen, so it cannot open a "
+                               "window. At your desktop, " + _START_AGAIN,
+    instance.WINDOW_NOT_INSTALLED: "This installation of VAF has no desktop window.",
+    instance.WINDOW_OWN_ICON: "The VAF app in the menu bar started this VAF; it has no window.",
+    instance.WINDOW_OTHER_ACCOUNT: "This VAF belongs to another account of this computer and opens "
+                                   "no window for yours.",
+    instance.WINDOW_FAILED: "VAF could not open its window; its log says why. You can try again.",
+    instance.WINDOW_GONE: "VAF's window closed because of an error or a logout. " + _START_AGAIN,
+    instance.WINDOW_NO_ANSWER: "VAF did not answer when asked for its window.",
+    "": "An older version of VAF is running without a window. " + _START_AGAIN,
+}
+
+
+def show_window(running: Instance) -> tuple:
+    """Have the running VAF show its window, or open one when it runs without. Returns whether a
+    window is there now, and what happened, as one line."""
+    UI.info("Asking VAF for its window...")
+    asked = instance.ask_for_window()
+    if not asked and running.mode == instance.MODE_TRAY:
+        asked = instance.WINDOW_SHOWN       # an older VAF: it shows the window and says nothing
+    if asked in _WINDOW_THERE:
+        return True, _WINDOW_THERE[asked]
+    return False, f"{_NO_WINDOW[asked]} The web interface: {_web_ui_url()}"
+
+
+def join_running(running: Optional[Instance] = None, *, dashboard: bool = False) -> None:
+    """`vaf tray` with a VAF already running: have it show its window, then follow it in the
+    dashboard, or without one open the browser if there is no window. Stops nothing. Without
+    `running` it is looked up; a port held by something that is no VAF of this account gets no
+    request and no browser, since the web interface's port may be theirs too."""
+    running = running or instance.find_service()
+    if running is None:
+        UI.error(f"VAF cannot start: port {TRAY_SINGLETON_PORT} is taken by another program, or by a "
+                 "VAF of another account of this computer.")
+        return
+    UI.info(f"VAF is already running (PID {running.pid}).")
+    try:
+        there, said = show_window(running)
+    except KeyboardInterrupt:
+        UI.info("VAF keeps running.")
+        return
+    (UI.info if there else UI.warning)(said)
+    if dashboard:
+        from vaf.cli.cmd.top import cmd_top
+        # The dashboard covers the terminal, so what matters stands there too.
+        cmd_top(interval=2.0, once=False, logs=True, notice=(
+            "" if there else said + "\n") + "Ctrl+C closes this view; VAF keeps running.")
+    elif not there:
+        import webbrowser
+        webbrowser.open(_web_ui_url())
+
+
 def cmd_stop():
     """Stop the running VAF background service."""
     if _is_server_mode():
@@ -402,8 +476,8 @@ def cmd_restart():
     previous = stop_instance()
     if previous is None:
         UI.warning("VAF was not running; starting it")
+    mode = _relaunch_mode(previous)
     pid = relaunch(previous)
-    mode = previous.mode if previous is not None else instance.MODE_HEADLESS
     UI.success(f"VAF started (PID {pid}, {mode})")
     UI.info("Watch it live: vaf top")
 

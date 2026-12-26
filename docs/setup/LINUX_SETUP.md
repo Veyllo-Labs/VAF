@@ -161,11 +161,14 @@ vaf repair
 
 ## Wayland / Headless Mode
 
-`vaf.sh start` runs VAF in **headless mode** (`VAF_NATIVE_WRAPPER=1 vaf tray`). In this mode `pystray` is never imported, so no X11 display is required. This works on Wayland, pure server sessions, and any environment without a desktop.
+`vaf.sh start` runs VAF in **headless mode** (`VAF_NATIVE_WRAPPER=1 vaf tray`). In this mode `pystray` is not imported at the start, so no X11 display is required. This works on Wayland, pure server sessions, and any environment without a desktop.
 
 The backend (which also serves the web interface) and the agent loop start as daemon threads inside the same process - no tray icon is shown.
 
-If you want the X11 tray icon (XWayland required):
+If VAF was started from a desktop session, `vaf tray` opens the window and the tray icon later in the
+running VAF, without a restart ([SYSTEM_TRAY.md](../platform/SYSTEM_TRAY.md#a-window-for-a-vaf-that-runs-without-one)).
+
+If you want the X11 tray icon from the start (XWayland required):
 ```bash
 export DISPLAY=:0
 export XAUTHORITY=$(ls /run/user/$(id -u)/xauth_* 2>/dev/null | head -1)

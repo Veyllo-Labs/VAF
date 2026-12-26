@@ -105,6 +105,97 @@ def _save_state(**fields: int) -> None:
     _save_timer.start()
 
 
+# Run by why_no_window() in a process of its own. pywebview picks its toolkit as it will in
+# start(), and the toolkit connects to the display. os._exit: QtWebEngine's teardown in a
+# process that never ran its loop can crash, which would read as a failure here. prctl 4
+# (PR_SET_DUMPABLE): Qt's abort() is one of the expected answers, not a crash to report to the
+# person's desktop.
+_TRY_THE_TOOLKIT = """
+import ctypes, os, sys, traceback
+if sys.platform == "linux":
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+try:
+    if sys.platform == "darwin":
+        import webview, Quartz
+        screen = Quartz.CGSessionCopyCurrentDictionary() is not None
+    else:
+        from webview.guilib import initialize
+        screen = True
+        if initialize().__name__.endswith(".gtk"):
+            from gi.repository import Gdk
+            screen = Gdk.Display.get_default() is not None
+    code = 0 if screen else 3
+except Exception:
+    traceback.print_exc()
+    code = 4
+sys.stderr.flush()
+os._exit(code)
+"""
+#: How long that process may take: it loads Qt, from a cold disk too.
+TRY_TIMEOUT_S = 15.0
+
+
+def why_no_window() -> tuple:
+    """Why this process cannot open a window on a screen: one of the WINDOW_* outcomes of
+    vaf/core/instance.py and the reason for the log, or ("", "") when it can.
+
+    For a VAF that runs without a window and is asked for one. The toolkit is tried in a
+    child process first, never here: without a display that answers, or without one of its system
+    libraries, Qt ends the process with abort() (measured with Qt 6.11: also when the socket of a
+    dead X server is still there), and macOS does the same to a process outside a desktop
+    session. That would take every running chat with it."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    from vaf.core.instance import WINDOW_FAILED, WINDOW_NO_SCREEN, WINDOW_NOT_INSTALLED
+    try:
+        if importlib.util.find_spec("webview") is None:
+            return WINDOW_NOT_INSTALLED, "pywebview is not installed"
+        if sys.platform == "win32":
+            if _windows_desktop_is_visible():
+                return "", ""
+            return WINDOW_NO_SCREEN, "it runs outside a desktop session"
+        if sys.platform == "linux":
+            from vaf.harness.display_platform import no_display_reason
+            reason = no_display_reason()
+            if reason:
+                return WINDOW_NO_SCREEN, reason
+        if getattr(sys, "frozen", False):
+            return WINDOW_FAILED, "a bundle has no interpreter to try the toolkit with"
+        from vaf.core.python_start import child_env, neutral_folder
+        tried = subprocess.run([sys.executable, "-c", _TRY_THE_TOOLKIT], cwd=neutral_folder(),
+                               env=child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=TRY_TIMEOUT_S)
+        if tried.returncode == 0:
+            return "", ""
+        said = tried.stderr.decode("utf-8", "replace").strip()[-400:]
+        return ({3: WINDOW_NO_SCREEN, 4: WINDOW_NOT_INSTALLED}.get(tried.returncode, WINDOW_FAILED),
+                f"the window toolkit does not start here (exit code {tried.returncode}): {said}")
+    except Exception as exc:
+        return WINDOW_FAILED, f"the window toolkit could not be tried: {exc}"
+
+
+def _windows_desktop_is_visible() -> bool:
+    """Whether this Windows process runs on the desktop somebody sees. In a service's session or
+    an SSH login a window opens without an error, and nobody ever sees it."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _Flags(ctypes.Structure):
+        _fields_ = [("inherit", wintypes.BOOL), ("reserved", wintypes.BOOL),
+                    ("flags", wintypes.DWORD)]
+    user32 = ctypes.windll.user32
+    user32.GetProcessWindowStation.restype = wintypes.HANDLE
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p]
+    found = _Flags()
+    _UOI_FLAGS, _WSF_VISIBLE = 1, 1
+    asked = user32.GetUserObjectInformationW(user32.GetProcessWindowStation(), _UOI_FLAGS,
+                                             ctypes.byref(found), ctypes.sizeof(found), None)
+    return bool(asked) and bool(found.flags & _WSF_VISIBLE)
+
+
 def init(url: str, title: str = "VAF", width: int | None = None, height: int | None = None, html: str | None = None) -> None:
     """Create the desktop window. Must be called before start().
 
@@ -938,7 +1029,20 @@ def _start_mem_logger(interval: float = 2.0) -> None:
 
 
 def start(icon_path: str = None) -> None:
-    """Start the pywebview GUI loop. Blocks until all windows are destroyed."""
+    """Start the pywebview GUI loop. Blocks until it ends; the window is gone then, so
+    wait_for_window() and show() no longer count on it."""
+    try:
+        _run_loop(icon_path)
+    finally:
+        _forget_window()
+
+
+def _forget_window() -> None:
+    global _window
+    _window = None
+
+
+def _run_loop(icon_path: str = None) -> None:
     if not _webview:
         return
 
@@ -1011,6 +1115,14 @@ def wait_for_window(timeout_s: float) -> bool:
             return False
         time.sleep(0.1)
     return True
+
+
+def wait_until_shown(timeout_s: float) -> bool:
+    """Whether the window is on the screen, waiting up to ``timeout_s`` for it."""
+    import time
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    window = _window if wait_for_window(timeout_s) else None
+    return window is not None and window.events.shown.wait(max(0.0, deadline - time.monotonic()))
 
 
 def show() -> None:

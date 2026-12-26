@@ -50,6 +50,7 @@ def _wire(monkeypatch, tmp_path, running=None, tty=True):
     monkeypatch.setattr(instance, "find_service", lambda: (
         instance.Instance(pid=running, mode="tray", recorded=True) if running else None))
     monkeypatch.setattr(instance, "port_held_by_another", lambda: False)
+    monkeypatch.setattr(instance, "ask_for_window", lambda: instance.WINDOW_SHOWN)
     # The spawned child "answers" at once (its own contract: test_tray_start_decision.py).
     monkeypatch.setattr(main_mod, "_await_spawned_tray",
                         lambda proc, log: instance.Instance(pid=proc.pid, mode="tray",

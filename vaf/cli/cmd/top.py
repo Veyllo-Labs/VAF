@@ -419,6 +419,7 @@ def cmd_top(
                               help="Print one snapshot and exit (for scripts; no log pane)"),
     logs: bool = typer.Option(True, "--logs/--no-logs",
                               help="Follow the service log below the dashboard"),
+    notice: str = typer.Option("", "--notice", hidden=True),
 ):
     """Live server dashboard: uptime, configuration, utilization, services, log."""
     from vaf.core.system_stats import collect_snapshot
@@ -439,6 +440,7 @@ def cmd_top(
 
     from rich.console import Group
     from rich.live import Live
+    from rich.text import Text
 
     def _service_start_ts(service_pid: Optional[int]) -> Optional[float]:
         if not service_pid:
@@ -457,6 +459,10 @@ def cmd_top(
         t.start()
         return t
 
+    # What a caller has to say to the person: this screen covers the terminal it was printed on.
+    # A direct caller that passes none leaves typer's OptionInfo here.
+    notice = notice if isinstance(notice, str) else ""
+
     poller = _ServicesPoller()
     poller.start()
     tail: Optional[_LogTail] = _make_tail(pid) if logs else None
@@ -469,12 +475,16 @@ def cmd_top(
                         "(GPU detection takes a moment)...\n"
                         "[dim]Ctrl+C exits the dashboard.[/dim]",
                         border_style="cyan")
+    if notice:
+        placeholder = Group(Text(notice, style="bold"), placeholder)
     try:
         with Live(placeholder, console=UI.console, screen=True, auto_refresh=False) as live:
             live.refresh()
             while True:
                 snap = collect_snapshot(prev=prev, service_pid=pid)
                 view = _build_view(snap, poller.latest)
+                if notice:
+                    view = Group(Text(notice, style="bold"), view)
                 if tail is not None:
                     # The dashboard's real height (wrapping included) decides how
                     # many log lines fit below it in the current terminal.

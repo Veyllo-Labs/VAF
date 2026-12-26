@@ -42,6 +42,7 @@ if sys.platform == "linux":
         os.environ["GI_TYPELIB_PATH"] = f"{_typelib_path}:{_existing}".strip(":")
 
 import socket
+import struct
 import subprocess
 from pathlib import Path
 
@@ -171,53 +172,31 @@ if platform.system() == "Darwin":
         pass
 
 def check_singleton():
-    """Ensure only one instance runs. If another instance is running, notify it to open browser."""
+    """The listening socket on the singleton port, or None when another instance holds it."""
     log("Tray", "Checking singleton status...")
-    import socket
     try:
-        # Try to bind to port 8002 to ensure singleton
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        
-        # STRICT SINGLETON: Do NOT use SO_REUSEADDR. We want bind to FAIL if active.
-        # if platform.system() != "Windows":
-        #    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            
+        # STRICT SINGLETON: do NOT use SO_REUSEADDR. The bind must FAIL while another runs.
         s.bind(("127.0.0.1", 8002))
-        s.listen(5)
+        s.listen(64)    # connecting is how others ask whether VAF runs: a few idle ones must not fill it
         log("Tray", "Singleton check passed (Port 8002 bound)")
         return s
     except socket.error as e:
         log("Tray", f"Singleton check failed: {e}")
         logger.warning(f"[Tray] Singleton check failed: {e}")
-        # Port is busy, another instance is running.
-        # Try to notify it.
-        try:
-            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            client.connect(("127.0.0.1", 8002))
-            client.sendall(b"ACTIVATE")
-            client.close()
-            logger.info("[Tray] Sent ACTIVATE signal to existing instance.")
-            log("Tray", "Sent ACTIVATE signal to existing instance")
-        except Exception as e:
-            logger.error(f"[Tray] Failed to notify existing instance: {e}")
-            log("Tray", f"Failed to notify existing instance: {e}")
-        
-        # Fallback: Just open the browser directly since we know VAF is running
-        try:
-            import webbrowser
-            from vaf.core.config import Config
-            if Config.get("local_network_enabled", False) and Config.get("local_network_tls_enabled", False):
-                p = _effective_https_port()
-                url = f"https://127.0.0.1:{p}" if p != 443 else "https://127.0.0.1"
-            else:
-                url = _web_ui_url()
-            webbrowser.open(url)
-            logger.info("[Tray] Opened Web UI directly via fallback.")
-        except Exception:
-            pass
-
-        print("VAF is already running. Notifying existing instance...")
+        _leave_the_other_vaf_alone()
         return None
+
+
+def _leave_the_other_vaf_alone() -> None:
+    """Take back what importing this module arranged for the end of this process: stopping the
+    model server at exit, and the whole quit on a signal (model server, sandbox environments,
+    service stack). They now belong to the VAF that holds the port."""
+    atexit.unregister(_atexit_stop_server)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    if platform.system() == "Darwin":
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
 # The stack lifecycle moved to the engine (vaf/core/service_stack.py): the
@@ -327,8 +306,16 @@ def _no_other_instance_serves() -> bool:
         return True
 
 def command_listener(lock_socket):
-    """Listens for 'ACTIVATE' signals from other instances."""
+    """Listens for another start that asks for the window (`instance.ask_for_window`).
+
+    Every account of this computer can connect to the port, and a web page in the person's browser
+    can too, so a request is exactly the one word: an HTTP request, whatever its method, path and
+    body, is none, and nothing else is read from the port. A window that exists comes to the front
+    for anybody. Opening one in a VAF without takes a caller of the same account, because it
+    changes this VAF for good (hundreds of MB, an icon, the mode the next restart brings back) and
+    puts a window on its account's screen."""
     log("Tray", "Starting command listener thread")
+    failing = False
     while not tray_context.should_exit:
         try:
             lock_socket.settimeout(1.0)
@@ -336,12 +323,17 @@ def command_listener(lock_socket):
         except socket.timeout:
             continue
         except Exception as e:
-            # The LISTENING socket failed (closed on shutdown, or gone): nothing more
-            # can arrive, so this is the only error that ends the thread.
-            if not tray_context.should_exit:
+            # Only the LISTENING socket being closed ends the thread. Anything else passes
+            # ("too many open files"), and without a listener VAF counts as not running.
+            if lock_socket.fileno() == -1:
+                break
+            if not failing:
+                failing = True
                 logger.error(f"[Tray] Command listener error: {e}")
                 log("Tray", f"Command listener error: {e}")
-            break
+            time.sleep(0.5)
+            continue
+        failing = False
         # One client's trouble is that client's alone. A reset connection used to
         # end this thread for good, and a client that connected and sent nothing held
         # it forever in a blocking recv (an accepted socket does not inherit the
@@ -349,16 +341,230 @@ def command_listener(lock_socket):
         # start fell back to the browser. The port is also asked "is VAF up?" by
         # instance.find_service(), so it sees connections that send nothing.
         try:
-            with conn:
-                conn.settimeout(1.0)
-                data = conn.recv(1024)
-                if b"ACTIVATE" in data:
-                    logger.info("[Tray] Received ACTIVATE signal. Opening Web UI.")
-                    log("Tray", "Received ACTIVATE signal")
-                    # Run opening in a thread to not block the listener
-                    threading.Thread(target=open_webui, args=(None,), daemon=True).start()
+            _take_request(conn, _first_words(conn))
         except Exception:
+            _hang_up(conn, 0)       # silent: cut off, so that the next one is heard
+
+
+# How long the listener, which serves one connection after the other, stays with one of them:
+_FIRST_WORDS_S = 0.02           # for the request, which a caller sends as it connects
+_FIRST_WORDS_OURS_S = 0.3       # more for that, for a caller of this account
+_LAST_WORDS_S = 0.02            # for a stranger to read the answer and hang up
+_LAST_WORDS_OURS_S = 0.2        # the same for a caller of this account
+# How long the worker gives the callers it answers, all of them together.
+_ANSWERED_S = 1.0
+
+
+def _first_words(conn) -> bytes:
+    """What the other end sent. A caller sends as it connects; only one of this account is given
+    more time for it, so that strangers who connect and stay silent hold up nobody."""
+    from vaf.core import instance as _instance
+    conn.settimeout(_FIRST_WORDS_S)
+    try:
+        return conn.recv(64)
+    except socket.timeout:
+        if not _instance.asked_by_this_account(conn):
+            raise
+    conn.settimeout(_FIRST_WORDS_OURS_S)
+    return conn.recv(64)
+
+
+def _take_request(conn, said: bytes) -> None:
+    """Deal with one connection of the listener without waiting for a window: this account's
+    callers join those the worker answers, a stranger is answered here and cut off. A stranger
+    never gets a thread, a place or more than a moment, so a flood of them keeps nobody else from
+    an answer."""
+    from vaf.core import instance as _instance
+    from vaf.harness import desktop_window as _dw
+    if said != _instance.ACTIVATE:
+        _hang_up(conn, 0)
+    elif _instance.asked_by_this_account(conn):
+        _tell(conn, _instance.WINDOW_WAIT)
+        if not _have_the_window_shown(conn):
+            _tell(conn, _instance.WINDOW_SLOW)
+            _hang_up(conn, _LAST_WORDS_OURS_S)
+    elif _dw.wait_until_shown(0):
+        _have_the_window_shown()
+        _tell(conn, _instance.WINDOW_SHOWN)
+        _hang_up(conn, _LAST_WORDS_S)
+    else:
+        _tell(conn, _instance.WINDOW_OTHER_ACCOUNT)
+        _hang_up(conn, _LAST_WORDS_S)
+
+
+# ── the window of a VAF that runs without one ────────────────────────────────
+
+# The callers waiting for the window. One worker thread shows or opens it, and whoever asks
+# meanwhile hears the same outcome: the toolkit is tried once, and a flood keeps few sockets open.
+_window_callers = []
+_window_callers_lock = threading.Lock()
+_window_working = False
+_WINDOW_CALLERS_MAX = 8
+# Set by a request, answered by the main thread (_wait_without_window): a GUI loop must own it.
+_window_wanted = threading.Event()
+# Whether this VAF runs without a window and its main thread waits for one to be asked for.
+_without_window = False
+# Why no window opens in this process any more, as the answer to a request: without pywebview, or
+# when the toolkit ran and ended. It is not started a second time: a second Qt loop in one
+# process opened a window that never loaded a page (measured, Qt 6.11).
+_no_more_window = ""
+# How long a window may take from the request to being on the screen. Together with
+# desktop_window.TRY_TIMEOUT_S below instance.WINDOW_ANSWER_S, the time the caller waits.
+_WINDOW_OPEN_S = 25.0
+
+
+def _tell(conn, word: str) -> None:
+    """One line of the answer. An older caller has hung up already; that is no reason not to do
+    what it asked."""
+    try:
+        conn.sendall(word.encode("ascii") + b"\n")
+    except OSError:
+        pass
+
+
+def _hang_up(conn, wait_s: float) -> None:
+    """Close `conn`, the other end first if it does so within `wait_s`. The side that closes first
+    keeps the port busy for a minute (TIME_WAIT), and on this side that is the singleton port:
+    check_singleton(), which has to fail on a busy port, would refuse the next start (measured:
+    `vaf tray`, then a restart). A caller that stays is cut off with a reset, which leaves
+    nothing behind."""
+    try:
+        conn.settimeout(wait_s)
+        if conn.recv(1024):
+            raise OSError("still talking")
+    except OSError:
+        try:
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                            struct.pack("HH" if os.name == "nt" else "ii", 1, 0))
+        except OSError:
+            pass
+    try:
+        conn.close()
+    except OSError:
+        pass
+
+
+def _have_the_window_shown(conn=None) -> bool:
+    """Start the worker unless it runs, and let `conn` wait for its outcome. False when too many
+    wait already."""
+    global _window_working
+    with _window_callers_lock:
+        if conn is not None and len(_window_callers) >= _WINDOW_CALLERS_MAX:
+            return False
+        if not _window_working:
+            threading.Thread(target=_window_worker, name="WindowWorker", daemon=True).start()
+            _window_working = True
+        if conn is not None:
+            log("Tray", "Another start asks for the window")
+            _window_callers.append(conn)
+    return True
+
+
+def _window_worker() -> None:
+    """Show or open the window and tell everybody who waits, until nobody does. Whatever goes
+    wrong, those who wait are answered and the next request gets a new worker."""
+    global _window_working
+    from vaf.core import instance as _instance
+    callers = []
+    try:
+        while True:
+            outcome = _show_or_open_window()
+            with _window_callers_lock:
+                callers = _window_callers[:]
+                _window_callers.clear()
+            _answer(callers, outcome)
+            callers = []
+            with _window_callers_lock:
+                # Under the lock that lets callers in: one that comes later starts a new worker,
+                # whose mark a `finally` here would take away.
+                if not _window_callers:
+                    _window_working = False
+                    return
+    except BaseException as e:
+        logger.warning("[Tray] The window could not be shown: %s", e)
+        log("Tray", f"The window could not be shown: {e}")
+        with _window_callers_lock:
+            callers += _window_callers
+            _window_callers.clear()
+            _window_working = False
+        _answer(callers, _instance.WINDOW_FAILED)
+
+
+def _answer(callers, outcome: str) -> None:
+    """Tell them all, then give them a moment to read it: on Windows a reset drops what was not
+    read yet."""
+    for conn in callers:
+        _tell(conn, outcome)
+    until = time.monotonic() + _ANSWERED_S
+    for conn in callers:
+        _hang_up(conn, max(0.0, until - time.monotonic()))
+
+
+def _show_or_open_window() -> str:
+    """Bring this VAF's window to the front, or have the main thread open one when it runs
+    without; the outcome, one of instance.WINDOW_*. "Shown" and "opened" only once the window is
+    on the screen."""
+    from vaf.core import instance as _instance
+    from vaf.harness import desktop_window as _dw
+    opening = _without_window and not _no_more_window
+    if opening:
+        if os.environ.get(_instance.OWN_ICON_ENV) == "1":
+            return _instance.WINDOW_OWN_ICON
+        outcome, why = _dw.why_no_window()
+        if outcome:
+            log("Tray", f"No window: {why}")
+            return outcome
+        log("Tray", "This VAF runs without a window; opening one")
+        _window_wanted.set()
+    deadline = time.monotonic() + _WINDOW_OPEN_S
+    while time.monotonic() < deadline and not _no_more_window:
+        if _dw.wait_until_shown(0.2):
+            if opening:
+                return _instance.WINDOW_OPENED
+            _dw.show()
+            return _instance.WINDOW_SHOWN
+    return _no_more_window or _instance.WINDOW_SLOW
+
+
+def _wait_without_window() -> None:
+    """The main thread of a VAF without a window: wait for the end, or for a request to open one
+    and then run it here. When that window's loop fails or ends by itself, VAF goes on without
+    it: chats, runs and connections never depended on it.
+
+    NAMED BOUNDARY: when the X server goes away (a logout), the first library to notice decides.
+    Qt ends its loop and VAF goes on; GTK, which draws the icon, ends the whole process. Both
+    were measured. A VAF with a window has always ended with its desktop session."""
+    global _without_window
+    from vaf.core import instance as _instance
+    while not tray_context.should_exit:
+        # In slices: Python on Windows runs no signal handler during a wait without an end.
+        if not _window_wanted.wait(1.0):
             continue
+        _window_wanted.clear()
+        _instance.register(_instance.MODE_TRAY)     # a restart brings the window back from here on
+        _without_window = False
+        try:
+            _run_icon_and_window(browser=False)
+            why = "its loop ended"
+        except Exception as e:
+            why = str(e) or type(e).__name__
+        if tray_context.should_exit:
+            return
+        _go_on_without_window(why)
+        _without_window = True
+
+
+def _go_on_without_window(why: str) -> None:
+    """The window is gone and VAF is not quitting: put the icon away and be headless again."""
+    global _no_more_window
+    from vaf.core import instance as _instance
+    _no_more_window = _instance.WINDOW_GONE
+    log("Tray", f"The window is gone ({why}); VAF goes on without it")
+    _tray_startup_log("The window is gone; VAF goes on without it", why)
+    _put_the_icon_away()
+    _instance.register(_instance.MODE_HEADLESS)
+    # The toolkits put a SIGINT handler of their own in place that only ends their loop.
+    signal.signal(signal.SIGINT, _signal_handler)
 
 def start_uvicorn(wait_for_db: bool = True):
     """Start uvicorn server in a separate thread.
@@ -1116,18 +1322,6 @@ def check_activity_loop(update_icon_callback):
         time.sleep(1)
 
 
-def _effective_https_port() -> int:
-    """The port the integrated HTTPS proxy ACTUALLY bound (runtime truth), or the configured port as a
-    fallback before it has bound. The proxy auto-falls-back from a privileged port (443) to 8443 on any
-    platform, so this no longer guesses per-OS — it reads the real result."""
-    configured = Config.get("local_network_https_port", 443)
-    try:
-        from vaf.network import runtime_status
-        return runtime_status.effective_https_port(default=configured)
-    except Exception:
-        return configured
-
-
 def open_webui(icon_or_item=None, item=None):
     """Show the VAF desktop window (or bring it to the front if already open)."""
     logger.info("[Tray] open_webui called")
@@ -1516,19 +1710,27 @@ def _config_file_poll_loop():
 # NOTE: rumps (macOS-only) was removed — it conflicts with pywebview for main-thread ownership.
 # pystray runs detached (background thread); pywebview owns the main thread on all platforms.
 
-# Skip pystray import in headless mode (VAF_NATIVE_WRAPPER=1) — no display needed
 pystray = None
-if os.environ.get("VAF_NATIVE_WRAPPER") != "1":
-    # NOTE: pystray probes the platform display backend AT IMPORT (e.g. the X11
-    # _xorg backend opens an Xlib.display.Display()). On a headless machine
-    # (no $DISPLAY, e.g. CI) that raises a non-ImportError (Xlib.error.DisplayNameError),
-    # which would otherwise crash module import. Catch broadly so importing vaf.tray
-    # stays safe headless; the tray is simply disabled when no display is available.
+
+
+def _load_pystray() -> None:
+    """Import pystray, which connects to the display while it is imported: a VAF without a
+    window does that only when it opens one. A machine without a display raises more than
+    ImportError there (Xlib.error.DisplayNameError), so everything is caught; VAF then has no
+    icon."""
+    global pystray
+    if pystray is not None:
+        return
     try:
-        import pystray
+        import pystray as _pystray
+        pystray = _pystray
         logger.info("[Tray] Using pystray for tray icon")
     except Exception as e:
-        logger.warning("[Tray] pystray not available (%s) — tray icon disabled", e)
+        logger.warning("[Tray] pystray not available (%s) - tray icon disabled", e)
+
+
+if os.environ.get("VAF_NATIVE_WRAPPER") != "1":
+    _load_pystray()
 
 def create_image(color_name):
     """Create PIL Image for pystray icon."""
@@ -1579,11 +1781,13 @@ def _wait_for_web_ui(timeout_s: float = 60.0) -> str:
 WINDOW_WAIT_S = 30.0
 
 
-def _open_window_when_served() -> None:
+def _open_window_when_served(browser: bool = True) -> None:
     """Send the desktop window from its splash to the web interface once the backend serves it,
     and show it, when ``web_ui_enabled`` is on. While VAF's own web interface is still being
     built (a fresh checkout, right after an update) the backend answers its pages with the
-    splash and a reload every 5 seconds, so the window needs no second wait for that."""
+    splash and a reload every 5 seconds, so the window needs no second wait for that. Without a
+    window the browser opens instead, unless ``browser`` is off (whoever asked for the window
+    then hears that there is none)."""
     url = _wait_for_web_ui()
     log("Tray", f"Web interface served at {url}")
     if not Config.get("web_ui_enabled", True):
@@ -1598,6 +1802,9 @@ def _open_window_when_served() -> None:
         _dw.show()
         log("Tray", f"Desktop window navigated to {url}")
     except Exception as _dw_err:
+        if not browser:
+            log("Tray", f"Desktop window unavailable ({_dw_err})")
+            return
         log("Tray", f"Desktop window unavailable ({_dw_err}), opening the browser")
         try:
             import webbrowser
@@ -1607,24 +1814,25 @@ def _open_window_when_served() -> None:
 
 
 def run_headless():
-    """Run VAF's backend (which serves the web interface) WITHOUT tray icon (for native macOS wrapper)."""
+    """Run VAF's backend (which serves the web interface) without a window and tray icon: `vaf
+    start`, the systemd unit, the macOS menu-bar app. A window can be asked for later
+    (_wait_without_window)."""
     # Started from a terminal a finished sub-agent ran in, the service would take itself for one.
     from vaf.core.platform import scrub_inherited_subagent_env
     scrub_inherited_subagent_env()
+    # Before anything of this start takes effect, as in run_app.
+    lock_socket = check_singleton()
+    if not lock_socket:
+        print("[VAF] Singleton check failed (another instance running)")
+        return
     clear_log()
-    log("Tray", "run_headless called (native wrapper mode)")
-    print("[VAF] Running headless - native Swift app handles tray icon")
+    log("Tray", "run_headless called")
+    print("[VAF] Running headless (no window, no tray icon)")
     
     # Register config observer
     Config.add_observer(on_config_changed)
     _seed_network_config()
     threading.Thread(target=_config_file_poll_loop, daemon=True).start()
-
-    # Singleton Check
-    lock_socket = check_singleton()
-    if not lock_socket:
-        print("[VAF] Singleton check failed (another instance running)")
-        return
 
     # This process is the instance now: record it for `vaf stop`, `vaf status`
     # and the updater's restart (vaf/core/instance.py). After the singleton
@@ -1648,39 +1856,143 @@ def run_headless():
     print("[VAF] Starting Agent thread...")
     _start_agent_runner()
     
-    # Start command listener
+    # Start command listener. Known before it: this VAF has no window to wait for, so a request
+    # that comes before the main thread waits below is one to open it.
+    global _without_window
+    _without_window = True
     t_cmd = threading.Thread(target=command_listener, args=(lock_socket,), daemon=True)
     t_cmd.start()
     
-    # Block forever (native wrapper handles quit via SIGTERM)
     print("[VAF] Headless mode active. Waiting for termination signal...")
     try:
-        import signal as sig_module
-        pause = getattr(sig_module, "pause", None)
-        if pause is not None:
-            while True:
-                pause()
-        else:
-            # signal.pause() is POSIX-only. On Windows the AttributeError left
-            # this except clause untouched, killed the main thread, and took
-            # every daemon thread with it - including the uvicorn thread that
-            # had only just begun importing the web server. `vaf start` exited
-            # within seconds and never reached the server's lifespan.
-            import time as _time
-            while True:
-                _time.sleep(3600)
+        _wait_without_window()
     except (KeyboardInterrupt, SystemExit):
         print("[VAF] Shutting down headless mode...")
         quit_app(None)
 
 
+# The tray icon while there is one, and the state it shows.
+_icon = None
+_icon_state = None
+_activity_loop_started = False
+
+
+def _update_icon(state: str) -> None:
+    """Show `state` (idle, active, persistent) in the tray icon."""
+    global _icon_state
+    icon = _icon
+    if icon is None or state == _icon_state or state not in ("idle", "active", "persistent"):
+        return
+    _icon_state = state
+    icon.icon = create_image(state)
+    logger.info("[Tray] Icon state -> %s", state)
+
+
+def _start_icon() -> None:
+    """The tray icon and, once per process, the loop that keeps the local model loaded or
+    unloads it and shows that in the icon."""
+    global _icon, _icon_state, _activity_loop_started
+    print("[Tray] Initializing Pystray icon...")
+    log("Tray", "Initializing System Tray Icon...")
+    if not pystray:
+        log("Tray", "pystray not available - skipping tray icon, starting desktop window only")
+        return
+    if not _activity_loop_started:
+        _activity_loop_started = True
+        threading.Thread(target=check_activity_loop, args=(_update_icon,), daemon=True).start()
+    try:
+        menu = pystray.Menu(
+            pystray.MenuItem("Status: Idle", lambda icon, item: None, enabled=False),
+            pystray.MenuItem("Open WebUI", open_webui, default=True),
+            pystray.MenuItem("Persistent Server", toggle_persistence, checked=lambda item: tray_context.is_persistent()),
+            pystray.MenuItem("Quit", quit_app)
+        )
+        icon = pystray.Icon("VAF", create_image("idle"), "VAF", menu)
+        # Detached: the main thread belongs to pywebview.
+        _tray_startup_log("Tray icon.run_detached() starting")
+        print("[Tray] Starting Tray Icon detached (background thread)...")
+        log("Tray", "Starting pystray detached (background thread)")
+        icon.run_detached()
+        icon.visible = True
+    except Exception as e:
+        # The icon asks the desktop's services, which can refuse (measured: no notification
+        # service on the session bus). The window does not need it.
+        logger.warning("[Tray] no tray icon: %s", e)
+        log("Tray", f"No tray icon: {e}")
+        return
+    _icon_state = "idle"
+    _icon = icon
+
+
+def _put_the_icon_away() -> None:
+    """Take the icon off the desktop after its window failed. In a thread, and nobody waits for
+    it: with the display gone pystray's X11 icon waits for its dead loop forever. NAMED BOUNDARY:
+    the AppIndicator icon is served by the GUI loop that just ended, so when only the window
+    failed it can stay, dead, until VAF ends."""
+    global _icon
+    icon, _icon = _icon, None
+    if icon is None:
+        return
+
+    def _away():
+        try:
+            icon.visible = False
+            icon.stop()
+        except Exception:
+            pass
+    threading.Thread(target=_away, daemon=True).start()
+
+
+def _run_icon_and_window(browser: bool = True) -> None:
+    """The tray icon and the desktop window, for a VAF that starts with them (run_app) and for
+    one asked for them later (_wait_without_window). On the main thread; blocks until the GUI
+    loop ends and raises what it raises. The display platform was decided when this module was
+    imported, before any toolkit could load, and desktop_window.init() asks it again.
+    `browser`: open the browser when no window comes."""
+    # Sends the window from its splash to the web interface once the backend serves it (it serves
+    # the pages itself, vaf/harness/ui_bundle.py; there is no frontend process to start).
+    print("[Tray] Starting window thread...")
+    threading.Thread(target=_open_window_when_served, args=(browser,), daemon=True).start()
+
+    _load_pystray()
+    _start_icon()
+
+    # The window opens on a self-contained SPLASH (loading screen), not the web interface's URL:
+    # the backend may not be listening yet.
+    media = Path(__file__).parent / "media"
+    try:
+        splash = (media / "splash.html").read_text(encoding="utf-8")
+    except Exception:
+        splash = None
+    from vaf.harness import desktop_window as _dw
+    _dw.init(_web_ui_url(), title="VAF", html=splash)
+    _tray_startup_log("pywebview window created, starting GUI loop")
+    log("Tray", "Starting pywebview GUI loop (main thread)")
+    # Window/taskbar icon: prefer a .ico on Windows (the native window icon wants one),
+    # fall back to the high-res PNG (Linux/macOS). vaf_icon_v6.ico is generated from the
+    # logo at install time; app_icon.ico is the committed fallback.
+    candidates = [media / "logo_original.png"]
+    if platform.system() == "Windows":
+        candidates = [media / "vaf_icon_v6.ico", media / "app_icon.ico", *candidates]
+    _dw.start(icon_path=next((str(p) for p in candidates if p.exists()), None))
+
+
 def run_app():
+    global _no_more_window
     # The tray IS the main app's process: launched from a contaminated shell
     # (e.g. a finished coder's terminal), inherited child markers make the
     # backend believe it is a sub-agent and kill every spawn silently.
     from vaf.core.platform import scrub_inherited_subagent_env
     scrub_inherited_subagent_env()
     _tray_startup_log("Tray run_app started (Pystray)")
+    # Singleton check, before anything of this start takes effect: the startup log, the settings
+    # observer and the poll belong to the VAF that runs.
+    lock_socket = check_singleton()
+    if not lock_socket:
+        _tray_startup_log("Tray singleton failed (another instance running) - exiting")
+        from vaf.cli.cmd.service import join_running
+        join_running()
+        return
     clear_log()
     log("Tray", "run_app called (Pystray)")
     # Register config observer
@@ -1688,15 +2000,6 @@ def run_app():
     # So CLI "vaf server on" (other process) is picked up: poll config file every 25s
     _seed_network_config()
     threading.Thread(target=_config_file_poll_loop, daemon=True).start()
-
-    print("[Tray] run_app called (Pystray)")
-    # Singleton Check
-    lock_socket = check_singleton()
-    if not lock_socket:
-        _tray_startup_log("Tray singleton failed (another instance running) - exiting")
-        print("[Tray] Singleton check failed (another instance running)")
-        log("Tray", "Singleton check failed - aborting")
-        return
 
     print("[Tray] Singleton check passed")
     log("Tray", "Singleton check passed")
@@ -1735,107 +2038,23 @@ def run_app():
     log("Tray", "Spawning Agent thread...")
     _start_agent_runner()
 
-    # Open the desktop window on the web interface once the backend serves it (it serves the pages
-    # itself, vaf/harness/ui_bundle.py; there is no frontend process to start).
-    print("[Tray] Starting window thread...")
-    t_fe = threading.Thread(target=_open_window_when_served, daemon=True)
-    t_fe.start()
+    # Start command listener (a second start asks it for the window)
+    threading.Thread(target=command_listener, args=(lock_socket,), daemon=True).start()
 
-    # Menu
-    print("[Tray] Initializing Pystray icon...")
-    log("Tray", "Initializing System Tray Icon...")
-
-    if not pystray:
-        log("Tray", "pystray not available — skipping tray icon, starting desktop window only")
-        # Start command listener even without tray (for singleton IPC)
-        t_cmd = threading.Thread(target=command_listener, args=(lock_socket,), daemon=True)
-        t_cmd.start()
-    else:
-        menu = pystray.Menu(
-            pystray.MenuItem("Status: Idle", lambda icon, item: None, enabled=False),
-            pystray.MenuItem("Open WebUI", open_webui, default=True),
-            pystray.MenuItem("Persistent Server", toggle_persistence, checked=lambda item: tray_context.is_persistent()),
-            pystray.MenuItem("Quit", quit_app)
-        )
-
-        icon = pystray.Icon("VAF", create_image("idle"), "VAF", menu)
-
-        last_icon_state = None
-
-        def update_icon(icon_obj, state):
-            nonlocal last_icon_state
-            if state == last_icon_state:
-                return
-            last_icon_state = state
-
-            if state == "idle":
-                icon_obj.icon = create_image("idle")
-                try:
-                    logger.info("[Tray] Icon state -> idle")
-                except Exception:
-                    pass
-            elif state == "active":
-                icon_obj.icon = create_image("active")
-                try:
-                    logger.info("[Tray] Icon state -> active")
-                except Exception:
-                    pass
-            elif state == "persistent":
-                icon_obj.icon = create_image("persistent")
-                try:
-                    logger.info("[Tray] Icon state -> persistent")
-                except Exception:
-                    pass
-
-        print("[Tray] Starting Tray Icon (pystray)...")
-        log("Tray", "Starting Tray Icon (pystray)...")
-
-        # Start activity monitoring thread
-        t_logic = threading.Thread(target=check_activity_loop, args=(lambda state: update_icon(icon, state),), daemon=True)
-        t_logic.start()
-
-        # Start command listener
-        t_cmd = threading.Thread(target=command_listener, args=(lock_socket,), daemon=True)
-        t_cmd.start()
-
-        # Run pystray in background — main thread belongs to pywebview
-        _tray_startup_log("Tray icon.run_detached() starting")
-        print("[Tray] Starting Tray Icon detached (background thread)...")
-        log("Tray", "Starting pystray detached (background thread)")
-        icon.run_detached()
-        icon.visible = True
-
-    # Initialise pywebview desktop window and hand main thread to its GUI loop
-    _startup_url = _web_ui_url()
-    # Open on a self-contained SPLASH (loading screen), not the web interface's URL: the backend
-    # may not be listening yet. _open_window_when_served() above navigates the window there once
-    # the backend answers.
     try:
-        _splash_path = Path(__file__).parent / "media" / "splash.html"
-        _splash_html = _splash_path.read_text(encoding="utf-8") if _splash_path.exists() else None
-    except Exception:
-        _splash_html = None
-    try:
-        from vaf.harness import desktop_window as _dw
-        _dw.init(_startup_url, title="VAF", html=_splash_html)
-        _tray_startup_log("pywebview window created, starting GUI loop")
-        log("Tray", "Starting pywebview GUI loop (main thread)")
-        # Window/taskbar icon: prefer a .ico on Windows (the native window icon wants one),
-        # fall back to the high-res PNG (Linux/macOS). vaf_icon_v6.ico is generated from the
-        # logo at install time; app_icon.ico is the committed fallback.
-        _media = Path(__file__).parent / "media"
-        _icon_candidates = []
-        if platform.system() == "Windows":
-            _icon_candidates = [_media / "vaf_icon_v6.ico", _media / "app_icon.ico"]
-        _icon_candidates.append(_media / "logo_original.png")
-        _app_icon = next((str(p) for p in _icon_candidates if p.exists()), None)
-        _dw.start(icon_path=_app_icon)  # blocks until destroy
+        _run_icon_and_window()
     except ImportError:
-        # pywebview not installed — keep process alive with a simple wait loop
+        # pywebview not installed: the icon stays, the browser shows the web interface
         _tray_startup_log("pywebview not installed, running in browser-only mode")
-        log("Tray", "pywebview not available — browser mode (main thread waiting)")
+        log("Tray", "pywebview not available - browser mode (main thread waiting)")
+        _no_more_window = _instance.WINDOW_NOT_INSTALLED
         while not tray_context.should_exit:
             time.sleep(1)
+    except Exception as e:
+        _go_on_without_window(str(e) or type(e).__name__)
+        _wait_without_window()      # nothing opens another one; it waits for the end
+    # A loop that ends without an error ends VAF here, unlike one opened later: Ctrl+C on a VAF
+    # started in a terminal ends the loop this way.
     _tray_startup_log("Tray main loop ended (normal quit)")
 
 if __name__ == "__main__":

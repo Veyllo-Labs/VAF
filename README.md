@@ -186,7 +186,8 @@ vaf tray       # Start the desktop app (tray + web UI)
 
 In a terminal, `vaf tray` runs the app in the background and shows the live
 dashboard (`vaf top`) in that terminal: state, utilization, services and the
-service log. Ctrl+C there stops VAF; closing the window only ends the view.
+service log. Ctrl+C there stops the VAF it started; one that was already running goes on.
+Closing the window only ends the view.
 `vaf tray --no-top` keeps the plain foreground output.
 
 Or manage it as a background service:
@@ -246,6 +247,7 @@ vaf prompt "List modified files" --output-format json
 ### Web UI only
 
 If you want the web interface without the tray icon, `vaf start` runs VAF in the background.
+`vaf tray` opens the window and the icon later, without a restart.
 From a terminal, one command does the same and opens a chat beside it:
 ```bash
 vaf run --web

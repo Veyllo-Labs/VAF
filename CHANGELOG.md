@@ -264,6 +264,15 @@ For applications built on VAF's library:
 
 ### Changed
 
+- **`vaf tray` now opens the window of a VAF that is already running without one**, for example after
+  `vaf start` or `vaf run --web`. Nothing restarts, and a reply being written goes on. If VAF has a
+  window, it comes to the front. When no window can open, `vaf tray` says why and names the address
+  of the web interface. Starting VAF from its icon while it runs no longer opens the browser next
+  to the window, only when there is no window. A VAF that was running before this update needs one
+  restart first, which ends replies being written.
+- When another program, or a VAF of another account of the computer, holds VAF's port 8002, a start
+  from the icon no longer says that VAF is already running and opens the browser. It says that the
+  port is taken.
 - What the agent says before it uses a tool is now shown in full before the tool starts. A
   permission question no longer appears below half a sentence.
 - A web interface of your own (`vaf server ui set`) no longer needs a sign-in page: VAF shows its
@@ -480,6 +489,14 @@ For applications built on VAF's library:
   the end of a path that has a folder named `tmp` or `home` in it.
 - The coder takes a path between quotes in a task with the blanks in it, such as
   `"/mnt/My Disk/site/index.html"`. Before, it stopped at the first blank.
+- Starting VAF from its icon a second time no longer stops the local model of the VAF that is
+  running, which ended the reply it was writing.
+- Ctrl+C in the dashboard of `vaf tray` stops the VAF it started again, as the dashboard says. It
+  had closed the dashboard only, with the message that it had failed.
+- `vaf restart` and `vaf update` over SSH no longer leave a VAF with a window down on Linux. It starts
+  without its window and says so.
+- When the desktop window fails to start, VAF now goes on without it and opens the browser, instead
+  of ending.
 - `restart` in a terminal started with a message (`vaf run "do this"`) no longer sends that
   message a second time.
 - `vaf run --session` with a chat that does not exist says in the app that it opened a new one.

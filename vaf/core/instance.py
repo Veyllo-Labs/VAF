@@ -30,6 +30,7 @@ could only bring VAF back headless.
 Modes:
   tray      `vaf tray`, run_vaf.sh, the app shortcut: desktop window + tray icon
   headless  `vaf start`, the systemd unit, the native wrapper: no window, no icon
+A headless instance that opens a window later records itself as tray from then on.
 
 A record can outlive its process (a crash, `kill -9`, a reboot that reuses the
 pid), so readers trust it only while the pid is alive AND runs a tray entry
@@ -59,9 +60,42 @@ MODES = (MODE_TRAY, MODE_HEADLESS)
 # (vaf/main.py); the same one the systemd unit and `vaf start` set.
 HEADLESS_ENV = "VAF_NATIVE_WRAPPER"
 
+# Set by the macOS menu-bar app (scripts/macos/VAFTray.swift) on the headless VAF it starts,
+# and by nothing else: `vaf start` and the systemd unit set HEADLESS_ENV alone. That app has an
+# icon of its own.
+OWN_ICON_ENV = "VAF_SKIP_TRAY"
+
 # The tray's singleton listener (vaf/tray.py check_singleton). Owning this port
 # is what makes a process THE service, whatever its command line looks like.
 TRAY_SINGLETON_PORT = 8002
+
+# What the port is asked: show the window. The message is this word and nothing else: every
+# account of this computer can connect to the port, and so can a web page in the person's
+# browser. The answer is lines of one word each: WINDOW_WAIT at once, then one of the others when
+# the outcome is known. A VAF from before the answers closes the connection without a word.
+ACTIVATE = b"ACTIVATE"
+WINDOW_WAIT = "wait"                    # the request arrived, the outcome follows
+WINDOW_SHOWN = "shown"                  # VAF has a window, and it is in front now
+WINDOW_OPENED = "opened"                # VAF ran without a window; it has opened one
+WINDOW_SLOW = "slow"                    # it is opening one, which has not come up in time
+WINDOW_NO_SCREEN = "no-screen"          # it was started without access to a screen
+WINDOW_NOT_INSTALLED = "not-installed"  # the packages for a window are missing
+WINDOW_OWN_ICON = "own-icon"            # the macOS menu-bar app started it (OWN_ICON_ENV)
+WINDOW_OTHER_ACCOUNT = "other-account"  # it opens no window for another account
+WINDOW_FAILED = "failed"                # trying to open one failed
+WINDOW_GONE = "gone"                    # it had one, which failed; only a restart brings it back
+_WINDOW_OUTCOMES = frozenset({
+    WINDOW_SHOWN, WINDOW_OPENED, WINDOW_SLOW, WINDOW_NO_SCREEN, WINDOW_NOT_INSTALLED,
+    WINDOW_OWN_ICON, WINDOW_OTHER_ACCOUNT, WINDOW_FAILED, WINDOW_GONE})
+#: What `ask_for_window` says when nothing came back over a connection that failed or stayed
+#: open. Never sent.
+WINDOW_NO_ANSWER = "no-answer"
+#: How long the service may take to answer WINDOW_WAIT. An older VAF closes the connection
+#: sooner; something that keeps it open and says nothing costs the caller this long.
+WINDOW_ACK_S = 3.0
+#: How long the outcome may take after that: longer than the service waits for its own window
+#: (vaf/tray.py), so that the caller hears what it decided.
+WINDOW_ANSWER_S = 45.0
 
 #: How long `wait_until_serving` gives a service that already ran when the wait began: a
 #: changed network setting restarts its web server in place.
@@ -269,6 +303,84 @@ def singleton_listening(timeout: float = 0.5) -> bool:
             return True
     except OSError:
         return False
+
+
+def ask_for_window() -> str:
+    """Ask the running VAF to show its window: one of the WINDOW_* outcomes, WINDOW_NO_ANSWER, or
+    "" when it closed the connection without a word, which is what a VAF of an earlier version
+    does after showing its window, if it has one. For a caller that knows whose VAF answers
+    (`find_service`): the request puts a window on the screen of the account VAF runs as.
+    Never raises."""
+    import socket
+    heard = b""
+    try:
+        with socket.create_connection(("127.0.0.1", TRAY_SINGLETON_PORT), timeout=WINDOW_ACK_S) as c:
+            c.sendall(ACTIVATE)
+            deadline = time.monotonic() + WINDOW_ACK_S
+            # Until the outcome, not until the end: the caller hangs up first, see _hang_up in
+            # vaf/tray.py.
+            while len(heard) < 256 and not _outcome(heard):
+                c.settimeout(max(0.01, deadline - time.monotonic()))
+                part = c.recv(256)
+                if not part:
+                    return "" if not heard else WINDOW_NO_ANSWER
+                if not heard:
+                    deadline = time.monotonic() + WINDOW_ANSWER_S
+                heard += part
+    except OSError:
+        pass
+    return _outcome(heard) or WINDOW_NO_ANSWER
+
+
+def _outcome(heard: bytes) -> str:
+    """The outcome among the whole lines received so far, or ""."""
+    lines = heard.decode("ascii", "replace").split("\n")[:-1]
+    return next((w for w in lines if w in _WINDOW_OUTCOMES), "")
+
+
+def asked_by_this_account(conn) -> bool:
+    """Whether the other end of `conn`, a connection accepted on 127.0.0.1, belongs to a process
+    of the account this process runs as. Its socket is found by both of its addresses, ports
+    and all: this side's socket is in the same table, always belongs to this account, and has the
+    same two ports when a caller connects from 127.0.0.2 with VAF's own port. False when it
+    cannot be read, and when the caller has already hung up. Never raises."""
+    try:
+        caller, here = conn.getpeername(), conn.getsockname()
+        if sys.platform == "linux":
+            return _socket_owner(caller, here) == os.geteuid()
+        import psutil
+
+        def is_caller(c):
+            return (bool(c.laddr and c.raddr)
+                    and (tuple(c.laddr), tuple(c.raddr)) == (caller, here))
+        try:
+            pids = [c.pid for c in psutil.net_connections(kind="tcp") if is_caller(c)]
+        except psutil.AccessDenied:     # macOS without root: each process of our own is readable
+            pids = [p.pid for p in psutil.process_iter() if _same_account(p) and any(
+                is_caller(c) for c in _safe_call(lambda: _connections(p), ()))]
+        return any(pid and _same_account(_process(pid)) for pid in pids)
+    except Exception:
+        return False
+
+
+def _socket_owner(local, remote) -> Optional[int]:
+    """The user id of the established IPv4 connection from `local` to `remote`, from the kernel's
+    own table (Linux), or None. Only an established one: a socket its process has closed is
+    listed with user id 0. One small file, so a flood of requests costs next to nothing;
+    psutil finds the owner by reading every process."""
+    import socket
+    import struct
+
+    def shown(address):
+        host, port = address
+        return "%08X:%04X" % (struct.unpack("=I", socket.inet_aton(host))[0], port)
+    want = [shown(local), shown(remote), "01"]
+    with open("/proc/net/tcp", encoding="ascii") as table:
+        for line in table:
+            fields = line.split()
+            if fields[1:4] == want:
+                return int(fields[7])
+    return None
 
 
 def find_service() -> Optional[Instance]:
@@ -569,11 +681,16 @@ def _listens_on(proc, port: int) -> bool:
         return False
     try:
         import psutil
-        read = getattr(proc, "net_connections", None) or getattr(proc, "connections")
         return any(c.status == psutil.CONN_LISTEN and _answers_probe(c.laddr, port)
-                   for c in read(kind="tcp"))
+                   for c in _connections(proc))
     except Exception:
         return False
+
+
+def _connections(proc):
+    """The TCP sockets of one process; `connections` before psutil 6."""
+    read = getattr(proc, "net_connections", None) or getattr(proc, "connections")
+    return read(kind="tcp")
 
 
 #: The listener addresses that answer a connect to 127.0.0.1: loopback itself and the

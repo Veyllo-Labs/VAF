@@ -31,6 +31,7 @@ INTERPRETER_USES = {
     "vaf/core/vllm_server.py::rocm_python": "names an interpreter, starts nothing",
     "vaf/core/workbook_pool.py::_Worker.__init__": "-I -c, in an empty folder of its own",
     "vaf/tools/python_exec.py::PythonExecTool.run": "the agent's code, in the folder on purpose",
+    "vaf/harness/desktop_window.py::why_no_window": "tries the window toolkit, in neutral_folder()",
     "vaf/core/platform.py::Platform._tray_command_args": "pythonw.exe beside it, for vaf_command",
     "vaf/cli/cmd/subagent.py::run_subagent": "a recorded value",
     "vaf/core/code_audit.py::_ruff_findings": "looks for ruff beside it",

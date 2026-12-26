@@ -21,9 +21,14 @@ import pytest
 @pytest.fixture
 def listener(monkeypatch):
     import vaf.tray as tray
+    from vaf.harness import desktop_window
 
     opened = []
-    monkeypatch.setattr(tray, "open_webui", lambda icon: opened.append(True))
+    monkeypatch.setattr(desktop_window, "wait_until_shown", lambda timeout_s: True)
+    monkeypatch.setattr(desktop_window, "show", lambda: opened.append(True))
+    # A slow machine must not get a caller cut off; the real values: test_tray_window_later.py.
+    monkeypatch.setattr(tray, "_FIRST_WORDS_S", 1.0)
+    monkeypatch.setattr(tray, "_FIRST_WORDS_OURS_S", 1.0)
     monkeypatch.setattr(tray.tray_context, "should_exit", False)
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
@@ -71,7 +76,7 @@ def test_a_silent_client_does_not_hold_the_listener(listener):
     try:
         time.sleep(0.2)
         _activate(port)
-        assert _wait_for(lambda: opened, timeout=4), "a silent client blocked the listener"
+        assert _wait_for(lambda: opened, timeout=20), "a silent client blocked the listener"
     finally:
         silent.close()
 

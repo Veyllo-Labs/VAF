@@ -87,6 +87,7 @@ def test_a_running_service_is_attached_to_not_started_twice(mac_picture, monkeyp
     main_mod, spawned, dashboards = mac_picture
     monkeypatch.setattr(instance, "find_service",
                         lambda: instance.Instance(pid=4242, mode="tray", recorded=True))
+    monkeypatch.setattr(instance, "ask_for_window", lambda: instance.WINDOW_SHOWN)
     main_mod._run_tray_with_dashboard()
     assert spawned == []
     assert len(dashboards) == 1

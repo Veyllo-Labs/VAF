@@ -33,6 +33,8 @@ def desktop(monkeypatch, tmp_path):
     monkeypatch.setattr(svc, "_pid_file", lambda: tmp_path / "service.pid")
     monkeypatch.setattr(svc, "_log_file", lambda: tmp_path / "vaf_run.log")
     monkeypatch.delenv(instance.HEADLESS_ENV, raising=False)
+    # A desktop with a display: without one a VAF comes back without its window.
+    monkeypatch.setattr("vaf.harness.display_platform.no_display_reason", lambda env=None: "")
     return tmp_path
 
 

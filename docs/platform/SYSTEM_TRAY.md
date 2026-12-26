@@ -39,8 +39,10 @@ In an interactive terminal this splits in two: the tray itself runs as a
 detached child writing the service log, and the terminal shows the live
 dashboard (`vaf top`) following that log. Ctrl+C on the dashboard stops VAF -
 the contract the foreground tray always had - while closing the terminal window
-leaves VAF running (`vaf stop` ends it). Attaching to an already running VAF
-only opens the dashboard and stops nothing on exit. "Already running" means the
+leaves VAF running (`vaf stop` ends it). With a VAF already running, `vaf tray`
+has it show its window, or open one if it was started without
+([below](#a-window-for-a-vaf-that-runs-without-one)), says in one line what
+happened, and opens the dashboard, which stops nothing on exit. "Already running" means the
 singleton port answers (`instance.find_service()`), never that some process runs
 `vaf tray`: a dashboard left open by an earlier start has exactly that command
 line, and counting it made every later start attach to it and start nothing.
@@ -64,6 +66,75 @@ runs the agent and holds the model, and the terminal shows the chat
 ([TUI.md](TUI.md#attached-to-the-vaf-service)). `vaf run --local` and the prompt interfaces run an
 agent of their own in the terminal beside it. `vaf run --web` starts the headless service (no tray
 icon, no window) when nothing runs, and chats with it.
+
+### A window for a VAF that runs without one
+
+`vaf start`, `vaf run --web` and a service unit start VAF headless: no window and no tray icon.
+`vaf tray` opens both later **in that running process**. Nothing restarts: chats, runs and
+connections go on. From then on it is a VAF with a window like any other: closing the window hides
+it, the menu works, the model is unloaded when idle, and an update or `vaf restart` brings the
+window back (the instance record says `tray`). The window costs that VAF about 550 MB of memory
+(measured on Linux: 52 MB before, 604 MB after, without a model).
+
+In a terminal, `vaf tray` then opens the dashboard. A start without one (the application icon, the
+shell launchers, `--no-top`) opens the browser if there is no window, or none after 25 seconds. A second **headless** start asks
+for nothing and opens nothing. What `vaf tray` says when there is no window, always with the address
+of the web interface:
+
+| Why | What helps |
+| :--- | :--- |
+| VAF was started without access to a screen: no display, only one forwarded by `ssh -X`, a session nobody sees (a Windows service, an SSH login on macOS) | start it from the desktop, or see below for a `systemd --user` unit |
+| the installation has no window packages (a server install) | the browser |
+| the macOS menu-bar app started it, which has an icon of its own | the browser |
+| it belongs to another account of the computer (only root gets this far) | the browser |
+| trying to open one failed, or takes longer than 25 seconds | try again; the log says why |
+| the window it had failed | `vaf stop`, then `vaf tray` |
+| an older version runs without a window | `vaf stop`, then `vaf tray` |
+
+A `systemd --user` unit has no display unless it was given one. In a terminal on the desktop, run
+`systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY`, then `vaf restart`.
+
+How it works (`vaf/tray.py`, `vaf/core/instance.py`):
+
+- **The request** is exactly the word `ACTIVATE` on the singleton port, 127.0.0.1:8002. Every account
+  of the computer can connect to that port, and so can a web page in the person's browser, so
+  anything else is no request: not an HTTP request that holds the word, and no environment value,
+  path or command is read from it. The answer is lines of one word (the `WINDOW_*` constants): `wait`
+  at once, then the outcome. A caller waits 3 seconds for the first word, so an older VAF, which
+  never answers, holds nobody up. An older caller, which hangs up after asking, still gets a window
+  that exists to the front; it cannot open one, since nobody can tell any more which account it was.
+  The caller closes the connection first, or it is reset: a side that closes in the ordinary way
+  first keeps the port busy for a minute, and the singleton check, which must fail on a busy port,
+  would refuse the next start.
+- **Who may ask.** A window that exists comes to the front for anybody on this computer, as before.
+  Opening one in a headless VAF takes a process of the same account, because it changes that VAF
+  for good and puts a window on its account's screen. The account comes from the kernel's table
+  of connections on Linux and from the process that owns the socket elsewhere, by both addresses of
+  the connection. It is judged first for every request, in every phase: a caller of another account
+  never gets a thread or a place among those that wait. One worker thread shows or opens the window,
+  and up to eight callers hear its outcome together; more are told at once that it is being opened.
+  NAMED BOUNDARY: on Windows and macOS the account takes a look at the processes, which is slower
+  than the kernel's table; how much a flood slows the answers there was not measured.
+- **The display is tried in a process of its own first** (`desktop_window.why_no_window`). Qt ends
+  the whole process when it cannot reach the display or misses a system library, and macOS does the
+  same outside a desktop session; that must not happen to a VAF with work in flight. NAMED
+  BOUNDARY: a VAF that was started without a display does not learn about one that appears
+  later (a unit started at boot, before the login).
+- **The main thread** of a headless VAF only waits, so it can run the window's loop, which has to
+  own it. Icon and window come from the same function as in a normal `vaf tray`
+  (`_run_icon_and_window`), and the X11 choice below was made when the process started.
+- **The second start** (`service.join_running`) never imports `vaf/tray.py`: that module arranges
+  for the end of a VAF (its exit and signal handlers stop the model server and the services). A
+  start that loses the port to another one at the same moment takes those handlers back.
+- **When the window fails**, VAF puts the icon away, records itself as headless and goes on. A
+  second window in the same process is not tried: a second Qt loop opened a window that never loaded
+  a page (measured with Qt 6.11). NAMED BOUNDARIES: when the X server goes away (a logout), either
+  Qt notices first and VAF goes on, or GTK, which draws the icon, does and ends the process; a VAF
+  with a window should be expected to end with its desktop session. An AppIndicator icon whose
+  window failed can stay on the panel, without function, until VAF ends. And a VAF whose record
+  was lost counts as headless although it opened a window later (its environment says so).
+  A VAF started as a frozen macOS bundle, which no installer builds, is not recognised by its command
+  line: a second start then says that the port is taken.
 
 ## Configuration
 
@@ -155,7 +226,8 @@ avoid the in-process-GPU memory leak: vsync deliberately stays **on**
 `--enable-accelerated-2d-canvas` is avoided. See the Anti-Leak Notes below for the
 rationale and the full flag list.
 
-If PySide6 is not installed, VAF falls back to browser-only mode (tray icon still works).
+Without pywebview VAF falls back to browser-only mode (the tray icon still works); with pywebview
+but no toolkit (PySide6 or GTK with WebKitGTK) it goes on headless and opens the browser.
 
 ## Platform Implementation Notes
 
@@ -231,7 +303,10 @@ not `build_app.sh`.
 - **The instance record.** Once its singleton check passes, the running VAF
   records itself in `~/.vaf/instance.json` (pid, mode `tray` or `headless`,
   interpreter, working directory; `vaf/core/instance.py`) and removes the record
-  on Quit. It complements the service pid file a launcher writes
+  on Quit. The mode changes when a headless VAF opens a window later, and back when
+  that window fails. `vaf restart` and `vaf update` bring a VAF with a window back
+  headless, and say so, when they run without a display (Linux, over SSH), where a
+  VAF with a window would end at once. It complements the service pid file a launcher writes
   (`~/.vaf/service.pid`: `vaf start`, the tray dashboard, the updater's relaunch)
   and covers the launches that write none (the app shortcut, `run_vaf.sh`,
   `vaf tray --no-top`). `vaf stop`, `vaf status`, `vaf restart` and the
@@ -259,7 +334,9 @@ not `build_app.sh`.
   the child holds the port, and an error when the child exits instead. The terminal start and
   `vaf top` ask that one. The listener on that port (`command_listener` in
   `vaf/tray.py`) therefore sees connections that send nothing; a reset or a
-  silent client costs it that one connection, never the thread.
+  silent client costs it that one connection, never the thread. A start that finds
+  the port held by something that is no VAF of this account says so and opens no
+  browser, since the web interface's port may be theirs too.
 - **Quit stops what this instance started, nothing else.** After llama-server and
   the agent's background commands are stopped by name, every
   process the tray still has as a direct child (the WhatsApp bridge, sub-agent and
@@ -282,7 +359,7 @@ not `build_app.sh`.
   /tmp/python_notes.rb vaf` too), or `node` and later `VAF`.
 - Prefer `vaf.core.platform.Platform` helpers for OS checks and paths (instead of direct `platform.system()` checks in new code).
 - Tray callbacks accept `(icon, item)` (pystray convention) on all platforms.
-- Desktop window API: `vaf.harness.desktop_window` - `init()`, `start()`, `show()`, `hide()`, `navigate()`, `destroy()`.
+- Desktop window API: `vaf.harness.desktop_window` - `why_no_window()`, `init()`, `start()`, `show()`, `hide()`, `navigate()`, `destroy()`.
 
 ## Rendering & Memory (Linux / Qt WebEngine) - Anti-Leak Notes
 

@@ -41,6 +41,27 @@ _VAF_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _TEMP_ROOTS = tuple(dict.fromkeys(
     p for p in (tempfile.gettempdir(), os.path.realpath(tempfile.gettempdir())) if p))
 
+# The entries of BLOCKED_DIRS that are places on a Windows drive. Elsewhere the same word is an
+# ordinary folder name (the ``windows`` folder of a Flutter project), so in other letter cases
+# it counts only directly below a drive.
+_WINDOWS_PLACES = frozenset({"Windows", "Program Files", "Program Files (x86)", "System32"})
+
+
+def _other_forms(norm: str) -> Tuple[str, ...]:
+    """The components of ``norm`` as macOS and Windows compare names (`_norm_parts`): those
+    systems open one file under names that differ in letter case, and more. Empty elsewhere."""
+    from vaf.core.data_stores import _norm_parts
+    from vaf.core.platform import Platform
+    return _norm_parts(norm) if Platform.is_macos() or Platform.is_windows() else ()
+
+
+def _is_blocked_name(blocked: str, folded: Tuple[str, ...]) -> bool:
+    """Whether the name ``blocked`` of BLOCKED_DIRS is among ``folded`` (`_other_forms`)."""
+    if blocked in _WINDOWS_PLACES:
+        return folded[1:2] == (blocked.casefold(),) and folded[0].endswith(":")
+    return blocked.casefold() in folded
+
+
 # ── Per-user filesystem jail ─────────────────────────────────────────────────────────────────────
 # While a jailed tool run executes, is_safe_path additionally enforces that the tool can access only
 # the CALLER's OWN data - never another user's VAF_Projects/<uid8>/. This is a contextvar so it is
@@ -671,7 +692,7 @@ def is_safe_path(path, *, read_only=False):
         # for every caller as well: a file there runs at the next login, shell or Python
         # start, outside every VAF containment, and these tools run unconfirmed on lanes
         # where injected text drives them. host_bash, which asks first, is the owner's way.
-        from vaf.core.data_stores import is_vaf_state
+        from vaf.core.data_stores import is_vaf_state, one_name
         if read_only:
             if is_vaf_state(abs_path, mode="read"):
                 return False, VAF_STATE_READ_REFUSAL
@@ -684,8 +705,11 @@ def is_safe_path(path, *, read_only=False):
 
         # CRITICAL: Never allow access to VAF program root (source, config, secrets)
         try:
-            target = Path(abs_path).resolve()
-            if target == _VAF_PROJECT_ROOT or target.is_relative_to(_VAF_PROJECT_ROOT):
+            # The whole folder above ``vaf``, in a pip install site-packages: a file there runs
+            # at every Python start. `in_vaf_code` would protect only the package.
+            target = Path(one_name(Path(abs_path).resolve()))
+            vaf_root = Path(one_name(_VAF_PROJECT_ROOT))
+            if target == vaf_root or target.is_relative_to(vaf_root):
                 return False, "Access denied: VAF program directory is protected"
         except (ValueError, OSError):
             pass
@@ -706,17 +730,20 @@ def is_safe_path(path, *, read_only=False):
         # (.env, .ssh, id_rsa, ...) keep applying everywhere including temp:
         # they describe what the file IS, not where it lies, and the learn and
         # viewer lanes pin exactly that.
+        location = one_name(norm)
+        folded = _other_forms(norm)
         in_temp = any(
-            norm == t or norm.startswith(t + "/")
-            for t in (r.replace("\\", "/").rstrip("/") for r in _TEMP_ROOTS) if t
+            location == t or location.startswith(t + "/")
+            for t in (one_name(r.replace("\\", "/").rstrip("/")) for r in _TEMP_ROOTS)
+            if t
         )
         for blocked in BLOCKED_DIRS:
             if blocked.startswith("/"):
                 if in_temp:
                     continue
-                if norm == blocked or norm.startswith(blocked + "/"):
+                if location == blocked or location.startswith(blocked + "/"):
                     return False, f"Access denied: {blocked}"
-            elif blocked in components:
+            elif blocked in components or _is_blocked_name(blocked, folded):
                 return False, f"Access denied: {blocked}"
         # A ``.vaf`` component anywhere is refused to every caller, for reads as well, the
         # machine owner included: ~/.vaf holds config.json (every api_key_*, the JWT secret),
@@ -728,7 +755,7 @@ def is_safe_path(path, *, read_only=False):
         # (vaf.core.data_stores: skills/ and workflows/), compared case-exact in every
         # spelling that lies inside VAF's state, so a differently cased spelling of them is
         # refused rather than let through. Case-folded here, because macOS and Windows open ~/.VAF as ~/.vaf.
-        if ".vaf" in (c.casefold() for c in components):
+        if ".vaf" in (c.casefold() for c in components) or ".vaf" in folded:
             from vaf.core.data_stores import is_agent_readable_state
             if not is_agent_readable_state(abs_path):
                 return False, VAF_STATE_READ_REFUSAL

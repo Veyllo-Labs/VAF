@@ -4754,8 +4754,8 @@ Stable public surface (safe to build on):
   (the skills, the workflows and `custom_tools/`, compared case-exact); VAF's own file tools
   and attachment senders ask it for every read. Any other mode answers True. Read at call
   time, compared by whole components in every spelling (as given and resolved, case-folded,
-  Windows' trailing dots and stream suffixes cut), fail-closed: an error answers True. The
-  path need not exist.
+  Windows' trailing dots and stream suffixes cut, a folder's other names on a Mac), fail-closed:
+  an error answers True. The path need not exist.
 - `vaf.is_host_config(path) -> bool` - whether a path is part of the home directory's
   configuration, which other programs run or obey: every entry of the home directory whose
   name starts with a dot and everything below it, plus a set `$XDG_CONFIG_HOME` or

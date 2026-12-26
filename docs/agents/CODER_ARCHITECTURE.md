@@ -82,7 +82,8 @@ directory in this order (normal mode):
     screened before it is probed.
 2.  **Explicit path in the task text** - `_extract_explicit_task_path()` matches phrase forms
     ("im Verzeichnis /x", "in directory /x", "path: /x") and bare absolute paths
-    (`/home|/tmp|/mnt|/root/...` or Windows drive paths). Dots are part of the match (filenames
+    (`/home|/tmp|/mnt|/root/...` or Windows drive paths; on macOS also the homes, the disks and
+    the temporary folder there, where the path begins). Dots are part of the match (filenames
     keep their extension) and quotes end it. The match is split file-vs-directory the same way;
     the unsafe guard judges the DIRECTORY part, so a file directly in `$HOME` falls back to
     `VAF_Projects` while the filename hint survives. A directory outside the caller's folders

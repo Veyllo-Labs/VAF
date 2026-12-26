@@ -125,11 +125,21 @@ _TASK_PATH_PHRASE_RE = re.compile(
     r'(?:im\s+Verzeichnis|in\s+directory|in\s+folder|path\s*[:=])\s*([/\\][^\s\n"\',)]+)',
     re.IGNORECASE,
 )
-# Bare absolute paths: Unix home/tmp/mnt/root or Windows drive paths. Quotes end
-# the match (a quoted path must not drag its closing quote along).
-_TASK_PATH_BARE_RE = re.compile(
-    r'(/(?:home|tmp|mnt|root)/[^\s\n"\']+|[A-Za-z]:\\[^\s\n"\',)]+)'
-)
+
+
+def _bare_path_re(also=""):
+    """Bare absolute paths: Unix home/tmp/mnt/root or Windows drive paths, and ``also``, one
+    more alternative. Quotes end the match (a quoted path must not drag its closing quote
+    along)."""
+    return re.compile(
+        r'(' + also + r'/(?:home|tmp|mnt|root)/[^\s\n"\']+|[A-Za-z]:\\[^\s\n"\',)]+)')
+
+
+_TASK_PATH_BARE_RE = _bare_path_re()
+# On macOS homes, disks and the temporary folder lie elsewhere. These three match only where a
+# path begins, since each is an ordinary folder name inside a project or a URL as well.
+_TASK_PATH_BARE_MACOS_RE = _bare_path_re(
+    r'(?<![\w./~-])/(?:Users|Volumes|private)/[^\s\n"\']+|')
 
 
 # A request for a project of its own. A set phrase says so by itself. "New" with a word for a
@@ -182,10 +192,11 @@ def _extract_explicit_task_path(task):
     trailing punctuation; expansion/abspath and the file-vs-directory split are
     the caller's job.
     """
+    from vaf.core.platform import Platform
     text = str(task or "")
     m = _TASK_PATH_PHRASE_RE.search(text)
     if not m:
-        m = _TASK_PATH_BARE_RE.search(text)
+        m = (_TASK_PATH_BARE_MACOS_RE if Platform.is_macos() else _TASK_PATH_BARE_RE).search(text)
     if not m:
         return None
     return m.group(1).rstrip('.,)/\\') or None

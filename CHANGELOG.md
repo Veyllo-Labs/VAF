@@ -475,6 +475,9 @@ For applications built on VAF's library:
 
 ### Fixed
 
+- On a Mac the coder works in the folder or on the file a task names below `/Users` or on another
+  disk (`/Volumes`). Before, it did not see such a path and started a new project, or took only
+  the end of a path that has a folder named `tmp` or `home` in it.
 - `restart` in a terminal started with a message (`vaf run "do this"`) no longer sends that
   message a second time.
 - `vaf run --session` with a chat that does not exist says in the app that it opened a new one.
@@ -958,6 +961,9 @@ For applications built on VAF's library:
   sets no base address. postcss-selector-parser up to 6.1.5 needs a long time for a crafted
   stylesheet selector; VAF parses only its own stylesheets with it, while it builds the
   interface. The bridge installs its new package by itself at its next start.
+- **On a Mac the protection of folders also recognises them under their other names,** in the file
+  tools, for project folders and in the check of commands that delete folders. Blocked file names
+  are recognised in any letter case on macOS and Windows.
 
 ## [0.1.0a38] - 2026-12-03
 

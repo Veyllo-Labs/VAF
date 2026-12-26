@@ -181,6 +181,12 @@ def is_unsafe_project_dir(path: str) -> bool:
     return bool(web_ui_refusal(path))
 
 
+def _by_one_name(*paths) -> list:
+    """The paths as they are compared with each other: `vaf.core.data_stores.one_name`."""
+    from vaf.core.data_stores import one_name
+    return [Path(one_name(p)) for p in paths]
+
+
 def _is_never_a_project(path) -> bool:
     """`is_unsafe_project_dir` without the web interface's folder, which is one only while it
     is set: a refusal names that way out only where it helps."""
@@ -192,14 +198,18 @@ def _is_never_a_project(path) -> bool:
     except Exception:
         return True
 
-    home = Path.home().resolve()
+    try:
+        q, home, root = _by_one_name(p, Path.home().resolve(), _VAF_ROOT)
+        standard = _by_one_name(*(Path.home().resolve() / d for d in _STANDARD_DIRS))
+    except Exception:
+        return True
 
     # Filesystem root, home itself, or anything above home (e.g. /home, /Users)
-    if p == Path(p.anchor) or home.is_relative_to(p):
+    if q == Path(q.anchor) or home.is_relative_to(q):
         return True
 
     # Standard user dirs themselves (their subdirs are allowed)
-    if p in {home / d for d in _STANDARD_DIRS}:
+    if q in standard:
         return True
 
     # VAF's own state and every folder that contains part of it
@@ -212,7 +222,7 @@ def _is_never_a_project(path) -> bool:
         return True
 
     # VAF program/source tree and everything inside it
-    if p == _VAF_ROOT or p.is_relative_to(_VAF_ROOT):
+    if q == root or q.is_relative_to(root):
         return True
 
     return False
@@ -313,9 +323,9 @@ def claimed_work_folder(path, *, user_scope_id, user_role=None):
 def assert_safe_workspace(ws: str) -> None:
     """Raise ValueError unless `ws` may be bound read-write into a jail or container."""
     p = Path(ws).resolve()
-    root = _VAF_ROOT
-    if p == root or root.is_relative_to(p) or p.is_relative_to(root):
-        raise ValueError(f"refusing to run: workspace {p} overlaps the VAF source tree {root}")
+    q, root, home = _by_one_name(p, _VAF_ROOT, Path.home().resolve())
+    if q == root or root.is_relative_to(q) or q.is_relative_to(root):
+        raise ValueError(f"refusing to run: workspace {p} overlaps the VAF source tree {_VAF_ROOT}")
     from vaf.core.data_stores import in_state_roots
     if in_state_roots(p) or in_state_roots(p, holds=True):
         raise ValueError(f"refusing to run: workspace {p} is or contains VAF's own data; "
@@ -327,8 +337,7 @@ def assert_safe_workspace(ws: str) -> None:
     # Never root a jail at the real HOME, anything above it (/home holds every account's home)
     # or the filesystem root: that would bind-mount a home (incl. ~/.vaf secrets) or the
     # whole system read-write. The same rule as is_unsafe_project_dir.
-    home = Path.home().resolve()
-    if home.is_relative_to(p) or p == Path(p.anchor):
+    if home.is_relative_to(q) or q == Path(q.anchor):
         raise ValueError(f"refusing to run: workspace {p} is the home directory, a folder above "
                          "it or the root directory, not a project")
     web_ui = web_ui_refusal(p)

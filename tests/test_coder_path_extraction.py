@@ -14,6 +14,8 @@ import os
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from vaf.tools.coder import (
     CodingAgentTool,
     _extract_explicit_task_path,
@@ -136,6 +138,35 @@ def test_no_path_returns_none():
     assert _extract_explicit_task_path("Create a new website about dogs") is None
     assert _extract_explicit_task_path("") is None
     assert _extract_explicit_task_path(None) is None
+
+
+@pytest.mark.parametrize("task, macos, elsewhere", [
+    ("make the title blue in /Users/alice/Sites/shop/index.html",
+     "/Users/alice/Sites/shop/index.html", None),
+    ('save it under "/Volumes/Disk/site/index.html".', "/Volumes/Disk/site/index.html", None),
+    ("read (/Volumes/Disk/site/a.html), then go on", "/Volumes/Disk/site/a.html", None),
+    # A folder name inside a path is not where that path begins.
+    ("change it in /Users/alice/tmp/site", "/Users/alice/tmp/site", "/tmp/site"),
+    ("change /private/tmp/site/index.html", "/private/tmp/site/index.html",
+     "/tmp/site/index.html"),
+    ("fix storage/private/key.txt and app/Users/user/list.php", None, None),
+    ("copy https://example.com/Users/alice/page", None, None),
+    ("work in ~/private/notes and ../Users/x", None, None),
+    # What every system finds is found there too, and the first path in the text wins.
+    ("use /tmp/a/x.html and /Users/alice/b", "/tmp/a/x.html", "/tmp/a/x.html"),
+    (r"speichere unter C:\Users\alice\site.html", r"C:\Users\alice\site.html",
+     r"C:\Users\alice\site.html"),
+])
+def test_a_macos_path_in_the_task_is_found_on_macos(monkeypatch, task, macos, elsewhere):
+    """A path below /Users was not seen as one, so "change this file" started an empty project,
+    or, with a folder named tmp or home in it, was cut to its tail and worked there. MUTATIONS: use
+    _TASK_PATH_BARE_RE on every system; drop the lookbehind; use the macOS form everywhere -
+    red."""
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: True))
+    assert _extract_explicit_task_path(task) == macos
+    monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: False))
+    assert _extract_explicit_task_path(task) == elsewhere
 
 
 # ── _ensure_git_repo guard ───────────────────────────────────────────────────

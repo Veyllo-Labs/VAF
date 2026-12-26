@@ -78,10 +78,8 @@ NAMED BOUNDARIES.
 - Everything in the folder is served, without a sign-in, to every client the admission lets
   in (with Local Network on, the admitted networks): only the pages are gated. That is why a
   folder that is or contains a state root is refused, and why dot files are never served.
-- Case: the protected folders are compared as resolved paths, case-exact on POSIX. On a
-  case-insensitive file system (macOS) another spelling of the home folder may not compare
-  equal; ``in_state_roots`` folds case for the state roots, this check does not. Not measured
-  on macOS.
+- Case: the protected folders are compared as resolved paths, case-exact on Linux, in any
+  letter case on Windows and macOS (``data_stores.one_name``). Not measured on a real Mac.
 - A single-page app that routes on the client gets ``404.html`` (or a plain 404) for a deep
   link, not its ``index.html``: the resolution follows the shape of a static export.
 - The page gate is the fifth reader of an access token (the HTTP middleware, the two socket
@@ -488,25 +486,30 @@ def custom_dir_refusal(value) -> Optional[str]:
         return "the folder does not exist"
     if not resolved.is_dir():
         return "it is not a folder"
-    if resolved.parent == resolved:
+    from vaf.core.data_stores import in_state_roots, one_name
+    try:
+        named = Path(one_name(resolved))
+    except ValueError:
+        return "it is not named by its path"
+    if named.parent == named:
         return "it is the root of the file system"
     for words, root, inside_too in _protected_roots():
         try:
             root_resolved = Path(root).resolve()
+            root_named = Path(one_name(root_resolved))
         except (OSError, RuntimeError, ValueError):
             continue
-        if root_resolved == resolved:
+        if root_named == named:
             return f"it is {words}, whose files it would serve"
-        if _inside(root_resolved, resolved):
+        if _inside(root_named, named):
             return f"it contains {words} ({root_resolved}), whose files it would serve"
-        if inside_too and _inside(resolved, root_resolved):
+        if inside_too and _inside(named, root_named):
             return (f"it lies inside {words}, which every account's agent writes to, so its "
                     "pages would run with every account's sign-in")
     # The state roots alone: is_vaf_state's read mode lets the rows through that the agent's
     # file tools may read (skills, workflows, custom tools), and a folder there would be served
     # to every admitted device without a sign-in; its write mode answers True for the very
     # folder that is set, which would refuse it to the server.
-    from vaf.core.data_stores import in_state_roots
     if in_state_roots(resolved):
         return "it lies inside VAF's own state"
     # The entry page by the rule that serves it: a regular file inside the folder.

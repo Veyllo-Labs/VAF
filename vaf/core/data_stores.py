@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -316,6 +317,37 @@ STATE_ROOTS = ("app", "vaf", "data", "config")
 _pathmod = os.path
 
 
+# macOS shows the folders at the root under further names. What follows one of these prefixes
+# (case-folded components) lies at the root as well.
+_MAC_ROOT_NAMES = (("system", "volumes", "data"), ("private",))
+# Entries at the root of macOS that are no folder's name.
+_MAC_NAMELESS = frozenset({".vol", ".nofollow", ".resolve"})
+
+
+def mac_root_parts(parts: Tuple[str, ...]) -> Tuple[str, ...]:
+    """The case-folded components of an absolute macOS path as the folder's one name; the one
+    list of the other names, for every check that compares folders. A folder that only leads
+    to such a name is the root itself: it holds everything the root holds. ValueError for a
+    path that names no folder at all, so a check fails closed. Asks for no platform."""
+    if parts[:1] and parts[0] in _MAC_NAMELESS:
+        raise ValueError("not a path by name")
+    for prefix in _MAC_ROOT_NAMES:
+        if prefix[:len(parts)] == parts:
+            return ()
+        if parts[:len(prefix)] == prefix:
+            parts = parts[len(prefix):]
+    return parts
+
+
+def one_name(path: Any) -> str:
+    """The text an absolute path is compared by with a folder this process knows by its usual
+    name: on macOS the folder's one name, case-folded, everywhere else ``path`` unchanged. For
+    comparing only, never to open."""
+    from vaf.core.platform import Platform
+    text = os.fspath(path)
+    return "/" + "/".join(_norm_parts(text)) if Platform.is_macos() else text
+
+
 def _norm_parts(spelled: str) -> Tuple[str, ...]:
     """A path as comparable components, the same way on every host: separators unified,
     every component case-folded, an NTFS stream suffix (``name:stream``, ``name::$DATA``)
@@ -324,7 +356,11 @@ def _norm_parts(spelled: str) -> Tuple[str, ...]:
     Windows opens ``vaf.`` and ``vaf::$INDEX_ALLOCATION`` as the folder ``vaf``, so a
     comparison that only matched the spelling a root was created with would miss the same
     folder written another way. On a case-sensitive host it refuses a differently cased
-    sibling as well, which only ever errs towards refusing."""
+    sibling as well, which only ever errs towards refusing. On macOS an absolute path becomes
+    its folder's one name (`mac_root_parts`), its letters decomposed, as that system compares
+    them."""
+    from vaf.core.platform import Platform
+    mac = Platform.is_macos()
     norm = spelled.replace("\\", "/")
     if norm.startswith(("//?/", "//./")):
         norm = norm[4:]
@@ -336,9 +372,11 @@ def _norm_parts(spelled: str) -> Tuple[str, ...]:
         if not drive:
             part = part.split(":", 1)[0]
         part = part.rstrip(". ").casefold()
+        if mac:
+            part = unicodedata.normalize("NFD", part)
         if part:
             parts.append(part)
-    return tuple(parts)
+    return mac_root_parts(tuple(parts)) if mac and norm.startswith("/") else tuple(parts)
 
 
 def _spellings(path: Any) -> List[Tuple[str, ...]]:
@@ -396,9 +434,8 @@ def _web_ui_folder() -> Tuple[List[Tuple[str, ...]], Callable[[Any], List[Tuple[
     and streams. A value that is one of the large folders only after that folding (the home
     folder in capitals, or with a dot behind it) is another folder or none at all on this host,
     and is compared exact, or the folding would protect the whole home folder with it.
-    NAMED BOUNDARY: on a case-insensitive POSIX volume (macOS) such a spelling opens the home
-    folder itself, and the server may serve it (the case boundary in ui_bundle); then only that
-    spelling of it is protected."""
+    On macOS such a spelling opens the home folder itself: the server refuses to serve it
+    (`custom_dir_refusal` compares by `one_name`), and only that spelling of it is protected."""
     from vaf.core.config import Config
     value = str(Config.get("web_ui_dir", "") or "").strip()
     if not value or not _pathmod.isabs(value):

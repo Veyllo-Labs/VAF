@@ -260,7 +260,8 @@ def _learn_batches(
     the sync one-batch fallback; never raises - failures become the outcome.
 
     ONE event loop for the WHOLE job (this wrapper's single asyncio.run), so
-    the job keeps one connection pool instead of reconnecting per batch. When
+    the job keeps one connection pool instead of reconnecting per batch (on the
+    main thread; the daemon-thread lane has an engine without a pool). When
     this ran one asyncio.run per batch, batch 1 committed and batch 2 died on
     the cached engine of the first loop ("got Future attached to a different
     loop", first live run); the main-thread engine now follows the running loop

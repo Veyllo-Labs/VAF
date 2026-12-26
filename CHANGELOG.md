@@ -888,7 +888,7 @@ For applications built on VAF's library:
 ### Security
 
 - Error messages and logs of the memory and account database, the `memory_db_echo` log
-  included, no longer show the values a query sent; a failed password reset could print the
+  included, no longer show the parameters of a query; a failed password reset could print the
   new password's hash.
 - The agent does not write into the folder of your own web interface while it is set
   (`vaf server ui set`), as it never writes into VAF's own folder: its pages run with the sign-in

@@ -374,8 +374,8 @@ async def end_account_sessions(db, user_id, *, keep_token: Optional[str] = None,
     ended. A reactivated account revives none of them. Commits, unless `commit=False`: then
     the UPDATE joins the caller's transaction and the caller commits, so a write and the
     sessions it ends land together or not at all (the terminal reset). This process forgets
-    the ended tokens at once either way; a failed caller commit leaves them refused here a
-    moment early, never accepted late."""
+    the ended tokens at once either way, so `commit=False` is for a command that ends after
+    its commit: in a server a check between the two could cache a token that is about to end."""
     from sqlalchemy import update
 
     from vaf.auth.crypto import token_hash_for_db

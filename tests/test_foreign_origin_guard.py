@@ -68,6 +68,9 @@ REFUSED = [
      {"host": "localhost:8005", "origin": "http://localhost:5173"}, "origin"),
     ("a public page", {"host": "127.0.0.1:8001", "origin": "https://evil.example"}, "origin"),
     ("an opaque origin (sandboxed frame, file://)", {"host": "127.0.0.1:8001", "origin": "null"}, "origin"),
+    ("a portal of one's own at another address, calling VAF directly",
+     {"host": "192.168.1.50:8443", "origin": "https://portal.example.lan"}, "origin"),
+    ("an app shell's own scheme", {"host": "127.0.0.1:8001", "origin": "tauri://localhost"}, "origin"),
     ("the UI port over https is not the UI", {"host": "127.0.0.1:8001", "origin": "https://localhost:3000"}, "origin"),
     ("an origin carrying a path", {"host": "127.0.0.1:8001", "origin": UI + "/x"}, "origin"),
     ("an origin carrying credentials", {"host": "127.0.0.1:8001", "origin": "http://u@localhost:3000"}, "origin"),
@@ -137,6 +140,20 @@ ALLOWED = [
     ("no browser marks: CLI, sub-agent IPC, tray, a script", {"host": "127.0.0.1:8005"}, "http"),
     ("no browser marks under any Host (the test client's)", {"host": "testserver"}, "http"),
 ]
+
+
+def test_the_document_says_what_to_do_instead_of_another_address():
+    """Whoever's page is refused above reads why, and the way for a web server of their own, an app
+    shell and a development server. MUTATION: drop one of the three - red."""
+    text = (REPO / "docs" / "setup" / "NETWORK_FEATURES.md").read_text(encoding="utf-8")
+    part = text[text.index("**A web interface at another address is not supported"):]
+    part = part[:part.index("\nImplementation:")]
+    ways = [line for line in part.splitlines() if line.startswith("- **")]
+    assert len(ways) == 3
+    for way, words in zip(ways, (("NGINX_REVERSE_PROXY.md", "vaf server ui set"),
+                                 ("no `Origin`", "vaf users token"),
+                                 (f"`{binding.WEB_UI_DEV_ORIGIN_ENV}`",))):
+        assert all(word in way for word in words), way
 
 
 @pytest.mark.parametrize("why,headers,scheme", ALLOWED, ids=[a[0] for a in ALLOWED])

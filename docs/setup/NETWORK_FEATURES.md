@@ -50,6 +50,12 @@ A tokenless request from this machine is the owner (the desktop window, internal
 
 Named boundaries: a browser that sends no fetch metadata (Safari before 16.4) is judged on `Origin` and `Host` alone, so its plain cross-site GET passes. GET navigations from other pages pass, as they do for `SameSite=Lax` cookies, so a GET must not change state (an OAuth callback is protected by its `state`). The API serves no other web origin, even with a token. Another operating-system user on the same machine can reach the backend without a browser; that is the existing boundary of the tokenless localhost trust and not something an origin check can see.
 
+**A web interface at another address is not supported, and none of the known cases needs it.** A page that a browser loaded from a portal of your own, from the disk (`Origin: null`) or from an app shell's own scheme (`tauri://localhost`) and that calls VAF directly is refused. There is no setting that trusts another address: every page on it could act with the sign-in of whoever opens it. What to do instead:
+
+- **You have a web server or a portal of your own:** let it pass `/api`, `/ws` and the sign-in page on to VAF, so that everything has one address ([NGINX_REVERSE_PROXY.md](NGINX_REVERSE_PROXY.md)). Or give VAF the folder: `vaf server ui set <folder>` ([BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md)).
+- **You build an app with a shell such as Electron or Tauri:** open VAF's address in its window, or connect from the app's own process, which sends no `Origin`, with a token for programs (`vaf users token`).
+- **You develop a page on a development server on this machine:** name its address in `VAF_WEB_UI_DEV_ORIGIN` ([WEB_UI.md](../web-ui/WEB_UI.md#running-frontend-locally)).
+
 Implementation: `ForeignOriginGuard` in `vaf/auth/middleware.py`, the decision in `foreign_request_reason` (`vaf/network/binding.py`), registered unconditionally in `vaf/harness/web_server.py`. Pinned by `tests/test_foreign_origin_guard.py`.
 
 ### The HTTPS door holds

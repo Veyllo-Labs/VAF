@@ -46,7 +46,9 @@ def _until(pred, timeout=5.0):
 @pytest.fixture
 def store(monkeypatch):
     """An account store that records each mint and each end. `on_mint` runs inside the mint,
-    after the token is committed; `mint_delay` makes the store slow."""
+    after the token is committed. `answers_when` makes the store slow: it answers the mint once
+    that is true, so a test waits for what has to happen first and never for a span of time,
+    which a loaded machine can overrun. A store that is still held at the end answers then."""
     import vaf.auth.database as database
     import vaf.auth.sessions as sessions
     import vaf.auth.user_admin as user_admin
@@ -54,7 +56,7 @@ def store(monkeypatch):
     import vaf.core.config as config_mod
     from vaf.harness import ws_client
 
-    state = SimpleNamespace(minted=[], ended=[], on_mint=None, mint_delay=0.0,
+    state = SimpleNamespace(minted=[], ended=[], on_mint=None, answers_when=None,
                             service=FakeService(), connects=0, on_connect=None)
 
     @contextlib.asynccontextmanager
@@ -70,8 +72,8 @@ def store(monkeypatch):
         state.minted.append(token)
         if state.on_mint is not None:
             state.on_mint()
-        if state.mint_delay:
-            await asyncio.sleep(state.mint_delay)
+        while state.answers_when is not None and not state.answers_when():
+            await asyncio.sleep(0.005)
         return (token, "row")
 
     async def _end(db, token):
@@ -90,7 +92,8 @@ def store(monkeypatch):
             state.on_connect()
         return state.service
     monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(_connect))
-    return state
+    yield state
+    state.answers_when = None
 
 
 @pytest.fixture(autouse=True)
@@ -239,11 +242,13 @@ def test_a_mint_the_start_stopped_waiting_for_is_ended_by_its_worker(store):
     """The store answers after the wait ran out: the worker that minted the token ends it, in
     its own thread. MUTATION: drop the undo - red."""
     from vaf.cli.tui_app import service_bridge as sb
-    store.mint_delay = 0.3
+    given_up = threading.Event()
+    store.answers_when = given_up.is_set
     with sb.exit_on_signals():
         with pytest.raises(TimeoutError):
             sb._run_auth(_mint_through_store,
                          timeout=0.05, undo=sb._end_session)
+        given_up.set()
     assert store.ended == ["tok-1"]                 # the guard waited for it on its way out
 
 
@@ -252,7 +257,8 @@ def test_the_handlers_stay_until_the_stores_work_has_ended(store):
     handlers are still the ones in force then. MUTATION: give the previous handlers back
     before the wait - red."""
     from vaf.cli.tui_app import service_bridge as sb
-    store.mint_delay = 0.3
+    # The worker is still at the mint when the guard's exit wait begins.
+    store.answers_when = lambda: sb.ENDING_NOTE in sb._said
     seen = []
 
     async def _undo(db, value):
@@ -266,20 +272,21 @@ def test_the_handlers_stay_until_the_stores_work_has_ended(store):
 
 
 def test_the_wait_says_what_it_waits_for(store, monkeypatch):
-    """A slow store and a quit that waits for it each say so once."""
+    """A slow store and a quit that waits for it each say so once. The store answers when the
+    line has been said. MUTATION: say no slow line, or no ending line - red."""
     from vaf.cli.tui_app import service_bridge as sb
     from vaf.cli.ui import UI
     said = []
     monkeypatch.setattr(UI, "info", staticmethod(lambda m, *a, **k: said.append(m)))
     monkeypatch.setattr(sb, "SLOW_NOTE_S", 0.01)
-    store.mint_delay = 0.2
+    store.answers_when = lambda: bool(said)
     token, _end = sb.mint_token()
     assert said == ["Signing this terminal in ..."] and token == "tok-1"
-    store.mint_delay = 0.3
+    store.answers_when = lambda: len(said) > 1
     with sb.exit_on_signals():
         with pytest.raises(TimeoutError):
             sb._run_auth(_mint_through_store, timeout=0.05, undo=sb._end_session)
-    assert "Ending this terminal's sign-in ..." in said
+    assert said == ["Signing this terminal in ...", "Ending this terminal's sign-in ..."]
 
 
 # ── real signals, in a child process (POSIX) ───────────────────────────────────────
@@ -305,7 +312,7 @@ def _markers(words):
 
 # The whole attached lane as `vaf run --attach` runs it (`run`, the real boot and
 # `run_tui`), with a fake account store, service and app. `ON_MINT` runs inside the mint after
-# the commit, `MINT_DELAY` slows the store, `IN_APP` runs in the app's loop, `ON_END` inside the
+# the commit, `SLOW` holds the store, `IN_APP` runs in the app's loop, `ON_END` inside the
 # token's end. `vaf run`'s own SIGINT handler is the real one (run.py installs it at import);
 # its sweep prints SWEPT.
 _LANE = """
@@ -319,8 +326,12 @@ _LANE = """
     import vaf.auth.user_admin as user_admin
     import vaf.auth.sessions as sessions
     from vaf.harness import ws_client
-    from vaf.cli.tui_app import app as app_mod
+    from vaf.cli.tui_app import app as app_mod, service_bridge as sb
+    from vaf.cli.ui import UI
     from attach_harness import FakeService
+
+    told, info = [], UI.info
+    UI.info = staticmethod(lambda line: (info(line), told.append(line)))     # printed first
 
     run_mod._cleanup_before_exit = lambda: print("SWEPT", flush=True)
     instance_mod.find_service = lambda: SimpleNamespace(pid=1)
@@ -342,7 +353,8 @@ _LANE = """
     async def _mint(db, user, **k):
         print("MINTED", flush=True)
         ON_MINT()
-        await asyncio.sleep(MINT_DELAY)
+        while SLOW and sb.STOPPING_NOTE not in told:     # slow until the stop was said
+            await asyncio.sleep(0.005)
         return ("tok", "row")
     sessions.mint_terminal_token = _mint
 
@@ -380,9 +392,9 @@ _LANE = """
 """
 
 
-def _lane(tmp_path, *, on_mint="pass", mint_delay=0.0, in_app="pass", on_end="pass",
+def _lane(tmp_path, *, on_mint="pass", slow=False, in_app="pass", on_end="pass",
           pre="pass"):
-    setup = (f"\n    MINT_DELAY = {mint_delay}\n"
+    setup = (f"\n    SLOW = {slow}\n"
              f"    def ON_MINT():\n        {on_mint}\n"
              f"    def IN_APP():\n        {in_app}\n"
              f"    def ON_END():\n        {on_end}\n"
@@ -428,7 +440,7 @@ def test_a_signal_before_the_app_runs_still_ends_the_token(tmp_path):
 def test_a_real_signal_during_the_mint_ends_its_token(tmp_path):
     """SIGTERM from inside the mint, while the main thread waits for it: the start ends with
     exit 1, the token is ended once, the app never runs. MUTATION: raise while owning - red."""
-    code, out, text = _lane(tmp_path, on_mint="os.kill(os.getpid(), signal.SIGTERM)", mint_delay=0.2)
+    code, out, text = _lane(tmp_path, on_mint="os.kill(os.getpid(), signal.SIGTERM)", slow=True)
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
 
 
@@ -437,7 +449,7 @@ def test_ctrl_c_twice_during_a_slow_mint_never_sweeps_the_store(tmp_path):
     """Two Ctrl+C while the store is slow: no sweep of the session store, the token ended,
     exit 1. MUTATION: give `vaf run`'s handler back before the store's work has ended, or
     install the guard only in `run_tui` - red."""
-    code, out, text = _lane(tmp_path, mint_delay=0.5, on_mint=(
+    code, out, text = _lane(tmp_path, slow=True, on_mint=(
         "os.kill(os.getpid(), signal.SIGINT); os.kill(os.getpid(), signal.SIGINT)"))
     assert "SWEPT" not in out
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
@@ -450,7 +462,7 @@ def test_ctrl_c_twice_during_a_slow_mint_never_sweeps_the_store(tmp_path):
 @_posix
 def test_sighup_twice_during_a_slow_mint_does_not_kill_the_process(tmp_path):
     """MUTATION: restore the default SIGHUP action before the mint's end - red."""
-    code, out, text = _lane(tmp_path, mint_delay=0.5, on_mint=(
+    code, out, text = _lane(tmp_path, slow=True, on_mint=(
         "os.kill(os.getpid(), signal.SIGHUP); os.kill(os.getpid(), signal.SIGHUP)"))
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
 
@@ -464,6 +476,9 @@ def test_a_mint_the_lane_stopped_waiting_for_is_ended_before_it_exits(tmp_path):
     import asyncio, contextlib, sys
     import vaf.auth.database as database
     from vaf.cli.tui_app import service_bridge as sb
+    from vaf.cli.ui import UI
+    told, info = [], UI.info
+    UI.info = staticmethod(lambda line: (info(line), told.append(line)))     # printed first
 
     @contextlib.asynccontextmanager
     async def _db(*a, **k):
@@ -471,7 +486,8 @@ def test_a_mint_the_lane_stopped_waiting_for_is_ended_before_it_exits(tmp_path):
     database.get_auth_db = _db
 
     async def slow_mint(db):
-        await asyncio.sleep(0.5)
+        while sb.ENDING_NOTE not in told:     # until the exit waits for this work
+            await asyncio.sleep(0.005)
         return ("late-token", "row")
 
     async def undo(db, value):
@@ -557,7 +573,7 @@ def test_a_store_slower_than_the_exit_wait_says_where_to_end_the_sign_in(store, 
     from vaf.cli.tui_app import service_bridge as sb
     monkeypatch.setattr(sb, "EXIT_WAIT_S", 0.1)
     monkeypatch.setattr(sb, "SLOW_NOTE_S", 0.01)      # the end's own wait says it too
-    store.mint_delay = 1.0
+    store.answers_when = lambda: False
     with sb.exit_on_signals():
         with pytest.raises(TimeoutError):
             sb._run_auth(_mint_through_store, timeout=0.2, undo=sb._end_session,
@@ -659,7 +675,7 @@ def test_after_the_stop_line_the_wait_is_not_described_again(store, monkeypatch)
     said = []
     monkeypatch.setattr(UI, "info", staticmethod(lambda m, *a, **k: said.append(m)))
     monkeypatch.setattr(sb, "SLOW_NOTE_S", 0.01)
-    store.mint_delay = 0.3
+    store.answers_when = lambda: bool(said)
     with sb.exit_on_signals() as guard:
         guard.owning = True
         _handler()(signal.SIGTERM, None)

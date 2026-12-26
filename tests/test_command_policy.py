@@ -1379,6 +1379,31 @@ def test_empty_parentheses_spend_no_readings(monkeypatch):
     assert not v.blocked and len(calls) == 1
 
 
+@pytest.mark.parametrize("profile", ["host", "remote"])
+@pytest.mark.parametrize("target", [
+    "/Users", "/Users/alice", "/users/Alice/", "/System/Library", "/private/etc", "/private/var/db",
+    "/Private/Etc", "/private", "/private/*", "/System/Volumes/Data", "/System/Volumes",
+    "/System/Volumes/Data/Users/alice", "/System/Volumes/Data/private/etc", "/private//etc",
+    "/System/Volumes/Data/usr/local", "'/Users/alice'", "/Users/$X",
+])
+def test_a_protected_folder_of_a_mac_is_protected_from_removal(target, profile):
+    """The homes and the system folders of a Mac, under each of their names, like /home and
+    /etc. MUTATIONS: take "/users" or "/system" out of _PROTECTED_ROOTS; compare the text alone
+    in _is_protected_target - red."""
+    v = classify_command(f"rm -rf {target}", profile=profile)
+    assert v.blocked and "destructive_removal" in v.categories, v.categories
+
+
+@pytest.mark.parametrize("target", [
+    "/Users/alice/project/build", "/private/tmp/site", "/private/tmp/*",
+    "/private/var/folders/ab/T/x", "/System/Volumes/Data/Users/alice/project/build",
+    "/Volumes/Disk/build", "/Applications/Old.app", "./private/etc", "Users/alice", "/privateer",
+])
+def test_an_ordinary_removal_on_a_mac_is_none_of_them(target):
+    assert classify_command(f"rm -rf {target}", profile="host").categories == \
+        classify_command("rm -rf /home/user/project/build", profile="host").categories
+
+
 # -- the frozen reading: no refusal of it can be lost ---------------------------------------
 
 _FROZEN_PAYLOADS = [

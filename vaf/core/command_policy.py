@@ -402,6 +402,7 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional
 
+from vaf.core.data_stores import mac_root_parts
 from vaf.core.path_jail import is_remote_path
 
 _log = logging.getLogger(__name__)
@@ -542,7 +543,8 @@ _CREDENTIAL_PATHS = ("/etc/shadow", "id_rsa", "id_ed25519", ".aws/credentials",
 # Paths whose recursive removal is never ordinary work.
 _PROTECTED_ROOTS = ("/", "/*", "/bin", "/boot", "/dev", "/etc", "/home", "/lib",
                     "/lib64", "/opt", "/proc", "/root", "/sbin", "/srv", "/sys",
-                    "/usr", "/var", "~", "~/", "$HOME", "${HOME}", "c:\\", "c:/")
+                    "/usr", "/var", "~", "~/", "$HOME", "${HOME}", "c:\\", "c:/",
+                    "/users", "/system")       # macOS: the homes and the system
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _DEVICE_TARGET_RE = re.compile(r"of=/dev/(sd|nvme|hd|vd|mmcblk|disk)", re.IGNORECASE)
@@ -2238,12 +2240,26 @@ def _is_protected_target(arg: str) -> bool:
     a_low = a.lower()
     if a in ("/", "/*", "~", "$HOME", "${HOME}") or a_low in ("c:", "c:\\"):
         return True
+    # A folder's other name on macOS counts like its usual one. Read on every platform: the
+    # command may run on another machine.
+    forms = [a_low]
+    if a_low.startswith("/"):
+        parts = tuple(p for p in a_low.split("/") if p)
+        try:
+            named = mac_root_parts(parts)
+        except ValueError:
+            named = parts
+        if named != parts:
+            if named in ((), ("*",)):
+                return True
+            forms.append("/" + "/".join(named))
     for root in _PROTECTED_ROOTS:
         r = root.rstrip("/")
         if not r or r in ("~", "$HOME", "${HOME}"):
             continue
         # /usr and /usr/* are protected, /usr-local-backup is not.
-        if a_low == r.lower() or a_low.startswith(r.lower() + "/") and a_low.count("/") <= 2:
+        if any(form == r.lower() or form.startswith(r.lower() + "/") and form.count("/") <= 2
+               for form in forms):
             return True
     if a.startswith("~/") and a.count("/") <= 1:
         return True

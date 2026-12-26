@@ -259,13 +259,14 @@ def _learn_batches(
     """Run (or continue) one document's batched learn. Shared by the child and
     the sync one-batch fallback; never raises - failures become the outcome.
 
-    ONE event loop for the WHOLE job (this wrapper's single asyncio.run): the
-    async DB engine is created once and cached, and its connections are bound
-    to the loop that created them - a per-batch asyncio.run gave every batch a
-    fresh loop, so batch 1 committed and batch 2 died on the cached engine
-    ("got Future attached to a different loop", first live run). Per-batch
-    COMMITS are unaffected: they come from the per-batch get_db context, not
-    from the loop.
+    ONE event loop for the WHOLE job (this wrapper's single asyncio.run), so
+    the job keeps one connection pool instead of reconnecting per batch. When
+    this ran one asyncio.run per batch, batch 1 committed and batch 2 died on
+    the cached engine of the first loop ("got Future attached to a different
+    loop", first live run); the main-thread engine now follows the running loop
+    (vaf/memory/database.py), so that failure is gone, but a new loop per batch
+    would still mean a new pool per batch. Per-batch COMMITS are unaffected:
+    they come from the per-batch get_db context, not from the loop.
     """
     return asyncio.run(_learn_batches_async(
         spec,

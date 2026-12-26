@@ -173,8 +173,10 @@ def test_one_commit_per_batch_and_monotonic_offsets(pdf, rig):
 def test_the_whole_job_runs_on_one_event_loop(pdf, rig):
     """First live run: batch 1 committed, batch 2 died on "got Future attached
     to a different loop" - a per-batch asyncio.run gave every batch a fresh
-    loop while the async DB engine stayed cached on the first one. Every DB
-    context of a job must therefore see the SAME running loop."""
+    loop while the async DB engine stayed cached on the first one. The engine
+    now follows the loop (tests/test_db_engine_follows_loop.py), and the job
+    still keeps one loop so it keeps one connection pool: every DB context of
+    a job sees the SAME running loop."""
     out = _learn_batches(_spec(pdf), generate_fn=lambda p: "x",
                          user_scope_id=None, session_id="s1")
     assert out.status == "complete"

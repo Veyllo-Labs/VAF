@@ -837,7 +837,7 @@ This incident showed that component-level stability can still fail in compositio
 
 - **Vector Index**: HNSW (Hierarchical Navigable Small World) for fast approximate nearest neighbor search
 - **Batch Embedding**: Multiple texts embedded in parallel
-- **Connection Pooling**: SQLAlchemy async with connection reuse
+- **Connection Pooling**: SQLAlchemy async with connection reuse. The main thread keeps one pooled engine per event loop: a new loop (a second `asyncio.run` in a command) gets a new pool and the old one is let go without being awaited, because an asyncpg connection belongs to the loop that opened it. Other threads use a NullPool engine per call
 - **Caching**: Embedding results cached in-memory (LRU, 1000 entries)
 
 Typical performance:

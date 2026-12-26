@@ -7,7 +7,7 @@ Database connection and initialization for VAF Memory System.
 Supports:
 - PostgreSQL with pgvector extension
 - Async operations via asyncpg
-- Connection pooling (main thread) / NullPool (daemon threads)
+- Connection pooling (main thread, one pool per event loop) / NullPool (daemon threads)
 - Schema migrations
 """
 
@@ -37,6 +37,10 @@ _engine_lock = threading.Lock()
 _migrations_attempted = False
 # Owner/superuser engine (DDL, migrations, global stats) — kept separate from the app data engine.
 _owner_engine: Optional[AsyncEngine] = None
+# The event loop each main-thread engine was built on. Held as the object and compared with
+# `is`, never by id(): CPython hands a freed loop's address to the next loop it makes.
+_main_engine_loop: Optional[asyncio.AbstractEventLoop] = None
+_owner_engine_loop: Optional[asyncio.AbstractEventLoop] = None
 
 # Track which thread is the main thread
 def _is_main_thread() -> bool:
@@ -238,13 +242,36 @@ def _throwaway_engine(url: str) -> AsyncEngine:
     """An engine for one loop and one use: NullPool, so every connection closes
     when its work is done and nothing outlives the loop it was made on. This is
     what a daemon thread gets, and what any probe that runs on a loop of its own
-    must use: an asyncpg connection is bound to the loop that opened it, so the
-    cached pooled engine of the main loop cannot be borrowed from a second loop."""
+    must use. An asyncpg connection is bound to the loop that opened it; the
+    cached main-thread engine follows the running loop (get_engine), so a probe
+    that borrowed it on a loop of its own would REPLACE the main lane's pool on
+    every call instead of using it."""
     return create_async_engine(
         url,
         echo=False,  # Never log outside the main lane
         poolclass=NullPool,  # No pooling! Connections close immediately.
     )
+
+
+def _release_pool(engine: AsyncEngine) -> None:
+    """Let go of a main-thread engine's pool without touching its connections.
+
+    Deliberately not an awaited `engine.dispose()`: the pool belongs to a loop that
+    is closed or not running, and its asyncpg connections cannot be closed from the
+    current one (awaiting them raises "attached to a different loop").
+    `dispose(close=False)` only de-references the pool; its connections close when
+    they are collected, as they do at the exit of every one-shot command. A caller
+    still holding the old engine gets a fresh pool on its next use.
+
+    Measured on a real PostgreSQL: the server's client backends grow by about one
+    per loop switch until Python's cyclic garbage collector frees the dropped
+    connections, so the growth is bounded (peaks of 13 to 34 backends over 40 to 300
+    switches of the app and owner engines, back to 2 after gc.collect()). A command
+    switches loops two to four times."""
+    try:
+        engine.sync_engine.dispose(close=False)
+    except Exception as e:
+        logger.debug("Releasing a database pool of an earlier event loop failed: %s", e)
 
 
 async def get_engine() -> AsyncEngine:
@@ -257,8 +284,18 @@ async def get_engine() -> AsyncEngine:
 
     This prevents memory leaks from daemon threads creating new event loops
     with their own connection pools that never get disposed.
+
+    The main-thread engine FOLLOWS THE RUNNING LOOP. An asyncpg connection
+    belongs to the loop that opened it, and a command that calls `asyncio.run`
+    twice gets a new loop the second time: the cached pool then handed out a
+    connection of a closed loop ("attached to a different loop"), and after
+    that first failure the pool stayed broken for the life of the process
+    ("another operation is in progress"). So the engine remembers its loop;
+    on another loop the old pool is released (_release_pool) and a new engine
+    and session factory are built. Within one loop the pool is reused as before.
     """
-    global _main_engine, _main_thread_id, _migrations_attempted
+    global _main_engine, _main_session_factory, _main_engine_loop
+    global _main_thread_id, _migrations_attempted
 
     url = get_database_url()
 
@@ -268,8 +305,15 @@ async def get_engine() -> AsyncEngine:
         # Don't run migrations from daemon threads
         return _throwaway_engine(url)
 
-    # Main thread: use cached pooled engine
+    # Main thread: use the cached pooled engine of THIS loop
+    loop = asyncio.get_running_loop()
     with _engine_lock:
+        if _main_engine is not None and _main_engine_loop is not loop:
+            logger.debug("Main-thread database engine rebuilt for a new event loop")
+            _release_pool(_main_engine)
+            _main_engine = None
+            # The factory is bound to the old engine; get_session_factory rebuilds it.
+            _main_session_factory = None
         if _main_engine is None:
             _main_thread_id = threading.current_thread().ident
             _main_engine = create_async_engine(
@@ -280,6 +324,8 @@ async def get_engine() -> AsyncEngine:
                 pool_timeout=30,
                 pool_recycle=300,
             )
+            _main_engine_loop = loop
+        engine = _main_engine
 
     run_migrations = False
     with _engine_lock:
@@ -293,7 +339,7 @@ async def get_engine() -> AsyncEngine:
     # racing the DB container must not leave the process on a stale schema for its whole lifetime
     # (live incident 2026-07-15: migrations "ran" against a down container once, were never
     # retried, and every chunk query then failed on the missing user_scope_id column).
-    if run_migrations and _main_engine is not None:
+    if run_migrations:
         reachable = False
         try:
             reachable = await _run_schema_migrations(await get_owner_engine())
@@ -303,7 +349,7 @@ async def get_engine() -> AsyncEngine:
             with _engine_lock:
                 _migrations_attempted = False
 
-    return _main_engine
+    return engine
 
 
 async def get_owner_engine() -> AsyncEngine:
@@ -312,12 +358,20 @@ async def get_owner_engine() -> AsyncEngine:
     and genuinely-global maintenance queries (get_db_stats). NEVER use it for per-user data — that goes
     through get_db(user_scope_id=...) on the app engine so RLS applies. Daemon threads get a throwaway
     NullPool engine (disposed by the caller); the main thread caches a tiny pool.
+
+    The main-thread owner engine follows the running loop exactly like get_engine's: on
+    another loop its old pool is released without being awaited and a new one is built.
     """
-    global _owner_engine
+    global _owner_engine, _owner_engine_loop
     url = get_owner_database_url()
     if not _is_main_thread():
         return create_async_engine(url, echo=False, poolclass=NullPool)
+    loop = asyncio.get_running_loop()
     with _engine_lock:
+        if _owner_engine is not None and _owner_engine_loop is not loop:
+            logger.debug("Main-thread owner database engine rebuilt for a new event loop")
+            _release_pool(_owner_engine)
+            _owner_engine = None
         if _owner_engine is None:
             _owner_engine = create_async_engine(
                 url,
@@ -327,7 +381,8 @@ async def get_owner_engine() -> AsyncEngine:
                 pool_timeout=30,
                 pool_recycle=300,
             )
-    return _owner_engine
+            _owner_engine_loop = loop
+        return _owner_engine
 
 
 async def get_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -345,7 +400,8 @@ async def get_session_factory() -> async_sessionmaker[AsyncSession]:
             autoflush=False,
         )
 
-    # Main thread: cache the factory
+    # Main thread: cache the factory. get_engine above cleared it if the loop changed,
+    # so a factory is never bound to the pool of an earlier loop.
     with _engine_lock:
         if _main_session_factory is None:
             _main_session_factory = async_sessionmaker(
@@ -554,11 +610,13 @@ def check_db_connection_sync(timeout_seconds: float = 5.0) -> bool:
     hops to a worker thread. False on any failure or timeout - the caller is
     asking "can I trust an empty answer", and an unanswerable probe means no.
 
-    On an engine of its own, never the cached one: the pooled main-thread engine
-    is bound to the loop that first used it, and this probe runs each call on a
-    NEW loop. Borrowing it answered True once and False from the second call on
-    ("attached to a different loop"), which made `vaf repair` restart a healthy
-    memory database under a running VAF (live incident).
+    On an engine of its own, never the cached one: this probe runs each call on
+    a NEW loop. Before the main-thread engine followed the running loop, borrowing
+    it answered True once and False from the second call on ("attached to a
+    different loop"), which made `vaf repair` restart a healthy memory database
+    under a running VAF (live incident). Now borrowing it would work, but it
+    would replace the main lane's pool on every probe, so the probe still makes
+    and disposes a NullPool engine of its own.
     """
     import asyncio
     import concurrent.futures
@@ -588,7 +646,7 @@ def check_db_connection_sync(timeout_seconds: float = 5.0) -> bool:
 
 async def close_db():
     """Close database connections and clean up."""
-    global _main_engine, _main_session_factory
+    global _main_engine, _main_session_factory, _main_engine_loop
     if _main_engine is not None:
         try:
             await _main_engine.dispose()
@@ -596,6 +654,7 @@ async def close_db():
             pass
     _main_engine = None
     _main_session_factory = None
+    _main_engine_loop = None
     logger.info("Database connections closed")
 
 

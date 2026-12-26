@@ -2685,9 +2685,10 @@ def _wait_for_inflight(deadline: float) -> None:
 
 def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = "",
               stop_note: str = ""):
-    """`work(db)` against the account store, on a thread of its own with its own event loop:
-    the store's main-thread engine keeps a pool tied to the first loop, and this process asks
-    the store twice (the mint at the start, the end at quit) from two loops.
+    """`work(db)` against the account store, on a thread of its own with its own event loop,
+    so the caller's wait can end (its timeout, a signal) while the store still works. On that
+    thread the store hands out an engine for this one use (vaf/memory/database.py), so the two
+    calls of one process (the mint at the start, the end at quit) share no connection.
 
     The caller owns the result when it returns it. When its wait runs out (TimeoutError), or
     ends in an exception, the result is nobody's: a worker that publishes into that state

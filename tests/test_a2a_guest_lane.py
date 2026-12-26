@@ -295,6 +295,24 @@ def test_push_list_fetch_round_trip_byte_identical(client, seated):
     assert fetched.content == payload
 
 
+def test_the_list_names_only_what_can_be_fetched(client, seated, tmp_path):
+    """A link inside the folder is served and listed, one that leads out of it is neither.
+    MUTATION: list with rglob again - red, `out.txt` is listed with the size of its target."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("elsewhere")
+    workspace = seated["workspace"]
+    (workspace / "out.txt").symlink_to(outside)
+    (workspace / "again.txt").symlink_to(workspace / "notes.txt")
+    seat = seated["seat"]
+    listed = client.get("/api/a2a/rooms/room-seatfs/files", params={"seat": seat}).json()["files"]
+    names = [row["path"] for row in listed]
+    assert "out.txt" not in names and {"notes.txt", "again.txt"} <= set(names)
+    assert names == sorted(names)
+    for name in names + ["out.txt"]:
+        answer = client.get("/api/a2a/rooms/room-seatfs/file", params={"seat": seat, "path": name})
+        assert answer.status_code == (400 if name == "out.txt" else 200), name
+
+
 @pytest.fixture()
 def answering_client():
     """The app as a remote peer meets it: an unhandled error answers through the global

@@ -660,7 +660,8 @@ Two consequences worth knowing before you rely on it:
 - **It does not cross a process boundary.** The coder sub-agent runs in its own
   process and reads the machine's own encrypted store; an in-memory key never
   reaches it. This is the third member of a family worth recognising: the declared
-  file boundary does not cover the linter either (it shells out), and the librarian
+  file boundary does not cover a program your tool starts either (VAF's linter reads the
+  files itself and gives its programs a copy of them for that reason), and the librarian
   has to carry identity through `extra_env` for the same reason. Passing a secret
   through a child's environment is a different decision from passing a scope id,
   and VAF does not make it for you.
@@ -2407,6 +2408,42 @@ Hard limits you must respect (they are architecture, not fine print):
   `_agent` to a fixed set of built-in NAMES, there is no declaration for it, and a tool
   you register never receives it. Do not reach for it; it may disappear without a
   major version. `identity_kwargs` is the surface that is kept.
+- **A tool that walks a folder** - searches it, lists it, copies it, sends it somewhere -
+  walks with `vaf.walk_allowed(folder)` and opens with the entries it yields. Asking about
+  the folder once answers nothing about what lies below it: a link leads out of it, and a
+  folder in it may be one the caller must not read. Every entry is judged like a direct read
+  of it by VAF's own file tools, the boundary from `file_access` included, and what is judged
+  is what is opened, also when something is renamed or linked in between:
+
+  ```python
+  class CountLinesBelow(vaf.BaseTool):
+      name = "count_lines_below"
+      description = "Counts the lines of every Python file below a folder."
+      identity_kwargs = ("user_scope_id", "user_role")
+      file_access = "read"
+      parameters = {"type": "object", "properties": {"folder": {"type": "string"}},
+                    "required": ["folder"]}
+
+      def run(self, folder, **who):
+          try:
+              walk = vaf.walk_allowed(folder, skip=lambda name: name.startswith("."),
+                                      wanted=lambda name: name.endswith(".py"))
+              lines = 0
+              for here, dirs, files in walk:      # like os.walk, from the top down
+                  for entry in files:
+                      with entry.open() as f:     # binary
+                          lines += sum(1 for _ in f)
+          except vaf.PathEscape as refused:       # the folder itself, or a file changed
+              return f"Error: {refused}"
+          return f"{lines} lines, {walk.left_out} entries left out"
+  ```
+
+  Never open `entry.path` yourself: it is the name to show, and `open()` on it follows
+  whatever stands there by then. A program your tool starts reads by name as well, so give it
+  a copy of the files, or their content, instead of the folder. Give the copies names of your
+  own: a file name is somebody's text, and a program may read it as an option. And do not pass
+  on a configuration file that can name other files. The reference is in the list of public
+  names below.
 - **A surface of your own that serves or stores a file for an account asks the same
   boundary.** A download link, a preview or an editor's save button reaches whatever
   files you let it, unless it asks the rule the account's tools obey. First, while the path is
@@ -4730,6 +4767,22 @@ Stable public surface (safe to build on):
   exported for tools that need the boundary around something other than a whole `run()`.
   Entering the write-mode jail needs no pre-provisioned per-user directories - the
   boundary is computed, not created, so a fresh tenant costs nothing to confine.
+- `vaf.walk_allowed(root, *, skip=None, wanted=None, stats=False, onerror=None)` - a folder
+  walked for a caller. Iterating yields `(folder, dirs, files)` like `os.walk`, top down;
+  `dirs` and `files` hold entries with `path` (as spelled, for showing), `name`, `is_dir`,
+  `is_file`, `is_link`, `open()` (binary) and `stat()`. An entry is there only when VAF's file
+  tools would read it for the caller (the installed jail, VAF's own data and program folder,
+  the system folders, protected names such as `.env`); the others are counted in `left_out`,
+  without a name (a refused link by its own name only, whatever is behind it). A linked folder is named in `dirs` and never entered, a link to a file is an
+  entry like any other, and a link to nothing or without an end is left out. Taking entries out
+  of `dirs` steers the walk; `skip(name)` leaves a
+  folder out and `wanted(name)` everything else, before anything is asked about them and
+  uncounted. A file as `root` yields that one file. `vaf.PathEscape` with the refusal when
+  `root` itself may not be read, and from `open()` when the entry is no longer the file that
+  was judged. `stats=True` keeps every entry's stat from the listing, `onerror(exc)` gets the
+  `OSError` of a folder that cannot be listed. On Windows a folder is listed by its path after
+  that path was compared again, so a swap between those two calls is not seen. What the
+  protected names are may grow.
 - `vaf.jail_allows(path, *, user_scope_id, user_role=None, mode="read") -> bool` - False
   first, for every caller, for a path longer than any file system opens
   (`vaf.is_overlong_path`) and for a network share or device path (`vaf.is_remote_path`). Then the
@@ -4881,7 +4934,10 @@ Stable public surface (safe to build on):
   that could not look reports no zeros, and a lookup that could not look reports no
   "missing"); the reaper's own pass (`reap_once`) never raises. The kinds (`temporary`, `project`), the network profiles
   (`none`, `registries`, `open`), the refusal type `vaf.core.environments.EnvironmentRefused`
-  and its subclass `EnvironmentsUnlisted` are part of the contract. See "Sandbox environments" above.
+  and its subclass `EnvironmentsUnlisted` are part of the contract. `copy_in(..., walk=)` takes
+  a `vaf.walk_allowed(host_path)` that decides about every file below a folder somebody else
+  named; without one you vouch for the folder, and only links and VAF's own data stay out. See
+  "Sandbox environments" above.
 - `vaf.is_remote_path(spelled) -> bool` - True when a path names a network share or a
   Windows device namespace (`\\host\share`, `//host/share`, `\\?\`, `\\.\`, `\??\`), in
   either separator convention on every host. Lexical, so it touches nothing: ask it for an

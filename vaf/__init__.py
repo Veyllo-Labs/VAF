@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from .framework import Agent, CoreAgent
     from .network.egress import EgressPolicy, EgressRefused, egress_session
     from .tools.base import BaseTool
-    from .tools.filesystem import jail_allows, user_jail
+    from .tools.filesystem import jail_allows, user_jail, walk_allowed
 
 __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
            "ConfirmationNotice", "CoreAgent", "RECALC_REASON_CODES",
@@ -114,7 +114,8 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "set_confirmation_bypass_resolver", "set_current_session_id", "set_current_turn_id",
            "set_tool_policy", "stop_account_work",
            "stop_session", "stored_turn_copy", "strip_think_blocks", "terminal_text",
-           "unread_counts", "user_jail", "wait_for_confirmation", "work_folder", "workbook_text"]
+           "unread_counts", "user_jail", "wait_for_confirmation", "walk_allowed", "work_folder",
+           "workbook_text"]
 
 
 def __getattr__(name):
@@ -206,6 +207,13 @@ def __getattr__(name):
         # the account folder and not the rest, and the save routes carried none.
         from .tools.filesystem import jail_allows
         return jail_allows
+    if name == "walk_allowed":
+        # A folder walked for a caller: asking about the folder answers nothing about a link
+        # or a refused folder below it. VAF's own lanes (the searches and
+        # listings, the linter, the copies into a sandbox or a browser, the uploads) each
+        # walked on their own. See docs/EMBEDDING.md, "A tool that walks a folder".
+        from .tools.filesystem import walk_allowed
+        return walk_allowed
     if name == "is_vaf_state":
         # Is this path VAF's own state (the custom tools it executes, the MCP commands it
         # starts, the grants and skills it obeys)? The other static half of a write screen,

@@ -205,6 +205,8 @@ This is the contract. Treat it as a stable API.
 - `vaf.user_jail` - turning a declared identity into a file boundary, and
   `vaf.jail_allows` - asking that same boundary from outside a tool run, for a
   route that serves or stores a file on an account's behalf
+- `vaf.walk_allowed` - a folder walked for a caller, every entry judged like a direct
+  read of it, for a tool that searches, lists, copies or sends one
 - `vaf.ToolCaller` and `vaf.ToolRequest`, plus `set_tool_authorizer` and
   `set_allowed_tools` on both `Agent` and `CoreAgent` - running, vetoing and
   bounding a tool call. Their documented

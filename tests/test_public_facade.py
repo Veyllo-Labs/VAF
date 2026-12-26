@@ -87,7 +87,8 @@ def test_facade_exports_exactly_the_documented_surface():
         "set_confirmation_bypass_resolver", "set_current_session_id", "set_current_turn_id",
         "set_tool_policy", "stop_account_work", "stop_session", "stored_turn_copy",
         "strip_think_blocks",
-        "terminal_text", "unread_counts", "user_jail", "wait_for_confirmation", "work_folder",
+        "terminal_text", "unread_counts", "user_jail", "wait_for_confirmation", "walk_allowed",
+        "work_folder",
         "workbook_text",
     ]
     assert dir(vaf) == sorted(vaf.__all__)

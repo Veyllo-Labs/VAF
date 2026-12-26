@@ -347,8 +347,12 @@ class SandboxTransferTool(BaseTool):
         try:
             mgr = _manager()
             if action == "copy_in":
-                where = mgr.copy_in(scope, env_id, host_path, str(kwargs.get("path") or "."))
-                return f"Copied into the environment: {where}"
+                from vaf.tools.filesystem import left_out_note, walk_allowed
+                walk = walk_allowed(host_path, stats=True)
+                where = mgr.copy_in(scope, env_id, host_path, str(kwargs.get("path") or "."),
+                                    walk=walk)
+                note = left_out_note(walk.left_out, "copied")
+                return f"Copied into the environment: {where}" + (f"\n{note}" if note else "")
             if action == "copy_out":
                 path = str(kwargs.get("path") or "").strip()
                 if not path:

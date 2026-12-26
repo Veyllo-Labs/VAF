@@ -168,17 +168,17 @@ class _StubLinter:
     def __init__(self, answer):
         self.answer = answer
 
-    def run(self, path):
+    def run(self, path, **_who):
         return self.answer
 
 
 def test_lint_feedback_carries_the_gate_markers(tmp_path):
     msg, failed = _lint_feedback_message(str(tmp_path / "x.py"),
-                                         {"linter": _StubLinter("E999 SyntaxError")})
+                                         {"linter": _StubLinter("E999 SyntaxError")}, scope=None, role=None)
     assert failed and "❌ LINTER CHECK FAILED" in msg["content"]
     assert "File: x.py" in msg["content"]
     msg, failed = _lint_feedback_message(str(tmp_path / "x.py"),
-                                         {"linter": _StubLinter("✓ clean")})
+                                         {"linter": _StubLinter("✓ clean")}, scope=None, role=None)
     assert not failed and "✅ LINTER CHECK PASSED" in msg["content"]
 
 
@@ -186,8 +186,9 @@ def test_lint_feedback_stays_silent_where_it_has_nothing_to_say(tmp_path):
     # Unsupported types and a missing linter must produce no verdict at all -
     # a fake PASSED for an unlintable file would defeat the gate.
     assert _lint_feedback_message(str(tmp_path / "x.html"),
-                                  {"linter": _StubLinter("[INFO] no linter for html")}) == (None, False)
-    assert _lint_feedback_message(str(tmp_path / "x.py"), {}) == (None, False)
+                                  {"linter": _StubLinter("[INFO] no linter for html")},
+                                  scope=None, role=None) == (None, False)
+    assert _lint_feedback_message(str(tmp_path / "x.py"), {}, scope=None, role=None) == (None, False)
 
 
 # ── wiring, pinned statically so it cannot drift one file at a time ───────────

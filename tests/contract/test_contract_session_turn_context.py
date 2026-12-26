@@ -43,6 +43,16 @@ def run_isolated(fn):
     return contextvars.copy_context().run(fn)
 
 
+def test_an_id_an_earlier_test_told_does_not_reach_this_suite(request):
+    """The order of the tests, and what runs beside this directory, must not matter.
+    MUTATION: drop the conftest's `_nobody_told_an_id` - red."""
+    from vaf.core import subagent_ipc
+
+    assert "_nobody_told_an_id" in request.fixturenames
+    for var in (subagent_ipc._session_ctx, subagent_ipc._turn_ctx):
+        assert var.get() is subagent_ipc._UNSET
+
+
 def test_a_never_told_context_with_no_env_answers_none():
     """The parent-process default: a helper thread nobody told which run it
     belongs to has no business addressing a browser - the answer is None,

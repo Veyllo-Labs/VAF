@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
+import errno
 import os
 import shutil
 import tempfile
-from vaf.core.path_jail import describe_error
+from vaf.core.path_jail import JudgedWalk, PathEscape, describe_error
 from vaf.core.work_folder import in_work_folder
 from vaf.core.workspace_guard import WEB_UI_FOLDER, WEB_UI_WAY_OUT
 from vaf.tools.base import BaseTool
@@ -569,6 +570,9 @@ VAF_STATE_READ_REFUSAL = "Access denied: VAF's own data directory"
 REMOTE_PATH_REFUSAL = (
     "Access denied: a network share or device path (\\\\server\\share, //server/share, "
     "\\\\?\\, \\\\.\\) is not opened by the file tools")
+ENDLESS_LINKS_REFUSAL = (
+    "Access denied: the path leads through links that have no end or are too long; name the file "
+    "itself")
 PATH_TOO_LONG_REFUSAL = (
     "Access denied: the path is longer than 4096 characters; use a shorter path")
 
@@ -657,7 +661,7 @@ def is_safe_path(path, *, read_only=False):
     # login attempt, and the path comes from the model, which a page or a mail can steer.
     # Before that, the length: every check below resolves or compares the path, in time that
     # grows with the square of its length, and no file system opens one this long.
-    from vaf.core.path_jail import is_overlong_path, is_remote_path
+    from vaf.core.path_jail import is_overlong_path, is_remote_path, links_without_end
     if is_overlong_path(str(path or "")):
         return False, PATH_TOO_LONG_REFUSAL
     if is_remote_path(str(path or "")):
@@ -666,6 +670,10 @@ def is_safe_path(path, *, read_only=False):
         # First resolve folder aliases
         resolved = _resolve_folder_alias(path)
         abs_path = in_work_folder(resolved)
+        # Every check below resolves the path, most of them more than once. Links without an
+        # end lead nowhere, for a read and a write alike.
+        if links_without_end(abs_path):
+            return False, ENDLESS_LINKS_REFUSAL
 
         # VAF's own state is written by its own registries and never by a file tool, for
         # every caller, the machine owner included: the custom tools there are executed at
@@ -766,18 +774,119 @@ def is_safe_path(path, *, read_only=False):
         # themselves) ran against the UNRESOLVED path - os.path.abspath follows no
         # symlinks - so a link inside an allowed folder could smuggle in a protected
         # target: the downstream open() follows the link. Resolve, and when the real
-        # path differs, ask this same rule about the real one. Termination is
-        # structural: a fully resolved path resolves to itself, so the nested call
-        # cannot recurse a second time. The RETURN VALUE stays the unresolved
-        # abs_path - callers pin that.
+        # path differs, ask this same rule about the real one. The nested call does not
+        # come back here: a resolved path resolves to itself. One that does not was given
+        # back unresolved (links that change meanwhile, or lead in a circle) and is refused,
+        # or this would go on for as long as the answer differs. The RETURN VALUE stays the
+        # unresolved abs_path - callers pin that.
         real = str(Path(abs_path).resolve())
         if real != abs_path:
+            if str(Path(real).resolve()) != real:
+                return False, ENDLESS_LINKS_REFUSAL
             ok, verdict = is_safe_path(real, read_only=read_only)
             if not ok:
                 return False, verdict
         return True, abs_path
     except Exception:
         return False, "Invalid path"
+
+def _read_refusal(path: str) -> str:
+    """The refusal `is_safe_path` has for reading ``path``, or "". An answer about another path
+    (the ``/home/user`` a model writes for the home directory) is none about this one."""
+    ok, answer = is_safe_path(path, read_only=True)
+    if ok:
+        return "" if answer == path else "Invalid path"
+    return answer
+
+
+def _plain_name(name: str) -> bool:
+    """Whether no name rule of `is_safe_path` can refuse an entry called ``name``. Anything a
+    rule might read as more than one harmless name answers False, and is then asked whole."""
+    if "\\" in name or name in BLOCKED_DIRS or name.casefold() == ".vaf":
+        return False
+    folded = _other_forms(name)
+    return not folded or not (".vaf" in folded or any(
+        _is_blocked_name(blocked, folded) for blocked in BLOCKED_DIRS
+        if not blocked.startswith("/")))
+
+
+def _holds_no_place(folder: str) -> bool:
+    """Whether none of the places `is_safe_path` knows by their location lies in ``folder`` (a
+    path without links): VAF's data, its program folder, the system folders, the accounts'
+    project folders. Below such a folder an entry's name is all that rule can still refuse.
+    The root of a file system or drive answers False: a few names count only directly in it."""
+    from vaf.core.data_stores import in_state_roots, one_name, projects_dir
+    if os.path.dirname(folder) == folder or in_state_roots(folder, holds=True):
+        return False
+    try:
+        here = Path(one_name(folder))
+        places = [_VAF_PROJECT_ROOT, projects_dir().resolve(),
+                  *(b for b in BLOCKED_DIRS if b.startswith("/"))]
+        return not any(Path(one_name(place)).is_relative_to(here) for place in places)
+    except (OSError, ValueError):
+        return False
+
+
+def walk_allowed(root, *, skip=None, wanted=None, stats=False, onerror=None) -> JudgedWalk:
+    """Walk ``root`` (a folder, or one file) for a caller, every entry judged by the rule a
+    direct read of it gets: `is_safe_path` for reading, the file jail of the running tool
+    included. A tool that searches, lists, copies or sends a folder walks with this and opens
+    with `JudgedEntry.open`; `vaf.core.path_jail.JudgedWalk` says what it yields, what the
+    arguments mean and why reading cannot end at another file than the one that was judged.
+
+    `PathEscape` with `is_safe_path`'s sentence when ``root`` itself is refused.
+
+    `is_safe_path` costs a few hundred microseconds, and a large project holds tens of
+    thousands of entries. Its rules are of two kinds: places (VAF's data, the system folders,
+    other accounts) and names (``.env``, ``.git``). Below a folder that holds none of the
+    places only a name can change the answer, so there an ordinary name takes its folder's.
+    `tests/test_walk_allowed.py` compares the two over random trees.
+
+    On the facade as ``vaf.walk_allowed``."""
+    ok, answer = is_safe_path(root, read_only=True)
+    if not ok:
+        raise PathEscape(answer)
+    return JudgedWalk(answer, _read_refusal, clear=_holds_no_place, plain=_plain_name,
+                      skip=skip, wanted=wanted, stats=stats, onerror=onerror)
+
+
+def open_allowed(path):
+    """One file for a caller to read, binary: judged like `walk_allowed` judges an entry and
+    opened as the file that was judged. `PathEscape` with the refusal, or because it is no
+    file; ``OSError`` when it cannot be read.
+
+    NAMED BOUNDARY, the facade: not there. Its callers are the linter and the coder's own
+    looks at a project; ``vaf.walk_allowed`` on a file gives an application the same entry."""
+    entry = walk_allowed(path).start()
+    if not entry.is_file:
+        raise PathEscape(f"{path} is not a file")
+    return entry.open()
+
+
+def list_allowed(folder, *, wanted=None, stats=False):
+    """What a caller may read directly in ``folder``: ``(dirs, files, left_out)``, judged like
+    `walk_allowed`. Raises `PathEscape` for a refused folder, ``OSError`` for one that cannot
+    be listed: missing, a file, no permission."""
+    def _fail(exc):
+        raise exc
+    walk = walk_allowed(folder, wanted=wanted, stats=stats, onerror=_fail)
+    if not walk.start().is_dir:
+        code = errno.ENOTDIR if os.path.lexists(walk.root) else errno.ENOENT
+        raise OSError(code, os.strerror(code), str(folder))
+    for _here, dirs, files in walk:
+        return dirs, files, walk.left_out
+    return [], [], walk.left_out
+
+
+def left_out_note(count: int, verb: str = "shown") -> str:
+    """One sentence for what a walk left out, or "". No names: they were not to be read."""
+    if not count:
+        return ""
+    what = "1 entry was" if count == 1 else f"{count} entries were"
+    return (f"{what} not {verb}: the file tools do not open them (protected names such as .env, "
+            ".git or node_modules, VAF's own data, links to nothing or to a place that may not be "
+            "read).")
+
 
 class ListFilesTool(BaseTool):
     name = "list_files"
@@ -809,17 +918,17 @@ class ListFilesTool(BaseTool):
         
         try:
             entries = []
-            with os.scandir(res) as it:
-                for entry in it:
-                    try:
-                        stat = entry.stat()
-                        entries.append({
-                            "name": entry.name,
-                            "is_dir": entry.is_dir(),
-                            "size": stat.st_size,
-                            "mtime": stat.st_mtime
-                        })
-                    except: pass
+            dirs, files, left_out = list_allowed(res, stats=True)
+            for entry in dirs + files:
+                try:
+                    stat = entry.stat()
+                    entries.append({
+                        "name": entry.name,
+                        "is_dir": entry.is_dir,
+                        "size": stat.st_size,
+                        "mtime": stat.st_mtime
+                    })
+                except: pass
             
             # Sorting
             if sort_by == 'date':
@@ -855,6 +964,8 @@ class ListFilesTool(BaseTool):
                 
                 output += f"{type_str:<6} {dt:<18} {size_str:<10} {e['name']}\n"
                 count += 1
+            if left_out:
+                output += left_out_note(left_out) + "\n"
                 
             return output if output else "Empty Directory"
         except Exception as e: return str(e)
@@ -913,25 +1024,25 @@ class FolderSizeTool(BaseTool):
         largest: List[Tuple[int, str]] = []  # min-heap of (size, path)
         top_n = max(0, min(top_n, 50))
 
+        walk = walk_allowed(abs_path, stats=True)
         try:
-            for dirpath, dirnames, filenames in os.walk(root, topdown=True, onerror=None, followlinks=False):
+            for _here, _dirs, files in walk:
                 dir_count += 1
 
-                for name in filenames:
+                for entry in files:
                     file_count += 1
                     if file_count > max_files:
                         raise RuntimeError(f"Scan aborted: too many files (> {max_files}).")
 
-                    fpath = Path(dirpath) / name
                     try:
-                        size = fpath.stat().st_size
+                        size = entry.stat().st_size
                     except Exception:
                         continue
 
                     total_bytes += int(size)
 
                     if top_n > 0:
-                        pstr = str(fpath)
+                        pstr = entry.path
                         if len(largest) < top_n:
                             heapq.heappush(largest, (int(size), pstr))
                         else:
@@ -951,6 +1062,8 @@ class FolderSizeTool(BaseTool):
         out.append(f"Total size: **{fmt_size(total_bytes)}**")
         out.append(f"Files: {file_count}")
         out.append(f"Directories: {dir_count}")
+        if walk.left_out:
+            out.append(left_out_note(walk.left_out, "counted"))
         if warning:
             out.append(f"\n⚠️ {warning}")
         if largest_sorted:
@@ -1913,10 +2026,13 @@ class TreeTool(BaseTool):
         
         tree_str = f"{os.path.basename(res)}/\n"
         
-        for root, dirs, files in os.walk(res):
+        walk = walk_allowed(res)
+        for root, found_dirs, found_files in walk:
             level = root.replace(res, '').count(os.sep)
-            if level >= depth: 
-                del dirs[:] # Stop recursing
+            dirs, files = [d.name for d in found_dirs], [f.name for f in found_files]
+            if level + 1 >= depth:
+                found_dirs.clear() # Stop recursing
+            if level >= depth:
                 continue
             
             indent = "│   " * (level)
@@ -1931,7 +2047,9 @@ class TreeTool(BaseTool):
                 tree_str += f"{indent}{subindent}{d}/\n"
             for f in files:
                 tree_str += f"{indent}{subindent}{f}\n"
-                
+        
+        if walk.left_out:
+            tree_str += left_out_note(walk.left_out) + "\n"
         return tree_str
 
 class FinderTool(BaseTool):
@@ -1963,23 +2081,23 @@ class FinderTool(BaseTool):
         
         matches = []
         try:
-            for root, dirs, files in os.walk(res):
-                for name in files:
-                    if fnmatch.fnmatch(name, pattern):
-                        full_path = os.path.join(root, name)
-                        # Return relative to search root for readability, or absolute?
-                        # Using absolute is clearer for tools.
-                        matches.append(full_path)
+            walk = walk_allowed(res, wanted=lambda name: fnmatch.fnmatch(name, pattern))
+            for _here, _dirs, files in walk:
+                # Relative to the search root for readability, or absolute?
+                # Absolute is clearer for tools.
+                matches.extend(entry.path for entry in files)
                         
                 if len(matches) > 100:
                     break # Safety limit
             
-            if not matches: return "No files found matching pattern."
+            note = left_out_note(walk.left_out, "searched")
+            if not matches:
+                return "No files found matching pattern." + (f"\n{note}" if note else "")
             
             # Limit output
             count = len(matches)
             output = f"Found {count} files:\n" + "\n".join(matches[:50])
             if count > 50: output += f"\n... ({count-50} more)"
-            return output
+            return output + (f"\n{note}" if note else "")
             
         except Exception as e: return str(e)

@@ -8,6 +8,7 @@ chat deletion so orphans stay renamable), and the librarian filesystem jail — 
 their own VAF_Projects/<uid8>, never another user's; the local admin keeps full access; the jail is a
 no-op (and resets cleanly) for every other caller.
 """
+import os
 import pathlib
 import tempfile
 
@@ -173,6 +174,27 @@ def test_search_matches_file_and_folder_names(tmp_path):
     assert r and any(f["path"] == "reports/wetter_berlin.html" and f["kind"] == "name" for f in r["files"])
     r2 = _search_ws(tmp_path, "REPORT")  # case-insensitive, folder name
     assert r2 and any(f["path"] == "reports" and f["kind"] == "name" for f in r2["files"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs links")
+def test_search_reads_the_file_it_judged(tmp_path, monkeypatch):
+    """A file that becomes a link after its place was checked is not read.
+    MUTATION: open the entry by its path - red."""
+    root, outside = tmp_path / "ws", tmp_path / "outside.txt"
+    root.mkdir()
+    outside.write_text("needle elsewhere")
+    note = root / "note.txt"
+    note.write_text("nothing")
+    real = os.path.realpath
+
+    def judged_then_swapped(path, **kw):
+        answer = real(path, **kw)
+        if str(path) == str(note):
+            note.unlink()
+            note.symlink_to(outside)
+        return answer
+    monkeypatch.setattr(os.path, "realpath", judged_then_swapped)
+    assert _search_ws(root, "needle", root_real=real(root)) is None
 
 
 def test_search_matches_text_content_with_snippet(tmp_path):

@@ -56,6 +56,34 @@ def test_included_size_excludes_heavy_dirs(tmp_path):
     assert _included_size(str(tmp_path)) == 100  # only app.py counts
 
 
+def test_a_file_that_vanishes_while_it_is_measured_is_not_counted(tmp_path, monkeypatch):
+    """Windows reads each size after the listing. MUTATION: let the error out - red."""
+    from vaf.core import path_jail
+    (tmp_path / "a.py").write_text("x" * 10)
+    (tmp_path / "gone.py").write_text("x" * 10)
+    real = path_jail.JudgedEntry.stat
+
+    def stat(self):
+        if self.name == "gone.py":
+            raise FileNotFoundError(2, "gone")
+        return real(self)
+    monkeypatch.setattr(path_jail.JudgedEntry, "stat", stat)
+    assert _included_size(str(tmp_path)) == 10
+
+
+def test_a_project_that_grew_since_it_was_measured_is_not_copied(tmp_path, monkeypatch, fake):
+    """Also one whose size could not be read the first time. MUTATION: copy without counting -
+    red."""
+    mgr = fake()
+    monkeypatch.setattr(str_mod, "_MAX_COPY_BYTES", 1000)
+    monkeypatch.setattr(str_mod, "_included_size", lambda _b: 0)
+    (tmp_path / "a.py").write_text("x" * 600)
+    (tmp_path / "b.py").write_text("x" * 600)
+    out = run_project_tests(str(tmp_path))
+    assert out.startswith("Cannot run tests:") and "too large to copy" in out
+    assert mgr.untars == [] and _removed(mgr)
+
+
 # ── error branches (no docker needed) ───────────────────────────────────────
 
 def test_missing_project_dir():
@@ -125,12 +153,32 @@ def _removed(mgr):
 def test_happy_path_reports_pass_runs_in_the_copy_and_cleans_up(tmp_path, fake):
     mgr = fake(exec_rc=0, exec_out="17 passed")
     (tmp_path / "test_a.py").write_text("def test_a(): pass\n")
-    out = run_project_tests(str(tmp_path), user_scope_id="scope-alice")
+    out = run_project_tests(str(tmp_path), user_scope_id="scope-alice", user_role="admin")
     assert "TESTS PASSED" in out and "17 passed" in out
     assert mgr.scopes == ["scope-alice"], "the run must go to the caller's own sandbox"
     run = [(a, k) for a, k in mgr.calls if a[:2] == ["sh", "-c"]][0]
     assert run[1]["cwd"].startswith("/tmp/vaf_tests_")
     assert _removed(mgr), "the throwaway sandbox copy must be removed"
+
+
+@pytest.mark.parametrize("command", [
+    "npx eslint .", "npm install && npx eslint .", "npm install && npx tsc --noEmit"])
+def test_the_projects_own_linter_runs_in_the_sandbox(tmp_path, fake, monkeypatch, command):
+    """The way the linter tool names for a project's own rules: the command is accepted, goes
+    into the container as it is and starts nothing on this computer.
+    MUTATION: refuse npx or npm in _reject_non_test_command - red."""
+    import subprocess
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **_k: pytest.fail(f"started here: {a}"))
+    mgr = fake(exec_rc=1, exec_out="a.js 1:5 error")
+    (tmp_path / "a.js").write_text("var x = 1\n")
+    (tmp_path / "eslint.config.js").write_text("module.exports = []\n")
+    out = run_project_tests(str(tmp_path), command)
+    assert "TESTS FAILED (exit 1)" in out and "a.js 1:5 error" in out
+    ran = [kw["cwd"] for argv, kw in mgr.calls if argv == ["sh", "-c", command]]
+    assert len(ran) == 1 and ran[0].startswith("/tmp/vaf_tests_")
+    names = tarfile.open(fileobj=io.BytesIO(mgr.untars[0][1])).getnames()
+    assert "eslint.config.js" in names
+    assert _removed(mgr)
 
 
 def test_the_copy_carries_the_project_without_heavy_dirs(tmp_path, fake):
@@ -215,12 +263,12 @@ def test_tool_metadata_and_identity():
     t = RunTestsTool("/tmp/x")
     assert t.name == "run_tests"
     assert t.side_effect_class == "none"  # never modifies the host project
-    assert RunTestsTool.identity_kwargs == ("user_scope_id",)
+    assert RunTestsTool.identity_kwargs == ("user_scope_id", "user_role")
 
 
 def test_the_tool_passes_the_callers_scope(tmp_path, fake):
     mgr = fake()
-    RunTestsTool(str(tmp_path)).run(user_scope_id="scope-bob")
+    RunTestsTool(str(tmp_path)).run(user_scope_id="scope-bob", user_role="admin")
     assert mgr.scopes == ["scope-bob"]
 
 
@@ -229,7 +277,7 @@ def test_a_timeout_that_is_not_a_number_falls_back_instead_of_raising(monkeypatc
     import vaf.tools.sandbox_test_runner as runner
     seen = []
     monkeypatch.setattr(runner, "run_project_tests",
-                        lambda base, cmd, timeout=180, user_scope_id=None: seen.append(timeout) or "ok")
+                        lambda base, cmd, timeout=180, user_scope_id=None, user_role=None: seen.append(timeout) or "ok")
     monkeypatch.setattr(runner, "run_tests_in_environment",
                         lambda env, cmd, timeout=180: seen.append(timeout) or "ok")
     runner.RunTestsTool("/p").run(timeout="soon")

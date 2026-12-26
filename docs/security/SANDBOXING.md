@@ -73,7 +73,9 @@ so a run starts in well under a second (measured: `docker exec` of `python3` in 
 
 `run_tests` copies the project (without `.git`, `node_modules`, virtualenvs and build output; at
 most 50 MB) into a fresh `/tmp/vaf_tests_<id>` in the same scratch environment, runs the command
-there, and removes the copy in a `finally`. The host project is never written. pytest is in the
+there, and removes the copy in a `finally`. The copy holds what a file tool would read for the
+caller (`walk_allowed`): a file such as `.env` is not in it, a link inside the project stays that
+link, one that leads out of it is left out, and the result says how many entries were. The host project is never written. pytest is in the
 image; on the fallback image it is installed on demand into the unprivileged user's site.
 
 Before the scratch environment existed, every account shared one container (`vaf-sandbox`,
@@ -401,7 +403,9 @@ to them on a card there instead):
 - `sandbox_files`: read, write, list inside the environment.
 - `sandbox_transfer`: `copy_in` and `copy_out` between the environment and the caller's own
   folders; the host side runs through `is_safe_path` (the read rule for `copy_in`, the write
-  rule for `copy_out`) and the write jail, and only regular files and folders arrive.
+  rule for `copy_out`) and the write jail, and only regular files and folders arrive. Of a
+  folder `copy_in` takes what a file tool would read for the caller (`walk_allowed`) and says
+  how many entries it left out.
   `copy_out` checks every entry of the stream before it writes the first: the folder names
   come from inside the environment, so into the parent of the data directory an entry named
   `vaf/custom_tools/...` would land in VAF's own state. One such entry refuses the whole copy.
@@ -684,8 +688,6 @@ rule off exactly there.
   sandbox environment's code in its mounted project).
 - The code-running tools (`host_bash`, `python_exec`) write anything the OS user can, and are
   confirmed.
-- The listing tools (`tree`, `find_files`) check the folder they start from and may show entry
-  NAMES below it, as for `~/.vaf`.
 - A `TMPDIR` inside a home dot folder makes temp writes through the file tools refused.
 - An entry named only by dots (`~/...`) is folded away by the shared normaliser and is not a
   dot entry; no program reads configuration from such a name.

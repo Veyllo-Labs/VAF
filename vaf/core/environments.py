@@ -1389,10 +1389,14 @@ class EnvironmentManager:
         lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
         return "\n".join(lines[:500]) + ("\n[... more entries]" if len(lines) > 500 else "")
 
-    def copy_in(self, owner_scope: Any, env_id: str, host_path: str, dest: str = ".") -> str:
+    def copy_in(self, owner_scope: Any, env_id: str, host_path: str, dest: str = ".", *,
+                walk=None) -> str:
         """A host file or folder into the environment, owned by the environment's user.
-        The caller vouches for the host path (the tool layer runs it through the
-        person's file jail); this refuses a path that is not a file or a folder."""
+        The caller vouches for the host path; this refuses a path that is not a file or a
+        folder. ``walk`` decides about every file below it: pass ``vaf.walk_allowed(host_path)``
+        for a path somebody else chose, as VAF's own tool does, and nothing arrives that a file
+        tool would not read for the caller. Without one, everything arrives but VAF's own data.
+        Links are left out either way."""
         env = self.get(owner_scope, env_id)
         self._ensure_running(env)
         src = Path(host_path)
@@ -1400,22 +1404,33 @@ class EnvironmentManager:
             raise EnvironmentRefused(f"{host_path} is not a file or a folder")
         buf = io.BytesIO()
         total = 0
-        entries = [(src, src.name)]
-        if src.is_dir():
-            # Not rglob: before Python 3.13 its ** followed a linked folder, and a file below
-            # it was no link itself.
-            from vaf.core.path_jail import walk_without_links
-            entries += [(src / rel, f"{src.name}/{rel}") for rel, _ in walk_without_links(src)]
-        with tarfile.open(fileobj=buf, mode="w") as tar:
-            for item, arc in entries:
-                if item.is_symlink():
-                    continue
-                if item.is_file():
-                    total += item.stat().st_size
-                    if total > TRANSFER_LIMIT_BYTES:
-                        raise EnvironmentRefused(f"{host_path} is larger than "
-                                                 f"{TRANSFER_LIMIT_BYTES // (1024 * 1024)} MB")
-                tar.add(str(item), arcname=arc, recursive=False)
+        from vaf.core.path_jail import JudgedWalk, PathEscape
+        if walk is None:
+            from vaf.core.data_stores import in_state_roots, is_vaf_state
+            walk = JudgedWalk(
+                src, lambda p: "VAF's own data" if is_vaf_state(p, mode="read") else "",
+                clear=lambda folder: not in_state_roots(folder, holds=True),
+                plain=lambda _name: True)
+        folder = src.is_dir()
+        try:
+            entries = walk.tree()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                if folder:
+                    top = tarfile.TarInfo(src.name)
+                    top.type, top.mode = tarfile.DIRTYPE, src.stat().st_mode & 0o7777
+                    top.mtime = int(src.stat().st_mtime)
+                    tar.addfile(top)
+                for rel, entry in entries:
+                    if entry.is_file:
+                        total += entry.stat().st_size
+                        if total > TRANSFER_LIMIT_BYTES:
+                            raise EnvironmentRefused(f"{host_path} is larger than "
+                                                     f"{TRANSFER_LIMIT_BYTES // (1024 * 1024)} MB")
+                    elif not entry.is_dir:
+                        continue
+                    entry.add_to_tar(tar, f"{src.name}/{rel}" if folder else rel)
+        except PathEscape as e:
+            raise EnvironmentRefused(str(e)) from None
         target = _container_path(dest)
         r = containers.docker(["exec", "-i", env.container, "sh", "-c",
                                'mkdir -p "$1" && tar -xf - -C "$1" --no-same-owner', "sh", target],

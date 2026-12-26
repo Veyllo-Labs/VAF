@@ -663,18 +663,12 @@ def show_automations_menu():
             continue
         
         elif action == 'open_folder':
-            # Cross-platform folder open
-            import subprocess
+            from vaf.core.platform import Platform
             folder = str(manager.storage_dir)
-            
-            if sys.platform == 'win32':
-                subprocess.run(['explorer', folder], check=False)
-            elif sys.platform == 'darwin':
-                subprocess.run(['open', folder], check=False)
-            else:  # Linux
-                subprocess.run(['xdg-open', folder], check=False)
-            
-            UI.success(f"Opened: {folder}")
+            if Platform.open_path(folder):
+                UI.success(f"Opened: {folder}")
+            else:
+                UI.warning(f"Could not open: {folder}")
             time.sleep(1)
         
         elif action == 'toggle':

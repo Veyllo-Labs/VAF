@@ -1160,18 +1160,13 @@ class SettingsScreen(ModalScreen[None]):
             self._rebuild()
             return
         if kind == "automation_folder":
-            import subprocess
-            import sys
             try:
                 from vaf.core.automation import AutomationManager
+                from vaf.core.platform import Platform
                 folder = str(AutomationManager().storage_dir)
-                opener = ("explorer" if sys.platform == "win32"
-                          else "open" if sys.platform == "darwin" else "xdg-open")
-                # Detached and silenced: a chatty opener must not write into
-                # the alternate screen.
-                subprocess.Popen([opener, folder],
-                                 stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
+                # Its opener is silenced: a chatty one must not write into the alternate screen.
+                if not Platform.open_path(folder):
+                    raise OSError("no file manager found")
                 self.app.notify(f"opened: {folder}", timeout=2.0)
             except Exception as exc:
                 self.app.notify(f"could not open the folder: {exc}",

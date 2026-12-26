@@ -551,6 +551,52 @@ def test_the_browse_listing_refuses_the_link_too(tmp_path, monkeypatch):
     assert e.value.status_code == 400
 
 
+def test_the_window_lists_nothing_that_leads_out_of_the_workspace(tmp_path, monkeypatch):
+    """Neither its name nor how much it holds, how large it is or from when. A link that stays
+    inside is listed, and a folder's count leaves the same things out.
+    MUTATION: list with os.listdir and os.stat - red."""
+    import asyncio
+    from types import SimpleNamespace
+    ws = _ws_module()
+    outside, root = tmp_path / "outside", tmp_path / "root"
+    (outside / "many").mkdir(parents=True)
+    for i in range(7):
+        (outside / "many" / f"f{i}").write_text("x")
+    (outside / "big.txt").write_text("x" * 4321)
+    (root / "sub").mkdir(parents=True)
+    (root / "note.txt").write_text("mine")
+    os.symlink(outside / "many", root / "folder_out")
+    os.symlink(outside / "big.txt", root / "file_out.txt")
+    os.symlink(outside / "big.txt", root / "sub" / "file_out.txt")
+    os.symlink(root / "note.txt", root / "sub" / "note_again.txt")
+    os.symlink(root / "sub", root / "sub_again")
+    monkeypatch.setattr(ws, "_resolve_session_workspace", lambda *a, **k: str(root))
+    listing = asyncio.run(ws.get_session_workspace(SimpleNamespace(client=None), sessionId="s", subpath=""))
+    assert listing["dirs"] == [{"name": "sub", "items": 1}, {"name": "sub_again", "items": 1}]
+    assert [(f["name"], f["size"]) for f in listing["files"]] == [("note.txt", 4)]
+
+
+def test_the_list_of_workspaces_counts_nothing_that_leads_out(tmp_path, monkeypatch):
+    """MUTATION: count with os.scandir, or keep a linked chat folder - red."""
+    import asyncio
+    from types import SimpleNamespace
+    import vaf.api.config_routes as config_routes
+    import vaf.core.session as session_mod
+    ws = _ws_module()
+    outside, root = tmp_path / "outside", tmp_path / "root"
+    (outside / "chat").mkdir(parents=True)
+    (root / "chat1").mkdir(parents=True)
+    (root / "chat1" / "a.txt").write_text("x")
+    os.symlink(outside / "chat", root / "chat1" / "out")
+    os.symlink(outside / "chat", root / "chat2")
+    monkeypatch.setattr(config_routes, "get_current_user_or_local_admin",
+                        lambda _request: {"user_scope_id": "s"})
+    monkeypatch.setattr(session_mod, "get_user_projects_root", lambda _scope: root)
+    monkeypatch.setattr(ws.session_mgr, "list", lambda **_kw: [])
+    rows = asyncio.run(ws.list_my_workspaces(SimpleNamespace(client=None)))["workspaces"]
+    assert [(r["sessionId"], r["fileCount"], r["folderCount"]) for r in rows] == [("chat1", 1, 0)]
+
+
 def test_the_workspace_lane_uses_the_framework_primitive(tmp_path):
     """The conversion, not just the behaviour: a second hand-rolled prefix
     comparison next to the primitive is how the two broken copies appeared in

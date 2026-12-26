@@ -34,6 +34,9 @@ from vaf.tools.filesystem import (
     MoveFileTool,
     FolderSizeTool,
     is_safe_path,
+    left_out_note,
+    list_allowed,
+    walk_allowed,
 )
 from vaf.tools.python_sandbox import PythonSandboxTool
 from vaf.tools.document_viewer import (
@@ -271,7 +274,7 @@ class LibrarianTool(BaseTool):
 
 You have access to this filesystem map for fast navigation:
 
-{self.fs_map.format_summary()}
+{self._callers_map().format_summary()}
 
 **IMPORTANT RULES:**
 - When the user explicitly names a folder (e.g. "in Downloads", "im Downloads Ordner"), use THAT folder. Do NOT default to Documents.
@@ -280,6 +283,11 @@ You have access to this filesystem map for fast navigation:
 - Only use file_search/find_files tool if the map doesn't have the answer.
 - If user asks about a specific file type, check the 'Common' types in the map first.
 """
+
+    def _callers_map(self):
+        """The map as far as this run's caller may list the folders in it. The map is one per
+        machine and shows the machine owner's folders; the jail of the run decides."""
+        return self.fs_map.limited_to(lambda folder: is_safe_path(folder, read_only=True)[0])
 
     def should_refresh_map(self) -> bool:
         """Refresh map every 5 minutes or if not yet scanned."""
@@ -493,7 +501,8 @@ You have access to this filesystem map for fast navigation:
         total_files = 0
         total_folders = 0
         try:
-            fmap = self.fs_map.build_map(depth=1) or {}
+            self.fs_map.build_map(depth=1)
+            fmap = self._callers_map().map or {}
             for name, data in (fmap.get("locations") or {}).items():
                 sz = int(data.get("size_bytes", 0) or 0)
                 files = int(data.get("total_files", 0) or 0)
@@ -613,30 +622,30 @@ You have access to this filesystem map for fast navigation:
                 items: List[dict] = []
                 f_count = d_count = tot = hit_n = 0
                 type_counts: dict = {}
-                with os.scandir(bp) as it:
-                    for de in it:
+                in_folder, in_files, _left_out = list_allowed(bp, stats=True)
+                for de in in_folder + in_files:
+                    try:
+                        is_dir = de.is_dir
+                        st = de.stat()
+                        sz = 0 if is_dir else int(st.st_size)
+                        etype = "folder" if is_dir else self._ext_type(de.name)
                         try:
-                            is_dir = de.is_dir(follow_symlinks=False)
-                            st = de.stat(follow_symlinks=False)
-                            sz = 0 if is_dir else int(st.st_size)
-                            etype = "folder" if is_dir else self._ext_type(de.name)
-                            try:
-                                mod = _dt.datetime.fromtimestamp(st.st_mtime).strftime("%d.%m.%Y")
-                            except Exception:
-                                mod = ""
-                            m = _is_match(de.name, is_dir)
-                            items.append({"name": de.name, "type": etype, "isDir": is_dir,
-                                          "sizeBytes": sz, "modified": mod, "match": m})
-                            type_counts[etype] = type_counts.get(etype, 0) + 1
-                            if is_dir:
-                                d_count += 1
-                            else:
-                                f_count += 1
-                                tot += sz
-                            if m:
-                                hit_n += 1
+                            mod = _dt.datetime.fromtimestamp(st.st_mtime).strftime("%d.%m.%Y")
                         except Exception:
-                            continue
+                            mod = ""
+                        m = _is_match(de.name, is_dir)
+                        items.append({"name": de.name, "type": etype, "isDir": is_dir,
+                                      "sizeBytes": sz, "modified": mod, "match": m})
+                        type_counts[etype] = type_counts.get(etype, 0) + 1
+                        if is_dir:
+                            d_count += 1
+                        else:
+                            f_count += 1
+                            tot += sz
+                        if m:
+                            hit_n += 1
+                    except Exception:
+                        continue
                 # matches first, then folders, then files by size — so hits stay visible
                 items.sort(key=lambda e: (not e["match"], not e["isDir"], -(e["sizeBytes"] or 0), e["name"].lower()))
                 current_folder = {
@@ -842,7 +851,7 @@ Remove duplicates and ensure smooth flow.
                  self.fs_map.build_map(depth=1)
                  self.last_scan = time.time()
 
-            map_answer = self.fs_map.query_fast(task)
+            map_answer = self._callers_map().query_fast(task)
             if map_answer:
                  return f"### Filesystem Map Answer\n\n{map_answer}"
 
@@ -1422,16 +1431,15 @@ Remove duplicates and ensure smooth flow.
         
         try:
             # Count files (not directories), optionally filtered by extension
-            all_files = [f for f in path.iterdir() if f.is_file()]
+            dirs, found, left_out = list_allowed(str(path), stats=True)
+            all_files = [f for f in found if f.is_file]
             
             if file_type:
                 # Filter by extension (case-insensitive)
                 ext = file_type.lower().lstrip('.')
-                files = [f for f in all_files if f.suffix.lower() == f'.{ext}']
+                files = [f for f in all_files if Path(f.name).suffix.lower() == f'.{ext}']
             else:
                 files = all_files
-            
-            dirs = [d for d in path.iterdir() if d.is_dir()]
             
             total_files = len(files)
             total_dirs = len(dirs)
@@ -1441,7 +1449,7 @@ Remove duplicates and ensure smooth flow.
             total_size = 0
             
             for f in files:
-                ext = f.suffix.lower() or "(no extension)"
+                ext = Path(f.name).suffix.lower() or "(no extension)"
                 extensions[ext] = extensions.get(ext, 0) + 1
                 try:
                     total_size += f.stat().st_size
@@ -1465,13 +1473,14 @@ Remove duplicates and ensure smooth flow.
                 top_ext = sorted(extensions.items(), key=lambda x: x[1], reverse=True)[:5]
                 ext_str = ", ".join([f"{ext}: {count}" for ext, count in top_ext])
             
+            note = left_out_note(left_out, "counted")
             return f"""### Folder: {path.name or path}
 
 **Files:** {total_files}
 **Folders:** {total_dirs}
 **Total Size:** {size_str}
 
-**Top Extensions:** {ext_str}"""
+**Top Extensions:** {ext_str}""" + (f"\n\n{note}" if note else "")
             
         except PermissionError:
             return f"[ERROR] Permission denied: {path}"
@@ -1494,9 +1503,9 @@ Remove duplicates and ensure smooth flow.
             return f"[ERROR] Not a directory: {path}"
         
         try:
-            items = list(path.iterdir())
-            files = sorted([f for f in items if f.is_file()], key=lambda x: x.name.lower())
-            dirs = sorted([d for d in items if d.is_dir()], key=lambda x: x.name.lower())
+            dirs, files, left_out = list_allowed(str(path), stats=True)
+            files = sorted([f for f in files if f.is_file], key=lambda x: x.name.lower())
+            dirs = sorted(dirs, key=lambda x: x.name.lower())
             
             result = [f"### Folder: {path.name or path}\n"]
             
@@ -1524,6 +1533,8 @@ Remove duplicates and ensure smooth flow.
                 result.append(f"\n... and {len(files) - limit} more files")
             
             result.append(f"\n**Total:** {len(files)} files, {len(dirs)} folders")
+            if left_out:
+                result.append(left_out_note(left_out))
             
             return "\n".join(result)
             
@@ -1545,7 +1556,7 @@ Remove duplicates and ensure smooth flow.
             return f"[ERROR] Path does not exist: {path}"
         
         try:
-            import os as _os, time as _time, fnmatch as _fnmatch
+            import time as _time, fnmatch as _fnmatch
             # Bounded, pruned search: walk lazily, skip huge/system dirs, stop early.
             # The previous code did list(path.rglob('*')) which materialised the ENTIRE
             # tree (node_modules, venv, /mnt mounts, …) and could hang for minutes.
@@ -1559,27 +1570,26 @@ Remove duplicates and ensure smooth flow.
             _glob = ('*' in pattern or '?' in pattern)
             _needle = pattern.lower()
             matches = []
-            for _root, _dirs, _files in _os.walk(str(path)):
-                # prune heavy/system/hidden dirs in-place so we never descend into them
-                _dirs[:] = [d for d in _dirs if d not in _SKIP_DIRS and not d.startswith('.')]
-                for _fn in _files:
-                    if (_fnmatch.fnmatch(_fn, pattern) if _glob else _needle in _fn.lower()):
-                        matches.append(Path(_root) / _fn)
-                        if len(matches) >= _MAX:
-                            break
+            # heavy/system/hidden dirs are left out before they are opened
+            _walk = walk_allowed(
+                str(path), skip=lambda d: d in _SKIP_DIRS or d.startswith('.'),
+                wanted=lambda n: _fnmatch.fnmatch(n, pattern) if _glob else _needle in n.lower())
+            for _root, _dirs, _files in _walk:
+                matches = (matches + _files)[:_MAX]
                 if len(matches) >= _MAX or _time.monotonic() > _deadline:
                     break
 
+            note = left_out_note(_walk.left_out, "searched")
             if not matches:
-                return f"No files found matching '{pattern}' in {path}"
+                return f"No files found matching '{pattern}' in {path}" + (f"\n{note}" if note else "")
 
             result = [f"### Search: '{pattern}'\n"]
             result.append(f"Found {len(matches)} matches:\n")
 
             file_matches = []
             for f in matches[:30]:
-                if f.is_file():
-                    full_path = str(f.resolve())
+                if f.is_file:
+                    full_path = f.real
                     file_matches.append(f)
                     result.append(f"[FILE] {f.name}\n  Full path: {full_path}")
                 else:
@@ -1592,7 +1602,9 @@ Remove duplicates and ensure smooth flow.
             # send_to_user resolves the user's main messenger at run time - the old hint
             # hardwired Telegram and was wrong for every non-Telegram user)
             if len(file_matches) == 1:
-                result.append(f"\n**To send to the user:** Use send_to_user(message=\"...\", file_path=\"{str(file_matches[0].resolve())}\") - it delivers on their main messenger.")
+                result.append(f"\n**To send to the user:** Use send_to_user(message=\"...\", file_path=\"{file_matches[0].real}\") - it delivers on their main messenger.")
+            if note:
+                result.append(f"\n{note}")
 
             return "\n".join(result)
             
@@ -1635,7 +1647,7 @@ Remove duplicates and ensure smooth flow.
             nearby = ""
             try:
                 if parent.exists():
-                    entries = [e.name for e in parent.iterdir() if e.is_file()][:8]
+                    entries = [e.name for e in list_allowed(str(parent))[1] if e.is_file][:8]
                     if entries:
                         nearby = f"\nFiles in {parent}:\n" + "\n".join(f"  - {e}" for e in entries)
             except Exception:

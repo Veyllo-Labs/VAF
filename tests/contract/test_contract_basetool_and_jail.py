@@ -303,6 +303,76 @@ def test_jail_allows_takes_the_identity_by_keyword_only():
         vaf.jail_allows("/tmp/x", SYNTHETIC_SCOPE)
 
 
+# -- 6b. walk_allowed ----------------------------------------------------------
+
+
+class _CountLinesBelow(vaf.BaseTool):
+    """The example of docs/EMBEDDING.md, "A tool that walks a folder"."""
+    name = "count_lines_below"
+    description = "Counts the lines of every Python file below a folder."
+    identity_kwargs = ("user_scope_id", "user_role")
+    file_access = "read"
+    parameters = {"type": "object", "properties": {"folder": {"type": "string"}},
+                  "required": ["folder"]}
+
+    def run(self, folder, **who):
+        try:
+            walk = vaf.walk_allowed(folder, skip=lambda name: name.startswith("."),
+                                    wanted=lambda name: name.endswith(".py"))
+            lines = 0
+            for here, dirs, files in walk:
+                for entry in files:
+                    with entry.open() as f:
+                        lines += sum(1 for _ in f)
+        except vaf.PathEscape as refused:
+            return f"Error: {refused}"
+        return f"{lines} lines, {walk.left_out} entries left out"
+
+
+def test_walk_allowed_gives_a_tool_what_its_caller_may_read(_scratch_documents):
+    """Every entry below the folder is judged, not the folder alone; a refused start raises
+    PathEscape with a sentence for the model."""
+    projects = _scratch_documents / "VAF_Projects"
+    mine, other = projects / "deadbeef" / "site", projects / "ffff0000" / "site"
+    for folder in (mine / "src", mine / "node_modules", other):
+        folder.mkdir(parents=True)
+    (mine / "src" / "app.py").write_text("a = 1\nb = 2\n")
+    (mine / "node_modules" / "x.py").write_text("x = 1\n")
+    (other / "theirs.py").write_text("t = 1\n")
+    expected = 1
+    try:
+        (mine / "theirs.py").symlink_to(other / "theirs.py")
+        expected = 2
+    except (OSError, NotImplementedError):
+        pass                                    # a host without links: one entry less
+    caller = vaf.ToolCaller({"count_lines_below": _CountLinesBelow()},
+                            user_scope_id=SYNTHETIC_SCOPE, user_role="user")
+    assert caller.execute("count_lines_below", {"folder": str(mine)}) == (
+        f"2 lines, {expected} entries left out")
+    assert caller.execute("count_lines_below", {"folder": str(other)}).startswith(
+        "Error: Access denied")
+
+
+def test_the_entries_of_walk_allowed(tmp_path):
+    """The documented attributes, the steering through `dirs` and a file as the start."""
+    (tmp_path / "keep").mkdir()
+    (tmp_path / "leave").mkdir()
+    (tmp_path / "keep" / "a.txt").write_text("text")
+    (tmp_path / "leave" / "b.txt").write_text("text")
+    seen = {}
+    for folder, dirs, files in vaf.walk_allowed(str(tmp_path), stats=True):
+        dirs[:] = [d for d in dirs if d.name == "keep"]
+        seen.update({e.path: e for e in dirs + files})
+    assert sorted(seen) == [str(tmp_path / "keep"), str(tmp_path / "keep" / "a.txt")]
+    entry = seen[str(tmp_path / "keep" / "a.txt")]
+    assert (entry.name, entry.is_file, entry.is_dir, entry.is_link) == ("a.txt", True, False, False)
+    assert entry.stat().st_size == 4
+    with entry.open() as fh:
+        assert fh.read() == b"text"
+    ((_folder, _dirs, files),) = list(vaf.walk_allowed(entry.path))
+    assert [f.path for f in files] == [entry.path]
+
+
 # -- 7. is_vaf_state -----------------------------------------------------------
 
 

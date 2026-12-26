@@ -4,7 +4,8 @@
 """Node.js for VAF's own child processes, found where the installers put it.
 
 The web UI (Next.js), the WhatsApp bridge and the web step of `vaf update` run npm and node.
-The JavaScript linter does not use this, deliberately (vaf/tools/linter.py says why). When the system has no Node, the installers bring a portable one: install.sh into
+So does the linter's syntax check of JavaScript, which runs node alone. When the system has
+no Node, the installers bring a portable one: install.sh into
 ``~/.vaf/node`` (its programs in ``bin/``), install.ps1 into
 ``%LOCALAPPDATA%\\Veyllo\\node\\<version>``. Each puts that folder on the PATH of the
 shells it knows about, and a process started any other way does not see it: the systemd
@@ -15,8 +16,7 @@ PATH" and every page of the web UI answered 502, after a reboot as well.
 `find(name)` answers from PATH first, then from those folders. npm starts node by name
 (`#!/usr/bin/env node`), so a child that runs a tool found there needs its folder on PATH:
 `child_env(tool)` is that child's environment. This process's own PATH is left alone,
-deliberately: everything else it starts would see the portable Node too, the JavaScript
-linter included, which stays on PATH alone for the reason vaf/tools/linter.py gives.
+deliberately: everything else it starts would see the portable Node too.
 
 `lock_drift(project_dir)` answers whether an npm tree on disk is the one its
 ``package-lock.json`` pins, for every package and not one sample: a patched package deep in

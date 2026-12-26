@@ -210,6 +210,7 @@ class SshTool(BaseTool):
         stdout_path: Optional[Path] = None
         local: Optional[Path] = None
         uploaded_files: Optional[int] = None
+        left_out = 0
         if action == "run":
             command = str(kwargs.get("command") or "").strip()
             if not command:
@@ -232,7 +233,8 @@ class SshTool(BaseTool):
             import shlex
             if action == "upload" and local.is_dir():
                 try:
-                    stdin, uploaded_files = self._folder_stream(local, ssh.MAX_TRANSFER_BYTES)
+                    stdin, uploaded_files, left_out = self._folder_stream(
+                        local, ssh.MAX_TRANSFER_BYTES)
                 except (ValueError, OSError) as e:
                     return f"Error: {e}"
                 command = f"mkdir -p {shlex.quote(remote)} && tar -xf - -C {shlex.quote(remote)}"
@@ -267,7 +269,8 @@ class SshTool(BaseTool):
                 stdin.close()
 
         return self._report(action, target, result, local, stdout_path, scope,
-                            secrets_env, clip_middle, uploaded_files=uploaded_files)
+                            secrets_env, clip_middle, uploaded_files=uploaded_files,
+                            left_out=left_out)
 
     # ── helpers ───────────────────────────────────────────────────────────────
     @staticmethod
@@ -281,42 +284,41 @@ class SshTool(BaseTool):
     @classmethod
     def _folder_stream(cls, folder: Path, limit: int):
         """A folder as an uncompressed tar in a temporary file, for `tar -xf -` on the server:
-        (open file at its start, number of files). Links are left out - one could point at a
-        file outside the folder - and so are .git and .vaf. Refused above `limit` bytes of
-        archive, headers included: many small files add a header block each."""
+        (open file at its start, number of files, number of entries the file tools do not read).
+        Those entries are left out (`walk_allowed`), links - one could point at a file outside
+        the folder - and .git and .vaf as well. Refused above `limit` bytes of archive, headers
+        included: many small files add a header block each."""
         import tarfile
         import tempfile
         buf = tempfile.TemporaryFile()
         count = total = 0
         too_large = ValueError(f"the folder is larger than {limit // (1024 * 1024)} MB")
 
-        def _keep(info: tarfile.TarInfo):
-            info.uid = info.gid = 0
-            info.uname = info.gname = ""
-            return info
-
-        from vaf.core.path_jail import walk_without_links
+        from vaf.tools.filesystem import walk_allowed
         try:
+            walk = walk_allowed(str(folder), skip=cls._FOLDER_SKIP.__contains__, stats=True,
+                                wanted=lambda name: name not in cls._FOLDER_SKIP)
             with tarfile.open(fileobj=buf, mode="w") as tar:
-                for rel, is_folder in walk_without_links(folder, cls._FOLDER_SKIP):
-                    path = folder / rel
-                    if not is_folder:
-                        total += path.stat().st_size
+                for rel, entry in walk.tree():
+                    if entry.is_file:
+                        total += entry.stat().st_size
                         if total > limit:
                             raise too_large         # before reading a file that cannot fit
                         count += 1
-                    tar.add(str(path), arcname=rel, recursive=False, filter=_keep)
+                    elif not entry.is_dir:
+                        continue
+                    entry.add_to_tar(tar, rel)
                     if buf.tell() > limit:
                         raise too_large
         except Exception:
             buf.close()
             raise
         buf.seek(0)
-        return buf, count
+        return buf, count, walk.left_out
 
     @staticmethod
     def _report(action, target, result, local, stdout_path, scope, secrets_env,
-                clip_middle, *, uploaded_files: Optional[int] = None) -> str:
+                clip_middle, *, uploaded_files: Optional[int] = None, left_out: int = 0) -> str:
         from vaf.core import ssh, user_secrets
         lines = [f"[SSH {target}]"]
         if result.not_confirmed:
@@ -358,6 +360,9 @@ class SshTool(BaseTool):
                 stdout_path.unlink(missing_ok=True)
         elif action == "upload" and result.returncode == 0 and uploaded_files is not None:
             lines.append(f"Uploaded the folder {local} ({uploaded_files} files).")
+            if left_out:
+                from vaf.tools.filesystem import left_out_note
+                lines.append(left_out_note(left_out, "uploaded"))
         elif action == "upload" and result.returncode == 0:
             lines.append(f"Uploaded {local} ({local.stat().st_size} bytes).")
         elif action == "install_key" and result.returncode == 0:

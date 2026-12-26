@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
+import contextvars
 import os
 import platform
 import re
@@ -8,7 +9,7 @@ import time
 import json
 from pathlib import Path
 from collections import defaultdict
-from typing import Dict, Optional, List
+from typing import Callable, Dict, Optional, List
 
 from vaf.core.platform import env_folder
 
@@ -117,7 +118,10 @@ class FilesystemMap:
         }
         
         try:
-            items = list(path.iterdir())
+            # Judged like every listing: what no file tool would read is not counted either.
+            from vaf.tools.filesystem import list_allowed
+            dirs, files, _left_out = list_allowed(str(path), stats=True)
+            items = dirs + files
             
             # Safety: Stop if folder has too many items
             if len(items) > max_items:
@@ -138,24 +142,24 @@ class FilesystemMap:
                     continue
                 
                 try:
-                    if item.is_dir():
+                    if item.is_dir:
                         result['folder_count'] += 1
                         
                         # Recursive scan if depth allows
-                        if max_depth > 0:
+                        if max_depth > 0 and not item.is_link:
                             subfolder = self.scan_folder(
-                                item, 
+                                Path(item.path),
                                 max_depth - 1,
                                 max_items
                             )
                             if subfolder:
                                 result['subfolders'].append(subfolder)
                     
-                    elif item.is_file():
+                    elif item.is_file:
                         result['total_files'] += 1
                         
                         # Extension (normalized to lowercase, no dot)
-                        ext = item.suffix.lower().lstrip('.') or 'no_ext'
+                        ext = Path(item.name).suffix.lower().lstrip('.') or 'no_ext'
                         result['file_types'][ext] += 1
                         
                         # File size (safe)
@@ -167,7 +171,7 @@ class FilesystemMap:
                 except (PermissionError, OSError):
                     continue  # Skip inaccessible items
         
-        except (PermissionError, OSError):
+        except (OSError, ValueError):           # not listable, or refused (PathEscape)
             return None
         
         return result
@@ -191,14 +195,26 @@ class FilesystemMap:
             'locations': {}
         }
         
-        # Scan each standard location
+        # Scan each standard location. The map is kept for every caller and shown to each only
+        # as far as `limited_to` lets it, so it is taken without the file jail of the run that
+        # happens to build it: a jail is a context variable, and a new context has none.
         for name, path in locations.items():
-            scan_result = self.scan_folder(path, max_depth=depth)
+            scan_result = contextvars.Context().run(self.scan_folder, path, max_depth=depth)
             if scan_result:
                 self.map['locations'][name] = scan_result
         
         return self.map
     
+    def limited_to(self, allowed: Callable[[str], bool]) -> "FilesystemMap":
+        """This map with only the locations whose folder ``allowed`` answers True for."""
+        view = FilesystemMap()
+        if not self.map:
+            self.build_map()
+        view.map = {**self.map, 'locations': {
+            name: data for name, data in (self.map.get('locations') or {}).items()
+            if allowed(str(data.get('path') or ''))}}
+        return view
+
     def format_summary(self, compact: bool = False) -> str:
         """
         Formats the map for LLM consumption (English).

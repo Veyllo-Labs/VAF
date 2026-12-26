@@ -136,6 +136,7 @@ EXPORTED = [
     "unread_counts",
     "user_jail",
     "wait_for_confirmation",
+    "walk_allowed",
     "work_folder",
     "workbook_text",
 ]

@@ -1472,8 +1472,12 @@ RAW_WRITES = {
     ("vaf/core/ssh.py", "ensure_identity"): (1, "the account's public key in its own ssh folder"),
     ("vaf/core/code_audit.py", "_ruff_findings"):
         (1, "the reviewed text into the run's own fresh TemporaryDirectory"),
-    ("vaf/core/browser_interactive.py", "_sync_workspace_to_container"):
-        (1, "a copy into the run's own fresh staging folder"),
+    ("vaf/tools/linter.py", "LinterTool._check_java"):
+        (2, "the judged files and their list for javac, in the run's own fresh TemporaryDirectory"),
+    ("vaf/tools/linter.py", "LinterTool._check_javascript"):
+        (2, "the judged file and its module type into the run's own fresh TemporaryDirectory"),
+    ("vaf/tools/linter.py", "LinterTool._staged._put"):
+        (1, "the judged files into the run's own fresh TemporaryDirectory"),
     ("vaf/core/browser_interactive.py", "_sweep_container_downloads"):
         (1, "docker cp into a fresh temporary file"),
     ("vaf/core/environments.py", "EnvironmentManager._write_state"):

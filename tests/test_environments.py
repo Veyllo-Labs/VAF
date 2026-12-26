@@ -1855,6 +1855,30 @@ def test_copy_in_never_enters_a_linked_folder(docker, mgr, monkeypatch, tmp_path
     assert names == ["site", "site/src", "site/src/app.py"]
 
 
+def test_copy_in_without_a_walk_leaves_vafs_own_data_out(docker, mgr, monkeypatch, tmp_path):
+    """The caller vouches for the folder, not for what VAF keeps in it.
+    MUTATION: a default that refuses nothing - red."""
+    import io
+    import tarfile
+    from vaf.core.platform import Platform
+    env = mgr.create(ALICE)
+    folder = tmp_path / "folder"
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: folder / "share" / "vaf"))
+    (folder / "share" / "vaf").mkdir(parents=True)
+    (folder / "share" / "vaf" / "mcp_servers.json").write_text("STATE")
+    (folder / ".env").write_text("theirs")
+    real, sent = docker.__call__, []
+
+    def _docker(args, timeout=60, **kw):
+        if args[0] == "exec" and kw.get("input"):
+            sent.append(kw["input"])
+        return real(args, timeout, **kw)
+    monkeypatch.setattr(containers, "docker", _docker)
+    mgr.copy_in(ALICE, env.id, str(folder))
+    with tarfile.open(fileobj=io.BytesIO(sent[-1])) as tar:
+        assert sorted(tar.getnames()) == ["folder", "folder/.env", "folder/share"]
+
+
 def test_a_restored_environment_gets_its_container_back_instead_of_being_reaped(
         docker, mgr, tmp_path, monkeypatch):
     """A restore on another machine brings back the records and the volumes, never the

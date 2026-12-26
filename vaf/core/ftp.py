@@ -490,39 +490,47 @@ def upload(session: Session, local: Path, remote: str, *,
            check_stop: Optional[Callable[[], bool]] = None,
            limit: int = MAX_TRANSFER_BYTES) -> Dict[str, int]:
     """A file to `remote` (its full path there), or a folder INTO `remote`. Folders: links,
-    .git and .vaf left out, the whole size checked against `limit` before the first byte.
-    Returns {"files": n, "bytes": n}."""
+    .git, .vaf and whatever the file tools would not read (`walk_allowed`) left out, the whole
+    size checked against `limit` before the first byte. Returns {"files": n, "bytes": n}, for a
+    folder with "left_out", the number of entries the file tools do not read."""
     stop = _stop_check(check_stop)
     ftp = session.ftp
     if local.is_dir():
-        from vaf.core.path_jail import walk_without_links
+        from vaf.core.path_jail import PathEscape
+        from vaf.tools.filesystem import walk_allowed
         files = []
         total = 0
-        for rel_text, is_folder in walk_without_links(local, FOLDER_SKIP):
-            if is_folder:
+        try:
+            walk = walk_allowed(str(local), skip=FOLDER_SKIP.__contains__, stats=True,
+                                wanted=lambda name: name not in FOLDER_SKIP)
+            entries = walk.tree()
+        except PathEscape as e:
+            raise FtpError(str(e)) from None
+        for rel, entry in entries:
+            if not entry.is_file:
                 continue
-            rel = Path(rel_text)
-            total += (local / rel).stat().st_size
+            total += entry.stat().st_size
             if total > limit:
                 raise FtpError(f"the folder is larger than {limit // (1024 * 1024)} MB")
-            files.append(rel)
+            files.append((rel, entry))
         _ensure_dirs(ftp, remote)
         made = {""}
         sent = 0
-        for rel in files:
-            parent = rel.parent.as_posix()
-            if parent not in made and parent != ".":
+        for rel, entry in files:
+            parent = posixpath.dirname(rel)
+            if parent not in made:
                 _ensure_dirs(ftp, posixpath.join(remote, parent))
                 made.add(parent)
             block, seen = _guard(limit - sent, stop)
             try:
-                with open(local / rel, "rb") as fh:
-                    ftp.storbinary(f"STOR {posixpath.join(remote, rel.as_posix())}", fh,
-                                   callback=block)
+                with entry.open() as fh:
+                    ftp.storbinary(f"STOR {posixpath.join(remote, rel)}", fh, callback=block)
             except _Stopped:
                 raise FtpError("stopped: the user asked to stop") from None
+            except PathEscape:
+                raise FtpError(f"{rel} changed while the folder was uploaded") from None
             sent += seen["bytes"]
-        return {"files": len(files), "bytes": sent}
+        return {"files": len(files), "bytes": sent, "left_out": walk.left_out}
     if not local.is_file():
         raise FtpError(f"{local} is not a file or a folder")
     if local.stat().st_size > limit:

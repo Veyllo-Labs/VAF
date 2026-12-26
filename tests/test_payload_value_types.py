@@ -305,6 +305,7 @@ def test_the_librarian_window_keeps_its_value_types(tmp_path, monkeypatch) -> No
     without an answer, an opened folder with its hits, and the cloud drive of a connected
     account beside the two local ones. MUTATIONS: declare `librarian_search.hits` as `int` - red;
     `"kind": "usb"` on a drive - red."""
+    from vaf.core.fs_map import FilesystemMap
     from vaf.tools import cloud_storage, librarian
 
     folder = tmp_path / "Documents"
@@ -315,8 +316,10 @@ def test_the_librarian_window_keeps_its_value_types(tmp_path, monkeypatch) -> No
                         lambda username: [{"provider": "google_drive", "label": "Work"}])
     tool = librarian.LibrarianTool.__new__(librarian.LibrarianTool)
     tool.home = tmp_path
-    tool.fs_map = SimpleNamespace(build_map=lambda depth: {"locations": {
-        "Documents": {"size_bytes": 2049, "total_files": 2, "folder_count": 1}}})
+    tool.fs_map = FilesystemMap()
+    tool.fs_map.build_map = lambda depth: None
+    tool.fs_map.map = {"locations": {"Documents": {
+        "path": str(folder), "size_bytes": 2049, "total_files": 2, "folder_count": 1}}}
     tool._browse_path = None
 
     overview = tool._build_librarian_state("what is on this disk")

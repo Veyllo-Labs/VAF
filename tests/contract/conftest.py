@@ -121,6 +121,21 @@ def _ambient_ids_cleared(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _nobody_told_an_id():
+    """The setters declare for the context and never restore, and all tests of a process share
+    the main thread's context: what an earlier test told, also one of the embedder's own beside
+    this suite, would answer for a test about a context nobody told. The variables live in
+    vaf.core.subagent_ipc (not on the facade): resetting them is a test's need only."""
+    from vaf.core import subagent_ipc
+
+    told = [(var, var.set(subagent_ipc._UNSET))
+            for var in (subagent_ipc._session_ctx, subagent_ipc._turn_ctx)]
+    yield
+    for var, token in told:
+        var.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _account_allowlist_restored():
     """The account allowlist resolver is process-global by contract ('one
     resolver per process, the last registration wins'). Restore - never bare

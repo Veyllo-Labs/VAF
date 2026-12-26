@@ -615,7 +615,8 @@ _WS_CONTAINER_DIR = "/home/browser/Workspace"
 
 
 def _eligible_workspace_files(root) -> List[tuple]:
-    """(relative_path, size, mtime_ns) of every file the mirror carries.
+    """(relative_path, size, mtime_ns, entry) of every file the mirror carries: what a file
+    tool would read for the account whose jail is installed (`walk_allowed`).
 
     Hidden entries are skipped (dotfiles are tool state, not upload material),
     single files over the per-file cap are skipped, and the walk stops adding
@@ -623,17 +624,15 @@ def _eligible_workspace_files(root) -> List[tuple]:
     out: List[tuple] = []
     total = 0
     try:
-        base = os.fspath(root)
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = [d for d in sorted(dirnames) if not d.startswith(".")]
-            for fn in sorted(filenames):
-                if fn.startswith("."):
+        from vaf.tools.filesystem import walk_allowed
+        walk = walk_allowed(os.fspath(root), skip=lambda name: name.startswith("."),
+                            wanted=lambda name: not name.startswith("."), stats=True)
+        for here, dirs, files in walk:
+            dirs.sort(key=lambda d: d.name)
+            for entry in sorted(files, key=lambda f: f.name):
+                if not entry.is_file:
                     continue
-                full = os.path.join(dirpath, fn)
-                try:
-                    st = os.stat(full)
-                except OSError:
-                    continue
+                st = entry.stat()
                 if st.st_size > _WS_SYNC_FILE_MAX:
                     continue
                 if total + st.st_size > _WS_SYNC_TOTAL_MAX:
@@ -643,10 +642,9 @@ def _eligible_workspace_files(root) -> List[tuple]:
                 # CONTAINER paths (the upload whitelist), and os.path.relpath
                 # answers with backslashes on a Windows host - the pinned
                 # str(PurePath) serialization class (Windows CI red; Linux can
-                # never reproduce it because os.sep is already "/"). The
-                # host-side staging join below accepts the mixed form.
-                rel = os.path.relpath(full, base).replace(os.sep, "/")
-                out.append((rel, st.st_size, st.st_mtime_ns))
+                # never reproduce it because os.sep is already "/").
+                rel = os.path.relpath(entry.path, walk.root).replace(os.sep, "/")
+                out.append((rel, st.st_size, st.st_mtime_ns, entry))
     except Exception:
         pass
     return out
@@ -678,7 +676,7 @@ def _sync_workspace_to_container(container_name: str, user_scope_id: str,
     agent's upload_file action) can only see the CONTAINER filesystem, so
     uploading "my PDF" is impossible unless the file exists in there. The
     mirror is one-way (host wins, container copy is disposable), bulk (one
-    tar stream of a staged tree, not one exec per file), and signature-gated:
+    tar stream, not one exec per file), and signature-gated:
     an unchanged workspace costs a directory walk and nothing else. The tar
     is EXTRACTED INSIDE the container as the browser user, deliberately not
     `docker cp` + root chown: under cap_drop ALL even a root exec has no
@@ -694,33 +692,28 @@ def _sync_workspace_to_container(container_name: str, user_scope_id: str,
         root = get_user_projects_root(user_scope_id)
         if root is None or not os.path.isdir(root):
             return prev_sig, paths
-        files = _eligible_workspace_files(root)
-        paths = [f"{_WS_CONTAINER_DIR}/{rel}" for rel, _s, _m in files]
-        sig = (len(files), sum(s for _r, s, _m in files),
-               max((m for _r, _s, m in files), default=0))
+        from vaf.tools.filesystem import user_jail
+        with user_jail(user_scope_id, mode="read"):
+            files = _eligible_workspace_files(root)
+        paths = [f"{_WS_CONTAINER_DIR}/{rel}" for rel, *_ in files]
+        sig = (len(files), sum(s for _r, s, _m, _e in files),
+               max((m for _r, _s, m, _e in files), default=0))
         if sig == prev_sig:
             return sig, paths
 
-        import shutil
         import tarfile
         import tempfile
-        staging = tempfile.mkdtemp(prefix="vaf-browser-ws-")
+        fd, tar_path = tempfile.mkstemp(prefix="vaf-browser-ws-", suffix=".tar")
         try:
-            for rel, _s, _m in files:
-                dest = os.path.join(staging, rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                shutil.copy2(os.path.join(os.fspath(root), rel), dest)
-            tar_path = staging + ".tar"
-            with tarfile.open(tar_path, "w") as tf:
-                for rel, _s, _m in files:
-                    tf.add(os.path.join(staging, rel), arcname=rel)
+            with os.fdopen(fd, "wb") as out, tarfile.open(fileobj=out, mode="w") as tf:
+                for rel, _s, _m, entry in files:
+                    entry.add_to_tar(tf, rel)
             _docker(["exec", container_name, "mkdir", "-p", _WS_CONTAINER_DIR], timeout=20)
             if _tar_stream_to_container(container_name, tar_path) != 0:
                 return prev_sig, paths
         finally:
-            shutil.rmtree(staging, ignore_errors=True)
             try:
-                os.unlink(staging + ".tar")
+                os.unlink(tar_path)
             except Exception:
                 pass
         append_domain_log("webui",

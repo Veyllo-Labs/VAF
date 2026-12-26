@@ -495,7 +495,7 @@ def test_the_folder_limit_counts_the_archive_not_only_the_files(tmp_path):
         (folder / f"f{i}.txt").write_text("")
     with pytest.raises(ValueError, match="larger than"):
         SshTool._folder_stream(folder, 10_000)
-    buf, count = SshTool._folder_stream(folder, 10_000_000)
+    buf, count, _left_out = SshTool._folder_stream(folder, 10_000_000)
     assert count == 60
     buf.close()
 
@@ -870,7 +870,7 @@ def test_a_folder_stream_never_enters_a_linked_folder(tmp_path):
     secret.mkdir()
     (secret / "id_ed25519").write_text("PRIVATE")
     (site / "keys").symlink_to(secret, target_is_directory=True)
-    buf, count = SshTool._folder_stream(site, 10_000_000)
+    buf, count, _left_out = SshTool._folder_stream(site, 10_000_000)
     with tarfile.open(fileobj=buf) as tar:
         names = tar.getnames()
     assert names == ["index.html"] and count == 1

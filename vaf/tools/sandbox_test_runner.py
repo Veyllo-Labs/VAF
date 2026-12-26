@@ -35,18 +35,26 @@ _MAX_COPY_BYTES = 50 * 1024 * 1024  # refuse to copy a project larger than this 
 _DEFAULT_COMMAND = "python3 -m pytest -q"
 
 
+def _project_walk(base_dir: str):
+    """What of the project goes into the sandbox: everything a file tool would read for the
+    caller (`walk_allowed`), without _EXCLUDE_DIRS."""
+    from vaf.tools.filesystem import walk_allowed
+    return walk_allowed(base_dir, skip=_EXCLUDE_DIRS.__contains__, stats=True,
+                        wanted=lambda name: name not in _EXCLUDE_DIRS)
+
+
 def _included_size(base_dir: str) -> int:
-    """Total bytes of the files that WOULD be copied (excluding _EXCLUDE_DIRS)."""
+    """Total bytes of the files that WOULD be copied (`_project_walk`)."""
     total = 0
-    for root, dirs, files in os.walk(base_dir):
-        dirs[:] = [d for d in dirs if d not in _EXCLUDE_DIRS]
+    from vaf.core.path_jail import PathEscape
+    for _here, _dirs, files in _project_walk(base_dir):
         for f in files:
             try:
-                total += os.path.getsize(os.path.join(root, f))
-            except OSError:
-                pass
-            if total > _MAX_COPY_BYTES:
-                return total
+                total += f.stat().st_size if f.is_file and not f.is_link else 0
+            except (OSError, PathEscape):       # gone since it was listed
+                continue
+        if total > _MAX_COPY_BYTES:
+            return total
     return total
 
 
@@ -98,25 +106,30 @@ def _reject_non_test_command(command: Optional[str]) -> Optional[str]:
     return None
 
 
-def _project_tarball(base_dir: str) -> bytes:
-    """The project as a gzip tar, without _EXCLUDE_DIRS. Built in-process: no host `tar`
-    binary to depend on, and no stderr pipe that could fill up and stall the copy."""
+def _project_tarball(base_dir: str) -> "tuple[bytes, int]":
+    """(the project as a gzip tar, how many entries the file tools do not read and it
+    therefore lacks), see `_project_walk`. A link inside the project stays that link, one that
+    leads out of it would point nowhere in the sandbox and is not part of the copy. Built
+    in-process: no host `tar` binary to depend on, and no stderr pipe that could fill up and
+    stall the copy."""
     buf = io.BytesIO()
-
-    def _keep(info: tarfile.TarInfo):
-        parts = info.name.split("/")
-        if any(part in _EXCLUDE_DIRS for part in parts):
-            return None
-        info.uid = info.gid = 0
-        info.uname = info.gname = ""
-        return info
-
+    base = os.path.realpath(base_dir)
+    walk = _project_walk(base_dir)
+    total = 0
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for entry in sorted(os.listdir(base_dir)):
-            if entry in _EXCLUDE_DIRS:
-                continue
-            tar.add(os.path.join(base_dir, entry), arcname=entry, filter=_keep)
-    return buf.getvalue()
+        for rel, entry in walk.tree(links=True):
+            if entry.is_link:
+                if entry.real == base or entry.real.startswith(base.rstrip(os.sep) + os.sep):
+                    info = tarfile.TarInfo(rel)
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = os.path.relpath(
+                        entry.real, os.path.dirname(os.path.join(base, rel))).replace(os.sep, "/")
+                    tar.addfile(info)
+            elif entry.is_file or entry.is_dir:
+                total += entry.add_to_tar(tar, rel)
+                if total > _MAX_COPY_BYTES:         # it grew since it was measured
+                    raise OSError("the project is too large to copy into the sandbox")
+    return buf.getvalue(), walk.left_out
 
 
 def _ensure_pytest(mgr, env) -> Optional[str]:
@@ -136,7 +149,7 @@ def _ensure_pytest(mgr, env) -> Optional[str]:
 
 
 def run_project_tests(base_dir: str, command: Optional[str] = None, timeout: int = 180,
-                      user_scope_id=None) -> str:
+                      user_scope_id=None, user_role=None) -> str:
     """Run ``command`` (default pytest) against a copy of ``base_dir`` in the caller's
     scratch environment.
 
@@ -152,7 +165,13 @@ def run_project_tests(base_dir: str, command: Optional[str] = None, timeout: int
 
     if not base_dir or not os.path.isdir(base_dir):
         return f"Cannot run tests: project directory not found ({base_dir!r})."
-    size = _included_size(base_dir)
+    from vaf.core.path_jail import PathEscape
+    from vaf.tools.filesystem import left_out_note, user_jail
+    try:
+        with user_jail(user_scope_id, user_role, mode="read"):
+            size = _included_size(base_dir)
+    except PathEscape as exc:
+        return f"Cannot run tests: {exc}."
     if size > _MAX_COPY_BYTES:
         return (
             f"Cannot run tests: project is too large to copy into the sandbox "
@@ -177,8 +196,9 @@ def run_project_tests(base_dir: str, command: Optional[str] = None, timeout: int
         if mk.returncode != 0:
             return f"Cannot run tests: failed to prepare sandbox dir ({(mk.stderr or '').strip()[:200]})."
         try:
-            payload = _project_tarball(base_dir)
-        except OSError as exc:
+            with user_jail(user_scope_id, user_role, mode="read"):
+                payload, left_out = _project_tarball(base_dir)
+        except (OSError, PathEscape) as exc:
             return f"Cannot run tests: reading the project failed ({exc}); nothing was copied."
         # --no-same-owner: the container user cannot chown, and ownership is irrelevant
         # to a test run.
@@ -194,7 +214,8 @@ def run_project_tests(base_dir: str, command: Optional[str] = None, timeout: int
                 return missing
         result = mgr.exec_in(env, ["sh", "-c", cmd], timeout=timeout, cwd=run_dir,
                              check_stop=current_session_stop_check())
-        return _run_result(cmd, result, timeout)
+        note = left_out_note(left_out, "copied into the sandbox")
+        return _run_result(cmd, result, timeout) + (f"\n\n{note}" if note else "")
     finally:
         # Always remove the copy; the scratch environment outlives this run.
         try:
@@ -262,7 +283,7 @@ class RunTestsTool(BaseTool):
 
     name = "run_tests"
     # Whose sandbox: the run goes into the caller's own scratch environment.
-    identity_kwargs = ("user_scope_id",)
+    identity_kwargs = ("user_scope_id", "user_role")
     category    = "code"
     coder_only = True              # coder-only: the main agent delegates via a coding_agent task
     permission_level = "read"      # reads the host project; executes only inside the sandbox
@@ -321,4 +342,5 @@ class RunTestsTool(BaseTool):
             return run_tests_in_environment(self.environment, kwargs.get("command"),
                                             timeout=timeout)
         return run_project_tests(self.base_dir, kwargs.get("command"), timeout=timeout,
-                                 user_scope_id=kwargs.get("user_scope_id"))
+                                 user_scope_id=kwargs.get("user_scope_id"),
+                                 user_role=kwargs.get("user_role"))

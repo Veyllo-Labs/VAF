@@ -124,8 +124,9 @@ stores the password with `store_credential` and passes only its NAME (`login_cre
   is in no folder), and "always" stores only the tool. Not over Telegram, WhatsApp or
   Discord. A regular account gets it only when its tool allowlist names it.
 - **Folders, too.** `upload` takes a file or a folder; a folder travels as a tar stream and
-  is unpacked into `remote_path` there, without links (one could point outside the folder)
-  and without `.git` and `.vaf`, up to 500 MB.
+  is unpacked into `remote_path` there, without links (one could point outside the
+  folder), without `.git` and `.vaf`, and without what the file tools do not open (`.env`,
+  `node_modules`, VAF's own data; the answer counts them), up to 500 MB.
 - **The coder deploys only where it is sent.** The main agent decides, from what the person
   asked, whether a build goes onto a server, and starts the coder with
   `coding_agent(deploy_to="user@host:/folder")`. Only then does the coder get `ssh`, for that
@@ -185,7 +186,8 @@ its NAME (`login_credential`).
   changes while the question is open (another chat stores a new `FTP_HOST`), or a server
   removed in between, refuses the call, and the next call asks again.
 - **What a folder upload leaves out.** Links (one could point outside the folder), `.git`
-  and `.vaf`; the whole folder is checked against 500 MB before the first byte.
+  and `.vaf`, and what the file tools do not open (`.env`, `node_modules`, VAF's own data; the
+  answer counts them); the whole folder is checked against 500 MB before the first byte.
 - **Confirmed in the chat, like `ssh`.** A trusted folder does not silence it, not over
   Telegram, WhatsApp or Discord, and a regular account gets it only when its tool allowlist
   names it. `host_bash` refuses the FTP clients (`ftp`, `lftp`, the `ncftp` tools) and

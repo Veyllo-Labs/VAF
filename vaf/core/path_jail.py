@@ -46,9 +46,10 @@ import unicodedata
 from pathlib import Path
 from typing import Optional, Tuple
 
-__all__ = ["FolderMoved", "JudgedRoot", "NAME_CHARS_MAX", "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
+__all__ = ["FolderMoved", "JudgedEntry", "JudgedRoot", "JudgedWalk", "NAME_CHARS_MAX",
+           "PATH_CHARS_MAX", "PathEscape", "WriteRefused",
            "contained_path", "describe_error", "discard_written", "folder_below", "is_overlong_path",
-           "is_remote_path", "is_rooted", "open_folder", "open_for_read", "open_for_write", "remove_below",
+           "is_remote_path", "is_rooted", "links_without_end", "open_folder", "open_for_read", "open_for_write", "remove_below",
            "safe_entry_name"]
 
 # Longer than any path a Linux or macOS system call opens: PATH_MAX is 4096 bytes on Linux
@@ -216,6 +217,61 @@ def is_overlong_path(spelled) -> bool:
     are candidates for `_within` if a profile ever shows them.
     """
     return len(str(spelled or "")) > PATH_CHARS_MAX
+
+
+# As many links as a Linux system call follows on one path (MAXSYMLINKS; macOS stops at 32).
+LINKS_MAX = 40
+
+
+def links_without_end(path: str) -> bool:
+    """True when an absolute path leads through a loop of links, or through more of them than any system
+    call follows: nothing opens it, whatever is at its end. True as well when the links on the
+    way are together longer than a path may be (`PATH_CHARS_MAX`). The kernel opens those, but
+    each of forty links may hold four thousand characters, and resolving them here took minutes.
+
+    Ask it before anything resolves the path. ``os.path.realpath`` follows every link of a
+    chain however long it is, and gives a loop back as a path that is longer than the one it
+    was asked for, with the loop still in it: resolving that again never comes to rest.
+    Measured with one link ``a -> a/b``: 492 rounds and 5 s until the path was too long for
+    any file system.
+
+    The kernel answers first, in one call. It stops at the first missing entry, where realpath
+    goes on (``missing/../next``), and says nothing about the length, so the links are followed
+    here as well, counting. On Windows the system resolves the path itself, with a limit of its
+    own."""
+    import errno
+    try:
+        os.stat(path)
+    except OSError as e:
+        if e.errno == errno.ELOOP or getattr(e, "winerror", None) == 1921:
+            return True                     # 1921: ERROR_CANT_RESOLVE_FILENAME
+    except ValueError:                      # a null byte: no path at all
+        return False
+    if os.name == "nt" or not os.path.isabs(path):
+        return False
+    rest = [part for part in reversed(path.split(os.sep)) if part]
+    here, followed, length = os.sep, 0, 0
+    while rest:
+        part = rest.pop()
+        if part == "..":
+            here = os.path.dirname(here)
+            continue
+        if part in ("", "."):
+            continue
+        entry = os.path.join(here, part)
+        try:
+            target = os.readlink(entry)
+        except OSError:                     # no link, or nothing there
+            here = entry
+            continue
+        followed += 1
+        length += len(target)
+        if followed > LINKS_MAX or length > PATH_CHARS_MAX:
+            return True
+        if os.path.isabs(target):
+            here = os.sep
+        rest.extend(reversed(target.split(os.sep)))
+    return False
 
 
 def _within(target: Path, root: Path) -> bool:
@@ -1066,10 +1122,12 @@ def open_for_read(path, *, expect_folder=None):
     NAMED BOUNDARY: a hard link is the same file under a second name and passes, as for every
     writer.
 
-    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. Measured: no module outside
-    ``vaf/core`` calls it; the public lane that carries it is ``vaf.code_audit(expect_folder=)``.
-    It joins the facade with its first caller outside the core (the file tools' read is the
-    named candidate). Its users are the project notes (`vaf.core.persistence`), the project's
+    NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. An application reads a file somebody
+    else named through ``vaf.walk_allowed``, whose entries open with this and which also decides
+    whether the file may be read; this function decides nothing, and its two callers outside
+    the core (`JudgedEntry.open` for the file tools, the workspace search of the web server)
+    have decided before. The other public lane is ``vaf.code_audit(expect_folder=)``. Its users
+    in the core are the project notes (`vaf.core.persistence`), the project's
     VAF.md (`vaf.core.project_context`), the code audit (`vaf.core.code_audit`), the office
     reader (`vaf.core.office_package`) and the snapshots (`vaf.core.snapshot`)."""
     import errno
@@ -1115,6 +1173,287 @@ def open_for_read(path, *, expect_folder=None):
     except BaseException:
         os.close(fd)
         raise
+
+
+class JudgedEntry:
+    """One entry of a `JudgedWalk`: judged, and reached by what was judged.
+
+    ``path`` is the spelling below the folder the walk was asked for, for showing. ``real`` is
+    the path without links the judgement was made on; `open`, `stat` and `add_to_tar` go to that
+    one through its folder's handle, so an entry or a folder swapped for a link after the
+    judgement is refused and never followed. ``is_link`` says the entry itself is a link;
+    ``is_dir`` and ``is_file`` then speak of its target. A pipe, a device or a link to nothing
+    is neither."""
+
+    __slots__ = ("path", "real", "name", "is_link", "is_dir", "is_file", "_stat")
+
+    def __init__(self, path, real, name, is_link, is_dir, is_file, stat=None):
+        self.path, self.real, self.name = path, real, name
+        self.is_link, self.is_dir, self.is_file, self._stat = is_link, is_dir, is_file, stat
+
+    def open(self):
+        """The file to read, binary (`open_for_read`): `PathEscape` or ``OSError`` otherwise."""
+        return open_for_read(self.real, expect_folder=os.path.dirname(self.real))
+
+    def stat(self) -> os.stat_result:
+        """What `real` is, never through a link."""
+        if self._stat is None:
+            self._stat = _stat_judged(self.real)
+        return self._stat
+
+    def add_to_tar(self, tar, arcname: str) -> int:
+        """This file or folder into an open `tarfile.TarFile`, owned by nobody in particular. A
+        file's bytes come from the handle `open` gives, its size from the same handle, and that
+        size is the answer (0 for a folder)."""
+        import tarfile
+        if self.is_file:
+            with self.open() as fh:
+                info = tar.gettarinfo(arcname=arcname, fileobj=fh)
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                tar.addfile(info, fh if info.isreg() else None)
+            return info.size
+        if not self.is_dir:
+            raise PathEscape(f"{self.path} is not a file or a folder")
+        st = self.stat()
+        info = tarfile.TarInfo(arcname)
+        info.type, info.mode, info.mtime = tarfile.DIRTYPE, st.st_mode & 0o7777, int(st.st_mtime)
+        tar.addfile(info)
+        return 0
+
+
+def _stat_judged(real: str) -> os.stat_result:
+    parent, name = os.path.split(real)
+    if not _DIR_FD or not name:
+        return os.lstat(real)
+    fd, _real = open_folder(parent, expect_folder=parent)
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    finally:
+        os.close(fd)
+
+
+class JudgedWalk:
+    """`os.walk` for a folder on somebody's behalf: ``judge`` decides on every single entry.
+
+    Asking about the folder a walk starts in says nothing about what lies below it: a link
+    leads out of it, and a folder below it can be one that a read of its own is refused for.
+    So, for every tool that searches, lists, copies or sends a folder:
+
+    - ``judge(path)`` gives the refusal for a path, or "" when it may be read. It is asked for
+      the start (`PathEscape` with its text on a refusal, the one thing iterating raises) and
+      for every entry, on the entry's path and on its path without links.
+    - A refused entry is left out and counted (``left_out``, complete once the walk is). A
+      refused folder is not opened. A refused link counts when ``wanted`` takes its name, also
+      where it leads to a folder: the count does not tell what is behind it.
+    - A link is judged by its target too. One to a file is an entry like any other; a linked
+      folder is named among ``dirs`` and never descended into. A link to nothing, or one that
+      never ends, is left out like a refused one: the kernel is asked first, so neither is
+      followed any further.
+    - Each folder is listed through a handle whose kernel path must be the path that was
+      judged, and `JudgedEntry` opens files the same way: judging and reading are about one
+      file, whatever is renamed or swapped in between.
+
+    Iterating yields ``(folder, dirs, files)`` like `os.walk` from the top down: ``folder`` the
+    path as spelled, the lists `JudgedEntry` in the folder's own order (``files`` holds
+    everything that is no folder). Taking entries out of ``dirs``, or reordering it, steers the
+    walk. A start that is a file yields that one file, so a caller needs no second code path.
+
+    ``skip(name)`` leaves a folder out before anything is asked about it, ``wanted(name)`` does
+    it for everything else; neither counts as left out. ``stats=True`` keeps each entry's stat
+    from the listing (a caller that needs them all saves opening each folder again).
+    ``onerror(exc)`` gets the ``OSError`` of a folder that could not be read; without it that
+    folder is passed over.
+
+    The two shortcuts keep a large tree affordable. ``clear(real)`` says that no place the
+    judge treats specially lies inside a folder; then below it only names can matter, and an
+    entry whose name ``plain(name)`` calls harmless takes its folder's answer. A judge without
+    such shortcuts is asked every time.
+
+    NAMED BOUNDARY, Windows (no folder handles): a folder is listed by its path after that path
+    was resolved again and compared, so what is swapped in between those two calls is not seen.
+    NAMED BOUNDARY: a hard link is the same file under a second name, as for `open_for_read`.
+    NAMED BOUNDARY, the facade: ``vaf.walk_allowed`` is the public form, with the file tools'
+    own rule as the judge. A judge of one's own is used by two places in VAF: the web server's
+    lists of a workspace, whose rule is "inside this folder", and a sandbox environment's
+    ``copy_in`` without a walk. An application that needs one has not come up; the rule a tool
+    must follow is the file tools'."""
+
+    def __init__(self, root, judge, *, clear=None, plain=None, skip=None, wanted=None,
+                 stats: bool = False, onerror=None):
+        self.root = os.path.abspath(os.fspath(root))
+        self.left_out = 0
+        self._judge, self._clear, self._plain = judge, clear, plain
+        self._skip = skip or (lambda _name: False)
+        self._wanted, self._stats, self._onerror = wanted, stats, onerror
+        self._clear_folders: dict = {}
+
+    def _refused(self, path: str, real: str) -> str:
+        return self._judge(path) or (self._judge(real) if real != path else "")
+
+    def _follow(self, path: str) -> Tuple[str, Optional[os.stat_result]]:
+        """Where ``path`` leads: the path without links as the kernel names its folder, and what
+        is there (None: nothing)."""
+        real = os.path.realpath(path)
+        parent, name = os.path.split(real)
+        if not name:
+            return real, os.lstat(real)
+        try:
+            if not _DIR_FD:
+                return real, os.lstat(real)
+            try:
+                # Asked of the folder itself: a file system that ignores letter case opens it
+                # under a name that is not the one the kernel gives, and `_list` compares. Not
+                # through the folder above it, which may be one that cannot be listed.
+                fd, real = open_folder(real)
+            except OSError:
+                fd, parent = open_folder(parent)
+                real = os.path.join(parent, name)
+                try:
+                    return real, os.stat(name, dir_fd=fd, follow_symlinks=False)
+                finally:
+                    os.close(fd)
+            try:
+                return real, os.fstat(fd)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            return real, None
+
+    def _is_clear(self, real: str) -> bool:
+        return bool(self._clear and self._plain and self._clear(real))
+
+    def _judge_target(self, real: str) -> str:
+        """The refusal for the end of a link. Many links lead into one folder, so its answer is
+        kept for the walk: where it is allowed and `clear`, a plain name takes it over, as below
+        any other clear folder."""
+        parent, name = os.path.split(real)
+        if parent not in self._clear_folders:
+            self._clear_folders[parent] = self._is_clear(parent) and not self._judge(parent)
+        if self._clear_folders[parent] and name and self._plain(name) and not is_overlong_path(real):
+            return ""
+        return self._judge(real)
+
+    def _entry(self, path: str, name: str, is_link: bool, clear: bool = False) -> JudgedEntry:
+        """The entry at the end of ``path``, judged; `PathEscape` with the refusal. Below a
+        ``clear`` folder a link's own path has only its name to be refused for."""
+        import stat as _stat
+        refusal = ("" if clear and self._plain(name) and not is_overlong_path(path)
+                   else self._judge(path))
+        if refusal:
+            raise PathEscape(refusal)
+        try:
+            real, st = self._follow(path)
+        except (OSError, ValueError) as e:
+            raise PathEscape(f"{path} cannot be resolved") from e
+        refusal = self._judge_target(real) if real != path else ""
+        if refusal:
+            raise PathEscape(refusal)
+        if st is not None and _stat.S_ISLNK(st.st_mode):
+            raise PathEscape(f"{path} changed while it was read")
+        mode = st.st_mode if st is not None else 0
+        return JudgedEntry(path, real, name, is_link, _stat.S_ISDIR(mode), _stat.S_ISREG(mode), st)
+
+    def _list(self, here: str, real: str, clear: bool):
+        """The judged entries of one folder: ``(dirs, files)``."""
+        dirs, files = [], []
+        if _DIR_FD:
+            fd, _real = open_folder(real, expect_folder=real, follow=False)
+        else:
+            fd = None
+            if os.path.normcase(os.path.realpath(real)) != os.path.normcase(real):
+                raise FolderMoved(f"{real} is not its own real path (a link on the way)")
+        try:
+            with os.scandir(real if fd is None else fd) as entries:
+                for item in entries:
+                    try:
+                        entry = self._listed(item, here, real, clear, fd)
+                    except OSError:                 # gone since it was listed
+                        continue
+                    if entry is not None:
+                        (dirs if entry.is_dir else files).append(entry)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        return dirs, files
+
+    def _listed(self, item, here: str, real: str, clear: bool, fd) -> Optional[JudgedEntry]:
+        """One entry of the folder being listed, or None when it is left out."""
+        name = item.name
+        path = os.path.join(here, name)
+        is_dir = item.is_dir(follow_symlinks=False)
+        if item.is_symlink() or (fd is None and is_dir and _is_linked_folder(path)):
+            # Reached through a link the spelled path is judged by more than its last name.
+            return self._linked(path, name, clear and here == real)
+        if (self._skip if is_dir else self._not_wanted)(name):
+            return None
+        target = path if here == real else os.path.join(real, name)
+        if not (clear and self._plain(name) and not is_overlong_path(path)
+                ) and self._refused(path, target):
+            self.left_out += 1
+            return None
+        return JudgedEntry(path, target, name, False, is_dir, item.is_file(follow_symlinks=False),
+                           item.stat(follow_symlinks=False) if self._stats and fd is not None else None)
+
+    def _linked(self, path: str, name: str, clear: bool) -> Optional[JudgedEntry]:
+        unwanted = self._not_wanted(name)
+        if unwanted and self._skip(name):
+            return None                             # neither a folder nor a file of that name
+        # Judged before its kind matters, and counted by its own name alone: what is behind a
+        # refused link, a folder, a file or nothing, is not this caller's to know.
+        try:
+            if links_without_end(path):
+                raise PathEscape(f"{path} leads nowhere")
+            os.stat(path)
+            entry = self._entry(path, name, True, clear)
+        except (OSError, ValueError):               # PathEscape is a ValueError
+            self.left_out += not unwanted
+            return None
+        return None if (self._skip(name) if entry.is_dir else unwanted) else entry
+
+    def _not_wanted(self, name: str) -> bool:
+        return self._wanted is not None and not self._wanted(name)
+
+    def start(self) -> JudgedEntry:
+        """The folder or file the walk is about, judged; `PathEscape` with the refusal. Neither
+        a folder nor a file when there is nothing."""
+        return self._entry(self.root, os.path.basename(self.root), os.path.islink(self.root))
+
+    def __iter__(self):
+        self.left_out = 0
+        self._clear_folders = {}
+        start = self.start()
+        if not start.is_dir:
+            if start.is_file and not self._not_wanted(start.name):
+                yield os.path.dirname(self.root), [], [start]
+            return
+        todo = [(start.path, start.real, False)]
+        while todo:
+            here, real, clear = todo.pop()
+            clear = clear or self._is_clear(real)
+            try:
+                dirs, files = self._list(here, real, clear)
+            except PathEscape:                      # swapped for a link since it was judged
+                self.left_out += 1
+                continue
+            except OSError as e:
+                if self._onerror is not None:
+                    self._onerror(e)
+                continue
+            yield here, dirs, files
+            todo.extend((d.path, d.real, clear) for d in reversed(dirs) if not d.is_link)
+
+    def tree(self, *, links: bool = False) -> list:
+        """The whole walk as ``(relative POSIX path, JudgedEntry)`` in a stable order, a folder
+        before what lies in it: for a copy of the folder. Links are left out like
+        `walk_without_links` leaves them out, unless ``links``."""
+        out = []
+        for here, dirs, files in self:
+            # A start that is a file is listed under the folder above it.
+            above = here == os.path.dirname(self.root) and here != self.root
+            below = () if above else Path(here).relative_to(self.root).parts
+            out += [("/".join((*below, e.name)), e) for e in dirs + files if links or not e.is_link]
+        return sorted(out, key=lambda pair: pair[0].split("/"))
 
 
 def _open_in_folder(parent: str, name: str, flags: int, raw: str,

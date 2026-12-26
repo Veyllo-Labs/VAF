@@ -275,7 +275,7 @@ def _meta_file_block_reason(path_arg: str, phase: str) -> Optional[str]:
 
 # ── ORIENT phase: deterministic pre-planning project scan (no LLM) ────────────
 # Bounded so it always terminates fast, even on a large monorepo: skip-dirs are pruned
-# in place (os.walk never descends them), depth is capped, and collection hard-breaks at
+# before they are opened, depth is capped, and collection hard-breaks at
 # the file cap. Caps are also a token budget - the summary is injected into the planner
 # system prompt, so it must stay small relative to n_ctx.
 _ORIENT_SKIP_DIRS = {
@@ -296,6 +296,41 @@ _ORIENT_FRESH = "## EXISTING PROJECT ORIENTATION\nFresh project - no existing fi
 _MAX_COMPRESSION_LEVELS = 3
 
 
+def _project_walk(base_dir: str, **how):
+    """`walk_allowed` over a coder project, for what VAF itself looks at in one: nothing a file
+    tool would refuse, and no link that leads out of the project. Its code can create such a
+    link, and what is read here goes into a prompt."""
+    from vaf.tools.filesystem import walk_allowed
+    base = os.path.realpath(base_dir)
+    for here, dirs, files in walk_allowed(str(base_dir), **how):
+        for entries in (dirs, files):
+            entries[:] = [e for e in entries if not e.is_link or _lies_in(e.real, base)]
+        yield here, dirs, files
+
+
+def _lies_in(real: str, base: str) -> bool:
+    return real == base or real.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def _project_files(base_dir: str) -> list:
+    """The files directly in the project folder (`_project_walk`), hidden ones left out."""
+    for _here, _dirs, files in _project_walk(base_dir):
+        return [f for f in files if f.is_file and not f.name.startswith(".")]
+    return []
+
+
+def _read_project_text(base_dir: str, rel: str, chars: int = -1) -> str:
+    """The first ``chars`` characters of one project file, judged like `_project_walk`."""
+    import io
+    from vaf.core.path_jail import PathEscape
+    for _here, _dirs, files in _project_walk(os.path.join(base_dir, rel)):
+        for entry in files:
+            if _lies_in(entry.real, os.path.realpath(base_dir)):
+                with io.TextIOWrapper(entry.open(), encoding="utf-8", errors="replace") as fh:
+                    return fh.read(chars)
+    raise PathEscape(f"{rel} is not a file of this project")
+
+
 def _build_orientation_summary(base_dir: str) -> str:
     """Deterministic scan of an existing project to seed the planner (no LLM, no writes).
 
@@ -313,13 +348,11 @@ def _build_orientation_summary(base_dir: str) -> str:
         capped = False
         base_depth = len(root.parts)
 
-        for dirpath, dirnames, filenames in os.walk(root):
-            # Prune skip-dirs and hidden dirs IN PLACE so os.walk never descends them.
-            dirnames[:] = [d for d in dirnames
-                           if d not in _ORIENT_SKIP_DIRS and not d.startswith(".")]
+        for dirpath, dirs, found in _project_walk(
+                base_dir, skip=lambda d: d in _ORIENT_SKIP_DIRS or d.startswith(".")):
             if len(Path(dirpath).parts) - base_depth >= _ORIENT_MAX_DEPTH:
-                dirnames[:] = []  # stop descending past the depth cap
-            for fn in sorted(filenames):
+                dirs.clear()  # stop descending past the depth cap
+            for fn in sorted(f.name for f in found):
                 if fn.startswith(".") or fn.startswith("PARTIAL_") or fn in _ORIENT_INFRA_FILES:
                     continue
                 rel = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
@@ -345,7 +378,7 @@ def _build_orientation_summary(base_dir: str) -> str:
             out.append("Docs present: " + ", ".join(docs[:10]))
             for rel in docs[:_ORIENT_DOC_HEADS]:
                 try:
-                    text = (root / rel).read_text(encoding="utf-8", errors="replace")[:_ORIENT_DOC_HEAD_BYTES]
+                    text = _read_project_text(base_dir, rel, _ORIENT_DOC_HEAD_BYTES)
                 except Exception:
                     continue
                 out.append(f"{rel} (head):")
@@ -435,17 +468,14 @@ def _existing_docs(base_dir: str) -> List[str]:
     root = Path(base_dir)
     found: List[str] = []
     try:
-        for entry in sorted(os.listdir(root)):
-            fp = root / entry
-            if _is_readme_name(entry) and fp.is_file() and not fp.is_symlink():
-                found.append(entry)
-        docs_dir = root / "docs"
-        if docs_dir.is_dir() and not docs_dir.is_symlink():
-            for dp, _dn, fns in os.walk(docs_dir):
-                for fn in sorted(fns):
-                    fp = Path(dp) / fn
-                    if fn.lower().endswith(".md") and not fp.is_symlink():
-                        found.append(os.path.relpath(str(fp), root).replace(os.sep, "/"))
+        for here, dirs, files in _project_walk(base_dir):
+            top = Path(here) == Path(os.path.abspath(root))
+            if top:
+                dirs[:] = [d for d in dirs if d.name == "docs"]
+            for f in sorted(files, key=lambda f: f.name):
+                if f.is_file and not f.is_link and (
+                        _is_readme_name(f.name) if top else f.name.lower().endswith(".md")):
+                    found.append(os.path.relpath(f.path, os.path.abspath(root)).replace(os.sep, "/"))
     except Exception:
         pass
     return found
@@ -612,12 +642,8 @@ def _build_file_tree(
     current_name = os.path.basename(current_file or "")
     tree: List[Dict[str, Any]] = []
     try:
-        for entry in sorted(os.listdir(base_dir)):
-            if entry.startswith('.'):
-                continue
-            path = os.path.join(base_dir, entry)
-            if not os.path.isfile(path):
-                continue
+        for item in sorted(_project_files(base_dir), key=lambda f: f.name):
+            entry, path = item.name, item.path
             if entry == current_name:
                 status = "W"
             elif os.path.abspath(path) in created:
@@ -625,8 +651,8 @@ def _build_file_tree(
             else:
                 status = ""
             try:
-                size = os.path.getsize(path)
-            except OSError:
+                size = item.stat().st_size
+            except (OSError, ValueError):
                 size = 0
             tree.append({"name": entry, "size": size, "status": status})
     except Exception:
@@ -858,25 +884,6 @@ def _get_clickable_path(path: str) -> str:
     return file_link(path)
 
 
-def _open_folder(path: str) -> bool:
-    """Open folder in file manager. OS-independent. Returns True if successful."""
-    abs_path = os.path.abspath(path)
-    if not os.path.exists(abs_path):
-        return False
-    
-    try:
-        system = platform.system()
-        if system == "Windows":
-            os.startfile(abs_path)  # Windows (non-blocking)
-        elif system == "Darwin":  # macOS
-            subprocess.Popen(["open", abs_path])  # Non-blocking
-        else:  # Linux
-            subprocess.Popen(["xdg-open", abs_path])  # Non-blocking
-        return True
-    except Exception:
-        return False
-
-
 def _get_open_instructions(files: list, base_dir: str) -> str:
     """Generate instructions on how to open/run the created files. OS-independent."""
     if not files:
@@ -923,33 +930,32 @@ def _get_open_instructions(files: list, base_dir: str) -> str:
 # ═══════════════════════════════════════════════════════════════════════════════
 # Linter Helper
 # ═══════════════════════════════════════════════════════════════════════════════
-def _run_linter_for_files(files: List[str], history: List[Dict], local_tools: Dict[str, Any]):
+def _run_linter_for_files(files: List[str], history: List[Dict], local_tools: Dict[str, Any], *,
+                          scope, role):
     """
-    Run the linter tool for supported file types and record results into history.
-    Supported types: .py, .js/.ts/.tsx/.jsx
+    Run the linter tool for the file types it has something to say about and record results into
+    history. What it does not check (TypeScript, JSX) it answers with the way to the project's
+    own rules; that is said once and not per file. ``scope`` and ``role`` are the run's caller,
+    required: the tool judges by them what it may read, and its text goes to the model.
     """
     linter_tool = local_tools.get("linter") if local_tools else None
     if not linter_tool:
         return
     
-    ext_map = {
-        ".py": "python",
-        ".js": "javascript",
-        ".ts": "javascript",
-        ".tsx": "javascript",
-        ".jsx": "javascript",
-    }
-    
+    checked = {".py", ".js", ".mjs", ".cjs", ".java", ".ts", ".tsx", ".jsx"}
+    said = False
     for f in files:
-        ext = Path(f).suffix.lower()
-        file_type = ext_map.get(ext)
-        if not file_type:
+        if Path(f).suffix.lower() not in checked:
             continue
         try:
-            res = linter_tool.run(path=f, file_type=file_type)
+            res = linter_tool.run(path=f, user_scope_id=scope, user_role=role)
+            if str(res).startswith("[INFO]"):
+                if said:
+                    continue
+                said = True
             history.append({
                 "role": "system",
-                "content": f"Linter result for {os.path.basename(f)} ({file_type}):\n{res}"
+                "content": f"Linter result for {os.path.basename(f)}:\n{res}"
             })
         except Exception as e:
             history.append({
@@ -1903,19 +1909,16 @@ def _pick_main_deliverable(base_dir: str) -> str:
     """
     preferred = ("index.html", "main.py", "app.py", "main.js", "index.js")
     try:
+        files = {f.name: f for f in _project_files(base_dir)}
         for name in preferred:
-            p = os.path.join(base_dir, name)
-            if os.path.isfile(p):
-                return p
+            if name in files:
+                return files[name].path
         candidates = []
-        for entry in os.listdir(base_dir):
-            if entry.startswith('.'):
-                continue
-            p = os.path.join(base_dir, entry)
-            if os.path.isfile(p) and os.path.splitext(entry)[1] in (
+        for name, entry in files.items():
+            if os.path.splitext(name)[1] in (
                 '.html', '.py', '.js', '.ts', '.css', '.java', '.cpp', '.c', '.go', '.rs', '.sh'
             ):
-                candidates.append((os.path.getsize(p), p))
+                candidates.append((entry.stat().st_size, entry.path))
         if candidates:
             return max(candidates)[1]
     except Exception:
@@ -1964,8 +1967,7 @@ def _verify_task_goal(
         return False, "no files written for this task and no deliverable exists yet"
 
     try:
-        with open(main_file, 'r', encoding='utf-8', errors='replace') as f:
-            code_excerpt = f.read(6000)
+        code_excerpt = _read_project_text(base_dir, os.path.basename(main_file), 6000)
         prompt = (
             "You are a strict code verifier. Answer with YES or NO as the first word, "
             "then one short line of evidence.\n\n"
@@ -2014,14 +2016,12 @@ def _project_has_test_infra(base_dir: str) -> bool:
         for name in ("pytest.ini", "setup.cfg", "tox.ini", "conftest.py"):
             if os.path.isfile(os.path.join(base_dir, name)):
                 return True
-        for entry in os.listdir(base_dir):
-            if entry.startswith(("test_", "tests_")) and entry.endswith(".py"):
-                return True
-        pkg = os.path.join(base_dir, "package.json")
-        if os.path.isfile(pkg):
+        names = {f.name for f in _project_files(base_dir)}
+        if any(n.startswith(("test_", "tests_")) and n.endswith(".py") for n in names):
+            return True
+        if "package.json" in names:
             import json as _json
-            with open(pkg, "rb") as f:
-                scripts = (_json.loads(f.read().decode("utf-8", "replace")) or {}).get("scripts", {})
+            scripts = (_json.loads(_read_project_text(base_dir, "package.json")) or {}).get("scripts", {})
             if isinstance(scripts, dict) and scripts.get("test"):
                 return True
     except Exception:
@@ -2098,18 +2098,18 @@ def _sibling_file_note(path: str, base_dir: str, max_entries: int = 4000) -> "Op
         target_real = os.path.realpath(path)
         matches = []
         seen = 0
-        for root, dirs, files in os.walk(base_dir):
-            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("node_modules", "venv", "__pycache__")]
+        for root, dirs, files in _project_walk(
+                base_dir, skip=lambda d: d.startswith(".") or d in ("node_modules", "venv", "__pycache__")):
             depth = os.path.relpath(root, base_dir).count(os.sep)
             if depth >= 3:
-                dirs[:] = []
+                dirs.clear()
             for f in files:
                 seen += 1
                 if seen > max_entries:
                     return None  # huge tree: better silent than slow or partial
-                fs = os.path.splitext(f)[0].lower().replace("-", "").replace("_", "")
-                if fs == stem and os.path.realpath(os.path.join(root, f)) != target_real:
-                    matches.append(os.path.relpath(os.path.join(root, f), base_dir))
+                fs = os.path.splitext(f.name)[0].lower().replace("-", "").replace("_", "")
+                if fs == stem and f.real != target_real:
+                    matches.append(os.path.relpath(f.path, base_dir))
         if not matches:
             return None
         listed = ", ".join(sorted(matches)[:5])
@@ -2210,7 +2210,7 @@ def _active_lint_failure_files(history: "List[Dict]", window: int = 30) -> "List
                 continue
             content = msg.get("content", "") or ""
             failed = "❌ LINTER CHECK FAILED" in content
-            passed = "✅ LINTER CHECK PASSED" in content
+            passed = "✅ LINTER CHECK PASSED" in content or _LINT_NOT_DONE in content
             if not (failed or passed):
                 continue
             m = re.search(r"^File: (.+)$", content, re.M)
@@ -2222,21 +2222,37 @@ def _active_lint_failure_files(history: "List[Dict]", window: int = 30) -> "List
     return sorted(f for f, is_failed in latest.items() if is_failed)
 
 
-def _lint_feedback_message(path: str, local_tools: "Dict[str, Any]") -> "tuple[Optional[Dict], bool]":
+_LINT_NOT_DONE = "LINTER CHECK NOT POSSIBLE"
+
+
+def _lint_feedback_message(path: str, local_tools: "Dict[str, Any]", *, scope, role, base_dir="",
+                           history=()) -> "tuple[Optional[Dict], bool]":
     """(post-tool verdict message, has_errors) for one just-written file.
 
     The immediate-feedback half of the loop-escape for small models: a hidden
     syntax error surfaces ONE reply after the write, not a whole task later.
     Shared by the write_file handler and the edit_file lane so both produce
     the same verdict markers the task_done gate greps. (None, False) when no
-    linter is registered or the type has no linter."""
+    linter is registered or the type has no linter; only when an earlier version of the file
+    failed (``history``) a message takes that verdict back, or it would block task_done over
+    text that is gone. ``scope`` and ``role`` are the run's caller, required: the linter's text
+    goes to the model, so it reads what that caller may read. The messages name the file as it
+    lies in ``base_dir``: a verdict about ``examples/app.js`` says nothing about ``src/app.js``."""
+    shown = os.path.basename(path)
     try:
+        if base_dir:
+            shown = os.path.relpath(os.path.join(base_dir, path), base_dir).replace(os.sep, "/")
         linter_tool = (local_tools or {}).get("linter")
         if not linter_tool:
             return None, False
-        lint_result = linter_tool.run(path=path)
-        if lint_result and lint_result.startswith("[INFO]"):
-            return None, False  # unsupported type: no verdict, no noise
+        lint_result = linter_tool.run(path=path, user_scope_id=scope, user_role=role)
+        if lint_result and lint_result.startswith(("[INFO]", "[ERROR]")):
+            # Not checked (a type it does not judge, no program for it, a check that did not
+            # finish): no verdict. A FAILED here would block task_done over code nobody judged.
+            if shown in _active_lint_failure_files(list(history)):
+                return {"role": "system", "content": (
+                    f"{_LINT_NOT_DONE}\nFile: {shown}\n{lint_result}")}, False
+            return None, False
         has_errors = bool(lint_result) and not lint_result.startswith("✓")
         if has_errors:
             return {
@@ -2245,7 +2261,7 @@ def _lint_feedback_message(path: str, local_tools: "Dict[str, Any]") -> "tuple[O
                     f"╔═══════════════════════════════════════════════════════╗\n"
                     f"║  ❌ LINTER CHECK FAILED                                ║\n"
                     f"╚═══════════════════════════════════════════════════════╝\n\n"
-                    f"File: {os.path.basename(path)}\n"
+                    f"File: {shown}\n"
                     f"Status: FAIL - Code has linter errors\n\n"
                     f"**Errors found:**\n{lint_result}\n\n"
                     f"**ACTION REQUIRED:**\n"
@@ -2255,12 +2271,14 @@ def _lint_feedback_message(path: str, local_tools: "Dict[str, Any]") -> "tuple[O
                     f"🚨 Files with linter errors will cause issues!"
                 ),
             }, True
+        # What was judged, in the linter's words: a syntax check is no more than that.
+        verdict = (lint_result or "").partition("\n")[0].partition(": ")[2] or "No linter errors"
         return {
             "role": "system",
             "content": (
                 f"✅ LINTER CHECK PASSED\n"
-                f"File: {os.path.basename(path)}\n"
-                f"Status: PASS - No linter errors\n"
+                f"File: {shown}\n"
+                f"Status: PASS - {verdict}\n"
             ),
         }, False
     except Exception:
@@ -3722,7 +3740,7 @@ Thumbs.db
             existing_text = ""
             if not create_mode:
                 try:
-                    existing_text = (Path(base_dir) / target).read_text(encoding="utf-8", errors="replace")
+                    existing_text = _read_project_text(base_dir, target)
                 except Exception:
                     existing_text = ""
 
@@ -3730,7 +3748,7 @@ Thumbs.db
             snippets = []
             for f in code_files[:8]:
                 try:
-                    txt = (Path(base_dir) / f).read_text(encoding="utf-8", errors="replace")[:1500]
+                    txt = _read_project_text(base_dir, f, 1500)
                     snippets.append(f"### {f}\n{txt}")
                 except Exception:
                     pass
@@ -4238,10 +4256,7 @@ Thumbs.db
         # Snapshot of visible files at run start — lets the WebUI file tree
         # distinguish files added (A) vs modified (M) during this run.
         try:
-            _initial_file_names = {
-                _e for _e in os.listdir(base_dir)
-                if not _e.startswith('.') and os.path.isfile(os.path.join(base_dir, _e))
-            }
+            _initial_file_names = {_f.name for _f in _project_files(base_dir)}
         except Exception:
             _initial_file_names = set()
         
@@ -4379,12 +4394,9 @@ Thumbs.db
         )
         _existing_code_files = []
         try:
-            for _entry in os.listdir(base_dir):
-                if _entry.startswith('.'):
-                    continue
-                _p = os.path.join(base_dir, _entry)
-                if os.path.isfile(_p) and os.path.splitext(_entry)[1].lower() in _existing_code_exts:
-                    _existing_code_files.append(_entry)
+            _existing_code_files = [
+                _f.name for _f in _project_files(base_dir)
+                if os.path.splitext(_f.name)[1].lower() in _existing_code_exts]
         except Exception:
             pass
 
@@ -5067,16 +5079,10 @@ The following files were already created from a template:
 
                 _existing_project_files = []
                 try:
-                    if os.path.isdir(base_dir):
-                        for _fname in sorted(os.listdir(base_dir)):
-                            _fpath = os.path.join(base_dir, _fname)
-                            # Skip hidden dirs (.git, .vaf), hidden files, infra files, PARTIAL_ backups
-                            if _fname.startswith('.') or _fname.startswith('PARTIAL_'):
-                                continue
-                            if _fname in _INFRA_FILES:
-                                continue
-                            if os.path.isfile(_fpath):
-                                _existing_project_files.append(_fname)
+                    # Without hidden files (_project_files), infra files and PARTIAL_ backups
+                    _existing_project_files = sorted(
+                        _f.name for _f in _project_files(base_dir)
+                        if not _f.name.startswith('PARTIAL_') and _f.name not in _INFRA_FILES)
                 except Exception:
                     pass
                 _existing_note = ""
@@ -9903,7 +9909,8 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                             summary = fn_args.get("summary", "done")
                             task_mgr.complete_current_task(summary)
                             # Run linter for files of this task (if supported types)
-                            _run_linter_for_files(files_for_current_task or files_created, history, self.local_tools)
+                            _run_linter_for_files(files_for_current_task or files_created, history, self.local_tools,
+                                                  scope=caller_scope, role=caller_role)
                             next_task = task_mgr.get_current_task()
 
                             tui.append_stream(f"Completed: {current[:40] if current else 'task'}")
@@ -9978,7 +9985,8 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                 break  # Exit loop immediately - all tasks completed
 
                             task_mgr.complete_current_task(summary)
-                            _run_linter_for_files(files_for_current_task, history, self.local_tools)
+                            _run_linter_for_files(files_for_current_task, history, self.local_tools,
+                                                  scope=caller_scope, role=caller_role)
                             next_task = task_mgr.get_current_task()
                             
                             tui.append_stream(f"✅ Completed: {current[:40] if current else 'task'}")
@@ -10766,14 +10774,16 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                 try:
                                     if self.local_tools.get("linter"):
                                         tui.set_action("🔍 Linting...")
-                                    _lmsg, _lfail = _lint_feedback_message(path, self.local_tools)
+                                    _lmsg, _lfail = _lint_feedback_message(
+                                        path, self.local_tools, scope=caller_scope, role=caller_role,
+                                        base_dir=base_dir, history=current_state.history)
                                     if _lmsg is not None:
                                         _post_tool_messages.append(_lmsg)
                                         if _lfail:
                                             tui.append_stream(f"❌ LINTER FAIL: {os.path.basename(path)} has errors!")
                                             _guard_event("note", "lint failed after write",
                                                          os.path.basename(path)[:60])
-                                        else:
+                                        elif _LINT_NOT_DONE not in _lmsg["content"]:
                                             tui.append_stream(f"✅ LINTER PASS: {os.path.basename(path)}")
                                 except Exception as lint_error:
                                     # Don't fail the write_file if linter fails
@@ -10906,14 +10916,15 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                             if fn_name == "edit_file" and _gpath:
                                 _lmsg, _lfail = _lint_feedback_message(
                                     _gpath if os.path.isabs(_gpath) else os.path.join(base_dir, _gpath),
-                                    self.local_tools)
+                                    self.local_tools, scope=caller_scope, role=caller_role,
+                                    base_dir=base_dir, history=current_state.history)
                                 if _lmsg is not None:
                                     _post_tool_messages.append(_lmsg)
                                     if _lfail:
                                         tui.append_stream(f"❌ LINTER FAIL: {os.path.basename(_gpath)} has errors!")
                                         _guard_event("note", "lint failed after write",
                                                      os.path.basename(_gpath)[:60])
-                                    else:
+                                    elif _LINT_NOT_DONE not in _lmsg["content"]:
                                         tui.append_stream(f"✅ LINTER PASS: {os.path.basename(_gpath)}")
                     elif fn_name == "read_file":
                         if _gpath and not _gfailed:
@@ -11137,7 +11148,7 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
             open_instructions = _get_open_instructions(files_created, base_dir)
             
             # Try to open the folder automatically
-            folder_opened = _open_folder(base_dir)
+            folder_opened = Platform.open_path(base_dir)
             folder_status = "✅ Folder opened in file manager" if folder_opened else "📂 Folder ready"
             
             # Check for unchanged placeholders
@@ -11193,7 +11204,7 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
         else:
             # Even if no files were created, show the directory
             dir_link = _get_clickable_path(base_dir)
-            folder_opened = _open_folder(base_dir)
+            folder_opened = Platform.open_path(base_dir)
             folder_status = "✅ Folder opened in file manager" if folder_opened else "📂 Folder ready"
             
             return _stopped_outcome(_loop_stop_report, (

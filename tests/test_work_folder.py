@@ -265,7 +265,8 @@ def test_environment_copy_uses_the_judged_path(folders, monkeypatch):
     seen = []
 
     class Manager:
-        def copy_in(self, scope, env_id, host_path, dest):
+        def copy_in(self, scope, env_id, host_path, dest, *, walk):
+            assert walk.root == host_path
             seen.append(host_path)
             return dest
 

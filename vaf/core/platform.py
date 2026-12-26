@@ -320,35 +320,49 @@ class Platform:
                 return False
 
     @staticmethod
-    def open_path(path: Path) -> bool:
-        """
-        Open a file or folder with the OS default handler.
-        - Folders: file explorer
-        - Files: default associated app (HTML opens in browser)
-        """
+    def open_path(path) -> bool:
+        """Show a folder in the system's file manager, or the folder a file lies in. Nothing is
+        ever started: what is shown may have been written by a model, and "open" means
+        something else for each system and name.
+
+        - macOS: ``open`` starts a folder that is an application or another package (``x.app``,
+          ``x.workflow``), whatever is in it. ``open -R`` selects the entry in the Finder and
+          starts nothing, for every name.
+        - Windows: the default action of a file runs it for ``.bat``, ``.js``, ``.lnk`` and
+          more, so only folders are handed over, with a separator at the end: without it Windows
+          may take ``demo`` for the ``demo.bat`` beside it.
+        - Linux: ``xdg-open`` hands a folder to the file manager. A file would go to whatever
+          is registered for it, which some desktops let run (``.desktop``), so it is not handed
+          over either.
+
+        False when there is nothing at the path or no file manager to show it. Not the web
+        browser instead: a text browser would take over the terminal VAF runs in."""
         try:
-            p = Path(path).expanduser()
+            p = Path(path).expanduser().absolute()
             if not p.exists():
                 return False
 
-            if Platform.is_windows():
-                # os.startfile is the most reliable on Windows
-                os.startfile(str(p))  # type: ignore[attr-defined]
-                return True
-
-            # macOS/Linux: use open/xdg-open if available, else fall back to webbrowser
             import subprocess
 
-            if Platform.is_macos() and Platform.which("open"):
-                subprocess.Popen(["open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if Platform.is_macos():
+                if not Platform.which("open"):
+                    return False
+                subprocess.Popen(["open", "-R", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+
+            if not p.is_dir():
+                p = p.parent
+
+            if Platform.is_windows():
+                # os.startfile is the most reliable on Windows
+                os.startfile(os.path.join(str(p), ""))  # type: ignore[attr-defined]
                 return True
 
             if Platform.is_linux() and Platform.which("xdg-open"):
                 subprocess.Popen(["xdg-open", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return True
 
-            # Fallback: try browser (works for file:// on many platforms)
-            return bool(webbrowser.open(str(p.as_uri())))
+            return False
         except Exception:
             return False
     

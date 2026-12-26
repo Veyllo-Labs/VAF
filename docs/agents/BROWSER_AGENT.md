@@ -1235,7 +1235,8 @@ browser-use's `upload_file` action) can only see the CONTAINER filesystem, so
 (`VAF_Projects/<uid8>/`) is mirrored one-way into `/home/browser/Workspace` - at lease
 start, on every janitor tick (signature-gated: an unchanged workspace costs a
 directory walk and nothing else, so a file the agent just produced becomes uploadable
-within seconds), and at an agent run's start. Hidden files stay out, single files over
+within seconds), and at an agent run's start. The mirror holds what the account's file tools
+would read (`walk_allowed`), a link's target included. Hidden files stay out, single files over
 64 MB stay out, and the mirror stops at 512 MB total - it is a convenience, not a
 backup, and the host always wins.
 

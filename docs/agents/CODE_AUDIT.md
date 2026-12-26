@@ -284,7 +284,7 @@ the next run.
 
 ## Named boundaries
 
-- **No JavaScript tooling** (eslint, tsc): their configuration files are programs, and a
+- **No JavaScript tooling** (eslint, tsc), as in the coder's `linter`: their configuration files are programs, and a
   repository's own config would run code on the host. A hosted reviewer was taken over
   exactly that way, through a repository's linter configuration. ruff's configuration is data,
   and is not loaded anyway (`--isolated`).

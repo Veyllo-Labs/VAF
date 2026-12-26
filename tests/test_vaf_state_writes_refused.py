@@ -301,8 +301,12 @@ READ_ONLY_CALLERS = {
     ("vaf/tools/filesystem.py", "ListFilesTool.run", "True"): "lists",
     ("vaf/tools/filesystem.py", "ReadFileTool._read", "True"): "reads",
     ("vaf/tools/filesystem.py", "TreeTool.run", "True"): "lists",
+    ("vaf/tools/filesystem.py", "_read_refusal", "True"): "judges each entry of a walk",
+    ("vaf/tools/filesystem.py", "walk_allowed", "True"): "judges the folder a walk starts in",
     ("vaf/tools/filesystem.py", "is_safe_path", "read_only"): "the symlink recheck forwards it",
     ("vaf/tools/learn_document.py", "LearnDocumentTool.run", "True"): "indexes a document",
+    ("vaf/tools/librarian.py", "LibrarianTool._callers_map", "True"):
+        "which of the machine's folders this caller may list",
     ("vaf/tools/librarian.py", "LibrarianTool._count_files", "True"): "counts",
     ("vaf/tools/librarian.py", "LibrarianTool._find_files", "True"): "finds",
     ("vaf/tools/librarian.py", "LibrarianTool._list_files", "True"): "lists",

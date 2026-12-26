@@ -5,11 +5,12 @@
 VAF Code Search Tool - Semantic code search
 Search through codebase with intelligent pattern matching
 """
-import os
+import io
 import re
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, List, Tuple
 
+from vaf.core.path_jail import JudgedEntry, PathEscape
 from vaf.core.work_folder import declared_work_folder
 from vaf.tools.base import BaseTool
 
@@ -144,9 +145,11 @@ Examples:
             return f"Error: Path not found: {search_path}"
         
         # Get files
-        files = self._get_files(search_path)
+        files, left_out = self._get_files(search_path)
+        from vaf.tools.filesystem import left_out_note
+        note = left_out_note(left_out, "searched")
         if not files:
-            return "No matching files found in the directory"
+            return "No matching files found in the directory" + (f"\n{note}" if note else "")
         
         # Execute search
         if search_type == "regex":
@@ -158,11 +161,13 @@ Examples:
         
         # Format output
         if not results:
-            return f"No results found for: {query}"
+            return f"No results found for: {query}" + (f"\n{note}" if note else "")
         
         output = [f"Search: '{query}' ({search_type})"]
         output.append(f"Files searched: {len(files)}")
         output.append(f"Results: {len(results)}")
+        if note:
+            output.append(note)
         output.append("=" * 50)
         
         for i, match in enumerate(results, 1):
@@ -175,49 +180,53 @@ Examples:
         
         return "\n".join(output)
     
-    def _get_files(self, path: Path) -> List[Path]:
-        """Get all code files."""
-        files = []
-        
-        if path.is_file():
-            if path.suffix in ALL_CODE_EXTENSIONS:
-                return [path]
-            return []
-        
-        for item in path.rglob("*"):
-            if item.is_file():
-                # Skip excluded directories
-                skip = False
-                for parent in item.parents:
-                    if parent.name in SKIP_DIRS or parent.name.startswith("."):
-                        skip = True
-                        break
-                
-                if skip:
-                    continue
-                
-                if item.suffix in ALL_CODE_EXTENSIONS:
-                    files.append(item)
-        
-        return files
+    def _get_files(self, path: Path) -> Tuple[List[JudgedEntry], int]:
+        """The code files `path` names or holds, each judged like a direct read of it, and how
+        many entries that left out."""
+        from vaf.tools.filesystem import walk_allowed
+        below, inside = {}, {}
+        try:
+            walk = walk_allowed(
+                str(path),
+                # Above the start nothing is skipped: whoever names a folder wants it searched.
+                skip=lambda name: name in SKIP_DIRS or name.startswith("."),
+                wanted=lambda name: Path(name).suffix in ALL_CODE_EXTENSIONS)
+            for here, dirs, found in walk:
+                below[here] = [d.path for d in dirs]
+                inside[here] = [entry for entry in found if entry.is_file]
+        except PathEscape:              # refused since run() asked
+            return [], 0
+        # A search stops at max_results, so the order decides what it shows. This is the one of
+        # Path.rglob: a folder's subfolders one after the other, then into the last of them.
+        todo = list(below)[:1]
+        files = [entry for here in todo for entry in inside[here]]
+        while todo:
+            for folder in below.get(todo.pop(), ()):
+                files.extend(inside.get(folder, ()))
+                todo.append(folder)
+        return files, walk.left_out
+
+    @staticmethod
+    def _lines(entry: JudgedEntry) -> List[str]:
+        with io.TextIOWrapper(entry.open(), encoding='utf-8', errors='ignore') as f:
+            return f.readlines()
     
-    def _search_text(self, query: str, files: List[Path], context_lines: int, max_results: int) -> List[Dict]:
+    def _search_text(self, query: str, files: List[JudgedEntry], context_lines: int, max_results: int) -> List[Dict]:
         """Simple text search."""
         results = []
         query_lower = query.lower()
         
-        for filepath in files:
+        for entry in files:
             if len(results) >= max_results:
                 break
             
             try:
-                with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                    lines = f.readlines()
+                lines = self._lines(entry)
                 
                 for i, line in enumerate(lines):
                     if query_lower in line.lower():
                         results.append({
-                            "file": str(filepath),
+                            "file": entry.path,
                             "line": i + 1,
                             "match": line.strip(),
                         })
@@ -229,7 +238,7 @@ Examples:
         
         return results
     
-    def _search_regex(self, pattern: str, files: List[Path], context_lines: int, max_results: int) -> List[Dict]:
+    def _search_regex(self, pattern: str, files: List[JudgedEntry], context_lines: int, max_results: int) -> List[Dict]:
         """Regex search."""
         results = []
         
@@ -238,18 +247,17 @@ Examples:
         except re.error as e:
             return [{"file": "error", "line": 0, "match": f"Invalid regex: {e}"}]
         
-        for filepath in files:
+        for entry in files:
             if len(results) >= max_results:
                 break
             
             try:
-                with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                    lines = f.readlines()
+                lines = self._lines(entry)
                 
                 for i, line in enumerate(lines):
                     if regex.search(line):
                         results.append({
-                            "file": str(filepath),
+                            "file": entry.path,
                             "line": i + 1,
                             "match": line.strip(),
                         })
@@ -261,16 +269,16 @@ Examples:
         
         return results
     
-    def _search_symbol(self, query: str, files: List[Path], context_lines: int, max_results: int) -> List[Dict]:
+    def _search_symbol(self, query: str, files: List[JudgedEntry], context_lines: int, max_results: int) -> List[Dict]:
         """Search for symbol definitions."""
         results = []
         query_lower = query.lower()
         
-        for filepath in files:
+        for entry in files:
             if len(results) >= max_results:
                 break
             
-            suffix = filepath.suffix
+            suffix = Path(entry.name).suffix
             patterns = SYMBOL_PATTERNS.get(suffix, [
                 rf"def\s+{re.escape(query)}",
                 rf"class\s+{re.escape(query)}",
@@ -278,8 +286,7 @@ Examples:
             ])
             
             try:
-                with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
-                    lines = f.readlines()
+                lines = self._lines(entry)
                 
                 for i, line in enumerate(lines):
                     for pattern in patterns:
@@ -288,7 +295,7 @@ Examples:
                             symbol = match.group(1) if match.groups() else match.group(0)
                             if query_lower in symbol.lower():
                                 results.append({
-                                    "file": str(filepath),
+                                    "file": entry.path,
                                     "line": i + 1,
                                     "symbol": symbol,
                                     "match": line.strip(),

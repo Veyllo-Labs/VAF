@@ -319,6 +319,9 @@ class FtpTool(BaseTool):
                 if local.is_dir():
                     lines.append(f"Uploaded the folder {local} into {remote} "
                                  f"({result['files']} files, {result['bytes']} bytes).")
+                    if result.get("left_out"):
+                        from vaf.tools.filesystem import left_out_note
+                        lines.append(left_out_note(result["left_out"], "uploaded"))
                 else:
                     lines.append(f"Uploaded {local} to {remote} ({result['bytes']} bytes).")
             elif action == "download":

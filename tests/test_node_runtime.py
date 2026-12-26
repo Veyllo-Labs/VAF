@@ -42,9 +42,8 @@ def test_a_portable_node_is_found_without_it_on_path(tmp_path, monkeypatch):
 
 
 def test_finding_it_leaves_this_process_path_alone(tmp_path, monkeypatch):
-    """Everything this process starts afterwards would see the portable Node, the linter too,
-    which stays on PATH alone on purpose (_PATH_ONLY): after the web UI had started, it found
-    the portable npx. MUTATION: put the folder on os.environ["PATH"] in find() - red."""
+    """Everything this process starts afterwards would see the portable Node.
+    MUTATION: put the folder on os.environ["PATH"] in find() - red."""
     folder, _ = _portable(tmp_path, monkeypatch)
     before = os.environ["PATH"]
     assert node_runtime.find("npm")
@@ -133,27 +132,14 @@ def test_the_folders_are_the_ones_the_installers_write():
 
 
 _BARE_LOOKUP = re.compile(r"""(?:shutil|Platform)\.which\(\s*["'](?:node|npm|npx)["']""")
-# Files that look Node up on PATH alone on purpose, with the reason.
-_PATH_ONLY = {
-    "vaf/tools/linter.py": "npx --yes eslint fetches and runs a package with the whole "
-                           "environment; the portable Node would hand that to servers",
-}
-
-
-def test_the_path_only_list_has_no_dead_entries():
-    for rel in _PATH_ONLY:
-        assert _BARE_LOOKUP.search((ROOT / rel).read_text(encoding="utf-8")), rel
-
 
 def test_no_lookup_of_node_skips_the_portable_install():
     """Five lookups in four files looked Node up on PATH alone (the web UI, the WhatsApp
     bridge and its QR login, `vaf update`); one knew the portable install, on Windows only.
-    The linter stays on PATH by decision (_PATH_ONLY says why).
     MUTATION: put `Platform.which("npm")` into the frontend manager - red."""
     hits = []
     for path in (ROOT / "vaf").rglob("*.py"):
-        rel = path.relative_to(ROOT).as_posix()
-        if path.name == "node_runtime.py" or rel in _PATH_ONLY:
+        if path.name == "node_runtime.py":
             continue
         for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if _BARE_LOOKUP.search(line):

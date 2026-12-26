@@ -1510,7 +1510,7 @@ def test_mirror_relatives_are_posix_even_on_a_windows_host(monkeypatch, tmp_path
                         lambda full, base: real_relpath(full, base).replace("/", "\\"))
     monkeypatch.setattr(bi.os, "sep", "\\", raising=False)
     files = bi._eligible_workspace_files(root)
-    rels = [rel for rel, _s, _m in files]
+    rels = [rel for rel, *_ in files]
     assert rels == ["sub/notes.txt"], rels
 
 

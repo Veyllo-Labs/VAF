@@ -41,7 +41,7 @@ from vaf.core.log_helper import append_domain_log, get_dated_log_path, is_debug_
 from pathlib import Path
 from vaf import (PathEscape, WriteRefused, contained_path, describe_error, open_for_write,
                  safe_entry_name)
-from vaf.core.path_jail import FolderMoved
+from vaf.core.path_jail import FolderMoved, JudgedWalk, open_for_read
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
 from typing import Any, Dict, NamedTuple, Optional, List
@@ -3759,6 +3759,28 @@ def _resolve_workspace_subdir(root: str, subpath: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid subpath")
 
 
+def _workspace_walk(folder, root=None):
+    """`JudgedWalk` over ``folder`` for a list of the workspace ``root`` (default: ``folder``):
+    what leads out of it is not there, neither its size nor its date nor how much it holds. The
+    question `contained_path` asks before anything there is opened."""
+    root = Path(root or folder).resolve()
+
+    def _outside(path):
+        real = Path(path).resolve()
+        return "" if real == root or real.is_relative_to(root) else "outside the workspace"
+
+    return JudgedWalk(folder, _outside, clear=lambda _folder: True, plain=lambda _name: True,
+                      stats=True)
+
+
+def _workspace_entries(folder, root=None):
+    """``(dirs, files)`` directly in ``folder``, hidden ones left out (`_workspace_walk`)."""
+    for _here, dirs, files in _workspace_walk(folder, root):
+        return ([d for d in dirs if not d.name.startswith(".")],
+                [f for f in files if f.is_file and not f.name.startswith(".")])
+    return [], []
+
+
 @router.get("/api/session/workspace")
 async def get_session_workspace(
     request: Request,
@@ -3793,23 +3815,20 @@ async def get_session_workspace(
     dirs, files = [], []
     try:
         from datetime import datetime as _dt2
-        for entry in sorted(os.listdir(target)):
-            if entry.startswith('.'):
-                continue
-            fp = os.path.join(target, entry)
-            if os.path.isdir(fp):
-                try:
-                    items = len([e for e in os.listdir(fp) if not e.startswith('.')])
-                except Exception:
-                    items = 0
-                dirs.append({"name": entry, "items": items})
-            elif os.path.isfile(fp):
-                st = os.stat(fp)
-                files.append({
-                    "name": entry,
-                    "size": st.st_size,
-                    "modified": _dt2.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
-                })
+        found_dirs, found_files = _workspace_entries(target, root)
+        for entry in sorted(found_dirs, key=lambda e: e.name):
+            try:
+                items = sum(map(len, _workspace_entries(entry.real, root)))
+            except Exception:
+                items = 0
+            dirs.append({"name": entry.name, "items": items})
+        for entry in sorted(found_files, key=lambda e: e.name):
+            st = entry.stat()
+            files.append({
+                "name": entry.name,
+                "size": st.st_size,
+                "modified": _dt2.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+            })
     except Exception:
         pass
     rel = os.path.relpath(target, root)
@@ -4097,6 +4116,8 @@ async def list_my_workspaces(request: Request):
         for child in sorted(root.iterdir()):
             if not child.is_dir() or child.name.startswith('.'):
                 continue
+            if not child.resolve().is_relative_to(root.resolve()):
+                continue                    # a link out of this account's own folder
             sid = child.name
             live_sess = live.get(sid)
             live_title = (live_sess or {}).get("name") if live_sess else None
@@ -4104,13 +4125,9 @@ async def list_my_workspaces(request: Request):
             updated = ""
             try:
                 latest = 0.0
-                for e in os.scandir(child):
-                    if e.name.startswith('.'):
-                        continue
-                    if e.is_dir():
-                        dcount += 1
-                    elif e.is_file():
-                        fcount += 1
+                found_dirs, found_files = _workspace_entries(child, root)
+                dcount, fcount = len(found_dirs), len(found_files)
+                for e in found_dirs + found_files:
                     try:
                         latest = max(latest, e.stat().st_mtime)
                     except Exception:
@@ -4236,15 +4253,15 @@ def _search_one_workspace(child, q: str, per_ws_hits: int = 5, max_files: int = 
                 # cannot read - so a hardlink can only surface content the owner could
                 # read directly anyway; it is not a cross-user escape.
                 try:
-                    if os.path.islink(fp):
-                        real = os.path.realpath(fp)
-                        if real != root_real and not real.startswith(_root_prefix):
-                            continue  # escapes the workspace - name-only, no content leak
+                    real = os.path.realpath(fp)
+                    if not real.startswith(_root_prefix):
+                        continue  # escapes the workspace - name-only, no content leak
                     if budget is not None:
                         budget.files -= 1
-                    if os.path.getsize(fp) > max_bytes:
-                        continue
-                    with open(fp, "rb") as f:
+                    # The path just judged and no other: a link swapped in since is refused.
+                    with open_for_read(real, expect_folder=os.path.dirname(real)) as f:
+                        if os.fstat(f.fileno()).st_size > max_bytes:
+                            continue
                         raw = f.read(max_bytes)
                     if b"\0" in raw[:8192]:
                         continue  # binary: name-only matching
@@ -4257,7 +4274,7 @@ def _search_one_workspace(child, q: str, per_ws_hits: int = 5, max_files: int = 
                     hits.append({"path": rel, "kind": "content", "snippet": snippet[:140]})
                     if len(hits) >= per_ws_hits:
                         return {"files": hits, "truncated": True}
-                except OSError:
+                except (OSError, PathEscape):
                     continue
             if budget is not None:
                 budget.entries -= (len(dirnames) + len(filenames))
@@ -11229,15 +11246,15 @@ async def a2a_workspace_list(room_id: str, request: Request,
     def _list():
         _room, workspace = _a2a_workspace_for_seat(room_id, seat, request)
         rows = []
-        for path in sorted(workspace.rglob("*")):
-            if not path.is_file():
+        # What the fetch refuses is not listed either.
+        for rel, entry in _workspace_walk(Path(workspace).resolve()).tree(links=True):
+            if not entry.is_file:
                 continue
             # POSIX on the wire, whatever this host's OS: the listed path is
             # what a remote client hands back to fetch, and a Windows host
             # would otherwise list `sub\a.bin` for a file pushed as `sub/a.bin`.
-            rows.append({"path": path.relative_to(workspace).as_posix(),
-                         "size": path.stat().st_size,
-                         "mtime": path.stat().st_mtime})
+            rows.append({"path": rel, "size": entry.stat().st_size,
+                         "mtime": entry.stat().st_mtime})
             if len(rows) >= _A2A_WORKSPACE_LIST_CAP:
                 break
         return {"room": room_id, "files": rows,

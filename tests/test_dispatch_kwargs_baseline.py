@@ -235,8 +235,9 @@ KWARGS_BASELINE = {
     "research_agent":            ("chat", []),
     "restore_automation":        ("chat", ["user_role", "user_scope_id"]),
     # +user_scope_id: the run goes into the CALLER's own scratch environment, not one
-    # container shared by every account.
-    "run_tests":                 ("chat", ["user_scope_id"]),
+    # container shared by every account. +user_role: what is copied there is judged by the
+    # caller's file jail, and an admin account has none.
+    "run_tests":                 ("chat", ["user_role", "user_scope_id"]),
     # The sandbox environment tools act as the caller in the caller's own environments;
     # session_id ties a background process to the chat it wakes.
     "sandbox_exec":              ("chat", ["session_id", "user_role", "user_scope_id", "username"]),

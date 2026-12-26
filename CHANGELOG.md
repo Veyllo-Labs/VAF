@@ -85,6 +85,14 @@ For everybody who runs VAF:
 - **An account's folder and a chat's folder have to be ordinary folders.** Affected: whoever
   replaced one of them below `VAF_Projects`, or a folder VAF makes in it, with a link. VAF saves
   nothing there. Make it an ordinary folder again; `VAF_Projects` itself may be a link.
+- **A folder the agent uploads or copies leaves out what its file tools do not open.** That is
+  every entry named `.env`, `node_modules`, `.git`, `.ssh` or `id_rsa`, and VAF's own data, and
+  the answer says how many entries were left out. Affected: whoever lets the agent upload a folder
+  over SSH or FTP, run a project's tests or copy a folder into a sandbox environment, and needs
+  such a file there. Put a `.env` on the server yourself and install the packages there; let a
+  test make the settings it needs. A single `.env` was never uploaded and still is not: the answer
+  is "Access denied: .env". Files with a longer name, such as `.env.production`, go along as
+  before.
 
 For programs of your own that talk to VAF's server:
 
@@ -484,6 +492,13 @@ For applications built on VAF's library:
 
 ### Fixed
 
+- The linter works with current versions of ruff again, uses the project's own ruff settings also
+  for a single file or a subfolder, and leaves no cache or class files in the project. A correct
+  JavaScript file no longer counts as faulty, which kept the coding agent from finishing a task.
+- Links that lead in a circle no longer hold up a file tool.
+- The librarian's overview counts a linked folder as a folder and no longer counts what is in it.
+- The code search finds files in a project that lies below a hidden folder or one named like a
+  build folder.
 - On a Mac the coder works in the folder or on the file a task names below `/Users` or on another
   disk (`/Volumes`). Before, it did not see such a path and started a new project, or took only
   the end of a path that has a folder named `tmp` or `home` in it.
@@ -907,6 +922,21 @@ For applications built on VAF's library:
 - Error messages and logs of the memory and account database, the `memory_db_echo` log
   included, no longer show the parameters of a query; a failed password reset could print the
   new password's hash.
+- Every tool that searches, lists, copies or sends a folder now judges each file in it by the same
+  rule as a direct read of that file, and never follows a link to a place the account may not
+  read. This holds for the code search, the linter, the file and folder listings, the librarian,
+  the copies into a sandbox and into the browser, the folder uploads over SSH and FTP, the
+  workspace window, and what the coding agent reads of a project before it plans. The answers say
+  how many entries were left out; what that changes for uploads and test runs is under "Breaking
+  changes". For applications built on VAF: `vaf.walk_allowed` is this walk for a tool of your own,
+  and `copy_in(..., walk=)` of a sandbox environment takes it. Restart a running VAF.
+- VAF only shows the folder of a finished project or document in the file manager and never starts
+  what is in it. On a Mac the Finder now opens with the folder selected.
+- The linter of the coding agent starts nothing that a project brings along and downloads nothing.
+  It checks Python with ruff, the syntax of JavaScript with Node.js and Java with javac, on a copy
+  of the files and without VAF's environment. Of a project's ruff settings it uses the rules and
+  how they judge, not a file they extend, and it says so. ESLint and the TypeScript compiler run
+  in the sandbox, where the agent starts them with `run_tests`.
 - The agent does not write into the folder of your own web interface while it is set
   (`vaf server ui set`), as it never writes into VAF's own folder: its pages run with the sign-in
   of whoever opens them. This holds for the file tools, the coder, git and notes tools, the

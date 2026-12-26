@@ -80,6 +80,7 @@ from pathlib import Path
 import pytest
 
 import vaf.core.browser_render as br
+from platform_gaps import NEEDS_CDP_CLIENT
 
 _REPO = Path(__file__).resolve().parents[1]
 _PAGE = "file:///home/browser/Workspace/p/index.html"
@@ -212,6 +213,7 @@ def _commit(url, loader, frame="T1", parent=None, fragment=None, unreachable=Non
 
 @pytest.fixture
 def cdp(monkeypatch):
+    # Every test that takes this fixture carries NEEDS_CDP_CLIENT.
     import cdp_use.client as cc
 
     import vaf.core.browser_interactive as bi
@@ -267,6 +269,7 @@ def _manager(monkeypatch, busy=False):
     monkeypatch.setattr(bp, "get_browser_pool", lambda: _NoPool())
 
 
+@NEEDS_CDP_CLIENT
 def test_every_answer_carries_remote_requests(monkeypatch, cdp):
     import vaf.core.session as sess
     monkeypatch.setattr(sess, "get_user_projects_root", lambda scope: None)
@@ -295,6 +298,7 @@ def test_every_answer_carries_remote_requests(monkeypatch, cdp):
 
 # ── criterion 2: a file page ─────────────────────────────────────────────────
 
+@NEEDS_CDP_CLIENT
 def test_a_file_page_reports_what_it_loads_from_other_hosts(cdp):
     events = [
         _req(_PAGE, "Document"),
@@ -328,6 +332,7 @@ def test_a_file_page_reports_what_it_loads_from_other_hosts(cdp):
 
 # ── criterion 3: same host on any port, and a redirect moves the page ────────
 
+@NEEDS_CDP_CLIENT
 def test_same_host_any_port_is_own_and_a_redirect_moves_the_page(cdp):
     start = "http://host.docker.internal:3000/"
     events = [
@@ -345,6 +350,7 @@ def test_same_host_any_port_is_own_and_a_redirect_moves_the_page(cdp):
     assert out["url"] == "https://www.site.example/"
 
 
+@NEEDS_CDP_CLIENT
 def test_a_committed_script_navigation_moves_the_page(cdp):
     start = "http://host.docker.internal:3000/nav.html"
     events = [
@@ -358,6 +364,7 @@ def test_a_committed_script_navigation_moves_the_page(cdp):
     assert out["url"] == "https://far.x.example/index.html"
 
 
+@NEEDS_CDP_CLIENT
 def test_a_navigation_that_never_commits_leaves_the_page_where_it_was(cdp):
     start = "https://shop.x.example/s204.html"
     events = [
@@ -377,6 +384,7 @@ def test_a_navigation_that_never_commits_leaves_the_page_where_it_was(cdp):
     assert out["url"] == start
 
 
+@NEEDS_CDP_CLIENT
 def test_the_rendered_url_keeps_its_fragment_and_length(cdp):
     # Hash routing: CDP sends the fragment beside the URL, never in it.
     target = _PAGE + "#/dashboard"
@@ -404,6 +412,7 @@ def test_the_rendered_url_keeps_its_fragment_and_length(cdp):
     assert out["url"] == far + "#top"
 
 
+@NEEDS_CDP_CLIENT
 def test_a_moved_page_is_named_without_its_user_part(cdp):
     start = "http://host.docker.internal:3000/r"
     for moved_to, named in (
@@ -430,6 +439,7 @@ def test_a_moved_page_is_named_without_its_user_part(cdp):
     assert out["url"] == asked
 
 
+@NEEDS_CDP_CLIENT
 def test_the_address_is_the_one_the_text_was_read_from(cdp):
     start = "http://host.docker.internal:3000/nav.html"
     moved = "https://far.x.example/index.html"
@@ -446,6 +456,7 @@ def test_the_address_is_the_one_the_text_was_read_from(cdp):
     assert out["url"] == start
 
 
+@NEEDS_CDP_CLIENT
 def test_the_page_cannot_choose_the_address_it_is_reported_by(cdp):
     start = "http://far.x.example/fake1"
     moved = "http://near.x.example/fake1b"
@@ -465,6 +476,7 @@ def test_the_page_cannot_choose_the_address_it_is_reported_by(cdp):
         assert out["url"] == moved
 
 
+@NEEDS_CDP_CLIENT
 def test_a_commit_while_the_read_is_answered_reads_again(cdp):
     start = "http://host.docker.internal:3000/a.html"
     b_url = "https://far.x.example/b.html"
@@ -479,6 +491,7 @@ def test_a_commit_while_the_read_is_answered_reads_again(cdp):
         assert (out["url"], out["title"], out["text"]) == (b_url, "B", "text of B"), isolated_fails
 
 
+@NEEDS_CDP_CLIENT
 def test_a_lost_context_falls_back_and_the_page_is_always_parked(cdp):
     start = "http://host.docker.internal:3000/a.html"
     moved = "https://far.x.example/b.html"
@@ -502,6 +515,7 @@ def test_a_lost_context_falls_back_and_the_page_is_always_parked(cdp):
     assert cdp.client.navigations == [start, "about:blank"]
 
 
+@NEEDS_CDP_CLIENT
 def test_a_read_that_answers_nothing_is_not_read(cdp):
     start = "http://host.docker.internal:3000/a.html"
     events = [_req(start, "Document", rid="L1"), _commit(start, loader="L1")]
@@ -528,6 +542,7 @@ def test_a_read_that_answers_nothing_is_not_read(cdp):
     assert br._read_payload({"result": {"value": '{"t": "T"}'}}) == {"t": "T"}
 
 
+@NEEDS_CDP_CLIENT
 def test_an_unstable_fallback_read_is_not_read(cdp):
     from vaf.tools.render_check import RenderCheckTool, report_has_no_page_errors
     start = "http://host.docker.internal:3000/a.html"
@@ -665,6 +680,7 @@ def test_the_head_is_never_cut_by_its_entries(monkeypatch):
     assert rc.report_has_no_page_errors(out) is False
 
 
+@NEEDS_CDP_CLIENT
 def test_a_listed_url_names_the_host_not_the_user_part(cdp):
     hidden = "http://localhost:" + "x" * 2100 + "@evil-xhr.x.example/p"
     events = [
@@ -690,6 +706,7 @@ def test_a_listed_url_names_the_host_not_the_user_part(cdp):
 
 # ── criterion 4: distinct, capped, cut ───────────────────────────────────────
 
+@NEEDS_CDP_CLIENT
 def test_remote_requests_are_distinct_and_capped(cdp):
     urls = [f"https://h{i}.x.example/a.js" for i in range(39)]
     urls.insert(0, "https://long.x.example/" + "a" * 500)

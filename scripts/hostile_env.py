@@ -25,6 +25,11 @@ locally, in the time the suite already takes:
   NO EXTRAS       the optional, heavy, sometimes-network-fetching packages are
                   hidden from the import system, so a test that quietly depends
                   on one fails here rather than on the runner that lacks it.
+                  Two are missing only on Python 3.10: browser_use, and cdp_use,
+                  which it brings along. cdp_use was not hidden, and fifteen
+                  render_check tests that import it stayed green here and failed
+                  on the 3.10 runner. VAF_SIMULATED_PY310_PACKAGES=1 tells a test
+                  they are hidden on purpose (tests/platform_gaps.py).
                   Playwright is one of them, so its browsers do not matter in
                   this run and the browser tests skip by design.
   SCRATCH HOME    HOME points at a throwaway directory. Not a CI concern - a
@@ -88,6 +93,17 @@ locally, in the time the suite already takes:
                   (TypeError), where 3.10.11's unpacks: 3.12's shutil always
                   hands extractall a filter keyword. VAF does not call it, so a
                   test that does is red here only.
+  OLD UNPARSE     ast.unparse as Python 3.10 writes it: a tuple in parentheses
+                  wherever it stands ("(a, b) = f()", "for (k, v) in p"), where
+                  later versions leave them out for a target; "x[(*a, b)]"; and
+                  "lambda : x". Three tests compared its text with a literal in
+                  the newer form and failed on the 3.10 runner alone. Applied when
+                  ast is first imported. Measured against a real 3.10.22 when this
+                  was added, over the 328060 simple statements and comprehensions
+                  of this repository: 14207 texts differ on 3.13, 3 under this
+                  axis, all three a CJK character newer Unicode tables print and
+                  3.10 escapes. Named boundary: Python 3.14 moved the unparser
+                  out of ast; there the axis does nothing and says so.
   FOREIGN OS      platform.system() reports Darwin and platform.machine() arm64,
                   on a Linux host only; a real macOS or Windows host has nothing
                   to add here. Code that detects its host reads these two, and a
@@ -422,6 +438,7 @@ Usage:  venv/bin/python scripts/hostile_env.py [pytest args...]
 """
 from __future__ import annotations
 
+import ast
 import ipaddress
 import os
 import shutil
@@ -446,6 +463,7 @@ OPTIONAL_PACKAGES = (
     # runner, present on every dev machine - the exact gap that shipped an
     # unguarded import (test_browser_agent_vision_lane, the controller test).
     "browser_use",
+    "cdp_use",           # installed by browser_use only, so absent with it
 )
 
 # The one answer to "is this TCP address on this machine?", decided without a lookup.
@@ -613,13 +631,52 @@ def _age_tarfile(tarfile):
         delattr(tarfile, name)
 
 
-class _OldTarfile:
-    """Ages tarfile when it is first imported, not here: a Python that never unpacks pays
+def _age_ast(ast):
+    """ast.unparse as 3.10 writes it: a tuple in parentheses wherever it stands, except as a
+    subscript without a starred element, and a blank after `lambda` without arguments."""
+    unparser = getattr(ast, "_Unparser", None)
+    if unparser is None:
+        return
+    newer_subscript = unparser.visit_Subscript
+
+    def visit_Tuple(self, node):
+        with self.delimit("(", ")"):
+            self.items_view(self.traverse, node.elts)
+
+    def visit_Subscript(self, node):
+        inside = node.slice
+        if not (isinstance(inside, ast.Tuple)
+                and any(isinstance(elt, ast.Starred) for elt in inside.elts)):
+            return newer_subscript(self, node)
+        self.set_precedence(ast._Precedence.ATOM, node.value)
+        self.traverse(node.value)
+        with self.delimit("[", "]"):
+            self.traverse(inside)
+
+    def visit_Lambda(self, node):
+        with self.require_parens(ast._Precedence.TEST, node):
+            self.write("lambda ")
+            self.traverse(node.args)
+            self.write(": ")
+            self.set_precedence(ast._Precedence.TEST, node.body)
+            self.traverse(node.body)
+
+    unparser.visit_Lambda = visit_Lambda
+    unparser.visit_Tuple = visit_Tuple
+    unparser.visit_Subscript = visit_Subscript
+
+
+_AGED = dict(tarfile=_age_tarfile, ast=_age_ast)
+
+
+class _OldStdlib:
+    """Ages a module when it is first imported, not here: a Python that never unpacks pays
     nothing for it (tarfile pulls in shutil, bz2 and lzma), and a test's child that set
     os.name to "nt" before running this snippet never reaches shutil's `import nt`."""
 
     def find_spec(self, name, path=None, target=None):
-        if name != "tarfile":
+        age = _AGED.get(name)
+        if age is None:
             return None
         spec = _machinery.PathFinder.find_spec(name, path)
         if spec is None or spec.loader is None:
@@ -628,15 +685,15 @@ class _OldTarfile:
 
         def exec_module(module):
             load(module)
-            _age_tarfile(module)
+            age(module)
         spec.loader.exec_module = exec_module
         return spec
 
 
-if "tarfile" in sys.modules:
-    _age_tarfile(sys.modules["tarfile"])
-else:
-    sys.meta_path.insert(0, _OldTarfile())
+for _name, _age in _AGED.items():
+    if _name in sys.modules:
+        _age(sys.modules[_name])
+sys.meta_path.insert(0, _OldStdlib())
 
 
 import platform as _platform
@@ -1378,6 +1435,9 @@ def main() -> int:
             VAF_SIMULATED_WINDOWS_HOME="1",
             # playwright is hidden below, so the browser tests skip here whatever the caller asked.
             VAF_REQUIRE_CHROMIUM="0",
+            # Tells the tests of a package that needs Python 3.11 that it is hidden on purpose,
+            # so a missing one stays an error in every other run on 3.11 and later.
+            VAF_SIMULATED_PY310_PACKAGES="1",
             PYTHONIOENCODING="cp1252",
             PYTHONPATH=os.pathsep.join([str(site), str(ROOT)]),
             DOCKER_HOST=_NO_DOCKER,
@@ -1419,6 +1479,9 @@ def main() -> int:
         print(f"  forced colour   GITHUB_ACTIONS=true")
         print(f"  old mail parser email.utils without strict parsing (3.10.11, 3.11.9)")
         print(f"  old tarfile     tarfile without the data filter (3.10.11, Debian 12's 3.11.2)")
+        print(f"  old unparse     " + ("ast.unparse writes tuples as Python 3.10 does"
+                                     if hasattr(ast, "_Unparser")
+                                     else "not available here (Python 3.14's unparser)"))
         print(f"  foreign os      " + ("platform.system() reports Darwin (arm64)"
                                      if sys.platform.startswith("linux")
                                      else "real host, not faked"))

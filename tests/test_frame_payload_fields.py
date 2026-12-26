@@ -691,6 +691,12 @@ def test_the_declared_shapes_and_nesting() -> None:
         assert own <= ROUTING_KEYS and own <= shapes[shape], (shape, own)
 
 
+def _spelled(source: str) -> str:
+    """``source`` the way this Python's ast.unparse writes it, to compare with one: 3.10 puts
+    parentheses around an unpacked target, "(a, b) = f()", where later versions write none."""
+    return ast.unparse(ast.parse(source).body[0])
+
+
 def _any_def(rel: str, name: str) -> ast.AST:
     """The one function or method named `name` anywhere in `rel`."""
     defs = [node for node in ast.walk(_tree(rel))
@@ -1176,7 +1182,7 @@ def test_the_prompts_keep_their_shape() -> None:
     assert not other, other
     comps = [ast.unparse(node) for node in ast.walk(_any_def(LIVE_VIEW, "snapshot"))
              if isinstance(node, ast.DictComp)]
-    assert comps == ["{k: v for k, v in p.items() if not k.startswith('_')}"], comps
+    assert comps == [_spelled("{k: v for k, v in p.items() if not k.startswith('_')}")], comps
     entries = []
     for rel, scope, call in _calls("set_prompt"):
         if rel == LIVE_VIEW:
@@ -1852,10 +1858,11 @@ def test_the_presence_lists_come_from_derive_room_presence() -> None:
     for name, field in (("typing", "typing"), ("read_positions", "readPositions")):
         bound = sorted(ast.unparse(node) for node in _stores(build, name))
         assert bound == sorted([f"{name} = []", f"{name} = []",
-                                "typing, read_positions = derive_room_presence(activity="
-                                "room.activity(), members=members, labels=labels, "
-                                "acting=acting, keys=typing_keys, busy_agent=busy_agent, "
-                                "now=_time.time())"]), bound
+                                _spelled(
+                                    "typing, read_positions = derive_room_presence(activity="
+                                    "room.activity(), members=members, labels=labels, "
+                                    "acting=acting, keys=typing_keys, busy_agent=busy_agent, "
+                                    "now=_time.time())")]), bound
         loads = [node for node in ast.walk(build) if isinstance(node, ast.Name)
                  and node.id == name and isinstance(node.ctx, ast.Load)]
         literal = [node for node in ast.walk(build) if isinstance(node, ast.Dict)
@@ -1991,7 +1998,7 @@ def test_the_app_room_lines_come_from_their_builder() -> None:
     assert returns == ["[]", "[dict(line) for line in tail[-max(1, min(int(limit), "
                              "TRANSCRIPT_LIMIT)):]]"], returns
     assert [ast.unparse(node) for node in _stores(transcript, "tail")] == [
-        "tail, _summary = _projection(scope, username)"]
+        _spelled("tail, _summary = _projection(scope, username)")]
     projection = _function(ROOM_PY, "_projection")
     assert [ast.unparse(node) for node in _stores(projection, "lines")] == [
         "lines = _build(scope, username, sids, pending)"]

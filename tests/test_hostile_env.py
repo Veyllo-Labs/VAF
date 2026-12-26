@@ -733,6 +733,53 @@ def test_the_large_allocs_axis_pins_the_mmap_threshold_on_linux(monkeypatch, cap
     capsys.readouterr()
 
 
+def test_the_packages_3_10_does_not_have_are_hidden_and_said_to_be(monkeypatch, capsys):
+    """browser_use needs Python 3.11 and brings cdp_use along: render_check's tests import
+    cdp_use, which was not hidden, and failed on the 3.10 runner alone. MUTATION: take cdp_use
+    out of OPTIONAL_PACKAGES - red; do not set the variable tests/platform_gaps.py reads -
+    red."""
+    module = _module()
+    assert {"browser_use", "cdp_use"} <= set(module.OPTIONAL_PACKAGES)
+    monkeypatch.delenv("VAF_SIMULATED_PY310_PACKAGES", raising=False)
+    env = _child_env(module, monkeypatch, "linux", None)
+    assert env["VAF_SIMULATED_PY310_PACKAGES"] == "1"
+
+
+def test_the_old_unparse_axis_writes_what_3_10_writes(tmp_path, monkeypatch, capsys):
+    """The texts are the ones a real 3.10.22 gives. Applied when ast is imported after the
+    snippet ran, and at once when it was there before. MUTATION: age no tuple, no starred
+    subscript or no lambda in _age_ast; leave ast out of _AGED; skip a module already
+    imported - red; drop its line from the announcement - red."""
+    import ast
+    if not hasattr(ast, "_Unparser"):
+        pytest.skip("Python 3.14 moved the unparser out of ast; the axis says so")
+    snippet = tmp_path / "sitecustomize_snippet.py"
+    snippet.write_text(_blocker(), encoding="utf-8")
+    child = """
+import sys
+if sys.argv[2] == "1":
+    import ast
+else:
+    sys.modules.pop("ast", None)
+with open(sys.argv[1], encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+import ast
+for text in ("a, b = f(c, d)", "{k: v for k, v in p}", "x[a, b]", "x[(*a, b)]", "f(lambda: 1)",
+             "f(lambda a, b=1: a)", "x = (1, 2)"):
+    print(ast.unparse(ast.parse(text)))
+"""
+    for early in ("0", "1"):
+        out = subprocess.run([sys.executable, "-c", child, str(snippet), early],
+                             capture_output=True, text=True, timeout=60, env=_clean_env())
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.splitlines() == [
+            "(a, b) = f(c, d)", "{k: v for (k, v) in p}", "x[a, b]", "x[(*a, b)]",
+            "f(lambda : 1)", "f(lambda a, b=1: a)", "x = (1, 2)"], early
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert ("  old unparse     ast.unparse writes tuples as Python 3.10 does"
+            in capsys.readouterr().out)
+
+
 def test_the_forced_colour_axis_sets_what_every_runner_sets(monkeypatch, capsys):
     """MUTATION: drop GITHUB_ACTIONS from the child's environment - red; drop its line from the
     announcement - red."""

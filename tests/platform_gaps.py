@@ -17,12 +17,17 @@ missing name. The nightly matrix found two such classes on its 3.10 and 3.11 job
     its only entry is namespace_available(), which needs Linux and bubblewrap; the tests make
     that lane available on any host, so on Windows before 3.12 they die on the missing name.
 
+And one is a package: browser-use needs Python 3.11, so requirements.txt leaves it out on 3.10,
+and with it cdp_use, the browser protocol client VAF imports from it. scripts/hostile_env.py
+hides both and says so in VAF_SIMULATED_PY310_PACKAGES.
+
 Named boundary: run_guarded keeps calling os.set_blocking without a fallback. Its lane runs
 on Linux only, so a fallback there would be dead code written for tests;
 tests/test_windows_path_hygiene.py section 25 keeps every lane patch going through
 namespace_lane_on below, which skips where the name is missing.
 """
 import os
+import sys
 import tarfile
 
 import pytest
@@ -33,6 +38,13 @@ NEEDS_TAR_DATA_FILTER = pytest.mark.skipif(
            "installer of 3.10, and Debian 12's 3.11.2 among them): VAF refuses to unpack a "
            "tar archive here, so the install stops before anything this test checks happens; "
            "the refusal tests pin that refusal")
+
+# Not importorskip: on 3.11 and later the package is a requirement, and a missing one must
+# fail the test instead of skipping it.
+NEEDS_CDP_CLIENT = pytest.mark.skipif(
+    sys.version_info < (3, 11) or os.environ.get("VAF_SIMULATED_PY310_PACKAGES") == "1",
+    reason="browser-use needs Python 3.11, and cdp_use comes with it: render_check has no "
+           "browser protocol client on 3.10")
 
 
 def namespace_lane_on(monkeypatch, *, shell=True, git=False, starts=True):

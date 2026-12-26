@@ -612,6 +612,11 @@ def test_the_coder_leaves_a_folder_it_cannot_write_to(lab):
 def test_vafs_own_folder_does_not_make_the_home_a_project(lab):
     """MUTATION: drop the `is_vaf_state` question in `_has_marker` - red."""
     from vaf.core.workspace import WorkspaceManager
+    # Asked up to the lab's own folder: above it lies this machine, on Windows also the account's
+    # real home (its temporary folder is in there), with whatever markers that holds.
+    real, top = WorkspaceManager._has_marker, lab.tmp.resolve()
+    lab.monkeypatch.setattr(WorkspaceManager, "_has_marker", staticmethod(
+        lambda folder: folder.is_relative_to(top) and real(folder)))
     plain = lab.home / "notes" / "2026"
     plain.mkdir(parents=True)
     workspace = WorkspaceManager(str(plain))

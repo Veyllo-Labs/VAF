@@ -180,6 +180,7 @@ def test_the_child_runs_on_a_scratch_home(tmp_path):
     names instead of by the prefix - red."""
     base = {"HOME": "/home/alice", "USERPROFILE": "C:\\Users\\alice", "XDG_DATA_HOME": "/home/alice/data",
             "XDG_STATE_HOME": "/home/alice/state", "APPDATA": "C:\\Users\\alice\\AppData",
+            "LOCALAPPDATA": "C:\\Users\\alice\\AppData\\Local",
             "VAF_CONFIG_DIR": "/home/alice/config", "VAF_DOCKER_MODE": "true", "VAF_LOG_DIR": "/home/alice/logs",
             "VAF_DEV_LOGS": "1", "VAF_EMAIL_SYNC_DB": "/home/alice/mail.db",
             "VAF_A_REDIRECT_ADDED_LATER": "/home/alice/x", "vaf_lower_case": "/home/alice/y",

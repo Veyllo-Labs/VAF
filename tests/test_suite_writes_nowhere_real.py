@@ -492,7 +492,7 @@ def test_the_contract_suite_isolates_the_same_axes():
     assert tuple(module._ENV_AXES) == tuple(ISOLATED_ENV_AXES)
 
 
-def test_the_darwin_store_dirs_honor_a_set_xdg_variable(monkeypatch):
+def test_the_darwin_store_dirs_honor_a_set_xdg_variable(monkeypatch, tmp_path):
     """The seam itself, exercised on every platform via a forced branch: the
     macOS store dirs follow an explicitly SET XDG variable - the only
     isolation mechanism they have, since everything else there derives from
@@ -501,12 +501,14 @@ def test_the_darwin_store_dirs_honor_a_set_xdg_variable(monkeypatch):
 
     monkeypatch.setattr(Platform, "is_windows", staticmethod(lambda: False))
     monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: True))
-    monkeypatch.setenv("XDG_DATA_HOME", "/synthetic/data")
-    monkeypatch.setenv("XDG_CONFIG_HOME", "/synthetic/cfg")
-    monkeypatch.setenv("XDG_CACHE_HOME", "/synthetic/cache")
-    assert Platform.data_dir() == Path("/synthetic/data/vaf")
-    assert Platform.config_dir() == Path("/synthetic/cfg/vaf")
-    assert Platform.cache_dir() == Path("/synthetic/cache/vaf")
+    # Full paths of the system the test runs on: a relative one does not count, and "/data" is
+    # one on Windows, where it means a folder of the current drive.
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert Platform.data_dir() == tmp_path / "data" / "vaf"
+    assert Platform.config_dir() == tmp_path / "cfg" / "vaf"
+    assert Platform.cache_dir() == tmp_path / "cache" / "vaf"
 
     for var in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
         monkeypatch.delenv(var)

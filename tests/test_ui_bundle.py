@@ -1977,9 +1977,14 @@ def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
             "ok() { :; }\nwarn() { echo \"$1\"; }\nsleep() { :; }\n" + code + "\n")
 
 
-def _in_bash(code: str) -> str:
+def _in_bash(tmp_path, code: str) -> str:
+    """Run from a file: Windows takes no command line over 32767 characters, and the bash of Git
+    for Windows reads a backslash and a quote in one by rules of its own."""
     import subprocess
-    done = subprocess.run([_bash(), "-eu", "-c", code], capture_output=True, text=True, timeout=60)
+    script = tmp_path / "block.sh"
+    script.write_bytes(code.encode("utf-8"))
+    done = subprocess.run([_bash(), "-eu", script.as_posix()], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
 
@@ -2001,7 +2006,7 @@ def test_vaf_sh_stops_only_vafs_own_listeners(tmp_path, exact):
     code += 'kill() { echo STOP; }\nPORT=8005\n'
     for pid in range(100, 100 + len(rows)):
         code += f"PID_ON_PORT={pid}\n{block}\n"
-    said = _in_bash(code).splitlines()
+    said = _in_bash(tmp_path, code).splitlines()
     for pid, ((arguments, by_exact, by_line), line) in enumerate(zip(rows, said, strict=True), 100):
         if by_exact if exact else by_line:
             assert line == "STOP", arguments
@@ -2027,7 +2032,7 @@ def test_vaf_sh_stops_only_python_running_vaf(tmp_path, exact):
              'xargs() { echo "$*" $(cat); }\n' + block)
     expected = [str(pid) for pid, (arguments, by_exact, by_line) in enumerate(rows, 100)
                 if (by_exact if exact else by_line) and arguments[0] != "vaf"]
-    assert _in_bash(code).splitlines() == [
+    assert _in_bash(tmp_path, code).splitlines() == [
         " ".join(["kill", signal, *expected]) for signal in ("-TERM", "-KILL")]
     assert "pgrep -f vaf " in (ROOT / "vaf.sh").read_text(encoding="utf-8")
 

@@ -109,7 +109,10 @@ The rule: an `env=` dict either carries the whole environment (a `**os.environ`
 spread, `dict(os.environ)`, a comprehension over it) or it names `SystemRoot`
 itself. Reading a single key out of `os.environ` does not count, because one key
 does not make an environment startable. And a dict that sets `HOME` names
-`USERPROFILE` beside it.
+`USERPROFILE` beside it. In a test, one that moves `XDG_DATA_HOME` names
+`LOCALAPPDATA` too, VAF's data folder on Windows: an attached start in a process of
+its own wrote its key store into the folder the whole run shares there, and five
+backup tests met a key store this process cannot open.
 
 ## 5. A stand-in binary a test writes is not a program on every host.
 
@@ -340,6 +343,12 @@ a name of the function bound only to one) compares whole elements and is not rep
 AST cannot tell a list of raw paths from rendered text when it is reached through an
 attribute, a parameter or a fixture (`p in bridge.attempted`): such a search is reported, and
 the way out is a local list or a needle that is not the constructor's argument.
+
+## 27. A text that holds `\\r\\n` is not written in text mode.
+`write_text` turns every `\\n` into the host's line end, so on Windows the file holds
+`\\r\\r\\n` and reads back with one empty line more. Found where a test wanted a file with Windows
+line ends and got them right on Linux alone. Named boundary: a literal in the call itself, not a
+text built before it, and `write_text` only, not `open(..., "w")`.
 """
 import ast
 import builtins
@@ -381,6 +390,25 @@ _ALLOWED = {
 # keyed their debt dicts on str(relative_to(...)), so on a Windows checkout
 # every hit file read as NEW and the leg went red 45 minutes in - the exact
 # class this file pins, sitting in the one tree it did not scan.
+# Every scan below reads the same thousand files, and a third of the module's time was parsing
+# them again (measured: 215 s, 139 s with one parse each). Let go when the module is done.
+_PARSED: dict = {}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _parsed_once():
+    yield
+    _PARSED.clear()
+
+
+def _parse(source: str) -> ast.Module:
+    """The tree of ``source``, for a reader that changes nothing in it."""
+    tree = _PARSED.get(source)
+    if tree is None:
+        tree = _PARSED[source] = ast.parse(source)
+    return tree
+
+
 def _tracked_python_files(roots=("vaf/", "scripts/", "tests/")):
     out = subprocess.run(
         ["git", "ls-files", "-z", *roots],
@@ -455,7 +483,7 @@ def _unnormalized_newline_needles(source: str):
     readers in this repo are usually a helper (`_css()`) or a module constant,
     not the call site of the assertion.
     """
-    tree = ast.parse(source)
+    tree = _parse(source)
     tainted_names, tainted_funcs = set(), set()
 
     def taint_from(value) -> bool:
@@ -667,7 +695,7 @@ def _env_region(env_node, tree, owner):
 
 def _posix_only_envs(source: str):
     """(line, reason) for every spawn whose env= cannot start a Python on Windows."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     owner = _innermost_function(tree)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and _is_spawn(node)):
@@ -730,6 +758,33 @@ def test_no_posix_only_subprocess_env():
         "            env[keep] = os.environ[keep]\n"
         + "\n".join(hits)
     )
+
+
+def _data_folders_half_moved(tree) -> list:
+    """Lines of an environment that moves XDG_DATA_HOME and not LOCALAPPDATA."""
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            names = {k.value for k in node.keys if isinstance(k, ast.Constant)}
+        elif isinstance(node, ast.Call):
+            names = {k.arg for k in node.keywords}
+        else:
+            continue
+        if "XDG_DATA_HOME" in names and "LOCALAPPDATA" not in names:
+            lines.append(node.lineno)
+    return lines
+
+
+def test_no_child_keeps_the_data_folder_of_the_run():
+    """MUTATION: take LOCALAPPDATA out of `_child_env` of the automation store's test - red."""
+    assert _data_folders_half_moved(ast.parse("dict(e, XDG_DATA_HOME=d)\n{'XDG_DATA_HOME': d}")) == [1, 2]
+    assert _data_folders_half_moved(ast.parse("e.update(XDG_DATA_HOME=d, LOCALAPPDATA=d)")) == []
+    hits = [f"{rel}:{line}" for rel, tree, _source in _test_trees()
+            for line in _data_folders_half_moved(tree)]
+    assert hits == [], (
+        "VAF's data folder follows XDG_DATA_HOME, and on Windows LOCALAPPDATA. A child that gets "
+        "a home of its own and only the first writes into the folder the whole run shares there, "
+        "under its own machine key. Name both:\n  " + "\n  ".join(hits))
 
 
 def test_named_allowlist_helpers_keep_windows_keys(monkeypatch):
@@ -853,7 +908,7 @@ def _posix_patches_without_a_guard(path: Path):
     if "setattr" not in source:
         return []
     out = []
-    for fn, last_line in _windows_runs(ast.parse(source)):
+    for fn, last_line in _windows_runs(_parse(source)):
         for call in ast.walk(fn):
             attr = _posix_patch(call)
             if attr and call.lineno <= last_line:
@@ -1137,7 +1192,7 @@ def _exec_stub_functions(path: Path):
     if not _SHEBANG_LITERAL.search(source):
         return []
     offenders = []
-    for node in _functions_run_on_windows(ast.parse(source)):
+    for node in _functions_run_on_windows(_parse(source)):
         segment = ast.get_source_segment(source, node) or ""
         if _SHEBANG_LITERAL.search(segment) and _marks_something_executable(segment):
             offenders.append((node.lineno, node.name))
@@ -1304,7 +1359,7 @@ def _posix_literal_expectations(source: str):
     """(line_no, function, literal) per literal a test passes to Path(...) and asserts bare.
     A literal compared with an `.as_posix()` is right on every host and is left alone."""
     hits = []
-    for fn in _functions_run_on_windows(ast.parse(source)):
+    for fn in _functions_run_on_windows(_parse(source)):
         wrapped, path_args = set(), set()
         for node in ast.walk(fn):
             if (isinstance(node, ast.Call) and node.args
@@ -1492,7 +1547,7 @@ def _built_path(node) -> bool:
 
 def _which_of_a_built_path(source: str):
     hits = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(_parse(source)):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "which" and node.args and _built_path(node.args[0])):
             hits.append(node.lineno)
@@ -1564,7 +1619,7 @@ def _node_newline_needles(source: str):
     normalizes, or that holds nothing read from disk, clears it. A read that only feeds
     `JSON.parse` is indifferent to CRLF and does not count. A normalization elsewhere in the
     module, or after the search, exempts nothing."""
-    constants = sorted((node.lineno, node.col_offset, node.value) for node in ast.walk(ast.parse(source))
+    constants = sorted((node.lineno, node.col_offset, node.value) for node in ast.walk(_parse(source))
                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
     tainted, hits = set(), set()
     for lineno, _, text in constants:
@@ -1641,7 +1696,7 @@ def test_no_node_script_searches_a_source_it_read_for_a_newline():
         + ", ".join(hits))
 
 
-# ── 12 to 26: one runner's reading of a spelling this workstation reads another way ──────
+# ── 12 to 27: one runner's reading of a spelling this workstation reads another way ──────
 
 _SELF = "tests/test_windows_path_hygiene.py"
 
@@ -1653,7 +1708,7 @@ def _test_trees(roots=("tests/",)):
             continue
         source = path.read_text(encoding="utf-8", errors="ignore")
         try:
-            yield rel, ast.parse(source), source
+            yield rel, _parse(source), source
         except SyntaxError:
             continue
 
@@ -2253,6 +2308,27 @@ def test_no_shell_redirection_names_a_two_digit_fd():
 
 # 13 -- argv[0] of the Python a test starts
 
+def _doubled_returns(tree) -> list:
+    """Lines of a `write_text` of a `\\r\\n` in text mode."""
+    return [node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "write_text" and _keyword(node, "newline") is None
+            and any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+                    and "\r\n" in part.value for arg in node.args[:1] for part in ast.walk(arg))]
+
+
+def test_no_text_with_its_own_line_ends_is_written_in_text_mode():
+    """MUTATION: `write_text` for the file of tests/test_at_files.py that ends in `\\r\\n` - red."""
+    assert _doubled_returns(ast.parse('p.write_text("a\\r\\n", encoding="utf-8")')) == [1]
+    assert _doubled_returns(ast.parse('p.write_text(f"{a}\\r\\n")')) == [1]
+    assert _doubled_returns(ast.parse('p.write_text("a\\r\\n", newline="")\np.write_text("a\\n")')) == []
+    hits = [f"{rel}:{line}" for rel, tree, _source in _test_trees(("tests/", "vaf/", "scripts/"))
+            for line in _doubled_returns(tree)]
+    assert hits == [], (
+        "Text mode writes every \\n as \\r\\n on Windows, so \\r\\n becomes \\r\\r\\n there, an empty "
+        "line more for whoever reads it back. Use write_bytes, or newline=\"\":\n  " + "\n  ".join(hits))
+
+
 def _retitled_python(tree) -> list:
     hits = []
     for node in ast.walk(tree):
@@ -2629,7 +2705,7 @@ def _separator_matches(source: str):
     """(line, outermost function, needle as written) per piece of a path's str() a filesystem
     stub matches with `.endswith`, `.startswith` or `in`, in a function the Windows leg runs."""
     hits = []
-    for fn in _functions_run_on_windows(ast.parse(source)):
+    for fn in _functions_run_on_windows(_parse(source)):
         local_defs = {n.name: n for n in ast.walk(fn)
                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n is not fn}
         stubs = [s for n in ast.walk(fn) if isinstance(n, ast.Call)
@@ -3125,7 +3201,7 @@ def _own_process_signals(source: str):
     process's script) is not a call here. Named boundary: a pattern guard over those
     resolvers, not a data-flow analysis - an annotated alias (`pid: int = os.getpid()`) and a
     pid passed in from a helper are not followed."""
-    tree = ast.parse(source)
+    tree = _parse(source)
     imports = _imports(tree)
     declared = _declared(tree)
     module_names = _bindings(tree, {}, declared)

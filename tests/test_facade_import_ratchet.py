@@ -447,6 +447,7 @@ def test_the_facade_resolves_after_the_cli_modules_it_loads(tmp_path):
                XDG_DATA_HOME=str(tmp_path / "data"),
                XDG_CACHE_HOME=str(tmp_path / "cache"),
                XDG_STATE_HOME=str(tmp_path / "state"),
+               LOCALAPPDATA=str(tmp_path / "data"), APPDATA=str(tmp_path / "config"),
                PYTHONPATH=os.pathsep.join([str(ROOT), env.get("PYTHONPATH", "")]).rstrip(
                    os.pathsep))
     for first in ("vaf.cli.tui", "vaf.cli.cmd.run"):

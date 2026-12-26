@@ -26,7 +26,8 @@ def output(tmp_path_factory):
     env = dict(os.environ)
     env.update({"HOME": str(home), "USERPROFILE": str(home),
                 "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"),
-                "XDG_CACHE_HOME": str(home / "cache"), "PYTHONPATH": str(ROOT)})
+                "XDG_CACHE_HOME": str(home / "cache"), "LOCALAPPDATA": str(home / "data"),
+                "APPDATA": str(home / "config"), "PYTHONPATH": str(ROOT)})
     proc = subprocess.run([sys.executable, str(EXAMPLE)], cwd=ROOT, env=env,
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

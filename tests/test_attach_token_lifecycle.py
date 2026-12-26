@@ -297,6 +297,7 @@ def _child(tmp_path, body):
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
                XDG_CONFIG_HOME=str(tmp_path / "c"), XDG_DATA_HOME=str(tmp_path / "d"),
                XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
+               LOCALAPPDATA=str(tmp_path / "d"), APPDATA=str(tmp_path / "c"),
                PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT), str(ROOT / "tests"),
                                                          os.environ.get("PYTHONPATH")))))
     done = subprocess.run([sys.executable, "-c", textwrap.dedent(body)], env=env,

@@ -227,22 +227,52 @@ def test_a_file_replaced_before_the_move_is_not_moved_at_all(home, monkeypatch):
 
 
 def test_a_name_taken_at_the_last_moment_is_not_replaced(tmp_path, monkeypatch):
-    """MUTATION: drop `O_EXCL` in `secure_store.set_aside` - red."""
+    """Each system by its own first step: elsewhere the name is taken with an empty file, on
+    Windows the rename itself refuses a taken one. MUTATION: drop `O_EXCL` in
+    `secure_store.set_aside` - red (not on Windows)."""
     import time
     from vaf.core import secure_store
     monkeypatch.setattr(time, "strftime", lambda *a: "20261224T060000Z")
-    monkeypatch.setattr(secure_store, "_on_windows", lambda: False)
     path = tmp_path / "goal"
     path.write_text("mine", encoding="utf-8")
     first = tmp_path / "goal.bad-20261224T060000Z"
-    real = os.open
+    step = "rename" if os.name == "nt" else "open"
+    real = getattr(os, step)
 
-    def _somebody_was_faster(name, *a, **k):
-        if os.fspath(name) == str(first) and not first.exists():
-            first.write_text("theirs", encoding="utf-8")
-        return real(name, *a, **k)
+    def _somebody_was_faster(*names, **k):
+        if str(first) in map(str, names) and not first.exists():
+            first.write_bytes(b"theirs")
+        return real(*names, **k)
 
-    monkeypatch.setattr(secure_store.os, "open", _somebody_was_faster)
+    monkeypatch.setattr(secure_store.os, step, _somebody_was_faster)
+    moved = secure_store.set_aside(path, "bad")
+    assert (moved.name, moved.read_text(encoding="utf-8")) == (first.name + "-2", "mine")
+    assert first.read_text(encoding="utf-8") == "theirs"
+
+
+def test_a_taken_name_is_not_replaced_by_windows_rename(tmp_path, monkeypatch):
+    """The Windows branch, on every system: a rename that refuses a taken name, and one that a
+    scanner holds for a moment. MUTATION: `os.replace` there - red."""
+    import time
+    from vaf.core import secure_store
+    monkeypatch.setattr(time, "strftime", lambda *a: "20261224T060000Z")
+    monkeypatch.setattr(secure_store, "_on_windows", lambda: True)
+    monkeypatch.setattr(secure_store, "_REPLACE_BACKOFF_S", 0.0)
+    path, held = tmp_path / "goal", [1]
+    path.write_text("mine", encoding="utf-8")
+    first = tmp_path / "goal.bad-20261224T060000Z"
+    first.write_text("theirs", encoding="utf-8")
+    real = os.rename
+
+    def _as_windows(source, target):
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, "exists", str(target))
+        if held:
+            held.pop()
+            raise PermissionError(errno.EACCES, "in use", str(source))
+        real(source, target)
+
+    monkeypatch.setattr(secure_store.os, "rename", _as_windows)
     moved = secure_store.set_aside(path, "bad")
     assert (moved.name, moved.read_text(encoding="utf-8")) == (first.name + "-2", "mine")
     assert first.read_text(encoding="utf-8") == "theirs"

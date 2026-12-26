@@ -41,7 +41,7 @@ def files(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "docs").mkdir()
     (tmp_path / "note.txt").write_text("the note", encoding="utf-8")
-    (tmp_path / "docs" / "README.md").write_text("read @note.txt first\r\n", encoding="utf-8")
+    (tmp_path / "docs" / "README.md").write_bytes(b"read @note.txt first\r\n")
     (tmp_path / "ü-1.txt").write_text("umlaut", encoding="utf-8")
     (tmp_path / "empty").write_text("", encoding="utf-8")
     (tmp_path / "binary").write_bytes(b"\xff\xfe\x00")

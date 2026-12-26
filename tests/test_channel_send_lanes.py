@@ -775,6 +775,7 @@ def test_engine_sends_without_vaf_api(tmp_path):
     env = dict(os.environ)
     env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / ".config"),
                XDG_DATA_HOME=str(home / ".local" / "share"), XDG_CACHE_HOME=str(home / ".cache"),
+               LOCALAPPDATA=str(home / ".local" / "share"), APPDATA=str(home / ".config"),
                PYTHONPATH=str(ROOT), PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
     ipc = data / "whatsapp_bridge_ipc"
     (ipc / "requests").mkdir(parents=True)

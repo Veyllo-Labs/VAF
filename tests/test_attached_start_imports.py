@@ -60,6 +60,7 @@ def test_the_attached_start_loads_no_engine(tmp_path):
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
                XDG_CONFIG_HOME=str(tmp_path / "c"), XDG_DATA_HOME=str(tmp_path / "d"),
                XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
+               LOCALAPPDATA=str(tmp_path / "d"), APPDATA=str(tmp_path / "c"),
                VAF_SKIP_DEP_CHECK="1",
                PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT), str(ROOT / "tests"),
                                                          os.environ.get("PYTHONPATH")))))

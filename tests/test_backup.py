@@ -18,7 +18,10 @@ from pathlib import Path
 
 import pytest
 
-from vaf.core import backup, data_stores, recovery_kit
+from vaf.core import backup, data_keyring, data_stores, recovery_kit
+from vaf.core.secure_store import SecureBlobStore
+
+_REAL_DUMP, _REAL_RESET = backup._dump_postgres, data_keyring.reset_ring
 
 
 @pytest.fixture
@@ -62,6 +65,11 @@ def install(tmp_path, monkeypatch):
     # runner without the database container failed the backup (measured: five tests red on
     # every runner, green here). The volume lane has tests of its own with a fake docker.
     monkeypatch.setattr(backup, "_collect_volumes", lambda staging, warnings, container=None: ([], []))
+    # A restore opens the keyring anew. Here that is this test's own again (tests/conftest.py)
+    # and not the one in the data folder every test shares, which an earlier test may have
+    # written under a machine key this process does not have.
+    monkeypatch.setattr(data_keyring, "reset_ring", lambda: monkeypatch.setattr(
+        data_keyring, "_store", SecureBlobStore("data_keys", tmp_path / "data_keys.enc")))
     wrap = tmp_path / "recovery.json"
     monkeypatch.setattr(recovery_kit, "recovery_wrap_path", lambda: wrap)
     identity = recovery_kit.create_recovery_wrap(b"d" * 32, b"k" * 32)
@@ -183,9 +191,7 @@ def test_no_database_no_backup(install, monkeypatch, daemon, says):
     """A backup without the accounts and memories would be trusted and restore nothing.
     MUTATION: turn the missing container into a warning - red."""
     from vaf.core import containers, service_stack
-    monkeypatch.undo()
-    monkeypatch.setattr(data_stores, "roots", lambda: install["roots"])
-    monkeypatch.setattr(data_stores, "projects_dir", lambda: install["roots"]["projects"])
+    monkeypatch.setattr(backup, "_dump_postgres", _REAL_DUMP)
     monkeypatch.setattr(containers, "container_state", lambda name: None)
     monkeypatch.setattr(service_stack, "diagnose_docker_daemon", daemon if callable(daemon) else (lambda: daemon))
     with pytest.raises(backup.BackupError) as err:
@@ -542,6 +548,7 @@ def test_a_restore_gives_the_recovery_key_this_machines_key(install, target, mon
     # background thread of an earlier one - made this ring look vanished (seen once, under
     # the hostile environment).
     monkeypatch.setattr(data_keyring, "_established_marker", lambda: data / "data_keys.established")
+    monkeypatch.setattr(data_keyring, "reset_ring", _REAL_RESET)    # its data folder is this test's
     data_keyring.reset_ring()
     data_files.reset_key_cache()
     calls = []
@@ -1088,6 +1095,7 @@ def test_restoring_a_keyring_file_reads_the_new_one_and_keeps_the_safety_backup(
     # not in whatever home the rest of the suite left sealed chats in.
     monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: app))
     monkeypatch.setattr(data_keyring, "_established_marker", lambda: data / "data_keys.established")
+    monkeypatch.setattr(data_keyring, "reset_ring", _REAL_RESET)    # its data folder is this test's
     data_keyring.reset_ring()
     data_files.reset_key_cache()
     try:

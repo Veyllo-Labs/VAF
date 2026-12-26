@@ -199,7 +199,8 @@ def test_stdin_is_no_terminal(request):
     if os.environ.get("VAF_TEST_STOPS"):
         breakpoint()
         assert answer == "typed"
-    assert not sys.stdin.isatty() and not os.isatty(0)
+    assert not sys.stdin.isatty()
+    assert os.name == "nt" or not os.isatty(0)      # Windows calls NUL, its empty device, one too
 
 
 @_posix
@@ -924,6 +925,7 @@ def test_one_question(tmp_path, web):
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path), TERM="dumb",
                XDG_CONFIG_HOME=str(tmp_path / "c"), XDG_DATA_HOME=str(tmp_path / "d"),
                XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
+               LOCALAPPDATA=str(tmp_path / "d"), APPDATA=str(tmp_path / "c"),
                PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH")))))
     env.pop("VAF_SKIP_PASSWORD_GATE", None)
     main, side = pty.openpty()

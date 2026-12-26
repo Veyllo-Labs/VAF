@@ -232,6 +232,7 @@ def test_a_first_start_mints_exactly_one_machine_key(tmp_path):
         '{"secure_store_kek_backend": "file"}', encoding="utf-8")
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                XDG_DATA_HOME=str(home / ".local" / "share"),
+               LOCALAPPDATA=str(home / ".local" / "share"),
                VAF_LOG_DIR=str(home / "logs"), PYTHONPATH=repo)
     code = ("import base64,sys;from vaf.core.secure_store import _machine_kek;"
             "k=_machine_kek(create=True);"

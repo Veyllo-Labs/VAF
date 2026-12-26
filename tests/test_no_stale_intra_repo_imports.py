@@ -34,6 +34,7 @@ that has never existed - the real one is `vaf.core.log_helper`. All three sat in
 `logs/backend_*.log` while `docs/DEBUGGING.md` promised they would.
 """
 import ast
+import functools
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -47,6 +48,7 @@ DYNAMIC_MODULES = {
 }
 
 
+@functools.lru_cache(maxsize=None)      # asked for every import of the module
 def _defined_names(path: pathlib.Path) -> set | None:
     """Top-level names a module binds, or None if it binds them dynamically."""
     try:

@@ -360,7 +360,8 @@ def test_vaf_network_imports_without_starlette(tmp_path):
     )
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
                XDG_DATA_HOME=str(tmp_path / "d"), XDG_CONFIG_HOME=str(tmp_path / "c"),
-               XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"))
+               XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
+               LOCALAPPDATA=str(tmp_path / "d"), APPDATA=str(tmp_path / "c"))
     r = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, env=env, capture_output=True,
                        text=True, timeout=120)
     assert r.returncode == 0, r.stderr

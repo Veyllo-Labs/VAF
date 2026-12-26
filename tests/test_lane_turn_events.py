@@ -15,6 +15,7 @@ are the runner's now (one builder, `agent_events.context_stats`).
 import ast
 import contextvars
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -246,14 +247,14 @@ def test_a_closing_file_link_does_not_open_the_hold(quiet_run_module, heard, typ
     streamed, which only grows. MUTATION: take the cut on the browser's copy again - the
     start of the password reaches a listener."""
     from vaf.core.terminal_text import file_link
-    link = file_link("/home/user/VAF_Projects/report.md")
+    path = os.path.abspath("/home/user/VAF_Projects/report.md")     # what the link shows
+    link = file_link(path)
     opening, closing = link[:link.index("[/link]")], link[link.index("[/link]"):]
     _turn(_Agent(chunks=(f"Siehe {opening}", f"{closing} - Passwort ist Qx7#ti",
                          "ger-Long99 fertig.")))
     shown = _updates(heard)
     assert not [s for s in shown if "Qx7" in s], shown
-    assert shown[-1] == ("Siehe /home/user/VAF_Projects/report.md - Passwort ist [redacted] "
-                         "fertig.")
+    assert shown[-1] == f"Siehe {path} - Passwort ist [redacted] fertig."
 
 
 class _HeldMidTurn(_Agent):

@@ -271,6 +271,7 @@ def _child_env(tmp_path: Path) -> dict:
         "HOME": str(home), "USERPROFILE": str(home),
         "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"),
         "XDG_CACHE_HOME": str(home / "cache"), "TMPDIR": str(home / "tmp"),
+        "LOCALAPPDATA": str(home / "data"), "APPDATA": str(home / "config"),
         "PYTHONIOENCODING": "utf-8",
     })
     return env

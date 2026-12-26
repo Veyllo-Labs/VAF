@@ -317,6 +317,16 @@ locally, in the time the suite already takes:
                   short label and stops collection at an id over 2000 characters, on
                   every host and in every pytest run; this axis stays the check that
                   measures the limit itself.
+  LONG COMMAND    a program started with a command line of more than 32766 UTF-16 code
+                  units is refused with FileNotFoundError, as Windows does it
+                  (CreateProcess counts the NUL at the end, WinError 206), on every
+                  host that is not Windows. Two tests handed a whole shell script to
+                  `bash -c`: Linux takes 128 KB in one argument, and only the Windows
+                  runner failed. Measured the way Popen builds the line there
+                  (list2cmdline), so quotes and backslashes count as they are escaped.
+                  Named boundary: subprocess.Popen only, and what goes through it
+                  (run, asyncio's processes), not os.exec* or os.posix_spawn; the
+                  `cmd.exe /c` Windows puts before a shell=True line is not counted.
   CASELESS TEMP   TMPDIR and pytest's basetemp lie in a folder that ignores case, as
                   macOS's APFS and Windows' NTFS do by default: a tmpfs of 8 GB (the
                   kernel's default would be half the RAM; the run prints its use at the
@@ -666,7 +676,26 @@ def _age_ast(ast):
     unparser.visit_Subscript = visit_Subscript
 
 
+def _cap_command_line(subprocess):
+    """CreateProcess takes 32767 characters with the NUL that ends them, and Popen reports a
+    longer line as WinError 206, a FileNotFoundError."""
+    start = subprocess.Popen._execute_child
+
+    def _execute_child(self, args, *rest, **named):
+        if not isinstance(args, (str, bytes)):
+            args = [args] if isinstance(args, _os.PathLike) else list(args)
+        line = _os.fsdecode(args if isinstance(args, (str, bytes))
+                            else subprocess.list2cmdline(args))
+        if len(line.encode("utf-16-le", "surrogatepass")) // 2 > 32766:
+            raise FileNotFoundError(2, "The filename or extension is too long")
+        return start(self, args, *rest, **named)
+
+    subprocess.Popen._execute_child = _execute_child
+
+
 _AGED = dict(tarfile=_age_tarfile, ast=_age_ast)
+if _os.name != "nt":
+    _AGED["subprocess"] = _cap_command_line
 
 
 class _OldStdlib:
@@ -1505,6 +1534,9 @@ def main() -> int:
         print(f"  long env value  " + (
             "a variable whose name=value exceeds 32767 UTF-16 units is refused, as on Windows"
             if os.name != "nt" else "real host, Windows has the real limit"))
+        print(f"  long command    " + (
+            "a program started with more than 32766 UTF-16 units of command line is refused, as "
+            "on Windows" if os.name != "nt" else "real host, Windows has the real limit"))
         print(f"  caseless temp   " + (
             f"TMPDIR and pytest's basetemp in {caseless_tmp}, a folder that ignores case "
             f"(tmpfs casefold of {_CASELESS_SIZE} in a user namespace), as on macOS's APFS"

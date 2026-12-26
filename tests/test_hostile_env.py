@@ -913,6 +913,65 @@ def test_the_long_env_axis_is_not_installed_on_windows(tmp_path):
 
 
 
+# The LONG COMMAND axis.
+
+_COMMAND_CHILD = r'''
+import os, sys
+snippet, force_nt, early = sys.argv[1:4]
+if early == "1":
+    import subprocess
+if force_nt == "1":
+    os.name = "nt"
+with open(snippet, encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+if force_nt == "1":
+    print("subprocess" in _AGED)
+    raise SystemExit(0)
+import subprocess
+from pathlib import Path
+base = len(subprocess.list2cmdline([sys.executable, "-c", "pass", ""])) - 2     # without the quotes
+
+
+def started(*command, **kw):
+    try:
+        return subprocess.run(command[0] if kw else command, **kw).returncode
+    except FileNotFoundError as exc:
+        return exc.strerror.replace(" ", "_")
+
+
+room = 32766 - base
+print(started(sys.executable, "-c", "pass", "a" * room))
+print(started(sys.executable, "-c", "pass", "a" * (room + 1)))
+print(started(sys.executable, "-c", "pass", "a" * (room - 1) + "\U0001F600"))    # two units
+print(started(sys.executable, "-c", "pass", chr(34) * (room // 2 + 1)))         # each escaped
+print(started("true " + "a" * 32766, shell=True))
+print(subprocess.run(iter([Path(sys.executable), b"-c", "pass"])).returncode)
+'''
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a Windows host has the real limit, nothing is installed")
+@pytest.mark.parametrize("early", ["0", "1"], ids=["imported after", "imported before"])
+def test_the_long_command_axis_refuses_what_windows_refuses(tmp_path, monkeypatch, capsys, early):
+    """32766 units start, one more does not, a quote counts with its backslash, and a pair as
+    two. MUTATION: drop the wrapper; `>=` for `>`; count the characters of the arguments alone;
+    drop the announcement line - red."""
+    snippet = tmp_path / "sitecustomize_snippet.py"
+    snippet.write_text(_blocker(), encoding="utf-8")
+
+    def child(force_nt):
+        out = subprocess.run([sys.executable, "-c", _COMMAND_CHILD, str(snippet), force_nt, early],
+                             capture_output=True, text=True, timeout=60, env=_clean_env())
+        assert out.returncode == 0, out.stderr
+        return out.stdout.split()
+
+    refused = "The_filename_or_extension_is_too_long"
+    assert child("0") == ["0", refused, refused, refused, refused, "0"]
+    assert child("1") == ["False"], "a Windows host has the real limit"
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert "  long command    a program started with more than 32766 UTF-16 units" in \
+        capsys.readouterr().out
+
+
 # The OLD TARFILE axis, checked in a child that ran the snippet: the filter functions are
 # gone, a filter keyword is a TypeError, and a call without one unpacks every member as it
 # is, a member that climbs out of the target included, without a warning.

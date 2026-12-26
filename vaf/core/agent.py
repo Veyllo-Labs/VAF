@@ -15562,7 +15562,7 @@ class Agent:
                 # same way, so what is shown masked is what runs.
                 raw_tool_name, tool_name, tool_args = read_wrapped_call(item)
                 if not tool_name or tool_name == "multi_tool_use.parallel":
-                    results.append({"tool": raw_tool_name or "?", "success": False, "result": "Invalid tool name."})
+                    results.append({"tool": raw_tool_name or "?", "success": False, "result": "Invalid tool name. Name one of your tools in recipient_name; this wrapper cannot carry itself."})
                     continue
 
                 if isinstance(tool_args, str):

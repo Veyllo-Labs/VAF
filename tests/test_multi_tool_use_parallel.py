@@ -112,9 +112,11 @@ def test_the_wrapper_reports_itself_as_one_event_pair():
 
 
 def test_a_nested_wrapper_is_refused():
-    """Self-recursion would be unbounded, and the payload is model-supplied."""
+    """Self-recursion would be unbounded, and the payload is model-supplied. The refusal tells
+    the model how to repair the call. MUTATION: cut the text to "Invalid tool name." - red."""
     result = Agent.execute_tool(_agent([]), WRAPPER, _call(WRAPPER))
-    assert "Invalid tool name" in result
+    assert ("Invalid tool name. Name one of your tools in recipient_name; this wrapper cannot "
+            "carry itself.") in result
 
 
 @pytest.mark.parametrize("payload", [{}, {"tool_uses": []}, None])

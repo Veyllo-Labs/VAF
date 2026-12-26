@@ -1527,8 +1527,9 @@ class Config:
         # security log retention is how long the audit trail survives (a day, and the
         # collector deletes it); the contact-reply approval is reserved (no reader yet) and
         # would decide whether outward replies wait for review, so it is gated before it is
-        # wired; `memory_db_echo` writes every memory query with its parameters, other
-        # accounts' memories among them, into the log; `auto_install_gpu` and
+        # wired; `memory_db_echo` writes every memory query, other accounts' among them,
+        # into the log (the bound parameters are hidden, vaf/memory/database.py, but a value
+        # written into the SQL text itself is not); `auto_install_gpu` and
         # `update_include_prereleases` decide which code the machine installs.
         "server_mode",
         "upload_threat_scan_enabled",

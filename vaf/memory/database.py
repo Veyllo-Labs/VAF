@@ -41,6 +41,12 @@ _owner_engine: Optional[AsyncEngine] = None
 # `is`, never by id(): CPython hands a freed loop's address to the next loop it makes.
 _main_engine_loop: Optional[asyncio.AbstractEventLoop] = None
 _owner_engine_loop: Optional[asyncio.AbstractEventLoop] = None
+# Every engine keeps its bound parameters out of its exception text and its echo log.
+# SQLAlchemy writes them into both ("[parameters: ...]"), and they carry what the rows
+# hold: a new password's Argon2 hash and the seal of an account (a failed terminal reset
+# printed both), every account's memory text. Whoever reads a message or a log would
+# otherwise read the data.
+_HIDE_PARAMETERS = True
 
 # Track which thread is the main thread
 def _is_main_thread() -> bool:
@@ -250,6 +256,7 @@ def _throwaway_engine(url: str) -> AsyncEngine:
         url,
         echo=False,  # Never log outside the main lane
         poolclass=NullPool,  # No pooling! Connections close immediately.
+        hide_parameters=_HIDE_PARAMETERS,
     )
 
 
@@ -323,6 +330,7 @@ async def get_engine() -> AsyncEngine:
                 max_overflow=3,
                 pool_timeout=30,
                 pool_recycle=300,
+                hide_parameters=_HIDE_PARAMETERS,
             )
             _main_engine_loop = loop
         engine = _main_engine
@@ -365,7 +373,8 @@ async def get_owner_engine() -> AsyncEngine:
     global _owner_engine, _owner_engine_loop
     url = get_owner_database_url()
     if not _is_main_thread():
-        return create_async_engine(url, echo=False, poolclass=NullPool)
+        return create_async_engine(url, echo=False, poolclass=NullPool,
+                                   hide_parameters=_HIDE_PARAMETERS)
     loop = asyncio.get_running_loop()
     with _engine_lock:
         if _owner_engine is not None and _owner_engine_loop is not loop:
@@ -380,6 +389,7 @@ async def get_owner_engine() -> AsyncEngine:
                 max_overflow=2,
                 pool_timeout=30,
                 pool_recycle=300,
+                hide_parameters=_HIDE_PARAMETERS,
             )
             _owner_engine_loop = loop
         return _owner_engine

@@ -147,3 +147,28 @@ def test_switching_back_and_forth(engines):
     released = [e for e in engines.app if e.sync_disposals]
     assert len(released) == 2
     assert all(e.sync_disposals == [False] and e.awaited_disposals == 0 for e in released)
+
+
+def test_every_engine_hides_its_parameters(engines):
+    """SQLAlchemy writes a statement's parameters into its error text and its echo log: a
+    failed terminal reset printed the new password's Argon2 hash and the seal. Every engine
+    this module builds (main, owner, and both throwaway kinds on a worker thread) hides them.
+    MUTATION: `_HIDE_PARAMETERS = False`, or drop the keyword from any one engine - red."""
+    async def _main():
+        await db.get_engine()
+        await db.get_owner_engine()
+
+    asyncio.run(_main())
+
+    def _worker():
+        asyncio.run(db.get_engine())
+        asyncio.run(db.get_owner_engine())
+
+    t = threading.Thread(target=_worker)
+    t.start()
+    t.join(10)
+    kinds = sorted((e.url, e.kwargs.get("poolclass") is db.NullPool) for e in engines.built)
+    assert kinds == sorted([(loop_bound_engine.APP_URL, False), (loop_bound_engine.OWNER_URL, False),
+                            (loop_bound_engine.APP_URL, True), (loop_bound_engine.OWNER_URL, True)])
+    assert all(e.kwargs.get("hide_parameters") is True for e in engines.built), \
+        [(e.url, e.kwargs) for e in engines.built]

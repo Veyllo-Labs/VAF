@@ -96,10 +96,18 @@ def _norm(value: Any) -> Any:
     return value
 
 
+def canonical(values: Dict[str, Any]) -> str:
+    """The sealed columns as the seal sees them: one JSON text in a fixed order. Two records
+    are the same for the seal exactly when these texts are equal. Python's `==` is not that
+    test: it calls `true`, `1` and `1.0` equal, while the seal and the readers of a
+    permission (`is True`) tell them apart."""
+    return json.dumps([_norm(values.get(c)) for c in SEALED_COLUMNS], sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=True, default=str)
+
+
 def compute(values: Dict[str, Any]) -> str:
     """The seal over these column values."""
-    canon = json.dumps([_norm(values.get(c)) for c in SEALED_COLUMNS], sort_keys=True,
-                       separators=(",", ":"), ensure_ascii=True, default=str)
+    canon = canonical(values)
     digest = hmac.new(_key(), (_VERSION + "|" + canon).encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{_VERSION}:{digest}"
 

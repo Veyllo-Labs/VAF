@@ -32,6 +32,7 @@ Output is ASCII only: a Windows console in cp1252 cannot print more.
 """
 import asyncio
 import getpass
+from typing import Optional
 
 import typer
 
@@ -85,9 +86,23 @@ def list_users():
         print(f"{r['username']}: {r['role']}, {twofa}{state}{record}")
 
 
-def _proof(recovery_key: bool, action: str = "password reset") -> str:
+def _no_account(username: str, *, any_more: bool = False) -> None:
+    """The one not-found message. `any_more`: the account was there when the command started
+    and is gone now, so the person learns that nothing was changed. The hint starts a line of
+    its own: wrapped at 80 columns it otherwise split `vaf users list` across two lines,
+    wherever a longer name pushed it."""
+    if any_more:
+        UI.error(f"No account named {username!r} any more, so nothing was changed.\n"
+                 "`vaf users list` shows the accounts.")
+    else:
+        UI.error(f"No account named {username!r}.\n`vaf users list` shows the accounts.")
+
+
+def _proof(recovery_key: bool, action: str = "password reset",
+           nothing_done: str = "No password was set.") -> str:
     """What proved the caller, or '' when nothing did. A person at the terminal only.
-    `action` names what is being proved for, in the refusals and the security log."""
+    `action` names what is being proved for, in the refusals and the security log;
+    `nothing_done` closes the refusal after the last wrong password."""
     from vaf.auth.owner_password import stored_hash
     from vaf.cli.gate import is_interactive, refuse_agent_command
     if refuse_agent_command():
@@ -102,7 +117,13 @@ def _proof(recovery_key: bool, action: str = "password reset") -> str:
         if not recovery_wrap_path().exists():
             UI.error(f"No recovery file at {recovery_wrap_path()}; restore it from your backup first.")
             return ""
-        secret = getpass.getpass("Recovery key (from VAF-BackThisUp.md): ").strip()
+        try:
+            secret = getpass.getpass("Recovery key (from VAF-BackThisUp.md): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            # Like the admin password prompt: no proof, exit 1, and the next line starts on a
+            # line of its own (getpass echoes no newline).
+            print()
+            return ""
         if secret and unwrap_with_secret(secret) is not None:
             return "recovery key"
         UI.error("That key does not open the recovery file.")
@@ -127,6 +148,7 @@ def _proof(recovery_key: bool, action: str = "password reset") -> str:
             return "admin password"
         UI.error(f"Wrong password. {remaining - 1} attempt(s) left.")
     _log_failed_proof("admin password", action)
+    UI.info(f"{nothing_done} Run the command again.")
     return ""
 
 
@@ -139,21 +161,39 @@ def _log_failed_proof(what: str, action: str = "password reset") -> None:
         pass
 
 
-def _new_password() -> str:
-    """Asked twice; judged by the one rule every door uses (length, and not a common one)."""
+def _new_password() -> Optional[str]:
+    """Asked twice; judged by the one rule every door uses (length, and not a common one).
+    The password; "" after the last failed attempt; None when the person cancelled (Ctrl+C
+    or end of input), which is a choice like a declined confirm, not a failure."""
     from vaf.auth.user_admin import MIN_PASSWORD_LEN, UserAdminError, validate_password
     for _ in range(_MAX_ATTEMPTS):
-        first = getpass.getpass(f"New password (at least {MIN_PASSWORD_LEN} characters): ")
         try:
-            validate_password(first)
-        except UserAdminError as e:
-            UI.error(e.message)
-            continue
-        if getpass.getpass("Again: ") != first:
+            first = getpass.getpass(f"New password (at least {MIN_PASSWORD_LEN} characters): ")
+            try:
+                validate_password(first)
+            except UserAdminError as e:
+                UI.error(e.message)
+                continue
+            again = getpass.getpass("Again: ")
+        except (EOFError, KeyboardInterrupt):
+            # getpass echoes no newline, so the next line would start on the prompt's.
+            print()
+            return None
+        if again != first:
             UI.error("The two did not match.")
             continue
         return first
     return ""
+
+
+def _confirmed(question: str) -> bool:
+    """typer.confirm, with Ctrl+C or end of input read as "no" instead of `Aborted.` and
+    exit 1. `typer.Abort`, not click's: recent typer carries its own copy of click."""
+    try:
+        return typer.confirm(question, default=False)
+    except (typer.Abort, EOFError, KeyboardInterrupt):
+        print()
+        return False
 
 
 @app.command("reset-password")
@@ -168,33 +208,38 @@ def reset_password(
     if not proof:
         raise typer.Exit(1)
 
-    from vaf.auth import account_seal
     from vaf.auth.database import get_auth_db
-    from vaf.auth.user_admin import find_user, reset_password_from_terminal
+    from vaf.auth.user_admin import (UserAdminError, find_user, reset_password_from_terminal,
+                                     terminal_reset_view)
 
     async def _check():
         async with get_auth_db() as db:
             user = await find_user(db, username)
             if user is None:
                 return None
-            return {"role": user.role, "sealed": account_seal.is_sealed(user)}
+            return terminal_reset_view(user)
 
     try:
-        state = asyncio.run(_check())
+        seen = asyncio.run(_check())
     except Exception as e:
         UI.error(f"The accounts could not be read: {e}")
         raise typer.Exit(1)
-    if state is None:
-        UI.error(f"No account named {username!r}. `vaf users list` shows them.")
+    if seen is None:
+        _no_account(username)
         raise typer.Exit(1)
-    if not state["sealed"]:
+    if not seen["sealed"]:
         UI.warning(f"This account's record was changed outside VAF (its role reads "
-                   f"{state['role']!r} now). Resetting it accepts the record as it stands.")
-        if not typer.confirm("Reset it anyway?", default=False):
-            raise typer.Exit(1)
+                   f"{seen['role']!r} now). Resetting it accepts the record as it stands.")
+        if not _confirmed("Reset it anyway?"):
+            UI.info("Cancelled.")
+            raise typer.Exit(0)
 
     password = _new_password()
+    if password is None:
+        UI.info("Cancelled.")
+        raise typer.Exit(0)
     if not password:
+        UI.info("No password was set. Run the command again.")
         raise typer.Exit(1)
 
     async def _reset():
@@ -202,16 +247,30 @@ def reset_password(
             user = await find_user(db, username)
             if user is None:
                 return None
-            await reset_password_from_terminal(db, user, password)
+            # `seen` is the record as shown (and, changed outside VAF, as confirmed): the
+            # reset refuses one that changed while the password was typed.
+            await reset_password_from_terminal(db, user, password, seen=seen)
             return str(user.id)
 
+    # Two loops with every prompt between them, on purpose. The database engine follows the
+    # running loop (vaf/memory/database.py), so a second asyncio.run is safe. A prompt INSIDE a
+    # running loop does not hear the first Ctrl+C on Python 3.11+: asyncio.run's SIGINT handler
+    # only cancels the main task, which a blocking getpass cannot notice until its next await.
     try:
         done = asyncio.run(_reset())
+    except UserAdminError as e:
+        if e.code == "account_gone":
+            _no_account(username, any_more=True)
+        else:
+            UI.error(e.message)
+        raise typer.Exit(1)
     except Exception as e:
-        UI.error(f"The password could not be reset: {e}")
+        # The type only. A database error's text carries the statement and, on an engine that
+        # shows them, its parameters: here the new password's hash and the seal.
+        UI.error(f"The password could not be reset ({type(e).__name__}). Run the command again.")
         raise typer.Exit(1)
     if not done:
-        UI.error(f"No account named {username!r}.")
+        _no_account(username, any_more=True)
         raise typer.Exit(1)
     try:
         from vaf.core.security_events import log_security_event
@@ -310,7 +369,7 @@ def list_sessions(username: str = typer.Argument(..., help="The account whose se
         UI.error(f"The sessions could not be read: {e}")
         raise typer.Exit(1)
     if rows is None:
-        UI.error(f"No account named {username!r}. `vaf users list` shows them.")
+        _no_account(username)
         raise typer.Exit(1)
     if not rows:
         print(f"{_ascii(username)} has no live session.")
@@ -354,7 +413,7 @@ def sign_out(username: str = typer.Argument(..., help="The account to sign out e
         UI.error(f"The sessions could not be ended: {e}")
         raise typer.Exit(1)
     if done is None:
-        UI.error(f"No account named {username!r}. `vaf users list` shows them.")
+        _no_account(username)
         raise typer.Exit(1)
     user_id, ended = done
     why_not = _close_open_connections(user_id)
@@ -441,7 +500,7 @@ def make_token(
     except sessions.ProgramTokenRefused as e:
         UI.error(e.message)
         raise typer.Exit(1)
-    proof = _proof(recovery_key, "token for programs")
+    proof = _proof(recovery_key, "token for programs", "No token was made.")
     if not proof:
         raise typer.Exit(1)
     from vaf.auth.database import get_auth_db

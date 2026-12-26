@@ -43,8 +43,9 @@ def world(monkeypatch):
     async def _find(_db, name):
         return state["user"] if name.lower() == "alice" else None
 
-    async def _reset(_db, user, password):
+    async def _reset(_db, user, password, *, seen):
         state["resets"].append((user.username, password))
+        state["seen"] = seen
 
     monkeypatch.setattr(database, "get_auth_db", _db)
     monkeypatch.setattr(user_admin, "find_user", _find)
@@ -59,7 +60,13 @@ def world(monkeypatch):
                         lambda s: b"dek" if s == "the-real-key" else None)
     monkeypatch.setattr(security_events, "log_security_event",
                         lambda kind, **kw: state["events"].append((kind, kw.get("detail", ""))))
-    monkeypatch.setattr(users_cmd.getpass, "getpass", lambda _p="": state["answers"].pop(0))
+    def _getpass(_p=""):
+        answer = state["answers"].pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(users_cmd.getpass, "getpass", _getpass)
     # Never the running VAF on this machine: the call that closes open connections is recorded.
     monkeypatch.setattr(users_cmd, "_close_open_connections",
                         lambda user_id: state["closed"].append(user_id) or state["close_answer"])
@@ -114,11 +121,251 @@ def test_without_a_recorded_password_the_admin_password_route_points_to_the_key(
 
 def test_a_record_changed_outside_vaf_is_shown_and_asked_about(world):
     """Resetting accepts the record as it stands (its role included): the person sees that
-    first. MUTATION: skip the question - red."""
+    first. A "no" is a choice, not a failure: `Cancelled.` and exit 0, like `vaf backup
+    restore` and `vaf secure`. MUTATION: skip the question - red; keep exit 1, or drop the
+    `Cancelled.` line - red."""
     world["sealed"] = False
     world["answers"] = ["the-real-key"]
     r = _run(["reset-password", "alice", "--recovery-key"], input_text="n\n")
-    assert r.exit_code == 1 and "changed outside VAF" in r.output and world["resets"] == []
+    assert r.exit_code == 0, r.output
+    assert "changed outside VAF" in r.output and "Cancelled." in r.output
+    assert world["resets"] == []
+    assert not [e for e in world["events"] if e[0] == "password_changed"]
+
+
+def test_the_reset_runs_two_loops_on_the_real_engine_path(world, monkeypatch):
+    """The reported failure: the reset asks, then opens the account store in a second
+    `asyncio.run`, and the cached engine of the first loop failed there with "attached to a
+    different loop" - after the person had typed the new password twice. Here `get_auth_db`
+    is the real `get_db` on a fake engine bound to its loop the way asyncpg is
+    (tests/loop_bound_engine.py); only the engine, the session maker, `find_user` and the
+    reset are faked. MUTATION: revert vaf/memory/database.py to the engine that ignores the
+    loop - exit 1 and "different loop" in the output."""
+    import loop_bound_engine
+    import vaf.auth.database as auth_database
+    import vaf.auth.user_admin as user_admin
+    import vaf.memory.database as memory_database
+
+    loop_bound_engine.install(monkeypatch)
+    monkeypatch.setattr(auth_database, "get_auth_db", memory_database.get_db)
+
+    async def _find(db, name):
+        await db.execute("SELECT the account")
+        return world["user"] if name.lower() == "alice" else None
+
+    async def _reset(db, user, password, *, seen):
+        await db.execute("UPDATE the account")
+        world["resets"].append((user.username, password))
+
+    monkeypatch.setattr(user_admin, "find_user", _find)
+    monkeypatch.setattr(user_admin, "reset_password_from_terminal", _reset)
+    world["answers"] = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 0, r.output
+    assert world["resets"] == [("alice", "a-new-password-1")]
+    assert ("password_changed", "reset in a terminal on this machine (recovery key)") in world["events"]
+
+
+def test_no_prompt_runs_inside_an_event_loop(world, monkeypatch):
+    """Measured on a pty with Python 3.13: getpass before `asyncio.run` stops at the first
+    Ctrl+C; getpass inside it keeps waiting, and the interrupt lands only after Enter, because
+    asyncio.run's SIGINT handler (3.11+, Windows too) only cancels the main task, which a
+    blocking prompt cannot notice. Signals are not sent here (POSIX-only, and 3.10 has no such
+    handler); the portable cause is pinned instead: no loop runs while a prompt waits.
+    MUTATION: ask the confirm and the new password inside one asyncio.run - red."""
+    import asyncio
+
+    import typer
+
+    seen = []
+
+    def _loop_running():
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    def _getpass(_p=""):
+        seen.append(("getpass", _loop_running()))
+        return world["answers"].pop(0)
+
+    def _confirm(*_a, **_k):
+        seen.append(("confirm", _loop_running()))
+        return True
+
+    monkeypatch.setattr(users_cmd.getpass, "getpass", _getpass)
+    monkeypatch.setattr(typer, "confirm", _confirm)
+    world["sealed"] = False
+    world["answers"] = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 0, r.output
+    assert [kind for kind, _ in seen] == ["getpass", "confirm", "getpass", "getpass"]
+    assert seen == [(kind, False) for kind, _ in seen], seen
+
+
+def test_three_failed_new_passwords_exit_1(world):
+    """Failing three times is a failure, not a choice: exit 1, each attempt said why, and a
+    closing line says that nothing was set. MUTATION: exit 0 on the empty password - red; drop
+    the closing line - red."""
+    world["answers"] = ["the-real-key", "short", "short", "short"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1 and world["resets"] == []
+    assert "No password was set. Run the command again." in " ".join(r.output.split())
+
+
+def test_three_wrong_admin_passwords_say_that_nothing_was_set(world, monkeypatch):
+    """MUTATION: drop the closing line in _proof - red."""
+    from vaf.auth.crypto import hash_password
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash",
+                        lambda: (hash_password("the-admin-password"), False))
+    world["answers"] = ["wrong-1", "wrong-2", "wrong-3"]
+    r = _run(["reset-password", "alice"])
+    assert r.exit_code == 1 and world["resets"] == []
+    assert "No password was set. Run the command again." in " ".join(r.output.split())
+
+
+def test_a_refused_token_says_that_no_token_was_made(world, monkeypatch, capsys):
+    """The token command shares the proof; its closing line names its own outcome.
+    MUTATION: one fixed "No password was set." for every action - red."""
+    from vaf.auth.crypto import hash_password
+    monkeypatch.setattr("vaf.auth.owner_password.stored_hash",
+                        lambda: (hash_password("the-admin-password"), False))
+    world["answers"] = ["wrong-1", "wrong-2", "wrong-3"]
+    assert users_cmd._proof(False, "token for programs", "No token was made.") == ""
+    said = " ".join(capsys.readouterr().out.split())
+    assert "No token was made. Run the command again." in said and "No password" not in said
+
+
+@pytest.mark.parametrize("at", ["new password", "again"])
+@pytest.mark.parametrize("how", [KeyboardInterrupt, EOFError])
+def test_ctrl_c_or_end_of_input_at_the_new_password_cancels(world, at, how):
+    """Measured on the real app before: Ctrl+C at "New password" exited 130 with nothing said
+    and the cursor left on the prompt line. Stopping there is a choice like a declined confirm:
+    a new line, `Cancelled.`, exit 0. MUTATION: let the interrupt through - red."""
+    world["answers"] = (["the-real-key", how()] if at == "new password"
+                        else ["the-real-key", "a-new-password-1", how()])
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 0, r.output
+    assert "Cancelled." in r.output and world["resets"] == []
+    assert not [e for e in world["events"] if e[0] == "password_changed"]
+
+
+@pytest.mark.parametrize("how", ["ctrl-c", "end of input"])
+def test_ctrl_c_or_end_of_input_at_the_confirm_cancels(world, monkeypatch, how):
+    """click turns both into `Aborted.` and exit 1; here they mean "no", like typing n.
+    MUTATION: call typer.confirm unguarded - red."""
+    import typer
+    world["sealed"] = False
+    world["answers"] = ["the-real-key"]
+    if how == "ctrl-c":
+        def _abort(*_a, **_k):
+            raise typer.Abort()
+        monkeypatch.setattr(typer, "confirm", _abort)
+    r = _run(["reset-password", "alice", "--recovery-key"], input_text="")
+    assert r.exit_code == 0, r.output
+    assert "Cancelled." in r.output and "Aborted" not in r.output and world["resets"] == []
+
+
+@pytest.mark.parametrize("name", ["bob", "a-name-of-thirty-characters-x", "abcdefghijklmnopqrstuvwxyz0123456789"])
+def test_an_unknown_account_is_named(world, name):
+    """The command stays whole on a line of its own whatever the name's length. MUTATION: put
+    the hint back on the name's line - red for the longer names."""
+    world["answers"] = ["the-real-key"]
+    r = _run(["reset-password", name, "--recovery-key"])
+    assert r.exit_code == 1 and world["resets"] == []
+    said = " ".join(r.output.split())
+    assert f"No account named {name!r}. `vaf users list` shows the accounts." in said
+    assert any("`vaf users list` shows the accounts." in line for line in r.output.splitlines())
+
+
+@pytest.mark.parametrize("how", [KeyboardInterrupt, EOFError])
+def test_ctrl_c_at_the_recovery_key_ends_like_the_admin_password_prompt(world, how):
+    """No proof is not a choice to cancel: exit 1, as at the admin password prompt, and no
+    `Aborted!` or exit 130 with the cursor left on the prompt line. MUTATION: leave the
+    recovery-key prompt unguarded - red."""
+    world["answers"] = [how()]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1 and world["resets"] == []
+    assert isinstance(r.exception, SystemExit), repr(r.exception)
+    assert "Aborted" not in r.output
+
+
+def test_an_account_gone_before_the_reset_is_named_with_the_hint(world, monkeypatch):
+    """Deleted in the web UI while the person typed the new password: the person just saw the
+    account accepted, so the message says it is gone now and nothing changed. MUTATION: print
+    the plain not-found message - red."""
+    import vaf.auth.user_admin as user_admin
+
+    calls = []
+
+    async def _find(_db, name):
+        calls.append(name)
+        return world["user"] if len(calls) == 1 else None
+
+    monkeypatch.setattr(user_admin, "find_user", _find)
+    world["answers"] = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1 and world["resets"] == [] and len(calls) == 2
+    said = " ".join(r.output.split())
+    assert ("No account named 'alice' any more, so nothing was changed. "
+            "`vaf users list` shows the accounts.") in said
+    # At 80 columns the command stays whole, ready to copy. MUTATION: one line again - red.
+    assert any("`vaf users list` shows the accounts." in line for line in r.output.splitlines())
+
+
+def test_each_run_keeps_its_own_error_message(world, monkeypatch):
+    """An unreadable account store before the prompts and a failed reset after them are two
+    different things to tell the person. MUTATION: one except around both runs with one
+    message - red."""
+    import vaf.auth.user_admin as user_admin
+
+    async def _unreadable(_db, _name):
+        raise RuntimeError("the store is down")
+
+    monkeypatch.setattr(user_admin, "find_user", _unreadable)
+    world["answers"] = ["the-real-key"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1
+    assert "The accounts could not be read: the store is down" in " ".join(r.output.split())
+
+    async def _find(_db, name):
+        return world["user"]
+
+    async def _failed(_db, _user, _password, **_k):
+        raise RuntimeError("the commit failed")
+
+    monkeypatch.setattr(user_admin, "find_user", _find)
+    monkeypatch.setattr(user_admin, "reset_password_from_terminal", _failed)
+    world["answers"] = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1
+    said = " ".join(r.output.split())
+    assert "The password could not be reset (RuntimeError). Run the command again." in said
+
+
+def test_a_failed_write_never_prints_the_new_hash_or_any_parameter(world, monkeypatch):
+    """SQLAlchemy writes the statement and its parameters into the error's text: a failed
+    write printed the new password's whole Argon2 hash and the seal to the terminal, and after
+    a reset that hash is all that stands between a cracker and a sign-in. MUTATION: print the
+    error's text again - red."""
+    from sqlalchemy.exc import StatementError
+
+    import vaf.auth.user_admin as user_admin
+
+    fake_hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA"
+
+    async def _failed(_db, _user, _password, **_k):
+        raise StatementError("the write failed", "UPDATE local_users SET password_hash=?, seal=?",
+                             (fake_hash, "v1:feedbeef"), RuntimeError("server closed"))
+
+    monkeypatch.setattr(user_admin, "reset_password_from_terminal", _failed)
+    world["answers"] = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1
+    assert "(StatementError)" in r.output
+    for leaked in (fake_hash, "argon2", "v1:feedbeef", "parameters", "password_hash", "UPDATE"):
+        assert leaked not in r.output, leaked
 
 
 def test_the_terminal_reset_sets_a_fresh_second_factor_and_reseals(monkeypatch):
@@ -507,3 +754,259 @@ def test_the_token_call_works_as_printed_and_never_over_plain_http(monkeypatch):
     assert ("curl --cacert vaf-authority.pem -H \"Authorization: Bearer <token>\" "
             "https://192.168.81.5:8443/api/auth/me") in hint and "vaf server ca" in hint
     assert " -k " not in hint.replace("Not -k instead", "")
+
+
+# ── the reset on a real store: the record is re-checked, the write is one ─────────────
+
+@pytest.fixture
+def store(monkeypatch):
+    """The real account primitives on the in-memory store of tests/auth_harness.py (real rows,
+    the real seal hook and key, real sessions); only the proof, the prompts and the call to
+    the running VAF are faked. An answer may be a callable: it runs while that prompt waits."""
+    import vaf.cli.gate as gate
+    import vaf.core.recovery_kit as recovery_kit
+    from auth_harness import Harness
+
+    h = Harness(monkeypatch)
+    monkeypatch.setattr(gate, "is_interactive", lambda: True)
+    wrap = SimpleNamespace(exists=lambda: True)
+    monkeypatch.setattr(recovery_kit, "recovery_wrap_path", lambda: wrap)
+    monkeypatch.setattr(recovery_kit, "unwrap_with_secret",
+                        lambda s: b"dek" if s == "the-real-key" else None)
+    h.answers = []
+
+    def _getpass(_p=""):
+        answer = h.answers.pop(0)
+        return answer() if callable(answer) else answer
+
+    monkeypatch.setattr(users_cmd.getpass, "getpass", _getpass)
+    monkeypatch.setattr(users_cmd, "_close_open_connections", lambda _uid: None)
+    return h
+
+
+def _alice_with_two_devices(h, role="user"):
+    h.add_user("alice", "alice-password-1", role=role, no_second_factor=True)
+    for ip in ("192.168.21.1", "192.168.21.2"):
+        h.sign_in(h.client(ip), "alice", "alice-password-1", None)
+    assert [s.is_active for s in h.sessions()] == [True, True]
+
+
+def _outside(h, sql):
+    """A write straight into the table, the way a process with the database password can."""
+    from sqlalchemy import text
+    with h.engine.begin() as conn:
+        conn.execute(text(sql))
+
+
+def _state(h):
+    from vaf.auth import account_seal
+    from vaf.auth.crypto import verify_password
+    user = h.user("alice")
+    return {"role": user.role, "sealed": account_seal.is_sealed(user),
+            "new_password": verify_password(user.password_hash, "a-new-password-1"),
+            "old_password": verify_password(user.password_hash, "alice-password-1"),
+            "sessions": [s.is_active for s in h.sessions()]}
+
+
+def _while_typing(h, sql):
+    """The first new-password answer, given after an outside write landed during the prompt."""
+    def _answer():
+        _outside(h, sql)
+        return "a-new-password-1"
+    return _answer
+
+
+def test_the_reset_on_a_real_store_sets_the_password_seals_and_ends_every_session(store):
+    _alice_with_two_devices(store)
+    store.answers = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 0, r.output
+    assert _state(store) == {"role": "user", "sealed": True, "new_password": True,
+                             "old_password": False, "sessions": [False, False]}
+
+
+def test_a_role_changed_while_the_password_is_typed_is_not_sealed(store):
+    """Measured on PostgreSQL before the re-check: `UPDATE local_users SET role='admin'` during
+    the new-password prompt, and the reset re-sealed the row as it stood, so a `user` came out a
+    sealed admin without the question ever being asked. MUTATION: drop the comparison with
+    `seen` in reset_password_from_terminal - red."""
+    _alice_with_two_devices(store)
+    store.answers = ["the-real-key",
+                     _while_typing(store, "UPDATE local_users SET role = 'admin'"),
+                     "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1, r.output
+    # Exactly this line, straight after the label: no generic "could not be reset" prefix.
+    # MUTATION: drop the UserAdminError branch - red.
+    assert ("Error The account record changed while you typed; nothing was changed. "
+            "Run the command again.") in " ".join(r.output.split())
+    assert "could not be reset" not in r.output
+    assert _state(store) == {"role": "admin", "sealed": False, "new_password": False,
+                             "old_password": True, "sessions": [True, True]}
+    assert not [e for e in store.events if e[0] == "password_changed"]
+
+
+def test_a_seal_broken_while_the_password_is_typed_resets_nothing(store):
+    """Every sealed value the same, only the seal changed: the row no longer verifies and the
+    reset must not re-establish it unseen. MUTATION: compare the sealed columns only, without
+    the seal and its verdict - red."""
+    _alice_with_two_devices(store)
+    store.answers = ["the-real-key",
+                     _while_typing(store, "UPDATE local_users SET seal = NULL"),
+                     "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1, r.output
+    state = _state(store)
+    assert state["sealed"] is False and state["old_password"] and not state["new_password"]
+    assert state["sessions"] == [True, True]
+
+
+def test_a_confirmed_record_is_reset_only_as_it_was_confirmed(store):
+    """A record changed outside VAF is reset when the person says yes to what they were shown,
+    and refused when it changes again while they type. MUTATION: drop the comparison - the
+    second half goes red."""
+    _alice_with_two_devices(store)
+    _outside(store, "UPDATE local_users SET role = 'admin'")
+    store.answers = ["the-real-key",
+                     _while_typing(store, "UPDATE local_users SET is_active = 0"),
+                     "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"], input_text="y\n")
+    assert r.exit_code == 1, r.output
+    assert "changed while you typed" in " ".join(r.output.split())
+    assert _state(store)["old_password"] is True
+
+    _outside(store, "UPDATE local_users SET is_active = 1")
+    store.answers = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"], input_text="y\n")
+    assert r.exit_code == 0, r.output
+    assert _state(store) == {"role": "admin", "sealed": True, "new_password": True,
+                             "old_password": False, "sessions": [False, False]}
+
+
+@pytest.mark.parametrize("failing_commit", [1, 2])
+def test_the_password_and_the_ended_sessions_are_one_write(store, monkeypatch, failing_commit):
+    """Committed one after the other, a failure between the two left the password reset while
+    the old sessions stayed active, and the command said nothing was reset. Whichever commit
+    fails, the store ends up either fully reset or untouched. MUTATION: end the sessions with
+    their own commit after the password's - the second case goes red."""
+    import auth_harness
+    from vaf.auth.user_admin import find_user, reset_password_from_terminal, terminal_reset_view
+
+    _alice_with_two_devices(store)
+    calls = {"n": 0}
+    real_commit = auth_harness.AsyncSessionShim.commit
+
+    async def _commit(self):
+        calls["n"] += 1
+        if calls["n"] == failing_commit:
+            raise RuntimeError("the database went away")
+        await real_commit(self)
+
+    monkeypatch.setattr(auth_harness.AsyncSessionShim, "commit", _commit)
+
+    async def _reset(db):
+        user = await find_user(db, "alice")
+        await reset_password_from_terminal(db, user, "a-new-password-1",
+                                           seen=terminal_reset_view(user))
+
+    try:
+        store.run_db(_reset)
+    except RuntimeError:
+        pass
+    state = _state(store)
+    untouched = state["old_password"] and state["sessions"] == [True, True]
+    reset = state["new_password"] and state["sessions"] == [False, False]
+    assert untouched or reset, state
+    assert untouched if failing_commit == 1 else reset
+
+
+def test_the_reset_reads_the_row_again_instead_of_trusting_the_callers_object(store):
+    """A caller may hand over an object loaded before the change. The reset re-reads the row
+    (under FOR UPDATE on PostgreSQL) before it compares. MUTATION: drop the refresh - red."""
+    from vaf.auth.user_admin import (UserAdminError, find_user, reset_password_from_terminal,
+                                     terminal_reset_view)
+    _alice_with_two_devices(store)
+
+    async def _stale(db):
+        user = await find_user(db, "alice")
+        seen = terminal_reset_view(user)
+        _outside(store, "UPDATE local_users SET role = 'admin'")
+        with pytest.raises(UserAdminError) as refused:
+            await reset_password_from_terminal(db, user, "a-new-password-1", seen=seen)
+        return refused.value.code
+
+    assert store.run_db(_stale) == "record_changed_meanwhile"
+    state = _state(store)
+    assert state["old_password"] and state["sessions"] == [True, True] and not state["sealed"]
+
+
+
+def test_a_permission_coerced_while_typing_on_a_confirmed_record_is_refused(store):
+    """Python's `==` calls `1` and `true` equal; the seal and the permission readers do not.
+    Measured on PostgreSQL: a confirmed record with `confirmation_bypass: 1` (read as no
+    bypass, `is True`) was set to `true` while the password was typed, and the reset sealed
+    the bypass. The view compares the seal's canonical form. MUTATION: compare the raw values
+    with `==` - red."""
+    _alice_with_two_devices(store)
+    _outside(store, """UPDATE local_users SET permissions = '{"confirmation_bypass": 1}'""")
+    store.answers = ["the-real-key",
+                     _while_typing(store, """UPDATE local_users SET permissions = '{"confirmation_bypass": true}'"""),
+                     "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"], input_text="y\n")
+    assert r.exit_code == 1, r.output
+    assert "changed while you typed" in " ".join(r.output.split())
+    state = _state(store)
+    assert state["old_password"] and state["sessions"] == [True, True] and not state["sealed"]
+    assert store.user("alice").permissions == {"confirmation_bypass": True}
+
+
+def test_the_reset_locks_the_row_it_compares(store):
+    """FOR UPDATE keeps another writer out between the comparison and the commit. SQLite
+    renders no lock, so the statement the refresh sends is compiled for PostgreSQL here.
+    MUTATION: refresh without `with_for_update` - red."""
+    from sqlalchemy import event
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.orm import Session
+
+    from vaf.auth.models import LocalUser
+    _alice_with_two_devices(store)
+    sent = []
+
+    def _capture(state):
+        if state.is_select and LocalUser.__table__ in state.statement.get_final_froms():
+            sent.append(str(state.statement.compile(dialect=postgresql.dialect())))
+
+    event.listen(Session, "do_orm_execute", _capture)
+    try:
+        store.answers = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+        r = _run(["reset-password", "alice", "--recovery-key"])
+    finally:
+        event.remove(Session, "do_orm_execute", _capture)
+    assert r.exit_code == 0, r.output
+    assert [s for s in sent if s.rstrip().endswith("FOR UPDATE")], sent
+
+
+def test_an_account_deleted_just_before_the_write_is_named_as_gone(store, monkeypatch):
+    """Deleted between the second lookup and the locked re-read: SQLAlchemy cannot refresh the
+    row. The person hears that the account is gone and nothing was changed. MUTATION: let the
+    refresh error through to the generic message - red."""
+    import vaf.auth.user_admin as user_admin
+    _alice_with_two_devices(store)
+    real_find = user_admin.find_user
+    calls = []
+
+    async def _find_then_delete(db, name):
+        user = await real_find(db, name)
+        calls.append(name)
+        if len(calls) == 2:
+            _outside(store, "DELETE FROM local_users")
+        return user
+
+    monkeypatch.setattr(user_admin, "find_user", _find_then_delete)
+    store.answers = ["the-real-key", "a-new-password-1", "a-new-password-1"]
+    r = _run(["reset-password", "alice", "--recovery-key"])
+    assert r.exit_code == 1, r.output
+    said = " ".join(r.output.split())
+    assert "No account named 'alice' any more, so nothing was changed." in said
+    assert "could not be reset" not in said
+    assert store.sessions() and all(s.is_active for s in store.sessions())

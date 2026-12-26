@@ -56,7 +56,9 @@ class AsyncSessionShim:
         self._s.rollback()
 
     async def refresh(self, obj, *a, **k):
-        self._s.refresh(obj)
+        # The keywords too: `with_for_update` reaches the statement as it does on PostgreSQL
+        # (SQLite renders no FOR UPDATE, a test can still read it off the statement).
+        self._s.refresh(obj, *a, **k)
 
     async def delete(self, obj):
         self._s.delete(obj)

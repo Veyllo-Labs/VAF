@@ -8,6 +8,7 @@ Measured before: two sign-ins of one account in the same second minted byte-iden
 2FA code answered 500.
 """
 import re
+import uuid
 from datetime import datetime as _real_datetime, timezone
 
 import pytest
@@ -136,15 +137,32 @@ def test_deactivation_ends_sessions(h):
 def test_the_terminal_reset_ends_sessions(h):
     """`vaf users reset-password` ends every session of the account.
     MUTATION: drop the call in reset_password_from_terminal - red."""
-    from vaf.auth.user_admin import find_user, reset_password_from_terminal
+    from vaf.auth.user_admin import find_user, reset_password_from_terminal, terminal_reset_view
     _id, a, b = _two_devices(h)
 
     async def _reset(db):
         user = await find_user(db, "alice")
-        await reset_password_from_terminal(db, user, "alice-password-9")
+        await reset_password_from_terminal(db, user, "alice-password-9",
+                                           seen=terminal_reset_view(user))
 
     h.run_db(_reset)
     assert _probe(h, a) == 401 and _probe(h, b) == 401
+
+
+def test_ending_sessions_can_join_the_callers_transaction(h):
+    """`commit=False`: the UPDATE is the caller's to commit or roll back, which is what lets the
+    terminal reset write the password and the ended sessions as one. MUTATION: commit whatever
+    `commit` says - red."""
+    from vaf.auth.sessions import end_account_sessions
+    user_id, a, b = _two_devices(h)
+
+    async def _end_then_roll_back(db):
+        ended = await end_account_sessions(db, uuid.UUID(user_id), commit=False)
+        await db.rollback()
+        return ended
+
+    assert h.run_db(_end_then_roll_back) == 2
+    assert [s.is_active for s in h.sessions()] == [True, True]
 
 
 def test_resets_close_the_accounts_sockets(h, monkeypatch):
@@ -216,12 +234,14 @@ def test_a_temp_token_from_before_a_reset_is_refused(h):
     terminal (which also clears the second factor). That token must not enroll a new one.
     MUTATION: drop the password binding (_minted_with_current_password) - red."""
     import auth_harness
-    from vaf.auth.user_admin import find_user, reset_password_from_terminal
+    from vaf.auth.user_admin import find_user, reset_password_from_terminal, terminal_reset_view
     _id, secret = h.add_user("alice", "alice-password-1", totp=True)
     temp = h.login(h.client("192.168.13.4"), "alice", "alice-password-1").json()["temp_token"]
 
     async def _reset(db):
-        await reset_password_from_terminal(db, await find_user(db, "alice"), "alice-password-9")
+        user = await find_user(db, "alice")
+        await reset_password_from_terminal(db, user, "alice-password-9",
+                                           seen=terminal_reset_view(user))
 
     h.run_db(_reset)
     assert _setup_2fa(h, temp).status_code == 401

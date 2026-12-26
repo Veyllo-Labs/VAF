@@ -368,9 +368,14 @@ async def end_account_session(db, user_id, session_id) -> Optional[str]:
     return ended[0] if ended else None
 
 
-async def end_account_sessions(db, user_id, *, keep_token: Optional[str] = None) -> int:
+async def end_account_sessions(db, user_id, *, keep_token: Optional[str] = None,
+                               commit: bool = True) -> int:
     """End every session of an account, except the one of `keep_token`. Returns how many
-    ended. A reactivated account revives none of them. Commits."""
+    ended. A reactivated account revives none of them. Commits, unless `commit=False`: then
+    the UPDATE joins the caller's transaction and the caller commits, so a write and the
+    sessions it ends land together or not at all (the terminal reset). This process forgets
+    the ended tokens at once either way; a failed caller commit leaves them refused here a
+    moment early, never accepted late."""
     from sqlalchemy import update
 
     from vaf.auth.crypto import token_hash_for_db
@@ -385,7 +390,8 @@ async def end_account_sessions(db, user_id, *, keep_token: Optional[str] = None)
                               .returning(UserSession.token_hash)
                               .execution_options(synchronize_session=False))
     ended = [h for h in result.scalars().all()]
-    await db.commit()
+    if commit:
+        await db.commit()
     _remember_ended(ended)
     forget_cached_sessions()
     return len(ended)

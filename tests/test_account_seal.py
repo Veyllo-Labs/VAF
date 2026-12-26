@@ -395,3 +395,23 @@ def test_a_keyring_that_cannot_be_read_is_not_taken_as_adopted(monkeypatch):
     assert account_seal.enforced() is False         # ... and the next one reads again
     account_seal.reset_caches()
 
+
+
+def test_the_seal_signs_exactly_the_canonical_form(monkeypatch):
+    """One canonical form: the terminal reset compares records with `canonical`, and the seal
+    signs the same text, so the two can never disagree about whether a record changed. It
+    tells `1`, `1.0` and `true` apart, which Python's `==` does not. MUTATION: build the
+    seal's JSON separately again (any drift) - red; compare with `==` - the reset tests red."""
+    import hashlib
+    import hmac
+
+    from vaf.auth import account_seal
+    monkeypatch.setattr(account_seal, "_key_cache", b"k" * 32)
+    values = {"id": "u1", "username": "alice", "role": "user",
+              "permissions": {"confirmation_bypass": 1, "tools": ["a"]}, "totp_secret": b"\x00s"}
+    expected = "v1:" + hmac.new(b"k" * 32, ("v1|" + account_seal.canonical(values)).encode("utf-8"),
+                                hashlib.sha256).hexdigest()
+    assert account_seal.compute(values) == expected
+    forms = {account_seal.canonical({**values, "permissions": {"confirmation_bypass": v}})
+             for v in (1, 1.0, True)}
+    assert len(forms) == 3

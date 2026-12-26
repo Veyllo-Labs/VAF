@@ -105,9 +105,12 @@ def _own_change(h, user_id):
 def _terminal_reset(h, user_id):
     async def _reset():
         from vaf.api.user_routes import get_auth_db
-        from vaf.auth.user_admin import find_user, reset_password_from_terminal
+        from vaf.auth.user_admin import (find_user, reset_password_from_terminal,
+                                         terminal_reset_view)
         async with get_auth_db() as db:
-            await reset_password_from_terminal(db, await find_user(db, "alice"), "alice-password-2")
+            user = await find_user(db, "alice")
+            await reset_password_from_terminal(db, user, "alice-password-2",
+                                               seen=terminal_reset_view(user))
     asyncio.run(_reset())
 
 

@@ -877,6 +877,11 @@ For applications built on VAF's library:
   as `python3`.
 - On Windows a path such as `.\C:\file.txt` means the same file for the agent in a project folder as
   it does for one started there.
+- `vaf users reset-password` failed after you typed the new password; it now sets it. If
+  the account's record changes while you type, the command changes nothing and asks you to
+  run it again. Stopping at the new password or at "Reset it anyway?" (no, Ctrl+C or the end
+  of input) says "Cancelled." and exits with code 0, and after three failed attempts it says
+  that no password was set.
 - `vaf setup` stops at the first Ctrl+C at any of its questions, the agent name and the API
   key included, and creates no account.
 

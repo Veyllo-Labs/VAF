@@ -293,25 +293,67 @@ async def change_own_password(db, user: LocalUser, current_password: str, new_pa
                                    user_scope_id=user.user_scope_id)
 
 
-async def reset_password_from_terminal(db, user: LocalUser, new_password: str) -> None:
+RECORD_CHANGED_MEANWHILE = ("The account record changed while you typed; nothing was changed. "
+                            "Run the command again.")
+
+
+def terminal_reset_view(user: LocalUser) -> Dict[str, Any]:
+    """What the terminal showed before it asked for the new password: every sealed column in
+    the seal's canonical form, the seal itself and its verdict, and the role it names on
+    screen. `reset_password_from_terminal` refuses a row that no longer matches it, so a
+    change made while the password is typed is not re-sealed unseen. The canonical form, not
+    the raw values: Python's `==` calls `1` and `true` equal, and a permission set from `1`
+    (no right) to `true` (the right) on a confirmed record was sealed as confirmed."""
+    from vaf.auth import account_seal
+    return {"record": account_seal.canonical(account_seal.values_of(user)),
+            "seal": getattr(user, "seal", None),
+            "sealed": account_seal.is_sealed(user),
+            "role": str(getattr(user, "role", "") or "")}
+
+
+async def reset_password_from_terminal(db, user: LocalUser, new_password: str, *,
+                                       seen: Dict[str, Any]) -> None:
     """The way back in when the admin's password is gone (`vaf users reset-password`).
 
     Only the terminal calls it, after its own proof (a person at the terminal with the admin
     password or the recovery key). The row is re-sealed as it stands now
     (`account_seal.trusted_rewrite`), which is what makes this the recovery for a row changed
     outside VAF as well; the command shows such a row and asks before it gets here.
+
+    `seen` is `terminal_reset_view` of the row as the command showed it (and, for a row changed
+    outside VAF, as the person confirmed it). The reset reads the row again under a row lock
+    and refuses (`record_changed_meanwhile`, nothing written) when it differs, and
+    (`account_gone`) when the row was deleted in between: the trusted
+    rewrite would otherwise seal a change made in the minutes the password was typed, unseen
+    and unconfirmed (measured on PostgreSQL: a `user` row changed to `admin` during the prompt
+    came out a sealed admin).
+
+    The new password, the cleared second factor, the seal and the end of every session are
+    ONE commit: committed separately, a failure between them left the password reset while
+    the old sessions stayed active, and the command reported that nothing was reset.
     """
+    from sqlalchemy.exc import InvalidRequestError
+
     from vaf.auth import account_seal
     from vaf.auth.sessions import end_account_sessions
-    apply_terminal_reset(user, new_password)
-    with account_seal.trusted_rewrite():
-        await db.commit()
-    owner_password.mirror_if_owner(user.password_hash, username=user.username,
-                                   user_scope_id=user.user_scope_id)
+    # FOR UPDATE: no other writer changes the row between this comparison and the commit.
+    try:
+        await db.refresh(user, with_for_update=True)
+    except InvalidRequestError:
+        # The row was deleted after the caller loaded it ("Could not refresh instance").
+        raise UserAdminError("account_gone", "The account no longer exists; nothing was changed.",
+                             404)
+    if terminal_reset_view(user) != seen:
+        raise UserAdminError("record_changed_meanwhile", RECORD_CHANGED_MEANWHILE, 409)
     # Every session ends: the reset exists because the password is gone or no longer trusted.
     # The running service sees it within its session cache's few seconds; a socket it has open
     # stays until it reconnects or the service restarts (vaf/auth/sessions.py).
-    await end_account_sessions(db, user.id)
+    with account_seal.trusted_rewrite():
+        apply_terminal_reset(user, new_password)
+        await end_account_sessions(db, user.id, commit=False)
+        await db.commit()
+    owner_password.mirror_if_owner(user.password_hash, username=user.username,
+                                   user_scope_id=user.user_scope_id)
 
 
 # ── the first-run setup code ───────────────────────────────────────────────────

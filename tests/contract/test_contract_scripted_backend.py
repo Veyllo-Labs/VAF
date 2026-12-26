@@ -72,7 +72,7 @@ def test_the_documented_signatures():
         return [(p.name, p.kind, p.default) for p in inspect.signature(fn).parameters.values()
                 if p.name != "self"]
 
-    assert shape(SB.__init__) == [("replies", POK, ()), ("aside", KO, "")]
+    assert shape(SB.__init__) == [("replies", POK, ()), ("aside", KO, ""), ("pace", KO, 0.0)]
     assert shape(SB.tool_call) == [("name", POK, EMPTY), ("arguments", POK, None),
                                    ("text", KO, "")]
     assert shape(SB.failure) == [("message", POK, EMPTY)]

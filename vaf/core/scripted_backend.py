@@ -50,8 +50,10 @@ import contextlib
 import contextvars
 import copy
 import json
+import math
 import re
 import threading
+import time
 import weakref
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Union
@@ -143,6 +145,10 @@ class ScriptedBackend(APIBackendManager):
     default ``""`` makes those fall back to their own defaults and ``complete()`` return
     None.
 
+    ``pace`` is the time in seconds to wait before every chunk of a round's text but its
+    first, so an interface sees the text grow and a Stop can land in the middle of it, as
+    with a real model. The default ``0.0`` waits nowhere; an ``aside`` never waits.
+
     A sequence that runs out fails the round with ``"no scripted reply left for round
     <n>"``, so the turn fails visibly (``last_turn.failed``, ``vaf.is_error_reply``).
     ``requests`` holds every request seen, rounds and asides, in order.
@@ -172,7 +178,8 @@ class ScriptedBackend(APIBackendManager):
 
         message: str
 
-    def __init__(self, replies=(), *, aside: Union[str, Callable[..., Any]] = ""):
+    def __init__(self, replies=(), *, aside: Union[str, Callable[..., Any]] = "",
+                 pace: float = 0.0):
         # The manager's shared state, without a key and without a provider client: there is
         # nothing to call. An empty config of its own keeps the manager from reading the
         # on-disk configuration for anything.
@@ -198,6 +205,11 @@ class ScriptedBackend(APIBackendManager):
         if not (isinstance(aside, str) or callable(aside)):
             raise TypeError("aside must be a str or a callable")
         self._aside = aside
+        if isinstance(pace, bool) or not isinstance(pace, (int, float)):
+            raise TypeError("pace must be a number of seconds")
+        if not math.isfinite(pace) or pace < 0:
+            raise ValueError("pace must be a finite number of seconds, 0 or more")
+        self._pace = float(pace)
         self._lock = threading.Lock()
         self._requests: list = []
         self._rounds = 0
@@ -333,17 +345,22 @@ class ScriptedBackend(APIBackendManager):
             "a scripted step is a str, a tool_call(...), a non-empty list of tool_call(...), "
             f"a failure(...) or a callable, not {type(step).__name__}")
 
+    def _paced(self, chunks):
+        """The chunks of one round's text, `pace` seconds apart."""
+        for index, chunk in enumerate(chunks):
+            if index and self._pace:
+                time.sleep(self._pace)
+            yield chunk
+
     def _stream_step(self, step):
         if isinstance(step, str):
-            yield from text_chunks(step)
+            yield from self._paced(text_chunks(step))
             return
         if isinstance(step, ScriptedBackend.Failure):
             yield f"[API Error from scripted: {step.message}]"
             return
         calls = [step] if isinstance(step, ScriptedBackend.ToolCall) else list(step)
-        for call in calls:
-            if call.text:
-                yield from text_chunks(call.text)
+        yield from self._paced([chunk for call in calls for chunk in text_chunks(call.text)])
         frames = []
         with self._lock:
             for index, call in enumerate(calls):

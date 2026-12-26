@@ -264,6 +264,59 @@ def test_aside_must_be_text_or_callable():
         SB([], aside=3)
 
 
+# ── the pace of a round's text ────────────────────────────────────────────────
+
+@pytest.fixture
+def waited(monkeypatch):
+    """Every wait of the backend, recorded instead of slept."""
+    from types import SimpleNamespace
+
+    import vaf.core.scripted_backend as module
+    seconds = []
+    monkeypatch.setattr(module, "time", SimpleNamespace(sleep=seconds.append))
+    return seconds
+
+
+def _chunks(backend, stream=True):
+    return list(backend._chat_completion_impl([{"role": "user", "content": "x"}], stream=stream))
+
+
+def test_pace_waits_between_the_chunks_of_a_round(waited):
+    """Before every chunk but the first, over the texts of all calls of one step, and never
+    before a tool call's frames or a failure. MUTATION: wait before the first chunk too; wait
+    before the frames - red."""
+    call = SB.tool_call(NOTE, {"text": "a"}, text="two words ")
+    backend = SB(["one two three", [call, call], SB.failure("gone"), "one"], pace=0.25)
+    assert "".join(_chunks(backend)) == "one two three"
+    assert waited == [0.25, 0.25]
+    waited.clear()
+    assert _chunks(backend)[:4] == ["two ", "words ", "two ", "words "]
+    assert waited == [0.25] * 3
+    waited.clear()
+    _chunks(backend), _chunks(backend)
+    assert waited == []
+
+
+def test_an_aside_is_never_slowed_and_no_pace_waits_nowhere(waited):
+    """MUTATION: pace the asides, or a default above 0 - red."""
+    from vaf.core.scripted_backend import as_aside
+    slow = SB(["x"], aside="one two three four", pace=0.25)
+    assert _chunks(slow, stream=False) == ["one two three four"]
+    with as_aside():
+        assert "".join(_chunks(slow)) == "one two three four"
+    assert "".join(_chunks(SB(["one two three"]))) == "one two three"
+    assert waited == []
+
+
+@pytest.mark.parametrize("pace, error", [
+    (True, TypeError), ("1", TypeError), (None, TypeError), (-0.1, ValueError),
+    (float("nan"), ValueError), (float("inf"), ValueError)])
+def test_pace_must_be_a_number_of_seconds(pace, error):
+    """MUTATION: drop one of the checks - red."""
+    with pytest.raises(error):
+        SB(["x"], pace=pace)
+
+
 # ── AC 8: one backend, one engine ─────────────────────────────────────────────
 
 def test_one_backend_one_engine(workdir):

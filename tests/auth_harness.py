@@ -97,15 +97,12 @@ class Harness:
                     s.rollback()
                     raise
 
-        import vaf.api.auth_routes as auth_routes
-        import vaf.api.user_routes as user_routes
         import vaf.auth.database as database
         from vaf.auth import account_seal, crypto, permissions, rate_limit
         import vaf.core.security_events as security_events
 
-        monkeypatch.setattr(database, "get_auth_db", _db)
-        monkeypatch.setattr(auth_routes, "get_auth_db", _db)
-        monkeypatch.setattr(user_routes, "get_auth_db", _db)
+        monkeypatch.setattr(database, "_store", database._store)     # put back at the end
+        database.use_auth_store(_db)
         monkeypatch.setattr(crypto, "_get_jwt_secret", lambda: JWT_SECRET)
         monkeypatch.setattr(account_seal, "_key_cache", b"k" * 32)
         monkeypatch.setattr(account_seal, "_enforced_cache", True)

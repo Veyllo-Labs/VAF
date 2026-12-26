@@ -1911,7 +1911,8 @@ def _close_unrun_turn(task, message: str, error: Optional[BaseException] = None)
 
 
 def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
-                       on_ready: Optional[Callable[[Agent], Any]] = None):
+                       on_ready: Optional[Callable[[Agent], Any]] = None,
+                       make_agent: Optional[Callable[..., Agent]] = None):
     """
     Run a headless agent loop that processes tasks from the TaskQueue.
     This is designed to run in a background thread within the Tray App.
@@ -1921,6 +1922,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
     agent it controls (VAF's web server registers it as the web UI's control agent,
     ``WebInterfaceManager.register_agent``). An exception from it is logged and the loop
     goes on. The workers 2..N this loop starts itself get none.
+
+    ``make_agent`` builds this loop's agent instead of ``Agent``, with the same keyword
+    arguments, and every worker the loop starts gets it too: for a host whose agents need more
+    than the configuration, such as a scripted model or tools of its own.
     """
     with _WORKER_THREADS_LOCK:
         # A loop restarted under the same id (web_server._ensure_headless_agent_runner)
@@ -2015,7 +2020,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
         _agent_attempt += 1
         _lifecycle(f"Agent init attempt {_agent_attempt}")
         try:
-            agent = Agent(verbose=False, register_signals=False, run_kind="chat")
+            agent = (make_agent or Agent)(verbose=False, register_signals=False, run_kind="chat")
             # A runner lane from its first prompt on: this process serves every chat, so its
             # working directory is nobody's project and its VAF.md nobody's to read
             # (Agent._project_context_block). Every task sets its own source below.
@@ -2164,7 +2169,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                 for wid in range(2, effective + 1):
                     threading.Thread(
                         target=run_headless_agent,
-                        kwargs={"worker_id": wid, "total_workers": effective},
+                        kwargs={"worker_id": wid, "total_workers": effective,
+                                "make_agent": make_agent},
                         daemon=True,
                     ).start()
                 append_domain_log_always("headless", f"[STARTUP] Spawned {effective - 1} additional worker(s) (provider={provider}, requested={requested}, cap={cap})")

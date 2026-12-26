@@ -560,7 +560,28 @@ def test_with_two_workers_configured_worker_one_still_registers_once(world, monk
     agent = world.make()
     run = _run_loop(monkeypatch, agent, [], None, _Provider(), on_ready=registered.append)
     assert registered == [agent]
-    assert spawned == [{"worker_id": 2, "total_workers": 2}], run.logs
+    assert spawned == [{"worker_id": 2, "total_workers": 2, "make_agent": None}], run.logs
+    spawned.clear()
+
+    def make_agent(**_kw):
+        return agent
+    _run_loop(monkeypatch, agent, [], None, _Provider(), make_agent=make_agent)
+    assert [kwargs["make_agent"] for kwargs in spawned] == [make_agent]
+
+
+def test_make_agent_builds_the_agent_that_serves(world, monkeypatch):
+    """The host's factory gets the arguments the runner builds its own agent with, and what it
+    returns serves the turns. MUTATION: ignore `make_agent`, or call it without arguments - red."""
+    agent, built = world.make(), []
+    provider = _Provider()
+
+    def make_agent(**kwargs):
+        built.append(kwargs)
+        return agent
+    _run_loop(monkeypatch, agent, [_task(BOB_SESSION, BOB, "Hallo?")], None, provider,
+              make_agent=make_agent)
+    assert built == [{"verbose": False, "register_signals": False, "run_kind": "chat"}]
+    assert provider.texts, "the task was not served"
 
 
 def test_the_web_servers_runner_helper_registers_the_control_agent(monkeypatch):

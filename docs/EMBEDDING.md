@@ -530,7 +530,7 @@ assert agent.run("What is in /srv/reports?") == "There are three reports."
 backend.requests                         # every request the engine made, in order
 ```
 
-**The script.** `ScriptedBackend(replies=(), *, aside="")`. `replies` is a sequence of
+**The script.** `ScriptedBackend(replies=(), *, aside="", pace=0.0)`. `replies` is a sequence of
 steps, one per round of the turn (a round is one request to the model; a tool call and the
 answer after it are two rounds), or ONE callable `reply(request) -> step` asked for every
 round, which never runs out. A step is:
@@ -552,6 +552,12 @@ by that recovery, as it would be for a real model. A `tool_call` to a name the a
 have (a typo is enough) does not fail the turn: the engine answers it with that tool's error
 result ("Unknown tool ..."), as it would for a model, and the next round goes on. The error
 is in the next round's request in `backend.requests`, as the tool message.
+
+**A text that grows.** By default a round's text arrives at once, so an interface shows it in
+two or three steps and a Stop comes too late. With `pace=0.04` the backend waits 40 milliseconds
+before every chunk of a round's text but the first: the text streams the way a model's does.
+Asides are never slowed. A `pace` that is no number raises TypeError; one below zero, or not
+finite, ValueError.
 
 **Rounds and asides.** Every request the engine STREAMS is a round and takes the next step.
 Every other request is an aside it makes around the turn (the routers, the intent and reply
@@ -4719,7 +4725,7 @@ Stable public surface (safe to build on):
 - `vaf.CoreAgent` - the engine, for advanced embedding.
 - `vaf.ScriptedBackend` - a scripted model for `Agent(backend=...)` and
   `CoreAgent(backend=...)` (keyword-only, last, default None): the constructor
-  `(replies=(), *, aside="")`, the steps (`str`, `tool_call(name, arguments=None, *,
+  `(replies=(), *, aside="", pace=0.0)`, the steps (`str`, `tool_call(name, arguments=None, *,
   text="")`, a list of them, `failure(message)`, a callable), streamed requests as rounds
   and every other request plus `complete()` as asides, a run-out script failing the turn,
   `requests` with its `Request(messages, tools, streamed)`, TypeError for anything that is

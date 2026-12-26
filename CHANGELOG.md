@@ -183,7 +183,9 @@ For applications built on VAF's library:
   sub-agents in a process of their own), still work as configured. Examples 01, 02, 04,
   05 and 06 take `--offline`, and the new `examples/14_own_ui.py` shows an interface of your
   own (streamed text, tool cards, confirmations, a chat list with switching, and Stop)
-  running offline. docs/EMBEDDING.md has a new section, "Build your own UI".
+  running offline. docs/EMBEDDING.md has a new section, "Build your own UI". With
+  `ScriptedBackend(..., pace=0.04)` the text grows on the screen as a real model's does, so
+  streaming and Stop can be tried too.
 - The voice turn runs without a model too: `VoiceTurnEngine(backend=vaf.ScriptedBackend([...]))`
   answers the reply layer from your script, with no key, no network and nothing booked as
   spend for it, so a car assistant or a home speaker built on VAF can be tested offline.

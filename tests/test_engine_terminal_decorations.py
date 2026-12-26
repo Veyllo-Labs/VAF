@@ -21,6 +21,7 @@ the ratchet's (`tests/test_engine_upward_calls_ratchet.py`), the spinner ban is
 `tests/test_speech_capture_contract.py`.
 """
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -269,11 +270,15 @@ def test_the_automation_cli_left_the_engine():
 
 
 def test_vaf_automation_help_lists_the_eight_commands():
+    """Read without colour codes: under GITHUB_ACTIONS typer colours the page although nothing
+    here is a terminal. MUTATION: the page searched as it comes - red under
+    scripts/hostile_env.py and on every runner."""
     from typer.testing import CliRunner
 
     from vaf.main import app
 
     result = CliRunner().invoke(app, ["automation", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0, result.output
+    page = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     for command in COMMANDS:
-        assert f" {command} " in result.output, (command, result.output)
+        assert f" {command} " in page, (command, page)

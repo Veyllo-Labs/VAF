@@ -733,6 +733,15 @@ def test_the_large_allocs_axis_pins_the_mmap_threshold_on_linux(monkeypatch, cap
     capsys.readouterr()
 
 
+def test_the_forced_colour_axis_sets_what_every_runner_sets(monkeypatch, capsys):
+    """MUTATION: drop GITHUB_ACTIONS from the child's environment - red; drop its line from the
+    announcement - red."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    env = _child_env(_module(), monkeypatch, "linux", None)
+    assert env["GITHUB_ACTIONS"] == "true"
+    assert "  forced colour   GITHUB_ACTIONS=true" in capsys.readouterr().out
+
+
 def test_the_large_allocs_axis_is_linux_only(monkeypatch, capsys):
     """macOS has its own allocator and Windows no glibc: there the variable is left as the
     caller had it, and the axis says the host is real.

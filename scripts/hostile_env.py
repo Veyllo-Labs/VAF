@@ -55,6 +55,10 @@ locally, in the time the suite already takes:
                   green here while it failed on every runner: the restore tests'
                   safety backup read the real volumes (five tests, the backup
                   round).
+  FORCED COLOUR   GITHUB_ACTIONS=true, as on every runner. Typer then takes any
+                  output for a terminal and writes colour codes around the words of
+                  a help page, so a test that looked for " list " in it passed on
+                  every local run and failed on every runner.
   OLD MAIL PARSER email.utils as Python 3.10.11 and 3.11.9 ship it, the last
                   Windows and macOS installers of those series and what
                   setup-python runs there: getaddresses and parseaddr without
@@ -1377,6 +1381,7 @@ def main() -> int:
             PYTHONIOENCODING="cp1252",
             PYTHONPATH=os.pathsep.join([str(site), str(ROOT)]),
             DOCKER_HOST=_NO_DOCKER,
+            GITHUB_ACTIONS="true",
             VAF_HOSTILE_CRLF_FILES=str(crlf_list),
             VAF_HOSTILE_REFUSAL_LOG=str(refusal_log),
             VAF_HOSTILE_REFUSE_PORTS=",".join(str(port) for port in _VAF_SERVICE_PORTS),
@@ -1411,6 +1416,7 @@ def main() -> int:
         print(f"  linked home     " + (f"{home} -> {real_home}" if linked
                                      else "not available here (no symlinks)"))
         print(f"  no docker       DOCKER_HOST={_NO_DOCKER}")
+        print(f"  forced colour   GITHUB_ACTIONS=true")
         print(f"  old mail parser email.utils without strict parsing (3.10.11, 3.11.9)")
         print(f"  old tarfile     tarfile without the data filter (3.10.11, Debian 12's 3.11.2)")
         print(f"  foreign os      " + ("platform.system() reports Darwin (arm64)"

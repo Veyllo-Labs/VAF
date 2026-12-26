@@ -772,11 +772,13 @@ def test_startup_left(waiting, age, left):
     (["/venv/bin/python", "/home/user/VAF/vaf", "tray"], 1),
     (["/usr/bin/python3", "/home/user/other.py"], 0),
 ])
-def test_the_exit_check_counts_every_start_form(monkeypatch, argv, counted):
-    """An ending VAF stops the local model server only when no other VAF runs. MUTATION: ask
-    the words of the command line alone - red for the automation."""
+def test_the_exit_check_counts_every_start_form(monkeypatch, capsys, argv, counted):
+    """An ending VAF stops the local model server only when no other VAF runs, and names no
+    other program on its stdout. MUTATIONS: ask the words of the command line alone - red for
+    the automation; print the process it found - red."""
     from vaf.core.agent import Agent
     proc = FakeProc(4242, argv)
     proc.info.update(name="python", ppid=1)
     _fake_table(monkeypatch, [proc])
     assert Agent._check_other_vaf_processes(object()) == counted
+    assert capsys.readouterr() == ("", "")

@@ -6,6 +6,8 @@
 Whether another VAF process still uses the server is asked twice, with a wait before each look.
 Every agent asked it for itself: 0.5 s and more per agent, 2.6 s on Windows, one after the other,
 in a process that built many (vaf/core/agent.py `_exit_cleanup`).
+
+A process whose agents never used that server does none of it: the server is another program's.
 """
 from types import SimpleNamespace
 
@@ -33,18 +35,20 @@ def ending(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_module.Agent, "_check_other_vaf_processes", _look)
     monkeypatch.setattr(agent_module.Platform, "vaf_dir", staticmethod(lambda: tmp_path))
 
-    def _agent(server=None, persist=False):
+    def _agent(server=None, persist=False, use_server=None):
         agent = agent_module.Agent(backend=vaf.ScriptedBackend(["ok"]), register_signals=False)
-        agent.server, agent.use_server = server, server is not None
+        agent.server = server
+        agent.use_server = server is not None if use_server is None else use_server
         agent.config = {"persist_server": persist}
         return agent
 
-    def _end():
+    def _end(manager=None):
         def _wait(seconds):
             seen.waited += seconds
         with monkeypatch.context() as at_the_end:
             at_the_end.setattr(agent_module.time, "sleep", only_on_thread(_wait))
-            at_the_end.setattr(agent_module, "ServerManager", lambda: _server(seen, "new"))
+            at_the_end.setattr(agent_module, "ServerManager",
+                               manager or (lambda: _server(seen, "new")))
             for handler in seen.handlers:
                 handler()
 
@@ -99,3 +103,60 @@ def test_a_server_that_is_to_stay_is_left_alone(ending):
     ending.agent(_server(ending, "stays"), persist=True)
     ending.end()
     assert ending.stopped == [] and ending.looks == 2
+
+
+def test_a_server_used_without_a_manager_is_stopped(ending):
+    """A change of the local model in the settings uses the server without holding a manager
+    (`reload_local_model`). MUTATION: also require `a.server` in `_exit_cleanup` - red."""
+    ending.agent(None, use_server=True)
+    ending.end()
+    assert ending.looks == 2 and ending.stopped == ["new"]
+
+
+def test_a_process_that_never_used_the_server_ends_at_once(ending):
+    """No look at the process table, no wait, no manager. MUTATION: drop `a.use_server` from the
+    filter in `_exit_cleanup` - red."""
+    for _ in range(2):
+        ending.agent(None)
+    # Switched to an API provider: the manager is gone, or still held by a failed teardown.
+    ending.agent(_server(ending, "held"), use_server=False)
+    ending.end()
+    assert (ending.looks, ending.waited, ending.stopped) == (0, 0.0, [])
+
+
+@pytest.mark.parametrize("health", [200, 503, None])
+@pytest.mark.parametrize("uses_it", [False, True])
+def test_another_programs_server_and_its_record_survive(ending, monkeypatch, tmp_path, health,
+                                                        uses_it):
+    """The real `ServerManager` over a `server.pid` that names another program's server, which
+    is ready (200), still loads its model (503) or does not answer. Making a manager alone kills
+    the last two and drops the record. An agent that does use the server is the control: it
+    still clears what a crash left behind. Nothing is started or killed here. MUTATION: drop
+    `a.use_server` from the filter in `_exit_cleanup` - red."""
+    from vaf.core import backend
+
+    def _health(url, timeout=None):
+        if health is None:
+            raise OSError("no answer")
+        return SimpleNamespace(status_code=health)
+
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    record = tmp_path / ".vaf" / "server.pid"
+    record.parent.mkdir()
+    record.write_text("4242", encoding="utf-8")
+    killed = []
+    manager = backend.ServerManager
+    monkeypatch.setattr(backend, "requests", SimpleNamespace(get=_health))
+    monkeypatch.setattr(backend.time, "sleep", only_on_thread(lambda seconds: None))
+    monkeypatch.setattr(manager, "_is_process_running", lambda self, pid: True)
+    monkeypatch.setattr(manager, "_looks_like_llama_server", lambda self, pid: True)
+    monkeypatch.setattr(manager, "_kill_process", lambda self, pid: killed.append(pid))
+    monkeypatch.setattr(manager, "_create_job_object", lambda self: None)
+
+    ending.agent(None, use_server=uses_it)
+    ending.end(manager)
+    if uses_it:
+        assert killed == ([] if health == 200 else [4242])
+    else:
+        assert killed == [] and record.read_text(encoding="utf-8") == "4242"

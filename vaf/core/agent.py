@@ -1586,12 +1586,21 @@ def _stop_server_at_exit(agent) -> None:
 def _exit_cleanup() -> None:
     """The process ends. Whether another VAF process runs is asked once for all agents built
     here: the two looks at the process table and the waits before them take 0.5 s and more
-    (2.6 s on Windows), and the answer is the same for each of them."""
+    (2.6 s on Windows), and the answer is the same for each of them.
+
+    Only for agents that use the local model server. A process without one ends at once and
+    leaves `server.pid` and the process it names alone: they are another program's, and even
+    making a `ServerManager` kills a server that does not answer healthy yet (it is loading
+    its model). A server a crashed VAF left behind is cleared by the next VAF that makes one,
+    at the tray's start or a local model load. `use_server` decides, not the provider name,
+    which is wrong after a failed API start, and not the manager: a settings change uses the
+    server without holding one."""
     with _EXIT_AGENTS_LOCK:
-        agents = [a for a in _EXIT_AGENTS if not (a.config or {}).get("persist_server", False)]
+        agents = [a for a in _EXIT_AGENTS
+                  if a.use_server and not (a.config or {}).get("persist_server", False)]
         _EXIT_AGENTS.clear()
     if agents:
-        agents[-1]._stop_unused_servers([a.server for a in agents if a.server and a.use_server])
+        agents[-1]._stop_unused_servers([a.server for a in agents if a.server])
 
 
 def refresh_local_identity_all() -> int:
@@ -4696,7 +4705,9 @@ class Agent:
             return 0
     
     def _check_other_vaf_processes(self) -> int:
-        """Check if other VAF processes are still running (more reliable than session file)."""
+        """How many other VAF processes are running (more reliable than the session file).
+        Prints nothing: the command lines it reads are other programs', with their paths, and
+        the stdout of an ending program is that program's."""
         import os
         from pathlib import Path
         current_pid = os.getpid()
@@ -4742,12 +4753,9 @@ class Agent:
                             # Verify it's actually a Python process running VAF
                             proc_name = proc.info.get('name', '').lower()
                             if 'python' in proc_name or 'pythonw' in proc_name:
-                                print(f"[VAF System] Found VAF process: PID={proc.info['pid']}, cmdline={cmdline_str[:80]}")
                                 count += 1
                     except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                         continue
-                if count > 0:
-                    print(f"[VAF System] Found {count} other VAF process(es) via psutil")
                 return count
             except ImportError:
                 # psutil not available, use platform-specific methods
@@ -4772,11 +4780,9 @@ class Agent:
                             if 'automation run' not in line_lower:
                                 # Prüfe auf typische VAF-Befehle
                                 if any(keyword in line_lower for keyword in ['vaf run', 'vaf chat', 'vaf\\main.py', 'vaf/main.py', '-m vaf']):
-                                    print(f"[VAF System] Found VAF process: {line[:80]}")
                                     count += 1
                                 # Oder wenn 'vaf' im Pfad vorkommt (für verschiedene Installationsarten)
                                 elif 'vaf' in line_lower and 'python.exe' in line_lower:
-                                    print(f"[VAF System] Found VAF process: {line[:80]}")
                                     count += 1
                 except Exception:
                     # Fallback to tasklist
@@ -4816,8 +4822,6 @@ class Agent:
                 except Exception:
                     pass
             
-            if count > 0:
-                print(f"[VAF System] Found {count} other VAF process(es) via platform-specific check")
             return count
         except Exception:
             # If all else fails, fall back to session file count
@@ -4939,7 +4943,8 @@ class Agent:
                 if self._check_other_vaf_processes() > 0:
                     return
             
-            print(f"\n[VAF] Stopping server (no active sessions remaining)...")
+            from vaf.core.narration import Narration as UI
+            UI.event("Server", "Stopping the model server: no other VAF uses it.")
             managers = {id(m): m for m in managers}
             for stop in (lambda: ServerManager().stop_server(),
                          *(m.stop_server for m in managers.values())):
@@ -4952,7 +4957,12 @@ class Agent:
             self._release_shutdown_lock(lock_fd)
 
     def shutdown(self, signum=None, frame=None):
-        """Cleanup resources on exit - works for both signal handlers and manual calls."""
+        """Cleanup resources on exit - works for both signal handlers and manual calls.
+
+        NAMED BOUNDARY: its five prints stay on stdout, while the end of a process
+        (`_exit_cleanup`) prints nothing. Only VAF's own signal handler and VAF's own lanes
+        call this; `vaf.Agent` registers no handler and never does. An event published from a
+        signal handler could wait for a lock the interrupted thread holds."""
         # Prevent multiple shutdown calls
         if hasattr(self, '_shutdown_called') and self._shutdown_called:
             return

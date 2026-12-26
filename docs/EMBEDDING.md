@@ -1086,7 +1086,10 @@ Four things to know, stated plainly:
   `/api` are recorded and checked by the tests, but not versioned yet (named boundary). A program
   that is not a browser speaks the same `/ws` with a token for programs (`vaf users token`), as
   VAF's own terminal app does (`vaf/harness/ws_client.py`). VAF's terminal printer listens only in
-  VAF's own lanes: an agent you build prints nothing on your stdout.
+  VAF's own lanes: an agent you build prints nothing on your stdout, also when your program ends.
+  A program whose agents all use an API provider leaves the local model server of a running VAF
+  alone; one that used the local server stops it at its end unless another VAF runs or
+  `persist_server` is on, and a listener hears that as a `new_log` line of the source `Server`.
 
 ---
 

@@ -236,6 +236,46 @@ def test_an_agent_turn_runs_on_base_only(tmp_path):
     assert report == {"LOADED": "", "TRIED": ""}, f"an embedded turn reached the web layer: {report}"
 
 
+@pytest.mark.parametrize("uses_server, another_vaf, heard", [
+    (True, False, ["Server|Stopping the model server: no other VAF uses it."]),
+    (True, True, []),
+    (False, True, []),
+])
+def test_the_end_of_an_embedding_program_prints_nothing(uses_server, another_vaf, heard):
+    """docs/EMBEDDING.md: an agent you build prints nothing on your stdout. The end of the
+    program included, which read the process table and printed the command lines it found, with
+    their paths. The stop of the model server is an event a listener hears. The server and the
+    process table are stand-ins. MUTATIONS in vaf/core/agent.py: print the process found in
+    `_check_other_vaf_processes`, or print the stop in `_stop_unused_servers` - red."""
+    result = _run_with_blocker(
+        "import sys, types\n"
+        "import psutil, vaf\n"
+        "from vaf.core import agent as engine\n"
+        "other = types.SimpleNamespace(info={'pid': 4242, 'ppid': 1, 'name': 'python3', 'cmdline':\n"
+        "    ['/home/user/VAF/venv/bin/python', '-m', 'vaf.main', 'tray']})\n"
+        f"psutil.process_iter = lambda *a, **k: iter([other] if {another_vaf} else [])\n"
+        "class Manager:\n"
+        "    def stop_server(self):\n"
+        "        sys.stderr.write('STOPPED\\n')\n"
+        "engine.ServerManager = Manager\n"
+        "def hear(event):\n"
+        "    if event.type == 'new_log' and event.data['entry']['source'] == 'Server':\n"
+        "        e = event.data['entry']\n"
+        "        sys.stderr.write('HEARD ' + e['source'] + '|' + e['message'] + '\\n')\n"
+        "vaf.add_event_listener(hear)\n"
+        "agent = vaf.Agent(backend=vaf.ScriptedBackend(['scripted reply']))\n"
+        "print(agent.run('hi'))\n"
+        "ours = engine._EXIT_AGENTS\n"
+        "assert len(ours) == 1\n"
+        f"ours[0].use_server = {uses_server}\n"
+    )
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr[-3000:]}"
+    assert result.stdout == "scripted reply\n"
+    lines = result.stderr.splitlines()
+    assert [line[6:] for line in lines if line.startswith("HEARD ")] == heard
+    assert lines.count("STOPPED") == len(heard)
+
+
 def test_the_product_package_imports_nothing_heavy():
     """`vaf.harness` holds VAF's web server next to modules an embedder's process may touch
     (the live chat record), so importing the package and that module must not pull in the

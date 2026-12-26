@@ -127,13 +127,13 @@ def test_read_aloud_sits_with_the_other_actions_on_the_reply():
     end = "{/* Show status steps below the active message"
     assert end in row[1], "the anchor that bounds the action row is gone"
     body = row[1].split(end, 1)[0]
-    for needed in ("handleSpeak(trueIndex, cleanAnswer)", "copyText(cleanAnswer)",
+    for needed in ("speakRow(trueIndex, cleanAnswer)", "copyText(cleanAnswer)",
                    "downloadText(cleanAnswer", "regenerate_last_reply"):
         assert needed in body, f"{needed} left the reply action row"
     # The workflow card keeps its OWN read-aloud (it speaks the card's text, not
     # this answer), so exactly one speaker may live outside the row.
     outside = src.split("{isBot && cleanAnswer.trim() !== ''", 1)[0]
-    assert outside.count("handleSpeak(") == 1, \
+    assert outside.count("speakRow(") == 1, \
         "a second read-aloud button lives outside the action row again"
 
 

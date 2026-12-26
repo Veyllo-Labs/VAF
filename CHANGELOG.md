@@ -537,6 +537,11 @@ For applications built on VAF's library:
   `pgvector`). Without them VAF started and showed its interface, and signing in could not work.
   Install it again with `pip install -U --pre "vaf[server]"`. Signing in also needs a database, which a
   pip install does not bring: docs/EMBEDDING.md, "Install", has the two ways to get one.
+- Typing in a long conversation is instant again. The web interface drew the whole conversation
+  again for every key and for every update from the agent, which in a conversation with many tool
+  steps took longer than the pause between two keys: the letters fell further behind the longer
+  you wrote. Word suggestions never hold up typing or anything else, and never show a word for
+  text you have already changed.
 - The linter works with current versions of ruff again, uses the project's own ruff settings also
   for a single file or a subfolder, and leaves no cache or class files in the project. A correct
   JavaScript file no longer counts as faulty, which kept the coding agent from finishing a task.

@@ -910,10 +910,12 @@ def test_viewer_static_rules():
 
 def test_page_wiring():
     src = _src(PAGE)
-    chips = src[src.index("{/* File chips:"):]
-    chips = chips[:chips.index("</div>\n                                                            )}")]
+    chips = re.sub(r"\s+", " ", src[src.index("{/* File chips:"):])
+    chips = chips[:chips.index("</div> )}")]
     assert chips.index("isSpreadsheetFile(f.path)") < chips.index("isCodeFile(f.path)")
-    assert chips.index("isSpreadsheetFile(f.path)") < chips.index("onClick={() => safeDownloadFile(f.path, f.name)}\n                                                                                className=\"inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-blue-200")
+    assert chips.index("isSpreadsheetFile(f.path)") < chips.index(
+        'onClick={() => safeDownloadFile(f.path, f.name)} className="inline-flex items-center gap-1.5 '
+        'px-3 py-1.5 rounded-full border border-blue-200')
     assert "onClick={() => openSpreadsheetViewer(f.path, f.name)}" in chips
     # A workbook the agent opens goes to the grid editor (tests/test_spreadsheet_editor_web.py).
     ready = src[src.index("else if (data.type === 'document_ready')"):]

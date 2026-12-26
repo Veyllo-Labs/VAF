@@ -1561,6 +1561,8 @@ to the browsers that have the chat open.
 - **Layout**: On a **new chat** (no messages), the input bar is shown **centered** in the viewport with a short welcome line (“How can I help you?”). After the first message is sent, the bar **animates** (≈500 ms) to its **fixed position at the bottom** and stays there for the rest of the conversation. While a chat's history or a room is still loading, the bar already stands at the bottom, where the conversation will put it, so it never floats over the placeholder and then sinks; a chat that turns out empty centers it after the load.
 - **States**: Disabled during loading, focus ring on interaction.
 - **Submit**: Enter key or click send button.
+- **Where the text lives** (`web/lib/composerStore.ts`): the typed text and the grey suggestion are a small store, not state of the page, and only the box (`ComposerField`) and the mobile send button (`ComposerSendButton`, both in `web/components/chat/ComposerField.tsx`) subscribe to it. A letter therefore draws the box and nothing else. The page's handlers read and write the text through `composerText()` and `setComposerText()`, which work whether or not the box is on screen (dictation, a chat switch, a refused message put back). The `/` and `@` list is page state and is set only when it opens, changes or closes.
+- **Word suggestion**: asked for after 300 ms without a key, with the last words of the text, and never waited for. The answer names the text it is for and is shown only while the box still holds that text; every change of the text takes the grey words away. See `get_autosuggest` in [WEBUI_WEBSOCKET_FLOW.md](WEBUI_WEBSOCKET_FLOW.md).
 
 ### Escape
 
@@ -1596,7 +1598,27 @@ to the browsers that have the chat open.
 - **Bounded UI buffers**: UI keeps recent entries bounded for smooth rendering (for example, the sub-agent console panel keeps the latest 500 lines).
 - **Session list paging**: Backend session list limit is configured server-side (currently 500 in `web_server.py`).
 - **Auto-Scroll**: the position is set directly, never animated (see Chat Scroll Position above); a smooth scroll moves this container 0px and would in any case be retargeted by the next stream chunk 80ms later
-- **Debouncing**: WebSocket messages processed immediately (no artificial delay)
+- **Debouncing**: WebSocket messages processed immediately (no artificial delay). The word suggestion is the exception: it is asked for after a pause in typing.
+- **What a render of the chat costs**: the conversation on screen is the last eight turns, and their content sets the cost, not the length of the chat (8, 40 and 200 turns of the same kind cost the same). An agentic turn can hold a hundred tool cards, so the page must not build the conversation again without a reason:
+  - **A letter does not render the page** (see Input Box above). Put nothing that changes with every key into the page's state.
+  - **The conversation is one memo** (`transcript` in `web/app/page.tsx`): a token count, a worker's heartbeat, a panel or the microphone's level renders the page around it and leaves it alone. Its dependency list is every name it reads; check it with the lint rule `react-hooks/exhaustive-deps` after a change. The page's handlers are new functions on every render, so the rows get lasting ones (`web/hooks/useLatestCallback.ts`).
+  - **A message is parsed once** (`web/components/chat/ChatMarkdown.tsx`): a memo over its text, with the element components built once per colour scheme outside it.
+  - **The timeline reads the layout when its steps or its size change**, never on every render (`TurnActionsTimeline`: the effect's list and a `ResizeObserver`).
+  - **No component is defined inside the page's body.** It would be a new one on every render, and everything it drew would be taken down and set up again (`web/components/chat/ChatImage.tsx` was one).
+  - **Boundary:** a frame that changes a message (the streamed answer) still builds all rows on screen again; the messages that did not change skip the parsing.
+- **Measuring it**: `scripts/typing_latency_probe.py` types into the built page in a headless browser, with a synthetic chat of the shape measured in long agentic chats (305 tool cards in the last eight turns), and prints the time per key, the main thread's work, and, with `--rate 10`, how far the letters trail behind the keys of somebody who does not wait for them. It serves the export itself and needs no running VAF. Medians:
+
+  | Chat and condition | Before: script per key | Now | Before: letters behind the keys | Now |
+  |---|---|---|---|---|
+  | 826 messages, idle, empty box | 101 ms | 0.4 ms | 112 ms | 15 ms |
+  | the same, 5,000 characters in the box | 99 ms | 0.5 ms | 111 ms | 15 ms |
+  | the same, 12.5 `stats` frames a second | 432 ms | 0.5 ms | 240 ms | 15 ms |
+  | the same, 12.5 streamed answer frames a second | 454 ms | 6 ms | 256 ms | 15 ms |
+  | the same, processor slowed to a sixth, idle | 886 ms | 3 ms | 919 ms | 12 ms |
+  | the same, processor slowed to a sixth, streamed answer | 2,329 ms | 474 ms | 925 ms | 274 ms |
+  | 1,426 messages (7.2 MB), ten keys a second for 30 s | | | 7 s after 5 s, up to 29 s | 13 ms throughout |
+
+  Chromium, one machine; 15 ms is the wait for the next frame. The text in the box never set the cost: what made a long message slower and slower to write was that a key cost more than the pause between two keys. The streamed answer on a slow device is the boundary named above.
 
 ### Loading states
 

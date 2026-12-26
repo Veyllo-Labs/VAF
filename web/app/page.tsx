@@ -22,6 +22,7 @@ import Skeleton, { SkeletonBar, SkeletonRows } from '@/components/ui/Skeleton';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { useLatestCallback } from '@/hooks/useLatestCallback';
 import { copyText } from '@/lib/clipboard';
 import { downloadText } from '@/lib/download';
 import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx } from '@/lib/docxNative';
@@ -58,6 +59,10 @@ import { bodyAndSay, placeRoundUpdate, removeRoundBubble } from '@/components/ch
 import { splitTurnFiles, stepShots, stepToolIds, type FileChip } from '@/components/chat/workingShots';
 import { ShotStrip } from '@/components/chat/ShotStrip';
 import { ComposerNotice } from '@/components/chat/ComposerNotice';
+import { ComposerField, ComposerSendButton } from '@/components/chat/ComposerField';
+import { ChatMarkdown } from '@/components/chat/ChatMarkdown';
+import { ChatImage } from '@/components/chat/ChatImage';
+import { composerText, setComposerText as setInput, useComposerStore } from '@/lib/composerStore';
 import type { SettingsChatJump } from '@/components/SettingsModal';
 import CreateAutomationPopup, { type CreateAutomationPayload, type EditAutomationTask } from '@/components/CreateAutomationPopup';
 import NotificationsModal, { type NotificationItem } from '@/components/NotificationsModal';
@@ -78,7 +83,6 @@ import BrowserLiveTile from '@/components/BrowserLiveTile';
 import type { VAFWorkflow } from '@/components/workflows/stores/workflowStore';
 import { useWorkflowStore, forgetWorkflowState } from '@/components/workflows/stores/workflowStore';
 import { WorkflowChatElement } from '@/components/workflows/WorkflowChatElement';
-import { Markdown } from '@/components/Markdown';
 
 // Types
 type Message = {
@@ -879,47 +883,6 @@ function parseWorkflowAsync(answer: string): { taskId: string; workflowId: strin
     if (!m) return null;
     return { taskId: m[1], workflowId: m[2], name: m[3], rest: m[4].trim() };
 }
-
-/** Renders markdown in chat bubbles (headings, lists, bold, links, code). A link to a sandbox, host or Windows path goes to the file lane through the wrapper (web/components/Markdown.tsx); images follow the rule of web/lib/markdownImages.ts (only this server's file lane loads). User messages (dark): single line breaks are preserved as sent. */
-const ChatMarkdown = ({ children, dark = false }: { children: string; dark?: boolean }) => {
-    const text = dark ? children.replace(/\n/g, "  \n") : children;
-    const linkClass = dark
-        ? 'text-indigo-200 underline break-all hover:text-white'
-        : 'text-gray-700 underline break-all hover:text-gray-900';
-    return (
-        <Markdown
-            components={{
-                a: ({ href, children: linkChildren }) => (
-                    <a href={href} target="_blank" rel="noopener noreferrer" className={linkClass}>
-                        {linkChildren}
-                    </a>
-                ),
-                p: ({ children: pChildren }) => <p className="mb-2 last:mb-0">{pChildren}</p>,
-                strong: ({ children: sChildren }) => <strong className="font-semibold">{sChildren}</strong>,
-                ul: ({ children: ulChildren }) => <ul className="list-disc list-inside mb-2 space-y-0.5">{ulChildren}</ul>,
-                ol: ({ children: olChildren }) => <ol className="list-decimal list-inside mb-2 space-y-0.5">{olChildren}</ol>,
-                li: ({ children: liChildren }) => <li className="ml-0">{liChildren}</li>,
-                h1: ({ children: c }) => <h1 className="text-lg font-bold mt-3 mb-1 first:mt-0">{c}</h1>,
-                h2: ({ children: c }) => <h2 className="text-base font-bold mt-3 mb-1 first:mt-0">{c}</h2>,
-                h3: ({ children: c }) => <h3 className="text-sm font-bold mt-2 mb-1 first:mt-0">{c}</h3>,
-                h4: ({ children: c }) => <h4 className="text-sm font-semibold mt-2 mb-0.5 first:mt-0">{c}</h4>,
-                h5: ({ children: c }) => <h5 className="text-sm font-semibold mt-1 mb-0.5 first:mt-0">{c}</h5>,
-                h6: ({ children: c }) => <h6 className="text-sm font-medium mt-1 first:mt-0">{c}</h6>,
-                code: ({ className, children: codeChildren }) => {
-                    const isBlock = className?.includes('language-');
-                    if (isBlock) {
-                        const preClass = dark ? 'bg-gray-700 text-gray-200 rounded p-2 text-xs overflow-x-auto my-2' : 'bg-gray-100 text-gray-800 rounded p-2 text-xs overflow-x-auto my-2';
-                        return <pre className={preClass}><code>{codeChildren}</code></pre>;
-                    }
-                    const codeClass = dark ? 'bg-gray-700 text-gray-200 px-1 rounded text-xs' : 'bg-gray-100 text-gray-800 px-1 rounded text-xs';
-                    return <code className={codeClass}>{codeChildren}</code>;
-                },
-            }}
-        >
-            {text}
-        </Markdown>
-    );
-};
 
 // Component: Thinking Accordion
 // Open while incomplete, auto-close when complete.
@@ -3005,14 +2968,15 @@ function VAFDashboardContent() {
         }
     }, [router, fetchUserTimeFormat]);
 
-    const [input, setInput] = useState('');
-    const inputValueRef = useRef('');
+    // The typed text is no state of the page: a letter must not draw the conversation again. It
+    // lives in lib/composerStore.ts, which the message box alone subscribes to; the handlers here
+    // use composerText() and setInput(). It ends with the page, as its state did.
+    useEffect(() => () => setInput(''), []);
     const [insertedSelections, setInsertedSelections] = useState<InsertedSelectionRange[]>([]);
     const insertedSelectionsRef = useRef<InsertedSelectionRange[]>([]);
     useEffect(() => { insertedSelectionsRef.current = insertedSelections; }, [insertedSelections]);
     // What was typed in each chat the person left, kept in memory only (components/chat/liveView.ts).
     const composerDraftsRef = useRef(new ComposerDrafts<InsertedSelectionRange>());
-    const [suggestion, setSuggestion] = useState('');
     const [messages, setMessages] = useState<Message[]>([]);
     const messagesRef = useRef<Message[]>([]); // Ref to access messages in WebSocket callback
     useEffect(() => { messagesRef.current = messages; }, [messages]);
@@ -3684,18 +3648,16 @@ function VAFDashboardContent() {
     // the socket handler's closure from an earlier render may call it.
     const swapComposer = (fromId: string | null | undefined, toId: string | null | undefined) => {
         composerDraftsRef.current.save(fromId, {
-            text: inputValueRef.current,
+            text: composerText(),
             images: attachedImagesRef.current,
             selections: insertedSelectionsRef.current,
         });
         const next = composerDraftsRef.current.take(toId);
-        inputValueRef.current = next.text;
         attachedImagesRef.current = next.images;
         insertedSelectionsRef.current = next.selections;
         setInput(next.text);
         setAttachedImages(next.images);
         setInsertedSelections(next.selections);
-        setSuggestion('');
         // The `/` or `@` list belongs to the text that was left, not to the one restored.
         setSuggestionList([]);
         setSuggestionType(null);
@@ -3737,12 +3699,10 @@ function VAFDashboardContent() {
         const dropped = chatTurnsRef.current.takeDropped(chatId);
         if (!dropped) return;
         const staged = attachedImagesRef.current.length > 0 || insertedSelectionsRef.current.length > 0;
-        const box = staged ? null : restoreDropped(inputValueRef.current, restoredTextRef.current, dropped.texts);
+        const box = staged ? null : restoreDropped(composerText(), restoredTextRef.current, dropped.texts);
         if (box !== null) {
             restoredTextRef.current = box;
-            inputValueRef.current = box;
             setInput(box);
-            setSuggestion('');
         }
         const restored = box !== null;
         const images = droppedImagesRef.current || dropped.images;
@@ -4163,18 +4123,12 @@ function VAFDashboardContent() {
     type BrainData = { intent: string; notes: string[]; plan: string[]; tasks: BrainTask[]; agents: BrainAgent[] };
     const [brainData, setBrainData] = useState<BrainData | null>(null);
 
-    // Memoize filtered messages so typing in the input box doesn't re-process
-    // all messages on every keystroke (parseContent + ReactMarkdown are expensive).
-    // Recomputes only when messages or currentSessionId/sessions change.
-    const filteredMessages = useMemo(() => {
-        const isThinkingSession = (sessions.find(s => s.id === currentSessionId) as Session | undefined)?.source === 'thinking';
-        return messages
-            .filter(m => {
-                if (!isThinkingSession) return true;
-                if ((m.role === 'system' || m.role === 'user') && isThinkingModePrompt(String(m.content ?? ''))) return false;
-                return true;
-            });
-    }, [messages, currentSessionId, sessions]);
+    // Memoized: the conversation below is built again whenever this list is a new one, so only
+    // changed messages make one, never a new session list.
+    const isThinkingSession = (sessions.find(s => s.id === currentSessionId) as Session | undefined)?.source === 'thinking';
+    const filteredMessages = useMemo(() => !isThinkingSession ? messages : messages.filter(m =>
+        !((m.role === 'system' || m.role === 'user') && isThinkingModePrompt(String(m.content ?? '')))),
+    [messages, isThinkingSession]);
 
     // Virtual window: show last N user-prompt pairs (user msg + all responses/tools until next user).
     // User can load earlier pairs by clicking the banner at the top.
@@ -4526,7 +4480,7 @@ function VAFDashboardContent() {
     const codeViewerStateRef = useRef(codeViewerState);
     useEffect(() => { codeViewerStateRef.current = codeViewerState; }, [codeViewerState]);
     const unsavedWorkNow = (): UnsavedWork => ({
-        composerText: inputValueRef.current,
+        composerText: composerText(),
         composerImages: attachedImagesRef.current.length,
         composerSelections: insertedSelectionsRef.current.length,
         keptDrafts: composerDraftsRef.current.size,
@@ -4734,7 +4688,6 @@ function VAFDashboardContent() {
     const [suggestionType, setSuggestionType] = useState<'tool' | 'workflow' | 'member' | null>(null);
     const [selectedSuggestionIndex, setSelectedSuggestionIndex] = useState(0);
     const inputRef = useRef<HTMLTextAreaElement>(null);
-    const ghostRef = useRef<HTMLDivElement>(null);   // inline-autocomplete mirror; kept scroll-synced with the textarea
     const suggestionListRef = useRef<HTMLDivElement>(null);
 
     // Re-focus input whenever the agent finishes generating
@@ -4762,10 +4715,19 @@ function VAFDashboardContent() {
         }
     }, [selectedSuggestionIndex, suggestionList.length]);
 
-    const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-        const val = e.target.value;
-        setInput(val);
+    // The `/` and `@` list. State changes only when the list opens, changes or closes: a letter
+    // that leaves it as it is draws nothing but the message box.
+    const showSuggestionList = (items: any[], type: 'tool' | 'workflow' | 'member' | null) => {
+        const same = type === suggestionType && items.length === suggestionList.length
+            && items.every((item, i) => item.name === suggestionList[i].name && item.id === suggestionList[i].id);
+        if (!same) {
+            setSuggestionList(items);
+            setSuggestionType(type);
+        }
+        if (selectedSuggestionIndex !== 0) setSelectedSuggestionIndex(0);
+    };
 
+    const onComposerChange = (val: string) => {
         // A keypress while a room is open tells that room's other viewers a
         // human is composing. Throttled to one signal per two seconds; nothing
         // fires on an emptied box (that is deletion or a send, not composing)
@@ -4781,8 +4743,7 @@ function VAFDashboardContent() {
         }
 
         // Simple trigger logic: Check last word
-        const words = val.split(' ');
-        const lastWord = words[words.length - 1];
+        const lastWord = val.slice(val.lastIndexOf(' ') + 1);
 
         if (lastWord.startsWith('/')) {
             const query = lastWord.slice(1).toLowerCase();
@@ -4795,13 +4756,17 @@ function VAFDashboardContent() {
                 { name: 'load', description: tNav('loadSession') },
             ];
 
-            // Ensure tools are loaded if list is empty
-            if (tools.length === 0 && ws) {
-                ws.send(JSON.stringify({ type: 'get_tools' }));
-            }
-            // Load MCP server list + connection status (for the Advanced-tab "N connected" count)
-            if (ws) {
-                ws.send(JSON.stringify({ type: 'get_mcp_servers' }));
+            // When the list opens, not with every letter of its word (a typed path is one too):
+            // the answers are page state.
+            if (suggestionType !== 'tool') {
+                // Ensure tools are loaded if list is empty
+                if (tools.length === 0 && ws) {
+                    ws.send(JSON.stringify({ type: 'get_tools' }));
+                }
+                // Load MCP server list + connection status (for the Advanced-tab "N connected" count)
+                if (ws) {
+                    ws.send(JSON.stringify({ type: 'get_mcp_servers' }));
+                }
             }
 
             // Merge Tools + Commands (Tools First!)
@@ -4814,9 +4779,7 @@ function VAFDashboardContent() {
                 .filter(c => c.name.toLowerCase().includes(query))
                 .slice(0, 15); // Increased limit
 
-            setSuggestionList(filtered);
-            setSuggestionType('tool');
-            setSelectedSuggestionIndex(0);
+            showSuggestionList(filtered, 'tool');
         } else if (lastWord.startsWith('@')) {
             const query = lastWord.slice(1).toLowerCase();
             // In a room, "@" means a PERSON. It is the room's addressing rule - a
@@ -4837,9 +4800,7 @@ function VAFDashboardContent() {
                     .map(m => ({ name: roomView.room.roomKind === 'veyllo_app'
                         ? (roomView.room.appRoom?.handle || m.label) : m.label,
                         description: m.card?.skills || m.role }));
-                setSuggestionList(members);
-                setSuggestionType('member');
-                setSelectedSuggestionIndex(0);
+                showSuggestionList(members, 'member');
                 return;
             }
             // Workflows are loaded in `workflows` state
@@ -4849,18 +4810,14 @@ function VAFDashboardContent() {
                     (w.id && w.id.toLowerCase().includes(query))
                 )
                 .slice(0, 10); // Predictive limit
-            setSuggestionList(filtered);
-            setSuggestionType('workflow');
-            setSelectedSuggestionIndex(0);
+            showSuggestionList(filtered, 'workflow');
         } else {
-            setSuggestionList([]);
-            setSuggestionType(null);
-            setSelectedSuggestionIndex(0);
+            showSuggestionList([], null);
         }
     };
 
     const handleSuggestionClick = (item: any) => {
-        const words = input.split(' ');
+        const words = composerText().split(' ');
         words.pop(); // Remove partial
         const prefix = suggestionType === 'tool' ? '/' : '@';
         // Use ID for workflows if available, else name
@@ -6973,7 +6930,7 @@ function VAFDashboardContent() {
                             const late = appRoomLateRef.current;
                             if (late) {
                                 const verdict = lateLine(lines, late.lineId, late.sentFrom,
-                                    roomViewRef.current?.room.roomId ?? null, late.text, inputValueRef.current || '');
+                                    roomViewRef.current?.room.roomId ?? null, late.text, composerText());
                                 if (verdict !== 'wait') appRoomLateRef.current = null;
                                 const effect = lateEffect(verdict);
                                 if (effect.box) setInput('');
@@ -8418,7 +8375,7 @@ function VAFDashboardContent() {
                     const text = (data.text || '').trim();
                     const spoken = text ? dictationLanding(origin, openView()) : 'drop';
                     // A box that holds a dropped message's text is sent by the person's own press.
-                    const landing = spoken === 'send' && holdsRestored(inputValueRef.current, restoredTextRef.current)
+                    const landing = spoken === 'send' && holdsRestored(composerText(), restoredTextRef.current)
                         ? 'box' : spoken;
                     if (landing === 'draft' && origin?.chatId) {
                         const kept = composerDraftsRef.current.take(origin.chatId);
@@ -8426,7 +8383,7 @@ function VAFDashboardContent() {
                             { ...kept, text: kept.text ? kept.text.trimEnd() + ' ' + text : text });
                     } else if (landing === 'send' || landing === 'box') {
                         // Append to the box so several voice segments accumulate
-                        const prev = inputValueRef.current || '';
+                        const prev = composerText();
                         const newValue = prev ? prev.trimEnd() + ' ' + text : text;
                         setInput(newValue);
                         // Reset the timer so it sends only after the person stops speaking
@@ -8457,7 +8414,8 @@ function VAFDashboardContent() {
                     setIsProcessingAudio(false);
                 }
                 else if (data.type === 'autosuggest_result') {
-                    setSuggestion(data.suggestion || '');
+                    // To the box alone, and only for the text it was asked for: no page state.
+                    useComposerStore.getState().offerSuggestion(data.text, data.suggestion || '');
                 }
                 else if (data.type === 'regenerate_refused') {
                     // The server holds the authority on whether a turn or a specialist
@@ -8852,16 +8810,9 @@ function VAFDashboardContent() {
         if (kind) setAnnouncement(kind);
     }, [isAuthenticated, authChecking, personaLoaded, rawVersion, lastSeenVersion, announcement]);
 
-    useEffect(() => {
-        if (ws && status === 'connected' && input.length >= 2) {
-            const timeoutId = setTimeout(() => {
-                ws.send(JSON.stringify({ type: 'get_autosuggest', text: input }));
-            }, 300);
-            return () => clearTimeout(timeoutId);
-        } else {
-            setSuggestion('');
-        }
-    }, [input, ws, status]);
+    // The message box asks after a pause in typing; the answer comes as `autosuggest_result`.
+    const askSuggestion = useMemo(() => (ws && status === 'connected'
+        ? (query: string) => ws.send(JSON.stringify({ type: 'get_autosuggest', text: query })) : null), [ws, status]);
 
     useEffect(() => {
         // The signature moves on EVERY pass, also when a parked restore below takes the pass:
@@ -8935,50 +8886,6 @@ function VAFDashboardContent() {
     }, [visibleMessages, msgOffset, scrollChatToMessage]);
 
     // Track whether the user is scrolled to the bottom
-    // Data URIs are text. A 1024px screenshot arrives as ~800 KB of base64 sitting
-    // in the DOM, and the engine re-reads it on every layout pass instead of
-    // holding a decoded resource. Measured in the tray window (WKWebView): such an
-    // image reports complete=false and the view jumped onto that very message on
-    // every keystroke - 1689 to 969, straight onto the image, with no layout change
-    // and no scroll call of our own. Chrome hides the cost because a data URI is
-    // complete immediately there; cheap it is not.
-    //
-    // A blob URL is a real resource: fetched once, kept decoded, referenced by a
-    // short string. The data URI itself is untouched because it is what gets SENT
-    // to the model; only the on-screen source changes. One path for every engine,
-    // deliberately: a WebKit-only branch would be code that no other platform ever
-    // executes, which is exactly how the hardcoded mmproj name and the grep -P in
-    // vaf.sh survived for so long.
-    const ChatImage = ({ src, alt }: { src: string; alt: string }) => {
-        const [shown, setShown] = useState(src);
-        useEffect(() => {
-            if (!src.startsWith('data:')) { setShown(src); return; }
-            let url = '';
-            let cancelled = false;
-            (async () => {
-                try {
-                    const blob = await (await fetch(src)).blob();
-                    if (cancelled) return;
-                    url = URL.createObjectURL(blob);
-                    setShown(url);
-                } catch { /* keep the data URI: showing the image matters more */ }
-            })();
-            return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
-        }, [src]);
-        return (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-                src={shown}
-                alt={alt}
-                width={180}
-                height={96}
-                decoding="sync"
-                className="h-24 max-w-[180px] object-cover rounded-xl border border-gray-200 shadow-sm"
-                title={alt}
-            />
-        );
-    };
-
     // Did the conversation actually change, or is this just another render?
     // The effect below lists `messages` as a dependency, but a dependency is only
     // a hint: React re-runs it whenever the identity changed, and the array is
@@ -9101,11 +9008,6 @@ function VAFDashboardContent() {
         return () => container.removeEventListener('scroll', handleScroll);
     }, [authChecking, authError, isAuthenticated]);
 
-    // Keep inputValueRef in sync so WebSocket handlers see latest input (e.g. STT append)
-    useEffect(() => {
-        inputValueRef.current = input;
-    }, [input]);
-
     // Leaving the chat or opening or closing a room cancels a dictation's pending
     // auto-send: its text stays in the box of the chat it was spoken in.
     const openRoomId = roomView?.room.roomId ?? null;
@@ -9204,7 +9106,7 @@ function VAFDashboardContent() {
 
     const sendMessage = async (e?: React.FormEvent, overrideText?: string) => {
         e?.preventDefault();
-        const combined = [input, ...insertedSelections.map((s) => s.text)].filter(Boolean).join('\n\n');
+        const combined = [composerText(), ...insertedSelections.map((s) => s.text)].filter(Boolean).join('\n\n');
         const textToSend = overrideText ?? combined;
         const imagesToSend = [...attachedImages];
         if (!textToSend.trim() || !ws) return;
@@ -9328,7 +9230,6 @@ function VAFDashboardContent() {
                 ws.send(JSON.stringify({ type: 'new_session' }));
             }
             setInput('');
-            setSuggestion('');
             return;
         }
 
@@ -9417,7 +9318,6 @@ function VAFDashboardContent() {
         // follow-up messages don't keep re-billing a region analysis (re-mark to ask again).
         if (markedRegion) clearImageMark();
         setInput('');
-        setSuggestion('');
     };
     // The socket frame handler is built once per connect; dictation auto-send must
     // call this render's sendMessage, which sees the live socket, images and room.
@@ -9620,7 +9520,7 @@ function VAFDashboardContent() {
         // Enter = send, Shift+Enter = new line
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
-            const hasContent = input.trim() || insertedSelections.length > 0;
+            const hasContent = composerText().trim() || insertedSelections.length > 0;
             // Chat-while-subagent-runs: Enter must send while a sub-agent is active even
             // if isGenerating lingers (same unlock as the textarea/send-button gates).
             if (hasContent && !(isGenerating && !isSubAgentRunning) && !isIndexing) {
@@ -9662,25 +9562,12 @@ function VAFDashboardContent() {
         }
 
         // Tab completion for inline suggestions
+        const { suggestion } = useComposerStore.getState();
         if (e.key === 'Tab' && suggestion) {
             e.preventDefault();
-            setInput(input + suggestion);
-            setSuggestion('');
+            setInput(prev => prev + suggestion);
         }
     };
-
-    // Auto-grow textarea: 1 line min, 10 lines max, then scrollbar
-    const resizeInput = useCallback(() => {
-        const el = inputRef.current;
-        if (!el) return;
-        el.style.height = 'auto';
-        const lineHeight = 20;
-        const maxHeight = lineHeight * 10;
-        el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
-    }, []);
-    useEffect(() => {
-        resizeInput();
-    }, [input, resizeInput]);
 
     const getMicErrorMessage = (error: unknown) => {
         if (!(error instanceof DOMException)) {
@@ -10406,6 +10293,865 @@ function VAFDashboardContent() {
     }, [roomView, currentSessionId, sessions]);
     const chatWidthClass = anyDockPanelOpen ? 'max-w-3xl mx-auto' : 'max-w-4xl mx-auto';
     const messagesAreaWidthClass = anyDockPanelOpen ? 'max-w-5xl mx-auto' : 'max-w-6xl mx-auto';
+
+    // The drawn conversation (the rows of the last turns), built again only when something it shows
+    // has changed. The page draws itself for much else - a token count, a heartbeat, a panel, the
+    // microphone's level - and none of that may rebuild hundreds of rows. Its list of dependencies
+    // is every name it reads (react-hooks/exhaustive-deps checks it); a new name goes in there.
+    // The page's own handlers are new functions on every render, so the rows get lasting ones.
+    const speakRow = useLatestCallback(handleSpeak);
+    const stopRowSpeech = useLatestCallback(handleStopSpeech);
+    const openRowWindow = useLatestCallback(openSubAgentWindow);
+    const closeRowWindow = useLatestCallback(closeSubAgentWindow);
+    const keepRowScroll = useLatestCallback(preserveChatScroll);
+    const sendFromRow = useLatestCallback(sendMessage);
+    const transcript = useMemo(() => {
+        // Index of the most recent assistant message - only that one gets the avatar
+        const lastBotTrueIndex = (() => {
+            for (let k = messages.length - 1; k >= 0; k--) {
+                if (messages[k].role === 'assistant') return k;
+            }
+            return -1;
+        })();
+        // Group each turn's tool rows under that turn's assistant, so they render as ONE
+        // collapsible actions-timeline (thinking first, then the tools) instead of loose
+        // rows. A "turn" is the span between user messages and is AGENTIC: it can hold
+        // several assistant messages (think → tool → think → tool → … → answer). All of a
+        // turn's thinking blocks + tools become ONE timeline, anchored on the turn's FIRST
+        // assistant (stable while the turn streams, so nothing remounts), with the FINAL
+        // answer rendered below. SAFE FALLBACK: a turn is grouped only if it has ≥1 tool and
+        // no non-final assistant carries visible answer text (else we'd hide content) - any
+        // other turn keeps today's per-row rendering.
+        // bodyLead: the texts of earlier rounds that are answers too (an answer
+        // the pending-task auto-continue followed), shown in the answer bubble
+        // ahead of answerMsg's text (bodyAndSay).
+        type TurnTl = { actions: { kind: 'think' | 'tool' | 'say'; msg: typeof visibleMessages[number] }[]; answerMsg: typeof visibleMessages[number]; bodyLead: string[] };
+        const turnTimeline = new Map<number, TurnTl>(); // key: visibleMessages idx of the turn's first assistant (anchor)
+        const consumedVmIdx = new Set<number>();        // tools + non-anchor assistants shown inside a timeline
+        (() => {
+            const vm = visibleMessages;
+            const ans = (m: typeof vm[number]) => stripToolCallsJSON(parseContent(m.content).answer).trim();
+            // A bubble nobody asked for (a nudge, a thinking note, an automation result)
+            // arrives through `agent_message_append`, whose contract is "its own new bubble,
+            // never merged" - it carries a `kind` and belongs to NO turn. It must stay out of
+            // the grouping entirely: a turn is the span between user messages, so an
+            // unanswered proactive message otherwise falls into the preceding agentic turn,
+            // becomes its LAST assistant - and therefore the answer bubble - while the reply
+            // the user had already read is folded away as a 'say' step in the collapsed rail.
+            const isStandalone = (m: typeof vm[number]) => m.role === 'assistant' && !!m.kind;
+            const flush = (s: number, e: number) => {
+                const assistants: number[] = [];
+                let toolCount = 0;
+                for (let k = s; k < e; k++) {
+                    if (isStandalone(vm[k])) continue;
+                    if (vm[k].role === 'assistant') assistants.push(k);
+                    else if (vm[k].role === 'tool') toolCount++;
+                }
+                if (toolCount < 1 || assistants.length < 1) return;
+                const anchor = assistants[0];
+                const answerIdx = assistants[assistants.length - 1];
+                // Intermediate assistant text - a conversational line BETWEEN tool calls (e.g.
+                // "Lass mich nochmal genauer nachschauen.") - is rendered as a first-class 'say'
+                // rail step, NOT a reason to abandon grouping. Only the FINAL assistant's answer
+                // (answerIdx) becomes the answer bubble below; every earlier assistant's visible
+                // text becomes a 'say' step in order, alongside its 'think' if present.
+                // Which texts are the answer and which are 'say' steps: a turn shown
+                // per generation round keeps an earlier round that answered in the
+                // body (turnRounds.ts, bodyAndSay); without round fields every
+                // earlier text is a 'say' step, as before.
+                const split = bodyAndSay(
+                    assistants.map(k => ({ text: ans(vm[k]), roundAnswer: vm[k].roundAnswer })),
+                    assistants.length - 1);
+                const sayIdx = new Set(split.say.map(p => assistants[p]));
+                const actions: TurnTl['actions'] = [];
+                for (let k = s; k < e; k++) {
+                    if (isStandalone(vm[k])) continue;
+                    if (vm[k].role === 'assistant') {
+                        if ((parseContent(vm[k].content).thought ?? '').trim() !== '') actions.push({ kind: 'think', msg: vm[k] });
+                        if (sayIdx.has(k)) actions.push({ kind: 'say', msg: vm[k] });
+                    } else if (vm[k].role === 'tool') {
+                        actions.push({ kind: 'tool', msg: vm[k] });
+                    }
+                }
+                turnTimeline.set(anchor, { actions, answerMsg: vm[answerIdx],
+                    bodyLead: split.bodyLead.map(p => ans(vm[assistants[p]])) });
+                for (let k = s; k < e; k++) {
+                    if (isStandalone(vm[k])) continue;   // renders as its own row, never inside the rail
+                    if (k !== anchor && (vm[k].role === 'tool' || vm[k].role === 'assistant')) consumedVmIdx.add(k);
+                }
+            };
+            let segStart = 0;
+            for (let k = 0; k < vm.length; k++) {
+                if (vm[k].role === 'user' && k > segStart) { flush(segStart, k); segStart = k; }
+            }
+            flush(segStart, vm.length);
+        })();
+        return visibleMessages.map((msg, i) => {
+            const trueIndex = messages.indexOf(msg);
+            const prevMsg = i > 0 ? visibleMessages[i - 1] : null;
+            // Day separators must compare only messages that actually RENDER.
+            // System items render as null bubbles (see below), but a live system
+            // step spliced into an older turn carries Date.now() - comparing
+            // against it painted phantom "day ended / continued" pairs around an
+            // invisible row (live incident 2026-07-22). Skip system rows on both
+            // sides of the comparison.
+            let prevRendered: (typeof visibleMessages)[number] | null = null;
+            for (let p = i - 1; p >= 0; p--) {
+                if (visibleMessages[p].role !== 'system') { prevRendered = visibleMessages[p]; break; }
+            }
+            const showDaySeparator = msg.role !== 'system' && prevRendered !== null && !isSameDay(prevRendered.timestamp, msg.timestamp);
+            return (
+                <Fragment key={trueIndex}>
+                    {showDaySeparator && prevRendered !== null && <DaySeparator endDate={prevRendered.timestamp} startDate={msg.timestamp} />}
+                    {/* Message content */}
+                    {(() => {
+                        // Skip duplicate consecutive assistant messages (same visible answer) to avoid duplicated thinking + error text
+                        if (msg.role === 'assistant' && prevMsg?.role === 'assistant') {
+                            const prevAnswer = parseContent(prevMsg.content).answer.trim();
+                            const currAnswer = parseContent(msg.content).answer.trim();
+                            if (prevAnswer && currAnswer && prevAnswer === currAnswer) return null;
+                        }
+                        // Wake / system-activity message (e.g. a fired timer): render like an AGENT
+                        // chat row - a timer-icon avatar (in the agent-avatar slot) + a speech bubble,
+                        // but with an amber border (the same accent as the Action tag). Not a plain
+                        // user/bot bubble. Sent as role="user" so it still creates a bubble boundary;
+                        // matched here by kind, or by the lane's own prefix when reloaded: a fired
+                        // timer ("⏰ Timer fired") or a finished background command ("⚙ Background
+                        // command finished", vaf/core/processes.py). The prefix counts only for a
+                        // message with no kind: a stored wake has none, while a message another
+                        // agent wrote (kind "app_agent") is never drawn as a wake, whatever it says.
+                        const _wakeContent = String(msg.content ?? '');
+                        const _isProcessWake = msg.kind === 'process' || (!msg.kind && _wakeContent.startsWith('⚙ Background command finished'));
+                        // A draft the person sent wakes the chat that stopped at it
+                        // (vaf/core/outbound_hold.py); its first line names the addressee.
+                        const _isDraftWake = msg.kind === 'draft' || (!msg.kind && _wakeContent.startsWith(DRAFT_WAKE_PREFIX));
+                        // The user confirmed on the phone what a request of the Veyllo App's
+                        // agent had parked (vaf/core/app_link/confirmations.py); its first line
+                        // names what ran.
+                        const _isConfirmWake = msg.kind === 'confirm' || (!msg.kind && _wakeContent.startsWith(CONFIRM_WAKE_PREFIX));
+                        const _isWake = _isConfirmWake || _isProcessWake || _isDraftWake || msg.kind === 'timer' || (!msg.kind && _wakeContent.startsWith('⏰ Timer fired'));
+                        if (_isWake) {
+                            // Show only the user's note (timer) or the one-line outcome (process),
+                            // not the internal "Act on it…" / "Continue with…" framing.
+                            const _noteMatch = (_isProcessWake || _isDraftWake || _isConfirmWake) ? null : _wakeContent.match(/your note:\s*"([\s\S]*?)"/);
+                            const _draftLine = _wakeContent.split('\n')[0];
+                            const _wakeText = _isConfirmWake
+                                ? (_draftLine.startsWith(CONFIRM_WAKE_PREFIX) ? _draftLine.slice(CONFIRM_WAKE_PREFIX.length) : _draftLine).trim()
+                                : _isDraftWake
+                                ? (_draftLine.startsWith(DRAFT_WAKE_PREFIX) ? _draftLine.slice(DRAFT_WAKE_PREFIX.length) : _draftLine).trim()
+                                : _isProcessWake
+                                ? _wakeContent.split('\n')[0].replace(/^⚙\s*/, '').trim()
+                                : (_noteMatch ? _noteMatch[1] : _wakeContent.replace(/^⏰\s*/, '')).trim();
+                            const WakeIcon = _isConfirmWake ? ShieldCheck : _isDraftWake ? Send : _isProcessWake ? Terminal : AlarmClock;
+                            // Two states: ACTIVE (E) while the agent is still handling the timer - real (dark) agent
+                            // avatar + amber clock BADGE + amber bubble ("look here"); DONE (J) once it has replied -
+                            // neutral dim avatar, neutral bubble, amber only in the "TIMER" label (quietly marked,
+                            // like a normal agent message).
+                            const _afterWake = messages.slice(trueIndex + 1);
+                            const _wakeDone = _afterWake.some(m => m.role === 'user')
+                                || (_afterWake.some(m => m.role === 'assistant' && String(m.content ?? '').trim().length > 0) && !isGenerating);
+                            return (
+                                <div className={"flex gap-4 pt-4 vaf-msg-row"}>
+                                    <div className="w-full max-w-[85%] flex gap-4 items-start">
+                                        {/* Avatar: the real agent avatar. ACTIVE → dark + amber clock badge; DONE → dim + no badge. */}
+                                        <div className="relative shrink-0">
+                                            <AgentAvatar mode="idle" dim={_wakeDone} />
+                                            {!_wakeDone && (
+                                                <span className="absolute -right-1.5 -bottom-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border-2 border-white bg-amber-500 text-white shadow-sm">
+                                                    <WakeIcon className="h-2.5 w-2.5" />
+                                                </span>
+                                            )}
+                                        </div>
+                                        {/* Bubble + timestamp. ACTIVE → amber bubble; DONE → neutral bubble (amber stays only in the TIMER label). */}
+                                        <div className="flex flex-col items-start min-w-0">
+                                            <div className={cn(
+                                                "rounded-2xl rounded-tl-none border px-5 py-3 text-[15px] leading-relaxed shadow-sm",
+                                                _wakeDone ? "border-gray-200 bg-gray-50 text-gray-700" : "border-amber-300 bg-amber-50 text-amber-800"
+                                            )}>
+                                                <div className="mb-1 flex items-center gap-1.5 text-amber-500">
+                                                    <WakeIcon className="h-3.5 w-3.5" />
+                                                    <span className="text-[11px] font-semibold uppercase tracking-wide">{_isConfirmWake ? tMain('wakeConfirm') : _isDraftWake ? tMain('wakeDraft') : _isProcessWake ? tMain('wakeProcess') : tMain('wakeTimer')}</span>
+                                                </div>
+                                                <div className="chat-markdown"><ChatMarkdown>{_wakeText}</ChatMarkdown></div>
+                                            </div>
+                                            <div className="w-full mt-0.5 text-left">
+                                                <span className="text-[10px] text-gray-400" title={new Date(msg.timestamp).toLocaleString('en-US', userTimeFormat ? { hour12: userTimeFormat === '12h' } : undefined)}>{formatMessageTime(msg.timestamp, userTimeFormat)}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        }
+                        // System/Router/Step messages are NOT rendered as rows. The live setup/plan
+                        // indicator (SetupLine, below the list) shows the current step in ONE stable,
+                        // continuously-animating line; the full trace stays in the logs/terminal.
+                        if (msg.role === 'system') return null;
+
+                        // Consumed into its turn's grouped actions-timeline (a tool, or a non-anchor
+                        // assistant whose thinking is shown in the rail) → don't render the loose row.
+                        if (consumedVmIdx.has(i)) return null;
+
+                        // API empty error: show as system log (no bot bubble) for consistency
+                        const apiEmptyErrorText = 'API returned empty responses repeatedly. Please try again.';
+                        const isApiEmptyError = msg.role === 'assistant' && msg.content && (
+                            msg.content.includes(apiEmptyErrorText) ||
+                            msg.content.replace(/^\[Error\]\s*/i, '').trim() === apiEmptyErrorText
+                        );
+                        if (isApiEmptyError) {
+                            const prevWasSystemApiErr = i > 0 && visibleMessages[i - 1].role === 'system';
+                            return (
+                                <div key={`system-${trueIndex}`} className={cn("flex justify-center", prevWasSystemApiErr ? "pt-0" : "pt-4")}>
+                                    <SystemStep message={`System: ${apiEmptyErrorText}`} />
+                                </div>
+                            );
+                        }
+
+                        // Render Tool Messages (same width as ThinkingDetails / assistant bubble content)
+                        if (msg.role === 'tool') {
+                            const toolLower = (msg.toolName || '').toLowerCase();
+                            const isSubAgentTool = /(?:^|[^a-z])(librarian|research|document|coding|browser)_agent(?:$|[^a-z])/.test(toolLower);
+                            const prevWasSystem = i > 0 && visibleMessages[i - 1].role === 'system';
+                            return (
+                                <div className={cn("flex vaf-msg-row", trueIndex >= snapshotLenRef.current && "animate-in fade-in slide-in-from-bottom-2 duration-300", prevWasSystem ? "pt-0" : "pt-4")}>
+                                    <div className="w-full max-w-[85%] flex gap-4">
+                                        <div className="w-9 shrink-0" aria-hidden />
+                                        <div className="flex-1 min-w-0">
+                                            <div className={cn("max-w-[95%] rounded-lg transition-[outline] duration-150", stopHovered && msg.toolStatus === 'running' ? "outline outline-2 outline-red-400/60" : "")}>
+                                                <ToolMessage
+                                                    key={`tool-${trueIndex}`}
+                                                    id={msg.toolId || `tool-${trueIndex}`}
+                                                    name={msg.toolName || tMain('toolNameUnknown')}
+                                                    status={msg.toolStatus || 'completed'}
+                                                    result={msg.content}
+                                                    args={msg.toolArgs}
+                                                    startTime={msg.toolStartTime}
+                                                    endTime={msg.toolEndTime}
+                                                    onToggleScroll={keepRowScroll}
+                                                    onToggle={isSubAgentTool ? (nextExpanded) => {
+                                                        if (nextExpanded) {
+                                                            openRowWindow(true);
+                                                        } else {
+                                                            closeRowWindow(true);
+                                                        }
+                                                    } : undefined}
+                                                />
+                                            </div>
+                                            {/* A draft this call parked, when its turn has no actions
+                                                rail: right under the tool window, in its column. */}
+                                            <TurnDrafts rows={draftsOfTools([msg])} indent={false}
+                                                apiBase={getApiBase()} onChanged={chatDrafts.reload} formatTime={draftTime} />
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        }
+
+                        // Render Workflow Messages
+                        if (msg.role === 'workflow') {
+                            return (
+                                <div key={`workflow-${trueIndex}`} className={"flex gap-4 pt-4 vaf-msg-row"}>
+                                    <div className={cn(
+                                        "flex gap-4 max-w-[85%] w-full items-start rounded-xl transition-all duration-300",
+                                        stopHovered && isWorkflowRunning && trueIndex === messages.length - 1
+                                            ? "outline outline-2 outline-red-400/60 shadow-[0_0_12px_4px_rgba(239,68,68,0.15)]"
+                                            : ""
+                                    )}>
+                                        <AgentAvatar />
+                                        <WorkflowChatElement
+                                            workflowId={msg.workflowId || ""}
+                                            name={msg.workflowName || "Workflow"}
+                                            initialSteps={msg.initialSteps}
+                                        />
+                                    </div>
+                                </div>
+                            );
+                        }
+
+                        const isBot = msg.role === 'assistant';
+                        // Agentic turns group into ONE timeline anchored on the turn's FIRST assistant; the
+                        // visible ANSWER + Action then come from the turn's FINAL assistant (answerMsg), while
+                        // each step's thinking is shown per-dot in the rail. Non-grouped reads from itself.
+                        const turnTl = isBot ? turnTimeline.get(i) : undefined;
+                        const hasTimeline = !!turnTl;
+                        const answerMsg = turnTl ? turnTl.answerMsg : msg;
+                        const parsedSelf = parseContent(msg.content);
+                        const parsedAns = hasTimeline ? parseContent(answerMsg.content) : parsedSelf;
+                        // Chips of the WHOLE turn, not just the anchor's. A grouped turn renders
+                        // one bubble but owns several assistant messages, and only the anchor is
+                        // drawn - a file bound to the turn's final answer (the correct binding)
+                        // was therefore dropped from the DOM entirely.
+                        const turnChips = (() => {
+                            if (!isBot) return [];
+                            const owners = hasTimeline
+                                ? [msg, ...turnTl!.actions.map(a => a.msg), answerMsg]
+                                : [msg];
+                            const seen = new Set<string>();
+                            return owners.flatMap(o => o.downloadFiles || [])
+                                .filter(f => !seen.has(f.path) && seen.add(f.path));
+                        })();
+                        const thought = parsedSelf.thought;
+                        // An earlier round that answered stands in the body too, ahead of
+                        // the last round's text (bodyLead; empty for every other turn).
+                        const answer = hasTimeline && turnTl!.bodyLead.length > 0
+                            ? [...turnTl!.bodyLead, parsedAns.answer].filter(t => t.trim() !== '').join('\n\n')
+                            : parsedAns.answer;
+                        const action = parsedAns.action;
+                        const isThinkingComplete = parsedSelf.isThinkingComplete;
+                        const isActionComplete = parsedAns.isActionComplete;
+                        // Use trueIndex (position in full messages array) - visibleMessages may be a subset.
+                        // For a grouped turn the answer streams into answerMsg (the turn's last assistant).
+                        const answerTrueIndex = hasTimeline ? messages.indexOf(answerMsg) : trueIndex;
+                        const isLastMessage = answerTrueIndex === messages.length - 1;
+                        // Simple: thinking is done when the </think> tag is found (isThinkingComplete)
+                        // For non-last messages, always treat as complete
+                        const thinkingDone = trueIndex !== messages.length - 1 || isThinkingComplete;
+                        const actionDone = !isLastMessage || isActionComplete;
+                        // For user messages: don't show attachment content in bubble (strip --- FILE: ... --- blocks); keep chips from msg.files or parsed from content after reload
+                        const attachmentStripped = !isBot ? stripAttachmentBlocks(msg.content) : null;
+                        const displayAnswer = !isBot && attachmentStripped ? attachmentStripped.text : answer;
+                        const displayFiles = !isBot && (msg.files?.length ? msg.files : (attachmentStripped?.fileNames.length ? attachmentStripped.fileNames.map(name => ({ name, mimeType: '' })) : undefined));
+
+                        // A question the agent asked ended its turn (vaf/tools/ask_user.py): the
+                        // answer ends in the options as a numbered list, which the buttons under
+                        // the answer replace here (AskChoices).
+                        const turnAsks = isBot && turnTl ? asksOf(turnTl.actions.filter(a => a.kind === 'tool').map(a => a.msg)) : [];
+                        // Filter out tool_calls JSON from bot answers. A turn that stopped at a
+                        // draft ends with one fixed sentence (vaf/core/outbound_hold.py); it
+                        // shows as nothing, because the draft's card is that turn's answer.
+                        const cleanAnswer = isBot ? (isDraftTurnEnd(answer) ? '' : withoutOptions(stripToolCallsJSON(answer), turnAsks)) : answer;
+                        // Add top margin if following a system step
+                        const prevWasSystem = i > 0 && visibleMessages[i - 1].role === 'system';
+                        // Only show the speech bubble when there is visible content (avoid empty bubbles)
+                        const hasBubbleContent = !isBot
+                            ? !!(displayAnswer || (displayFiles && displayFiles.length > 0))
+                            : !!((cleanAnswer && cleanAnswer.trim() !== '') || parseWorkflowAsync(answer));
+                        // When there is nothing to show (no bubble, no thinking), don't render the row at all (no avatar, no timestamp, no empty space)
+                        const hasVisibleContent = isBot
+                            // grouped anchor always renders (it owns the turn's timeline); otherwise keep visible
+                            // when there's a think tag at all (even after reload when thought may be empty)
+                            ? (hasTimeline || hasBubbleContent || !!(thought && thought.trim() !== '') || !!(action && action.trim() !== '') || msg.content.includes('<think>'))
+                            : hasBubbleContent;
+                        if (!hasVisibleContent) return null;
+
+                        // ── Per-turn actions-timeline (anchor = first assistant). Build the ordered rail items
+                        //    (each step's thinking + each tool) + the collapse state. hasTimeline / answerMsg are
+                        //    computed above; non-grouped messages keep the plain inline rendering.
+                        const isLatestBot = isBot && (hasTimeline ? answerTrueIndex === lastBotTrueIndex : trueIndex === lastBotTrueIndex);
+                        const liveThinking = hasTimeline
+                            ? (answerMsg.content.includes('<think>') && !parsedAns.isThinkingComplete)
+                            : (msg.content.includes('<think>') && !isThinkingComplete);
+                        // Per-bubble override for proactive background messages: a thinking-run message
+                        // plays `idea` ("found the solution"); a nudge ("are you there?") plays a rotating
+                        // away scene (stable per bubble via its timestamp). Applies whether or not the row is
+                        // latest - it dims via botAvatarDim like any other past bubble.
+                        const kindAvatar: AvatarMode | null =
+                            msg.kind === 'thinking' ? 'idea'
+                                : msg.kind === 'nudge' ? awayModeFor(msg.timestamp)
+                                    : null;
+                        const botAvatarMode: AvatarMode = kindAvatar ?? ((isLatestBot && !loading)
+                            // delegate has TOP priority: while a sub-agent runs it stays stable, so tool-outcome
+                            // flashes (agentReaction) can't interrupt it and make the sub-agent re-spawn mid-run.
+                            // a tool with its own scene wins (incl. browser_agent → globe); other sub-agents → delegate.
+                            ? (activeToolMode ? activeToolMode
+                                : isSubAgentRunning ? 'delegate'
+                                : agentReaction ? agentReaction
+                                : gateRequest ? 'permission'
+                                : !isGenerating ? 'idle'
+                                : liveThinking ? 'thinking'
+                                : 'talking')
+                            : 'idle');
+                        const botAvatarDim = !(isLatestBot && !loading);
+                        // Expanded while the latest turn is still running; collapses only when generation
+                        // ENDS (so an intermediate answer line mid-turn no longer folds the rail while the
+                        // agent is still working) and for all history - a manual click overrides either way.
+                        // A FINISHED turn must stay collapsed while a NEW prompt is pending, so it does not
+                        // briefly re-expand on send: detect a `user` message that comes AFTER the latest bot
+                        // turn (the just-sent prompt). During a live run no user message follows the latest
+                        // bot output, so the running turn - and its thinking block, which lives inside this
+                        // timeline - stay expanded for the whole run. We scan for a user message past
+                        // lastBotTrueIndex rather than checking the literal tail role: on send a status/system
+                        // message can be appended AFTER the user prompt, so the tail is not reliably `user`.
+                        const userPromptPending = messages.some((m, i) => i > lastBotTrueIndex && m.role === 'user');
+                        const timelineNaturalExpanded = isLatestBot && isGenerating && !userPromptPending;
+                        const tlManual = timelineExpand.get(msg.timestamp);
+                        const timelineExpanded = tlManual !== undefined ? tlManual : timelineNaturalExpanded;
+                        // Check pictures (purpose "check") are not attachments: in their step while
+                        // the timeline is open, one sideways strip for the turn while it is folded
+                        // (or when no step on screen took them). Every other chip stays a chip.
+                        const shotSplit = splitTurnFiles(
+                            turnChips,
+                            hasTimeline ? stepToolIds(turnTl!.actions) : [],
+                            hasTimeline && timelineExpanded,
+                        );
+                        const timelineActions: TimelineAction[] = hasTimeline ? turnTl!.actions.map((act) => {
+                            const m = act.msg;
+                            const mIdx = messages.indexOf(m);
+                            if (act.kind === 'think') {
+                                const pc = parseContent(m.content);
+                                const tdone = mIdx !== messages.length - 1 || pc.isThinkingComplete;
+                                return {
+                                    key: `tl-think-${mIdx}`,
+                                    kind: 'think' as const,
+                                    state: (tdone ? 'done' : 'pending') as TimelineAction['state'],
+                                    node: <ThinkingDetails thought={pc.thought ?? ''} isComplete={tdone} durationKey={m.timestamp} />,
+                                };
+                            }
+                            if (act.kind === 'say') {
+                                // Intermediate spoken line (between tool calls). Reuse the bot markdown
+                                // renderer in a lighter card than the final answer bubble so it reads as
+                                // an in-flight aside, not the turn's conclusion. Always 'done' (already
+                                // emitted) so it never steals the avatar's active dot from a running tool.
+                                const sayText = stripToolCallsJSON(parseContent(m.content).answer);
+                                return {
+                                    key: `tl-say-${mIdx}`,
+                                    kind: 'say' as const,
+                                    state: 'done' as TimelineAction['state'],
+                                    node: (
+                                        <div className="max-w-[95%] rounded-2xl rounded-tl-none border border-gray-200 bg-white px-4 py-2 text-[14px] leading-relaxed text-gray-700 shadow-sm">
+                                            <div className="chat-markdown"><ChatMarkdown>{sayText}</ChatMarkdown></div>
+                                        </div>
+                                    ),
+                                };
+                            }
+                            const tln = (m.toolName || '').toLowerCase();
+                            const isSub = /(?:^|[^a-z])(librarian|research|document|coding|browser)_agent(?:$|[^a-z])/.test(tln);
+                            const st = m.toolStatus || 'completed';
+                            return {
+                                key: `tl-tool-${mIdx}`,
+                                kind: 'tool' as const,
+                                state: (st === 'running' ? 'pending' : (st === 'error' || st === 'unknown') ? 'error' : 'done') as TimelineAction['state'],
+                                node: (
+                                    <div className={cn("max-w-[95%] rounded-lg transition-[outline] duration-150", stopHovered && m.toolStatus === 'running' ? "outline outline-2 outline-red-400/60" : "")}>
+                                        <ToolMessage
+                                            id={m.toolId || `tool-${mIdx}`}
+                                            name={m.toolName || tMain('toolNameUnknown')}
+                                            status={m.toolStatus || 'completed'}
+                                            result={m.content}
+                                            args={m.toolArgs}
+                                            startTime={m.toolStartTime}
+                                            endTime={m.toolEndTime}
+                                            onToggleScroll={keepRowScroll}
+                                            onToggle={isSub ? (nextExpanded: boolean) => { if (nextExpanded) openRowWindow(true); else closeRowWindow(true); } : undefined}
+                                        />
+                                        {stepShots(shotSplit.byStep, m.toolId).length > 0 && (
+                                            <div className="mt-1.5">
+                                                <ShotStrip shots={stepShots(shotSplit.byStep, m.toolId)} onOpen={openImageInViewer} />
+                                            </div>
+                                        )}
+                                    </div>
+                                ),
+                            };
+                        }) : [];
+
+                        const bubbleContent = (
+                            <>
+                                {isBot && thought && !hasTimeline && <div className="mb-3"><ThinkingDetails thought={thought} isComplete={thinkingDone} durationKey={msg.timestamp} /></div>}
+
+                                {isBot && action && <ActionDetails action={action} isComplete={actionDone} />}
+
+                                {/* The turn's check pictures as one sideways strip, between the work and the answer */}
+                                {isBot && shotSplit.strip.length > 0 && (
+                                    <div className="mb-2 w-full min-w-0">
+                                        <ShotStrip shots={shotSplit.strip} onOpen={openImageInViewer}
+                                            label={tMain('workShotsLabel', { count: shotSplit.strip.length })} />
+                                    </div>
+                                )}
+
+                                {/* Show answer bubble only when there is content (never show empty speech bubble) */}
+                                {hasBubbleContent && (
+                                    <div className="flex flex-col gap-3 w-full">
+                                        {isBot && parseWorkflowAsync(answer) ? (() => {
+                                            const wf = parseWorkflowAsync(answer)!;
+                                            return (
+                                                <>
+                                                    <WorkflowChatElement
+                                                        workflowId={wf.workflowId}
+                                                        name={wf.name}
+                                                        initialSteps={4}
+                                                    />
+                                                    {wf.rest ? (
+                                                        <div className="relative group flex items-end">
+                                                            <div className="px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed bg-white text-gray-800 rounded-tl-none border border-transparent">
+                                                                <div className="chat-markdown"><ChatMarkdown>{wf.rest}</ChatMarkdown></div>
+                                                            </div>
+                                                            <button
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    if (playingMessageId === trueIndex) stopRowSpeech();
+                                                                    else speakRow(trueIndex, wf.rest);
+                                                                }}
+                                                                className="ml-2 mb-1 p-1.5 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-all opacity-40 hover:opacity-100 data-[active=true]:opacity-100 shrink-0"
+                                                                data-active={playingMessageId === trueIndex || loadingMessageId === trueIndex}
+                                                                title={playingMessageId === trueIndex ? "Stop Speaking" : "Read Aloud"}
+                                                            >
+                                                                {loadingMessageId === trueIndex ? <Loader2 size={14} className="animate-spin" /> : playingMessageId === trueIndex ? (
+                                                                    <div className="relative"><Volume2 size={14} className="text-gray-600" /><span className="absolute -inset-1 rounded-full bg-gray-400/20 animate-ping" /></div>
+                                                                ) : <Volume2 size={14} />}
+                                                            </button>
+                                                        </div>
+                                                    ) : null}
+                                                </>
+                                            );
+                                        })() : (
+                                            <div className="relative group flex items-end">
+                                                <div className={cn("px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed",
+                                                    isBot ? "bg-white text-gray-800 rounded-tl-none border border-transparent" : "bg-gray-800 dark:bg-[#242424] text-white rounded-tr-none",
+                                                    // Voice-call delegation: the voice agent (not the
+                                                    // user) wrote this - red ring + soft STATIC glow
+                                                    // (never an animated shadow, GPU-leak rule).
+                                                    !isBot && msg.kind === 'voice_delegation' && "border border-red-500/60 shadow-[0_0_10px_2px_rgba(239,68,68,0.22)]",
+                                                    // A request the agent of the user's Veyllo App
+                                                    // wrote (not the user): a sky ring + soft STATIC glow.
+                                                    !isBot && msg.kind === 'app_agent' && "border border-sky-500/70 shadow-[0_0_10px_2px_rgba(14,165,233,0.22)]")}>
+                                                    {!isBot && displayAnswer.length > 1169 ? (
+                                                        <>
+                                                            <div className="chat-markdown">
+                                                                <ChatMarkdown dark>{expandedMsgs.has(trueIndex) ? displayAnswer : displayAnswer.slice(0, 1169) + '…'}</ChatMarkdown>
+                                                            </div>
+                                                            <button
+                                                                onClick={() => toggleMsgExpanded(trueIndex)}
+                                                                className="mt-2 text-xs text-gray-400 hover:text-white transition-colors"
+                                                            >
+                                                                {expandedMsgs.has(trueIndex) ? '▲ Show less' : `▼ Show more (${displayAnswer.length.toLocaleString()} chars)`}
+                                                            </button>
+                                                        </>
+                                                    ) : isBot && cleanAnswer.length > BOT_COLLAPSE_THRESHOLD && messages.slice(trueIndex + 1).some(m => m.role === 'user') && !expandedBotMsgs.has(msg.timestamp) ? (
+                                                        <>
+                                                            <div className="chat-markdown">
+                                                                <ChatMarkdown>{cleanAnswer.slice(0, BOT_COLLAPSED_PREVIEW) + '…'}</ChatMarkdown>
+                                                            </div>
+                                                            <button
+                                                                onClick={() => setExpandedBotMsgs(prev => new Set(prev).add(msg.timestamp))}
+                                                                className="mt-1 text-xs text-gray-400 hover:text-gray-700 transition-colors"
+                                                            >
+                                                                ▼ Show full response ({cleanAnswer.length.toLocaleString()} chars)
+                                                            </button>
+                                                        </>
+                                                    ) : (
+                                                        <div className="chat-markdown"><ChatMarkdown dark={!isBot}>{isBot ? cleanAnswer : displayAnswer}</ChatMarkdown></div>
+                                                    )}
+                                                </div>
+                                                {/* Read aloud lives with the other actions on this reply, under
+                                                    the bubble next to the time, not floating beside it. */}
+                                            </div>
+                                        )}
+                                        {/* User message: inline image thumbnails */}
+                                        {!isBot && msg.images && msg.images.length > 0 && (
+                                            <div className="flex gap-2 flex-wrap mt-1 justify-end">
+                                                {msg.images.map((img, idx) => (
+                                                    <ChatImage key={`${idx}:${img.url.length}`} src={img.url} alt={img.name} />
+                                                ))}
+                                            </div>
+                                        )}
+                                        {/* User message: show attachment chips below the bubble (from msg.files or parsed from content after reload) */}
+                                        {!isBot && displayFiles && displayFiles.length > 0 && (
+                                            <div className="flex gap-2 flex-wrap mt-1 justify-end">
+                                                {displayFiles.map((f, idx) => (
+                                                    <div key={idx} className="flex items-center gap-1.5 bg-gray-100 rounded-lg px-2.5 py-1 text-xs text-gray-600">
+                                                        <Paperclip size={12} className="shrink-0 text-gray-400" />
+                                                        <span className="truncate max-w-[140px]">{f.name}</span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                        {/* Code Viewer chip - shown on user messages where a file was open */}
+                                        {!isBot && msg.codeViewerFile && (
+                                            <div className="flex justify-end mt-1">
+                                                <button
+                                                    onClick={() => { if (isHtmlFile(msg.codeViewerFile!.path)) { setHtmlViewerState({ isOpen: true, filePath: msg.codeViewerFile!.path, title: msg.codeViewerFile!.name }); } else { setCodeViewerState(prev => ({ ...prev, isOpen: true, filePath: msg.codeViewerFile!.path, title: msg.codeViewerFile!.name })); } setShowSubAgentPanel(true); }}
+                                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200 text-violet-700 text-[11px] font-medium hover:bg-violet-100 transition-colors"
+                                                    title={msg.codeViewerFile.path}
+                                                >
+                                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                                                    <span className="font-mono">{msg.codeViewerFile.name}</span>
+                                                    <span className="text-violet-400 font-normal">.{msg.codeViewerFile.ext} · {msg.codeViewerFile.lineCount}L</span>
+                                                </button>
+                                            </div>
+                                        )}
+
+                                        {/* User message: indicator that Document Viewer had attachments when this was sent (only when viewer is closed) */}
+                                        {!isBot && !documentViewerState.isOpen && msg.sidebarDocs && msg.sidebarDocs.length > 0 && (
+                                            <div className="flex gap-1.5 flex-wrap mt-1 justify-end items-center">
+                                                <span className="text-[10px] text-gray-400">{tMain('attachmentsShort')}:</span>
+                                                {msg.sidebarDocs.slice(0, 3).map((name, idx) => (
+                                                    <span
+                                                        key={idx}
+                                                        className="inline-flex items-center gap-1 bg-gray-100/80 rounded px-2 py-0.5 text-[10px] text-gray-500 truncate max-w-[120px]"
+                                                        title={name}
+                                                    >
+                                                        {name.length > 10 ? `${name.slice(0, 10)}…` : name}
+                                                    </span>
+                                                ))}
+                                                {msg.sidebarDocs.length > 3 && (
+                                                    <span className="text-[10px] text-gray-400">+{msg.sidebarDocs.length - 3}</span>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Subtle timestamp below the bubble (messenger style);
+                                    voice-call delegations carry a "voice agent" tag left
+                                    of the time so the sender is obvious, and so does a
+                                    request of the Veyllo App's agent. */}
+                                {(msg.role === 'user' || msg.role === 'assistant') && (
+                                    <div className={cn("w-full mt-0.5", isBot ? "text-left" : "text-right")}>
+                                        {!isBot && msg.kind === 'voice_delegation' && (
+                                            <span className="text-[10px] font-medium text-red-500/80 mr-1.5">{tMain('voiceAgentTag')}</span>
+                                        )}
+                                        {!isBot && msg.kind === 'app_agent' && (
+                                            <span className="text-[10px] font-medium text-sky-600 dark:text-sky-400 mr-1.5">{tMain('appAgentTag')}</span>
+                                        )}
+                                        <span className="text-[10px] text-gray-400" title={new Date(msg.timestamp).toLocaleString('en-US', userTimeFormat ? { hour12: userTimeFormat === '12h' } : undefined)}>{formatMessageTime(msg.timestamp, userTimeFormat)}</span>
+                                        {/* Actions on the answer itself, next to its time. `cleanAnswer` is the
+                                            source, never msg.content (that carries the thinking block and the
+                                            tool-call JSON) and never the rendered DOM (a long past reply shows
+                                            only a 300-char preview). Always visible at low opacity rather than
+                                            hover-revealed: touch has no hover, and the speaker button beside the
+                                            bubble already sets that precedent. */}
+                                        {/* Not on a workflow bubble: its text is the internal
+                                            [WORKFLOW_ASYNC:...] marker the card is rendered from,
+                                            so saving or copying it would hand over an id, not an
+                                            answer. */}
+                                        {isBot && cleanAnswer.trim() !== '' && !parseWorkflowAsync(answer) && (
+                                            <span className="inline-flex items-center gap-0.5 align-middle">
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (playingMessageId === trueIndex) stopRowSpeech();
+                                                        else speakRow(trueIndex, cleanAnswer);
+                                                    }}
+                                                    className="ml-1 p-1 max-md:p-2 rounded-full text-gray-400 opacity-40 transition-all hover:bg-gray-100 hover:text-gray-600 hover:opacity-100 data-[active=true]:opacity-100"
+                                                    data-active={playingMessageId === trueIndex || loadingMessageId === trueIndex}
+                                                    title={playingMessageId === trueIndex ? tMain('msgActionSpeakStop') : tMain('msgActionSpeak')}
+                                                    aria-label={playingMessageId === trueIndex ? tMain('msgActionSpeakStop') : tMain('msgActionSpeak')}
+                                                >
+                                                    {loadingMessageId === trueIndex ? (
+                                                        <Loader2 size={12} className="animate-spin" />
+                                                    ) : playingMessageId === trueIndex ? (
+                                                        <span className="relative flex">
+                                                            <Volume2 size={12} className="text-gray-600" />
+                                                            <span className="absolute -inset-1 rounded-full bg-gray-400/20 animate-ping" />
+                                                        </span>
+                                                    ) : (
+                                                        <Volume2 size={12} />
+                                                    )}
+                                                </button>
+                                                <button
+                                                    onClick={() => downloadText(cleanAnswer, replyFileName(msg.timestamp))}
+                                                    className="p-1 max-md:p-2 rounded-full text-gray-400 opacity-40 transition-all hover:bg-gray-100 hover:text-gray-600 hover:opacity-100"
+                                                    title={tMain('msgActionDownload')}
+                                                    aria-label={tMain('msgActionDownload')}
+                                                >
+                                                    <Download size={12} />
+                                                </button>
+                                                <button
+                                                    onClick={async () => {
+                                                        if (!await copyText(cleanAnswer)) return;
+                                                        setCopiedMsgTs(msg.timestamp);
+                                                        setTimeout(() => setCopiedMsgTs(cur => (cur === msg.timestamp ? null : cur)), 1400);
+                                                    }}
+                                                    className="p-1 max-md:p-2 rounded-full text-gray-400 opacity-40 transition-all hover:bg-gray-100 hover:text-gray-600 hover:opacity-100"
+                                                    title={copiedMsgTs === msg.timestamp ? tMain('msgActionCopied') : tMain('msgActionCopy')}
+                                                    aria-label={tMain('msgActionCopy')}
+                                                >
+                                                    {copiedMsgTs === msg.timestamp
+                                                        ? <Check size={12} className="text-emerald-500" />
+                                                        : <Copy size={12} />}
+                                                </button>
+                                                {/* Ask again: only on the NEWEST reply, and only while the chat is
+                                                    idle. Regenerating an older reply would silently discard every
+                                                    exchange after it, because those were written in the context of
+                                                    the answer being replaced.
+                                                    Never on a bubble the agent produced on its own (a timer, a
+                                                    nudge, a thinking note): no question was asked for it, so
+                                                    "ask it again" would rewind an earlier, unrelated exchange. */}
+                                                {isLastMessage && !isGenerating && !msg.kind && messages.some(m => m.role === 'user') && (
+                                                    <button
+                                                        onClick={() => {
+                                                            if (regenArmed !== msg.timestamp) {
+                                                                setRegenArmed(msg.timestamp);
+                                                                setTimeout(() => setRegenArmed(cur => (cur === msg.timestamp ? null : cur)), 3000);
+                                                                return;
+                                                            }
+                                                            setRegenArmed(null);
+                                                            ws?.send(JSON.stringify({ type: 'regenerate_last_reply', sessionId: currentSessionId }));
+                                                        }}
+                                                        className={cn(
+                                                            "p-1 max-md:p-2 rounded-full transition-all hover:bg-gray-100 hover:text-gray-600",
+                                                            regenArmed === msg.timestamp
+                                                                ? "text-amber-600 opacity-100"
+                                                                : "text-gray-400 opacity-40 hover:opacity-100"
+                                                        )}
+                                                        title={regenArmed === msg.timestamp ? tMain('msgActionRegenerateConfirm') : tMain('msgActionRegenerate')}
+                                                        aria-label={tMain('msgActionRegenerate')}
+                                                    >
+                                                        <RotateCcw size={12} />
+                                                    </button>
+                                                )}
+                                                {isLastMessage && regenArmed === msg.timestamp && (
+                                                    <span className="text-[10px] text-amber-600">{tMain('msgActionRegenerateConfirm')}</span>
+                                                )}
+                                                {isLastMessage && regenNotice && (
+                                                    <span className="text-[10px] text-gray-400">{regenNotice}</span>
+                                                )}
+                                            </span>
+                                        )}
+                                    </div>
+                                )}
+                                {/* Show status steps below the active message if streaming */}
+                                {loading && isBot && i === visibleMessages.length - 1 && statusMessage && /[a-zA-Z0-9]/.test(statusMessage) && (
+                                    <span className="text-[10px] text-gray-400 mt-1 ml-1 animate-in fade-in">{statusMessage}</span>
+                                )}
+                                {/* File chips: html → HtmlViewer, code → CodeViewer, others → download */}
+                                {isBot && shotSplit.files.length > 0 && (
+                                    <div className="mt-2 flex flex-wrap gap-2">
+                                        {shotSplit.files.map((f, fi) => (
+                                            isImageFile(f.path) ? (
+                                                <button
+                                                    key={fi}
+                                                    onClick={() => openImageInViewer(f.path, f.name)}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-medium hover:bg-emerald-100 transition-colors"
+                                                >
+                                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                                                    {f.name}
+                                                </button>
+                                            ) : isSpreadsheetFile(f.path) ? (
+                                                // A workbook opens in the spreadsheet viewer; the arrow beside
+                                                // it still downloads with one click, as every binary chip does.
+                                                <span key={fi} className="inline-flex items-stretch rounded-full border border-green-200 bg-green-50 text-green-700 text-xs font-medium overflow-hidden">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openSpreadsheetViewer(f.path, f.name)}
+                                                        title={tSheet('openChip')}
+                                                        className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 hover:bg-green-100 transition-colors"
+                                                    >
+                                                        <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                                                        {f.name}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => safeDownloadFile(f.path, f.name)}
+                                                        title={tSheet('downloadChip', { name: f.name })}
+                                                        aria-label={tSheet('downloadChip', { name: f.name })}
+                                                        className="inline-flex items-center px-2 border-l border-green-200 hover:bg-green-100 transition-colors"
+                                                    >
+                                                        <Download className="w-3.5 h-3.5" />
+                                                    </button>
+                                                </span>
+                                            ) : isHtmlFile(f.path) ? (
+                                                <button
+                                                    key={fi}
+                                                    onClick={() => { setHtmlViewerState({ isOpen: true, filePath: f.path, title: f.name }); setShowSubAgentPanel(true); }}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-orange-200 bg-orange-50 text-orange-700 text-xs font-medium hover:bg-orange-100 transition-colors"
+                                                >
+                                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+                                                    {f.name}
+                                                </button>
+                                            ) : (isCodeFile(f.path) || isTextFile(f.path) || !f.name.includes('.')) ? (
+                                                // Code, text, AND extension-less files open in the in-app viewer
+                                                // (it fetches + shows errors). Extension-less was the live
+                                                // dead-end: it fell through to a raw navigation link.
+                                                <button
+                                                    key={fi}
+                                                    onClick={() => { setCodeViewerState(prev => openInCodeViewer(prev, f.path, f.name)); setShowSubAgentPanel(true); }}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-200 bg-violet-50 text-violet-700 text-xs font-medium hover:bg-violet-100 transition-colors"
+                                                >
+                                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                                                    {f.name}
+                                                </button>
+                                            ) : (
+                                                // Binary/other: safe blob download (a 403 shows a toast, never
+                                                // a full-window navigation to raw JSON).
+                                                <button
+                                                    key={fi}
+                                                    onClick={() => safeDownloadFile(f.path, f.name)}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-blue-200 bg-blue-50 text-blue-700 text-xs font-medium hover:bg-blue-100 transition-colors"
+                                                >
+                                                    <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                                    {f.name}
+                                                </button>
+                                            )
+                                        ))}
+                                    </div>
+                                )}
+                            </>
+                        );
+
+                        return (
+                            <div key={`bubble-${trueIndex}`} data-role={msg.role} data-msg-idx={trueIndex} className={cn("flex gap-4 pt-4", trueIndex >= snapshotLenRef.current && "animate-in fade-in slide-in-from-bottom-2 duration-300", isBot ? "vaf-msg-row" : "justify-end", prevWasSystem ? "pt-2" : "pt-4")}>
+                                {isBot ? (
+                                    hasTimeline ? (
+                                        <div className={cn(
+                                            "w-full max-w-[85%] max-md:max-w-full rounded-2xl transition-all duration-300",
+                                            isLatestBot && stopHovered && isGenerating
+                                                ? "outline outline-2 outline-red-400/60 shadow-[0_0_12px_4px_rgba(239,68,68,0.15)]"
+                                                : ""
+                                        )}>
+                                            <TurnActionsTimeline
+                                                actions={timelineActions}
+                                                avatarMode={botAvatarMode}
+                                                avatarDim={botAvatarDim}
+                                                isLive={isLatestBot && isGenerating}
+                                                expanded={timelineExpanded}
+                                                onToggle={() => setTimelineExpand(prev => {
+                                                    const next = new Map(prev);
+                                                    next.set(msg.timestamp, !timelineExpanded);
+                                                    return next;
+                                                })}
+                                            >
+                                                {bubbleContent}
+                                                {/* The drafts this turn's tool calls parked, under its answer,
+                                                    lined up with its tool windows (HeldSendCard.tsx). */}
+                                                <TurnDrafts rows={draftsOfTools(turnTl!.actions.filter(a => a.kind === 'tool').map(a => a.msg))}
+                                                    apiBase={getApiBase()} onChanged={chatDrafts.reload} formatTime={draftTime} />
+                                                {/* The options of a question this turn asked: a click is the
+                                                    person's next message. The reply that follows the turn
+                                                    marks which one was picked. */}
+                                                {turnAsks.length > 0 && (() => {
+                                                    // A person's reply, not a wake turn (a timer, a finished command, a
+                                                    // sent draft carry a kind): those do not answer the question.
+                                                    const replyMsg = messages.slice(answerTrueIndex + 1).find(m => m.role === 'user' && !m.kind);
+                                                    return (
+                                                        <AskChoices asks={turnAsks} reply={replyMsg ? String(replyMsg.content ?? '') : null}
+                                                            canPick={!isGenerating && !loading}
+                                                            onPick={opt => { void sendFromRow(undefined, opt); }} />
+                                                    );
+                                                })()}
+                                            </TurnActionsTimeline>
+                                        </div>
+                                    ) : (
+                                    <div className="w-full max-w-[85%] max-md:max-w-full flex gap-4 max-md:gap-2">
+                                        <AgentAvatar mode={botAvatarMode} dim={botAvatarDim} />
+                                        <div className={cn(
+                                            "flex flex-col flex-1 min-w-0 shrink-0 items-start w-full rounded-2xl transition-all duration-300",
+                                            isLatestBot && stopHovered && isGenerating
+                                                ? "outline outline-2 outline-red-400/60 shadow-[0_0_12px_4px_rgba(239,68,68,0.15)]"
+                                                : ""
+                                        )}>
+                                            {bubbleContent}
+                                        </div>
+                                    </div>
+                                    )
+                                ) : (
+                                    <div className={cn("flex flex-col", "max-w-[75%] items-end shrink-0")}>
+                                        {bubbleContent}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
+                </Fragment>
+            );
+        });
+    }, [
+        activeToolMode, agentReaction, chatDrafts.reload, closeRowWindow, copiedMsgTs, currentSessionId,
+        documentViewerState.isOpen, draftTime, draftsOfTools, expandedBotMsgs, expandedMsgs, gateRequest,
+        isGenerating, isSubAgentRunning, isWorkflowRunning, keepRowScroll, loading, loadingMessageId,
+        messages, openImageInViewer, openRowWindow, openSpreadsheetViewer, playingMessageId, regenArmed,
+        regenNotice, safeDownloadFile, sendFromRow, speakRow, statusMessage, stopHovered, stopRowSpeech,
+        tMain, tSheet, timelineExpand, userTimeFormat, visibleMessages, ws,
+    ]);
 
     if (authChecking) {
         return <AppShellSkeleton label={tAuth('checkingSession')} />;
@@ -11210,846 +11956,7 @@ function VAFDashboardContent() {
                                     </button>
                                 )}
 
-                                {(() => {
-                                    // Index of the most recent assistant message — only that one gets the avatar
-                                    const lastBotTrueIndex = (() => {
-                                        for (let k = messages.length - 1; k >= 0; k--) {
-                                            if (messages[k].role === 'assistant') return k;
-                                        }
-                                        return -1;
-                                    })();
-                                    // Group each turn's tool rows under that turn's assistant, so they render as ONE
-                                    // collapsible actions-timeline (thinking first, then the tools) instead of loose
-                                    // rows. A "turn" is the span between user messages and is AGENTIC: it can hold
-                                    // several assistant messages (think → tool → think → tool → … → answer). All of a
-                                    // turn's thinking blocks + tools become ONE timeline, anchored on the turn's FIRST
-                                    // assistant (stable while the turn streams, so nothing remounts), with the FINAL
-                                    // answer rendered below. SAFE FALLBACK: a turn is grouped only if it has ≥1 tool and
-                                    // no non-final assistant carries visible answer text (else we'd hide content) — any
-                                    // other turn keeps today's per-row rendering.
-                                    // bodyLead: the texts of earlier rounds that are answers too (an answer
-                                    // the pending-task auto-continue followed), shown in the answer bubble
-                                    // ahead of answerMsg's text (bodyAndSay).
-                                    type TurnTl = { actions: { kind: 'think' | 'tool' | 'say'; msg: typeof visibleMessages[number] }[]; answerMsg: typeof visibleMessages[number]; bodyLead: string[] };
-                                    const turnTimeline = new Map<number, TurnTl>(); // key: visibleMessages idx of the turn's first assistant (anchor)
-                                    const consumedVmIdx = new Set<number>();        // tools + non-anchor assistants shown inside a timeline
-                                    (() => {
-                                        const vm = visibleMessages;
-                                        const ans = (m: typeof vm[number]) => stripToolCallsJSON(parseContent(m.content).answer).trim();
-                                        // A bubble nobody asked for (a nudge, a thinking note, an automation result)
-                                        // arrives through `agent_message_append`, whose contract is "its own new bubble,
-                                        // never merged" - it carries a `kind` and belongs to NO turn. It must stay out of
-                                        // the grouping entirely: a turn is the span between user messages, so an
-                                        // unanswered proactive message otherwise falls into the preceding agentic turn,
-                                        // becomes its LAST assistant - and therefore the answer bubble - while the reply
-                                        // the user had already read is folded away as a 'say' step in the collapsed rail.
-                                        const isStandalone = (m: typeof vm[number]) => m.role === 'assistant' && !!m.kind;
-                                        const flush = (s: number, e: number) => {
-                                            const assistants: number[] = [];
-                                            let toolCount = 0;
-                                            for (let k = s; k < e; k++) {
-                                                if (isStandalone(vm[k])) continue;
-                                                if (vm[k].role === 'assistant') assistants.push(k);
-                                                else if (vm[k].role === 'tool') toolCount++;
-                                            }
-                                            if (toolCount < 1 || assistants.length < 1) return;
-                                            const anchor = assistants[0];
-                                            const answerIdx = assistants[assistants.length - 1];
-                                            // Intermediate assistant text — a conversational line BETWEEN tool calls (e.g.
-                                            // "Lass mich nochmal genauer nachschauen.") — is rendered as a first-class 'say'
-                                            // rail step, NOT a reason to abandon grouping. Only the FINAL assistant's answer
-                                            // (answerIdx) becomes the answer bubble below; every earlier assistant's visible
-                                            // text becomes a 'say' step in order, alongside its 'think' if present.
-                                            // Which texts are the answer and which are 'say' steps: a turn shown
-                                            // per generation round keeps an earlier round that answered in the
-                                            // body (turnRounds.ts, bodyAndSay); without round fields every
-                                            // earlier text is a 'say' step, as before.
-                                            const split = bodyAndSay(
-                                                assistants.map(k => ({ text: ans(vm[k]), roundAnswer: vm[k].roundAnswer })),
-                                                assistants.length - 1);
-                                            const sayIdx = new Set(split.say.map(p => assistants[p]));
-                                            const actions: TurnTl['actions'] = [];
-                                            for (let k = s; k < e; k++) {
-                                                if (isStandalone(vm[k])) continue;
-                                                if (vm[k].role === 'assistant') {
-                                                    if ((parseContent(vm[k].content).thought ?? '').trim() !== '') actions.push({ kind: 'think', msg: vm[k] });
-                                                    if (sayIdx.has(k)) actions.push({ kind: 'say', msg: vm[k] });
-                                                } else if (vm[k].role === 'tool') {
-                                                    actions.push({ kind: 'tool', msg: vm[k] });
-                                                }
-                                            }
-                                            turnTimeline.set(anchor, { actions, answerMsg: vm[answerIdx],
-                                                bodyLead: split.bodyLead.map(p => ans(vm[assistants[p]])) });
-                                            for (let k = s; k < e; k++) {
-                                                if (isStandalone(vm[k])) continue;   // renders as its own row, never inside the rail
-                                                if (k !== anchor && (vm[k].role === 'tool' || vm[k].role === 'assistant')) consumedVmIdx.add(k);
-                                            }
-                                        };
-                                        let segStart = 0;
-                                        for (let k = 0; k < vm.length; k++) {
-                                            if (vm[k].role === 'user' && k > segStart) { flush(segStart, k); segStart = k; }
-                                        }
-                                        flush(segStart, vm.length);
-                                    })();
-                                    return visibleMessages.map((msg, i) => {
-                                        const trueIndex = messages.indexOf(msg);
-                                        const prevMsg = i > 0 ? visibleMessages[i - 1] : null;
-                                        // Day separators must compare only messages that actually RENDER.
-                                        // System items render as null bubbles (see below), but a live system
-                                        // step spliced into an older turn carries Date.now() - comparing
-                                        // against it painted phantom "day ended / continued" pairs around an
-                                        // invisible row (live incident 2026-07-22). Skip system rows on both
-                                        // sides of the comparison.
-                                        let prevRendered: (typeof visibleMessages)[number] | null = null;
-                                        for (let p = i - 1; p >= 0; p--) {
-                                            if (visibleMessages[p].role !== 'system') { prevRendered = visibleMessages[p]; break; }
-                                        }
-                                        const showDaySeparator = msg.role !== 'system' && prevRendered !== null && !isSameDay(prevRendered.timestamp, msg.timestamp);
-                                        return (
-                                            <Fragment key={trueIndex}>
-                                                {showDaySeparator && prevRendered !== null && <DaySeparator endDate={prevRendered.timestamp} startDate={msg.timestamp} />}
-                                                {/* Message content */}
-                                                {(() => {
-                                                    // Skip duplicate consecutive assistant messages (same visible answer) to avoid duplicated thinking + error text
-                                                    if (msg.role === 'assistant' && prevMsg?.role === 'assistant') {
-                                                        const prevAnswer = parseContent(prevMsg.content).answer.trim();
-                                                        const currAnswer = parseContent(msg.content).answer.trim();
-                                                        if (prevAnswer && currAnswer && prevAnswer === currAnswer) return null;
-                                                    }
-                                                    // Wake / system-activity message (e.g. a fired timer): render like an AGENT
-                                                    // chat row — a timer-icon avatar (in the agent-avatar slot) + a speech bubble,
-                                                    // but with an amber border (the same accent as the Action tag). Not a plain
-                                                    // user/bot bubble. Sent as role="user" so it still creates a bubble boundary;
-                                                    // matched here by kind, or by the lane's own prefix when reloaded: a fired
-                                                    // timer ("⏰ Timer fired") or a finished background command ("⚙ Background
-                                                    // command finished", vaf/core/processes.py). The prefix counts only for a
-                                                    // message with no kind: a stored wake has none, while a message another
-                                                    // agent wrote (kind "app_agent") is never drawn as a wake, whatever it says.
-                                                    const _wakeContent = String(msg.content ?? '');
-                                                    const _isProcessWake = msg.kind === 'process' || (!msg.kind && _wakeContent.startsWith('⚙ Background command finished'));
-                                                    // A draft the person sent wakes the chat that stopped at it
-                                                    // (vaf/core/outbound_hold.py); its first line names the addressee.
-                                                    const _isDraftWake = msg.kind === 'draft' || (!msg.kind && _wakeContent.startsWith(DRAFT_WAKE_PREFIX));
-                                                    // The user confirmed on the phone what a request of the Veyllo App's
-                                                    // agent had parked (vaf/core/app_link/confirmations.py); its first line
-                                                    // names what ran.
-                                                    const _isConfirmWake = msg.kind === 'confirm' || (!msg.kind && _wakeContent.startsWith(CONFIRM_WAKE_PREFIX));
-                                                    const _isWake = _isConfirmWake || _isProcessWake || _isDraftWake || msg.kind === 'timer' || (!msg.kind && _wakeContent.startsWith('⏰ Timer fired'));
-                                                    if (_isWake) {
-                                                        // Show only the user's note (timer) or the one-line outcome (process),
-                                                        // not the internal "Act on it…" / "Continue with…" framing.
-                                                        const _noteMatch = (_isProcessWake || _isDraftWake || _isConfirmWake) ? null : _wakeContent.match(/your note:\s*"([\s\S]*?)"/);
-                                                        const _draftLine = _wakeContent.split('\n')[0];
-                                                        const _wakeText = _isConfirmWake
-                                                            ? (_draftLine.startsWith(CONFIRM_WAKE_PREFIX) ? _draftLine.slice(CONFIRM_WAKE_PREFIX.length) : _draftLine).trim()
-                                                            : _isDraftWake
-                                                            ? (_draftLine.startsWith(DRAFT_WAKE_PREFIX) ? _draftLine.slice(DRAFT_WAKE_PREFIX.length) : _draftLine).trim()
-                                                            : _isProcessWake
-                                                            ? _wakeContent.split('\n')[0].replace(/^⚙\s*/, '').trim()
-                                                            : (_noteMatch ? _noteMatch[1] : _wakeContent.replace(/^⏰\s*/, '')).trim();
-                                                        const WakeIcon = _isConfirmWake ? ShieldCheck : _isDraftWake ? Send : _isProcessWake ? Terminal : AlarmClock;
-                                                        // Two states: ACTIVE (E) while the agent is still handling the timer — real (dark) agent
-                                                        // avatar + amber clock BADGE + amber bubble ("look here"); DONE (J) once it has replied —
-                                                        // neutral dim avatar, neutral bubble, amber only in the "TIMER" label (quietly marked,
-                                                        // like a normal agent message).
-                                                        const _afterWake = messages.slice(trueIndex + 1);
-                                                        const _wakeDone = _afterWake.some(m => m.role === 'user')
-                                                            || (_afterWake.some(m => m.role === 'assistant' && String(m.content ?? '').trim().length > 0) && !isGenerating);
-                                                        return (
-                                                            <div className={"flex gap-4 pt-4 vaf-msg-row"}>
-                                                                <div className="w-full max-w-[85%] flex gap-4 items-start">
-                                                                    {/* Avatar: the real agent avatar. ACTIVE → dark + amber clock badge; DONE → dim + no badge. */}
-                                                                    <div className="relative shrink-0">
-                                                                        <AgentAvatar mode="idle" dim={_wakeDone} />
-                                                                        {!_wakeDone && (
-                                                                            <span className="absolute -right-1.5 -bottom-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border-2 border-white bg-amber-500 text-white shadow-sm">
-                                                                                <WakeIcon className="h-2.5 w-2.5" />
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    {/* Bubble + timestamp. ACTIVE → amber bubble; DONE → neutral bubble (amber stays only in the TIMER label). */}
-                                                                    <div className="flex flex-col items-start min-w-0">
-                                                                        <div className={cn(
-                                                                            "rounded-2xl rounded-tl-none border px-5 py-3 text-[15px] leading-relaxed shadow-sm",
-                                                                            _wakeDone ? "border-gray-200 bg-gray-50 text-gray-700" : "border-amber-300 bg-amber-50 text-amber-800"
-                                                                        )}>
-                                                                            <div className="mb-1 flex items-center gap-1.5 text-amber-500">
-                                                                                <WakeIcon className="h-3.5 w-3.5" />
-                                                                                <span className="text-[11px] font-semibold uppercase tracking-wide">{_isConfirmWake ? tMain('wakeConfirm') : _isDraftWake ? tMain('wakeDraft') : _isProcessWake ? tMain('wakeProcess') : tMain('wakeTimer')}</span>
-                                                                            </div>
-                                                                            <div className="chat-markdown"><ChatMarkdown>{_wakeText}</ChatMarkdown></div>
-                                                                        </div>
-                                                                        <div className="w-full mt-0.5 text-left">
-                                                                            <span className="text-[10px] text-gray-400" title={new Date(msg.timestamp).toLocaleString('en-US', userTimeFormat ? { hour12: userTimeFormat === '12h' } : undefined)}>{formatMessageTime(msg.timestamp, userTimeFormat)}</span>
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    }
-                                                    // System/Router/Step messages are NOT rendered as rows. The live setup/plan
-                                                    // indicator (SetupLine, below the list) shows the current step in ONE stable,
-                                                    // continuously-animating line; the full trace stays in the logs/terminal.
-                                                    if (msg.role === 'system') return null;
-
-                                                    // Consumed into its turn's grouped actions-timeline (a tool, or a non-anchor
-                                                    // assistant whose thinking is shown in the rail) → don't render the loose row.
-                                                    if (consumedVmIdx.has(i)) return null;
-
-                                                    // API empty error: show as system log (no bot bubble) for consistency
-                                                    const apiEmptyErrorText = 'API returned empty responses repeatedly. Please try again.';
-                                                    const isApiEmptyError = msg.role === 'assistant' && msg.content && (
-                                                        msg.content.includes(apiEmptyErrorText) ||
-                                                        msg.content.replace(/^\[Error\]\s*/i, '').trim() === apiEmptyErrorText
-                                                    );
-                                                    if (isApiEmptyError) {
-                                                        const prevWasSystemApiErr = i > 0 && visibleMessages[i - 1].role === 'system';
-                                                        return (
-                                                            <div key={`system-${trueIndex}`} className={cn("flex justify-center", prevWasSystemApiErr ? "pt-0" : "pt-4")}>
-                                                                <SystemStep message={`System: ${apiEmptyErrorText}`} />
-                                                            </div>
-                                                        );
-                                                    }
-
-                                                    // Render Tool Messages (same width as ThinkingDetails / assistant bubble content)
-                                                    if (msg.role === 'tool') {
-                                                        const toolLower = (msg.toolName || '').toLowerCase();
-                                                        const isSubAgentTool = /(?:^|[^a-z])(librarian|research|document|coding|browser)_agent(?:$|[^a-z])/.test(toolLower);
-                                                        const prevWasSystem = i > 0 && visibleMessages[i - 1].role === 'system';
-                                                        return (
-                                                            <div className={cn("flex vaf-msg-row", trueIndex >= snapshotLenRef.current && "animate-in fade-in slide-in-from-bottom-2 duration-300", prevWasSystem ? "pt-0" : "pt-4")}>
-                                                                <div className="w-full max-w-[85%] flex gap-4">
-                                                                    <div className="w-9 shrink-0" aria-hidden />
-                                                                    <div className="flex-1 min-w-0">
-                                                                        <div className={cn("max-w-[95%] rounded-lg transition-[outline] duration-150", stopHovered && msg.toolStatus === 'running' ? "outline outline-2 outline-red-400/60" : "")}>
-                                                                            <ToolMessage
-                                                                                key={`tool-${trueIndex}`}
-                                                                                id={msg.toolId || `tool-${trueIndex}`}
-                                                                                name={msg.toolName || tMain('toolNameUnknown')}
-                                                                                status={msg.toolStatus || 'completed'}
-                                                                                result={msg.content}
-                                                                                args={msg.toolArgs}
-                                                                                startTime={msg.toolStartTime}
-                                                                                endTime={msg.toolEndTime}
-                                                                                onToggleScroll={preserveChatScroll}
-                                                                                onToggle={isSubAgentTool ? (nextExpanded) => {
-                                                                                    if (nextExpanded) {
-                                                                                        openSubAgentWindow(true);
-                                                                                    } else {
-                                                                                        closeSubAgentWindow(true);
-                                                                                    }
-                                                                                } : undefined}
-                                                                            />
-                                                                        </div>
-                                                                        {/* A draft this call parked, when its turn has no actions
-                                                                            rail: right under the tool window, in its column. */}
-                                                                        <TurnDrafts rows={draftsOfTools([msg])} indent={false}
-                                                                            apiBase={getApiBase()} onChanged={chatDrafts.reload} formatTime={draftTime} />
-                                                                    </div>
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    }
-
-                                                    // Render Workflow Messages
-                                                    if (msg.role === 'workflow') {
-                                                        return (
-                                                            <div key={`workflow-${trueIndex}`} className={"flex gap-4 pt-4 vaf-msg-row"}>
-                                                                <div className={cn(
-                                                                    "flex gap-4 max-w-[85%] w-full items-start rounded-xl transition-all duration-300",
-                                                                    stopHovered && isWorkflowRunning && trueIndex === messages.length - 1
-                                                                        ? "outline outline-2 outline-red-400/60 shadow-[0_0_12px_4px_rgba(239,68,68,0.15)]"
-                                                                        : ""
-                                                                )}>
-                                                                    <AgentAvatar />
-                                                                    <WorkflowChatElement
-                                                                        workflowId={msg.workflowId || ""}
-                                                                        name={msg.workflowName || "Workflow"}
-                                                                        initialSteps={msg.initialSteps}
-                                                                    />
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    }
-
-                                                    const isBot = msg.role === 'assistant';
-                                                    // Agentic turns group into ONE timeline anchored on the turn's FIRST assistant; the
-                                                    // visible ANSWER + Action then come from the turn's FINAL assistant (answerMsg), while
-                                                    // each step's thinking is shown per-dot in the rail. Non-grouped reads from itself.
-                                                    const turnTl = isBot ? turnTimeline.get(i) : undefined;
-                                                    const hasTimeline = !!turnTl;
-                                                    const answerMsg = turnTl ? turnTl.answerMsg : msg;
-                                                    const parsedSelf = parseContent(msg.content);
-                                                    const parsedAns = hasTimeline ? parseContent(answerMsg.content) : parsedSelf;
-                                                    // Chips of the WHOLE turn, not just the anchor's. A grouped turn renders
-                                                    // one bubble but owns several assistant messages, and only the anchor is
-                                                    // drawn - a file bound to the turn's final answer (the correct binding)
-                                                    // was therefore dropped from the DOM entirely.
-                                                    const turnChips = (() => {
-                                                        if (!isBot) return [];
-                                                        const owners = hasTimeline
-                                                            ? [msg, ...turnTl!.actions.map(a => a.msg), answerMsg]
-                                                            : [msg];
-                                                        const seen = new Set<string>();
-                                                        return owners.flatMap(o => o.downloadFiles || [])
-                                                            .filter(f => !seen.has(f.path) && seen.add(f.path));
-                                                    })();
-                                                    const thought = parsedSelf.thought;
-                                                    // An earlier round that answered stands in the body too, ahead of
-                                                    // the last round's text (bodyLead; empty for every other turn).
-                                                    const answer = hasTimeline && turnTl!.bodyLead.length > 0
-                                                        ? [...turnTl!.bodyLead, parsedAns.answer].filter(t => t.trim() !== '').join('\n\n')
-                                                        : parsedAns.answer;
-                                                    const action = parsedAns.action;
-                                                    const isThinkingComplete = parsedSelf.isThinkingComplete;
-                                                    const isActionComplete = parsedAns.isActionComplete;
-                                                    // Use trueIndex (position in full messages array) — visibleMessages may be a subset.
-                                                    // For a grouped turn the answer streams into answerMsg (the turn's last assistant).
-                                                    const answerTrueIndex = hasTimeline ? messages.indexOf(answerMsg) : trueIndex;
-                                                    const isLastMessage = answerTrueIndex === messages.length - 1;
-                                                    // Simple: thinking is done when the </think> tag is found (isThinkingComplete)
-                                                    // For non-last messages, always treat as complete
-                                                    const thinkingDone = trueIndex !== messages.length - 1 || isThinkingComplete;
-                                                    const actionDone = !isLastMessage || isActionComplete;
-                                                    // For user messages: don't show attachment content in bubble (strip --- FILE: ... --- blocks); keep chips from msg.files or parsed from content after reload
-                                                    const attachmentStripped = !isBot ? stripAttachmentBlocks(msg.content) : null;
-                                                    const displayAnswer = !isBot && attachmentStripped ? attachmentStripped.text : answer;
-                                                    const displayFiles = !isBot && (msg.files?.length ? msg.files : (attachmentStripped?.fileNames.length ? attachmentStripped.fileNames.map(name => ({ name, mimeType: '' })) : undefined));
-
-                                                    // A question the agent asked ended its turn (vaf/tools/ask_user.py): the
-                                                    // answer ends in the options as a numbered list, which the buttons under
-                                                    // the answer replace here (AskChoices).
-                                                    const turnAsks = isBot && turnTl ? asksOf(turnTl.actions.filter(a => a.kind === 'tool').map(a => a.msg)) : [];
-                                                    // Filter out tool_calls JSON from bot answers. A turn that stopped at a
-                                                    // draft ends with one fixed sentence (vaf/core/outbound_hold.py); it
-                                                    // shows as nothing, because the draft's card is that turn's answer.
-                                                    const cleanAnswer = isBot ? (isDraftTurnEnd(answer) ? '' : withoutOptions(stripToolCallsJSON(answer), turnAsks)) : answer;
-                                                    // Add top margin if following a system step
-                                                    const prevWasSystem = i > 0 && visibleMessages[i - 1].role === 'system';
-                                                    // Only show the speech bubble when there is visible content (avoid empty bubbles)
-                                                    const hasBubbleContent = !isBot
-                                                        ? !!(displayAnswer || (displayFiles && displayFiles.length > 0))
-                                                        : !!((cleanAnswer && cleanAnswer.trim() !== '') || parseWorkflowAsync(answer));
-                                                    // When there is nothing to show (no bubble, no thinking), don't render the row at all (no avatar, no timestamp, no empty space)
-                                                    const hasVisibleContent = isBot
-                                                        // grouped anchor always renders (it owns the turn's timeline); otherwise keep visible
-                                                        // when there's a think tag at all (even after reload when thought may be empty)
-                                                        ? (hasTimeline || hasBubbleContent || !!(thought && thought.trim() !== '') || !!(action && action.trim() !== '') || msg.content.includes('<think>'))
-                                                        : hasBubbleContent;
-                                                    if (!hasVisibleContent) return null;
-
-                                                    // ── Per-turn actions-timeline (anchor = first assistant). Build the ordered rail items
-                                                    //    (each step's thinking + each tool) + the collapse state. hasTimeline / answerMsg are
-                                                    //    computed above; non-grouped messages keep the plain inline rendering.
-                                                    const isLatestBot = isBot && (hasTimeline ? answerTrueIndex === lastBotTrueIndex : trueIndex === lastBotTrueIndex);
-                                                    const liveThinking = hasTimeline
-                                                        ? (answerMsg.content.includes('<think>') && !parsedAns.isThinkingComplete)
-                                                        : (msg.content.includes('<think>') && !isThinkingComplete);
-                                                    // Per-bubble override for proactive background messages: a thinking-run message
-                                                    // plays `idea` ("found the solution"); a nudge ("are you there?") plays a rotating
-                                                    // away scene (stable per bubble via its timestamp). Applies whether or not the row is
-                                                    // latest — it dims via botAvatarDim like any other past bubble.
-                                                    const kindAvatar: AvatarMode | null =
-                                                        msg.kind === 'thinking' ? 'idea'
-                                                            : msg.kind === 'nudge' ? awayModeFor(msg.timestamp)
-                                                                : null;
-                                                    const botAvatarMode: AvatarMode = kindAvatar ?? ((isLatestBot && !loading)
-                                                        // delegate has TOP priority: while a sub-agent runs it stays stable, so tool-outcome
-                                                        // flashes (agentReaction) can't interrupt it and make the sub-agent re-spawn mid-run.
-                                                        // a tool with its own scene wins (incl. browser_agent → globe); other sub-agents → delegate.
-                                                        ? (activeToolMode ? activeToolMode
-                                                            : isSubAgentRunning ? 'delegate'
-                                                            : agentReaction ? agentReaction
-                                                            : gateRequest ? 'permission'
-                                                            : !isGenerating ? 'idle'
-                                                            : liveThinking ? 'thinking'
-                                                            : 'talking')
-                                                        : 'idle');
-                                                    const botAvatarDim = !(isLatestBot && !loading);
-                                                    // Expanded while the latest turn is still running; collapses only when generation
-                                                    // ENDS (so an intermediate answer line mid-turn no longer folds the rail while the
-                                                    // agent is still working) and for all history — a manual click overrides either way.
-                                                    // A FINISHED turn must stay collapsed while a NEW prompt is pending, so it does not
-                                                    // briefly re-expand on send: detect a `user` message that comes AFTER the latest bot
-                                                    // turn (the just-sent prompt). During a live run no user message follows the latest
-                                                    // bot output, so the running turn — and its thinking block, which lives inside this
-                                                    // timeline — stay expanded for the whole run. We scan for a user message past
-                                                    // lastBotTrueIndex rather than checking the literal tail role: on send a status/system
-                                                    // message can be appended AFTER the user prompt, so the tail is not reliably `user`.
-                                                    const userPromptPending = messages.some((m, i) => i > lastBotTrueIndex && m.role === 'user');
-                                                    const timelineNaturalExpanded = isLatestBot && isGenerating && !userPromptPending;
-                                                    const tlManual = timelineExpand.get(msg.timestamp);
-                                                    const timelineExpanded = tlManual !== undefined ? tlManual : timelineNaturalExpanded;
-                                                    // Check pictures (purpose "check") are not attachments: in their step while
-                                                    // the timeline is open, one sideways strip for the turn while it is folded
-                                                    // (or when no step on screen took them). Every other chip stays a chip.
-                                                    const shotSplit = splitTurnFiles(
-                                                        turnChips,
-                                                        hasTimeline ? stepToolIds(turnTl!.actions) : [],
-                                                        hasTimeline && timelineExpanded,
-                                                    );
-                                                    const timelineActions: TimelineAction[] = hasTimeline ? turnTl!.actions.map((act) => {
-                                                        const m = act.msg;
-                                                        const mIdx = messages.indexOf(m);
-                                                        if (act.kind === 'think') {
-                                                            const pc = parseContent(m.content);
-                                                            const tdone = mIdx !== messages.length - 1 || pc.isThinkingComplete;
-                                                            return {
-                                                                key: `tl-think-${mIdx}`,
-                                                                kind: 'think' as const,
-                                                                state: (tdone ? 'done' : 'pending') as TimelineAction['state'],
-                                                                node: <ThinkingDetails thought={pc.thought ?? ''} isComplete={tdone} durationKey={m.timestamp} />,
-                                                            };
-                                                        }
-                                                        if (act.kind === 'say') {
-                                                            // Intermediate spoken line (between tool calls). Reuse the bot markdown
-                                                            // renderer in a lighter card than the final answer bubble so it reads as
-                                                            // an in-flight aside, not the turn's conclusion. Always 'done' (already
-                                                            // emitted) so it never steals the avatar's active dot from a running tool.
-                                                            const sayText = stripToolCallsJSON(parseContent(m.content).answer);
-                                                            return {
-                                                                key: `tl-say-${mIdx}`,
-                                                                kind: 'say' as const,
-                                                                state: 'done' as TimelineAction['state'],
-                                                                node: (
-                                                                    <div className="max-w-[95%] rounded-2xl rounded-tl-none border border-gray-200 bg-white px-4 py-2 text-[14px] leading-relaxed text-gray-700 shadow-sm">
-                                                                        <div className="chat-markdown"><ChatMarkdown>{sayText}</ChatMarkdown></div>
-                                                                    </div>
-                                                                ),
-                                                            };
-                                                        }
-                                                        const tln = (m.toolName || '').toLowerCase();
-                                                        const isSub = /(?:^|[^a-z])(librarian|research|document|coding|browser)_agent(?:$|[^a-z])/.test(tln);
-                                                        const st = m.toolStatus || 'completed';
-                                                        return {
-                                                            key: `tl-tool-${mIdx}`,
-                                                            kind: 'tool' as const,
-                                                            state: (st === 'running' ? 'pending' : (st === 'error' || st === 'unknown') ? 'error' : 'done') as TimelineAction['state'],
-                                                            node: (
-                                                                <div className={cn("max-w-[95%] rounded-lg transition-[outline] duration-150", stopHovered && m.toolStatus === 'running' ? "outline outline-2 outline-red-400/60" : "")}>
-                                                                    <ToolMessage
-                                                                        id={m.toolId || `tool-${mIdx}`}
-                                                                        name={m.toolName || tMain('toolNameUnknown')}
-                                                                        status={m.toolStatus || 'completed'}
-                                                                        result={m.content}
-                                                                        args={m.toolArgs}
-                                                                        startTime={m.toolStartTime}
-                                                                        endTime={m.toolEndTime}
-                                                                        onToggleScroll={preserveChatScroll}
-                                                                        onToggle={isSub ? (nextExpanded: boolean) => { if (nextExpanded) openSubAgentWindow(true); else closeSubAgentWindow(true); } : undefined}
-                                                                    />
-                                                                    {stepShots(shotSplit.byStep, m.toolId).length > 0 && (
-                                                                        <div className="mt-1.5">
-                                                                            <ShotStrip shots={stepShots(shotSplit.byStep, m.toolId)} onOpen={openImageInViewer} />
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            ),
-                                                        };
-                                                    }) : [];
-
-                                                    const bubbleContent = (
-                                                        <>
-                                                            {isBot && thought && !hasTimeline && <div className="mb-3"><ThinkingDetails thought={thought} isComplete={thinkingDone} durationKey={msg.timestamp} /></div>}
-
-                                                            {isBot && action && <ActionDetails action={action} isComplete={actionDone} />}
-
-                                                            {/* The turn's check pictures as one sideways strip, between the work and the answer */}
-                                                            {isBot && shotSplit.strip.length > 0 && (
-                                                                <div className="mb-2 w-full min-w-0">
-                                                                    <ShotStrip shots={shotSplit.strip} onOpen={openImageInViewer}
-                                                                        label={tMain('workShotsLabel', { count: shotSplit.strip.length })} />
-                                                                </div>
-                                                            )}
-
-                                                            {/* Show answer bubble only when there is content (never show empty speech bubble) */}
-                                                            {hasBubbleContent && (
-                                                                <div className="flex flex-col gap-3 w-full">
-                                                                    {isBot && parseWorkflowAsync(answer) ? (() => {
-                                                                        const wf = parseWorkflowAsync(answer)!;
-                                                                        return (
-                                                                            <>
-                                                                                <WorkflowChatElement
-                                                                                    workflowId={wf.workflowId}
-                                                                                    name={wf.name}
-                                                                                    initialSteps={4}
-                                                                                />
-                                                                                {wf.rest ? (
-                                                                                    <div className="relative group flex items-end">
-                                                                                        <div className="px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed bg-white text-gray-800 rounded-tl-none border border-transparent">
-                                                                                            <div className="chat-markdown"><ChatMarkdown>{wf.rest}</ChatMarkdown></div>
-                                                                                        </div>
-                                                                                        <button
-                                                                                            onClick={(e) => {
-                                                                                                e.stopPropagation();
-                                                                                                if (playingMessageId === trueIndex) handleStopSpeech();
-                                                                                                else handleSpeak(trueIndex, wf.rest);
-                                                                                            }}
-                                                                                            className="ml-2 mb-1 p-1.5 rounded-full hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-all opacity-40 hover:opacity-100 data-[active=true]:opacity-100 shrink-0"
-                                                                                            data-active={playingMessageId === trueIndex || loadingMessageId === trueIndex}
-                                                                                            title={playingMessageId === trueIndex ? "Stop Speaking" : "Read Aloud"}
-                                                                                        >
-                                                                                            {loadingMessageId === trueIndex ? <Loader2 size={14} className="animate-spin" /> : playingMessageId === trueIndex ? (
-                                                                                                <div className="relative"><Volume2 size={14} className="text-gray-600" /><span className="absolute -inset-1 rounded-full bg-gray-400/20 animate-ping" /></div>
-                                                                                            ) : <Volume2 size={14} />}
-                                                                                        </button>
-                                                                                    </div>
-                                                                                ) : null}
-                                                                            </>
-                                                                        );
-                                                                    })() : (
-                                                                        <div className="relative group flex items-end">
-                                                                            <div className={cn("px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed",
-                                                                                isBot ? "bg-white text-gray-800 rounded-tl-none border border-transparent" : "bg-gray-800 dark:bg-[#242424] text-white rounded-tr-none",
-                                                                                // Voice-call delegation: the voice agent (not the
-                                                                                // user) wrote this - red ring + soft STATIC glow
-                                                                                // (never an animated shadow, GPU-leak rule).
-                                                                                !isBot && msg.kind === 'voice_delegation' && "border border-red-500/60 shadow-[0_0_10px_2px_rgba(239,68,68,0.22)]",
-                                                                                // A request the agent of the user's Veyllo App
-                                                                                // wrote (not the user): a sky ring + soft STATIC glow.
-                                                                                !isBot && msg.kind === 'app_agent' && "border border-sky-500/70 shadow-[0_0_10px_2px_rgba(14,165,233,0.22)]")}>
-                                                                                {!isBot && displayAnswer.length > 1169 ? (
-                                                                                    <>
-                                                                                        <div className="chat-markdown">
-                                                                                            <ChatMarkdown dark>{expandedMsgs.has(trueIndex) ? displayAnswer : displayAnswer.slice(0, 1169) + '…'}</ChatMarkdown>
-                                                                                        </div>
-                                                                                        <button
-                                                                                            onClick={() => toggleMsgExpanded(trueIndex)}
-                                                                                            className="mt-2 text-xs text-gray-400 hover:text-white transition-colors"
-                                                                                        >
-                                                                                            {expandedMsgs.has(trueIndex) ? '▲ Show less' : `▼ Show more (${displayAnswer.length.toLocaleString()} chars)`}
-                                                                                        </button>
-                                                                                    </>
-                                                                                ) : isBot && cleanAnswer.length > BOT_COLLAPSE_THRESHOLD && messages.slice(trueIndex + 1).some(m => m.role === 'user') && !expandedBotMsgs.has(msg.timestamp) ? (
-                                                                                    <>
-                                                                                        <div className="chat-markdown">
-                                                                                            <ChatMarkdown>{cleanAnswer.slice(0, BOT_COLLAPSED_PREVIEW) + '…'}</ChatMarkdown>
-                                                                                        </div>
-                                                                                        <button
-                                                                                            onClick={() => setExpandedBotMsgs(prev => new Set(prev).add(msg.timestamp))}
-                                                                                            className="mt-1 text-xs text-gray-400 hover:text-gray-700 transition-colors"
-                                                                                        >
-                                                                                            ▼ Show full response ({cleanAnswer.length.toLocaleString()} chars)
-                                                                                        </button>
-                                                                                    </>
-                                                                                ) : (
-                                                                                    <div className="chat-markdown"><ChatMarkdown dark={!isBot}>{isBot ? cleanAnswer : displayAnswer}</ChatMarkdown></div>
-                                                                                )}
-                                                                            </div>
-                                                                            {/* Read aloud lives with the other actions on this reply, under
-                                                                                the bubble next to the time, not floating beside it. */}
-                                                                        </div>
-                                                                    )}
-                                                                    {/* User message: inline image thumbnails */}
-                                                                    {!isBot && msg.images && msg.images.length > 0 && (
-                                                                        <div className="flex gap-2 flex-wrap mt-1 justify-end">
-                                                                            {msg.images.map((img, idx) => (
-                                                                                <ChatImage key={`${idx}:${img.url.length}`} src={img.url} alt={img.name} />
-                                                                            ))}
-                                                                        </div>
-                                                                    )}
-                                                                    {/* User message: show attachment chips below the bubble (from msg.files or parsed from content after reload) */}
-                                                                    {!isBot && displayFiles && displayFiles.length > 0 && (
-                                                                        <div className="flex gap-2 flex-wrap mt-1 justify-end">
-                                                                            {displayFiles.map((f, idx) => (
-                                                                                <div key={idx} className="flex items-center gap-1.5 bg-gray-100 rounded-lg px-2.5 py-1 text-xs text-gray-600">
-                                                                                    <Paperclip size={12} className="shrink-0 text-gray-400" />
-                                                                                    <span className="truncate max-w-[140px]">{f.name}</span>
-                                                                                </div>
-                                                                            ))}
-                                                                        </div>
-                                                                    )}
-                                                                    {/* Code Viewer chip — shown on user messages where a file was open */}
-                                                                    {!isBot && msg.codeViewerFile && (
-                                                                        <div className="flex justify-end mt-1">
-                                                                            <button
-                                                                                onClick={() => { if (isHtmlFile(msg.codeViewerFile!.path)) { setHtmlViewerState({ isOpen: true, filePath: msg.codeViewerFile!.path, title: msg.codeViewerFile!.name }); } else { setCodeViewerState(prev => ({ ...prev, isOpen: true, filePath: msg.codeViewerFile!.path, title: msg.codeViewerFile!.name })); } setShowSubAgentPanel(true); }}
-                                                                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-50 border border-violet-200 text-violet-700 text-[11px] font-medium hover:bg-violet-100 transition-colors"
-                                                                                title={msg.codeViewerFile.path}
-                                                                            >
-                                                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-                                                                                <span className="font-mono">{msg.codeViewerFile.name}</span>
-                                                                                <span className="text-violet-400 font-normal">.{msg.codeViewerFile.ext} · {msg.codeViewerFile.lineCount}L</span>
-                                                                            </button>
-                                                                        </div>
-                                                                    )}
-
-                                                                    {/* User message: indicator that Document Viewer had attachments when this was sent (only when viewer is closed) */}
-                                                                    {!isBot && !documentViewerState.isOpen && msg.sidebarDocs && msg.sidebarDocs.length > 0 && (
-                                                                        <div className="flex gap-1.5 flex-wrap mt-1 justify-end items-center">
-                                                                            <span className="text-[10px] text-gray-400">{tMain('attachmentsShort')}:</span>
-                                                                            {msg.sidebarDocs.slice(0, 3).map((name, idx) => (
-                                                                                <span
-                                                                                    key={idx}
-                                                                                    className="inline-flex items-center gap-1 bg-gray-100/80 rounded px-2 py-0.5 text-[10px] text-gray-500 truncate max-w-[120px]"
-                                                                                    title={name}
-                                                                                >
-                                                                                    {name.length > 10 ? `${name.slice(0, 10)}…` : name}
-                                                                                </span>
-                                                                            ))}
-                                                                            {msg.sidebarDocs.length > 3 && (
-                                                                                <span className="text-[10px] text-gray-400">+{msg.sidebarDocs.length - 3}</span>
-                                                                            )}
-                                                                        </div>
-                                                                    )}
-                                                                </div>
-                                                            )}
-
-                                                            {/* Subtle timestamp below the bubble (messenger style);
-                                                                voice-call delegations carry a "voice agent" tag left
-                                                                of the time so the sender is obvious, and so does a
-                                                                request of the Veyllo App's agent. */}
-                                                            {(msg.role === 'user' || msg.role === 'assistant') && (
-                                                                <div className={cn("w-full mt-0.5", isBot ? "text-left" : "text-right")}>
-                                                                    {!isBot && msg.kind === 'voice_delegation' && (
-                                                                        <span className="text-[10px] font-medium text-red-500/80 mr-1.5">{tMain('voiceAgentTag')}</span>
-                                                                    )}
-                                                                    {!isBot && msg.kind === 'app_agent' && (
-                                                                        <span className="text-[10px] font-medium text-sky-600 dark:text-sky-400 mr-1.5">{tMain('appAgentTag')}</span>
-                                                                    )}
-                                                                    <span className="text-[10px] text-gray-400" title={new Date(msg.timestamp).toLocaleString('en-US', userTimeFormat ? { hour12: userTimeFormat === '12h' } : undefined)}>{formatMessageTime(msg.timestamp, userTimeFormat)}</span>
-                                                                    {/* Actions on the answer itself, next to its time. `cleanAnswer` is the
-                                                                        source, never msg.content (that carries the thinking block and the
-                                                                        tool-call JSON) and never the rendered DOM (a long past reply shows
-                                                                        only a 300-char preview). Always visible at low opacity rather than
-                                                                        hover-revealed: touch has no hover, and the speaker button beside the
-                                                                        bubble already sets that precedent. */}
-                                                                    {/* Not on a workflow bubble: its text is the internal
-                                                                        [WORKFLOW_ASYNC:...] marker the card is rendered from,
-                                                                        so saving or copying it would hand over an id, not an
-                                                                        answer. */}
-                                                                    {isBot && cleanAnswer.trim() !== '' && !parseWorkflowAsync(answer) && (
-                                                                        <span className="inline-flex items-center gap-0.5 align-middle">
-                                                                            <button
-                                                                                onClick={(e) => {
-                                                                                    e.stopPropagation();
-                                                                                    if (playingMessageId === trueIndex) handleStopSpeech();
-                                                                                    else handleSpeak(trueIndex, cleanAnswer);
-                                                                                }}
-                                                                                className="ml-1 p-1 max-md:p-2 rounded-full text-gray-400 opacity-40 transition-all hover:bg-gray-100 hover:text-gray-600 hover:opacity-100 data-[active=true]:opacity-100"
-                                                                                data-active={playingMessageId === trueIndex || loadingMessageId === trueIndex}
-                                                                                title={playingMessageId === trueIndex ? tMain('msgActionSpeakStop') : tMain('msgActionSpeak')}
-                                                                                aria-label={playingMessageId === trueIndex ? tMain('msgActionSpeakStop') : tMain('msgActionSpeak')}
-                                                                            >
-                                                                                {loadingMessageId === trueIndex ? (
-                                                                                    <Loader2 size={12} className="animate-spin" />
-                                                                                ) : playingMessageId === trueIndex ? (
-                                                                                    <span className="relative flex">
-                                                                                        <Volume2 size={12} className="text-gray-600" />
-                                                                                        <span className="absolute -inset-1 rounded-full bg-gray-400/20 animate-ping" />
-                                                                                    </span>
-                                                                                ) : (
-                                                                                    <Volume2 size={12} />
-                                                                                )}
-                                                                            </button>
-                                                                            <button
-                                                                                onClick={() => downloadText(cleanAnswer, replyFileName(msg.timestamp))}
-                                                                                className="p-1 max-md:p-2 rounded-full text-gray-400 opacity-40 transition-all hover:bg-gray-100 hover:text-gray-600 hover:opacity-100"
-                                                                                title={tMain('msgActionDownload')}
-                                                                                aria-label={tMain('msgActionDownload')}
-                                                                            >
-                                                                                <Download size={12} />
-                                                                            </button>
-                                                                            <button
-                                                                                onClick={async () => {
-                                                                                    if (!await copyText(cleanAnswer)) return;
-                                                                                    setCopiedMsgTs(msg.timestamp);
-                                                                                    setTimeout(() => setCopiedMsgTs(cur => (cur === msg.timestamp ? null : cur)), 1400);
-                                                                                }}
-                                                                                className="p-1 max-md:p-2 rounded-full text-gray-400 opacity-40 transition-all hover:bg-gray-100 hover:text-gray-600 hover:opacity-100"
-                                                                                title={copiedMsgTs === msg.timestamp ? tMain('msgActionCopied') : tMain('msgActionCopy')}
-                                                                                aria-label={tMain('msgActionCopy')}
-                                                                            >
-                                                                                {copiedMsgTs === msg.timestamp
-                                                                                    ? <Check size={12} className="text-emerald-500" />
-                                                                                    : <Copy size={12} />}
-                                                                            </button>
-                                                                            {/* Ask again: only on the NEWEST reply, and only while the chat is
-                                                                                idle. Regenerating an older reply would silently discard every
-                                                                                exchange after it, because those were written in the context of
-                                                                                the answer being replaced.
-                                                                                Never on a bubble the agent produced on its own (a timer, a
-                                                                                nudge, a thinking note): no question was asked for it, so
-                                                                                "ask it again" would rewind an earlier, unrelated exchange. */}
-                                                                            {isLastMessage && !isGenerating && !msg.kind && messages.some(m => m.role === 'user') && (
-                                                                                <button
-                                                                                    onClick={() => {
-                                                                                        if (regenArmed !== msg.timestamp) {
-                                                                                            setRegenArmed(msg.timestamp);
-                                                                                            setTimeout(() => setRegenArmed(cur => (cur === msg.timestamp ? null : cur)), 3000);
-                                                                                            return;
-                                                                                        }
-                                                                                        setRegenArmed(null);
-                                                                                        ws?.send(JSON.stringify({ type: 'regenerate_last_reply', sessionId: currentSessionId }));
-                                                                                    }}
-                                                                                    className={cn(
-                                                                                        "p-1 max-md:p-2 rounded-full transition-all hover:bg-gray-100 hover:text-gray-600",
-                                                                                        regenArmed === msg.timestamp
-                                                                                            ? "text-amber-600 opacity-100"
-                                                                                            : "text-gray-400 opacity-40 hover:opacity-100"
-                                                                                    )}
-                                                                                    title={regenArmed === msg.timestamp ? tMain('msgActionRegenerateConfirm') : tMain('msgActionRegenerate')}
-                                                                                    aria-label={tMain('msgActionRegenerate')}
-                                                                                >
-                                                                                    <RotateCcw size={12} />
-                                                                                </button>
-                                                                            )}
-                                                                            {isLastMessage && regenArmed === msg.timestamp && (
-                                                                                <span className="text-[10px] text-amber-600">{tMain('msgActionRegenerateConfirm')}</span>
-                                                                            )}
-                                                                            {isLastMessage && regenNotice && (
-                                                                                <span className="text-[10px] text-gray-400">{regenNotice}</span>
-                                                                            )}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                            {/* Show status steps below the active message if streaming */}
-                                                            {loading && isBot && i === visibleMessages.length - 1 && statusMessage && /[a-zA-Z0-9]/.test(statusMessage) && (
-                                                                <span className="text-[10px] text-gray-400 mt-1 ml-1 animate-in fade-in">{statusMessage}</span>
-                                                            )}
-                                                            {/* File chips: html → HtmlViewer, code → CodeViewer, others → download */}
-                                                            {isBot && shotSplit.files.length > 0 && (
-                                                                <div className="mt-2 flex flex-wrap gap-2">
-                                                                    {shotSplit.files.map((f, fi) => (
-                                                                        isImageFile(f.path) ? (
-                                                                            <button
-                                                                                key={fi}
-                                                                                onClick={() => openImageInViewer(f.path, f.name)}
-                                                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-medium hover:bg-emerald-100 transition-colors"
-                                                                            >
-                                                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-                                                                                {f.name}
-                                                                            </button>
-                                                                        ) : isSpreadsheetFile(f.path) ? (
-                                                                            // A workbook opens in the spreadsheet viewer; the arrow beside
-                                                                            // it still downloads with one click, as every binary chip does.
-                                                                            <span key={fi} className="inline-flex items-stretch rounded-full border border-green-200 bg-green-50 text-green-700 text-xs font-medium overflow-hidden">
-                                                                                <button
-                                                                                    type="button"
-                                                                                    onClick={() => openSpreadsheetViewer(f.path, f.name)}
-                                                                                    title={tSheet('openChip')}
-                                                                                    className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 hover:bg-green-100 transition-colors"
-                                                                                >
-                                                                                    <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                                                                                    {f.name}
-                                                                                </button>
-                                                                                <button
-                                                                                    type="button"
-                                                                                    onClick={() => safeDownloadFile(f.path, f.name)}
-                                                                                    title={tSheet('downloadChip', { name: f.name })}
-                                                                                    aria-label={tSheet('downloadChip', { name: f.name })}
-                                                                                    className="inline-flex items-center px-2 border-l border-green-200 hover:bg-green-100 transition-colors"
-                                                                                >
-                                                                                    <Download className="w-3.5 h-3.5" />
-                                                                                </button>
-                                                                            </span>
-                                                                        ) : isHtmlFile(f.path) ? (
-                                                                            <button
-                                                                                key={fi}
-                                                                                onClick={() => { setHtmlViewerState({ isOpen: true, filePath: f.path, title: f.name }); setShowSubAgentPanel(true); }}
-                                                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-orange-200 bg-orange-50 text-orange-700 text-xs font-medium hover:bg-orange-100 transition-colors"
-                                                                            >
-                                                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
-                                                                                {f.name}
-                                                                            </button>
-                                                                        ) : (isCodeFile(f.path) || isTextFile(f.path) || !f.name.includes('.')) ? (
-                                                                            // Code, text, AND extension-less files open in the in-app viewer
-                                                                            // (it fetches + shows errors). Extension-less was the live
-                                                                            // dead-end: it fell through to a raw navigation link.
-                                                                            <button
-                                                                                key={fi}
-                                                                                onClick={() => { setCodeViewerState(prev => openInCodeViewer(prev, f.path, f.name)); setShowSubAgentPanel(true); }}
-                                                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-200 bg-violet-50 text-violet-700 text-xs font-medium hover:bg-violet-100 transition-colors"
-                                                                            >
-                                                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-                                                                                {f.name}
-                                                                            </button>
-                                                                        ) : (
-                                                                            // Binary/other: safe blob download (a 403 shows a toast, never
-                                                                            // a full-window navigation to raw JSON).
-                                                                            <button
-                                                                                key={fi}
-                                                                                onClick={() => safeDownloadFile(f.path, f.name)}
-                                                                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-blue-200 bg-blue-50 text-blue-700 text-xs font-medium hover:bg-blue-100 transition-colors"
-                                                                            >
-                                                                                <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                                                                                {f.name}
-                                                                            </button>
-                                                                        )
-                                                                    ))}
-                                                                </div>
-                                                            )}
-                                                        </>
-                                                    );
-
-                                                    return (
-                                                        <div key={`bubble-${trueIndex}`} data-role={msg.role} data-msg-idx={trueIndex} className={cn("flex gap-4 pt-4", trueIndex >= snapshotLenRef.current && "animate-in fade-in slide-in-from-bottom-2 duration-300", isBot ? "vaf-msg-row" : "justify-end", prevWasSystem ? "pt-2" : "pt-4")}>
-                                                            {isBot ? (
-                                                                hasTimeline ? (
-                                                                    <div className={cn(
-                                                                        "w-full max-w-[85%] max-md:max-w-full rounded-2xl transition-all duration-300",
-                                                                        isLatestBot && stopHovered && isGenerating
-                                                                            ? "outline outline-2 outline-red-400/60 shadow-[0_0_12px_4px_rgba(239,68,68,0.15)]"
-                                                                            : ""
-                                                                    )}>
-                                                                        <TurnActionsTimeline
-                                                                            actions={timelineActions}
-                                                                            avatarMode={botAvatarMode}
-                                                                            avatarDim={botAvatarDim}
-                                                                            isLive={isLatestBot && isGenerating}
-                                                                            expanded={timelineExpanded}
-                                                                            onToggle={() => setTimelineExpand(prev => {
-                                                                                const next = new Map(prev);
-                                                                                next.set(msg.timestamp, !timelineExpanded);
-                                                                                return next;
-                                                                            })}
-                                                                        >
-                                                                            {bubbleContent}
-                                                                            {/* The drafts this turn's tool calls parked, under its answer,
-                                                                                lined up with its tool windows (HeldSendCard.tsx). */}
-                                                                            <TurnDrafts rows={draftsOfTools(turnTl!.actions.filter(a => a.kind === 'tool').map(a => a.msg))}
-                                                                                apiBase={getApiBase()} onChanged={chatDrafts.reload} formatTime={draftTime} />
-                                                                            {/* The options of a question this turn asked: a click is the
-                                                                                person's next message. The reply that follows the turn
-                                                                                marks which one was picked. */}
-                                                                            {turnAsks.length > 0 && (() => {
-                                                                                // A person's reply, not a wake turn (a timer, a finished command, a
-                                                                                // sent draft carry a kind): those do not answer the question.
-                                                                                const replyMsg = messages.slice(answerTrueIndex + 1).find(m => m.role === 'user' && !m.kind);
-                                                                                return (
-                                                                                    <AskChoices asks={turnAsks} reply={replyMsg ? String(replyMsg.content ?? '') : null}
-                                                                                        canPick={!isGenerating && !loading}
-                                                                                        onPick={opt => { void sendMessage(undefined, opt); }} />
-                                                                                );
-                                                                            })()}
-                                                                        </TurnActionsTimeline>
-                                                                    </div>
-                                                                ) : (
-                                                                <div className="w-full max-w-[85%] max-md:max-w-full flex gap-4 max-md:gap-2">
-                                                                    <AgentAvatar mode={botAvatarMode} dim={botAvatarDim} />
-                                                                    <div className={cn(
-                                                                        "flex flex-col flex-1 min-w-0 shrink-0 items-start w-full rounded-2xl transition-all duration-300",
-                                                                        isLatestBot && stopHovered && isGenerating
-                                                                            ? "outline outline-2 outline-red-400/60 shadow-[0_0_12px_4px_rgba(239,68,68,0.15)]"
-                                                                            : ""
-                                                                    )}>
-                                                                        {bubbleContent}
-                                                                    </div>
-                                                                </div>
-                                                                )
-                                                            ) : (
-                                                                <div className={cn("flex flex-col", "max-w-[75%] items-end shrink-0")}>
-                                                                    {bubbleContent}
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    );
-                                                })()}
-                                            </Fragment>
-                                        );
-                                    });
-                                })()}
+                                {transcript}
 
                                 {/* Live setup/plan indicator — one stable element for the whole setup/routing
                                     phase (loops continuously, only the text updates; system rows are suppressed
@@ -12835,30 +12742,17 @@ function VAFDashboardContent() {
                                                     ))}
                                                 </div>
                                             )}
-                                            <div className="relative flex items-end flex-1 min-h-0">
-                                                {/* inline-autocomplete ghost: mirrors the input as transparent text so the
-                                                    grey suggestion sits exactly at the cursor. Must wrap + scroll EXACTLY
-                                                    like the textarea (pre-wrap/break-words + synced scrollTop), or on
-                                                    multi-line input the suggestion drifts onto the wrong line. */}
-                                                <div ref={ghostRef} className="absolute inset-0 py-4 px-1 pointer-events-none text-sm text-gray-400 whitespace-pre-wrap break-words overflow-hidden">
-                                                    <span className="text-transparent">{input}</span>
-                                                    {suggestion}
-                                                </div>
-                                                <textarea
-                                                    ref={inputRef}
-                                                    rows={1}
-                                                    value={input}
-                                                    onChange={handleInputChange}
-                                                    onScroll={(e) => { if (ghostRef.current) ghostRef.current.scrollTop = e.currentTarget.scrollTop; }}
-                                                    onKeyDown={handleKeyDown}
-                                                    placeholder={isIndexing ? tMain('indexingAttachments', { count: activeAttachmentIndexCount || 1 }) : roomView?.room.invited ? tMain('roomInviteComposer') : input ? "" : appRoomWords ? tMain(placeholderKey(!!roomView?.room.appRoom?.canWrite), { handle: hintHandle(appRoomHandle) }) : "Ask anything..."}
-                                                    className="w-full min-h-[2.5rem] max-md:min-h-[3.25rem] max-h-[12.5rem] py-4 px-1 bg-transparent border-none focus:ring-0 focus:outline-none text-sm relative z-10 resize-none overflow-y-auto"
-                                                    // Chat-while-subagent-runs: never lock typing while a sub-agent is
-                                                    // active — a lingering isGenerating (delegation turn / late events)
-                                                    // must not freeze the input for the whole run.
-                                                    disabled={(isGenerating && !isSubAgentRunning) || isIndexing}
-                                                />
-                                            </div>
+                                            <ComposerField
+                                                inputRef={inputRef}
+                                                placeholder={isIndexing ? tMain('indexingAttachments', { count: activeAttachmentIndexCount || 1 }) : roomView?.room.invited ? tMain('roomInviteComposer') : appRoomWords ? tMain(placeholderKey(!!roomView?.room.appRoom?.canWrite), { handle: hintHandle(appRoomHandle) }) : "Ask anything..."}
+                                                // Chat-while-subagent-runs: never lock typing while a sub-agent is
+                                                // active, a lingering isGenerating (delegation turn / late events)
+                                                // must not freeze the input for the whole run.
+                                                disabled={(isGenerating && !isSubAgentRunning) || isIndexing}
+                                                askSuggestion={askSuggestion}
+                                                onTextChange={onComposerChange}
+                                                onKeyDown={handleKeyDown}
+                                            />
                                         </div>
                                         <button
                                             type="button"
@@ -12914,15 +12808,7 @@ function VAFDashboardContent() {
                                                 <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.9.3 1.9.6 2.9.7a2 2 0 0 1 1.7 2z" />
                                             </svg>
                                         </button>
-                                        {/* Mobile-only Send button (40px square, primary) — desktop submits via Enter */}
-                                        <button
-                                            type="submit"
-                                            disabled={(isGenerating && !isSubAgentRunning) || isIndexing || !input.trim()}
-                                            aria-label="Send"
-                                            className="shrink-0 mb-1.5 mr-2 h-10 w-10 hidden max-md:flex items-center justify-center rounded-xl bg-gray-900 text-white hover:bg-black disabled:bg-gray-200 disabled:text-gray-400 transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
-                                        >
-                                            <Send size={18} />
-                                        </button>
+                                        <ComposerSendButton disabled={(isGenerating && !isSubAgentRunning) || isIndexing} />
                                     </form>
                                 </div>
                             </div>

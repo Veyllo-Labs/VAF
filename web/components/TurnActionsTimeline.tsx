@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import { Fragment, ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { AgentAvatar, type AvatarMode } from '@/components/AgentAvatar';
@@ -68,10 +68,11 @@ export function TurnActionsTimeline({ actions, avatarMode, avatarDim, isLive, ex
         if (activeIdx < 0) activeIdx = actions.length - 1;
     }
 
-    // Position the avatar (centre on the active dot) + grow the rail to the last dot. Runs after
-    // every render and on size changes (the thinking text streams, tool cards expand), so the
-    // avatar stays glued to the active point and the line follows.
-    const reflow = () => {
+    // Position the avatar (centre on the active dot) + grow the rail to the last dot. Runs when
+    // the steps change and on size changes (the thinking text streams, tool cards expand), so the
+    // avatar stays glued to the active point and the line follows. Never on every render: it
+    // reads and writes the layout, once per turn on screen.
+    const reflow = useCallback(() => {
         const row = rowRef.current, ava = avaRef.current, rail = railRef.current;
         if (!row) return;
         // Measured against the chat COLUMN, not the viewport: the sidebar owns everything left of
@@ -95,9 +96,9 @@ export function TurnActionsTimeline({ actions, avatarMode, avatarDim, isLive, ex
                 ava.style.transform = 'translateY(0)';
             }
         }
-    };
+    }, [expanded, activeIdx]);
 
-    useLayoutEffect(reflow);
+    useLayoutEffect(reflow, [reflow, actions.length]);
 
     useLayoutEffect(() => {
         const el = rowRef.current;
@@ -105,8 +106,7 @@ export function TurnActionsTimeline({ actions, avatarMode, avatarDim, isLive, ex
         const ro = new ResizeObserver(() => reflow());
         ro.observe(el);
         return () => ro.disconnect();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [expanded, activeIdx, actions.length]);
+    }, [reflow]);
 
     // Black/white circle scheme: thinking = solid black; a tool is a hollow ring while running or on
     // error, and fills solid gray once it completes successfully. An intermediate spoken line ('say',

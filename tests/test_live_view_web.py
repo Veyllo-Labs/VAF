@@ -734,7 +734,7 @@ _PAGE_KNOWN = """(() => {
     sttViewsRef: {current: {shift: () => ({})}}, openView: () => ({}), dictationLanding: () => "send",
     sameView: () => true, pendingSttSendRef: {current: null},
     sendMessageRef: {current: (_e, text) => { state.autoSent.push(text); }},
-    inputValueRef: box, restoredTextRef: {current: null}, insertedSelectionsRef: {current: []},
+    composerText: () => box.current, restoredTextRef: {current: null}, insertedSelectionsRef: {current: []},
     setInput: (t) => { box.current = state.box = t; },
     setDroppedNotice: (n) => { state.notices.push(n); },
     attachedImagesRef: images, droppedNoticeTimerRef: {current: null},
@@ -837,7 +837,7 @@ def test_a_drop_leaves_the_running_turn_its_stop_button():
     assert out["calls"][1] == [["clearChatWait", "A"]]
     assert ["setIsGenerating", False] in out["calls"][2]
     out = _page_frames_run([*_sent("A", "t1", "one"), *_sent("A", "t2", "two"), _left("A", "t2")])
-    assert out["calls"][4] == [["clearChatWait", "A"], ["setSuggestion", ""]]
+    assert out["calls"][4] == [["clearChatWait", "A"]]
     # The turn that ran has left: a late frame of it starts nothing.
     out = _page_frames_run([stream, _left("A", "t1", dropped=False), stream, _left("A", "t2")])
     assert ["setIsGenerating", False] in out["calls"][3]
@@ -1868,9 +1868,9 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
     # The account reload stays immediate, with its cleanup (the default).
     account = _between(branch, "if (verdict === 'reload') {", "return;")
     assert "reloadPage();" in account
-    # The unsaved work is read through refs, never through the state of the closure's render.
+    # The unsaved work is read live, never through the state of the closure's render.
     work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
-    for source in ("inputValueRef.current", "attachedImagesRef.current.length",
+    for source in ("composerText()", "attachedImagesRef.current.length",
                    "insertedSelectionsRef.current.length", "composerDraftsRef.current.size",
                    "sessionEditorStateRef.current", "codeViewerStateRef.current.dirty",
                    "isGeneratingRef.current", "sessionLoadingStates.current",

@@ -6,6 +6,7 @@ This directory contains utility functions, shared logic, and helper modules used
 
 - **utils.ts**: General-purpose helpers - `cn` (Tailwind class merging with `clsx` and `tailwind-merge`) plus `getApiBase` / `getWsBase` for resolving the API and WebSocket base URLs.
 - **changelog.ts**: The product changelog data shown in the announcement modal; entries are versioned and ordered newest-first.
+- **composerStore.ts**: Zustand store for the text in the chat's message box and the grey suggestion behind it. Only the box subscribes, so a letter does not draw the page; handlers use `composerText()` and `setComposerText()`.
 - **cursorStore.ts**: Zustand store for the custom-cursor preference (VAF's dot cursor vs. the system mouse), persisted in `localStorage`.
 - **docxNative.ts**: Type definitions for the native DOCX document model (paragraphs, runs, tables, images, warnings) used by the document editor.
 - **editHistory.ts**: A bounded undo/redo history over immutable snapshots (record, undo, redo, coalescing of typing bursts) plus the shared Ctrl+Z / Ctrl+Y shortcut convention; the native DOCX editor's history is built on it.

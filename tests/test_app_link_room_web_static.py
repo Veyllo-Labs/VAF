@@ -321,7 +321,7 @@ def test_a_send_gives_up_after_its_timeout_and_scrolls_only_the_room():
                                          "else if (data.type === 'room_invite_candidates')"))
     assert "appRoomListenersRef.current.forEach(cb => cb(lines));" in handler
     assert ("const verdict = lateLine(lines, late.lineId, late.sentFrom,\n"
-            "                                    roomViewRef.current?.room.roomId ?? null, late.text, inputValueRef.current || '');"
+            "                                    roomViewRef.current?.room.roomId ?? null, late.text, composerText());"
             in handler)
     # What the verdict does is appRoom.ts `lateEffect` (run in node), and only that.
     effect = _between(handler, "const effect = lateEffect(verdict);", "}")

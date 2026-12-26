@@ -14,8 +14,7 @@ source, raw HTML included.
 
 The renderers are the web's REAL code, transpiled with the app's own TypeScript and run in node
 with react-markdown, remark-gfm and marked from web/node_modules (the pattern of
-tests/test_tool_card_i18n_web.py); `ChatMarkdown` and `MarkdownPreview` are cut out of their
-files as they stand. Skipped without node or web/node_modules.
+tests/test_tool_card_i18n_web.py); `MarkdownPreview` is cut out of its file as it stands. Skipped without node or web/node_modules.
 
 MUTATIONS, each turns the named test red:
 - drop `rehypeOwnImagesOnly` from the wrapper's `rehypePlugins`
@@ -100,6 +99,7 @@ WEB = ROOT / "web"
 LIB = WEB / "lib" / "markdownImages.ts"
 WRAPPER = WEB / "components" / "Markdown.tsx"
 PAGE = WEB / "app" / "page.tsx"
+CHAT_MARKDOWN = WEB / "components" / "chat" / "ChatMarkdown.tsx"
 CODE_VIEWER = WEB / "components" / "CodeViewer.tsx"
 SETTINGS = WEB / "components" / "SettingsModal.tsx"
 DOC_VIEWER = WEB / "components" / "DocumentViewer.tsx"
@@ -190,10 +190,7 @@ def _run(ops):
     for pkg in ("react-markdown", "remark-gfm", "marked", "typescript", "react-dom"):
         if not (WEB / "node_modules" / pkg).is_dir():
             pytest.skip(f"web/node_modules/{pkg} is not installed")
-    chat = ("import React from 'react';\n"
-            "import { Markdown } from '@/components/Markdown';\n"
-            + _slice(PAGE, "/** Renders markdown in chat bubbles", "// Component: Thinking Accordion")
-            + "\nexport { ChatMarkdown };\n")
+    chat = "import React from 'react';\n" + _source(CHAT_MARKDOWN)
     preview = ("import React from 'react';\n"
                "import { Markdown } from '@/components/Markdown';\n"
                + _slice(CODE_VIEWER, "function MarkdownPreview", "// ── Language detection")
@@ -551,7 +548,8 @@ NORMALIZE_CASES = [
 
 def test_the_chat_uses_the_wrapper_and_the_moved_link_rule():
     page = _source(PAGE)
-    chat = _slice(PAGE, "/** Renders markdown in chat bubbles", "// Component: Thinking Accordion")
+    chat = _source(CHAT_MARKDOWN)
+    assert "import { ChatMarkdown } from '@/components/chat/ChatMarkdown';" in page and "<ReactMarkdown" not in page
     assert re.search(r"<Markdown\s+components=", chat) and "</Markdown>" in chat
     # The wrapper decides every link; the chat's anchor takes the href as it comes.
     assert "normalizeDownloadHref" not in page, "page.tsx maps links on its own again"

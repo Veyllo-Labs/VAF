@@ -235,6 +235,26 @@ def test_push_and_tag_lanes_install_only_the_lock():
         assert "-r requirements.txt" not in _runs(_wf(name)["jobs"][job_id]), job_id
 
 
+def test_the_locked_playwright_knows_the_runners_ubuntu():
+    """The own-interface job installs a browser and its system packages on ubuntu-latest, and
+    each Playwright release carries a fixed list of the Ubuntu releases it has packages and browser
+    builds for. When the runner image moved to 26.04, 1.60.0 ended the step with "does not
+    support chromium-headless-shell on ubuntu26.04-x64"; 1.61.0 is the first release with that
+    list entry (measured with both releases in an ubuntu:26.04 container). No other local check
+    can see it, because the machine's own system is not the runner's. The next image move needs
+    the new floor here and the new image in _RUNNERS and _GLIBC of
+    scripts/check_requirements_lock.py.
+    MUTATION: the lock's playwright back to 1.60.0 - red."""
+    from packaging.version import Version
+
+    assert "--with-deps" in _runs(_wf("ci.yml")["jobs"]["own-interface"])
+    locked = re.findall(r"^playwright==([^ ;]+)", (ROOT / "requirements.lock").read_text(encoding="utf-8"),
+                        re.M)
+    assert locked, "requirements.lock pins no playwright"
+    assert all(Version(v) >= Version("1.61.0") for v in locked), (
+        f"requirements.lock pins playwright {locked}, which has no build for Ubuntu 26.04")
+
+
 def test_the_install_script_checks_every_file_it_installs():
     """scripts/install_lock.sh, in this order: pip by hash, the locked setuptools by hash, then
     the lock by hash, built WITHOUT isolation (an isolated build of the one sdist fetched an
@@ -765,7 +785,7 @@ def test_markers_are_evaluated_for_the_target_not_the_host():
 
 
 def test_the_target_model_matches_the_runner_images():
-    """ubuntu-latest takes manylinux up to glibc 2.39, macos-latest arm64 and universal2 wheels,
+    """ubuntu-latest takes manylinux up to glibc 2.43, macos-latest arm64 and universal2 wheels,
     windows-latest win_amd64; a wheel for another processor or a newer glibc never counts.
     MUTATION: model macOS 15 / Darwin 24 again - red."""
     from packaging.utils import parse_wheel_filename
@@ -775,10 +795,10 @@ def test_the_target_model_matches_the_runner_images():
         return any(t in rank for t in parse_wheel_filename(filename)[3])
 
     linux, mac, win = _t("ubuntu-latest", "3.12"), _t("macos-latest", "3.12"), _t("windows-latest", "3.12")
-    assert fits(linux, "a-1-cp312-cp312-manylinux_2_39_x86_64.whl")
+    assert fits(linux, "a-1-cp312-cp312-manylinux_2_43_x86_64.whl")
     assert fits(linux, "a-1-cp312-cp312-manylinux2014_x86_64.whl")
     assert fits(linux, "a-1-cp39-abi3-manylinux_2_17_x86_64.whl")
-    assert not fits(linux, "a-1-cp312-cp312-manylinux_2_40_x86_64.whl")
+    assert not fits(linux, "a-1-cp312-cp312-manylinux_2_44_x86_64.whl")
     assert not fits(linux, "a-1-cp312-cp312-musllinux_1_2_x86_64.whl")
     assert not fits(linux, "a-1-cp311-cp311-manylinux_2_17_x86_64.whl")
     assert fits(mac, "a-1-cp312-cp312-macosx_11_0_arm64.whl")

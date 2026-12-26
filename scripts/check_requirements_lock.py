@@ -211,18 +211,18 @@ def top_level(path: Path = REQUIREMENTS) -> list:
 # level (``python_full_version < '3.11.3'``) is evaluated as for a release past every such
 # boundary.
 _PATCH = 99
-# The runner images (actions/runner-images README, read 2026-11): ubuntu-latest is Ubuntu
-# 24.04 (glibc 2.39), macos-latest macOS 26 on arm64 (Darwin 25), windows-latest Windows
+# The runner images (actions/runner-images README, read 2026-12): ubuntu-latest is Ubuntu
+# 26.04 (glibc 2.43), macos-latest macOS 26 on arm64 (Darwin 25), windows-latest Windows
 # Server 2025 on x64. The Darwin release is what platform_release reads on macOS.
 _RUNNERS = {
     "ubuntu-latest": {"sys_platform": "linux", "platform_system": "Linux", "os_name": "posix",
-                      "platform_machine": "x86_64", "platform_release": "6.8.0"},
+                      "platform_machine": "x86_64", "platform_release": "7.0.0"},
     "macos-latest": {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix",
                      "platform_machine": "arm64", "platform_release": "25.0.0"},
     "windows-latest": {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt",
                        "platform_machine": "AMD64", "platform_release": "10"},
 }
-_GLIBC = (2, 39)
+_GLIBC = (2, 43)
 # The two macOS versions pip can see on macos-latest. macOS 26 reports itself as 16.0 to a
 # program built against an older SDK, and pip's tag code maps only the older 10.16
 # compatibility value back to the real version, so pip under such a Python accepts wheels up

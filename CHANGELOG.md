@@ -514,6 +514,11 @@ For applications built on VAF's library:
   Before, only the error came back, and the agent could tell you that nothing had been built.
 - A refused certificate, a wrong address, a proxy that blocks the request and a provider that stays
   silent for five minutes are named as what they are. The coder does not try those again.
+- **After `pip install "vaf[server]"` you can sign in.** The extra left out three packages the
+  accounts need (`sqlalchemy`, `asyncpg`, `pgvector`), so VAF started and showed its interface, but
+  signing in and creating the first account failed. Install it again with
+  `pip install -U --pre "vaf[server]"`. A pip install still brings no database, and VAF keeps its
+  accounts in one: docs/EMBEDDING.md, "Install", says how to give it one.
 - The linter works with current versions of ruff again, uses the project's own ruff settings also
   for a single file or a subfolder, and leaves no cache or class files in the project. A correct
   JavaScript file no longer counts as faulty, which kept the coding agent from finishing a task.

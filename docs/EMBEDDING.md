@@ -28,7 +28,7 @@ bridges. Add those only if you need them, via extras:
 
 | Extra | Adds | For |
 |---|---|---|
-| `vaf[server]` | fastapi, uvicorn, websockets | the HTTP/WebSocket API |
+| `vaf[server]` | fastapi, uvicorn, websockets, sqlalchemy, asyncpg, pgvector | the HTTP/WebSocket API and VAF's web interface, sign-in included |
 | `vaf[desktop]` | pywebview, pystray, PySide6 | the desktop window / tray |
 | `vaf[memory]` | sqlalchemy, pgvector, onnxruntime, tokenizers, redis | long-term RAG memory |
 | `vaf[speech]` | SpeechRecognition, pyaudio, sherpa-onnx, faster-whisper, transformers | offline speech-to-text and the voice turn judge |
@@ -50,6 +50,20 @@ already built (about 22 MB installed, about 5.6 MB of the download, in `vaf/web_
 With `vaf[server]`, `vaf start` runs VAF and its web server serves the interface at
 `http://localhost:8001`; no Node.js is needed on the machine. A source checkout builds
 its own into `web/out` instead.
+
+**Signing in needs a database, and `pip install` brings none.** VAF keeps its accounts in
+PostgreSQL with the pgvector extension. A source checkout starts one in Docker by itself; a pip
+install starts nothing. Until a database answers, the interface stays at "Starting the
+database..." and nobody can create an account or sign in. Two ways to give it one:
+
+- With Docker: start the `postgres` service of VAF's `docker-compose.memory.yml` by hand, from a
+  copy of the repository ([DOCKER_SERVICES.md](setup/DOCKER_SERVICES.md)). VAF finds it without
+  a setting.
+- With a PostgreSQL of your own: run `CREATE EXTENSION vector;` in the database once, and write its
+  address into `memory_db_url` in `~/.vaf/config.json`
+  (`postgresql://user:password@host:5432/database`). VAF creates its tables itself.
+
+An agent in Python (the rest of this page) needs no account and no database.
 
 Tools whose extra is not installed are not loaded at startup (they are
 unavailable until you install the extra); the agent still runs.

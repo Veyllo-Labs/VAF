@@ -100,6 +100,9 @@ Source: `pyproject.toml` `[project.optional-dependencies]` and `requirements.txt
 | uvicorn[standard] | >=0.53.0 | BSD-3-Clause |
 | websockets | >=15.0 | BSD-3-Clause |
 | pydantic | >=2.0.0 | MIT |
+| sqlalchemy[asyncio] | >=2.0.0 | MIT |
+| asyncpg | >=0.29.0 | Apache-2.0 |
+| pgvector | >=0.2.0 | MIT |
 
 ### mail (mail client engine, see docs/integrations/EMAIL_CLIENT.md)
 | Package | Min version | License |

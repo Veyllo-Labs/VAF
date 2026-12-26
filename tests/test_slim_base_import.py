@@ -340,6 +340,90 @@ def test_all_extra_references_every_other_extra():
     )
 
 
+# Runs in a child whose importer refuses every installed package that `pip install "vaf[server]"`
+# would not have brought, worked out from the installed packages' own metadata, so a
+# distribution's requirements count too (pgvector's numpy) and no list here can go stale.
+_SERVER_EXTRA_ONLY = """\
+import importlib, re, sys, tomllib
+from importlib import metadata
+from packaging.requirements import Requirement
+from pathlib import Path
+
+def _norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]
+todo = [Requirement(line) for line in
+        project["dependencies"] + project["optional-dependencies"]["server"]]
+names, seen = set(), set()
+while todo:
+    wanted = todo.pop()
+    key = (_norm(wanted.name), tuple(sorted(wanted.extras)))
+    marker = wanted.marker
+    if key in seen or (marker is not None and not marker.evaluate({"extra": ""})):
+        continue
+    seen.add(key)
+    names.add(key[0])
+    try:
+        lines = metadata.requires(wanted.name) or []
+    except metadata.PackageNotFoundError:
+        continue
+    for line in lines:
+        inner = Requirement(line)
+        if inner.marker is None or any(inner.marker.evaluate({"extra": extra})
+                                       for extra in ("", *wanted.extras)):
+            inner.marker = None
+            todo.append(inner)
+blocked = {top for top, owners in metadata.packages_distributions().items()
+           if not any(_norm(owner) in names for owner in owners)}
+blocked -= {"vaf", "pip", "setuptools", "pkg_resources", "_distutils_hack"}
+assert "redis" in blocked and "onnxruntime" in blocked, "nothing is blocked"
+
+class _Blocker:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] in blocked:
+            raise ModuleNotFoundError("No module named %r (not in the server extra)" % fullname,
+                                      name=fullname)
+        return None
+
+sys.meta_path.insert(0, _Blocker())
+"""
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib requires Python 3.11+")
+def test_the_server_extra_mounts_every_route_group(tmp_path):
+    """`pip install "vaf[server]"` promises VAF's web interface, so with only what that extra
+    brings every route group mounts, the sign-in's among them, and the driver the account store
+    is reached with can be loaded. A server that starts without them shows a sign-in page nobody
+    can get past. MUTATION: take sqlalchemy, asyncpg or pgvector out of the `server` extra - red."""
+    code = (
+        "import os\n"
+        f"os.chdir({str(tmp_path)!r})\n"
+        "from vaf.harness import web_server\n"
+        "missing = []\n"
+        "for row in web_server.ROUTER_TABLE:\n"
+        "    try:\n"
+        "        importlib.import_module(row.module)\n"
+        "    except ImportError as exc:\n"
+        "        missing.append(row.label + ': ' + str(exc))\n"
+        "assert not missing, missing\n"
+        "paths = {route.path for route in importlib.import_module('vaf.api.auth_routes').router.routes}\n"
+        "assert {'/api/auth/login', '/api/auth/me', '/api/auth/needs-setup'} <= paths, paths\n"
+        "from sqlalchemy.ext.asyncio import create_async_engine\n"
+        "from vaf.memory.database import normalize_async_dsn\n"
+        "create_async_engine(normalize_async_dsn('postgresql://a:b@127.0.0.1/c'))\n"
+        "print('ROUTES_OK')\n")
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
+               PYTHONPATH=str(ROOT), VAF_SKIP_DEP_CHECK="1", PYTHONIOENCODING="utf-8",
+               PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+    result = subprocess.run([sys.executable, "-c", _SERVER_EXTRA_ONLY + code], cwd=str(ROOT),
+                            env=env, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=300)
+    assert result.returncode == 0 and "ROUTES_OK" in result.stdout, (
+        "The `server` extra does not carry what the web interface's routes import.\n"
+        f"stdout: {result.stdout[-2000:]}\nstderr: {result.stderr[-3000:]}")
+
+
 def test_wheel_invariants_for_bootstrap_gate():
     """Invariants the pip-install bootstrap gate in vaf/main.py relies on.
 

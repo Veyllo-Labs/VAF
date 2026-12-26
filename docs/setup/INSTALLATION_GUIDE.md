@@ -19,7 +19,7 @@ A detailed, beginner-friendly walkthrough of installing VAF. Each operating syst
 - Python and Node.js are provisioned for you (user-scoped, no admin needed) - don't pre-install them.
 - A container engine (Docker) is handled too. If you already have Docker installed, the installer uses it; otherwise it sets up a free engine for you. You *can* install Docker yourself if you prefer (it will be reused), but you don't have to, and the free engines avoid Docker Desktop's paid-licensing requirement for business/organizational use.
 
-Installing with pip instead of the installer (`pip install --pre "vaf[server]"`): no Node.js is needed, the package carries the web interface already built. See [EMBEDDING.md](../EMBEDDING.md#install).
+Installing with pip instead of the installer (`pip install --pre "vaf[server]"`): no Node.js is needed, the package carries the web interface already built. It brings no database, and without one nobody can sign in: see [EMBEDDING.md](../EMBEDDING.md#install).
 
 **Two rules that apply on every operating system:**
 1. **Run the installer as your normal user** - not as administrator, and not with `sudo`. VAF installs into your own user account; running it elevated puts files in the wrong place and breaks the `vaf` command and Docker access. (The installer asks for a password or approval only for the few sub-steps that genuinely need it - that's expected; just approve those.)

@@ -99,6 +99,13 @@ server = [
     "uvicorn[standard]>=0.53.0",
     "websockets>=15.0",
     "pydantic>=2.0.0",
+    # The accounts: the sign-in routes and every route group that asks who is signed in import
+    # the account store, whose tables share one schema with the memory's (a vector column, so
+    # pgvector), and asyncpg is the driver it reaches PostgreSQL with. Without them the server
+    # starts and 19 of its 32 route groups, the sign-in among them, are missing.
+    "sqlalchemy[asyncio]>=2.0.0",
+    "asyncpg>=0.29.0",
+    "pgvector>=0.2.0",
 ]
 discord = ["discord.py>=2.3.2"]
 telegram = ["python-telegram-bot>=21.0"]

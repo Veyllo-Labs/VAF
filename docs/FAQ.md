@@ -13,6 +13,8 @@ Yes (prerelease during the alpha): `pip install --pre vaf` gets the slim base,
 (`git clone` + `pip install -e .`) works too. See [EMBEDDING.md](EMBEDDING.md).
 The package carries VAF's web interface already built, so `vaf[server]` serves it
 with no Node.js on the machine; a source checkout builds its own at the first start.
+A pip install brings no database, and signing in needs one:
+[Install](EMBEDDING.md#install) says how to give it one.
 
 **Which Python versions are supported?**
 3.10 to 3.13, the range CI tests (`requires-python` in pyproject.toml).

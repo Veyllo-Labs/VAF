@@ -27,7 +27,7 @@ WHO = {"scope": None, "role": "admin"}
 
 def _need(name):
     """Skip without the program, except where it is known to be there: the CI's Linux runner has
-    node (ci.yml sets it up), ruff (requirements) and the JDK of GitHub's Ubuntu image. There a
+    ruff (requirements) and, from GitHub's Ubuntu image, node and a JDK. There a
     missing one is an error, or these tests would run nowhere and nobody would see it. Windows
     and macOS runners bring node and ruff; a Mac without a JDK has a ``javac`` that only says
     so, which `LinterTool._program` takes for none."""

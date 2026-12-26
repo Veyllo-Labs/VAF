@@ -18,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from vaf.core.office_package import read_at_most
 from vaf.core.path_jail import JudgedEntry, PathEscape
 from vaf.core.work_folder import declared_work_folder
 from vaf.tools.base import BaseTool
@@ -402,7 +403,7 @@ class LinterTool(BaseTool):
             place = places.setdefault(os.path.dirname(entry.path), f"d{len(places)}")
             try:
                 with entry.open() as fh:
-                    data = fh.read(_MAX_STAGED_BYTES + 1)
+                    data = read_at_most(fh, _MAX_STAGED_BYTES)
             except (OSError, PathEscape):
                 continue
             total += len(data)
@@ -462,7 +463,7 @@ class LinterTool(BaseTool):
                 modes = ("module",) if suffix == ".mjs" else ("script",)
             try:
                 with entry.open() as fh:
-                    source = fh.read(_MAX_STAGED_BYTES + 1)
+                    source = read_at_most(fh, _MAX_STAGED_BYTES)
             except (OSError, PathEscape):
                 continue
             if len(source) > _MAX_STAGED_BYTES:
@@ -572,7 +573,7 @@ class LinterTool(BaseTool):
         for entry in entries:
             try:
                 with entry.open() as fh:
-                    data = fh.read(_MAX_STAGED_BYTES + 1)
+                    data = read_at_most(fh, _MAX_STAGED_BYTES)
             except (OSError, PathEscape):
                 continue
             path = Path(entry.path)
@@ -602,7 +603,7 @@ class LinterTool(BaseTool):
             nonlocal used
             if entry.real not in texts:
                 with entry.open() as fh:
-                    data = fh.read(_MAX_CONFIG_BYTES + 1)
+                    data = read_at_most(fh, _MAX_CONFIG_BYTES)
                 used += len(data)
                 if used > _MAX_SETTINGS_BYTES:
                     raise OverflowError

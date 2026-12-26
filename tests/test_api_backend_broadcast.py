@@ -74,8 +74,8 @@ def test_the_registry_holds_its_members_weakly():
 
     MEASURED WHILE WRITING THIS (2026-07-31): an Agent is NOT collected when the last
     obvious reference goes, and the registry has nothing to do with it -
-    `Agent.__init__` calls `atexit.register(self._atexit_cleanup)`, and atexit holds the
-    bound method for the life of the process. So `live_agents()` in practice returns
+    `Agent.__init__` hands itself to the process's one exit handler (`_stop_server_at_exit`),
+    which holds it for the life of the process. So `live_agents()` in practice returns
     every agent this process ever built. That is bounded and harmless where it matters
     (a worker pool is built once at startup, sub-agents run in their own processes), and
     it predates this registry - but a test asserting "a dropped agent disappears" would

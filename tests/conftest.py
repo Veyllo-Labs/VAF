@@ -74,7 +74,8 @@ import pytest
 # ── what happens after the summary line ─────────────────────────────────────────
 # Measured on the Windows runner, sporadically: every test passed, the summary line was
 # printed, about a hundred "[VAF] Stopping server" lines followed (each Agent a test built
-# registers an exit handler), and the step ended with exit code 1 and no traceback. Python
+# registered an exit handler; a process has one now, vaf/core/agent.py `_exit_cleanup`), and
+# the step ended with exit code 1 and no traceback. Python
 # does not let an exception in an exit handler change the exit status, so either pytest
 # returned 1 or something ended the process from outside while the handlers ran. These two
 # lines tell the next occurrence apart: the first is printed when the exit handlers START

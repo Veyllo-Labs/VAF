@@ -1568,6 +1568,32 @@ def live_agents() -> list:
         return [a for a in _LIVE_AGENTS]
 
 
+# Every agent of this process, for the one look at its end (`_exit_cleanup`). Strong: an agent
+# that was dropped may still hold the handle of the model server it started.
+_EXIT_AGENTS: list = []
+_EXIT_AGENTS_LOCK = threading.Lock()
+
+
+def _stop_server_at_exit(agent) -> None:
+    """Have the end of this process stop the model server of `agent`, unless another VAF
+    process uses it. One exit handler per process, registered with its first agent."""
+    with _EXIT_AGENTS_LOCK:
+        if not _EXIT_AGENTS:
+            atexit.register(_exit_cleanup)
+        _EXIT_AGENTS.append(agent)
+
+
+def _exit_cleanup() -> None:
+    """The process ends. Whether another VAF process runs is asked once for all agents built
+    here: the two looks at the process table and the waits before them take 0.5 s and more
+    (2.6 s on Windows), and the answer is the same for each of them."""
+    with _EXIT_AGENTS_LOCK:
+        agents = [a for a in _EXIT_AGENTS if not (a.config or {}).get("persist_server", False)]
+        _EXIT_AGENTS.clear()
+    if agents:
+        agents[-1]._stop_unused_servers([a.server for a in agents if a.server and a.use_server])
+
+
 def refresh_local_identity_all() -> int:
     """Recompute the local model identity (``_apply_local_model_identity``: the display name,
     the Gemma message handling and the tool-call parser) of every live agent on provider
@@ -2386,7 +2412,7 @@ class Agent:
         self._register_tool_state_providers()
                 
         # Register Cleanup Handler (Cross-Platform)
-        # WICHTIG: Nur _atexit_cleanup registrieren, nicht shutdown direkt
+        # WICHTIG: am Prozessende laeuft _exit_cleanup, nicht shutdown direkt
         # shutdown() wird von Signal-Handlern aufgerufen
         if register_signals:
             try:
@@ -2422,8 +2448,8 @@ class Agent:
                 if self.verbose:
                     print("[WARN] Could not register signal handlers (not in main thread?)")
         
-        # Register atexit handler as final backup (nur einmal)
-        atexit.register(self._atexit_cleanup)
+        # Final backup: the process stops the model server when it ends.
+        _stop_server_at_exit(self)
         
         # Flag to prevent multiple shutdown calls
         self._shutdown_called = False
@@ -4892,19 +4918,9 @@ class Agent:
         except Exception:
             pass
     
-    def _atexit_cleanup(self):
-        """Called by atexit - kill server if still running."""
-        # Prevent multiple calls
-        if hasattr(self, '_atexit_called') and self._atexit_called:
-            return
-        self._atexit_called = True
-        
-        # Check config preference first
-        persist = self.config.get("persist_server", False)
-        if persist:
-            # User wants server to persist, don't shutdown
-            return
-        
+    def _stop_unused_servers(self, managers) -> None:
+        """Stop the servers of `managers`, and what a crashed process left behind (a manager of
+        its own clears that when it is made), unless another VAF process runs."""
         # WICHTIG: Verwende File-Lock, damit nur ein Prozess den Server stoppt
         # Dies verhindert Race Conditions wenn beide Terminal-Fenster gleichzeitig beendet werden
         # Lock wird auf offenem File Descriptor gehalten (Crash-Safe auf Windows & Unix)
@@ -4914,65 +4930,22 @@ class Agent:
             return
         
         try:
-            # VEREINFACHTE LOGIK: Kurze Wartezeit, dann prüfen und stoppen
-            import time
-            time.sleep(0.3)  # Kurze Verzögerung für Race Conditions
-            
             # WICHTIG: Vertraue NUR auf die Prozess-Liste, NICHT auf die Session-Datei
             # Die Session-Datei könnte veraltet sein, wenn shutdown() bereits _unregister_session() aufgerufen hat
-            # aber die Datei noch nicht aktualisiert wurde
-            other_processes = self._check_other_vaf_processes()
+            # aber die Datei noch nicht aktualisiert wurde.
+            # Zweimal, falls beide Fenster gleichzeitig beendet werden.
+            for wait in (0.3, 0.2):
+                time.sleep(wait)
+                if self._check_other_vaf_processes() > 0:
+                    return
             
-            # Prüfe, ob andere Prozesse existieren
-            if other_processes > 0:
-                return
-            
-            # WICHTIG: Auch wenn wir keine anderen Prozesse finden, prüfe nochmal nach kurzer Wartezeit
-            # für den Fall, dass beide Fenster gleichzeitig beendet werden
-            time.sleep(0.2)
-            other_processes = self._check_other_vaf_processes()
-            
-            if other_processes > 0:
-                return
-            
-            # Keine anderen Prozesse/Sessions gefunden - Server stoppen
-            # Prüfe ob Server überhaupt läuft
-            server_running = False
-            try:
-                from pathlib import Path
-                from vaf.core.backend import ServerManager
-                server_mgr = ServerManager()
-                pid_file = Path(server_mgr.pid_file)
-                if pid_file.exists():
-                    with open(pid_file, 'r', encoding='utf-8') as f:
-                        server_pid = int(f.read().strip())
-                    if server_mgr._is_process_running(server_pid):
-                        try:
-                            response = requests.get("http://127.0.0.1:8080/health", timeout=1)
-                            if response.status_code == 200:
-                                server_running = True
-                        except:
-                            pass
-            except Exception:
-                pass
-            
-            # Server stoppen (WICHTIG: Immer stoppen, wenn wir hier sind und keine anderen Prozesse existieren)
             print(f"\n[VAF] Stopping server (no active sessions remaining)...")
-            
-            try:
-                if self.server and self.use_server:
-                    self.server.stop_server()
-                else:
-                    from vaf.core.backend import ServerManager
-                    server_mgr = ServerManager()
-                    server_mgr.stop_server()
-            except Exception as e:
-                # Versuche es nochmal
+            managers = {id(m): m for m in managers}
+            for stop in (lambda: ServerManager().stop_server(),
+                         *(m.stop_server for m in managers.values())):
                 try:
-                    from vaf.core.backend import ServerManager
-                    server_mgr = ServerManager()
-                    server_mgr.stop_server()
-                except:
+                    stop()
+                except Exception:
                     pass
         finally:
             # Lock freigeben

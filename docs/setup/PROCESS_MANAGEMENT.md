@@ -63,10 +63,13 @@ As a final safety net, VAF registers an `atexit` handler that:
 - Checks if other VAF instances are still running
 - Stops the server if no other instances are active
 
+There is one handler per process, however many agents it builds: the check reads the process
+table twice with a short wait, and its answer is the same for all of them.
+
 Implementation:
 ```python
 # In Agent.__init__()
-atexit.register(self._atexit_cleanup)
+_stop_server_at_exit(self)      # registers _exit_cleanup with the first agent
 ```
 
 ### 4. **PID File Tracking**

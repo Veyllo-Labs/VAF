@@ -866,6 +866,9 @@ For applications built on VAF's library:
   chat whose reply was cut off no longer counts as running, and the turns a Stop drops from the
   queue are announced also when the Stop itself is interrupted. A slot of `queue.lease()` is
   free once nobody has the lease object any more, so keep the object while you need the slot.
+- A program that builds several agents with VAF's library ends faster. Each agent looked for other
+  VAF processes at the end before it stopped the local model server, half a second and more for
+  each one (over two seconds on Windows); the program does it once now.
 
 ### Security
 

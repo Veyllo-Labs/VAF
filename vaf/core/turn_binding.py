@@ -102,7 +102,7 @@ AGENT_STATE: dict = {
     "models_dir": _ENGINE, "old_stderr": _ENGINE, "provider": _ENGINE, "repo_id": _ENGINE,
     "server": _ENGINE, "state_registry": _ENGINE, "tool_activity": _ENGINE, "tools": _ENGINE,
     "use_server": _ENGINE, "verbose": _ENGINE, "workspace": _ENGINE,
-    "_api_init_error": _ENGINE, "_async_subagent_tasks": _ENGINE, "_atexit_called": _ENGINE,
+    "_api_init_error": _ENGINE, "_async_subagent_tasks": _ENGINE,
     "_background_run": _ENGINE, "_backend_swap_lock": _ENGINE, "_compaction_hook": _ENGINE,
     "_config_overrides": _ENGINE, "_event_listeners": _ENGINE, "_event_sink": _ENGINE,
     "_host_audio_allowed": _ENGINE, "_scripted_backend": _ENGINE,

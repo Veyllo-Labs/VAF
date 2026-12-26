@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from test_program_lookup import PretendOs
 from vaf.core import python_start
 from vaf.version import __version__
 
@@ -657,7 +658,8 @@ def test_the_autostart_entry_carries_any_path(awkward_paths, tmp_path, system):
         entry = tmp_path / "config" / "autostart" / "vaf-tray.desktop"
         line = next(x for x in entry.read_text(encoding="utf-8").splitlines() if x.startswith("Exec="))
         words = _desktop_entry_words(line[len("Exec="):])
-    assert words == [python, package, "tray"]
+    # The interpreter as this system's `Path` spells it: on Windows a macOS path gets backslashes.
+    assert words == [str(Path(python)), package, "tray"]
 
 
 @pytest.mark.parametrize("task_id", ["ab12cd34", 123])
@@ -684,8 +686,9 @@ def test_an_automation_window_carries_any_path(awkward_paths, monkeypatch, tmp_p
 
 # ── the PYTHONPATH rule, fuzzed ──────────────────────────────────────────────
 
-def pythonpath_values(seed: int, count: int) -> list:
-    """`count` values built from absolute, relative, empty, repeated and `..` parts."""
+def pythonpath_values(seed: int, count: int, os=os) -> list:
+    """`count` values built from absolute, relative, empty, repeated and `..` parts, for the
+    system of ``os``."""
     rng = random.Random(seed)
     top = "C:\\" if os.name == "nt" else "/"
     absolute = [top + p for p in ("a", "b c", "a/../b", "x/", "ü", "$HOME", "*", "-m", "a\nb")] + [top]
@@ -698,22 +701,22 @@ def pythonpath_values(seed: int, count: int) -> list:
     return values
 
 
-def expected_parts(value: str) -> list:
+def expected_parts(value: str, os=os) -> list:
     """The oracle: the parts that start at the root, in order."""
     start = "C:\\" if os.name == "nt" else "/"
     return [p for p in value.split(os.pathsep) if p[:len(start)] == start]
 
 
-def check_python_filter(value: str) -> None:
+def check_python_filter(value: str, os=os) -> None:
     """One value through drop_relative_pythonpath, with a sys.path as Python builds it. The
-    caller restores os.environ and sys.path."""
+    caller restores os.environ and sys.path, and gives `python_start` the same ``os``."""
     here, stdlib = os.getcwd(), os.path.dirname(os.__file__)
     parts = value.split(os.pathsep) if value else []
     own = [os.path.join(here, "of its own"), stdlib]
     os.environ["PYTHONPATH"] = value
     sys.path[:] = [os.path.abspath(p) for p in parts] + own
     python_start.drop_relative_pythonpath()
-    kept = expected_parts(value)
+    kept = expected_parts(value, os)
     assert os.environ.get("PYTHONPATH") == (os.pathsep.join(kept) if kept else None), repr(value)
     assert sys.path[-2:] == own
     stays = {os.path.abspath(p) for p in kept}
@@ -735,6 +738,16 @@ def test_the_filter_keeps_the_absolute_parts_in_order(monkeypatch, tmp_path):
             assert sys.path == [str(tmp_path)] and os.environ["PYTHONPATH"] == str(tmp_path)
             continue
         check_python_filter(value)
+
+
+def test_the_filter_under_windows_path_rules(monkeypatch):
+    """The same on every system. Windows makes ` ` alone another folder than ` ` at the end of a
+    full path. MUTATION: compare the entries only after making them absolute again - red."""
+    pretended = PretendOs("nt", {})
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(python_start, "os", pretended)
+    for value in [" ", " ;C:\\a", "C:\\here\\ ; ", *pythonpath_values(796, 200, pretended)]:
+        check_python_filter(value, pretended)
 
 
 def test_pythons_own_folders_stay_on_the_path(monkeypatch):

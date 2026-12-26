@@ -11,6 +11,7 @@ folder it works in. How a program is found is in tests/test_program_lookup.py.
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,7 +71,7 @@ class Lab:
         server = self.server(self.base / "server.py")
         if os.name == "nt":
             file = folder / f"{name}.cmd"
-            file.write_text(f'@set "LABEL={label}"\r\n@"{sys.executable}" "{server}" %*\r\n', encoding="utf-8")
+            file.write_bytes(f'@set "LABEL={label}"\r\n@"{sys.executable}" "{server}" %*\r\n'.encode("utf-8"))
             return file
         return _executable(folder / name,
                            f'#!/bin/sh\nLABEL={label} exec "{sys.executable}" "{server}" "$@"\n')
@@ -196,8 +197,8 @@ def _package(folder: Path, name: str, mark: Path):
     programs.mkdir()
     if os.name == "nt":
         (package / "run.js").write_text(text, encoding="utf-8")
-        (programs / "vaf-test-server.cmd").write_text(
-            '@node "%~dp0..\\' + name.replace("/", "\\") + '\\run.js"\r\n', encoding="utf-8")
+        (programs / "vaf-test-server.cmd").write_bytes(
+            ('@node "%~dp0..\\' + name.replace("/", "\\") + '\\run.js"\r\n').encode("utf-8"))
     else:
         _executable(package / "run.js", "#!/usr/bin/env node\n" + text)
         (programs / "vaf-test-server").symlink_to(f"../{name}/run.js")
@@ -225,13 +226,22 @@ def test_npx_takes_no_package_from_a_folder_of_the_person(lab, where, spec):
     assert lab.ran() == [] and not planted_cache.exists()
 
 
+def _through_cmd(name: str) -> str:
+    """What cmd.exe itself says when it is to run ``name``, for a start that failed."""
+    done = subprocess.run(["cmd", "/c", name], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, errors="replace", timeout=60)
+    return f"exit {done.returncode}: {done.stdout}{done.stderr}"
+
+
 @windows_only
-def test_npx_like_programs_start_on_windows(lab):
-    """A .cmd by its bare name, and through cmd.exe as before. MUTATION: hand the bare name to
-    Popen - red."""
+def test_npx_like_programs_start_on_windows(lab, monkeypatch):
+    """A .cmd by its bare name, and through cmd.exe as before. The second name is looked up by
+    cmd.exe on the PATH it is given, so that one has no empty part here, as in every process of
+    VAF (`programs_from_path_only`). MUTATION: hand the bare name to Popen - red."""
+    monkeypatch.setenv("PATH", os.environ["PATH"].lstrip(os.pathsep))
     lab.program(lab.on_path, "vafmcp", "path")
     assert lab.folder_of("vafmcp -y a") == (lab.data / "mcp").resolve()
-    assert lab.folder_of("cmd /c vafmcp -y b") == (lab.data / "mcp").resolve()
+    assert lab.folder_of("cmd /c vafmcp -y b") == (lab.data / "mcp").resolve(), _through_cmd("vafmcp")
     said = lab.client.call_stdio("vafmcp -y a&b", "folder", {})
     assert "the command holds the character '&'" in said and lab.ran() == ["path", "path"]
 
@@ -305,11 +315,12 @@ def test_a_variable_before_the_program_has_its_own_sentence(lab):
 
 def test_a_reason_names_a_known_launcher():
     """MUTATION: say "the program" for every one - red."""
+    top = "C:" if os.name == "nt" else ""       # without a drive it is a relative path there
     for command, said in {
             "/no/such/npx -y x": "'npx' was not found. Check its full path.",
             "/no/such/python3.12 x": "'python3.12' was not found. Check its full path.",
             "/no/such/my-server": "the program was not found. Check its full path."}.items():
-        assert mcp_registry.local_start(command)[1] == said
+        assert mcp_registry.local_start(top + command)[1] == said
 
 
 def test_a_server_without_tools_and_a_slow_one_get_a_sentence(lab, registered):
@@ -464,6 +475,15 @@ def test_windows_finds_npx_as_npx_cmd(windows):
     assert windows("npx x", both)[0] == [r"C:\theirs\npx.CMD", "x"]
     assert mcp_registry.start_env(both) == {"PATH": r"C:\theirs", "TOKEN": "1"}
     assert windows(r".\npx.CMD x")[0] is None and windows(r"\node\npx x")[0] is None
+
+
+def test_windows_names_a_launcher_with_a_dot_in_it_whole(windows):
+    """Only the ending of a program file goes. MUTATION: cut the name at its last dot - red."""
+    for command, said in {r"C:\no\python3.12 x": "'python3.12'", r"C:\no\NPX.CMD x": "'npx'",
+                          r"C:\no\python3.12.exe x": "'python3.12'", "C:/no/pnpm.ps1 x": "'pnpm'",
+                          r"C:\no\server.v2.exe": "the program"}.items():
+        assert windows(command) == (None, f"{said} was not found. Check its full path.")
+    assert windows("/no/such/npx -y x")[1].startswith("the program is a relative path.")
 
 
 def test_windows_takes_the_running_python_first(windows):

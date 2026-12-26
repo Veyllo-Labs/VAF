@@ -89,8 +89,10 @@ def in_work_folder(path) -> str:
     if is_remote_path(text):
         return text
     # Joined only to a declared folder, so an absolute path never asks for a current folder
-    # that may be gone.
-    return os.path.abspath(os.path.join(declared_work_folder(), os.path.expanduser(text)))
+    # that may be gone. Normalised first, as `abspath` does for a process in the folder: on
+    # Windows `.\C:\x` becomes `C:\x` that way, which is no name below the folder.
+    return os.path.abspath(os.path.join(declared_work_folder(),
+                                        os.path.normpath(os.path.expanduser(text))))
 
 
 def set_work_folder(path) -> None:

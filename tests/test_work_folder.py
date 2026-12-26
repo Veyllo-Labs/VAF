@@ -456,6 +456,26 @@ def test_a_path_is_judged_as_in_a_process_started_there(folders):
     assert fuzz_paths(*folders, draws=1500, seed=788) == []
 
 
+def test_a_path_reads_the_same_under_windows_rules(monkeypatch):
+    """Where `./C:\\x` is `C:\\x`, with and without a declared folder; run on every system.
+    MUTATION: join the path as it is written - red."""
+    from test_program_lookup import PretendOs
+
+    def read(path, cwd, declared=None):
+        monkeypatch.setattr(wf, "os", PretendOs("nt", {}, cwd=cwd))
+        wf.set_work_folder(declared)
+        try:
+            return wf.in_work_folder(path)
+        finally:
+            wf.set_work_folder(None)
+
+    here, rng = "C:\\here\\project", random.Random(869)
+    assert read("./C:\\x", "C:\\elsewhere", here) == "C:\\x"
+    assert read("sub/../a.txt", "C:\\elsewhere", here) == here + "\\a.txt"
+    paths = [draw(rng) for _ in range(4000)]
+    assert [p for p in paths if read(p, here) != read(p, "C:\\elsewhere", here)] == []
+
+
 # ── the guard of the readers ────────────────────────────────────────────────────────
 
 def test_a_copied_context_carries_the_folder(folders):

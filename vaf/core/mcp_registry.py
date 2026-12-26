@@ -275,9 +275,9 @@ def start_env(env: Optional[Dict[str, Any]]) -> Dict[str, str]:
 
 
 def _program_name(program: str) -> str:
-    """`npx` for `npx`, `/usr/bin/npx` and `C:\\nodejs\\npx.cmd`."""
+    """`npx` for `npx`, `/usr/bin/npx` and `C:\\nodejs\\npx.cmd`, and `python3.12` for itself."""
     name = os.path.basename(program)
-    return os.path.splitext(name)[0].lower() if os.name == "nt" else name
+    return re.sub(r"\.(?:exe|com|cmd|bat|ps1)$", "", name.lower()) if os.name == "nt" else name
 
 
 def _named(program: str) -> str:

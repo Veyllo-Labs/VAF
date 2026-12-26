@@ -163,7 +163,10 @@ def drop_relative_pythonpath() -> None:
     try:
         gone = {_norm(p) for p in value.split(os.pathsep) if not os.path.isabs(p)}
         gone -= {_norm(p) for p in kept.split(os.pathsep) if p} | _pythons_own_folders()
-        sys.path[:] = [e for e in sys.path if not isinstance(e, str) or _norm(e) not in gone]
+        # As written too: Windows drops a blank at the end of a full path, so the entry Python
+        # made of the part " " reads another way when it is made absolute once more.
+        sys.path[:] = [e for e in sys.path if not isinstance(e, str)
+                       or not {_norm(e), os.path.normcase(e)} & gone]
     except OSError:     # the current folder is gone: only a relative entry can still mean it
         sys.path[:] = [e for e in sys.path if not isinstance(e, str) or os.path.isabs(e)]
 

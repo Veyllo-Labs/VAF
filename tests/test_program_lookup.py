@@ -38,11 +38,23 @@ windows_only = pytest.mark.skipif(os.name != "nt", reason="what Windows itself d
 
 # ── a pretended system ───────────────────────────────────────────────────────
 
-class PretendOs:
-    """`os` for one module: the path rules, the separator and the environment of ``name``, and
-    ``files``, the only programs there are. The rest is the real `os`."""
+def windows_abspath(path, cwd):
+    """`os.path.abspath` as Windows answers it: GetFullPathNameW on the normalised path, which
+    drops blanks and dots at the end, and refuses a path of blanks alone, where Python joins it
+    to the current folder itself."""
+    plain = ntpath.normpath(path)
+    full = ntpath.normpath(ntpath.join(cwd, plain))
+    if not plain.strip(" "):
+        return full
+    head, last = ntpath.split(full)
+    return full if last.strip(" .") == last else ntpath.join(head, last.rstrip(" ."))
 
-    def __init__(self, name, environ, files=(), rooted_is_absolute=False):
+
+class PretendOs:
+    """`os` for one module: the path rules, the separator, the environment and the current folder
+    of ``name``, and ``files``, the only programs there are. The rest is the real `os`."""
+
+    def __init__(self, name, environ, files=(), rooted_is_absolute=False, cwd="C:\\here"):
         rules = ntpath if name == "nt" else posixpath
         fold = str.lower if name == "nt" else str
         have = {fold(f) for f in files}
@@ -60,6 +72,9 @@ class PretendOs:
         self.path = types.SimpleNamespace(**{n: getattr(rules, n) for n in dir(rules)
                                              if not n.startswith("__")})
         self.path.isabs = isabs
+        if name == "nt":
+            self.getcwd = lambda: cwd
+            self.path.abspath = lambda path: windows_abspath(path, cwd)
         self.path.exists = lambda path: fold(path) in have
         self.path.isdir = lambda path: False
 

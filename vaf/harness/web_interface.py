@@ -1073,8 +1073,8 @@ def _is_connect_failure(exc: BaseException) -> bool:
     """The connect itself failed (refused, unreachable, connect timeout), not the request
     after it. A server that accepted and then reset or closed is listening: requests raises
     the same ConnectionError for it, but with a ProtocolError inside instead of urllib3's
-    NewConnectionError (measured), and one such reset must not pause the live view. Only
-    exceptions are followed: the ``reason`` of an ssl.SSLError or a UnicodeError is a text."""
+    NewConnectionError (measured), and one such reset must not pause the live view."""
+    from vaf.core.connection_failure import error_chain
     try:
         from requests.exceptions import ConnectTimeout
         from urllib3.exceptions import NewConnectionError
@@ -1082,16 +1082,8 @@ def _is_connect_failure(exc: BaseException) -> bool:
         return isinstance(exc, ConnectionRefusedError)
     if isinstance(exc, ConnectTimeout):
         return True
-    seen, stack = set(), [exc]
-    while stack:
-        cause = stack.pop()
-        if not isinstance(cause, BaseException) or id(cause) in seen:
-            continue
-        seen.add(id(cause))
-        if isinstance(cause, (ConnectionRefusedError, NewConnectionError)):
-            return True
-        stack += [cause.__cause__, cause.__context__, getattr(cause, "reason", None), *cause.args]
-    return False
+    return any(isinstance(cause, (ConnectionRefusedError, NewConnectionError))
+               for cause in error_chain(exc))
 
 
 # What the browser shows of an agent's work arrives as the agent's events, not as calls from

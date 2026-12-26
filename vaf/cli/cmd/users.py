@@ -318,17 +318,8 @@ def _close_open_connections(user_id: str):
 def _refused(exc: BaseException) -> bool:
     """Whether a requests error is a refused connection: a ConnectionRefusedError somewhere
     in its chain (requests wraps urllib3's MaxRetryError, which wraps NewConnectionError)."""
-    seen, stack = set(), [exc]
-    while stack:
-        e = stack.pop()
-        if not isinstance(e, BaseException) or id(e) in seen:
-            continue                 # `reason` can be a string on some errors
-        seen.add(id(e))
-        if isinstance(e, ConnectionRefusedError):
-            return True
-        stack += [getattr(e, "reason", None), e.__cause__, e.__context__]
-        stack += [a for a in getattr(e, "args", ()) if isinstance(a, BaseException)]
-    return False
+    from vaf.core.connection_failure import error_chain
+    return any(isinstance(e, ConnectionRefusedError) for e in error_chain(exc))
 
 
 # ── sessions, signing out, tokens for programs ───────────────────────────────────────

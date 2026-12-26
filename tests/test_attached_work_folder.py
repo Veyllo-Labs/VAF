@@ -534,6 +534,8 @@ def test_the_server_keeps_the_typed_line(server_world, _fresh_queue, monkeypatch
         task = _queued(_fresh_queue, ws, content=typed,
                        atFiles=[{"path": "a.txt", "content": "FILE TEXT"}])
         prompt = server_world.manager.live_view.snapshot(SID, active=True)["prompts"]
+    # The line is learned on the suggestions' own worker, one after the other.
+    server_world._autosuggest_pool().submit(lambda: None).result(20)
     assert task.input_text == typed and learned == [typed]
     assert typed in previews and "FILE TEXT" not in json.dumps([previews, prompt], default=str)
 

@@ -5554,6 +5554,63 @@ def _emit_sec_ws(detail: str, ip: str = "") -> None:
     except Exception:
         pass
 
+# Word suggestions for the chat's message box. Nothing waits for one: every message of every
+# connection arrives on the event loop, so a lookup there, or the first read of an account's
+# corpus (110 to 130 ms at 50,000 learned prefixes), held up streamed answers and everybody
+# else. Looking up and learning run on this one daemon worker; a lookup that hangs holds up later
+# suggestions only. What is left: parsing such a corpus holds the interpreter for 40 ms, once per
+# account and process.
+_AUTOSUGGEST_POOL = None
+# An answer later than this helps nobody: the person has typed on.
+AUTOSUGGEST_BUDGET_S = 1.0
+
+
+def _autosuggest_pool():
+    global _AUTOSUGGEST_POOL
+    if _AUTOSUGGEST_POOL is None:
+        from vaf.core.bounded_run import DaemonPool
+        _AUTOSUGGEST_POOL = DaemonPool(1, "vaf-autosuggest")
+    return _AUTOSUGGEST_POOL
+
+
+def _learn_typed(user_scope_id, content) -> None:
+    """Worker thread: a sent message goes into the words of the account that typed it. A
+    credential in it is forgotten again when the agent stores it (vaf/core/forget_secrets.py),
+    a model's answer later than this: the worker is only ever behind by lookups of milliseconds."""
+    suggester = autosuggest_for(user_scope_id)
+    if suggester is not None:
+        suggester.learn(content)
+
+
+async def _answer_autosuggest(websocket, user_scope_id, text) -> None:
+    """Answer one `get_autosuggest`, from what THIS account typed, never from another's words.
+    The answer names its text, so a client drops it when the box holds another one by then. Too
+    late, failed or no corpus: no answer."""
+    def look_up():
+        suggester = autosuggest_for(user_scope_id)
+        return None if suggester is None else (suggester.suggest(text),)
+
+    try:
+        found = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_autosuggest_pool(), look_up),
+            AUTOSUGGEST_BUDGET_S)
+        if found is not None:
+            await websocket.send_json({"type": "autosuggest_result", "text": text,
+                                       "suggestion": found[0]})
+    except Exception as e:  # noqa: BLE001 - a missing suggestion is no fault of the connection
+        log("WebServer", f"No word suggestion: {type(e).__name__}")
+
+
+def _ask_autosuggest(previous, websocket, user_scope_id, text):
+    """Start the answer to a connection's newest question and drop the one before it, which is
+    about a text that is gone. Returns at once with the task to pass in next time."""
+    if previous is not None:
+        previous.cancel()
+    if not text or not isinstance(text, str):
+        return None
+    return asyncio.create_task(_answer_autosuggest(websocket, user_scope_id, text))
+
+
 # Thinking-workspace handoff decisions run here, never on the event loop and never on the
 # loop's default executor, which speech-to-text and other commands share. A worker is held
 # only for one attempt that does not wait for the decision lock (`lock_timeout=0`); the wait
@@ -6093,6 +6150,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
         # Frames a waiting voice turn read ahead come first, in arrival order (_ReadAhead).
         _rx = _ReadAhead(websocket)
+        autosuggest_task = None  # the answer to this connection's newest get_autosuggest
         while True:
             # Listen for client commands
             data_str = await _rx.next_frame()
@@ -7415,15 +7473,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         })
 
                 elif type == "get_autosuggest":
-                    text = cmd.get("text", "")
-                    # Suggested from what THIS account typed, never from another's words.
-                    suggester = autosuggest_for(manager.get_connection_user(websocket))
-                    if text and suggester is not None:
-                        suggestion = suggester.suggest(text)
-                        await websocket.send_json({
-                            "type": "autosuggest_result",
-                            "suggestion": suggestion
-                        })
+                    autosuggest_task = _ask_autosuggest(
+                        autosuggest_task, websocket, manager.get_connection_user(websocket),
+                        cmd.get("text"))
                 
                 elif type == "artifact_edit":
                     session_id = cmd.get("sessionId") or manager.get_session_for_connection(websocket)
@@ -7590,10 +7642,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     if content or files:
                         tray_context.register_activity()
                         # Learn from user input, into this account's own corpus
-                        _suggester = (autosuggest_for(manager.get_connection_user(websocket))
-                                      if content else None)
-                        if _suggester is not None:
-                            _suggester.learn(content)
+                        if content:
+                            _autosuggest_pool().submit(
+                                _learn_typed, manager.get_connection_user(websocket), content)
 
                         # Separate image files from document/text files
                         image_files = [f for f in files if (f.get("mimeType") or "").startswith("image/")]

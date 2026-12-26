@@ -984,7 +984,13 @@ name the snapshot's digest.
   chats' frames and marks only that chat.
 - `get_autosuggest` (`{ text }`): the inline completion of the chat input, suggested only from
   what this account has typed (`autosuggest_for`). Answered with `autosuggest_result`
-  (`{ suggestion }`). An empty `text`, or a connection without an account, gets no reply.
+  (`{ text, suggestion }`). An empty `text`, or a connection without an account, gets no reply.
+  Nothing waits for a suggestion: the lookup, the first read of the account's corpus and the
+  learning from a sent message run on one worker thread, never on the event loop, so no other
+  frame of any connection is held up. A newer ask of the same connection drops the one before
+  it, and an answer later than 1 s is not sent, so a client must not wait for one. Only the last
+  words count: the page sends whole words from the end of the text, 200 characters at most, and
+  asks after 300 ms without a key.
 - `learn_document_start` (`{ sessionId?, name }`): the learn button of the Document Viewer (see
   [WEB_UI.md](WEB_UI.md)). Ownership-gated. The file is the stored path of the
   `sidebar_documents` entry called `name` and must lie inside the session's attachments
@@ -1604,9 +1610,11 @@ name the snapshot's digest.
   the chat has one, and without it to every subscriber of the chat after an `artifact_edit`
   (`broadcast_to_session`). The page puts file and code into the sub-agent window's
   artifact editor, unless the person has unsaved edits there.
-- `autosuggest_result` (`{ suggestion }`): answers `get_autosuggest` on the asking socket,
-  suggested from what this account typed; there is no answer for an empty text or an account
-  without a suggester. The page shows it as the chat input's completion.
+- `autosuggest_result` (`{ text, suggestion }`): answers `get_autosuggest` on the asking socket,
+  suggested from what this account typed; there is no answer for an empty text, an account
+  without a suggester, an ask a newer one replaced, or a lookup that took longer than 1 s.
+  `text` is the text of the ask: the page drops an answer whose text is no longer the one in the
+  box, and shows any other as the chat input's completion.
 - **Attachment index:** `attachment_indexing` (`{ sessionId, count }`) when indexing of the
   chat's attachments starts (`set_sidebar_documents`, a report opened in the viewer; only
   with `attachment_rag_enabled`), then `attachment_indexed` (`{ sessionId, count }`),

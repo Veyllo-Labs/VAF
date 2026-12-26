@@ -13,6 +13,7 @@ corpus with plain json again and the second goes red; bring the shared instance 
 the web server and the third goes red.
 """
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -70,4 +71,9 @@ def test_the_owner_keeps_the_file_the_terminal_lanes_use(home):
 def test_the_web_server_asks_the_connections_account():
     src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "SmartAutoSuggest(" not in src, "a process-wide suggester is back in the web server"
-    assert src.count("autosuggest_for(manager.get_connection_user(websocket))") == 2
+    # Both uses, the ask and the learning from a sent message, name the connection's account, and
+    # the two functions behind them look its corpus up by exactly that.
+    asked = re.sub(r"\s+", " ", src)
+    assert "_ask_autosuggest( autosuggest_task, websocket, manager.get_connection_user(websocket)," in asked
+    assert "submit( _learn_typed, manager.get_connection_user(websocket), content)" in asked
+    assert src.count("autosuggest_for(") == src.count("autosuggest_for(user_scope_id)") == 2

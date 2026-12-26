@@ -1083,13 +1083,15 @@ class VafApp(App):
         and the completion menu. Cheap enough to run per keystroke - the
         suggester is an in-memory lookup and `complete()` only touches the
         filesystem for an `@` token."""
-        box = self.query_one("#promptbox", PromptBox)
+        box = event.text_area
         before = box._text_before_cursor()
         try:
             box.suggestion = self._suggester.suggest(before) or ""
         except Exception:
             box.suggestion = ""
-        popup = self.query_one("#completion", CompletionPopup)
+        popup = next(iter(self.query("#completion")), None)
+        if popup is None:
+            return      # the app is ending: the last change can arrive after its widgets went
         if before.startswith("/") or "@" in before:
             from vaf.cli.completion import complete
             popup.open_with(complete(before))

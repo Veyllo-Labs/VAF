@@ -130,7 +130,9 @@ def test_undo_names_what_it_left_alone_and_what_it_refused(lane, folder):
     where = f"in {folder}: " if lane.service else ""
     store = folder / ".vaf" / "snapshots"
     listed = next(store.glob("*/metadata.json"))
-    listed.write_text(json.dumps({"files": ["a.py", "gone[red]\x1b[2J.py"]}), encoding="utf-8")
+    # The same sign for the terminal in one character: Windows allows no ESC in a file name.
+    sign = "\x9b" if os.name == "nt" else "\x1b["
+    listed.write_text(json.dumps({"files": ["a.py", f"gone[red]{sign}2J.py"]}), encoding="utf-8")
     lane.bridge.undo_last_change()
     told = "Restored 1 file. Left alone: `gone[red].py` (not in the snapshot)."
     assert _until(lambda: ("Undo", f"{where}{told}", "warning")
@@ -307,6 +309,21 @@ def test_voice_after_the_connection_ended_returns_the_text(attached_app,  # noqa
         assert _users(app) == 1
     _run(app, drive)
     assert _chat_frames(service) == []
+
+
+def test_a_change_of_the_input_box_that_arrives_at_the_end_is_no_error(attached_app):  # noqa: F811
+    """A text put into the box just before the app ends is told to the app when its widgets are
+    gone already, and the app went down with a traceback. MUTATION: look the box up again - red."""
+    from vaf.cli.tui_app.widgets import PromptBox
+    app = attached_app.app
+
+    async def drive(pilot):
+        await pilot.pause()
+        box = app.query_one("#promptbox", PromptBox)
+        await app.query("#promptbox, #completion").remove()
+        app.post_message(PromptBox.Changed(box))
+        await pilot.pause()
+    _run(app, drive)
 
 
 def test_a_microphone_error_reaches_the_attached_transcript(boot, microphone,  # noqa: F811

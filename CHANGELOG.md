@@ -869,6 +869,8 @@ For applications built on VAF's library:
 - A program that builds several agents with VAF's library ends faster. Each agent looked for other
   VAF processes at the end before it stopped the local model server, half a second and more for
   each one (over two seconds on Windows); the program does it once now.
+- The terminal app no longer ends with an error report when a text reaches the input box just as it
+  closes, such as something you said into the microphone.
 - On Windows a part of `PYTHONPATH` that is a single blank no longer leaves an entry for the folder
   VAF was started in on Python's module path.
 - On Windows the reason an MCP server did not start names a program such as `python3.12` whole, not

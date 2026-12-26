@@ -340,6 +340,8 @@ def test_a_window_never_refuses_for_good(asked, monkeypatch, trouble):
         assert await _settle(pilot, lambda: asked.shown())
         gate = app.screen
         if trouble == "the beats stop":
+            # The window is on top before it has handled that it is there, which starts them.
+            assert await _settle(pilot, lambda: gate._beats is not None)
             gate._beats.stop()
             await pilot.press("escape")
             assert app.screen is gate

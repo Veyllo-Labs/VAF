@@ -63,6 +63,12 @@ EXIT_CODES = {
 }
 
 _MAX_PASSWORD_ROUNDS = 3
+_CANCELLED = "Setup cancelled - no account was created."
+
+
+class _SetupCancelled(Exception):
+    """The person stopped the setup at a prompt (Ctrl+C). Every prompt ends the same way:
+    the cancel sentence, outcome ABORTED, no account."""
 
 
 def _interactive() -> bool:
@@ -84,10 +90,9 @@ async def _wait_for_auth_db(seconds: float) -> bool:
     install nothing has ever created these tables, so "the DB answers" and "the
     tables exist" have to be one step.
 
-    Async, and awaited from the SAME event loop as everything else that touches
-    the database: the engine is cached process-wide and bound to the loop that
-    created it, so a second `asyncio.run` would meet an engine from a loop that
-    no longer exists ("attached to a different loop"). Found live.
+    Async, so it runs in the same `asyncio.run` as the admin lookup that follows
+    it. A later `asyncio.run` is safe: the database engine follows the running
+    loop (vaf/memory/database.py).
     """
     import asyncio
     import time
@@ -148,7 +153,7 @@ def _ask_username(preset: str) -> Optional[str]:
             raw = input("Username: ")
         except (EOFError, KeyboardInterrupt):
             print()
-            return None
+            raise _SetupCancelled()
         try:
             return validate_username(raw)
         except UserAdminError as e:
@@ -188,7 +193,8 @@ def _ask_agent_name(preset: str, interactive: bool) -> str:
 
     Without a preset and without a terminal (an agent driving the CLI), the
     suggestion is taken silently rather than asked: the account must not hang
-    on a question nobody is there to answer.
+    on a question nobody is there to answer. End of input takes the suggestion
+    too; Ctrl+C cancels the setup, it never means "the default".
     """
     from vaf.auth.user_admin import suggest_agent_name
 
@@ -199,9 +205,12 @@ def _ask_agent_name(preset: str, interactive: bool) -> str:
         return suggestion
     try:
         answer = input(f"What do you want to call your AI agent? [{suggestion}]: ")
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         print()
         return suggestion
+    except KeyboardInterrupt:
+        print()
+        raise _SetupCancelled()
     return answer.strip() or suggestion
 
 
@@ -210,13 +219,17 @@ def _ask_veyllo_key() -> Optional[str]:
 
     Not validated against the API here: the endpoint that tests a key is
     first-run-gated and closes the moment an account exists, so a check would
-    have to be built twice. Settings can test it.
+    have to be built twice. Settings can test it. End of input skips it;
+    Ctrl+C cancels the setup, it never means "skip".
     """
     try:
         key = getpass.getpass("Veyllo API key (press Enter to skip): ")
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         print()
         return None
+    except KeyboardInterrupt:
+        print()
+        raise _SetupCancelled()
     return key.strip() or None
 
 
@@ -283,16 +296,8 @@ def run_first_account_setup(
     from vaf.auth.database import get_auth_db
     from vaf.auth.user_admin import active_admin, create_first_admin
 
-    state = {"key": None, "name": None, "agent": None}
-
-    async def _flow() -> SetupOutcome:
-        """Every database touch, inside ONE event loop.
-
-        The prompts sit in here too. They block the loop, which is exactly
-        right - nothing else is running, and splitting the work into several
-        `asyncio.run` calls is what broke this the first time: the engine is
-        cached process-wide against the loop that built it.
-        """
+    async def _check() -> Optional[SetupOutcome]:
+        """The database half before any question: ready, and no admin yet. None means go on."""
         if not await _wait_for_auth_db(wait_db_seconds):
             _database_unreachable_note()
             return SetupOutcome.DB_UNAVAILABLE
@@ -310,28 +315,13 @@ def run_first_account_setup(
             UI.warning(f'This machine already has an admin account ("{existing}"). '
                        f"A new password for it: vaf users reset-password {existing}")
             return SetupOutcome.ALREADY_EXISTS
+        return None
 
-        if interactive:
-            print()
-            UI.info("Welcome to VAF. Let's create your admin account.")
-        name = _ask_username(username)
-        if not name:
-            return SetupOutcome.ABORTED
-        secret = password
-        if secret is None:
-            secret = _ask_password()
-            if secret is None:
-                UI.warning("Setup cancelled - no account was created.")
-                return SetupOutcome.ABORTED
-
-        state["name"] = name
-        state["agent"] = _ask_agent_name(agent_name, interactive)
-        state["key"] = _ask_veyllo_key() if interactive else None
-
+    async def _create(name: str, secret: str, chosen_agent: str) -> SetupOutcome:
         try:
             async with get_auth_db() as db:
                 await create_first_admin(
-                    db, username=name, password=secret, agent_name=state["agent"],
+                    db, username=name, password=secret, agent_name=chosen_agent,
                     allow_established=True,
                 )
         except UserAdminError as e:
@@ -346,11 +336,38 @@ def run_first_account_setup(
             return SetupOutcome.FAILED
         return SetupOutcome.CREATED
 
-    outcome = asyncio.run(_flow())
+    stopped = asyncio.run(_check())
+    if stopped is not None:
+        return stopped
+
+    # The questions run between the two loops, never inside one: a prompt inside a running
+    # loop does not hear the first Ctrl+C on Python 3.11+ (asyncio.run's SIGINT handler only
+    # cancels the main task, which a blocking prompt cannot notice), so the KeyboardInterrupt
+    # branches of the prompts would fire only on a second press. The database engine follows
+    # the running loop (vaf/memory/database.py), so the second asyncio.run gets a working
+    # connection.
+    if interactive:
+        print()
+        UI.info("Welcome to VAF. Let's create your admin account.")
+    try:
+        name = _ask_username(username)
+        if not name:
+            return SetupOutcome.ABORTED
+        secret = password
+        if secret is None:
+            secret = _ask_password()
+            if secret is None:
+                raise _SetupCancelled()
+        chosen_agent = _ask_agent_name(agent_name, interactive)
+        veyllo_key = _ask_veyllo_key() if interactive else None
+    except _SetupCancelled:
+        UI.warning(_CANCELLED)
+        return SetupOutcome.ABORTED
+
+    outcome = asyncio.run(_create(name, secret, chosen_agent))
     if outcome is not SetupOutcome.CREATED:
         return outcome
 
-    name, chosen_agent, veyllo_key = state["name"], state["agent"], state["key"]
     if veyllo_key:
         try:
             _store_veyllo_key(veyllo_key)

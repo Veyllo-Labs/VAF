@@ -31,8 +31,8 @@ def no_db(monkeypatch):
     """The database half is not what these tests are about.
 
     Two seams, because they are two different jobs: starting containers is
-    subprocess work, waiting for the schema is async work that must share the
-    caller's event loop.
+    subprocess work, waiting for the schema is async work awaited inside the
+    setup's first `asyncio.run`.
     """
     async def _ready(*_a, **_k):
         return True
@@ -148,6 +148,95 @@ def test_a_created_account_unlocks_this_process(monkeypatch, no_db):
         username="dora", password="secret12secret", agent_name="Jarvis", interactive=False,
     ) == SetupOutcome.CREATED
     assert gate._unlocked is True
+
+
+def _interactive_world(monkeypatch, answers, calls):
+    """An interactive setup with the database half faked: every prompt records whether an
+    event loop was running while it waited, every database step the loop object it ran on
+    (the object, never id(): CPython gives a freed loop's address to the next one)."""
+    import asyncio
+
+    import vaf.auth.user_admin as user_admin
+
+    def _loop_running():
+        try:
+            asyncio.get_running_loop()
+            return True
+        except RuntimeError:
+            return False
+
+    def _prompt(kind):
+        def _ask(*_a, **_k):
+            calls.append((kind, _loop_running()))
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+        return _ask
+
+    async def _ready(*_a, **_k):
+        calls.append(("wait_db", asyncio.get_running_loop()))
+        return True
+
+    async def _none(_db):
+        calls.append(("active_admin", asyncio.get_running_loop()))
+        return None
+
+    async def _made(_db, **_k):
+        calls.append(("create", asyncio.get_running_loop()))
+
+    monkeypatch.setattr(setup_cmd, "_start_service_stack", lambda: None)
+    monkeypatch.setattr(setup_cmd, "_wait_for_auth_db", _ready)
+    monkeypatch.setattr(user_admin, "active_admin", _none)
+    monkeypatch.setattr(user_admin, "create_first_admin", _made)
+    monkeypatch.setattr(setup_cmd.getpass, "getpass", _prompt("getpass"))
+    monkeypatch.setattr("builtins.input", _prompt("input"))
+    _fake_auth_db(monkeypatch)
+
+
+def test_setup_prompts_run_outside_the_event_loop(monkeypatch):
+    """Measured on a pty with Python 3.13: a getpass inside `asyncio.run` keeps waiting after
+    the first Ctrl+C (asyncio.run's SIGINT handler, 3.11+, Windows too, only cancels the main
+    task), so the prompts' own KeyboardInterrupt branches never saw the first press. Signals are
+    not sent here; the portable cause is pinned instead: no loop runs while a prompt waits, and
+    the database check and the account creation are two runs. MUTATION: put the prompts back
+    into one loop with the database work - red."""
+    import vaf.cli.gate as gate
+    monkeypatch.setattr(gate, "_unlocked", False)
+    calls = []
+    answers = ["dora", "secret12secret", "secret12secret", "Jarvis", ""]
+    _interactive_world(monkeypatch, answers, calls)
+
+    assert setup_cmd.run_first_account_setup(interactive=True) == SetupOutcome.CREATED
+    prompts = [c for c in calls if c[0] in ("getpass", "input")]
+    assert [kind for kind, _ in prompts] == ["input", "getpass", "getpass", "input", "getpass"]
+    assert all(running is False for _, running in prompts), prompts
+    loops = dict((kind, loop) for kind, loop in calls if kind in ("wait_db", "active_admin", "create"))
+    assert loops["wait_db"] is loops["active_admin"], "the check is one run"
+    assert loops["create"] is not loops["wait_db"], "the creation is a run of its own"
+    assert answers == []
+
+
+@pytest.mark.parametrize("answers, prompt", [
+    ([KeyboardInterrupt()], "username"),
+    (["dora", KeyboardInterrupt()], "password"),
+    (["dora", "secret12secret", "secret12secret", KeyboardInterrupt()], "agent name"),
+    (["dora", "secret12secret", "secret12secret", "Jarvis", KeyboardInterrupt()], "API key"),
+])
+def test_ctrl_c_at_any_prompt_cancels_and_creates_nothing(monkeypatch, capsys, answers, prompt):
+    """With the prompts outside the loop the first Ctrl+C arrives at once, so a prompt that read
+    it as "take the default" (the agent name) or "skip" (the API key) created the account the
+    person had just stopped. Every prompt ends the same way. MUTATION: read Ctrl+C at the agent
+    name as the suggestion, or at the key as a skip - that case red; drop the KeyboardInterrupt
+    branch of `_ask_password` - red; return quietly at the username - red."""
+    calls = []
+    _interactive_world(monkeypatch, answers, calls)
+
+    assert setup_cmd.run_first_account_setup(interactive=True) == SetupOutcome.ABORTED
+    assert EXIT_CODES[SetupOutcome.ABORTED] == 2
+    assert "Setup cancelled - no account was created." in " ".join(capsys.readouterr().out.split())
+    assert not [c for c in calls if c[0] == "create"], prompt
+    assert answers == []
 
 
 def test_a_non_interactive_run_gets_a_suggested_agent_name(monkeypatch):

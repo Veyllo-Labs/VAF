@@ -877,6 +877,8 @@ For applications built on VAF's library:
   as `python3`.
 - On Windows a path such as `.\C:\file.txt` means the same file for the agent in a project folder as
   it does for one started there.
+- `vaf setup` stops at the first Ctrl+C at any of its questions, the agent name and the API
+  key included, and creates no account.
 
 ### Security
 

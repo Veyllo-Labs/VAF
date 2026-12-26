@@ -947,6 +947,13 @@ For applications built on VAF's library:
   older copies of DOMPurify (3.4.8 and 3.3.1), and the PDF export ships jsPDF 4.0.0, none of
   which a VAF package update touches. Reading the code shows that none of their published
   advisories can be triggered by how VAF uses them.
+- **The WhatsApp bridge runs on axios 1.22.0, and the web build uses postcss-selector-parser
+  6.1.6.** axios up to 1.21.1 has two advisories: one in its `fetch` adapter, which could end
+  the program with an uncaught error, and one that lets a request leave a base address made of
+  slashes only. Neither could be reached: the bridge uses axios with Node's own HTTP client and
+  sets no base address. postcss-selector-parser up to 6.1.5 needs a long time for a crafted
+  stylesheet selector; VAF parses only its own stylesheets with it, while it builds the
+  interface. The bridge installs its new package by itself at its next start.
 
 ## [0.1.0a38] - 2026-12-03
 

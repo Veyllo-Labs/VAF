@@ -1384,12 +1384,12 @@ def test_empty_parentheses_spend_no_readings(monkeypatch):
     "/Users", "/Users/alice", "/users/Alice/", "/System/Library", "/private/etc", "/private/var/db",
     "/Private/Etc", "/private", "/private/*", "/System/Volumes/Data", "/System/Volumes",
     "/System/Volumes/Data/Users/alice", "/System/Volumes/Data/private/etc", "/private//etc",
-    "/System/Volumes/Data/usr/local", "'/Users/alice'", "/Users/$X",
+    "/System/Volumes/Data/usr/local", "'/Users/alice'", "/Users/$X", "/.vol/1/2/a/b/c",
 ])
 def test_a_protected_folder_of_a_mac_is_protected_from_removal(target, profile):
     """The homes and the system folders of a Mac, under each of their names, like /home and
     /etc. MUTATIONS: take "/users" or "/system" out of _PROTECTED_ROOTS; compare the text alone
-    in _is_protected_target - red."""
+    in _is_protected_target, or read a path without a folder's name as ordinary - red."""
     v = classify_command(f"rm -rf {target}", profile=profile)
     assert v.blocked and "destructive_removal" in v.categories, v.categories
 

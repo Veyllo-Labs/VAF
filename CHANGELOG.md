@@ -478,6 +478,8 @@ For applications built on VAF's library:
 - On a Mac the coder works in the folder or on the file a task names below `/Users` or on another
   disk (`/Volumes`). Before, it did not see such a path and started a new project, or took only
   the end of a path that has a folder named `tmp` or `home` in it.
+- The coder takes a path between quotes in a task with the blanks in it, such as
+  `"/mnt/My Disk/site/index.html"`. Before, it stopped at the first blank.
 - `restart` in a terminal started with a message (`vaf run "do this"`) no longer sends that
   message a second time.
 - `vaf run --session` with a chat that does not exist says in the app that it opened a new one.

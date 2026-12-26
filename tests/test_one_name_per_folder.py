@@ -4,7 +4,7 @@
 """A protected folder is protected under its other names on a Mac, and a protected file name in
 any letter case there and on Windows.
 
-`vaf.core.data_stores.mac_root_parts` is the one list of the other names. `_norm_parts` applies
+`vaf.core.data_stores.mac_root_parts` is the one list of the other names. `name_parts` applies
 it, so every check that compares folders in all spellings has it (VAF's own state, the home
 folder's configuration, VAF's code), and `one_name` hands it to the checks that compare whole
 paths (project folders, mounts, the system folders, the folder of a web interface of one's own).
@@ -26,10 +26,6 @@ from vaf.core import data_stores, workspace_guard
 from vaf.core.platform import Platform
 from vaf.tools import filesystem as fs
 
-pytestmark = pytest.mark.skipif(os.name == "nt", reason=(
-    "the folders are spelled from the root of a POSIX file system; the Windows half is proven "
-    "here from a POSIX host"))
-
 ROOT = Path(__file__).resolve().parents[1]
 VOLUME = "/System/Volumes/Data"
 
@@ -37,6 +33,8 @@ VOLUME = "/System/Volumes/Data"
 @pytest.fixture
 def mac(tmp_path, monkeypatch):
     """A scratch home on a simulated Mac. Its name has a letter two spellings write."""
+    if os.name == "nt":
+        pytest.skip("a Mac's folders are spelled from the root of a POSIX file system")
     home = (tmp_path / "Users" / "j\u00fcrgen").resolve()
     for name in ("Documents/VAF_Projects/shop", ".ssh", ".config/app", "Library/LaunchAgents"):
         (home / name).mkdir(parents=True)
@@ -67,9 +65,18 @@ def _refuses_mount(path) -> bool:
 
 # -- what is protected, under every name ------------------------------------------------------
 
+def test_letters_written_in_two_ways_are_one_name(mac):
+    """Marks that combine in another order once the letter case is folded. MUTATION: decompose
+    only after the fold in name_parts - red."""
+    composed = "\u1f99\u0301\u0327\u0301"
+    names = {data_stores.name_parts("/Users/" + name) for name in (
+        composed, unicodedata.normalize("NFD", composed), unicodedata.normalize("NFC", composed))}
+    assert len(names) == 1, names
+
+
 def test_vafs_state_is_state_under_every_name(mac):
     """MUTATION: empty _MAC_ROOT_NAMES, or leave the decomposed letters or the letter case out
-    of _norm_parts - red."""
+    of name_parts - red."""
     data = Platform.data_dir()
     for path in _names(data / "mcp_servers.json") + _names(mac / ".vaf" / "config.json"):
         assert data_stores.is_vaf_state(path), path
@@ -143,8 +150,8 @@ def test_a_folder_that_holds_the_system_folders_is_no_project_and_no_mount(mac):
 
 def test_a_path_without_a_folders_name_is_refused(mac):
     """Nothing can be compared there, so every check fails closed. MUTATION: return the parts
-    for it in mac_root_parts - red."""
-    for name in data_stores._MAC_NAMELESS:
+    for it in mac_root_parts, or take a name out of _MAC_NAMELESS - red."""
+    for name in (".vol", ".nofollow", ".resolve"):     # literal: the list itself is tested
         path = f"/{name}/1/2/notes.txt"
         assert data_stores.is_vaf_state(path) and data_stores.is_vaf_state(path, mode="read")
         assert workspace_guard.is_host_config(path) and workspace_guard.in_vaf_code(path)
@@ -171,7 +178,8 @@ def test_a_web_interface_of_ones_own_is_not_the_home_by_another_name(mac, monkey
 
 def test_ordinary_folders_stay_open_under_every_name(mac, monkeypatch):
     """MUTATION: refuse every path with a second name - red."""
-    monkeypatch.setattr(fs, "_TEMP_ROOTS", ("/var/folders/ab/T", "/private/var/folders/ab/T"))
+    # The real ones stay: on a Mac the scratch home lies in the temporary folder.
+    monkeypatch.setattr(fs, "_TEMP_ROOTS", (*fs._TEMP_ROOTS, "/var/folders/ab/T"))
     shop = _names(mac / "Documents" / "VAF_Projects" / "shop")
     for path in shop + ["/private/tmp/site", "/private/var/folders/ab/T/site",
                         "/Volumes/Disk/site", "/Volumes/Disk/private/etc", "/Users/alice/system"]:
@@ -184,7 +192,7 @@ def test_ordinary_folders_stay_open_under_every_name(mac, monkeypatch):
 
 
 def test_elsewhere_a_folder_has_one_name(mac, monkeypatch):
-    """MUTATION: drop the platform question in one_name, or in _norm_parts - red."""
+    """MUTATION: drop the platform question in one_name, or in name_parts - red."""
     monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: False))
     for path in ("/private/etc/x", VOLUME + "/etc/x", "/ETC/x", "/.vol/1/2"):
         assert data_stores.one_name(path) == path
@@ -196,7 +204,11 @@ def test_elsewhere_a_folder_has_one_name(mac, monkeypatch):
 
 # -- names that are blocked wherever they lie -------------------------------------------------
 
-@pytest.mark.parametrize("system", ["is_macos", "is_windows"])
+# On Windows itself only its own answers can be asked.
+_FOLDING = ["is_windows"] if os.name == "nt" else ["is_macos", "is_windows"]
+
+
+@pytest.mark.parametrize("system", _FOLDING)
 @pytest.mark.parametrize("name", [".SSH/config", ".Ssh/known_hosts", "ID_RSA", "Id_Rsa", ".ENV",
                                   ".Git/config", "NODE_MODULES/x.js", "vaf-backthisup.md",
                                   "VAF-BACKTHISUP.MD", "shop/.VAF/codex.md"])
@@ -227,14 +239,14 @@ def test_a_windows_place_counts_directly_below_a_drive():
     for path, blocked in (("C:/WINDOWS/notepad.exe", "Windows"), ("d:/windows./x", "Windows"),
                           ("c:/program files/x", "Program Files"),
                           ("C:/PROGRAM FILES (X86)/x", "Program Files (x86)")):
-        assert fs._is_blocked_name(blocked, data_stores._norm_parts(path)), path
+        assert fs._is_blocked_name(blocked, data_stores.name_parts(path)), path
     for path in ("C:/Users/alice/app/windows/runner/main.cpp", "C:/Users/alice/system32/x",
                  "/Users/alice/app/windows/main.cpp"):
-        folded = data_stores._norm_parts(path)
+        folded = data_stores.name_parts(path)
         assert not any(fs._is_blocked_name(b, folded) for b in fs._WINDOWS_PLACES), path
 
 
-@pytest.mark.parametrize("system", ["is_macos", "is_windows", ""])
+@pytest.mark.parametrize("system", _FOLDING if os.name == "nt" else [*_FOLDING, ""])
 def test_ordinary_names_stay_open_on_every_system(tmp_path, monkeypatch, system):
     """Look-alikes of the blocked names, and off macOS and Windows another letter case, which
     is another file there."""
@@ -245,7 +257,7 @@ def test_ordinary_names_stay_open_on_every_system(tmp_path, monkeypatch, system)
     if not system:
         names += [".ENV", "ID_RSA", ".SSH/config", ".env ", "id_rsa:x"]
     for name in names:
-        path = str(tmp_path.resolve()) + "/" + name
+        path = os.path.join(str(tmp_path.resolve()), os.path.normpath(name))
         assert fs.is_safe_path(path) == (True, path), name
 
 
@@ -279,7 +291,8 @@ def _namespace(tmp_path) -> list:
         real = "/" + top
         if os.path.islink(real):
             argv += ["--symlink", os.readlink(real), real]
-        elif os.path.isdir(real) and top not in ("proc", "dev", "sys", "root", "lost+found"):
+        elif (os.path.isdir(real) and top not in ("proc", "dev", "sys")
+              and os.access(real, os.R_OK | os.X_OK)):
             argv += ["--bind", real, real]
     return argv + ["--proc", "/proc", "--dev", "/dev",
                    "--bind", str(tmp_path), VOLUME + str(tmp_path)]

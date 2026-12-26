@@ -48,11 +48,11 @@ _WINDOWS_PLACES = frozenset({"Windows", "Program Files", "Program Files (x86)", 
 
 
 def _other_forms(norm: str) -> Tuple[str, ...]:
-    """The components of ``norm`` as macOS and Windows compare names (`_norm_parts`): those
+    """The components of ``norm`` as macOS and Windows compare names (`name_parts`): those
     systems open one file under names that differ in letter case, and more. Empty elsewhere."""
-    from vaf.core.data_stores import _norm_parts
+    from vaf.core.data_stores import name_parts
     from vaf.core.platform import Platform
-    return _norm_parts(norm) if Platform.is_macos() or Platform.is_windows() else ()
+    return name_parts(norm) if Platform.is_macos() or Platform.is_windows() else ()
 
 
 def _is_blocked_name(blocked: str, folded: Tuple[str, ...]) -> bool:

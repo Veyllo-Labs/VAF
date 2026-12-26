@@ -132,7 +132,7 @@ def test_every_list_of_system_folders_knows_the_macos_names():
     found = set()
     for path in sorted((root / "vaf").rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if "/etc" not in source:
+        if "/etc" not in source and "/var" not in source:
             continue
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, (ast.Tuple, ast.List, ast.Set)):

@@ -2247,8 +2247,8 @@ def _is_protected_target(arg: str) -> bool:
         parts = tuple(p for p in a_low.split("/") if p)
         try:
             named = mac_root_parts(parts)
-        except ValueError:
-            named = parts
+        except ValueError:          # no folder's name: nothing says what would be removed
+            return True
         if named != parts:
             if named in ((), ("*",)):
                 return True

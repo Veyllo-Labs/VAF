@@ -1568,6 +1568,7 @@ def test_the_validator_follows_the_folder_and_the_encoding(client, bundle, tmp_p
     again = client.get(path, headers={"Accept-Encoding": "gzip",
                                       "If-None-Match": zipped.headers["etag"]})
     assert again.status_code == 304 and _varies_by_encoding(again)
+    assert again.headers["vary"] == zipped.headers["vary"]     # a cache keeps the 304's
     assert client.get(path, headers={"Accept-Encoding": "identity",
                                      "If-None-Match": zipped.headers["etag"]}).status_code == 200
     other = tmp_path / "other"

@@ -135,11 +135,21 @@ def _bare_path_re(also=""):
         r'(' + also + r'/(?:home|tmp|mnt|root)/[^\s\n"\']+|[A-Za-z]:\\[^\s\n"\',)]+)')
 
 
+def _quoted_path_re(roots):
+    """A path with blanks in it, whole between two equal quotes ("/mnt/My Disk/site"), starting
+    where `_bare_path_re` starts one. NAMED BOUNDARY: a blank before an option or a slash makes
+    the text a command line ("/home/x/run.sh -v /tmp/y"), read as bare paths."""
+    return re.compile(
+        r'(["\'])((?:/(?:' + roots + r')/|[A-Za-z]:\\)(?:(?!\1| /| --?\w)[^\n])+)\1')
+
+
 _TASK_PATH_BARE_RE = _bare_path_re()
+_TASK_PATH_QUOTED_RE = _quoted_path_re("home|tmp|mnt|root")
 # On macOS homes, disks and the temporary folder lie elsewhere. These three match only where a
 # path begins, since each is an ordinary folder name inside a project or a URL as well.
 _TASK_PATH_BARE_MACOS_RE = _bare_path_re(
     r'(?<![\w./~-])/(?:Users|Volumes|private)/[^\s\n"\']+|')
+_TASK_PATH_QUOTED_MACOS_RE = _quoted_path_re("home|tmp|mnt|root|Users|Volumes|private")
 
 
 # A request for a project of its own. A set phrase says so by itself. "New" with a word for a
@@ -196,7 +206,12 @@ def _extract_explicit_task_path(task):
     text = str(task or "")
     m = _TASK_PATH_PHRASE_RE.search(text)
     if not m:
-        m = (_TASK_PATH_BARE_MACOS_RE if Platform.is_macos() else _TASK_PATH_BARE_RE).search(text)
+        mac = Platform.is_macos()
+        m = (_TASK_PATH_BARE_MACOS_RE if mac else _TASK_PATH_BARE_RE).search(text)
+        quoted = (_TASK_PATH_QUOTED_MACOS_RE if mac else _TASK_PATH_QUOTED_RE).search(text)
+        # The first path in the text wins; the same one between quotes is read to its end.
+        if quoted and " " in quoted.group(2) and (not m or quoted.start(2) <= m.start(1)):
+            return quoted.group(2).rstrip('.,/\\') or None
     if not m:
         return None
     return m.group(1).rstrip('.,)/\\') or None

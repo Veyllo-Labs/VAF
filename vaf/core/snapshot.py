@@ -81,7 +81,7 @@ def _file_parts(folder: str, name) -> tuple:
     """The parts of a file name in a snapshot's list, or `PathEscape` (a ValueError) for one
     VAF never writes. `folder` is the real folder the name is read below. Backslashes are
     read as separators: a snapshot made on Windows lists them."""
-    from vaf.core.data_stores import _norm_parts
+    from vaf.core.data_stores import name_parts
     if not isinstance(name, str):
         raise PathEscape("not a file name")
     target = contained_path(folder, name)
@@ -91,7 +91,7 @@ def _file_parts(folder: str, name) -> tuple:
     if target != Path(folder, *parts):          # a link below `folder`, or outer whitespace
         raise PathEscape("not the path it names")
     for part in parts:
-        plain = _norm_parts(part)               # empty for "" and "." (and "...")
+        plain = name_parts(part)                # empty for "" and "." (and "...")
         if not plain or plain[0] in _NOT_OURS:
             raise PathEscape("not a file of the project")
     return parts
@@ -99,8 +99,8 @@ def _file_parts(folder: str, name) -> tuple:
 
 def _is_file_list(parts: tuple) -> bool:
     """The snapshot's own `metadata.json` lies where a project's file of that name would."""
-    from vaf.core.data_stores import _norm_parts
-    return _norm_parts(parts[0]) == (_METADATA,)
+    from vaf.core.data_stores import name_parts
+    return name_parts(parts[0]) == (_METADATA,)
 
 
 class _Folders:

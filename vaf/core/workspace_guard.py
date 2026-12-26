@@ -199,8 +199,9 @@ def _is_never_a_project(path) -> bool:
         return True
 
     try:
-        q, home, root = _by_one_name(p, Path.home().resolve(), _VAF_ROOT)
-        standard = _by_one_name(*(Path.home().resolve() / d for d in _STANDARD_DIRS))
+        real_home = Path.home().resolve()
+        q, home, root, *standard = _by_one_name(p, real_home, _VAF_ROOT,
+                                                *(real_home / d for d in _STANDARD_DIRS))
     except Exception:
         return True
 

@@ -169,6 +169,38 @@ def test_a_macos_path_in_the_task_is_found_on_macos(monkeypatch, task, macos, el
     assert _extract_explicit_task_path(task) == elsewhere
 
 
+@pytest.mark.parametrize("task, path", [
+    ('save it under "/mnt/My Disk/site/index.html".', "/mnt/My Disk/site/index.html"),
+    ("fix the header in '/home/user/My Project' please", "/home/user/My Project"),
+    ('look into "/mnt/My Disk - Backup/site"', "/mnt/My Disk - Backup/site"),
+    ('work in "/home/user/Bob\'s site/a (old)"', "/home/user/Bob's site/a (old)"),
+    (r'open "C:\Users\alice\My Site\index.html"', r"C:\Users\alice\My Site\index.html"),
+    ('use /tmp/a.html, not "/mnt/My Disk/b.html"', "/tmp/a.html"),
+    # Without a blank, or without the closing quote, as before.
+    ('save it as "/home/user/site.html."', "/home/user/site.html"),
+    ('see "/home/user/my notes', "/home/user/my"),
+    # A command line between quotes is no path.
+    ('run "/home/user/run.sh -v" there', "/home/user/run.sh"),
+    ('run "/home/user/run.sh --all" there', "/home/user/run.sh"),
+    ('run "/home/user/run.sh /tmp/x" there', "/home/user/run.sh"),
+])
+@pytest.mark.parametrize("mac", [True, False])
+def test_a_quoted_path_keeps_its_blanks_on_every_system(monkeypatch, mac, task, path):
+    """MUTATIONS: read the quoted form nowhere, or whatever comes first in the text, or a
+    command line as one path - red."""
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: mac))
+    assert _extract_explicit_task_path(task) == path
+
+
+def test_a_quoted_disk_of_a_mac_keeps_its_blanks(monkeypatch):
+    """MUTATION: use the other systems' quoted form on macOS - red."""
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: True))
+    assert _extract_explicit_task_path('save it under "/Volumes/My Disk/site/index.html"') == \
+        "/Volumes/My Disk/site/index.html"
+
+
 # ── _ensure_git_repo guard ───────────────────────────────────────────────────
 
 def test_ensure_git_repo_refuses_file_path(tmp_path):

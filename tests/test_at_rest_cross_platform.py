@@ -700,7 +700,7 @@ def test_windows_spellings_of_a_state_root_are_state(monkeypatch, spelled):
     so they are proven here with Windows' own path module behind the seam.
 
     MUTATION: drop casefold(), the trailing dot/space strip, the stream cut or the device
-    prefix in data_stores._norm_parts - the matching case goes red."""
+    prefix in data_stores.name_parts - the matching case goes red."""
     import ntpath
 
     from vaf.core import data_stores
@@ -764,7 +764,7 @@ def test_the_web_interfaces_folder_as_windows_spells_it(monkeypatch, value, is_p
 def test_a_macos_case_variant_of_the_data_root_is_state(monkeypatch):
     """APFS is case-insensitive by default and keeps the case a path was typed in, so
     resolving does not repair it: ``.../Application Support/VAF/custom_tools`` is the real
-    folder there. MUTATION: drop casefold() in data_stores._norm_parts - red."""
+    folder there. MUTATION: drop casefold() in data_stores.name_parts - red."""
     from vaf.core import data_stores
     support = "/Users/alice/Library/Application Support/vaf"
     monkeypatch.setattr(data_stores, "roots", lambda: {

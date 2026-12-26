@@ -429,7 +429,7 @@ OUTSIDE = str(Path(os.path.abspath(os.sep)) / "victim.txt")
     "x" * 5000], ids=_id)
 def test_a_name_vaf_never_writes_refuses_the_snapshot(lab, branch, name):
     """MUTATION: join the name instead of `contained_path` in `_file_parts` - red (the drive
-    names are judged file by file then); accept a part `_norm_parts` empties - red."""
+    names are judged file by file then); accept a part `name_parts` empties - red."""
     _plant(lab, [name])
     before, project = _outside(lab), _tree(lab.project)
     snap = Snapshot(str(lab.project))
@@ -511,7 +511,7 @@ def test_a_link_in_the_store_is_not_read(lab, branch):
 @pytest.mark.parametrize("kept", [[], ["good.txt"]])
 def test_nothing_below_git_or_vaf_is_restored(lab, branch, name, kept):
     """MUTATION: drop the rule in `_file_parts`, or compare the part as written instead of
-    through `_norm_parts` - red."""
+    through `name_parts` - red."""
     _git_project(lab.project)
     _plant(lab, kept + [name])
     before = _tree(lab.project)

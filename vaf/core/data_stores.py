@@ -342,13 +342,18 @@ def mac_root_parts(parts: Tuple[str, ...]) -> Tuple[str, ...]:
 def one_name(path: Any) -> str:
     """The text an absolute path is compared by with a folder this process knows by its usual
     name: on macOS the folder's one name, case-folded, everywhere else ``path`` unchanged. For
-    comparing only, never to open."""
+    comparing only, never to open.
+
+    NAMED BOUNDARY: neither this nor `name_parts` is on the facade. Outside ``vaf/core`` the
+    file tools and the folder check of a web interface of one's own
+    (`vaf.harness.ui_bundle.custom_dir_refusal`) use them. An application asks the questions
+    built on them: `vaf.is_vaf_state`, `vaf.is_host_config`, `vaf.project_dir_refusal`."""
     from vaf.core.platform import Platform
     text = os.fspath(path)
-    return "/" + "/".join(_norm_parts(text)) if Platform.is_macos() else text
+    return "/" + "/".join(name_parts(text)) if Platform.is_macos() else text
 
 
-def _norm_parts(spelled: str) -> Tuple[str, ...]:
+def name_parts(spelled: str) -> Tuple[str, ...]:
     """A path as comparable components, the same way on every host: separators unified,
     every component case-folded, an NTFS stream suffix (``name:stream``, ``name::$DATA``)
     cut, trailing dots and spaces stripped, the Windows device prefixes (``//?/`` and
@@ -371,9 +376,10 @@ def _norm_parts(spelled: str) -> Tuple[str, ...]:
         drive = i == 0 and len(part) == 2 and part[1] == ":" and part[0].isalpha()
         if not drive:
             part = part.split(":", 1)[0]
-        part = part.rstrip(". ").casefold()
-        if mac:
-            part = unicodedata.normalize("NFD", part)
+        part = part.rstrip(". ")
+        # Decomposed before the fold as well: folding can change the order of combined marks.
+        part = (unicodedata.normalize("NFD", unicodedata.normalize("NFD", part).casefold())
+                if mac else part.casefold())
         if part:
             parts.append(part)
     return mac_root_parts(tuple(parts)) if mac and norm.startswith("/") else tuple(parts)
@@ -387,7 +393,7 @@ def _spellings(path: Any) -> List[Tuple[str, ...]]:
     raw = _pathmod.expanduser(os.fspath(path))
     out: List[Tuple[str, ...]] = []
     for spelled in (_pathmod.abspath(raw), _pathmod.realpath(raw)):
-        parts = _norm_parts(spelled)
+        parts = name_parts(spelled)
         if parts not in out:
             out.append(parts)
     return out
@@ -539,7 +545,7 @@ def is_vaf_state(path: Any, *, mode: str = "write") -> bool:
     refusing.
 
     Compared component by component, never as a string prefix, in every spelling: as given
-    and resolved, for the path and for each root, normalised by `_norm_parts`. Fail-closed:
+    and resolved, for the path and for each root, normalised by `name_parts`. Fail-closed:
     any error answers True.
 
     NAMED BOUNDARIES. This answers for a path, and a path can change after it is asked.
@@ -578,7 +584,7 @@ def is_vaf_state(path: Any, *, mode: str = "write") -> bool:
 def _exact_parts(spelled: str) -> Tuple[str, ...]:
     """Components with the separators unified and nothing else changed: no case-folding, no
     stream or trailing-dot strip. The readable-row comparison is deliberately stricter than
-    `_norm_parts`, so a spelling the state check folds onto a root is still not let through
+    `name_parts`, so a spelling the state check folds onto a root is still not let through
     as readable."""
     return tuple(c for c in spelled.replace("\\", "/").split("/") if c)
 
@@ -600,7 +606,7 @@ def is_agent_readable_state(path: Any) -> bool:
         state = _state_root_spellings()
         mine = set()
         for spelled in (_pathmod.abspath(raw), _pathmod.realpath(raw)):
-            folded = _norm_parts(spelled)
+            folded = name_parts(spelled)
             if any(folded[:len(root)] == root for root in state):
                 mine.add(_exact_parts(spelled))
         wants = []

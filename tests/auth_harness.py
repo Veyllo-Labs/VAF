@@ -6,9 +6,10 @@
 The real `vaf.api.auth_routes` router (and the user admin routes) behind the real
 `NetworkModeLayers` with Local Network on, the layer vaf/harness/web_server.py registers: the
 sign-in check, the admission check and the rate limit, in that order. The accounts and sessions are
-`LocalUser` / `UserSession` on an in-memory SQLite behind a thin async wrapper, so the
-seal's mapper hook and every query run as they do against PostgreSQL. A fixed JWT secret
-and seal key; nothing reaches the keyring or a real database.
+`LocalUser` / `UserSession` on an in-memory SQLite behind a thin async wrapper
+(`accounts_in_memory`, vaf/harness/ui_try.py), so the seal's mapper hook and every query run as
+they do against PostgreSQL. A fixed JWT secret and seal key; nothing reaches the keyring or a real
+database.
 
 A "LAN client" is what the backend sees behind the integrated proxy: the peer 127.0.0.1
 with `X-Forwarded-For: <address>`. `client(ip)` sends that header on every request.
@@ -17,92 +18,31 @@ Not a test module: tests import it (`import auth_harness`), like ftp_stub.
 """
 from __future__ import annotations
 
-import contextlib
 from typing import Any, Dict, List, Optional, Tuple
 
 import pyotp
 from fastapi import Request
-from sqlalchemy import create_engine
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
 from vaf.auth.models import LocalUser, UserSession
-
-
-@compiles(JSONB, "sqlite")
-def _jsonb_on_sqlite(_type, _compiler, **_kw):
-    return "JSON"
-
+from vaf.harness.ui_try import AsyncSessionShim, accounts_in_memory  # noqa: F401  (tests patch the shim)
 
 JWT_SECRET = "harness-jwt-secret-" + "x" * 32
 PROXY_PEER = ("127.0.0.1", 40000)
 
 
-class AsyncSessionShim:
-    """The AsyncSession surface the auth code uses, over a sync Session."""
-
-    def __init__(self, session: Session):
-        self._s = session
-
-    async def execute(self, *a, **k):
-        return self._s.execute(*a, **k)
-
-    async def commit(self):
-        self._s.commit()
-
-    async def rollback(self):
-        self._s.rollback()
-
-    async def refresh(self, obj, *a, **k):
-        # The keywords too: `with_for_update` reaches the statement as it does on PostgreSQL
-        # (SQLite renders no FOR UPDATE, a test can still read it off the statement).
-        self._s.refresh(obj, *a, **k)
-
-    async def delete(self, obj):
-        self._s.delete(obj)
-
-    async def flush(self):
-        self._s.flush()
-
-    async def get(self, *a, **k):
-        return self._s.get(*a, **k)
-
-    def add(self, obj):
-        self._s.add(obj)
-
-    async def close(self):
-        self._s.close()
-
-
 class Harness:
     def __init__(self, monkeypatch):
         self.mp = monkeypatch
-        self.engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
-                                    poolclass=StaticPool)
-        LocalUser.__table__.create(self.engine)
-        UserSession.__table__.create(self.engine)
+        self.engine, store = accounts_in_memory()
         self.events: List[Tuple[str, Dict[str, Any]]] = []
-        engine = self.engine
-
-        @contextlib.asynccontextmanager
-        async def _db(*_a, **_k):
-            with Session(engine, expire_on_commit=False, autoflush=False) as s:
-                shim = AsyncSessionShim(s)
-                try:
-                    yield shim
-                    s.commit()
-                except Exception:
-                    s.rollback()
-                    raise
 
         import vaf.auth.database as database
         from vaf.auth import account_seal, crypto, permissions, rate_limit
         import vaf.core.security_events as security_events
 
         monkeypatch.setattr(database, "_store", database._store)     # put back at the end
-        database.use_auth_store(_db)
+        database.use_auth_store(store)
         monkeypatch.setattr(crypto, "_get_jwt_secret", lambda: JWT_SECRET)
         monkeypatch.setattr(account_seal, "_key_cache", b"k" * 32)
         monkeypatch.setattr(account_seal, "_enforced_cache", True)

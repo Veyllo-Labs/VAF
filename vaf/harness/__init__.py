@@ -13,6 +13,8 @@ The web and desktop layer of the VAF app, apart from the engine in ``vaf.core``:
   not watching it.
 - ``ui_bundle``: the web interface, served by the web server from a folder of built files
   (VAF's own ``web/out`` or a folder of your own), and the one-shot build of ``web/out``.
+- ``ui_try``: a VAF without a model for whoever builds a web interface (``vaf server ui try``),
+  this package's web server and the engine's runner with a script for the model.
 - ``desktop_window``: the native app window (pywebview).
 - ``display_platform``: the Linux display-server choice for the desktop window.
 - ``ws_client``: a program's connection to the running server's ``/ws``, the attached

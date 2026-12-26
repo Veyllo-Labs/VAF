@@ -7,7 +7,8 @@ examples/own_web_ui cannot show that: it changes together with the server. So
 tests/fixtures/own_ui_protocol_<version>/ holds a complete chat page, written from
 docs/BUILD_YOUR_OWN_UI.md against that version of the messages, and nobody edits it afterwards. It
 stands for the pages that are out there. One conversation goes through it in a headless browser
-against a whole VAF (tests/_own_ui_world.py), and its content is pinned here.
+against a whole VAF (vaf/harness/ui_try.py, started by tests/_own_ui_world.py), and its content is
+pinned here.
 
 WHEN A TEST HERE GOES RED, the page is right and VAF changed. Two ways out:
 
@@ -16,7 +17,7 @@ WHEN A TEST HERE GOES RED, the page is right and VAF changed. Two ways out:
    in CHANGELOG.md, freeze a new page beside the old one as own_ui_protocol_<new version> (with the
    same element ids, so the conversation below runs it) and add it to ``FROZEN``.
 
-The page is frozen, the world it talks to is not. When tests/_own_ui_world.py changed in the same
+The page is frozen, the world it talks to is not. When vaf/harness/ui_try.py changed in the same
 breath (what its script answers, where its tools write), look there first: that is no fault of VAF.
 
 The old page stays when the version goes up. VAF speaks one version, so an old page cannot chat any

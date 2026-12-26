@@ -977,7 +977,7 @@ def ca_renew(yes: bool = typer.Option(False, "--yes", help="Do not ask")):
     _finish_with_reload("The authority is renewed.")
 
 
-ui_app = typer.Typer(help="The web interface VAF serves: show it, serve your own, go back to VAF's own")
+ui_app = typer.Typer(help="The web interface VAF serves: show it, serve your own, try one out, go back to VAF's own")
 app.add_typer(ui_app, name="ui")
 
 _PUBLIC_FILES_NOTE = ("Every file in the folder is served to every client VAF admits; only its "
@@ -1037,13 +1037,8 @@ def ui_show():
     _line()
 
 
-@ui_app.command("set")
-def ui_set(folder: str = typer.Argument(..., help="The folder of your built web interface, with an index.html")):
-    """Serve a web interface you built yourself, on VAF's address and with VAF's sign-in.
-
-    A running VAF serves it from the next page load on, without a restart.
-
-    Exit code 0 set, 1 refused and nothing changed."""
+def _served_folder_or_exit(folder: str, consequence: str = ""):
+    """The full path of a folder the person named, or the reason it cannot be served."""
     from pathlib import Path
 
     from vaf.harness import ui_bundle
@@ -1052,9 +1047,20 @@ def ui_set(folder: str = typer.Argument(..., help="The folder of your built web 
         candidate = Path.cwd() / candidate
     why = ui_bundle.custom_dir_refusal(str(candidate))
     if why is not None:
-        UI.error(f"{folder} cannot be served: {why}. Nothing was changed.")
+        UI.error(f"{folder} cannot be served: {why}.{consequence}")
         raise typer.Exit(EXIT_REFUSED)
-    resolved = str(candidate.resolve())
+    return candidate.resolve()
+
+
+@ui_app.command("set")
+def ui_set(folder: str = typer.Argument(..., help="The folder of your built web interface, with an index.html")):
+    """Serve a web interface you built yourself, on VAF's address and with VAF's sign-in.
+
+    A running VAF serves it from the next page load on, without a restart.
+
+    Exit code 0 set, 1 refused and nothing changed."""
+    from vaf.harness import ui_bundle
+    resolved = str(_served_folder_or_exit(folder, " Nothing was changed."))
     Config.set(ui_bundle.CONFIG_KEY, resolved)
     UI.success(f"VAF serves {resolved} as its web interface from the next page load on, no "
                "restart needed.")
@@ -1069,3 +1075,83 @@ def ui_reset():
     from vaf.harness import ui_bundle
     Config.set(ui_bundle.CONFIG_KEY, "")
     UI.success("VAF serves its own web interface again from the next page load on.")
+
+
+@ui_app.command("try")
+def ui_try(folder: str = typer.Argument(..., help="The folder of the web interface you build, with an index.html"),
+           port: int = typer.Option(8010, "--port", min=0, max=65535,
+                                    help="The port on this machine; 0 takes a free one")):
+    """Run your web interface on a VAF without a model, to build and test it.
+
+    It answers from a script, needs no key, no Docker and no running VAF, and keeps nothing.
+    Your own VAF is not touched and can run at the same time.
+
+    Exit code 0 ended with Ctrl+C, 1 refused or it could not start."""
+    from vaf.harness import ui_bundle, ui_try as server_side
+    missing = server_side.missing_packages()
+    if missing:
+        UI.error(f"This needs packages that are not installed: {', '.join(missing)}. "
+                 'Run pip install --pre "vaf[server]"')
+        raise typer.Exit(EXIT_REFUSED)
+    resolved = _served_folder_or_exit(folder)
+    if ui_bundle.sign_in_root(ui_bundle.Bundle(resolved, "custom", str(resolved))) is None:
+        way = ("put a login.html into your folder" if ui_bundle.is_packaged_install() else
+               "put a login.html into your folder, or build VAF's own page: start VAF once, or run "
+               "`cd web && npm run build` in VAF's folder")
+        UI.error(f"There is no sign-in page to show: {way}.")
+        raise typer.Exit(EXIT_REFUSED)
+    why = server_side.port_refusal(port)
+    if why is not None:
+        other = 8010 if port < 1024 or port == 65535 else port + 1
+        UI.error(f"Port {port} {why}. Name another one, for example --port {other}, "
+                 "or --port 0 for a free one.")
+        raise typer.Exit(EXIT_REFUSED)
+    _line("Starting...")
+    server = server_side.TryServer(resolved, port=port)
+    try:
+        with server:
+            _print_try(server_side, server)
+            asked = server_side.wait_for_the_end(server)
+            log = "" if asked else server.tail(20)
+    except KeyboardInterrupt:
+        raise typer.Exit(0) from None
+    except RuntimeError as exc:
+        UI.error(str(exc))
+        raise typer.Exit(EXIT_REFUSED) from None
+    if not asked:
+        UI.error(f"The test server ended by itself:\n{log}")
+        raise typer.Exit(EXIT_REFUSED)
+    UI.success("Ended. Nothing was kept.")
+
+
+def _print_try(server_side, server) -> None:
+    from rich.table import Table
+    words = Table.grid(padding=(0, 2))
+    words.add_column(no_wrap=True)
+    words.add_column()
+    for word, what in server_side.SCRIPT.items():
+        words.add_row(f"[bold]{word}[/bold]", what)
+    page = Table.grid(padding=(0, 2))
+    page.add_column(no_wrap=True)
+    page.add_column()
+    page.add_row("  Address", f"[bold]{server.base}[/bold]")
+    page.add_row("  Sign in", "alice / alice, or bob / bob\ncarol / carol, with the second step")
+    page.add_row("  Write", words)
+    page.add_row("", "Anything else is answered at once.")
+    _line("\n[bold]Your page, on a VAF without a model[/bold]")
+    UI.console.print(page)
+    drop = "Type drop and Enter to break every connection. " if server_side.has_a_terminal() else ""
+    _line(f"\n{drop}Ctrl+C ends it; nothing is kept.")
+
+
+@ui_app.command("try-child", hidden=True)
+def ui_try_child(root: str = typer.Argument(...), port: int = typer.Argument(...)):
+    """The process `vaf server ui try` starts. It runs in a throwaway home only."""
+    from pathlib import Path
+
+    from vaf.harness import ui_try as server_side
+    why = server_side.home_refusal(Path(root))
+    if why is not None:
+        UI.error(f"This command is started by `vaf server ui try` only: {why}.")
+        raise typer.Exit(EXIT_REFUSED)
+    server_side.run_child(Path(root), port)

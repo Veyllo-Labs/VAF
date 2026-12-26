@@ -23,6 +23,9 @@ vaf server ui show                         # the address to open
 `vaf server ui reset` goes back to VAF's own interface. Neither needs a restart. The pip package does
 not contain this example: take it from the repository.
 
+Without a model, a key or a running VAF: `vaf server ui try ~/my-interface` serves the page on a test
+server that answers from a script and prints what to write to see each case.
+
 ## What each file holds
 
 | File | Holds | Start here to |

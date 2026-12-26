@@ -51,6 +51,7 @@ VAF_STARTS = {
     "vaf/core/update_check.py::spawn_update_process",
     "vaf/core/automation.py::AutomationManager.run_task",
     "vaf/memory/reembed.py::_spawn_worker",
+    "vaf/harness/ui_try.py::TryServer.start",
 }
 
 _STARTERS = {"run", "Popen", "popen", "call", "check_call", "check_output"}

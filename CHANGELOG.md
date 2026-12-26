@@ -159,6 +159,11 @@ For applications built on VAF's library:
 - Build your own web interface for VAF: one page, `docs/BUILD_YOUR_OWN_UI.md`, with everything a
   chat page needs, and a working example without a build step in `examples/own_web_ui`. Install
   the example with `vaf server ui set examples/own_web_ui` and go back with `vaf server ui reset`.
+- `vaf server ui try <folder>` runs your web interface on a VAF without a model, so you can build and
+  test it before anything is set up. It needs no key, no Docker and no running VAF, and prints its
+  accounts and the words that bring a tool, a question, a file, a long answer to stop, a failure or a
+  broken connection. It is VAF's real server with a script for the model, leaves the VAF you use
+  alone and keeps nothing.
 - `vaf.work_folder` and `vaf.current_work_folder`: one process can run agents in several project
   folders. Inside `with vaf.work_folder(path):` relative paths, commands, the coder, the
   project's `VAF.md` and the folder a confirmation trusts are the project's, whatever folder the

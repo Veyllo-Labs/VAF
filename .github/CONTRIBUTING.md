@@ -288,6 +288,7 @@ The second question is for you and the review. These tests ask the other two:
 | `tests/test_build_your_own_ui_doc.py` | the page for builders names every message and field a chat page meets | correct `docs/BUILD_YOUR_OWN_UI.md`, or the change it caught |
 | `tests/test_older_web_ui.py` | a page written for the current protocol version, and never changed since, still holds a whole conversation in a browser | the page is right: see below |
 | `tests/test_own_web_ui.py` | the example and the smallest page of its README work, and a real run sends only declared fields | fix the server; change the example only when it was wrong |
+| `tests/test_ui_try.py` | `vaf server ui try`, the test server for builders, does what it prints, keeps to itself and leaves nothing behind | fix the server or the command; `vaf/harness/ui_try.py` says what is promised |
 | `tests/test_engine_upward_calls_ratchet.py`, `tests/test_slim_base_import.py` | the framework answers, uses a tool, asks and publishes its events without VAF's own product | move what the engine needs into the framework, or let the product register it |
 
 **Never adapt one of these tests only to make it green.** That hides what the change does to everybody

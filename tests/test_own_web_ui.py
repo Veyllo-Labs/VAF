@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""A web interface of one's own against a whole VAF (tests/_own_ui_world.py: the real server,
-the real runner, a scripted model).
+"""A web interface of one's own against a whole VAF: the test server VAF ships for interface
+builders (vaf/harness/ui_try.py, started by tests/_own_ui_world.py), with the real web server, the
+real runner and a scripted model.
 
 The first half is a chat page's connection without a page: it sends what a page sends and reads
 every frame that comes back against the tables docs/BUILD_YOUR_OWN_UI.md is written from
@@ -804,7 +805,7 @@ def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
             "Agent: Answer to: read it"]
         page.say("and now")
         assert len(_said("Agent: Answer to: and now")) == 5
-        page.say("nobody")
+        page.say("fail")
         tab.wait_for_function("() => document.querySelectorAll('#log p').length === 7")
         assert "the model is gone" in page.texts("#log p")[-1]
         for other in ({"sessionId": "another"}, {"turnId": None}):

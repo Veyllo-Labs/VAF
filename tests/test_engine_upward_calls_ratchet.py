@@ -90,6 +90,11 @@ calls into the web interface (its agent's registration, the session list) reache
 the first count is 12 in 9 files. ``vaf/cli`` keeps two imports, both for posting to the running
 service: the listener (``web_listener.py``) and the heartbeat's memory of a server that does not
 answer (``LOCAL_API_DOWN`` in ``run.py``, shared with the listener's posts).
+
+The test server for interface builders (``vaf/harness/ui_try.py``, ``vaf server ui try``) is a
+second host of the web server beside the tray, so the first count is 15 in 10 files. It sits in the
+web server's own package, and none of the three calls (the instance, the manager and its loop) is
+made by the engine, whose count stays the hard zero below.
 """
 import ast
 import functools
@@ -117,6 +122,9 @@ _WEB_CALLS = {
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
     "vaf/cli/cmd/run.py": 1,        # the heartbeat's `_is_connect_failure`
+    # A host of the web server like the tray, in the product's own package: the test server for
+    # interface builders builds its instance (`create_app()`) and hands the manager its loop.
+    "vaf/harness/ui_try.py": 3,
     # 7, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
     # which this scan cannot count, and now builds each listener's instance by a counted call
     # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005); and its two starts
@@ -134,6 +142,7 @@ _WEB_IMPORTERS = frozenset({
     "vaf/api/user_routes.py",
     "vaf/cli/cmd/run.py",
     "vaf/cli/web_listener.py",
+    "vaf/harness/ui_try.py",
     "vaf/tray.py",
 })
 # Engine modules hosting a typer command group (module docstring, measurement 2).
@@ -643,8 +652,9 @@ def test_the_baselines_only_shrink():
 
 
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
-    """The frozen baselines add up to at most the post-move measurement."""
-    assert sum(_WEB_CALLS.values()) <= 12 and len(_WEB_IMPORTERS) <= 9
+    """The frozen baselines add up to at most the post-move measurement and the test server's
+    three calls."""
+    assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 10
     assert sum(_ENGINE_TYPER_IMPORTS.values()) <= 2
 
 

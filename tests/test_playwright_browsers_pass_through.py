@@ -438,9 +438,11 @@ def _browser_job():
 def test_every_browser_test_runs_in_the_job_on_github():
     """Everywhere else on GitHub these tests skip, so a module that launches a browser and is not
     in the job's list never runs there. The modules without a browser that keep VAF usable for an
-    interface of somebody else (the wire, its description, the framework alone) are in it too. A Python below 3.11 has no Playwright in the lock. MUTATION: take a file out of the
-    job; `continue-on-error: true` or an `if:` on the job or a step; the switch out of the step's
-    environment; the browser after the tests; the job's `permissions` - red."""
+    interface of somebody else (the wire, its description, the test server for builders, the
+    framework alone) are in it too. A Python below 3.11 has no Playwright in the lock. MUTATION:
+    take a file out of the job; `continue-on-error: true` or an `if:` on the job or a step; the
+    switch out of the step's environment; the browser after the tests; the job's `permissions` -
+    red."""
     job = _browser_job()
     text = str(job)
     assert "continue-on-error" not in text and "|| true" not in text
@@ -459,7 +461,8 @@ def test_every_browser_test_runs_in_the_job_on_github():
     assert {"tests/test_older_web_ui.py", "tests/test_own_web_ui.py"} <= launching
     assert listed == launching | {
         "tests/test_wire_contract_snapshot.py", "tests/test_build_your_own_ui_doc.py",
-        "tests/test_slim_base_import.py", "tests/test_engine_upward_calls_ratchet.py"}
+        "tests/test_ui_try.py", "tests/test_slim_base_import.py",
+        "tests/test_engine_upward_calls_ratchet.py"}
     versions = [step["with"]["python-version"] for step in job["steps"] if "setup-python" in step.get("uses", "")]
     assert [tuple(int(n) for n in version.split(".")) >= (3, 11) for version in versions] == [True]
 

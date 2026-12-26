@@ -84,6 +84,7 @@ With VAF [installed](#installation) and running (the example comes with a clone,
 vaf server ui set examples/own_web_ui   # or the folder with your own index.html
 vaf server ui show                      # the folder in use and the address
 vaf server ui reset                     # back to VAF's own interface
+vaf server ui try my-interface          # a VAF without a model, to build and test your page
 ```
 
 <img src="https://raw.githubusercontent.com/Veyllo-Labs/VAF/main/docs/assets/own-web-ui.png" width="720"

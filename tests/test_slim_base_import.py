@@ -278,11 +278,12 @@ def test_the_end_of_an_embedding_program_prints_nothing(uses_server, another_vaf
 
 def test_the_product_package_imports_nothing_heavy():
     """`vaf.harness` holds VAF's web server next to modules an embedder's process may touch
-    (the live chat record), so importing the package and that module must not pull in the
-    server extra. MUTATION: `import fastapi` in vaf/harness/__init__.py - red."""
+    (the live chat record) and one the terminal command reads before it knows whether the server
+    extra is there (the test server for interface builders), so importing the package and these
+    must not pull in the server extra. MUTATION: `import fastapi` in vaf/harness/__init__.py - red."""
     result = _run_with_blocker(
         "import sys\n"
-        "import vaf.harness, vaf.harness.live_view\n"
+        "import vaf.harness, vaf.harness.live_view, vaf.harness.ui_try\n"
         "loaded = sorted(m for m in sys.modules\n"
         "                if m.split('.')[0] in ('fastapi', 'starlette', 'uvicorn'))\n"
         "print('LOADED=' + ','.join(loaded))\n",

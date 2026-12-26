@@ -604,7 +604,10 @@ key in `config=` or on disk are not used for the agent's turns: `Agent(config={"
   hazard. VAF's own suite still runs example 03, which drives `vaf prompt`, unchanged: a
   test-side stand-in for the `vaf` command (`tests/_scripted_vaf_cli.py`) runs the real
   command line with the CLI module's agent bound to a `ScriptedBackend`. That route exists
-  only in the test tree.
+  only in the test tree. The one command that runs on a script is `vaf server ui try <folder>`,
+  the test server for whoever builds a web page
+  ([BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md#ten-minute-start)): a separate process with a home
+  that is thrown away, which refuses to run in any other, so no installation answers from it.
 - A scripted agent never falls over to a configured provider, and a provider change in the
   configuration (`reload_api_backend`) leaves it scripted.
 - Lanes that build their own model backend from the configuration do not see it: image

@@ -275,7 +275,10 @@ def test_downloading_a_model_is_an_admin_decision():
     assert branch.index("manager.connection_is_admin(websocket)") < branch.index("elif not repo_id:")
 
     mgr = WebInterfaceManager()
-    user, admin = object(), object()
+
+    class _Socket:              # a bare object() takes no weak reference, a WebSocket does
+        pass
+    user, admin = _Socket(), _Socket()
     try:
         mgr.set_connection_user(user, TENANT, "alice", "user")
         mgr.set_connection_user(admin, TENANT, "bob", "admin")

@@ -18,6 +18,8 @@ import time
 import jwt
 import pytest
 
+import timing
+
 from test_tui_service_bridge import live_service  # noqa: F401
 from vaf.core.session import Message, existing_session_files
 
@@ -368,6 +370,184 @@ def test_a_log_line_can_carry_a_level(monkeypatch, tmp_path):
     startup_logger.log("API", "it runs")
     broke, runs = (tmp_path / "trace.txt").read_text(encoding="utf-8").splitlines()
     assert broke.endswith("] [API] [ERROR] it broke") and runs.endswith("] [API] it runs")
+
+
+# ── a connection that is closed keeps its account to the end ─────────────────────────
+
+class _Stall:
+    """The server's side of one connection takes nothing until `go`: its live frames and its
+    close wait. What a handler answers itself still arrives, so a test can read it."""
+
+    def __init__(self, client):
+        import asyncio
+        self.loop = client.manager._server_loop
+        self.go = asyncio.Event()
+        self.on = client.connection
+        self._send, self._close = self.on.send_text, self.on.close
+        self.on.close = self._waits(self._close)
+
+    def _waits(self, real):
+        async def later(*a, **kw):
+            await self.go.wait()
+            await real(*a, **kw)
+        return later
+
+    def run(self, work, wait=True):
+        import asyncio
+        future = asyncio.run_coroutine_threadsafe(work, self.loop)
+        return future.result(10) if wait else future
+
+    def end(self):
+        self.loop.call_soon_threadsafe(self.go.set)
+
+
+STORING = (("chat", {"content": "whose?"}), ("new_session", {}),
+           ("create_automation_note", {"content": "whose?"}))
+
+
+def _nobody_ran(service, chat, before):
+    """Whatever was queued or stored belongs to the account of the connection."""
+    from vaf.core.automation_planner import list_notes
+    from vaf.core.task_queue import TaskQueue
+    for task in TaskQueue().pending_for_session(chat):
+        assert (task.metadata.get("user_scope_id"), task.metadata.get("role")) == (
+            BOB, "user"), task.metadata
+    for path in set(service.store.storage_dir.glob("*.json")) - before:
+        made = service.store.load(path.stem)
+        assert made.metadata.get("user_scope_id") == BOB, made.metadata
+    owner = service.scopes["admin"]
+    for scope in (None, owner):
+        assert "whose?" not in str(list_notes(scope))
+
+
+def test_a_connection_closed_as_too_slow_gives_no_command(service):
+    """The chat is open, the connection stops reading, the chat goes on until the limit is
+    passed. No command is carried out from then on. MUTATIONS: take the identity away with the
+    connection, and take commands from a connection that is being closed; keep what waited - red."""
+    chat = service.chat("bob")
+    client = service.connect("bob")
+    before = set(service.store.storage_dir.glob("*.json"))
+    manager, stall = client.manager, _Stall(client)
+    replayed = []
+
+    async def _send(text):
+        kind = json.loads(text)["type"]
+        if replayed:
+            await stall.go.wait()
+        await stall._send(text)
+        if kind == "live_replay":       # one more event while it is on its way: it waits
+            replayed.append(kind)
+            await manager.broadcast_to_session(chat, {"type": "tool_update", "toolId": "first"})
+    client.connection.send_text = _send
+    assert [f["type"] for f in client.load(chat)] == ["history_update", "live_replay"]
+
+    view = manager._opening[client.connection]
+    async def _goes_on():
+        for number in range(30):
+            await manager.broadcast_to_session(chat, {
+                "type": "tool_update", "toolId": f"k{number}", "data": "x" * 400_000})
+    stall.run(_goes_on())
+    assert len(view.waiting) == 0, "what nobody gets any more is kept in memory"
+    assert manager.is_closing(client.connection) and client.connection not in manager.active_connections
+    assert manager.get_connection_user(client.connection) == BOB
+    for kind, fields in STORING:
+        client.sock.send(kind, **fields, **({"sessionId": chat} if kind == "chat" else {}))
+    timing.settle(0.5)              # nothing of it happens
+    _nobody_ran(service, chat, before)
+    stall.end()
+    _nobody_ran(service, chat, before)
+
+
+@pytest.mark.parametrize("why", ["revoked", "signed out", "a send that failed"])
+def test_whoever_ends_a_connection_shuts_it_out_before_it_is_closed(service, why):
+    """The close waits for a client that takes its time: no frame goes out and no command is
+    taken from the first moment on. MUTATION: shut it out after its close - red."""
+    chat = service.chat("bob")
+    client = service.connect("bob")
+    before = set(service.store.storage_dir.glob("*.json"))
+    manager, stall = client.manager, _Stall(client)
+    if why == "a send that failed":
+        async def _broken(_text):
+            raise RuntimeError("the line is down")
+        client.load(chat)
+        client.connection.send_text = _broken
+        stall.run(manager.broadcast_to_session(chat, {"type": "status_update", "status": "x"}))
+    else:
+        manager.set_connection_token(client.connection, "one token")
+        closing = manager.close_scope_connections(BOB) if why == "revoked" else (
+            manager.close_token_connections("one token"))
+        stall.run(closing, wait=False)
+        assert timing.wait_until(lambda: manager.is_closing(client.connection), 10)
+    assert manager.is_closing(client.connection) and client.connection not in manager.active_connections
+    for kind, fields in STORING:
+        client.sock.send(kind, **fields, **({"sessionId": chat} if kind == "chat" else {}))
+    timing.settle(0.5)              # nothing of it happens
+    from vaf.core.task_queue import TaskQueue
+    assert TaskQueue().pending_for_session(chat) == []
+    assert set(service.store.storage_dir.glob("*.json")) == before
+    stall.end()
+
+
+@pytest.mark.parametrize("kind, fields", STORING, ids=[kind for kind, _fields in STORING])
+def test_a_connection_that_lost_its_account_is_nobody(service, kind, fields):
+    """However it came about: the connection was opened for an account and has none now, so every
+    command is refused. MUTATION: do not ask before the command - red."""
+    chat = service.chat("bob")
+    client = service.connect("bob")
+    before = set(service.store.storage_dir.glob("*.json"))
+    for kept in (client.manager.connection_users, client.manager.connection_roles,
+                 client.manager.connection_usernames):
+        kept.pop(client.connection)
+    client.sock.send(kind, **fields, **({"sessionId": chat} if kind == "chat" else {}))
+    answer = client.until("error", "chat_queued", "session_list", f"{kind}_result")[-1]
+    assert answer == dict(DENIED, command=kind)
+    _nobody_ran(service, chat, before)
+    assert set(service.store.storage_dir.glob("*.json")) == before
+
+
+def test_an_account_that_goes_while_a_command_runs_is_not_the_owners(service, monkeypatch):
+    """The message reads its file, and the account is gone behind that. MUTATION: let the getters
+    answer None - red."""
+    from vaf.core.task_queue import TaskQueue
+    chat = service.chat("bob")
+    client = service.connect("bob")
+
+    async def _slow(*_a, **_k):
+        for kept in (client.manager.connection_users, client.manager.connection_roles):
+            kept.pop(client.connection, None)
+        return "the text of the file"
+    monkeypatch.setattr(service.server, "process_uploaded_files", _slow)
+    client.sock.send("chat", content="read", sessionId=chat, files=[
+        {"name": "a.txt", "mimeType": "text/plain", "data": "QQ=="}])
+    assert timing.wait_until(
+        lambda: client.connection not in client.manager.active_connections, 10)
+    assert TaskQueue().pending_for_session(chat) == []
+
+
+def test_a_connection_without_an_account_from_the_start_is_what_it_was(service):
+    """The trust in this machine is decided at the connect and stays as it is: such a connection
+    never had an account, and nothing is refused for that. MUTATION: refuse every connection
+    without an account - red."""
+    manager = service.server.manager
+
+    class _Socket:
+        pass
+    plain, blank = _Socket(), _Socket()
+    manager.set_connection_user(blank, "")
+    for ws in (plain, blank):
+        assert not manager.identity_lost(ws)
+        assert not manager.get_connection_user(ws) and manager.get_connection_user_role(ws) is None
+    manager.disconnect(blank)
+
+
+def test_a_frame_for_an_account_without_a_name_goes_to_nobody(service):
+    """MUTATION: compare the blank name with connections that have none - red."""
+    client = service.connect("bob")
+    client.manager.connection_users[client.connection] = " "
+    _Stall(client).run(client.manager.broadcast_to_user("  ", {"type": "app_room_changed"}))
+    client.manager.connection_users[client.connection] = BOB
+    client.sock.send("get_tools")
+    assert "app_room_changed" not in [f["type"] for f in client.until("tools_list")]
 
 
 # ── the chat the server opens itself ─────────────────────────────────────────────────

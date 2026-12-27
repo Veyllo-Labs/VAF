@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 import time
+import weakref
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -31,7 +32,7 @@ TERMINAL_SESSION_EVENTS = frozenset({"message_complete"})
 # server's loop, and one Stop can drop thousands of turns. A client that shows another chat
 # learns the state from `history_update.isActive` when it opens this one.
 CHAT_ONLY_EVENTS = frozenset({"turn_left_queue"})
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
@@ -112,6 +113,17 @@ def _resolve_log_dir():
     return get_app_log_dir()
 
 
+# What may wait behind the replay of one connection before it is closed as too slow.
+WAITING_ENTRIES, WAITING_BYTES = 2_400, 8 * 1024 * 1024
+
+
+class IdentityGone(WebSocketDisconnect):
+    """A connection that was opened for an account has none any more: it has ended."""
+
+    def __init__(self) -> None:
+        super().__init__(code=1008, reason="No account on this connection")
+
+
 class _Opening:
     """A chat on its way to one connection (`WebInterfaceManager.opening`), and what its replay
     brought from then on."""
@@ -119,7 +131,9 @@ class _Opening:
 
     def __init__(self, session_id: str, owner: Optional[str]) -> None:
         self.session_id, self.owner = session_id, owner
-        self.waiting = Waiting()        # the frames that go out behind the replay
+        # The frames that go out behind the replay. More room than the record has: they pile up
+        # while the history and the replay are still on their way through a slow line.
+        self.waiting = Waiting(WAITING_ENTRIES, WAITING_BYTES)
         # The newest event the replay can hold (`Recorded.number`); None until it is read.
         self.number: Optional[int] = None
         self.done = False               # nothing waits any more: live frames go out at once
@@ -200,6 +214,10 @@ class WebInterfaceManager:
         self.live_view = LiveViewLedger(owner_of=self._session_owner_scope)
         # The chat each connection opened last, from its history on (`opening`).
         self._opening: Dict[WebSocket, "_Opening"] = {}
+        # The connections nothing is taken from or sent to any more (`leave`), and every one
+        # that was opened for an account.
+        self._closing: "weakref.WeakSet" = weakref.WeakSet()
+        self._had_account: "weakref.WeakSet" = weakref.WeakSet()
         self._tasks: set = set()        # the running `_drain` and `_close` of slow connections
         try:
             from vaf.core.forget_secrets import add_listener as _add_forget_listener
@@ -279,21 +297,35 @@ class WebInterfaceManager:
             "data": self.latest_state
         }))
 
-    def disconnect(self, websocket: WebSocket):
-        """Remove a WebSocket connection and its session subscription."""
+    def leave(self, websocket: WebSocket) -> None:
+        """Nothing is sent to this connection any more and no command is taken from it
+        (`is_closing`), from now on. For everybody who closes a connection or finds it broken.
+        Its account, name and role stay until its endpoint has ended (`disconnect`): the command
+        loop can still be at work for it, and a command without an account reads as the machine
+        owner's."""
+        self._closing.add(websocket)
         if websocket in self.active_connections:
             self.active_connections.remove(websocket)
         if websocket in self.connection_sessions:
             del self.connection_sessions[websocket]
         self.connection_subscribed.pop(websocket, None)
+        self.connection_tokens.pop(websocket, None)     # it named what to close
         self._opening.pop(websocket, None)
+
+    def is_closing(self, websocket: WebSocket) -> bool:
+        return websocket in self._closing
+
+    def disconnect(self, websocket: WebSocket):
+        """Remove a WebSocket connection, its session subscription and its identity. Only for
+        its endpoint, when it ends; everybody else calls `leave`."""
+        self.leave(websocket)
+        self._closing.discard(websocket)
         if websocket in self.connection_users:
             del self.connection_users[websocket]
         if websocket in self.connection_usernames:
             del self.connection_usernames[websocket]
         if websocket in self.connection_roles:
             del self.connection_roles[websocket]
-        self.connection_tokens.pop(websocket, None)
 
     def set_connection_token(self, websocket: WebSocket, token_hash: str) -> None:
         """Remember which access token (its hash) opened this socket."""
@@ -304,25 +336,26 @@ class WebInterfaceManager:
         """Close every socket of one account. Returns how many were closed."""
         key = str(user_scope_id or "").strip()
         targets = [ws for ws, scope in list(self.connection_users.items())
-                   if key and str(scope or "").strip() == key]
+                   if key and str(scope or "").strip() == key and not self.is_closing(ws)]
+        await self._close_all(targets, "Account access changed")
+        return len(targets)
+
+    async def _close_all(self, targets: List[WebSocket], reason: str) -> None:
+        """Close these sockets. All of them are shut out first: closing one waits for its
+        client, which can take its time."""
+        for ws in targets:
+            self.leave(ws)
         for ws in targets:
             try:
-                await ws.close(code=4001, reason="Account access changed")
+                await ws.close(code=4001, reason=reason)
             except Exception:
                 pass
-            self.disconnect(ws)
-        return len(targets)
 
     async def close_token_connections(self, token_hash: str) -> int:
         """Close every socket opened with one access token. Returns how many were closed."""
         targets = [ws for ws, opened_with in list(self.connection_tokens.items())
-                   if token_hash and opened_with == token_hash]
-        for ws in targets:
-            try:
-                await ws.close(code=4001, reason="Signed out")
-            except Exception:
-                pass
-            self.disconnect(ws)
+                   if token_hash and opened_with == token_hash and not self.is_closing(ws)]
+        await self._close_all(targets, "Signed out")
         return len(targets)
 
     def close_session_connections(self, token_hash: str) -> None:
@@ -356,21 +389,36 @@ class WebInterfaceManager:
     def set_connection_user(self, websocket: WebSocket, user_id: str, username: Optional[str] = None, role: Optional[str] = None) -> None:
         """Store user id (and optionally username/role) for this connection (e.g. for RAG scope and User identity block)."""
         self.connection_users[websocket] = user_id
+        if user_id:
+            self._had_account.add(websocket)
         if username is not None:
             self.connection_usernames[websocket] = username
         if role is not None:
             self.connection_roles[websocket] = role
 
     def get_connection_user(self, websocket: WebSocket) -> Optional[str]:
-        """Get user id for this connection, or None."""
+        """Get user id for this connection, or None for one that never had one. Raises
+        `IdentityGone` for one that had an account and has none now: read as "no account", it
+        would count as the machine owner. The other two getters do the same."""
+        self._identity_there(websocket)
         return self.connection_users.get(websocket)
+
+    def identity_lost(self, websocket: WebSocket) -> bool:
+        """Whether this connection was opened for an account and has none any more."""
+        return websocket in self._had_account and not self.connection_users.get(websocket)
+
+    def _identity_there(self, websocket: WebSocket) -> None:
+        if self.identity_lost(websocket):
+            raise IdentityGone()
 
     def get_connection_username(self, websocket: WebSocket) -> Optional[str]:
         """Get username for this connection, or None."""
+        self._identity_there(websocket)
         return self.connection_usernames.get(websocket)
         
     def get_connection_user_role(self, websocket: WebSocket) -> Optional[str]:
         """Get user role for this connection, or None."""
+        self._identity_there(websocket)
         return self.connection_roles.get(websocket)
 
     def connection_is_admin(self, websocket: WebSocket) -> bool:
@@ -440,7 +488,7 @@ class WebInterfaceManager:
                     await websocket.send_text(json.dumps(message))
         except Exception as err:
             _diag_log(f"[SEND_FAIL] behind the replay of {view.session_id} err={err}")
-            self.disconnect(websocket)
+            self.leave(websocket)
 
     async def _close(self, websocket: WebSocket) -> None:
         try:
@@ -465,7 +513,10 @@ class WebInterfaceManager:
             # It takes less than the chat produces. It connects again and gets the chat as it is.
             _diag_log(f"[SLOW] {view.session_id}: connection closed, "
                       f"{len(view.waiting)} frames of {view.waiting.bytes} bytes waited")
-            self.disconnect(connection)
+            # Nobody gets them any more, and the sending task keeps the view until the client
+            # reads or goes away.
+            view.waiting = Waiting()
+            self.leave(connection)
             self._spawn(self._close(connection))
         return True
 
@@ -484,7 +535,7 @@ class WebInterfaceManager:
             except Exception as send_err:
                 # Log send failures so we can diagnose proxy relay issues
                 _diag_log(f"[SEND_FAIL] {lane} type={message.get('type')} err={send_err}")
-                self.disconnect(connection)
+                self.leave(connection)
         return sent
 
     # ═══════════════════════════════════════════════════════════════════════════
@@ -508,7 +559,7 @@ class WebInterfaceManager:
                 disconnected.append(connection)
         
         for conn in disconnected:
-            self.disconnect(conn)
+            self.leave(conn)
 
     async def broadcast_to_session(self, session_id: str, message: dict):
         """
@@ -621,9 +672,9 @@ class WebInterfaceManager:
         Broadcast a message only to clients authenticated as a specific user. `recorded`: what
         `record_live` said of an event of a chat, for a connection that opens that chat now.
         """
-        if not user_id:
+        target_id = str(user_id or "").strip()
+        if not target_id:
             return
-        target_id = str(user_id).strip()
         await self._send_to(
             [c for c in self.active_connections
              if str(self.connection_users.get(c) or "").strip() == target_id],

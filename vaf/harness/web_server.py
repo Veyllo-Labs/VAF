@@ -6420,6 +6420,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         while True:
             # Listen for client commands
             data_str = await _rx.next_frame()
+            if manager.is_closing(websocket):
+                # Closed as too slow, signed out or revoked: what still arrives is not taken.
+                raise WebSocketDisconnect(code=1008)
             tray_context.register_websocket_activity()
             try:
                 # The gate (vaf/harness/ws_protocol.py): a frame that is no JSON object, or whose
@@ -6434,7 +6437,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                 # rebind `data = resp.json()`, which is unaffected by this alias.)
                 data = cmd
                 type = cmd.get("type")
-                
+                if manager.identity_lost(websocket):
+                    # Never the machine owner by default, whatever the command does.
+                    await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
+                    continue
+
                 # --- SESSION MANAGEMENT ---
                 
                 if type == "get_sessions":
@@ -6884,7 +6891,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             continue
 
                         if type == "room_invite_candidates":
-                            _role = manager.connection_roles.get(websocket)
+                            _role = manager.get_connection_user_role(websocket)
                             await websocket.send_json(await _room_invite_candidates(
                                 room, user_scope_id,
                                 is_admin=is_admin_identity(_role, user_scope_id)))
@@ -8442,7 +8449,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     _sub_env = {}
                     if user_scope_id:
                         _sub_env["VAF_USER_SCOPE_ID"] = str(user_scope_id)
-                    _role = manager.connection_roles.get(websocket)
+                    _role = manager.get_connection_user_role(websocket)
                     if _role:
                         _sub_env["VAF_USER_ROLE"] = str(_role)
                     spawned = spawn_subagent(

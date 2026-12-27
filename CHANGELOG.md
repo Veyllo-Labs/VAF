@@ -1006,6 +1006,10 @@ For applications built on VAF's library:
 
 ### Security
 
+- A connection of the web interface belongs to its account until it has ended, and nothing is
+  carried out for it once it is being closed: after a sign-out, when an account is deactivated
+  or when the line breaks. This matters for a VAF with more than one account. Restart a running
+  VAF.
 - The steps of a run in the background are shown to no other account. A tool's name, input and
   result, and the note that a conversation was shortened, go only to the chat or room they belong
   to; a run without one, such as an automation, shows them on no VAF page. The note that a draft

@@ -686,7 +686,10 @@ def test_a_new_subscription_is_the_newest(monkeypatch):
     m = object.__new__(web_interface.WebInterfaceManager)
     m.initialized = False
     m.__init__()
-    first, second = object(), object()
+
+    class _Socket:              # a bare object() takes no weak reference, a WebSocket does
+        pass
+    first, second = _Socket(), _Socket()
     for sock, chat in ((first, "chat-1"), (second, "chat-2"), (first, "chat-3")):
         m.subscribe_to_session(sock, chat)
         m.set_connection_user(sock, ALICE)

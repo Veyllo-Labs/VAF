@@ -799,20 +799,20 @@ def test_a_slow_connection_does_not_hold_the_next_command(make):
 
 
 def test_a_connection_that_takes_too_little_is_closed(make):
-    """The frames that wait have the limits of the live record. Past them the connection is
-    closed, connects again and gets the chat as it is; nothing is left behind. MUTATION: no
-    limit - red."""
-    from vaf.harness.live_view import MAX_BYTES, MAX_ENTRIES, Waiting
+    """The frames that wait have limits. Past them the connection is closed, connects again and
+    gets the chat as it is; nothing is left behind. MUTATION: no limit - red."""
+    from vaf.harness.live_view import Waiting
+    from vaf.harness.web_interface import WAITING_BYTES, WAITING_ENTRIES
     world = make([Turn("a")])
     opened = world.open(stalls={1: 0, 2: 0})
     manager = world.server.manager
     view = manager._opening[opened]
     view.done = False                       # as if its replay were still on its way
-    for number in range(MAX_ENTRIES + 5):
+    for number in range(WAITING_ENTRIES + 5):
         world.publish({"type": "tool_update", "subType": "start", "toolId": f"k{number}",
                        "name": "n", "data": "x" * 100}, "t9")
         world.deliver()
-        assert view.waiting.bytes <= MAX_BYTES and len(view.waiting) <= MAX_ENTRIES + 1
+        assert view.waiting.bytes <= WAITING_BYTES and len(view.waiting) <= WAITING_ENTRIES + 1
     assert opened.closed == 1013 and opened not in manager.active_connections
     assert opened not in manager._opening
     # A console's lines and the pictures of a browser push each other out instead.

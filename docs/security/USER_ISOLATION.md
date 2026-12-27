@@ -74,6 +74,8 @@ All API route handlers read `request.state.user` to extract the authenticated us
 user_scope_id = manager.get_connection_user(websocket)
 ```
 
+The connection keeps that identity until its endpoint has ended: whoever closes it (a revocation, a sign-out, a slow or broken line) only shuts it out (`leave`), and no command is taken from it after that. A connection that was opened for an account and has none any more is not the same as one that never had an account: the getters raise `IdentityGone` and the command loop answers `access_denied`. The trust in this machine (an expired token of its own window) is decided at the handshake and gives the connection the local admin's account there.
+
 **Critical rule**: identity is never read from message content. No field of a chat payload is consulted for `user_scope_id`, so a client cannot present another user's scope - there is nothing to strip, because nothing client-sent is ever trusted as identity in the first place. This is the same rule the tool dispatcher applies to model output, where a tool's declared `identity_kwargs` are **assigned over** whatever the model produced rather than defaulted, and an identity key the tool does not declare (and does not list as its own parameter, in which case it is the model's argument and never the caller's identity) is **removed** from the call.
 
 The integrated HTTPS proxy relays WebSocket traffic to the backend with `max_size=None` so large `history_update` frames are not truncated; this loopback-proxy path is where the JWT-over-loopback identity handling lives. See [NETWORK_FEATURES.md](../setup/NETWORK_FEATURES.md) and [WEBUI_WEBSOCKET_FLOW.md](../web-ui/WEBUI_WEBSOCKET_FLOW.md) for the transport detail.

@@ -79,8 +79,10 @@ class UpdateSkillTool(BaseTool):
             emit_skill_security_event("skill_blocked", "update", sid, scan)
             return "error: skill blocked by safety scan.\n" + format_findings(scan)
 
-        # Preserve ownership + share list + created_by across the edit.
-        prior = skills_registry.get_skill_manifest_entry(sid) or {}
+        # Preserve ownership + share list + created_by across the edit. A manifest that cannot
+        # be read now ends the edit here: taken for "no entry", the skill would be shared with
+        # nobody and belong to nobody from then on.
+        prior = skills_registry.load_manifest(to_write=True)["skills"].get(sid) or {}
         skills_registry.save_skill_md(sid, content)
         skills_registry.register_skill(
             sid,

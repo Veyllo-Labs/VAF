@@ -30,6 +30,7 @@ MUTATIONS, each turns the named test red:
 - a plain read back in a store module -> test_no_store_file_is_read_past_the_helper.
 """
 import ast
+import asyncio
 import copy
 import json
 import re
@@ -563,6 +564,188 @@ def test_a_bundle_that_never_opens_goes_with_its_age(home, monkeypatch):
     old = time.time() - (handoff_bundle._RETENTION_DAYS + 1) * 86400
     os.utime(broken, (old, old))
     assert cleanup() == 1 and not broken.exists() and path.exists()
+
+
+def _refused_at_first(monkeypatch, *targets):
+    """The first read of the targets is refused for good, every later one works."""
+    real, left = secure_store.read_past_a_writer, {Path(t) for t in targets}
+
+    def read(path, *args):
+        if Path(path) in left:
+            left.discard(Path(path))
+            raise PermissionError(13, "Access is denied")
+        return real(path, *args)
+
+    monkeypatch.setattr(secure_store, "read_past_a_writer", read)
+
+
+def test_an_edit_does_not_unshare_a_skill(home, monkeypatch):
+    """The entry read before the file is written is refused, the one read after it is not.
+    MUTATION: read `prior` with `get_skill_manifest_entry` in `update_skill` - red."""
+    from vaf.core import skills_registry
+    from vaf.tools.update_skill import UpdateSkillTool
+    source = skills_registry.save_skill_md("mine", "old")
+    skills_registry.register_skill("mine", created_by="alice", shared_with=["*"],
+                                   owner_scope_id=SCOPE)
+    before = skills_registry._manifest_path().read_bytes()
+    monkeypatch.setattr(skills_registry, "can_user_edit_skill", lambda *_a: True)
+    _refused_at_first(monkeypatch, skills_registry._manifest_path())
+    with pytest.raises(PermissionError):
+        UpdateSkillTool().run(skill_id="mine", name="Mine", description="d", body="Do it.",
+                              user_scope_id=SCOPE, username="alice")
+    assert skills_registry._manifest_path().read_bytes() == before
+    assert source.read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.parametrize("lane", [mail_sign_ins, cloud_sign_ins], ids=["mail", "cloud"])
+def test_the_end_of_a_sign_in_ends_no_other(home, monkeypatch, lane):
+    """The callback takes its own state out and writes the rest back. MUTATION: load without
+    `to_write` in `exchange_code_for_tokens` - red."""
+    from vaf.cloud import oauth_cloud
+    from vaf.core import oauth_pkce
+    path = lane(home)[0]
+    before = path.read_bytes()
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    windows_file_semantics.refuse_reads(monkeypatch, path)
+    module, provider = ((oauth_pkce, "gmail") if lane is mail_sign_ins
+                        else (oauth_cloud, "google_drive"))
+    with pytest.raises(PermissionError):
+        module.exchange_code_for_tokens(provider, "code", "two", "http://127.0.0.1/cb")
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+
+
+def test_a_training_does_not_start_over_beside_an_unreadable_record(home, monkeypatch):
+    """What a tool taught at run time cannot be learned again. MUTATION: load without `to_write`
+    in `train_tool` - red."""
+    from vaf.whare_wananga import runner
+    path = tool_knowledge(home)[0]
+    before = path.read_bytes()
+
+    def asked(*_a, **_k):
+        raise RuntimeError("the training began")
+
+    tool = SimpleNamespace(name="read_file", description="", parameters={}, query_llm=asked,
+                           side_effect_class="none")
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    windows_file_semantics.refuse_reads(monkeypatch, path)
+    with pytest.raises(PermissionError):
+        runner.train_tool(SimpleNamespace(tools={"read_file": tool}), "read_file")
+    monkeypatch.undo()
+    assert path.read_bytes() == before
+
+
+def test_a_refused_save_is_answered_on_both_lanes(home, monkeypatch):
+    """The web page and any other interface hear that nothing was saved, and why, and the socket
+    stays open for the next save. MUTATION: call `Config.save` without the handler, on either
+    lane - red."""
+    import jwt
+    from fastapi import HTTPException
+    from starlette.testclient import TestClient
+
+    import vaf.auth.crypto as crypto
+    from server_app import shared_app
+    from vaf.api import config_routes
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    user = {"user_scope_id": SCOPE, "username": "alice", "role": "admin"}
+    token = jwt.encode({"sub": "7", **user}, "s" * 32, algorithm="HS256")
+    real, refuse = Config.save, [True]
+
+    def save(config):
+        if refuse:
+            raise PermissionError("config.json could not be read")
+        return real(config)
+
+    monkeypatch.setattr(Config, "save", save)
+    request = SimpleNamespace(state=SimpleNamespace(user=user))
+    with pytest.raises(HTTPException) as answer:
+        asyncio.run(config_routes.patch_config({"speech_language": "de-DE"}, request, user))
+    assert (answer.value.status_code, answer.value.detail) == (
+        503, "Settings not saved: config.json could not be read")
+
+    def saved(ws):
+        frames = []
+
+        def pump():
+            while not frames:
+                frame = ws.receive_json()
+                if frame.get("type") == "config_saved":
+                    frames.append(frame)
+
+        ws.send_text(json.dumps({"type": "save_config", "config": {"speech_language": "de-DE"}}))
+        reader = threading.Thread(target=pump, daemon=True)     # a socket that ended answers nothing
+        reader.start()
+        reader.join(10)
+        assert frames, "no config_saved"
+        return frames[0]
+
+    with TestClient(shared_app(), client=("127.0.0.1", 40000)).websocket_connect(
+            f"/ws?token={token}") as ws:
+        frame = saved(ws)
+        assert (frame["status"], frame["error"], frame["requires_refresh"]) == (
+            "error", "Settings not saved: config.json could not be read", False)
+        refuse.clear()
+        assert saved(ws)["status"] == "success"
+
+
+def test_the_page_says_that_the_settings_were_not_saved():
+    """And puts the stored ones back in place of the change it already shows. MUTATION: drop the
+    alert or the `get_config` from page.tsx's `config_saved` - red."""
+    page = (REPO / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    start = page.index("data.type === 'config_saved'")
+    handler = page[start:page.index("data.type === 'models_list'", start)]
+    assert "type: 'get_config'" in handler[:handler.index("data.status === 'error'")]
+    assert "alert(tMain('settingsSaveFailed'))" in handler
+
+
+def test_a_refused_word_list_is_joined_by_the_timer(home, monkeypatch):
+    """Refused at the load, a credential forgotten, readable again, then the debounced write on
+    its own thread: it ends, the file holds what it held and what was learned, without the
+    credential. MUTATIONS: read or join with `_write_lock` held; let the join write; strike
+    nothing from what the file held - red."""
+    from vaf.cli.autosuggest import SmartAutoSuggest
+    path = suggestions(home)[0]
+    path.write_text(json.dumps({"good": {"morning": 1}, "password": {"hunter22": 1}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(SmartAutoSuggest, "SAVE_DEBOUNCE_SECONDS", 0.2)
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    session = SmartAutoSuggest(path)
+    session.forget(["hunter22"])
+    session.learn("something else")
+    timer = session._save_timer
+    refused.clear()
+    timer.join(20)
+    assert not timer.is_alive(), "the write waits for itself"
+    stored = json.loads(path.read_bytes())
+    assert (stored.get("good"), stored.get("something")) == ({"morning": 1}, {"else": 1})
+    assert "hunter22" not in json.dumps(stored) and session._file_is_whole
+    assert not session._write_lock.locked()
+
+
+def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
+    """Typing takes that lock, and a file may answer late. MUTATION: read in
+    `_file_is_whole_now` with `_save_lock` held - red."""
+    from vaf.cli.autosuggest import SmartAutoSuggest
+    path = suggestions(home)[0]
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    session = SmartAutoSuggest(path)
+    refused.clear()
+    real, free = data_files.read_json, []
+
+    def read(*args, **kwargs):
+        def ask():
+            if session._save_lock.acquire(timeout=5):
+                session._save_lock.release()
+                free.append(True)
+        asking = threading.Thread(target=ask)
+        asking.start()
+        asking.join(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(data_files, "read_json", read)
+    session.flush()
+    assert free == [True] and session._file_is_whole
 
 
 def test_learned_words_are_added_once_the_file_reads_again(home, monkeypatch):

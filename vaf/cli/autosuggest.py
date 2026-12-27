@@ -100,24 +100,29 @@ class SmartAutoSuggest(AutoSuggest):
         # forget would otherwise end after the forget's own and put the value back into the file.
         self._write_lock = threading.Lock()
         self._save_timer = None
-        self._forget_in_file: list = []     # values forgotten while the file was unreadable
+        # Parts of values forgotten while the file could not be read (`_file_is_whole_now`).
+        self._forget_in_file: Set[str] = set()
         self._load_learned()
     
     def _load_learned(self):
-        """Load learned phrases from file (a plaintext file from before encryption still opens)."""
-        self._file_is_whole = True
+        """Load learned phrases from file. When the file is there but cannot be read now, what
+        this process learns is not written over it (`_file_is_whole_now`)."""
+        stored = self._stored_phrases()
+        self._file_is_whole = stored is not None
+        self.learned_phrases = stored or {}
+
+    def _stored_phrases(self) -> Optional[Dict[str, Counter]]:
+        """What the file holds (a plaintext file from before encryption still opens); None when
+        it is there but not readable now: in use by another program, or its key is not here."""
         try:
             from vaf.core import data_files
             data = data_files.read_json(self.history_file, default={}) or {}
-            self.learned_phrases = {k: Counter(v) for k, v in data.items()}
+            return {k: Counter(v) for k, v in data.items()}
         except (OSError, ValueError):
-            # There but not readable now (in use, or its key is not here): what this process
-            # learns is not written over it. The next write reads it again and adds to it.
-            self._file_is_whole = False
-            self.learned_phrases = {}
+            return None
         except Exception:
-            self.learned_phrases = {}
-    
+            return {}
+
     # The learned corpus grows without bound (measured on a real install:
     # 2.5 MB / 48k prefixes), and writing it costs ~140 ms. `learn()` used to
     # do that SYNCHRONOUSLY on every submitted line - in the classic prompt,
@@ -148,18 +153,22 @@ class SmartAutoSuggest(AutoSuggest):
     def _file_is_whole_now(self) -> bool:
         """Whether the corpus may be written. After a load that was refused, the file is read
         again: what it holds and what was learned since are put together, and what was
-        forgotten since goes out of both."""
+        forgotten since goes out of both. Read before `_save_lock` is taken, which is never
+        held while a file is read, and never called with `_write_lock` held."""
         if self._file_is_whole:
             return True
+        stored = self._stored_phrases()
+        if stored is None:
+            return False
         with self._save_lock:
-            learned = self.learned_phrases
-            self._load_learned()
-            for prefix, words in learned.items():
-                self.learned_phrases.setdefault(prefix, Counter()).update(words)
-            if self._file_is_whole and self._forget_in_file:
-                values, self._forget_in_file = self._forget_in_file, []
-                self.forget(values)
-        return self._file_is_whole
+            if not self._file_is_whole:         # else another thread has put them together
+                for prefix, words in self.learned_phrases.items():
+                    stored.setdefault(prefix, Counter()).update(words)
+                self.learned_phrases = stored
+                self._strike(self._forget_in_file)
+                self._forget_in_file = set()
+                self._file_is_whole = True
+        return True
 
     def _write_learned(self):
         if not self._file_is_whole_now():
@@ -203,25 +212,31 @@ class SmartAutoSuggest(AutoSuggest):
         parts = _parts_to_forget(values)
         if not parts:
             return False
-        if not self._file_is_whole_now():
-            self._forget_in_file.extend(parts)
+        with self._save_lock:
+            in_file = not self._file_is_whole   # not read yet: struck out when it is
+            if in_file:
+                self._forget_in_file |= parts
+            dropped = self._strike(parts)
+        if dropped or in_file:
+            self.flush()
+        return dropped
 
+    def _strike(self, parts: Set[str]) -> bool:
+        """Take every word that carries one of `parts` out of the corpus, with `_save_lock`
+        held. Writes nothing. True when something was dropped."""
         def carries(text: str) -> bool:
             return any(part in text for part in parts)
 
         dropped = False
-        with self._save_lock:
-            for prefix in list(self.learned_phrases):
-                if carries(prefix):
-                    del self.learned_phrases[prefix]
-                    dropped = True
-                    continue
-                nexts = self.learned_phrases[prefix]
-                for word in [w for w in nexts if carries(w)]:
-                    del nexts[word]
-                    dropped = True
-        if dropped:
-            self.flush()
+        for prefix in list(self.learned_phrases):
+            if carries(prefix):
+                del self.learned_phrases[prefix]
+                dropped = True
+                continue
+            nexts = self.learned_phrases[prefix]
+            for word in [w for w in nexts if carries(w)]:
+                del nexts[word]
+                dropped = True
         return dropped
 
     def suggest(self, text: str) -> Optional[str]:

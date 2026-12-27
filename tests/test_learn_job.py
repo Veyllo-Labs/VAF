@@ -227,6 +227,24 @@ def test_resume_skips_done_batches_and_cuts_orphans(pdf, rig):
     assert len(rig) == 8
 
 
+def test_a_ledger_that_cannot_be_read_now_does_not_start_the_document_over(pdf, rig, monkeypatch):
+    """Half learned, then the ledger is in use by another program: the run fails and says so,
+    and the finished batches stay. MUTATION: `LearnLedger.load` without `to_write` in the job -
+    red (learned again from the first page)."""
+    import windows_file_semantics
+    first = _learn_batches(_spec(pdf), generate_fn=lambda p: "x", user_scope_id=None,
+                           session_id="s1", max_batches=1)
+    assert first.batches_done == 1
+    path = LearnLedger.path_for("doc-book", "")
+    before, learned = path.read_bytes(), len(rig)
+    with monkeypatch.context() as held:
+        windows_file_semantics.refuse_reads(held, path)
+        out = _learn_batches(_spec(pdf), generate_fn=lambda p: "x", user_scope_id=None,
+                             session_id="s1", max_batches=1)
+    assert out.status == "failed" and out.error
+    assert path.read_bytes() == before and len(rig) == learned
+
+
 def test_changed_source_is_refused_by_checksum(pdf, rig):
     led = LearnLedger(doc_tag="doc-book", source_path=str(pdf),
                       content_sha256="not-the-real-sha", user_scope_id="",

@@ -1122,9 +1122,9 @@ class Config:
         it always was."""
         if config is not None and cls.UNREAD_KEY in config:
             raise PermissionError(
-                "Settings not saved: config.json could not be read when they were loaded, so "
-                "they are only the defaults. Load them again (reload the page, start the "
-                "command again) and repeat the change.")
+                "config.json could not be read when these settings were loaded, so they are "
+                "only the defaults. Load them again (reload the page, start the command again) "
+                "and repeat the change.")
         if cls.CONFIG_FILE.exists():
             try:
                 cls._read_config_file(last_good=False)

@@ -533,7 +533,14 @@ async def patch_config(
     from vaf.core.api_keys import absorb_config_keys
     merged = Config.merge_preserving_nonempty_sensitive(
         current, absorb_config_keys(body, is_admin=is_admin))
-    Config.save(merged)
+    try:
+        Config.save(merged)
+    except OSError as e:
+        # config.json cannot be read or written now, or could not when these were loaded.
+        from vaf import describe_error
+        logger.warning("Settings not saved: %s", e)
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail=f"Settings not saved: {describe_error(e)}") from e
     _note_discord_admin_change(current, merged, _user)
     # Through the same funnel as GET, never raw: `merged` carries everything the file
     # holds - estate API keys, the KEK, other users' connection configs - and this

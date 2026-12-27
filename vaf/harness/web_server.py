@@ -7431,7 +7431,19 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             })
                             continue
                         merged = Config.merge_preserving_nonempty_sensitive(existing, absorbed)
-                        Config.save(merged)
+                        try:
+                            Config.save(merged)
+                        except OSError as e:
+                            # config.json cannot be read or written now: answered as above.
+                            log("WebServer", f"Config save refused: {e}")
+                            await websocket.send_json({
+                                "type": "config_saved",
+                                "status": "error",
+                                "error": f"Settings not saved: {describe_error(e)}",
+                                "code": "failed",
+                                "requires_refresh": False,
+                            })
+                            continue
                         provider_changed = existing.get("provider") != merged.get("provider")
 
                         # Prefetch the dedicated voice GGUF when the user (admin) picks the

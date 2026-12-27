@@ -93,7 +93,12 @@ class SmartAutoSuggest(AutoSuggest):
         """
         self.learned_phrases: Dict[str, Counter] = {}
         self.history_file = history_file or (Path.home() / ".vaf" / "autosuggest.json")
+        # Held while the corpus changes or is copied, for milliseconds: `learn` takes a bounded
+        # text. Never while a file is read or written.
         self._save_lock = threading.RLock()
+        # One write at a time, its copy taken inside: a write that copied the corpus before a
+        # forget would otherwise end after the forget's own and put the value back into the file.
+        self._write_lock = threading.Lock()
         self._save_timer = None
         self._load_learned()
     
@@ -135,49 +140,42 @@ class SmartAutoSuggest(AutoSuggest):
 
     def _write_learned(self):
         try:
-            with self._save_lock:
-                data = {k: dict(v) for k, v in self.learned_phrases.items()}
-                self._save_timer = None
-            # Atomic (never a half-written corpus), encrypted, owner-only.
-            from vaf.core import data_files
-            data_files.write_json_atomic(self.history_file, data)
+            with self._write_lock:
+                with self._save_lock:
+                    data = {k: dict(v) for k, v in self.learned_phrases.items()}
+                    self._save_timer = None
+                # Atomic (never a half-written corpus), encrypted, owner-only.
+                from vaf.core import data_files
+                data_files.write_json_atomic(self.history_file, data)
         except Exception:
             pass
     
     def learn(self, text: str):
         """Learn from user input to improve suggestions."""
-        if not text or len(text) < 3:
-            return
-        
-        # Tokenize and learn word sequences
-        words = text.lower().split()
-        
-        for i in range(len(words) - 1):
-            prefix = words[i]
-            next_word = words[i + 1]
-            
-            if prefix not in self.learned_phrases:
-                self.learned_phrases[prefix] = Counter()
-            
-            self.learned_phrases[prefix][next_word] += 1
-        
+        words = _words_to_learn(text)
+        if words:
+            with self._save_lock:
+                self._add(words)
+
+    def _add(self, words: List[Optional[str]]):
+        """Count the word sequences of one text, with `_save_lock` held. None is a word that was
+        forgotten: nothing is learned across it."""
+        for prefix, next_word in zip(words, words[1:]):
+            if prefix is not None and next_word is not None:
+                self.learned_phrases.setdefault(prefix, Counter())[next_word] += 1
+
         # Also learn 2-word prefixes
-        for i in range(len(words) - 2):
-            prefix = f"{words[i]} {words[i+1]}"
-            next_word = words[i + 2]
-            
-            if prefix not in self.learned_phrases:
-                self.learned_phrases[prefix] = Counter()
-            
-            self.learned_phrases[prefix][next_word] += 1
-        
+        for first, second, next_word in zip(words, words[1:], words[2:]):
+            if first is not None and second is not None and next_word is not None:
+                self.learned_phrases.setdefault(f"{first} {second}", Counter())[next_word] += 1
+
         self._save_learned()
     
     def forget(self, values) -> bool:
         """Drop every learned word that carries one of `values` (a credential the person handed
         over in the chat, vaf/core/forget_secrets.py) - as a prefix, inside a two-word prefix,
         or as a suggested next word. True when something was dropped."""
-        parts = {w for v in values for w in str(v or "").lower().split() if len(w) >= 4}
+        parts = _parts_to_forget(values)
         if not parts:
             return False
 
@@ -354,8 +352,79 @@ class CombinedAutoSuggest(AutoSuggest):
 # USAGE EXAMPLE
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# A text is learned up to here. What somebody types is far shorter; a pasted file of 20 MB kept
+# the web server's one worker, and with it every other account's suggestions, busy for 7 s.
+LEARN_CHARS = 20_000
+
+
+def _words_to_learn(text: str) -> List[Optional[str]]:
+    """The words of a text, whole ones only: half a credential would not be found again when the
+    credential is forgotten."""
+    if not text or len(text) < 3:
+        return []
+    if len(text) > LEARN_CHARS:
+        end = LEARN_CHARS
+        while end and not text[end].isspace():
+            end -= 1
+        text = text[:end]
+    return text.lower().split()
+
+
+def _parts_to_forget(values) -> Set[str]:
+    return {w for v in values for w in str(v or "").lower().split() if len(w) >= 4}
+
+
 _per_account: Dict[str, SmartAutoSuggest] = {}
 _per_account_lock = threading.Lock()
+# One lock per corpus while it is read from its file, so that nobody waits for another account's.
+_loading: Dict[str, threading.Lock] = {}
+
+
+class TypedLine:
+    """A sent message on its way into its account's corpus.
+
+    Made when the message arrives and learned later, on a worker, which can be busy for as long as
+    a file takes to read. A credential in the message may be forgotten before that, so the forget
+    reaches in here (`_forget_listener`) and strikes the value out of what is still waiting:
+    nothing forgotten can be learned afterwards, and nothing has to remember what was forgotten.
+    The words leave this object under the corpus lock, so a forget finds them either here or in
+    the corpus."""
+
+    _waiting: "Set[TypedLine]" = set()
+    _guard = threading.Lock()
+
+    def __init__(self, user_scope_id: Optional[str], text: str):
+        self._scope = user_scope_id
+        self._key = str(autosuggest_file(user_scope_id) or "")
+        self._words = _words_to_learn(text) if self._key else []
+        if self._words:
+            with TypedLine._guard:
+                TypedLine._waiting.add(self)
+
+    def _take(self) -> List[Optional[str]]:
+        with TypedLine._guard:
+            TypedLine._waiting.discard(self)
+            words, self._words = self._words, []
+        return words
+
+    def learn(self) -> None:
+        try:
+            suggester = autosuggest_for(self._scope) if self._words else None
+            if suggester is not None:
+                with suggester._save_lock:
+                    suggester._add(self._take())
+        finally:
+            self._take()
+
+    @classmethod
+    def strike(cls, user_scope_id: Optional[str], values) -> None:
+        """Take what carries one of `values` out of the account's waiting messages."""
+        key, parts = str(autosuggest_file(user_scope_id) or ""), _parts_to_forget(values)
+        with cls._guard:
+            for line in cls._waiting:
+                if line._key == key and parts:
+                    line._words = [None if w is None or any(p in w for p in parts) else w
+                                   for w in line._words]
 
 
 def autosuggest_file(user_scope_id: Optional[str]) -> Optional[Path]:
@@ -387,6 +456,11 @@ def autosuggest_for(user_scope_id: Optional[str]) -> Optional[SmartAutoSuggest]:
     key = str(path)
     with _per_account_lock:
         found = _per_account.get(key)
+        loading = _loading.setdefault(key, threading.Lock())
+    if found is not None:
+        return found
+    with loading:
+        found = _per_account.get(key)
         if found is None:
             found = _per_account[key] = SmartAutoSuggest(path)
         return found
@@ -397,7 +471,9 @@ def _forget_listener(env=None, user_scope_id=None, transcript_scrubbed=False, **
     if transcript_scrubbed or not env:
         return
     from vaf.core.config import get_local_admin_scope_id
-    suggester = autosuggest_for(user_scope_id or get_local_admin_scope_id())
+    scope = user_scope_id or get_local_admin_scope_id()
+    TypedLine.strike(scope, env.values())  # first: what is learned meanwhile is in the corpus then
+    suggester = autosuggest_for(scope)
     if suggester is not None:
         suggester.forget(env.values())
 

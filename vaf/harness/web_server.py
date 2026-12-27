@@ -30,7 +30,7 @@ from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command,
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
                               default_session_id)
-from vaf.cli.autosuggest import autosuggest_for
+from vaf.cli.autosuggest import TypedLine, autosuggest_for
 import json
 from vaf.core.config import Config, is_admin_identity
 from vaf.core import inference_profile as _inference_profile
@@ -5557,12 +5557,18 @@ def _emit_sec_ws(detail: str, ip: str = "") -> None:
 # Word suggestions for the chat's message box. Nothing waits for one: every message of every
 # connection arrives on the event loop, so a lookup there, or the first read of an account's
 # corpus (110 to 130 ms at 50,000 learned prefixes), held up streamed answers and everybody
-# else. Looking up and learning run on this one daemon worker; a lookup that hangs holds up later
-# suggestions only. What is left: parsing such a corpus holds the interpreter for 40 ms, once per
-# account and process.
+# else. Looking up and learning run on this one daemon worker, for every account: a lookup or a
+# read that hangs holds up later suggestions and what is learned after it, and nothing else. A
+# message waiting to be learned gives up a credential that is forgotten meanwhile (`TypedLine`).
+# What is left: parsing such a corpus holds the interpreter for 40 ms, once per account and
+# process.
 _AUTOSUGGEST_POOL = None
 # An answer later than this helps nobody: the person has typed on.
 AUTOSUGGEST_BUDGET_S = 1.0
+# The suggestion follows from the end of the text. An ask longer than the second limit gets no
+# answer: the answer carries the text back, and building it is work for the event loop.
+AUTOSUGGEST_TAIL_CHARS = 1_000
+AUTOSUGGEST_MAX_CHARS = 100_000
 
 
 def _autosuggest_pool():
@@ -5573,22 +5579,13 @@ def _autosuggest_pool():
     return _AUTOSUGGEST_POOL
 
 
-def _learn_typed(user_scope_id, content) -> None:
-    """Worker thread: a sent message goes into the words of the account that typed it. A
-    credential in it is forgotten again when the agent stores it (vaf/core/forget_secrets.py),
-    a model's answer later than this: the worker is only ever behind by lookups of milliseconds."""
-    suggester = autosuggest_for(user_scope_id)
-    if suggester is not None:
-        suggester.learn(content)
-
-
 async def _answer_autosuggest(websocket, user_scope_id, text) -> None:
     """Answer one `get_autosuggest`, from what THIS account typed, never from another's words.
     The answer names its text, so a client drops it when the box holds another one by then. Too
     late, failed or no corpus: no answer."""
     def look_up():
         suggester = autosuggest_for(user_scope_id)
-        return None if suggester is None else (suggester.suggest(text),)
+        return None if suggester is None else (suggester.suggest(text[-AUTOSUGGEST_TAIL_CHARS:]),)
 
     try:
         found = await asyncio.wait_for(
@@ -5606,7 +5603,7 @@ def _ask_autosuggest(previous, websocket, user_scope_id, text):
     about a text that is gone. Returns at once with the task to pass in next time."""
     if previous is not None:
         previous.cancel()
-    if not text or not isinstance(text, str):
+    if not isinstance(text, str) or not 0 < len(text) <= AUTOSUGGEST_MAX_CHARS:
         return None
     return asyncio.create_task(_answer_autosuggest(websocket, user_scope_id, text))
 
@@ -7642,9 +7639,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     if content or files:
                         tray_context.register_activity()
                         # Learn from user input, into this account's own corpus
-                        if content:
-                            _autosuggest_pool().submit(
-                                _learn_typed, manager.get_connection_user(websocket), content)
+                        if typed_content:
+                            _autosuggest_pool().submit(TypedLine(
+                                manager.get_connection_user(websocket), typed_content).learn)
 
                         # Separate image files from document/text files
                         image_files = [f for f in files if (f.get("mimeType") or "").startswith("image/")]

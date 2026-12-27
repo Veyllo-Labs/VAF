@@ -156,7 +156,7 @@ def test_the_receive_loop_awaits_no_lookup():
     assert "await" not in body
     used = {n.func.id for n in ast.walk(endpoint) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     assert "autosuggest_for" not in used, "the receive loop loads or reads a corpus itself"
-    assert "_autosuggest_pool().submit(_learn_typed, manager.get_connection_user(websocket), content)" \
+    assert "_autosuggest_pool().submit(TypedLine(manager.get_connection_user(websocket), typed_content).learn)" \
         in ast.unparse(endpoint)
 
 
@@ -168,14 +168,38 @@ def test_the_socket_answers_and_goes_on(server_world, monkeypatch):  # noqa: F81
     monkeypatch.setattr(server_world, "autosuggest_for",
                         lambda scope: _Suggester(lambda text: held.wait(20) and 0))
     with _connect(server_world, BOB, "bob") as socket:
-        for text in ("ha", "hallo"):
+        for text in ("ha", " hallo"):
             _send(socket, {"type": "get_autosuggest", "text": text})
         _send(socket, {"type": "get_sessions"})
         before = [f["type"] for f in _until(socket, "session_list")]
         held.set()
         answer = _until(socket, "autosuggest_result")[-1]
     assert "autosuggest_result" not in before
-    assert answer == {"type": "autosuggest_result", "text": "hallo", "suggestion": "ollah"}
+    # The text comes back as it was asked, blanks included: the page compares it with its own.
+    assert answer == {"type": "autosuggest_result", "text": " hallo", "suggestion": "ollah "}
+
+
+def test_only_the_end_of_a_long_ask_is_looked_up(monkeypatch):
+    """MUTATION: look the whole text up, or answer an ask of any size - red."""
+    seen = []
+
+    class Seen(_Suggester):
+        def suggest(self, text):
+            seen.append(text)
+            return "x"
+
+    monkeypatch.setattr(ws, "autosuggest_for", lambda scope: Seen())
+    socket = _Socket()
+
+    async def asks():
+        long = "wort " * 1000 + "ende"
+        await ws._ask_autosuggest(None, socket, "alice", long)
+        assert ws._ask_autosuggest(None, socket, "alice", "a" * (ws.AUTOSUGGEST_MAX_CHARS + 1)) is None
+        return long
+
+    long = asyncio.run(asks())
+    assert [len(text) for text in seen] == [ws.AUTOSUGGEST_TAIL_CHARS] and seen[0].endswith(" ende")
+    assert [f["text"] for f in socket.sent] == [long], "an older client compares it with the whole text"
 
 
 def test_suggest_survives_a_concurrent_learn(tmp_path):

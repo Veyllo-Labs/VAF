@@ -520,13 +520,10 @@ def test_the_server_keeps_the_typed_line(server_world, _fresh_queue, monkeypatch
     import vaf.core.last_interaction as last
     learned, previews = [], []
 
-    class _Suggester:
-        def learn(self, text):
-            learned.append(text)
-
-        def __getattr__(self, name):
-            return lambda *a, **k: None
-    monkeypatch.setattr(server_world, "autosuggest_for", lambda *a, **k: _Suggester())
+    class _Line:
+        def __init__(self, scope, text):
+            self.learn = lambda: learned.append(text)
+    monkeypatch.setattr(server_world, "TypedLine", _Line)
     monkeypatch.setattr(last, "update_last_interaction",
                         lambda **kw: previews.append(kw.get("preview")))
     typed = "see @a.txt"

@@ -75,5 +75,5 @@ def test_the_web_server_asks_the_connections_account():
     # the two functions behind them look its corpus up by exactly that.
     asked = re.sub(r"\s+", " ", src)
     assert "_ask_autosuggest( autosuggest_task, websocket, manager.get_connection_user(websocket)," in asked
-    assert "submit( _learn_typed, manager.get_connection_user(websocket), content)" in asked
-    assert src.count("autosuggest_for(") == src.count("autosuggest_for(user_scope_id)") == 2
+    assert "submit(TypedLine( manager.get_connection_user(websocket), typed_content).learn)" in asked
+    assert src.count("autosuggest_for(") == src.count("autosuggest_for(user_scope_id)") == 1

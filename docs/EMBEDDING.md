@@ -1150,8 +1150,8 @@ vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
   timeout=60))` (the gate still passes the routing keywords, it reads the signature).
 - **One open question per chat.** While a chat has an unanswered question, a second one
   for the same chat (your application asking from two threads at once) is answered
-  "cancel" at once; it opens nothing and no listener hears of it, and the first one
-  stays open. VAF's own chat lane asks one call at a time, so it never meets this rule.
+  "cancel" at once; it opens nothing and no listener hears of it (a warning in the log
+  names the tool and the chat), and the first one stays open. VAF's own chat lane asks one call at a time, so it never meets this rule.
   Each waiter holds its own question: a later question can neither take its answer nor
   give it a second one. A question never outlives its waiter: however the wait ends (an
   exception raised through a listener included), an unanswered question is answered
@@ -1175,8 +1175,10 @@ vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
   hears a question opened before it hears it answered, also when the answer comes while
   the listeners are still being told (a replay answered at once, or a listener that
   answers itself): the answer is accepted at once, and its notice follows from the asking
-  thread once every listener heard the question. They run on the thread that opened or
-  answered, outside the store's lock; an exception is swallowed.
+  thread once every listener heard the question. That order holds within one question: the
+  chat's next question may be heard before the notice of the previous answer, so match
+  notices by `gate_id` and close only the dialog a notice names. They run on the thread
+  that opened or answered, outside the store's lock; an exception is swallowed.
 
 **Who is asked, and who never is.** The agent's own responder first; without one, an
 agent bound to a saved conversation that is not `VAF_NONINTERACTIVE` uses the store

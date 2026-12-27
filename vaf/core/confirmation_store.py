@@ -39,6 +39,10 @@ The rules, each one a defect it closes:
   listeners are still hearing that it was asked. The answer is accepted at once, and its
   notice is held back and sent by the asking thread once every listener heard the question:
   no listener hears a question closed before it was opened, and nobody waits for anybody.
+  The order holds within ONE question: an answer wakes the asker before the listeners hear
+  of it, so the chat's next question may be heard before the notice of the previous answer.
+  Match notices by ``gate_id``. Enforcing an order between two questions would make the
+  agent wait for the slowest listener.
 - **The wait ends early.** It runs in half-second slices and asks whether the chat was stopped
   or the account revoked, so neither holds a turn for the whole wait.
 - **Nobody to ask, nothing opened.** ``wait_for_confirmation`` without a session answers
@@ -58,12 +62,15 @@ API package); the session-stop and revocation predicates are imported lazily.
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 
 # How long the store responder waits for a person before the call is cancelled.
 CONFIRMATION_WAIT_SECONDS = 300.0
@@ -112,8 +119,12 @@ def remove_confirmation_listener(listener: Callable[[ConfirmationNotice], None])
 
 def _notify(kind: str, session_id: str, gate_id: str, tool, user_scope_id,
             payload: dict) -> None:
+    """Tell every listener. An exception in one is swallowed; an interrupt (a
+    ``BaseException``) is raised once all of them were told, because a listener left out
+    here would hear this question's answer without the question."""
     with _lock:
         listeners = list(_listeners)
+    interrupted: Optional[BaseException] = None
     for listener in listeners:
         try:
             # A deep copy each: a listener that changes its notice (a nested list such as
@@ -123,6 +134,10 @@ def _notify(kind: str, session_id: str, gate_id: str, tool, user_scope_id,
                                         payload=copy.deepcopy(payload)))
         except Exception:
             pass
+        except BaseException as exc:                              # noqa: BLE001
+            interrupted = interrupted or exc
+    if interrupted is not None:
+        raise interrupted
 
 
 def _new_gate(session_id: str, payload: Optional[dict], user_scope_id, *,
@@ -165,7 +180,12 @@ def _open_question(session_id: str, payload: Optional[dict], user_scope_id) -> O
     gate = _new_gate(session_id, payload, user_scope_id, announced=False)
     if not _claim(session_id, gate):
         return None
-    _announce(session_id, gate)
+    try:
+        _announce(session_id, gate)
+    except BaseException:
+        # Nobody will wait on it: the caller never gets its id.
+        _close(session_id, gate)
+        raise
     return gate
 
 
@@ -218,7 +238,7 @@ def _wait_seconds(timeout) -> Optional[float]:
     """The wait as finite seconds, at least one; None for a value that is not one."""
     try:
         seconds = float(timeout)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return max(1.0, seconds) if math.isfinite(seconds) else None
 
@@ -322,9 +342,10 @@ def wait_for_confirmation(tool_name: str, reason: str, *, gate_id: Optional[str]
     questions on this store; ``functools.partial(vaf.wait_for_confirmation, timeout=60)``
     shortens the wait. Without a ``session_id`` there is no chat to route the question to,
     so it answers "cancel" at once and opens nothing; so does a chat that already has an
-    unanswered question, and a ``timeout`` that is not a finite number. Stop (``vaf.stop_session``) and a revoked account end the wait with
-    "cancel", and so does the deadline (``timeout`` seconds, at least one). Never raises: an
-    error is a "cancel"."""
+    unanswered question (the log says so, since the person sees nothing of it), and a
+    ``timeout`` that is not a finite number. Stop (``vaf.stop_session``) and a revoked
+    account end the wait with "cancel", and so does the deadline (``timeout`` seconds, at
+    least one). Never raises: an error is a "cancel"."""
     sid = str(session_id or "").strip()
     wait_s = _wait_seconds(timeout)
     if not sid or wait_s is None:
@@ -343,6 +364,8 @@ def wait_for_confirmation(tool_name: str, reason: str, *, gate_id: Optional[str]
         stopped = session_stop_check(sid)
         gate = _new_gate(sid, payload, user_scope_id, announced=False)
         if not _claim(sid, gate):
+            logger.warning("confirmation for tool '%s' cancelled: chat %s already has an "
+                           "unanswered question", tool_name, sid)
             return "cancel"
         # From the claim on, every exit closes the question: a listener that raises (even a
         # BaseException, which passes through) or a failing wait must not leave it open.

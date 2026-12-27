@@ -537,7 +537,8 @@ def _next_question_is_asked(world):
     return answer
 
 
-@pytest.mark.parametrize("bad", [None, "soon", float("nan")])
+@pytest.mark.parametrize("bad", [None, "soon", float("nan"), 10 ** 1000],
+                         ids=["none", "text", "nan", "too large for a float"])
 def test_a_wait_that_is_not_a_number_opens_nothing(world, bad):
     """`functools.partial(vaf.wait_for_confirmation, timeout=None)` failed AFTER the question
     was opened and announced: the caller got "cancel", the question stayed open, and the
@@ -575,6 +576,77 @@ def test_a_listener_that_raises_through_leaves_no_question_open(world):
     assert [(n.type, n.gate_id, n.payload.get("decision")) for n in world.heard] == [
         ("gate_required", "g-broken", None), ("gate_decision", "g-broken", "cancel")]
     assert _next_question_is_asked(world) == "allow_once"
+
+
+def test_an_interrupted_announcement_still_reaches_every_listener(world):
+    """The listener behind the one that raises heard only the answer, of a question it never
+    heard asked. MUTATION: raise at once instead of after the loop - red."""
+    later = []
+
+    def interrupt(notice):
+        if notice.type == "gate_required":
+            raise _Interrupted()
+
+    world.store.add_confirmation_listener(interrupt)
+    world.store.add_confirmation_listener(later.append)
+    try:
+        with pytest.raises(_Interrupted):
+            world.store.wait_for_confirmation("danger_probe", "r", gate_id="g-cut",
+                                              session_id=SESSION, timeout=5)
+    finally:
+        world.store.remove_confirmation_listener(interrupt)
+        world.store.remove_confirmation_listener(later.append)
+    assert [(n.type, n.gate_id) for n in later] == [
+        ("gate_required", "g-cut"), ("gate_decision", "g-cut")]
+
+
+def test_a_question_opened_by_an_interrupted_open_gate_is_closed(world):
+    """The caller never gets the id, so nobody would ever answer it. MUTATION: drop the close
+    in `_open_question` - red."""
+    def interrupt(notice):
+        if notice.type == "gate_required":
+            raise _Interrupted()
+
+    world.store.add_confirmation_listener(interrupt)
+    try:
+        with pytest.raises(_Interrupted):
+            world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+    finally:
+        world.store.remove_confirmation_listener(interrupt)
+    assert world.store.pending_confirmation(SESSION) is None
+    assert _next_question_is_asked(world) == "allow_once"
+
+
+def test_an_interrupted_wait_closes_its_question(world):
+    """MUTATION: drop the `finally` in `_wait` - red."""
+    def interrupted():
+        raise _Interrupted()
+
+    gid = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+    with pytest.raises(_Interrupted):
+        world.store.wait_gate(SESSION, gid, should_cancel=interrupted, timeout=5)
+    assert world.store.pending_confirmation(SESSION) is None
+    assert [(n.type, n.payload.get("decision")) for n in world.heard] == [
+        ("gate_required", None), ("gate_decision", "cancel")]
+    assert _next_question_is_asked(world) == "allow_once"
+
+
+def test_a_refused_second_question_is_said_in_the_log(world, caplog):
+    """The person sees nothing of it and the model reads an ordinary cancel, so the log is the
+    one place that names the cause: the tool and the chat, never the reason or the arguments.
+    MUTATIONS: drop the warning - red; log the reason - red."""
+    import logging
+    first = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+    with caplog.at_level(logging.DEBUG, logger="vaf.core.confirmation_store"):
+        assert world.store.wait_for_confirmation(
+            "second_probe", "runs rm S3cr", session_id=SESSION, timeout=1,
+            event={"type": "gate_required", "tool": "second_probe", "args_preview": "S3cr"},
+        ) == "cancel"
+    (record,) = [r for r in caplog.records if r.name == "vaf.core.confirmation_store"]
+    assert record.levelno == logging.WARNING
+    assert record.getMessage() == (f"confirmation for tool 'second_probe' cancelled: chat "
+                                   f"{SESSION} already has an unanswered question")
+    assert world.store.pending_confirmation(SESSION)["gate_id"] == first
 
 
 def test_an_answered_question_is_no_longer_pending(world):

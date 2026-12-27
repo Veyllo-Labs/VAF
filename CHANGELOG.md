@@ -848,6 +848,10 @@ For applications built on VAF's library:
   another worker is running: it goes to its own chat only.
 - The terminal app can confirm tools on an install without the server extra; before, every
   confirmation was cancelled.
+- For applications built on VAF: every confirmation listener hears a question before its
+  answer, also when another listener is interrupted; a wait time too large to be a number
+  answers "cancel" instead of raising; and a second question refused in the same chat leaves
+  a warning in the log.
 - The terminal app (`vaf run`) no longer uses a full CPU core while it waits for you: the
   top bar and the agent's dot redrew the whole conversation up to ten times a second, so the
   load grew with every message. They now redraw only the cells that change. The

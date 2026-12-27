@@ -1931,6 +1931,17 @@ def _bash():
     return bash
 
 
+def _in_the_shells_words(folder: Path) -> str:
+    """The path of `folder` as the shell itself writes it, asked the way vaf.sh finds its own
+    folder (`cd ... && pwd`). Git's bash says /c/Users/... where Python says C:\\Users\\...,
+    and the script rightly takes a word that does not begin with / for no absolute path."""
+    import subprocess
+    done = subprocess.run([_bash(), "-c", 'cd "$1" && pwd', "bash", folder.as_posix()],
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.rstrip("\n")
+
+
 def _vaf_sh_block(script: str, first: str, last: str) -> str:
     start = script.index(first)
     return script[start:script.index(last, start) + len(last)]
@@ -1945,7 +1956,9 @@ def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
     script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
     code = _vaf_sh_block(script, "process_arguments() {", "vaf_python_pids() {")
     code += _vaf_sh_block(script, "vaf_python_pids() {", "\n}\n")[len("vaf_python_pids() {"):]
-    table, lines = tmp_path / "proc", []
+    table, lines, files = tmp_path / "proc", [], tmp_path / "files"
+    files.mkdir()
+    root = _in_the_shells_words(files)
     for pid, arguments in processes.items():
         if exact:
             (table / str(pid)).mkdir(parents=True)
@@ -1953,10 +1966,10 @@ def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
             continue
         shown = []
         for argument in arguments:
-            argument = argument.replace(_CHECKOUT, str(tmp_path / "files") + _CHECKOUT)
+            argument = argument.replace(_CHECKOUT, root + _CHECKOUT)
             if argument.startswith("/") and argument.endswith("/vaf") and " " not in argument:
-                argument = str(tmp_path / "files") + argument
-                named = Path(argument)
+                named = files / argument[1:]
+                argument = root + argument
                 if named.parent.name != "bin":
                     named = named / "__main__.py"
                 named.parent.mkdir(parents=True, exist_ok=True)
@@ -1964,7 +1977,7 @@ def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
             shown.append(argument)
         lines.append(f'"args= {pid}") echo {shlex.quote(" ".join(shown))} ;;')
         lines.append(f'"comm= {pid}") echo {shlex.quote(arguments[0] if arguments else "")} ;;')
-    package = Path(f"{tmp_path}/files{_CHECKOUT}/vaf")
+    package = files / _CHECKOUT[1:] / "vaf"
     package.mkdir(parents=True)
     (package / "__main__.py").touch()
     if exact:
@@ -1972,7 +1985,7 @@ def _vaf_sh_readers(tmp_path, processes: dict, exact: bool) -> str:
                  for pid, a in processes.items()]
     assert code.count("/proc/$1/cmdline") == 2
     code = code.replace("/proc/", f"{table}/")
-    return (f"DIR={shlex.quote(str(package.parent))}\n"
+    return (f"DIR={shlex.quote(root + _CHECKOUT)}\n"
             'ps() { case "$2 $4" in\n' + "\n".join(lines) + "\nesac; }\n"
             "ok() { :; }\nwarn() { echo \"$1\"; }\nsleep() { :; }\n" + code + "\n")
 

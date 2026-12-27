@@ -349,6 +349,17 @@ the way out is a local list or a needle that is not the constructor's argument.
 `\\r\\r\\n` and reads back with one empty line more. Found where a test wanted a file with Windows
 line ends and got them right on Linux alone. Named boundary: a literal in the call itself, not a
 text built before it, and `write_text` only, not `open(..., "w")`.
+
+## 28. A POSIX path is not put below a temporary folder by adding text to its `str()`.
+`str(tmp_path / "files") + "/home/user/bin/vaf"` is one POSIX path here and
+`C:\\Users\\...\\files/home/user/bin/vaf` on Windows. A file is still found under it, so the test
+builds its files without an error, and then the program under test reads the text: the arguments
+handed to vaf.sh's process check no longer began with `/`, the script took them for relative
+paths, and two of its stop tests failed on the Windows job alone. Build the file with
+`tmp_path / rest`, and give a shell the spelling the shell itself uses (`cd ... && pwd`,
+`_in_the_shells_words` in tests/test_ui_bundle.py). The scan reads `str(<tmp_path...>) + x`
+where x is not a text constant; a constant such as "/" or "/x.txt" is read where it is written,
+and Windows opens both. Named boundary: `tmp_path` by its name, and `+` only, not an f-string.
 """
 import ast
 import builtins
@@ -1705,7 +1716,7 @@ def test_no_node_script_searches_a_source_it_read_for_a_newline():
         + ", ".join(hits))
 
 
-# ── 12 to 27: one runner's reading of a spelling this workstation reads another way ──────
+# ── 12 to 28: one runner's reading of a spelling this workstation reads another way ──────
 
 _SELF = "tests/test_windows_path_hygiene.py"
 
@@ -3178,6 +3189,31 @@ def test_no_test_searches_an_oserror_for_its_raw_filename():
         "error the test raised, or for a piece without a separator (Path(p).name):\n  "
         + "\n  ".join(hits))
 
+
+
+# 28 -- a POSIX path added as text to a temporary folder's str()
+
+def _glued_below_a_temporary_folder(tree) -> list:
+    return [node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+            and isinstance(node.left, ast.Call) and _call_name(node.left) == "str"
+            and any(isinstance(n, ast.Name) and n.id == "tmp_path" for n in ast.walk(node.left))
+            and not isinstance(node.right, ast.Constant)]
+
+
+def test_no_posix_path_is_glued_below_a_temporary_folder():
+    """MUTATION: `argument = str(tmp_path / "files") + argument` back in
+    tests/test_ui_bundle.py - red."""
+    mixed = str(PureWindowsPath("C:/t/files")) + "/home/user/bin/vaf"
+    assert not mixed.startswith("/") and "\\" in mixed, "the class is real"
+    read = lambda source: _glued_below_a_temporary_folder(ast.parse(source))  # noqa: E731
+    assert read('a = str(tmp_path / "files") + argument') == [1]
+    assert read('a = str(tmp_path) + "/" + name') == [] and read("a = str(1) + name") == []
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees(mention="tmp_path")
+            for no in _glued_below_a_temporary_folder(tree)]
+    assert hits == [], ("on Windows this text begins with a drive and has both separators; join "
+                        "with tmp_path / rest, and ask a shell for its own spelling: "
+                        + ", ".join(hits))
 
 
 # ---------------------------------------------------------------------------

@@ -7,11 +7,17 @@ Cross-Platform: Windows, macOS, Linux
 
 The learned corpus is made of what a person TYPED, so it belongs to that person: one corpus per
 account (`autosuggest_for`), written encrypted and owner-only like the chats it was learned from
-(vaf/core/data_files.py). Measured before: the web server learned every message of every account
-into one shared file (0644, plaintext) and answered every connection's suggestion request from it,
-so a word one person had typed - a name, an address, a password - could be offered to another.
+(vaf/core/data_files.py). Several processes keep a copy of the machine owner's (the service, each
+terminal), so a copy is only ever the file as it was last read plus what was learned here since:
+whatever another process forgot is gone from it with the next look (`_join_file`, `_behind`).
+Measured before: the web server learned every message of every account into one shared file (0644,
+plaintext) and answered every connection's suggestion request from it, so a word one person had
+typed - a name, an address, a password - could be offered to another.
 """
+import contextlib
+import os
 import threading
+import time
 import re
 from pathlib import Path
 from typing import Optional, List, Dict, Set
@@ -100,16 +106,34 @@ class SmartAutoSuggest(AutoSuggest):
         # forget would otherwise end after the forget's own and put the value back into the file.
         self._write_lock = threading.Lock()
         self._save_timer = None
-        # Parts of values forgotten while the file could not be read (`_file_is_whole_now`).
+        # What was learned here and is not in the file yet; `learned_phrases` holds it too.
+        self._unsaved: Dict[str, Counter] = {}
+        # Parts of forgotten values, until a write without them has reached the file.
         self._forget_in_file: Set[str] = set()
+        self._changed = False           # the corpus differs from the file
+        # The file as this copy last read or wrote it (`_file_state`); None: never read.
+        self._seen: Optional[tuple] = None
+        self._catching_up = False
+        # The file that could not be read, and when to try it again.
+        self._unreadable, self._read_again_at = None, 0.0
         self._load_learned()
     
     def _load_learned(self):
         """Load learned phrases from file. When the file is there but cannot be read now, what
-        this process learns is not written over it (`_file_is_whole_now`)."""
-        stored = self._stored_phrases()
-        self._file_is_whole = stored is not None
-        self.learned_phrases = stored or {}
+        this process learns is not written over it (`_join_file`)."""
+        self._join_file()
+
+    def _file_state(self) -> Optional[tuple]:
+        """What tells one version of the file from the next (each write is a new file); () for no
+        file, None when nobody can say. A volume without inodes (FAT, some network shares) gives
+        the same number for every file: date and size alone tell there."""
+        try:
+            found = os.stat(self.history_file)
+            return found.st_mtime_ns, found.st_size, found.st_ino
+        except FileNotFoundError:
+            return ()
+        except OSError:
+            return None
 
     def _stored_phrases(self) -> Optional[Dict[str, Counter]]:
         """What the file holds (a plaintext file from before encryption still opens); None when
@@ -150,39 +174,102 @@ class SmartAutoSuggest(AutoSuggest):
                 self._save_timer = None
         self._write_learned()
 
-    def _file_is_whole_now(self) -> bool:
-        """Whether the corpus may be written. After a load that was refused, the file is read
-        again: what it holds and what was learned since are put together, and what was
-        forgotten since goes out of both. Read before `_save_lock` is taken, which is never
-        held while a file is read, and never called with `_write_lock` held."""
-        if self._file_is_whole:
+    def _join_file(self) -> bool:
+        """Bring the corpus up to the file: what the file holds now and what was learned here
+        since the last write, without what was forgotten here. Nothing is read while the file is
+        the one already seen. False when it cannot be read: then it must not be written either.
+        Called with `_write_lock` held (but for the first load), never with `_save_lock`, which is
+        not held while a file is read."""
+        state = self._file_state()
+        if state is not None and state == self._seen:
             return True
         stored = self._stored_phrases()
         if stored is None:
             return False
         with self._save_lock:
-            if not self._file_is_whole:         # else another thread has put them together
-                for prefix, words in self.learned_phrases.items():
-                    stored.setdefault(prefix, Counter()).update(words)
-                self.learned_phrases = stored
-                self._strike(self._forget_in_file)
-                self._forget_in_file = set()
-                self._file_is_whole = True
+            for prefix, words in self._unsaved.items():
+                stored.setdefault(prefix, Counter()).update(words)
+            self.learned_phrases, self._seen = stored, state
+            self._changed = bool(self._unsaved)
+            self._strike(self._forget_in_file)
         return True
 
+    @contextlib.contextmanager
+    def _only_writer(self):
+        """Nobody else, in this process or another, reads and rewrites the file meanwhile: a write
+        that read the file before a forget in another process and ended after it would put the
+        value back. Without the lock file (a read-only folder, a timeout) the write goes on."""
+        from vaf.core.secure_store import _get_filelock_cls
+        with self._write_lock:
+            lock = None
+            try:
+                self.history_file.parent.mkdir(parents=True, exist_ok=True)
+                lock = _get_filelock_cls()(f"{self.history_file}.lock", timeout=10)
+                lock.acquire()
+            except Exception:
+                lock = None
+            try:
+                yield
+            finally:
+                if lock is not None:
+                    lock.release()
+
     def _write_learned(self):
-        if not self._file_is_whole_now():
-            return
-        try:
-            with self._write_lock:
-                with self._save_lock:
-                    data = {k: dict(v) for k, v in self.learned_phrases.items()}
-                    self._save_timer = None
+        with self._only_writer():
+            if not self._join_file():
+                return
+            with self._save_lock:
+                self._save_timer = None
+                if not self._changed:
+                    self._forget_in_file = set()
+                    return
+                data = {k: dict(v) for k, v in self.learned_phrases.items()}
+                saving, self._unsaved = self._unsaved, {}
+                forgotten = set(self._forget_in_file)
+                self._changed = False
+            try:
                 # Atomic (never a half-written corpus), encrypted, owner-only.
                 from vaf.core import data_files
                 data_files.write_json_atomic(self.history_file, data)
-        except Exception:
-            pass
+            except Exception:
+                with self._save_lock:       # for the next write; what was forgotten goes out then
+                    for prefix, words in saving.items():
+                        self._unsaved.setdefault(prefix, Counter()).update(words)
+                    self._changed = True
+                return
+            with self._save_lock:
+                self._forget_in_file -= forgotten
+                self._seen = self._file_state()
+
+    # How long a file that could not be read is left alone, unless it changes.
+    READ_AGAIN_SECONDS = 30.0
+
+    def _behind(self) -> bool:
+        """Whether the file is not the one this copy knows: another process learned or forgot
+        something. One look at the file's date, for every key typed; the file itself is read on a
+        thread of its own. A file that cannot be read (its key is gone, a program holds it) leaves
+        the copy with what it knows and is tried again later or when it changes. What was
+        forgotten here left the copy at once; what another process forgot meanwhile is then only
+        gone after the next read. After a load that was refused the next write joins the file."""
+        state = self._file_state()
+        if self._seen is None or state == self._seen:
+            return False
+        if state == self._unreadable and time.monotonic() < self._read_again_at:
+            return False
+        if not self._catching_up:
+            self._catching_up = True
+            threading.Thread(target=self._catch_up, daemon=True, name="vaf-autosuggest-read").start()
+        return True
+
+    def _catch_up(self):
+        try:
+            with self._write_lock:
+                state = self._file_state()
+                if not self._join_file():
+                    self._read_again_at = time.monotonic() + self.READ_AGAIN_SECONDS
+                    self._unreadable = state
+        finally:
+            self._catching_up = False
     
     def learn(self, text: str):
         """Learn from user input to improve suggestions."""
@@ -194,31 +281,31 @@ class SmartAutoSuggest(AutoSuggest):
     def _add(self, words: List[Optional[str]]):
         """Count the word sequences of one text, with `_save_lock` held. None is a word that was
         forgotten: nothing is learned across it."""
-        for prefix, next_word in zip(words, words[1:]):
-            if prefix is not None and next_word is not None:
-                self.learned_phrases.setdefault(prefix, Counter())[next_word] += 1
+        for phrases in (self.learned_phrases, self._unsaved):
+            for prefix, next_word in zip(words, words[1:]):
+                if prefix is not None and next_word is not None:
+                    phrases.setdefault(prefix, Counter())[next_word] += 1
 
-        # Also learn 2-word prefixes
-        for first, second, next_word in zip(words, words[1:], words[2:]):
-            if first is not None and second is not None and next_word is not None:
-                self.learned_phrases.setdefault(f"{first} {second}", Counter())[next_word] += 1
+            # Also learn 2-word prefixes
+            for first, second, next_word in zip(words, words[1:], words[2:]):
+                if first is not None and second is not None and next_word is not None:
+                    phrases.setdefault(f"{first} {second}", Counter())[next_word] += 1
 
+        self._changed = True
         self._save_learned()
     
     def forget(self, values) -> bool:
         """Drop every learned word that carries one of `values` (a credential the person handed
         over in the chat, vaf/core/forget_secrets.py) - as a prefix, inside a two-word prefix,
-        or as a suggested next word. True when something was dropped."""
+        or as a suggested next word. Out of the file too, whichever process wrote it there. True
+        when this copy held one."""
         parts = _parts_to_forget(values)
         if not parts:
             return False
         with self._save_lock:
-            in_file = not self._file_is_whole   # not read yet: struck out when it is
-            if in_file:
-                self._forget_in_file |= parts
+            self._forget_in_file |= parts
             dropped = self._strike(parts)
-        if dropped or in_file:
-            self.flush()
+        self.flush()
         return dropped
 
     def _strike(self, parts: Set[str]) -> bool:
@@ -228,16 +315,26 @@ class SmartAutoSuggest(AutoSuggest):
             return any(part in text for part in parts)
 
         dropped = False
-        for prefix in list(self.learned_phrases):
-            if carries(prefix):
-                del self.learned_phrases[prefix]
-                dropped = True
-                continue
-            nexts = self.learned_phrases[prefix]
-            for word in [w for w in nexts if carries(w)]:
-                del nexts[word]
-                dropped = True
+        for phrases in (self.learned_phrases, self._unsaved) if parts else ():
+            for prefix in list(phrases):
+                if carries(prefix):
+                    del phrases[prefix]
+                    dropped = True
+                    continue
+                nexts = phrases[prefix]
+                for word in [w for w in nexts if carries(w)]:
+                    del nexts[word]
+                    dropped = True
+        self._changed = self._changed or dropped
         return dropped
+
+    def still_knows(self, text: str) -> bool:
+        """Whether a typed line is still in the corpus word for word: not when one of its words
+        was forgotten, in this process or another. A line of one word leaves nothing in the corpus
+        to know it by, so the answer is no."""
+        words = _words_to_learn(text)
+        return (len(words) > 1 and len(text) <= LEARN_CHARS and not self._behind()
+                and all(b in self.learned_phrases.get(a, ()) for a, b in zip(words, words[1:])))
 
     def suggest(self, text: str) -> Optional[str]:
         """The suggestion for `text`, as a plain string.
@@ -247,11 +344,12 @@ class SmartAutoSuggest(AutoSuggest):
         Without this, one of them would have to reach into a private method.
 
         Never raises for a word learned or forgotten on another thread meanwhile: that lookup has
-        no suggestion. The terminal app calls this on its own thread with every key, the web
-        server on a worker. In the terminal it costs less than one frame: 1.6 ms for a word that
-        matches nothing at 48,000 learned prefixes, 8.4 ms at 200,000.
+        no suggestion, and neither has one while the file has news from another process. The
+        terminal app calls this on its own thread with every key, the web server on a worker. In
+        the terminal it costs less than one frame: 1.6 ms for a word that matches nothing at
+        48,000 learned prefixes, 8.4 ms at 200,000.
         """
-        if not text or len(text) < 2:
+        if not text or len(text) < 2 or self._behind():
             return None
         try:
             return self._get_best_suggestion(text)
@@ -351,22 +449,26 @@ class SmartAutoSuggest(AutoSuggest):
 
 class CombinedAutoSuggest(AutoSuggest):
     """
-    Combines SmartAutoSuggest with history-based suggestions.
-    Tries smart suggestions first, falls back to history.
+    The terminals' suggester: the machine owner's corpus, then the lines typed in this run.
+    The corpus is this process's one copy (`autosuggest_for`), the one a forget reaches.
     """
     
-    def __init__(self, history_file: Path = None):
-        self.smart = SmartAutoSuggest(history_file)
+    def __init__(self):
+        from vaf.core.config import get_local_admin_scope_id
+        self.smart = autosuggest_for(get_local_admin_scope_id())
         self.history_suggestions: List[str] = []
     
-    def add_to_history(self, text: str):
-        """Add text to history and learn from it."""
+    def add_to_history(self, text: str, learn: bool = True):
+        """Add text to history and learn from it. `learn=False` when another process learns it: a
+        terminal attached to the service sends it the line, and the service's words reach this
+        copy through the file. Learned here as well, a credential in it could be written back
+        after the service forgot it."""
         if text and len(text) > 3:
             self.history_suggestions.insert(0, text)
             # Keep last 100 entries
             self.history_suggestions = self.history_suggestions[:100]
-            # Also learn
-            self.smart.learn(text)
+            if learn:
+                self.smart.learn(text)
     
     def suggest(self, text: str) -> Optional[str]:
         """Learned corpus first, then this run's own history."""
@@ -377,7 +479,8 @@ class CombinedAutoSuggest(AutoSuggest):
             return found
         lowered = text.lower()
         for entry in self.history_suggestions:
-            if entry.lower().startswith(lowered) and entry != text:
+            if (entry.lower().startswith(lowered) and entry != text
+                    and self.smart.still_knows(entry)):
                 return entry[len(text):]
         return None
 
@@ -531,7 +634,7 @@ def _register_forget_listener() -> None:
 _register_forget_listener()
 
 
-def create_autosuggest(history_file: Path = None) -> CombinedAutoSuggest:
+def create_autosuggest() -> CombinedAutoSuggest:
     """
     Factory function to create the best autosuggest for VAF.
     
@@ -542,5 +645,5 @@ def create_autosuggest(history_file: Path = None) -> CombinedAutoSuggest:
             auto_suggest=create_autosuggest()
         )
     """
-    return CombinedAutoSuggest(history_file)
+    return CombinedAutoSuggest()
 

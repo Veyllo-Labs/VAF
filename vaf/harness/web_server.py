@@ -32,6 +32,8 @@ from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
                               default_session_id)
 from vaf.cli.autosuggest import TypedLine, autosuggest_for
+# Imported for its listener: a credential forgotten here leaves the terminals' input history too.
+from vaf.cli import history as _terminal_history  # noqa: F401
 import json
 from vaf.core.config import Config, is_admin_identity
 from vaf.core import inference_profile as _inference_profile

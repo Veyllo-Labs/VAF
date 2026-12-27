@@ -68,14 +68,16 @@ The person can also simply hand a credential to the agent in the chat - in the b
 terminal or over Telegram ("FTP: user xy, password ..."). The agent stores each value at once
 with `store_credential`, and from then on it is gone from everywhere VAF keeps that chat: the
 agent's history, the saved chat, the stored intent, the context archives, the channel store,
-the word suggestions, the terminal's input history, the record of the running turn the web chat
+the word suggestions (also those of a terminal that is open meanwhile), the terminal's input
+history file, the record of the running turn the web chat
 replays when you open the chat again, and the debug logs of the last two days,
 each message kept in place with the
 value replaced by `[VAF_SECRET_<NAME>]` so the chat stays valid. Over Telegram the bot also
 tries to delete the person's message - an attempt: a bot may do that for 48 hours, and only for
 a message that arrived since the bridge last started. What cannot be taken back: the model
-provider received that turn, and WhatsApp and Discord keep the message on the platform. The
-Settings route never passes through the model at all.
+provider received that turn, and WhatsApp and Discord keep the message on the platform. A
+terminal that is open keeps the lines typed in it on screen and behind the arrow keys until you
+close it. The Settings route never passes through the model at all.
 
 Until it is stored, a value typed after a credential word ("Passwort ist ...", "password: ...")
 or in a known token shape is not shown to an observer: your other tabs, the context panel, the

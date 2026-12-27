@@ -28,8 +28,9 @@ The sinks, in the order a value reaches them:
   catches the person's message: the runner writes it when the turn ends;
 - the last-interaction preview and the channel store;
 - the debug logs of the last two days (`scrub_recent_logs`);
-- whatever a lane registered with `add_listener`: the terminal's input history, the
-  word-suggestion corpus, the Telegram bridge (which tries to delete the person's message there), the
+- whatever a lane registered with `add_listener`: the terminal's input history file, the
+  word-suggestion corpus (in every process that holds one, vaf/cli/autosuggest.py), the Telegram
+  bridge (which tries to delete the person's message there), the
   web chat (which drops its cached copy), and the chat's live record (`vaf/harness/live_view.py`,
   the streamed text, tool results, worker lines and the queued prompt a browser is shown when it
   opens the chat again), which is scrubbed at once and scrubs every later event of the chat;
@@ -67,8 +68,8 @@ NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
 - the Veyllo App keeps what reached the device: a line the person wrote in the Veyllo App room
   on VAF, a reply, a message; VAF has no message that takes a delivered line back;
 - the tray log, which a logging handler holds open (it carries voice transcripts, not typed
-  text), and a terminal's scrollback; the debug logs of the day and the day before ARE scrubbed
-  (`scrub_recent_logs`);
+  text), a terminal's scrollback and, until it is closed, the lines behind its arrow keys; the
+  debug logs of the day and the day before ARE scrubbed (`scrub_recent_logs`);
 - context archives written by another agent process, which record no chat to find them by;
 - what the detector does not read is not held: a value typed with no credential word and no
   known token shape ("FTP: bob / Zz8#qqLm2"), and a short value of one kind of character after a

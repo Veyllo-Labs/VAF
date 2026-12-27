@@ -1486,10 +1486,12 @@ class VafApp(App):
             self._unsent(text, reason)
             return
         # The same two stores the classic prompt writes: the shared history file
-        # and the learned corpus (whose save is debounced, so this is free).
+        # and the learned corpus (whose save is debounced, so this is free). Attached,
+        # the service learns the line it is sent.
         try:
             append_history(text)
-            self._suggester.add_to_history(text)
+            self._suggester.add_to_history(
+                text, learn=not getattr(self._bridge, "attached", False))
         except Exception:
             pass
         box = self.query_one("#promptbox", PromptBox)

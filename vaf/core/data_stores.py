@@ -183,6 +183,7 @@ STORES: Tuple[Store, ...] = (
     _s("vaf", "workflows", DATA, "vaf/workflows/templates.py", agent_readable=True),
     _s("vaf", "autosuggest.json", DERIVED, "vaf/cli/autosuggest.py",
        sealed=("autosuggest.json",)),
+    _s("vaf", "autosuggest.json.lock", RUNTIME, "vaf/cli/autosuggest.py"),
     _s("vaf", "autosuggest", DERIVED, "vaf/cli/autosuggest.py", sealed=("autosuggest/*.json",)),
     _s("vaf", "history", DATA, "vaf/cli/history.py", "the terminal's prompt history"),
     _s("vaf", "output", DATA, "vaf/core/platform.py"),

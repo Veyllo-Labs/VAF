@@ -36,6 +36,7 @@ from prompt_toolkit.output import create_output
 from pathlib import Path
 
 from vaf.cli.autosuggest import create_autosuggest, CombinedAutoSuggest
+from vaf.cli.history import history_file
 from typing import Optional, Callable
 from datetime import datetime
 
@@ -108,14 +109,12 @@ class TUI:
     def _setup_history(self):
         """Setup command history: the one file both terminal lanes share (vaf/cli/history.py,
         which also removes a credential the owner handed over in a chat from it)."""
-        from vaf.cli.history import history_file
         self.history_file = history_file()
         self.history_file.parent.mkdir(exist_ok=True)
     
     def _setup_autosuggest(self):
         """Setup smart autosuggest."""
-        history_dir = Path.home() / ".vaf"
-        self.autosuggest = create_autosuggest(history_dir / "autosuggest.json")
+        self.autosuggest = create_autosuggest()
     
     @property
     def primary(self) -> str:

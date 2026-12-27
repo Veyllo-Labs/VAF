@@ -1135,6 +1135,14 @@ For applications built on VAF's library:
   Everything else the tool receives is shown in the confirmation, long values shortened. In
   plain text such as a command line, the word that follows a name like `password` is hidden, and
   the rest of the line stays.
+- **A password you gave the agent stays out of the terminal's word suggestions.** Once the agent
+  has stored it, it is gone from the suggestions of every open terminal and from the saved list,
+  whether the terminal runs the agent itself or is connected to the running VAF. The input history
+  file of the terminal loses it as well when the running VAF stored it. Two windows no longer
+  overwrite each other's learned words. If you gave the agent a password in a chat with an earlier
+  version, you can delete the files `~/.vaf/history` and `~/.vaf/autosuggest.json`: VAF makes both
+  again, and you lose only the earlier lines behind the arrow keys and the learned words. A backup
+  made before may still hold them.
 
 ## [0.1.0a38] - 2026-12-03
 

@@ -845,8 +845,8 @@ def test_the_page_says_that_the_settings_were_not_saved():
 def test_a_refused_word_list_is_joined_by_the_timer(home, monkeypatch):
     """Refused at the load, a credential forgotten, readable again, then the debounced write on
     its own thread: it ends, the file holds what it held and what was learned, without the
-    credential. MUTATIONS: read or join with `_write_lock` held; let the join write; strike
-    nothing from what the file held - red."""
+    credential. MUTATIONS: take `_write_lock` again in the join; strike nothing from what the
+    file held - red."""
     from vaf.cli.autosuggest import SmartAutoSuggest
     path = suggestions(home)[0]
     path.write_text(json.dumps({"good": {"morning": 1}, "password": {"hunter22": 1}}),
@@ -862,13 +862,13 @@ def test_a_refused_word_list_is_joined_by_the_timer(home, monkeypatch):
     assert not timer.is_alive(), "the write waits for itself"
     stored = json.loads(path.read_bytes())
     assert (stored.get("good"), stored.get("something")) == ({"morning": 1}, {"else": 1})
-    assert "hunter22" not in json.dumps(stored) and session._file_is_whole
+    assert "hunter22" not in json.dumps(stored) and session._seen
     assert not session._write_lock.locked()
 
 
 def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
-    """Typing takes that lock, and a file may answer late. MUTATION: read in
-    `_file_is_whole_now` with `_save_lock` held - red."""
+    """Typing takes that lock, and a file may answer late. MUTATION: read in `_join_file` with
+    `_save_lock` held - red."""
     from vaf.cli.autosuggest import SmartAutoSuggest
     path = suggestions(home)[0]
     monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
@@ -889,7 +889,7 @@ def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
 
     monkeypatch.setattr(data_files, "read_json", read)
     session.flush()
-    assert free == [True] and session._file_is_whole
+    assert free == [True] and session._seen
 
 
 def test_a_forget_reaches_the_file_at_once(home, monkeypatch):
@@ -910,19 +910,24 @@ def test_a_forget_reaches_the_file_at_once(home, monkeypatch):
 
 
 def test_two_writers_join_the_word_list_once(home, monkeypatch):
-    """The timer and a flush at the same moment. MUTATION: do not ask again under `_save_lock`
-    in `_file_is_whole_now` - red, the counts double."""
+    """The timer and a flush at the same moment, with a word learned while the file could not be
+    read. MUTATIONS: let both read and join at once (no `_write_lock`); keep what was written as
+    unsaved - red, the counts double or the file is read twice."""
     from vaf.cli.autosuggest import SmartAutoSuggest
     path = suggestions(home)[0]
     monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
     refused = windows_file_semantics.refuse_reads(monkeypatch, path)
     session = SmartAutoSuggest(path)
+    session.learn("good morning")
+    session._save_timer.cancel()
+    monkeypatch.setattr(secure_store, "_get_filelock_cls", lambda: None)    # threads of one process
     refused.clear()
-    both, real = threading.Barrier(2, timeout=10), session._stored_phrases
+    reads, real = [], session._stored_phrases
 
     def read():
+        reads.append(True)
         found = real()
-        both.wait()
+        time.sleep(0.2)
         return found
 
     monkeypatch.setattr(session, "_stored_phrases", read)
@@ -931,7 +936,7 @@ def test_two_writers_join_the_word_list_once(home, monkeypatch):
         w.start()
     for w in writers:
         w.join(20)
-    assert json.loads(path.read_bytes()) == {"good": {"morning": 1}}
+    assert json.loads(path.read_bytes()) == {"good": {"morning": 2}} and len(reads) == 1
 
 
 def test_learned_words_are_added_once_the_file_reads_again(home, monkeypatch):

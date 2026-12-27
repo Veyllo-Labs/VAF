@@ -583,6 +583,21 @@ def _has_sign_in_page(root: Path) -> bool:
         return False
 
 
+_stand_in: Optional[Path] = None
+
+
+def lend_sign_in_from(folder: Path) -> None:
+    """Lend ``folder``'s sign-in page to a custom folder without one, instead of VAF's own, in this
+    process: for the test server of interface builders (vaf/harness/ui_try.py), whose page is not
+    VAF's. ``folder`` is a built folder like any other (``is_built``) with a ``login.html``."""
+    global _stand_in
+    _stand_in = Path(folder)
+
+
+def _lending_dir() -> Path:
+    return _stand_in or own_bundle_dir()
+
+
 def lends_sign_in(bundle: Bundle) -> bool:
     """Whether VAF's sign-in page stands in: a custom folder without a ``login.html``."""
     return bundle.source == "custom" and not _has_sign_in_page(bundle.root)
@@ -594,7 +609,7 @@ def sign_in_root(bundle: Bundle) -> Optional[Path]:
     if _has_sign_in_page(bundle.root):
         return bundle.root
     if bundle.source == "custom":
-        own = own_bundle_dir()
+        own = _lending_dir()
         if is_built(own) and _has_sign_in_page(own):
             return own
     return None
@@ -1100,7 +1115,7 @@ def _lending(bundle: Bundle, url_path: str) -> Bundle:
     or the reason instead of a 404."""
     if not lends_sign_in(bundle) or resolve(bundle.root, url_path).kind != "missing":
         return bundle
-    own = Bundle(own_bundle_dir(), "own")
+    own = Bundle(_lending_dir(), "own")
     if not is_built(own.root):
         return own if url_path == "/login" else bundle
     return own if resolve(own.root, url_path).kind == "file" else bundle

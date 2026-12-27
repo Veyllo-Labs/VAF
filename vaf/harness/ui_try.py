@@ -5,32 +5,41 @@
 
 It serves the folder the way VAF would, on 127.0.0.1, and answers from a script. It is no
 imitation: the server instance (``create_app()``), the chat runner and the sign-in are VAF's own,
-so it cannot say anything VAF would not say. Three things are different, each through a seam of
-the engine: the model is a ``vaf.ScriptedBackend`` (with ``pace``, so the text grows), the
-agent is built by ``run_headless_agent(make_agent=...)`` and has four tools of its own, and the
-accounts live in memory (``vaf.auth.database.use_auth_store``).
+so what it answers is what VAF answers. What is different, each through a seam: the model is a
+``vaf.ScriptedBackend`` (with ``pace``, so the text grows), the agent is built by
+``run_headless_agent(make_agent=...)`` and has four tools of its own, the accounts live in memory
+(``vaf.auth.database.use_auth_store``), and a folder without a ``login.html`` gets a small page of
+this server's (``vaf/harness/ui_try_sign_in.py``) instead of VAF's own.
 
 Two processes. ``TryServer`` is the parent's side, used by the command and by VAF's own tests: it
 makes a folder with a throwaway home, starts the child in it and removes it at the end.
 ``run_child`` is the child: the hidden command ``vaf server ui try-child``. The person's VAF, its
 settings, keys and chats are never opened, so both can run at the same time.
 
-What keeps it apart from the machine it runs on: the child refuses any home but the one inside
-its own folder, and an audit hook refuses it every connection but the one to its own port, every
-lookup of another name and every process start, so a lane that would reach a database, a model
-server, a messenger or the network fails in its log instead.
+What keeps it apart from the machine it runs on, in this order:
+
+1. The child runs only where VAF's home, data, configuration and cache lie in its own folder.
+2. ``GuideOnly`` answers the messages and requests docs/BUILD_YOUR_OWN_UI.md names. Everything else
+   VAF's server can do is closed here, for everybody: a page that is tried may hold scripts of
+   others. No account is an admin, and the agent has the script's tools only.
+3. An audit hook (``refuse_the_outside``) refuses connections to anything but this process, other
+   names' lookups, process starts, writes outside the folder and running code that lies in it.
+   It is the net under the second line and stops VAF's own lanes, which go through Python's
+   ``socket``, ``os``, ``open`` and ``subprocess``. It is no sandbox: foreign code in the process
+   could get around it, through ``ctypes`` for one.
 
 What the agent does is chosen by the first word of the message (``SCRIPT``).
 
 Named boundaries:
 
 - The first setup of a new VAF cannot be tried, because the accounts exist already.
-- Rooms, voice, memory, mail and the calendar are not answered: they need services.
+- Rooms, voice, memory, mail, the calendar and every setting are not answered: a page that sends
+  such a message gets an ``error`` with the code ``unavailable``, a request 403.
 - Everything is gone when it ends.
 - No name on the facade: a page needs a server a browser can open, and the command is that.
   Nobody has needed it as a Python object yet.
-- When the parent is killed on Windows, the folder the child works in and files it still has open
-  (its logs) can stay behind in the temporary folder, because Windows deletes neither.
+- When the parent is killed on Windows, files the child still has open (its logs) can stay behind
+  in the temporary folder, because Windows deletes no open file.
 
 Importing this module loads nothing heavy; the web server and the database layer are imported by
 the child only.
@@ -48,6 +57,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Optional
 
@@ -56,8 +66,7 @@ FOLDER_PREFIX = "vaf-ui-try-"
 NEEDED_PACKAGES = ("fastapi", "uvicorn", "websockets", "sqlalchemy", "pgvector")
 START_SECONDS = 180
 
-# Name -> password. alice and bob sign in with the password alone. carol is the admin (a VAF
-# without one would ask for its first setup) and sets up the second step.
+# Name -> password. alice and bob sign in with the password alone, carol sets up the second step.
 USERS = {"alice": "alice", "bob": "bob", "carol": "carol"}
 
 # The first word of a message -> what the agent then does. Every other message is answered at
@@ -75,6 +84,8 @@ SCRIPT = {
 CONFIG = {
     "inference_profile": "api", "provider": "openai", "secure_store_kek_backend": "file",
     "memory_enabled": False, "thinking_enabled": False, "local_network_enabled": False,
+    # `@name` in a message starts a saved workflow without asking the model.
+    "workflows_enabled": False,
 }
 
 STORY = """# The tea shop at the end of the pier
@@ -165,6 +176,8 @@ def environment(home: Path, extra: Optional[dict] = None) -> dict:
         # A `pip install --user` lies in the person's home and would be gone with it.
         "PYTHONUSERBASE": site.getuserbase(),
         "VAF_LOG_DIR": str(home / "logs"), "PYTHONIOENCODING": "utf-8",
+        # Compiled modules would go beside the installed ones, outside the folder.
+        "PYTHONDONTWRITEBYTECODE": "1",
         "VAF_NO_LOCAL_INFERENCE": "1", "VAF_SKIP_DEP_CHECK": "1",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
         "DISPLAY": "", "WAYLAND_DISPLAY": "",
@@ -180,6 +193,9 @@ def _remove(folder: Path) -> None:
         if not folder.exists():
             return
         time.sleep(0.1)
+
+
+_EVERY_START = ("Minted new data key", "[test server] refused subprocess.Popen ('nvidia-smi'")
 
 
 class TryServer:
@@ -268,9 +284,10 @@ class TryServer:
         return self._proc.poll() is not None
 
     def tail(self, lines: int = 60) -> str:
-        """The end of the child's log."""
-        text = self.log.read_text(encoding="utf-8", errors="replace")
-        return "\n".join(text.splitlines()[-lines:])
+        """The end of the child's log, without what every start writes about the throwaway home:
+        its keys read like news about the person's own."""
+        text = self.log.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join([line for line in text if not line.startswith(_EVERY_START)][-lines:])
 
     def drop(self) -> None:
         """Close every connection, the way a restart or a lost network does."""
@@ -280,8 +297,6 @@ class TryServer:
 
 # ── the child ─────────────────────────────────────────────────────────────────────
 
-# VAF's own ports, its databases' and the model servers', which may run on this machine.
-_SERVICE_PORTS = frozenset({3000, 5432, 6333, 6379, 8000, 8001, 8002, 8005, 8080, 8443})
 _OWN_NAMES = frozenset({None, "", "localhost", "127.0.0.1", "::1"})
 _SENDS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
 _LOOKUPS = frozenset({"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr",
@@ -289,26 +304,54 @@ _LOOKUPS = frozenset({"socket.getaddrinfo", "socket.gethostbyname", "socket.geth
 _STARTS = frozenset({
     "subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn", "os.exec", "os.fork",
     "os.forkpty", "os.startfile", "os.startfile/2", "pty.spawn", "_winapi.CreateProcess"})
+# Event -> which of its arguments name what is written, made, moved or removed.
+_WRITES = {
+    "open": (0,), "os.remove": (0,), "os.rmdir": (0,), "os.mkdir": (0,), "os.truncate": (0,),
+    "os.chmod": (0,), "os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (1,),
+    "sqlite3.connect": (0,)}
+_WITH_DIR_FD = frozenset({"os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.rename", "os.link",
+                          "os.symlink"})
+_FOR_WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
-def refuse_the_outside(port: dict) -> None:
-    """From here on this process connects and sends only to ``port["own"]``, looks up only its
-    own machine's name, and starts no program. For good: an audit hook cannot be taken out."""
+def refuse_the_outside(root: Path) -> None:
+    """From here on this process connects and sends only to sockets it listens on itself, looks up
+    only its own machine's names, starts no program, writes only below ``root`` and runs no code
+    that lies there. For good: an audit hook cannot be taken out. What it does not do stands in
+    the module's docstring."""
+    top = os.path.realpath(root)
+    listening: "weakref.WeakSet" = weakref.WeakSet()
+
     def _refuse(what: str) -> None:
         print(f"[test server] refused {what}", file=sys.stderr, flush=True)
         raise PermissionError(f"the test server reaches nothing outside itself: {what}")
 
+    def _below(path) -> bool:
+        try:
+            full = os.path.realpath(os.fsdecode(path))
+        except (OSError, TypeError, ValueError):
+            return False
+        return full == top or os.path.normcase(full).startswith(os.path.normcase(top + os.sep))
+
+    def _own_port(port) -> bool:
+        # Asked of the sockets, not remembered by number: a closed one is nobody's, or somebody
+        # else's by now. This takes in the pair of sockets every event loop builds on Windows, by
+        # connecting to a listener of its own.
+        for sock in list(listening):
+            try:
+                if sock.getsockname()[1] == port:
+                    return True
+            except (OSError, IndexError):
+                continue
+        return False
+
     def _hook(event, args):
-        if event in _SENDS:
+        if event == "socket.bind":
+            listening.add(args[0])
+        elif event in _SENDS:
             address = args[1]
-            if address is None:         # a socket that is connected already
-                return
-            here = isinstance(address, tuple) and address[0] in _OWN_NAMES
-            # Windows builds a socket pair (every event loop has one) by connecting to a fresh
-            # port of its own on loopback.
-            pair = (os.name == "nt" and event == "socket.connect" and here
-                    and address[1] not in _SERVICE_PORTS)
-            if not pair and not (here and address[1] == port.get("own")):
+            if address is not None and not (        # None: a socket that is connected already
+                    isinstance(address, tuple) and address[0] in _OWN_NAMES and _own_port(address[1])):
                 _refuse(f"{event} {address!r}")
         elif event in _LOOKUPS:
             name = args[0][0] if event == "socket.getnameinfo" else args[0]
@@ -318,7 +361,87 @@ def refuse_the_outside(port: dict) -> None:
                 _refuse(f"{event} {name!r}")
         elif event in _STARTS:
             _refuse(f"{event} {args[:1]!r}")
+        elif event in _WRITES:
+            if event == "open" and not (args[2] or 0) & _FOR_WRITING:
+                return
+            for place in _WRITES[event]:
+                path = args[place]
+                # A number is a file that is open already; a name relative to an open folder
+                # (`dir_fd`) belongs to a walk whose folder was judged when it was opened.
+                if (isinstance(path, int) or path in (os.devnull, ":memory:")
+                        or event in _WITH_DIR_FD and args[-1] != -1 and not os.path.isabs(path)):
+                    continue
+                if not _below(path):
+                    _refuse(f"{event} {path!r}")
+        elif event == "exec":
+            # Code made in memory names no file ("<string>", which dataclasses write).
+            name = getattr(args[0], "co_filename", "")
+            if (os.path.isabs(name) or os.path.exists(name)) and _below(name):
+                _refuse(f"running {name!r}")
     sys.addaudithook(_hook)
+
+
+# What a `chat` message may hold: the fields the guide names. The others (files named by path, the
+# state of VAF's own windows) are dropped before VAF reads the message.
+_CHAT_FIELDS = frozenset({"type", "content", "sessionId", "client_id", "files"})
+
+
+class GuideOnly:
+    """The outermost layer of the test server: of what VAF's server answers, it lets through the
+    messages (``CLIENT_FIELD_TYPES``) and the requests (``HTTP_ROUTES``) docs/BUILD_YOUR_OWN_UI.md
+    names, and the pages of the folder. A list of what may pass and not of what may not, so a
+    message VAF learns tomorrow does not pass either."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        from vaf.auth.middleware import is_ui_path
+        from vaf.harness.ws_protocol import HTTP_ROUTES
+        path = scope.get("path") or "/"
+        if scope["type"] == "http":
+            method = scope["method"]
+            if not (f"{method} {path}" in HTTP_ROUTES or method in ("GET", "HEAD") and is_ui_path(path)):
+                from starlette.responses import JSONResponse
+                await JSONResponse({"detail": _NOT_HERE, "error": _NOT_HERE}, status_code=403)(
+                    scope, receive, send)
+                return
+        elif scope["type"] == "websocket":
+            if path != "/ws":
+                await receive()
+                await send({"type": "websocket.close", "code": 4003})
+                return
+            receive = self._named_only(receive, send)
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    def _named_only(receive, send):
+        from vaf.harness.ws_protocol import CLIENT_FIELD_TYPES, error_frame, read_command
+
+        async def _receive():
+            while True:
+                message = await receive()
+                if message["type"] != "websocket.receive":
+                    return message
+                # The parser VAF's own handler uses. What it refuses goes on as it is: the handler
+                # answers it and acts on nothing.
+                command, refused = read_command(message.get("text") or "")
+                if refused is not None:
+                    return {"type": "websocket.receive", "text": message.get("text") or ""}
+                kind = command["type"]
+                if kind not in CLIENT_FIELD_TYPES:
+                    await send({"type": "websocket.send", "text": json.dumps(
+                        error_frame("unavailable", _NOT_HERE, command=kind))})
+                    continue
+                if kind == "chat" and set(command) - _CHAT_FIELDS:
+                    message = {"type": "websocket.receive", "text": json.dumps(
+                        {field: command[field] for field in command if field in _CHAT_FIELDS})}
+                return message
+        return _receive
+
+
+_NOT_HERE = ("The test server answers only the messages and requests docs/BUILD_YOUR_OWN_UI.md "
+             "names. Try this one on a VAF of your own.")
 
 
 class AsyncSessionShim:
@@ -396,18 +519,19 @@ def accounts_in_memory() -> tuple:
 def _open_accounts() -> None:
     from sqlalchemy.orm import Session
 
+    from vaf.auth import account_seal
     from vaf.auth.crypto import hash_password
     from vaf.auth.database import use_auth_store
     from vaf.auth.models import LocalUser
     engine, store = accounts_in_memory()
     with Session(engine) as session:
         for name, password in USERS.items():
-            admin = name == "carol"
             session.add(LocalUser(username=name, password_hash=hash_password(password),
-                                  role="admin" if admin else "user", is_active=True,
-                                  requires_2fa_setup=admin))
+                                  role="user", is_active=True, requires_2fa_setup=name == "carol"))
         session.commit()
     use_auth_store(store)
+    # The first setup is over here, although no account is an admin.
+    account_seal.mark_admin_established()
 
 
 def _tools(vaf) -> list:
@@ -479,7 +603,9 @@ def _reply(sb, holder: dict):
         said, results = _asked(request)
         first = (said.lower().split() or [""])[0]
         if first not in SCRIPT:
-            return f"Answer to: {said}"
+            # A message that holds a tool call as text comes back as one: the engine looks for the
+            # tool, which is not here, and asks once more.
+            return "That tool is not here." if results else f"Answer to: {said}"
         if first == "fail":
             return sb.failure("the model is gone")
         if first == "story":
@@ -514,19 +640,26 @@ def _make_agent(**kwargs):
     # 40 milliseconds a word: slow enough to see the text grow and to press Stop in it.
     holder["backend"] = vaf.ScriptedBackend(_reply(vaf.ScriptedBackend, holder), pace=0.04)
     agent = holder["agent"] = vaf.CoreAgent(backend=holder["backend"], **kwargs)
-    for tool in _tools(vaf):
-        agent.tools[tool.name] = tool
+    # The script's tools and the plan a question needs, and none of VAF's others.
+    kept = {"update_working_memory": agent.tools["update_working_memory"]}
+    agent.tools.clear()
+    agent.tools.update(kept, **{tool.name: tool for tool in _tools(vaf)})
     return agent
 
 
 def home_refusal(root: Path) -> Optional[str]:
     """Why this process may not be the test server, or None. Started by hand it would write its
     keys, accounts and chats into the person's VAF, and it removes ``root`` at the end."""
+    from vaf.core.platform import Platform
     try:
         root, home = Path(root).resolve(strict=True), Path.home().resolve(strict=True)
+        others = [Path(folder()).resolve() for folder in (
+            Platform.data_dir, Platform.config_dir, Platform.cache_dir)]
     except (OSError, RuntimeError):
         return "its folder or its home does not exist"
-    if not root.name.startswith(FOLDER_PREFIX) or home != root / "home":
+    # The other folders follow variables of their own (XDG_DATA_HOME, LOCALAPPDATA).
+    if (not root.name.startswith(FOLDER_PREFIX) or home != root / "home"
+            or not all(home in other.parents for other in others)):
         return "its home is not the throwaway one that `vaf server ui try` makes"
     return None
 
@@ -534,11 +667,10 @@ def home_refusal(root: Path) -> Optional[str]:
 def run_child(root: Path, port: int) -> None:
     """The child's whole life. It never returns: it ends the process without the engine's exit
     handlers, which would look for other VAF processes and for a model server to stop."""
-    own: dict = {}
-    refuse_the_outside(own)
     root = Path(root).resolve()
+    refuse_the_outside(root)
     try:
-        _serve(root, port, own)
+        _serve(root, port)
     except BaseException as exc:
         # The parent shows the end of the log.
         import traceback
@@ -548,11 +680,12 @@ def run_child(root: Path, port: int) -> None:
     # The input ended: the parent stops, or it is gone and nobody else cleans up. Windows deletes
     # no open file, so the log, which is this process's stderr, is let go of first.
     os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+    os.chdir(root.parent)       # Windows removes no folder a process stands in
     _remove(root)
     os._exit(0)
 
 
-def _serve(root: Path, port: int, own: dict) -> None:
+def _serve(root: Path, port: int) -> None:
     """Answer on ``port`` until the input ends."""
     import asyncio
 
@@ -560,23 +693,27 @@ def _serve(root: Path, port: int, own: dict) -> None:
 
     from vaf.core.headless_runner import run_headless_agent
     from vaf.harness import ui_bundle, web_server
+    from vaf.harness.ui_try_sign_in import page
     from vaf.harness.web_interface import get_web_interface
     from vaf.network.door import listener_options
 
     refused = ui_bundle.current_bundle(quiet=True).refused
     if refused:
         raise RuntimeError(f"the folder is not served: {refused}")
+    lent = root / "sign-in"
+    lent.mkdir()
+    for name in ("login.html", "index.html"):       # a folder without an index.html is not built
+        (lent / name).write_text(page(USERS), encoding="utf-8")
+    ui_bundle.lend_sign_in_from(lent)
     _open_accounts()
     listening = _listen(port)
-    own["own"] = listening.getsockname()[1]
     loop = asyncio.new_event_loop()
-    server = uvicorn.Server(uvicorn.Config(web_server.create_app(), lifespan="off",
+    server = uvicorn.Server(uvicorn.Config(GuideOnly(web_server.create_app()), lifespan="off",
                                            **listener_options("error")))
     threading.Thread(target=lambda: (asyncio.set_event_loop(loop),
                                      loop.run_until_complete(server.serve(sockets=[listening]))),
                      daemon=True).start()
     manager = get_web_interface()
-    manager.set_server_loop(loop)
     ready = threading.Event()
     threading.Thread(target=run_headless_agent, daemon=True,
                      kwargs={"on_ready": lambda _agent: ready.set(),
@@ -586,7 +723,7 @@ def _serve(root: Path, port: int, own: dict) -> None:
         if time.monotonic() > deadline:
             raise RuntimeError("the server or the agent did not get ready")
         time.sleep(0.02)
-    print(json.dumps({"port": own["own"]}), flush=True)
+    print(json.dumps({"port": listening.getsockname()[1]}), flush=True)
     for line in sys.stdin:
         if line.strip() == "drop":
             for connection in list(manager.active_connections):
@@ -603,10 +740,11 @@ def has_a_terminal() -> bool:
         return False
 
 
-def wait_for_the_end(server: TryServer) -> bool:
+def wait_for_the_end(server: TryServer, say=print) -> bool:
     """Until Ctrl+C or SIGTERM (True), or until the server ended by itself (False). When this
-    process has a terminal, the word `drop` and Enter there breaks every connection; an input
-    that is closed or empty ends nothing, so it can run in a job of a build server."""
+    process has a terminal, the word `drop` and Enter there breaks every connection, and ``say``
+    answers what is typed; an input that is closed or empty ends nothing, so it can run in a job
+    of a build server."""
     stop = threading.Event()
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
@@ -618,8 +756,12 @@ def wait_for_the_end(server: TryServer) -> bool:
     def _listen_to_the_person():
         try:
             for line in sys.stdin:
-                if line.strip().lower() == "drop":
+                word = line.strip().lower()
+                if word == "drop":
                     server.drop()
+                    say("Every connection is broken. Your page has to connect again by itself.")
+                elif word:
+                    say("Only drop does something here. Everything else you write in your page.")
         except (OSError, ValueError):
             pass
 

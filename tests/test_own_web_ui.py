@@ -831,3 +831,51 @@ def test_the_smallest_page_runs_as_it_is_printed(chromium, shown_world):
         assert tab.locator("button").is_disabled() and page.errors == []
     finally:
         page.context.close()
+
+
+def test_the_test_servers_sign_in_page_leaves_the_sign_in_at_localhost_alone(chromium, tmp_path):
+    """The example without a `login.html`, as a person builds a page: every page leads to the test
+    server's own sign-in page, which stays at 127.0.0.1, so a sign-in the same browser has at
+    `localhost` (their own VAF) stays too, and a development server at 127.0.0.1 gets the new one.
+    Then carol's second step, wrong digits first. MUTATIONS: send the browser to `localhost` from
+    the page; forget the `Authorization` header of `setup-2fa` - red."""
+    import pyotp
+    with World(tmp_path, EXAMPLE) as world:
+        context = chromium.new_context()
+        errors = []
+        try:
+            theirs = {"name": "vaf_token", "value": "their-own-vaf", "url": "http://localhost:8001"}
+            context.add_cookies([theirs])
+            tab = context.new_page()
+            tab.set_default_timeout(WAIT_S * 1000)
+            tab.on("pageerror", lambda error: errors.append(str(error)))
+            tab.goto(world.base + "/")
+            assert tab.url == world.base + "/login"
+            tab.get_by_role("button", name="alice", exact=True).click()
+            tab.wait_for_url(world.base + "/")
+            tab.wait_for_function("() => document.getElementById('status')?.textContent === 'Ready'")
+            (at_localhost,) = context.cookies("http://localhost:8001")
+            assert at_localhost["value"] == "their-own-vaf"
+            (here,) = context.cookies("http://127.0.0.1:5173")
+            assert here["name"] == "vaf_token" and here["value"] != "their-own-vaf"
+
+            context.clear_cookies(domain="127.0.0.1")
+            tab.goto(world.base + "/")
+            tab.fill("#name", "alice")
+            tab.fill("#secret", "wrong")
+            tab.get_by_role("button", name="Sign in").click()
+            tab.wait_for_function("() => document.getElementById('problem').textContent === 'Wrong name or password.'")
+            tab.get_by_role("button", name="carol (with a second step)").click()
+            tab.locator("#picture").wait_for()
+            assert tab.locator("#picture").evaluate("(image) => image.decode().then(() => image.naturalWidth > 50)")
+            assert not tab.locator("#accounts").is_visible() and not tab.locator("#password").is_visible()
+            tab.fill("#code", "000000")
+            tab.get_by_role("button", name="Go on").click()
+            tab.wait_for_function("() => document.getElementById('problem').textContent === 'Wrong digits.'")
+            tab.fill("#code", pyotp.TOTP(tab.text_content("#key")).now())
+            tab.get_by_role("button", name="Go on").click()
+            tab.wait_for_url(world.base + "/")
+            me = context.request.get(world.base + "/api/auth/me").json()
+            assert (me["username"], me["role"], errors) == ("carol", "user", [])
+        finally:
+            context.close()

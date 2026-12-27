@@ -1,19 +1,18 @@
 # Build your own web interface
 
-VAF can show your web page instead of its own. Your page is a folder of plain files: HTML, CSS and
-JavaScript, written by hand or made by any build tool. VAF serves the folder, signs people in, runs
-the agent and keeps the chats. Your page talks to it over one WebSocket. This page is all you need. The
-finished example in [examples/own_web_ui](../examples/own_web_ui) does everything described here in three
-files.
+VAF can show your web page instead of its own. Your page is a folder of plain files: HTML, CSS and JavaScript,
+written by hand or made by any build tool. VAF serves the folder, signs people in, runs the agent and keeps
+the chats. Your page talks to it over one WebSocket. This page is all you need. The finished example in
+[examples/own_web_ui](../examples/own_web_ui) does everything described here in three files.
 
 ## Ten-minute start
 
-You need a VAF that runs and answers in its own web interface. If you have none yet, follow the
-[README](../README.md#installation), open the address it names, create your account and choose a
-model. Do this first: your own page has no settings window. You can go back to VAF's at any time.
+No VAF yet, or no model? Skip to [Try it without a model](#try-it-without-a-model). Otherwise you need a VAF
+that answers in its own web interface: follow the [README](../README.md#installation), create your account
+and choose a model. Do this first: your own page has no settings window. You can always go back to VAF's.
 
-1. Put the three files of `examples/own_web_ui` into a folder of your own. (In a VAF you cloned with
-   git you can try the folder where it is. Copy it before you change it, or `vaf update` stops there.)
+1. Put the three files of [examples/own_web_ui](https://github.com/Veyllo-Labs/VAF/tree/main/examples/own_web_ui)
+   into a folder of your own. (In a VAF you cloned, copy them before you change them, or `vaf update` stops.)
 2. Tell VAF to serve the folder:
 
    ```bash
@@ -27,21 +26,26 @@ model. Do this first: your own page has no settings window. You can go back to V
 Change a file and reload the page. VAF needs no restart, not even for `set` and `reset`. The page works
 only at VAF's address: opened from the disk or from another port, VAF refuses it.
 
-**Try it without a model.** `vaf server ui try my-interface` serves your folder at
-`http://127.0.0.1:8010` on a VAF of its own that answers from a script. It needs no running VAF, no key, no
-model and no Docker, prints its accounts and the words that bring a tool, a question, a file, a long answer
-to stop, a failure or a broken connection, and keeps nothing. Open it at `127.0.0.1`, not at `localhost`: a
-browser keeps one sign-in per name, so yours at `localhost:8001` stays.
+What to know about the folder ([more](web-ui/WEB_UI.md#serving-your-own-web-interface)):
 
-What to know about the folder:
-- **Keep no secret in any file, pages included.** Everybody who can reach VAF can load the files. The
-  pages normally need a sign-in, but not while VAF's own sign-in page is missing (a VAF you cloned and
-  that could not build its interface), and never the `404.html`.
+- **Keep no secret in any file, pages included.** Everybody who can reach VAF can load the files; only the
+  pages need a sign-in, and not even they in every case.
 - **Serve only a folder you trust.** Its scripts run with the sign-in of everyone who opens the page.
-- An agent of VAF works on your page in a copy, or after `reset`: it writes nothing into the set folder.
-- VAF refuses your home folder, its own folders and every folder that contains one of them.
-- Write addresses from the top: `/style.css`, not `style.css`.
-- `/about` shows `about.html`. An address without a file shows your `404.html`, not `index.html`.
+- Write addresses from the top: `/style.css`, not `style.css`. `/about` shows `about.html`, and an address
+  without a file shows your `404.html`, not `index.html`.
+
+## Try it without a model
+
+`vaf server ui try my-interface` shows your folder on a VAF of its own that answers from a script. It needs
+no running VAF, no key and no Docker, only the package `vaf[server]`, and it keeps nothing. It answers the
+messages and requests on this page and nothing else.
+
+1. Open the address it prints, `http://127.0.0.1:8010`, and not `localhost`: a browser keeps one sign-in
+   per name, so yours at `localhost:8001` stays. (If you use your VAF at `127.0.0.1`, that one ends.)
+2. Choose an account. `carol` asks for the second step: an authenticator app takes the key the page shows,
+   a new one at each start, and gives you six digits. A `login.html` in your folder is used instead.
+3. Write one of the words it lists: you get a tool, a question, a file, a long answer you can stop, or a
+   failure. Type `drop` in the terminal, and the connection breaks.
 
 ## Sign in
 
@@ -53,8 +57,7 @@ also in a browser on the machine VAF runs on.
   for a signed-in browser, and 401 otherwise. On 401 go to `/login`. No answer, or any other one,
   means that VAF is not ready: try again in a moment.
 - To sign out, send `POST /api/auth/logout` and then go to `/login`.
-- The browser keeps the sign-in in a cookie that scripts cannot read. It goes along with every request of
-  your page by itself.
+- The browser keeps the sign-in in a cookie that scripts cannot read, and sends it along by itself.
 
 ### If you want a sign-in page of your own
 
@@ -68,6 +71,7 @@ Put a `login.html` into the folder. VAF then shows yours. First check `protocolV
 | `POST /api/auth/verify-2fa` | `{code, temp_token}` | `{ok: true}`: signed in |
 
 When it fails, look at the status first and then at `code` in the answer:
+
 - 401 with `code: "sign_in_expired"`: the step took too long. Start again with the password.
 - 401 without a `code`: wrong name, wrong password, or wrong six digits.
 - 400 with `code: "code_spent"`: these six digits were used already. Wait for the next ones.
@@ -88,6 +92,7 @@ const socket = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws");
 ```
 
 Every message is one JSON object with a `type`, in both directions.
+
 - **You must wait for `auth_state`,** the first message, before you send anything.
 - **You must check `protocolVersion` in it.** This page describes version 1. On any other number, say
   that your page needs an update and stop.
@@ -231,6 +236,7 @@ closes it.
 **One chat at a time.** VAF sends you the live messages of one chat: the one you opened last, or the one you
 wrote to if that was later. Ignore a message whose `sessionId` is not the chat on screen. These four types are
 the exceptions:
+
 - `history_update`. After `load_session`, take the one whose `sessionId` is the `id` you asked for, and put
   that chat on screen; if you asked for two chats, only the second counts. After `new_session`, take the first
   one that has no `live` and names a chat that is not on screen.
@@ -275,17 +281,12 @@ elsewhere loads by itself, and a page the agent read could use its address to se
 Any tool works that writes plain files with an `index.html`: Vite, Astro, a static export of Next.js.
 Let it write into the folder VAF serves and reload the page.
 
-- For a development server with live reload, start VAF with that server's address in
-  `VAF_WEB_UI_DEV_ORIGIN`, let the server pass `/api` and `/ws` on to VAF, and sign in at VAF's address
-  first. It works with `vaf server ui try` too; name and open the development server at `127.0.0.1` then.
-  [WEB_UI.md](web-ui/WEB_UI.md#running-frontend-locally) shows it with VAF's own interface.
-- **Such a server must listen on this machine only** (`next dev -H 127.0.0.1`; with Vite, never `--host`).
-  To VAF everything it passes on comes from this machine: whoever reaches the server counts as VAF's owner,
-  without signing in. When you are done, start VAF without the variable.
+- A development server with live reload needs `VAF_WEB_UI_DEV_ORIGIN`:
+  [the steps](web-ui/WEB_UI.md#a-development-server-for-a-page-of-your-own). **It must listen on this machine
+  only.** Whoever reaches it counts as VAF's owner, without signing in.
 - The browser's console may say that a script "would" be blocked. That is a report. Nothing is blocked.
 - Names in the browser's storage that start with `vaf_` belong to VAF. Use others.
-- Use no service worker. It would stay in the browser after `vaf server ui reset` and keep showing your
-  page. If you have one, unregister it before you go back.
+- Use no service worker: it would stay in the browser after `vaf server ui reset` and keep showing your page.
 
 ## Where the rest is
 
@@ -294,7 +295,6 @@ Let it write into the folder VAF serves and reload the page.
 - [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests, and
   tokens for programs that are not a browser.
 - [EMBEDDING.md](EMBEDDING.md#build-your-own-ui): an interface in Python, without a web server.
-- What changes between versions is in the [CHANGELOG](../CHANGELOG.md). A change that breaks a page raises
-  `protocolVersion`: the number covers the messages and the HTTP requests on this page. Every other route
-  under `/api` belongs to VAF's own interface and may change with a line in the changelog only. A program
-  that opens no `/ws` reads the number from `GET /api/version`.
+- [CHANGELOG](../CHANGELOG.md): what changes. A change that breaks a page raises `protocolVersion`: the number
+  covers the messages and the HTTP requests on this page. Every other route under `/api` may change with a
+  line there only. A program that opens no `/ws` reads the number from `GET /api/version`.

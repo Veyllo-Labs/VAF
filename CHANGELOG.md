@@ -160,10 +160,11 @@ For applications built on VAF's library:
   chat page needs, and a working example without a build step in `examples/own_web_ui`. Install
   the example with `vaf server ui set examples/own_web_ui` and go back with `vaf server ui reset`.
 - `vaf server ui try <folder>` runs your web interface on a VAF without a model, so you can build and
-  test it before anything is set up. It needs no key, no Docker and no running VAF, and prints its
-  accounts and the words that bring a tool, a question, a file, a long answer to stop, a failure or a
-  broken connection. It is VAF's real server with a script for the model, leaves the VAF you use
-  alone and keeps nothing.
+  test it before anything is set up. It needs `vaf[server]` and no key, no Docker and no running VAF,
+  and opens at `http://127.0.0.1:8010`. It prints its accounts and the words that get you a tool, a
+  question, a file, a long answer you can stop, or a failure, and it can break the connection for
+  you. It is VAF's real server with a script for the model. It answers what
+  `docs/BUILD_YOUR_OWN_UI.md` describes, works in a throwaway folder and keeps nothing.
 - `vaf.work_folder` and `vaf.current_work_folder`: one process can run agents in several project
   folders. Inside `with vaf.work_folder(path):` relative paths, commands, the coder, the
   project's `VAF.md` and the folder a confirmation trusts are the project's, whatever folder the
@@ -532,6 +533,10 @@ For applications built on VAF's library:
   signing in and creating the first account failed. Install it again with
   `pip install -U --pre "vaf[server]"`. A pip install still brings no database, and VAF keeps its
   accounts in one: docs/EMBEDDING.md, "Install", says how to give it one.
+- `pip install "vaf[server]"` now brings the packages the accounts need (`sqlalchemy`, `asyncpg`,
+  `pgvector`). Without them VAF started and showed its interface, and signing in could not work.
+  Install it again with `pip install -U --pre "vaf[server]"`. Signing in also needs a database, which a
+  pip install does not bring: docs/EMBEDDING.md, "Install", has the two ways to get one.
 - The linter works with current versions of ruff again, uses the project's own ruff settings also
   for a single file or a subfolder, and leaves no cache or class files in the project. A correct
   JavaScript file no longer counts as faulty, which kept the coding agent from finishing a task.

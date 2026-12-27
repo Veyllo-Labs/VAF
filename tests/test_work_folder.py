@@ -368,8 +368,9 @@ def test_two_turns_two_folders(folders):
 def test_the_process_folder_is_changed_nowhere_new():
     """One process serves many turns, so a turn's folder is never the process's. The two
     places that change it do so for a process that is one run's alone, a sub-agent's and one
-    at its start. MUTATION: call `os.chdir` in the runner - red."""
-    allowed = {"vaf/core/platform.py", "vaf/core/python_start.py"}
+    at its start. The third is the test server's child, whose turns are over: it steps out of the
+    folder it removes. MUTATION: call `os.chdir` in the runner - red."""
+    allowed = {"vaf/core/platform.py", "vaf/core/python_start.py", "vaf/harness/ui_try.py"}
     found = set()
     for path in sorted((REPO / "vaf").rglob("*.py")):
         source = path.read_bytes()

@@ -120,6 +120,18 @@ def test_an_api_pick_switches_and_tells_the_service(attached_app, opened):  # no
     _run(app, drive)
 
 
+def test_the_bar_names_the_model_before_the_sentence_does(boot):  # noqa: F811
+    """The two reach the screen one after the other, from a thread of their own, and between
+    them the bar would still name the model that was left. MUTATION: refresh the bar after the
+    sentence - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    before = len(events.names())
+    bridge.apply_provider_change("anthropic", MODEL)
+    assert _switched(bridge)
+    assert events.names()[before:] == ["chrome_changed", "system_note"]
+
+
 def test_the_switch_over_the_real_server(live_service, monkeypatch):  # noqa: F811
     """The real `/ws` handler queues one reload for the switch, and no observer of the service
     hears a provider change: that one would move the agents while a reply still runs. MUTATION:

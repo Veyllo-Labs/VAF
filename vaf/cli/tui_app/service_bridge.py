@@ -2362,6 +2362,8 @@ class ServiceBridge(LocalCommands):
         if result.model:
             values[f"api_model_{result.provider}"] = result.model
         why = self._save_config(values)
+        # Before the sentence: whoever reads it finds the model it names in the top bar.
+        self.events.chrome_changed()
         if why:
             if why != NOT_CONFIRMED:        # unanswered, the service may still download the model
                 self._awaited_model = ""
@@ -2373,7 +2375,6 @@ class ServiceBridge(LocalCommands):
                                     + SWITCHED_NOTE + LOCAL_LOADS_NOTE)
         else:
             self.events.system_note(result.text + SWITCHED_NOTE)
-        self.events.chrome_changed()
         return ""
 
     def _on_download(self, frame) -> None:

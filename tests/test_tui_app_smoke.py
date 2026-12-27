@@ -12,6 +12,7 @@ the bridge. If a widget id, a CSS variable, or the events adapter drifts, this
 is the test that goes red.
 """
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 
@@ -122,6 +123,15 @@ async def _settle(pilot, pred, timeout=6.0):
     return False
 
 
+async def _lane_done(pilot, bridge):
+    """Whether everything handed to the agent's lane so far has run. `not bridge.busy` does not
+    say so: it is also true while the turn just sent still waits behind another job of the lane,
+    and a test that settled on it looked at a transcript without the reply."""
+    done = threading.Event()
+    bridge._queue.put(done.set)
+    return await _settle(pilot, done.is_set)
+
+
 def test_the_app_with_its_own_agent_runs_wake_turns(smoke_app, monkeypatch):
     """`set_timer` and the background starts ask `wake_runner_here()`, so the app has to say that
     its lane runs them; attached it says nothing (test_tui_service_bridge.py). MUTATION: drop the
@@ -150,7 +160,7 @@ def test_app_boots_streams_and_routes(smoke_app):
             app._send_user("hello smoke")
             assert await _settle(pilot, lambda: bool(app.query(UserMessage)))
             assert await _settle(pilot, lambda: bool(app.query(AgentMessage)))
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             assert ("user", "hello smoke") in bridge.session.messages
 
             # The old run-loop word `s` opens the settings overlay; esc closes.
@@ -264,7 +274,7 @@ def test_transcript_stays_chronological_across_interleaved_events(smoke_app):
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.pause()
             app._send_user("weather please")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause()
 
             kids = list(app.transcript.children)
@@ -309,7 +319,7 @@ def test_each_generation_round_opens_its_own_bubble(smoke_app):
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.pause()
             app._send_user("install please")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause()
 
             kids = list(app.transcript.children)
@@ -351,9 +361,9 @@ def test_avatar_sits_beside_the_newest_reply_only(smoke_app):
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.pause()
             app._send_user("first")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             app._send_user("second")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause()
 
             bubbles = list(app.query(AgentMessage))
@@ -668,7 +678,7 @@ def test_clear_empties_the_transcript_immediately(smoke_app):
             # still-streaming reply is a different property (pinned below).
             # Windows made the difference visible - the reply landed after the
             # clear there and mounted a fresh bubble into the empty transcript.
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             app._cmd_clear(())
             await pilot.pause()
             assert not app.query(UserMessage)
@@ -738,7 +748,7 @@ def test_clear_lets_the_next_lines_start_at_the_top(smoke_app):
         async with app.run_test(size=(110, 40)) as pilot:
             await pilot.pause()
             app._send_user("fill the screen")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await _settle(pilot, lambda: app.transcript.max_scroll_y > 5)
             await pilot.pause(); await pilot.pause()
 
@@ -789,7 +799,7 @@ def test_halt_never_waits_for_the_busy_lane(smoke_app):
             assert await _settle(pilot, lambda: stopped.is_set(), timeout=3), (
                 "halt waited for the busy lane - the lane is what is busy")
             release.set()
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
 
     asyncio.run(_drive())
     bridge.shutdown()
@@ -1273,7 +1283,7 @@ def test_the_banner_stops_being_centred_once_content_arrives(smoke_app):
             centred_y = app.query(StartBanner).first().region.y
 
             app._send_user("a first message")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause()
 
             assert not app.transcript.has_class("only-banner")
@@ -1447,7 +1457,7 @@ def test_the_transcript_follows_a_streaming_answer(smoke_app, size):
         async with app.run_test(size=size) as pilot:
             await pilot.pause()
             app._send_user("tell me at length")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await _settle(pilot, lambda: app.transcript.max_scroll_y > 5)
             await pilot.pause(); await pilot.pause()
 
@@ -1474,7 +1484,7 @@ def test_a_reader_who_scrolled_up_is_left_alone(smoke_app, size):
         async with app.run_test(size=size) as pilot:
             await pilot.pause()
             app._send_user("first")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause(); await pilot.pause()
 
             transcript = app.transcript
@@ -1483,7 +1493,7 @@ def test_a_reader_who_scrolled_up_is_left_alone(smoke_app, size):
             assert transcript.scroll_offset.y == 0
 
             app._send_user("second")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause(); await pilot.pause()
             assert transcript.scroll_offset.y == 0, (
                 "the transcript pulled the reader away from what they were reading")
@@ -1518,7 +1528,7 @@ def test_growth_nobody_announced_still_keeps_the_bottom(smoke_app, size):
         async with app.run_test(size=size) as pilot:
             await pilot.pause()
             app._send_user("first")
-            assert await _settle(pilot, lambda: not bridge.busy)
+            assert await _lane_done(pilot, bridge)
             await pilot.pause(); await pilot.pause()
 
             transcript = app.transcript

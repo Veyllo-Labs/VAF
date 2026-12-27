@@ -1025,6 +1025,51 @@ def test_the_long_link_axis_refuses_what_macos_refuses(tmp_path, monkeypatch, ca
     assert "  long link text  a symlink with more than 1023 bytes" in capsys.readouterr().out
 
 
+# The LATE WORKER axis.
+
+_WORKER_CHILD = r'''
+import asyncio, sys, threading, time
+with open(sys.argv[1], encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+from textual.app import App
+shown = []
+
+
+def worker(app):
+    shown.append(app.call_from_thread(lambda: (time.perf_counter(), "first")))
+    shown.append((time.perf_counter(), "back"))
+    shown.append(app.call_from_thread(lambda: (time.perf_counter(), "second")))
+
+
+async def main():
+    app = App()
+    async with app.run_test():
+        time.sleep = None           # as a test that replaced it
+        thread = threading.Thread(target=worker, args=(app,))
+        thread.start()
+        while thread.is_alive():
+            await asyncio.sleep(0.01)
+
+
+asyncio.run(main())
+print(*[word for _at, word in shown], shown[1][0] - shown[0][0] >= 0.09)
+'''
+
+
+def test_the_late_worker_axis_parts_two_updates_of_one_thread(tmp_path, monkeypatch, capsys):
+    """The calls answer as before and the thread is back 0.1 s after the first. MUTATION:
+    leave `textual.app` out of `_AGED`; wait before the call; drop its result; call
+    `time.sleep` by its name; drop the announcement line - red."""
+    snippet = tmp_path / "sitecustomize_snippet.py"
+    snippet.write_text(_blocker(), encoding="utf-8")
+    out = subprocess.run([sys.executable, "-c", _WORKER_CHILD, str(snippet)],
+                         capture_output=True, text=True, timeout=60, env=_clean_env())
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["first", "back", "second", "True"]
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert "  late worker     a thread that updated the terminal app" in capsys.readouterr().out
+
+
 # The OLD TARFILE axis, checked in a child that ran the snippet: the filter functions are
 # gone, a filter keyword is a TypeError, and a call without one unpacks every member as it
 # is, a member that climbs out of the target included, without a warning.

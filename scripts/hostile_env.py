@@ -334,6 +334,18 @@ locally, in the time the suite already takes:
                   failed. Named boundary: os.symlink only, which pathlib and tarfile go
                   through; a program that makes links itself is not measured, and neither
                   is a path of more than 1023 bytes handed to another call.
+  LATE WORKER     a thread that showed something in the terminal app through Textual's
+                  App.call_from_thread gets back to work 0.1 s late, as on a busy runner. Two
+                  updates of one event reach the screen in two such calls, and a test that
+                  waited for the first and then asserted the second passed here, where the
+                  thread is back within a millisecond, and failed on the Windows runner: the
+                  note about a switched model stood there while the top bar still named the old
+                  one. Measured when this was added, over the 18 test files that run the app:
+                  the three cases of that test failed under it, and four in
+                  test_tui_app_smoke.py that settled on `not bridge.busy`, which is also true
+                  before the turn begins; all are fixed, and 996 tests took 325 s with the axis
+                  and 289 s without. Named boundary: that one call only, not a widget that a
+                  message or a timer updates later, nor a worker that uses asyncio.
   CASELESS TEMP   TMPDIR and pytest's basetemp lie in a folder that ignores case, as
                   macOS's APFS and Windows' NTFS do by default: a tmpfs of 8 GB (the
                   kernel's default would be half the RAM; the run prints its use at the
@@ -700,7 +712,27 @@ def _cap_command_line(subprocess):
     subprocess.Popen._execute_child = _execute_child
 
 
+import time as _time
+
+_wait = _time.sleep         # a test may replace time.sleep
+
+
+def _delay_the_worker(textual_app):
+    """The thread that called App.call_from_thread resumes late: what it showed stands on the
+    screen, and what it shows next does not yet."""
+    show = textual_app.App.call_from_thread
+
+    def call_from_thread(self, callback, *args, **kwargs):
+        try:
+            return show(self, callback, *args, **kwargs)
+        finally:
+            _wait(0.1)
+
+    textual_app.App.call_from_thread = call_from_thread
+
+
 _AGED = dict(tarfile=_age_tarfile, ast=_age_ast)
+_AGED["textual.app"] = _delay_the_worker
 if _os.name != "nt":
     _AGED["subprocess"] = _cap_command_line
 
@@ -1559,6 +1591,7 @@ def main() -> int:
         print(f"  long link text  " + (
             "a symlink with more than 1023 bytes of text is refused, as on macOS"
             if os.name != "nt" and sys.platform != "darwin" else "real host, not simulated"))
+        print("  late worker     a thread that updated the terminal app goes on 0.1 s later")
         print(f"  caseless temp   " + (
             f"TMPDIR and pytest's basetemp in {caseless_tmp}, a folder that ignores case "
             f"(tmpfs casefold of {_CASELESS_SIZE} in a user namespace), as on macOS's APFS"

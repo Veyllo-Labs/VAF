@@ -118,6 +118,11 @@ A number in `service.pid` counts only while that process runs VAF (`is_live_vaf_
 `vaf/core/instance.py`). The file outlives a crash and a reboot, and the system then gives the
 number to another program: `vaf stop` must not end it, and `vaf start` must not take it for VAF.
 
+The marks a child process carries in its environment, such as the task of a sub-agent or the
+background run it belongs to (`VAF_BACKGROUND_RUN`), are dropped only by the two entries of the main
+app, the tray and the headless service (`scrub_inherited_subagent_env`), so a `vaf run --local` in a
+shell a sub-agent left open still carries them.
+
 ### 5. **Session Management**
 
 VAF tracks active sessions to determine when to stop the server:

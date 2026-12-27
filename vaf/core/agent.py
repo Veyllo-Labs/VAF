@@ -1570,6 +1570,15 @@ def _stop_server_at_exit(agent) -> None:
         _EXIT_AGENTS.append(agent)
 
 
+def _started_a_server(agent) -> bool:
+    """Whether the manager of `agent` started a server that still runs. Never raises: one
+    manager that cannot say must not keep the end of the process from the other agents'."""
+    try:
+        return bool(agent.server and agent.server.started_a_server())
+    except Exception:
+        return False
+
+
 def _exit_cleanup() -> None:
     """The process ends. Whether another VAF process runs is asked once for all agents built
     here: the two looks at the process table and the waits before them take 0.5 s and more
@@ -1589,7 +1598,7 @@ def _exit_cleanup() -> None:
     load."""
     with _EXIT_AGENTS_LOCK:
         agents = [a for a in _EXIT_AGENTS
-                  if (a.use_server or (a.server and a.server.started_a_server()))
+                  if (a.use_server or _started_a_server(a))
                   and not (a.config or {}).get("persist_server", False)]
         _EXIT_AGENTS.clear()
     if agents:
@@ -2214,6 +2223,11 @@ class Agent:
         # for constructors that predate the kwarg (embedders, subprocess lanes):
         # an automation is read from this context's own declaration.
         # First-party construction sites pass the kind explicitly.
+        # NAMED BOUNDARY: a declared THINKING run is not read here. A command of a
+        # thinking run carries the run in its environment too (`processes.agent_env`),
+        # but an agent such a program builds without a run kind is not treated as a
+        # background run by it: "thinking" would also give it the thinking tools and
+        # take others away (`_load_tools`), in every child of the run.
         if run_kind is None:
             if os.environ.get("VAF_THINKING_MODE", "").strip() in ("1", "true", "yes"):
                 run_kind = "thinking"

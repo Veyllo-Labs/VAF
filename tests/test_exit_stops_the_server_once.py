@@ -187,6 +187,19 @@ def test_a_server_this_program_only_started_is_stopped_by_its_own_manager(ending
     assert ending.stopped == [] and ending.looks == 3
 
 
+def test_a_manager_that_cannot_say_does_not_stop_the_end_of_the_others(ending):
+    """MUTATION: ask `started_a_server` without the guard in `_started_a_server` - red."""
+    def _broken():
+        raise OSError("no such handle")
+    broken = _server(ending, "broken")
+    broken.started_a_server = _broken
+    ending.agent(broken, use_server=False)
+    ending.agent(_server(ending, "started", started=True), use_server=False)
+    ending.agent(_server(ending, "used"))
+    ending.end()
+    assert ending.stopped == ["new", "started", "used"]
+
+
 @pytest.mark.parametrize("ends_by_itself", [False, True])
 def test_an_interrupted_model_load_leaves_no_server_behind(ending, monkeypatch, tmp_path,
                                                            ends_by_itself):

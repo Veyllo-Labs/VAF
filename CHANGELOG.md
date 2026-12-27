@@ -95,11 +95,13 @@ For everybody who runs VAF:
   before.
 - **`VAF_IN_AUTOMATION` is no longer set and no longer read.** `VAF_BACKGROUND_RUN=automation`
   takes its place. Affected: a script of your own that an automation runs and that reads the old
-  variable; read the new one. And whoever set the old one to `1` for a `vaf prompt` or a program of
-  their own: set the new one, or build a `vaf.CoreAgent` with `run_kind="automation"`
-  (`docs/EMBEDDING.md`). Without either, your program's agent may ask questions, and its prompt
-  counts as your answer to an open one. A VAF or a program that a command of an automation starts is
-  recognised by itself.
+  variable; read the new one. And whoever set the old one to `1` themselves. For a `vaf prompt`, set
+  the new one: it uses the better model of DeepSeek Auto, sends no live updates and starts no
+  workflow by itself, as before. For a program with an agent of its own, build a `vaf.CoreAgent`
+  with `run_kind="automation"` (`docs/EMBEDDING.md`), or set the new one for an agent built without
+  a `run_kind`. Without either, that agent may ask questions, and its prompt counts as your answer
+  to an open one. A `vaf prompt` or a program of your own that a command of an automation starts
+  gets the new variable by itself.
 
 For programs of your own that talk to VAF's server:
 

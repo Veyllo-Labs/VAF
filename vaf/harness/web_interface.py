@@ -379,7 +379,14 @@ class WebInterfaceManager:
     # ═══════════════════════════════════════════════════════════════════════════
 
     async def broadcast(self, message: dict):
-        """Broadcast a message to all connected clients (global)."""
+        """Broadcast a message to all connected clients (global).
+
+        Every global lane ends here: `push_update`, a frame without a chat, and an internal
+        post without an address. So this is the one place that refuses the types that belong
+        to a chat, a room or an account (`_NEVER_BROADCAST`), whoever sends them."""
+        if message.get("type") in _NEVER_BROADCAST:
+            append_domain_log("webui", f"[DROP] {message.get('type')} with no address")
+            return
         disconnected = []
         for connection in self.active_connections:
             try:
@@ -913,8 +920,9 @@ class WebInterfaceManager:
         else:
             # No session, but a room turn may be the producer (the runner's room
             # frame binds no chat): the room is a full routing anchor of its
-            # own. Only a PROVEN room tenant narrows the send; otherwise the
-            # global lane stays exactly what it was.
+            # own. Only a PROVEN room tenant narrows the send. Without one the
+            # global lane is left, which refuses what belongs to a chat, a room or an
+            # account (`_NEVER_BROADCAST`).
             room_hint = str(data.get("roomId") or "").strip()
             if not room_hint:
                 room_hint = str(self._room_turn_now()[0] or "").strip()
@@ -1119,6 +1127,13 @@ _LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
 # connection.
 _CHAT_TEXT_FRAMES = frozenset({"agent_message_update", "agent_message_append",
                                "clear_last_assistant", "message_complete"})
+# What belongs to a chat, a room or an account and is never sent to every connection: without
+# one it goes nowhere (`WebInterfaceManager.broadcast`). A tool card carries the name, the input
+# and the result of a tool. A card and a checkpoint go nowhere even when the event names an
+# account: a page takes a frame without a chat for the chat on screen, so a background step would
+# be drawn into another conversation, or the wrong chat's copy dropped. A held draft's signal
+# carries no text and only says "look again", so it goes to the account (`_deliver_frame`).
+_NEVER_BROADCAST = _CHAT_TEXT_FRAMES | {"tool_update", "context_checkpoint", "outbound_held"}
 # What a chat's panels are told to show (vaf/core/agent_events.py, "session view commands"):
 # the Workflow Runtime panel, the document panel (the attachment list, an edit in the editor,
 # the learning cursor) and a piped sub-agent's output lines. An ordered stream (a workflow's
@@ -1372,7 +1387,8 @@ def _deliver_frame(event_type: str, event) -> None:
         data = event.data
         web = get_web_interface()
         if event_type == "tool_update":
-            # No session falls to the room or global lane, as the engine's own call did.
+            # No session falls to the event's room; without one the card goes nowhere
+            # (`_NEVER_BROADCAST`).
             web.emit_tool_update(data["subType"], data["name"], data["toolId"],
                                  data=data.get("data"), session_id=event.session_id,
                                  aborted=data.get("aborted"))
@@ -1421,9 +1437,12 @@ def _deliver_frame(event_type: str, event) -> None:
             if event.session_id:
                 web._push_session_update(event.session_id, {"type": event_type, **data})
         elif event_type == "outbound_held":
-            # No chat (a room turn, a scheduled run) falls to the room or global lane, as the
-            # agent's own call did.
-            web._push_session_update(event.session_id, {"type": event_type, **data})
+            # To its chat, or to the room of a room turn, which has no chat; else to the
+            # person's screens, and nowhere without an account.
+            if event.session_id or event.room_id:
+                web._push_session_update(event.session_id, {"type": event_type, **data})
+            elif event.user_scope_id:
+                web.push_update_to_user(event.user_scope_id, {"type": event_type, **data})
         elif event_type == "agent_message_update":
             web.emit_agent_message(role=data.get("role", "assistant"), content=data["content"],
                                    session_id=event.session_id, round=data.get("round"),

@@ -20,10 +20,18 @@ agent's own listeners hear the event. On every draw it also checks:
   announcers), never the producer's when they differ;
 * nothing escapes the announcers or the listener.
 
+``test_an_addressed_type_never_leaves_its_audience`` fuzzes where a frame arrives: the real
+manager with sockets of two accounts, every port type and unknown strings, a chat, a room (proven
+or not), an account and data, over the port, a direct ``_push_session_update`` and a post to the
+two internal endpoints. Its oracle is an invariant: for the types that are never broadcast the
+accounts reached are at most the chat's viewers, the room's proven account and, for
+``outbound_held`` on the port, the account the event names.
+
 ``VAF_FUZZ_DRAWS`` (default 400) and ``VAF_FUZZ_SEED`` (default 594) size a larger run
 outside the suite. A failing draw is reported with its seed and draw number and becomes a
 row of ``_REGRESSIONS``.
 """
+import asyncio
 import os
 import random
 import uuid
@@ -32,6 +40,9 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.harness.web_interface as web_interface
+import vaf.harness.web_server as web_server
+from test_agent_events_web_sink import (  # noqa: F401 - web is a fixture
+    _ADDRESSED, ALICE, BOB, CHAT_A, CHAT_B, ROOM_PROVEN, _add_bob_elsewhere, web)
 from vaf.core import agent_events
 
 _DRAWS = int(os.environ.get("VAF_FUZZ_DRAWS", "400"))
@@ -155,7 +166,9 @@ def _expected(stamp):
         return [("push_update", {"type": "session_unread", "sessionId": sid})] if sid else []
     if event_type == "memory_learning":
         return [("_push_session_update", sid, {"type": event_type, **data})] if sid else []
-    return [("_push_session_update", sid, {"type": event_type, **data})]  # outbound_held
+    if sid:                                                                # outbound_held
+        return [("_push_session_update", sid, {"type": event_type, **data})]
+    return [("push_update_to_user", uid, {"type": event_type, **data})] if uid else []
 
 
 def _agent_hears(stamp, producer, route):
@@ -218,3 +231,117 @@ def test_the_routing_holds_for_every_draw(manager):
     rng = random.Random(_SEED)
     for i in range(_DRAWS):
         _run_draw(rng, manager, f"seed={_SEED} draw={i}")
+
+
+# ── where a frame arrives ───────────────────────────────────────────────────────
+
+# (seed, draw) pairs that once failed; replayed first on every run.
+_AUDIENCE_REGRESSIONS: list = []
+_ALL_TYPES = tuple(sorted(agent_events.UI_EVENT_TYPES)) + _OTHER_TYPES
+# `web`'s sockets: two of Alice's (one shows CHAT_B, which is Bob's) and two of Bob's.
+_ACCOUNT_OF = {"a": ALICE, "a2": ALICE, "b": BOB, "c": BOB}
+_VIEWERS = {CHAT_A: {"a"}, CHAT_B: {"a2", "b"}}
+_ROOM_GONE = "room-gone"
+
+
+def _audience_draw(rng):
+    # Half of the draws on the seven types the invariant is about.
+    event_type = rng.choice(sorted(_ADDRESSED) if rng.random() < 0.5 else _ALL_TYPES)
+    real = _ADDRESSED.get(event_type, _REAL.get(event_type, {}))
+    data = dict(real) if rng.random() < 0.7 else {}
+    if data and rng.random() < 0.2:
+        data.pop(rng.choice(sorted(data)))
+    return (event_type, rng.choice((None, "", CHAT_A, CHAT_B)),
+            rng.choice((None, ROOM_PROVEN, _ROOM_GONE)), rng.choice((None, ALICE, BOB)), data,
+            rng.choice(("port", "port", "port", "direct", "stream", "update")))
+
+
+def _send(manager, loop_call, draw):
+    event_type, chat, room, account, data, lane = draw
+    if lane == "port":
+        agent_events.publish(
+            SimpleNamespace(current_session_id=None, _current_user_scope_id=account,
+                            _room_turn={"room_id": room} if room else None),
+            event_type, data, session_id=chat, user_scope_id=account)
+        return
+    frame = {"type": event_type, **data}
+    if room:
+        frame["roomId"] = room
+    if lane == "direct":
+        manager._push_session_update(chat, frame)
+        return
+    if chat is not None:
+        frame["sessionId"] = chat
+    if lane == "stream":
+        loop_call(web_server.receive_subagent_stream(
+            web_server.SubAgentStreamUpdate(**frame), _caller={}))
+    else:
+        loop_call(web_server.receive_workflow_update(
+            web_server.WorkflowUpdate(**frame), _caller={}))
+
+
+def _allowed(draw):
+    """The sockets a frame of an addressed type may reach at most."""
+    event_type, chat, room, account, _data, lane = draw
+    allowed = set(_VIEWERS.get(chat, ()))
+    # A room turn's frame goes to the account whose agent runs the turn (the event's stamp),
+    # else to the room's owner. The endpoint of the created files knows no rooms.
+    owner = None
+    if room and lane == "port":
+        owner = account or (ALICE if room == ROOM_PROVEN else None)
+    elif room == ROOM_PROVEN and lane != "update":
+        owner = ALICE
+    allowed |= {name for name, acc in _ACCOUNT_OF.items() if owner and acc == owner}
+    if event_type == "outbound_held" and lane == "port" and not (chat or room):
+        allowed |= {name for name, acc in _ACCOUNT_OF.items() if acc == account}
+    # A chat's end is told to its owner's other screens too, and the page checks the chat.
+    if event_type == "message_complete" and chat:
+        allowed |= {name for name, acc in _ACCOUNT_OF.items()
+                    if acc == (ALICE if chat == CHAT_A else BOB)}
+    return allowed
+
+
+def _run_audience_draws(manager, monkeypatch, seed, draws):
+    _add_bob_elsewhere(manager)
+    monkeypatch.setattr(web_server, "manager", manager)
+    monkeypatch.setattr(manager, "room_owner_scope",
+                        lambda rid: ALICE if rid == ROOM_PROVEN else None)
+    monkeypatch.setattr(manager, "_session_owner_scope",
+                        lambda sid: ALICE if sid == CHAT_A else BOB)
+    for module in (web_interface, web_server):
+        monkeypatch.setattr(module, "append_domain_log", lambda *a, **k: None)
+    monkeypatch.setattr(web_interface, "_diag_log", lambda *a, **k: None)
+    # The endpoint opens a report in the viewer for one shape of `document_ready`.
+    monkeypatch.setattr(web_server, "_open_report_in_viewer", _nothing)
+
+    def loop_call(coro):
+        return asyncio.run_coroutine_threadsafe(coro, manager._server_loop).result(10)
+
+    rng, reached = random.Random(seed), 0
+    for i in range(draws):
+        draw = _audience_draw(rng)
+        _send(manager, loop_call, draw)
+        # Every send of this draw was scheduled before this one, and none of them waits.
+        loop_call(asyncio.sleep(0))
+        got = {name for name, sock in manager.socks.items() if sock.raw}
+        for sock in manager.socks.values():
+            sock.raw.clear()
+        if draw[0] in _ADDRESSED:
+            reached += bool(got)
+            assert got <= _allowed(draw), (f"seed={seed} draw={i}", draw, got)
+    return reached
+
+
+async def _nothing(*a, **k):
+    return None
+
+
+def test_audience_regressions_replay(web, monkeypatch):  # noqa: F811
+    for seed, draw in _AUDIENCE_REGRESSIONS:
+        _run_audience_draws(web, monkeypatch, seed, draw + 1)
+
+
+def test_an_addressed_type_never_leaves_its_audience(web, monkeypatch):  # noqa: F811
+    """MUTATION: take any type out of `_NEVER_BROADCAST` - red."""
+    reached = _run_audience_draws(web, monkeypatch, _SEED, _DRAWS)
+    assert reached > _DRAWS // 10, "almost nothing arrived: the draws prove nothing"

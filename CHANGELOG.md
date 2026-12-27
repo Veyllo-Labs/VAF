@@ -937,6 +937,10 @@ For applications built on VAF's library:
 
 ### Security
 
+- The steps of a run in the background are shown to no other account. A tool's name, input and
+  result, and the note that a conversation was shortened, go only to the chat or room they belong
+  to; a run without one, such as an automation, shows them on no VAF page. The note that a draft
+  waits goes to its chat or room, else to the pages of its account. Restart a running VAF.
 - Error messages and logs of the memory and account database, the `memory_db_echo` log
   included, no longer show the parameters of a query; a failed password reset could print the
   new password's hash.

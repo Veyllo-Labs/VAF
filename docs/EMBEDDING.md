@@ -3531,7 +3531,7 @@ which the sink never receives. Their types are one set you can import and switch
 | `rag_results` | `sources`: a list of `text` (cut at 200 characters), `full_text`, `score`, `metadata` | the memory snippets a turn of the account retrieved; the person's query is deliberately not in it |
 | `memory_learning` | `status` (`started` \| `completed` \| `error`), `session_id`, `memories_saved` (on `completed` and `error`), `message` | the chat of `session_id` is being learned from into the memory; published by the agent whose chat it is, so that agent's listeners hear it too |
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
-| `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
+| `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn |
 | `coder_state` | `fileTree`, `git`, `diffs`, `tasks`, `loop`, `taskProgress`, `linterOk`, `projectName`, `projectPath`, `activity`, `guards`, `phases` | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
 | `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`, and `taskId` when the line belongs to a task) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account). The same window's lines also come from VAF's spawn in the parent of a piped sub-agent (running, completed, an exit with an error), from the research agent's progress, and from `vaf subagent run` (its completion and its error) |
 | `subagent_output` | `taskId`, `agentType`, `status` (`completed` \| `failed` \| `timeout`), `output` | VAF's chat runner delivered a finished sub-agent's result to the chat of `session_id`: its output (at most 8000 characters), the error, or a fixed line for a stop or a timeout |
@@ -3641,12 +3641,15 @@ holds. A chat's text (`agent_message_update`, `agent_message_append`, `clear_las
 `message_complete`) with neither chat nor room goes nowhere, and a frame without a chat
 whose room has no account that can be proven (a deleted room) reaches nobody, and a
 `status_update` without a chat is not sent at all. Its
-exceptions, besides the machine's figures above: it sends `session_unread` to every
-connection of every account, and a browser ignores a chat that is not in its list; and a
-`tool_update`, `context_checkpoint` or `outbound_held` that names neither chat nor room
-still goes to every connection, as the engine's own calls did before the port. `context_status` (its
-`rag_preview`) and `real_context_payload` carry the prompt and the history: treat both as
-the person's own content, never log them and never send them to anyone but that person.
+exception, besides the machine's figures above: it sends `session_unread` to every
+connection of every account, and a browser ignores a chat that is not in its list.
+A `tool_update` or a `context_checkpoint` that names neither chat nor room (a background run
+without a chat) goes to nobody, also when it names an account: a page takes a frame without a chat
+for the chat on screen, so the step would appear in another conversation. An `outbound_held`
+that names neither carries no text and only says "look again", so it goes to the account's
+screens, and to nobody without an account. If you route events yourself, do the same.
+`context_status` (its `rag_preview`) and `real_context_payload` carry the prompt and the history:
+treat both as the person's own content, never log them and never send them to anyone but that person.
 
 **A chat's credentials are hidden in every event.** Every event the port delivers, to the
 sink and to every listener, has its chat's credentials hidden. A value the person typed

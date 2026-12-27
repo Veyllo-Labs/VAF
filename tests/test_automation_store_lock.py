@@ -66,7 +66,13 @@ MUTATIONS, each turns the named test red:
 - filter the update keys with `hasattr` again -> test_update_ignores_identity_and_property_keys;
 - refresh the scheduler inside the store lock -> test_the_store_lock_is_a_leaf,
   test_no_deadlock_between_handoff_scheduler_and_updates;
-- the fallback lock made fresh per call -> test_without_filelock_threads_still_serialize.
+- the fallback lock made fresh per call -> test_without_filelock_threads_still_serialize;
+- read a task file, the run log or a workspace file with a plain `read_bytes`
+  -> test_a_load_waits_for_another_lanes_write_on_windows,
+  test_an_approved_change_is_not_lost_to_another_lanes_write_on_windows;
+- a plain unlink or move in `_delete` or `restore_from_trash`
+  -> test_a_delete_and_a_restore_wait_for_a_reader_on_windows;
+- a bare replace in `append_run_log` -> test_a_run_is_logged_while_the_log_is_read_on_windows.
 
 Every store lives under tmp_path; the `store` fixture of tests/test_automation_access.py keeps
 the thinking workspace and the account-name lookup out of it.
@@ -84,6 +90,7 @@ from pathlib import Path
 
 import pytest
 
+import windows_file_semantics
 from test_automation_access import (A_ID, TENANT_A, _handoff, _record, _write, _ws,  # noqa: F401
                                     store, workspaces)
 from vaf.core import automation as auto_mod
@@ -1387,9 +1394,109 @@ def test_no_deadlock_between_handoff_scheduler_and_updates(store, workspaces, mo
     finally:
         stop.set()
     assert errors == [] and slow == [], (errors, slow)
+    # An approval whose change was refused answers without an error, so its result is asked.
+    assert ws.tw.get_handoff(TENANT_A, ws.task_a, hid)["automation_action_result"]["ok"] is True
     record = json.loads((store / TENANT_A / f"{A_ID}.json").read_text(encoding="utf-8"))
     assert record["name"] == "approved name" and record["description"] == "ws-19", record
     assert not list((store / TENANT_A).glob("0cce*.json")), "a spent one-time task was kept"
+
+
+# ── a reader without the lock, on Windows ───────────────────────────────────────────
+#
+# Most readers of the store take no lock. Windows refuses them a file in the moment a writer
+# replaces it, and a writer a file they have open (tests/windows_file_semantics.py). The
+# Windows job lost an approved name to the first: the approval's own load missed the task.
+
+def _reads_of(tmp_path):
+    """kind -> (the file read, its content, the read, what the read answers)."""
+    from vaf.core import thinking_workspace as tw
+    d = tmp_path / "one"
+    task = json.dumps(_disk(d)).encode()
+    log = {"runs": [{"status": "success"}]}
+    return {
+        "load": (d / f"{TID}.json", task,
+                 lambda: list(AutomationManager(storage_dir=str(d)).tasks), [TID]),
+        "record": (d / f"{TID}.json", task,
+                   lambda: auto_mod._read_task_record(d / f"{TID}.json", strict=True)["id"], TID),
+        "run log": (d / f"{TID}.runs.json", json.dumps(log).encode(),
+                    lambda: auto_mod.load_run_log(d / f"{TID}.json"), log["runs"]),
+        "workspace": (d / "handoff.json", b'{"id": "h"}',
+                      lambda: tw._load_json(d / "handoff.json", {}), {"id": "h"}),
+    }
+
+
+@pytest.mark.parametrize("kind", ["load", "record", "run log", "workspace"])
+def test_a_load_waits_for_another_lanes_write_on_windows(one, tmp_path, monkeypatch, kind):
+    from vaf.core import secure_store
+    path, content, read, expected = _reads_of(tmp_path)[kind]
+    path.write_bytes(content)
+    windows_file_semantics.retry_like_windows(monkeypatch)
+    seam, writer = windows_file_semantics.write_until_the_first_retry(
+        monkeypatch, tmp_path, path, lambda: secure_store._atomic_write_bytes(path, content))
+
+    assert read() == expected
+    writer.join(10)
+    assert seam.refusals >= 1, "the reader never met the writer"
+
+
+def test_an_approved_change_is_not_lost_to_another_lanes_write_on_windows(store, workspaces,
+                                                                          tmp_path, monkeypatch):
+    """The approval finds its task by a load without the lock. Refused the file, it took the
+    task for deleted: the handoff was stored as approved, its result "automation not found",
+    and the change was never written, with no error anywhere."""
+    ws = workspaces
+    hid = ws.tw.create_handoff(TENANT_A, ws.task_a, "A handoff", "c", automation_action={
+        "operation": "update", "task_id": A_ID, "name": "approved name"})["id"]
+    other = AutomationManager(user_scope_id=TENANT_A)
+    path = store / TENANT_A / f"{A_ID}.json"
+    windows_file_semantics.retry_like_windows(monkeypatch)
+    seam, writer = windows_file_semantics.write_until_the_first_retry(
+        monkeypatch, tmp_path, path, lambda: other.update(A_ID, description="by the app"))
+
+    assert ws.tw.approve_handoff(TENANT_A, ws.task_a, hid) is True
+    writer.join(10)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert (record["name"], record["description"]) == ("approved name", "by the app")
+    assert ws.tw.get_handoff(TENANT_A, ws.task_a, hid)["automation_action_result"]["ok"] is True
+    assert seam.refusals >= 1, "the approval never met the writer"
+
+
+@pytest.mark.parametrize("what", ["for good", "to the trash", "restore"])
+def test_a_delete_and_a_restore_wait_for_a_reader_on_windows(one, tmp_path, monkeypatch, what):
+    """A move refused half way left the task in the store and a copy of it in the trash."""
+    mgr = AutomationManager(storage_dir=str(one))
+    live, trashed = one / f"{TID}.json", mgr.trash_dir / f"{TID}.json"
+    if what == "restore":
+        assert mgr.delete(TID)
+    seam = windows_file_semantics.install(monkeypatch, tmp_path)
+    windows_file_semantics.retry_like_windows(monkeypatch)
+    reader = windows_file_semantics.hold_until_the_first_retry(
+        monkeypatch, trashed if what == "restore" else live)
+
+    assert mgr.restore_from_trash(TID) if what == "restore" \
+        else mgr.delete(TID, permanent=what == "for good")
+    reader.join(10)
+    assert (live.exists(), trashed.exists()) == {
+        "for good": (False, False), "to the trash": (False, True), "restore": (True, False)}[what]
+    assert seam.refusals >= 1, "the reader never stood in the way"
+
+
+def test_a_run_is_logged_while_the_log_is_read_on_windows(one, tmp_path, monkeypatch):
+    task = one / f"{TID}.json"
+
+    def run(status):
+        auto_mod.append_run_log(task, status=status, started_at="2026-01-01T00:00:00",
+                                duration_seconds=1.0)
+    run("success")
+    seam = windows_file_semantics.install(monkeypatch, tmp_path)
+    windows_file_semantics.retry_like_windows(monkeypatch)
+    reader = windows_file_semantics.hold_until_the_first_retry(
+        monkeypatch, auto_mod._run_log_path(task))
+
+    run("error")
+    reader.join(10)
+    assert [r["status"] for r in auto_mod.load_run_log(task)] == ["success", "error"]
+    assert seam.refusals >= 1, "the reader never stood in the way"
 
 
 def _functions(tree):

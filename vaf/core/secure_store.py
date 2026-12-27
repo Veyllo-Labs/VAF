@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, TypeVar
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -165,14 +165,21 @@ def _replace_with_retry(tmp: str, path: Path) -> None:
     _retry_sharing_violation(lambda: os.replace(tmp, path))
 
 
-def _retry_sharing_violation(op: Callable[[], None]) -> None:
+_Result = TypeVar("_Result")
+
+
+def _retry_sharing_violation(op: Callable[[], _Result]) -> _Result:
     """Run a file operation that Windows refuses while another handle holds the file (a
-    replace, an unlink), with the bounded retry described at `_replace_with_retry`. POSIX
-    never retries: there a PermissionError is a real one."""
+    replace, an unlink), with the bounded retry described at `_replace_with_retry`; what it
+    returned. POSIX never retries: there a PermissionError is a real one.
+
+    A READ meets it too: MoveFileEx holds the new file by a handle with DELETE access until
+    it is done, and `open()` does not share that, so a reader that takes no lock is refused
+    for that moment. A reader that answers "nothing there" for a file it could not open must
+    therefore read through this."""
     for attempt in range(_REPLACE_ATTEMPTS):
         try:
-            op()
-            return
+            return op()
         except PermissionError:
             if not _on_windows() or attempt == _REPLACE_ATTEMPTS - 1:
                 raise

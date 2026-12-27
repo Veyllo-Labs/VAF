@@ -978,6 +978,10 @@ For applications built on VAF's library:
   as `python3`.
 - On Windows a path such as `.\C:\file.txt` means the same file for the agent in a project folder as
   it does for one started there.
+- On Windows a change to an automation is no longer lost when another part of VAF saves the same
+  automation at that moment. An approved proposal counted as approved and changed nothing, the
+  automation could miss its next start until VAF looked at it again, and deleting it could fail or
+  leave a copy in the trash.
 - `vaf users reset-password` failed after you typed the new password; it now sets it. If
   the account's record changes while you type, the command changes nothing and asks you to
   run it again. Stopping at the new password or at "Reset it anyway?" (no, Ctrl+C or the end

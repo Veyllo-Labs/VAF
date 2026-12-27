@@ -16,7 +16,10 @@ so a background thread another test left running is not affected):
 
 - `open()` (`builtins.open`, `io.open`, so `Path.open` and `Path.read_text` too) returns a
   handle that is counted until it is closed; it is refused while a rename holds the file.
-- `os.replace` is refused while the source or the destination is open.
+- `os.replace` is refused while the source or the destination is open. The new file is then
+  still held by MoveFileEx's handle for a moment: with `settle` given, `settle(dst)` runs in
+  that moment (a sleep, or an Event), and an `open()` of the destination is refused meanwhile.
+  That is how a reader that takes no lock meets a writer it never sees.
 - `os.unlink`/`os.remove` is refused while the file is open. During a rename's hold it succeeds
   and dooms that rename, which then fails, as a rename by handle of a deleted file does.
 - `os.rename` refuses an open source, holds the file, calls `pause(src)` (a seeded sleep for a
@@ -99,9 +102,10 @@ class _Hold:
 
 
 class WindowsFileSemantics:
-    def __init__(self, root, pause=None):
+    def __init__(self, root, pause=None, settle=None):
         self.root = self._key(root)
         self.pause = pause or (lambda src: None)
+        self.settle = settle
         self.refusals = 0
         self.opened = 0
         self._lock = threading.Lock()
@@ -164,7 +168,16 @@ class WindowsFileSemantics:
             for key, path in ((skey, src), (dkey, dst)):
                 if key is not None and (self._handles.get(key) or self._held(key)):
                     raise self._refuse(path)
-            return self._real["replace"](src, dst, *args, **kwargs)
+            self._real["replace"](src, dst, *args, **kwargs)
+            if self.settle is None or dkey is None:
+                return
+            hold = _Hold(dkey)
+            self._holds.append(hold)
+        try:
+            self.settle(os.fsdecode(os.fspath(dst)))
+        finally:
+            with self._lock:
+                self._holds.remove(hold)
 
     def unlink(self, path, *args, **kwargs):
         key = self._ours(path)
@@ -209,9 +222,9 @@ class WindowsFileSemantics:
                     other.key = moved
 
 
-def install(monkeypatch, root, pause=None):
+def install(monkeypatch, root, pause=None, settle=None):
     """Install the seam for the files under `root` until the test ends; returns it."""
-    seam = WindowsFileSemantics(root, pause)
+    seam = WindowsFileSemantics(root, pause, settle)
     monkeypatch.setattr(builtins, "open", seam.open)
     monkeypatch.setattr(io, "open", seam.open)
     monkeypatch.setattr(os, "replace", seam.replace)
@@ -251,6 +264,34 @@ def hold_until_the_first_retry(monkeypatch, target):
     t.start()
     assert opened.wait(10)
     return t
+
+
+def write_until_the_first_retry(monkeypatch, root, target, write):
+    """The seam under `root`, with `write()` running on a thread of its own and standing in the
+    last moment of its replace of `target` (`settle`) when this returns: an `open()` of the
+    target is refused. The calling thread's first retry sleep lets the writer finish. Returns
+    (seam, writer)."""
+    from fake_clock import only_on_thread
+    from vaf.core import secure_store
+    settling, release = threading.Event(), threading.Event()
+    wanted = WindowsFileSemantics._key(target)
+
+    def settle(dst):
+        if WindowsFileSemantics._key(dst) == wanted and not settling.is_set():
+            settling.set()
+            release.wait(5)
+
+    seam = install(monkeypatch, root, settle=settle)
+    writer = threading.Thread(target=write, daemon=True)
+
+    def first_retry(_s):
+        release.set()
+        writer.join(10)
+
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(first_retry))
+    writer.start()
+    assert settling.wait(10)
+    return seam, writer
 
 
 def retry_like_windows(monkeypatch):

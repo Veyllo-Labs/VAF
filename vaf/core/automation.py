@@ -1035,17 +1035,41 @@ def _task_files(directory: Path) -> List[Path]:
         return []
 
 
+def _waiting_out_another_lane(op: Callable[[], Any]) -> Any:
+    """Run a file operation of this store that Windows refuses for the moment another lane has
+    the file in its hands, waiting for that lane (half a second at most, Windows only).
+
+    Most readers take no lock. Windows refuses them a file that is being replaced: taken for
+    a file that is not a task, the task was missing from that load, so an approved change was
+    answered "automation not found" and never written, and a scheduler refresh left the task
+    unarmed. And it refuses to move or delete a file a reader has open."""
+    from vaf.core.secure_store import _retry_sharing_violation
+
+    return _retry_sharing_violation(op)
+
+
+def _read_json(path: Path) -> Any:
+    """What a file of this store holds, read past another lane that is replacing it."""
+    def read() -> Any:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    return _waiting_out_another_lane(read)
+
+
 def _read_task_record(path: Path, strict: bool = False) -> Optional[Dict[str, Any]]:
     """A task file's record, or None when the file is not one. A record without an id is refused:
     AutomationTask would invent one per load, and a task whose id changes can never be found to
     be edited or deleted.
 
+    Read without the store lock, so on Windows a read can meet another lane's replace and be
+    refused for that moment (`_waiting_out_another_lane`).
+
     `strict`: only a missing file answers None. A file that is there but cannot be read (any
     other `OSError`), does not parse (a manual edit half written) or holds no task record raises
     instead, for a caller that must not take a passing state of the file for a deleted task."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json(path)
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -1130,10 +1154,9 @@ def scoped_task_record(user_scope_id: str, task_id: str) -> Optional[Dict[str, A
 
     path = Platform.vaf_dir() / "automations" / user_scope_id / f"{task_id}.json"
     try:
-        raw = path.read_bytes()
+        data = _read_json(path)
     except FileNotFoundError:
         return None
-    data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict) or str(data.get("id") or "").strip() != task_id:
         raise ValueError("not the task's record")
     return data
@@ -1145,8 +1168,7 @@ def load_run_log(task_path: Path) -> List[Dict[str, Any]]:
     Tolerates a file without the format tag: a store that refuses to read what an earlier version
     wrote turns an upgrade into data loss."""
     try:
-        with open(_run_log_path(task_path), "r", encoding="utf-8") as f:
-            data = json.load(f)
+        data = _read_json(_run_log_path(task_path))
     except (OSError, ValueError):
         return []
     if not isinstance(data, dict):
@@ -1171,13 +1193,10 @@ def append_run_log(task_path: Path, *, status: str, started_at: str, duration_se
             "seconds": round(float(duration_seconds), 1),
             "summary": (summary or "").strip()[:200] or None,
         })
-        path = _run_log_path(task_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"format": _RUN_LOG_FORMAT, "runs": runs[-_RUN_LOG_MAX:]},
-                      f, indent=2, ensure_ascii=False)
-        tmp.replace(path)
+        from vaf.core.data_files import write_json_atomic
+        write_json_atomic(_run_log_path(task_path),
+                          {"format": _RUN_LOG_FORMAT, "runs": runs[-_RUN_LOG_MAX:]},
+                          encrypt=False, indent=2)
     except Exception as e:
         try:
             append_domain_log("backend", f"[AUTOMATION] run log not written for {task_path.name}: {e}")
@@ -2250,11 +2269,12 @@ vaf automation delete <id>   # Delete task
             if filepath.exists():
                 if permanent:
                     # Permanent deletion
-                    filepath.unlink()
+                    _waiting_out_another_lane(filepath.unlink)
                 else:
                     # Move to trash
                     import shutil
-                    shutil.move(str(filepath), str(trash_path))
+                    _waiting_out_another_lane(
+                        lambda: shutil.move(str(filepath), str(trash_path)))
 
             # The run log lives beside the task file, so it has to follow it - otherwise a
             # deleted automation leaves its history orphaned in the storage directory forever,
@@ -2323,7 +2343,8 @@ vaf automation delete <id>   # Delete task
                     append_domain_log("backend", f"[AUTOMATION] {task_id} not restored: a task "
                                                  f"with this id is in the store")
                     return False
-                shutil.move(str(trash_path), str(filepath))
+                _waiting_out_another_lane(
+                    lambda: shutil.move(str(trash_path), str(filepath)))
                 _log_trash = _run_log_path(trash_path)
                 if _log_trash.exists():
                     try:

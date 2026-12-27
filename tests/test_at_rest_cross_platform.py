@@ -251,6 +251,27 @@ def test_the_windows_file_seam_sees_pathlib(tmp_path, monkeypatch):
 
 # ── the recovery kit's write order ──────────────────────────────────────────────
 
+def test_the_windows_file_seam_holds_a_file_while_it_is_replaced(tmp_path, monkeypatch):
+    """MoveFileEx still holds the new file for a moment after the rename, and `open()` does not
+    share that handle: a reader that takes no lock is refused although nobody has the file open
+    any more. MUTATION: call `settle` before the rename, or without the hold - red."""
+    target, other = tmp_path / "a.json", tmp_path / "b.json"
+    target.write_text("old", encoding="utf-8")
+    other.write_text("other", encoding="utf-8")
+    seen = []
+
+    def settle(dst):
+        with pytest.raises(PermissionError):
+            target.read_text(encoding="utf-8")
+        seen.append((dst, other.read_text(encoding="utf-8")))
+
+    seam = windows_file_semantics.install(monkeypatch, tmp_path, settle=settle)
+    secure_store._atomic_write_bytes(target, b"new")
+
+    assert seen == [(str(target), "other")] and seam.refusals == 1
+    assert target.read_text(encoding="utf-8") == "new"
+
+
 def test_an_unwritable_desktop_leaves_no_orphaned_wrap(tmp_path, monkeypatch):
     """The macOS TCC / OneDrive case: the note cannot be written.
 

@@ -273,9 +273,8 @@ class MainPersistenceManager:
         from vaf.core import secure_store
         path = self.context_dir / name
         for _attempt in range(3):
-            read: List[bytes] = []
             try:
-                secure_store._retry_sharing_violation(lambda: read.append(path.read_bytes()))
+                raw = secure_store._retry_sharing_violation(path.read_bytes)
             except FileNotFoundError:
                 return empty
             except PermissionError as e:
@@ -283,7 +282,6 @@ class MainPersistenceManager:
                     raise
                 raw, data, problem = None, None, str(e)
             else:
-                raw = read[0]
                 if not raw:
                     return empty
                 data, problem = self._decrypted(path, raw)

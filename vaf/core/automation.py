@@ -2609,12 +2609,21 @@ vaf automation delete <id>   # Delete task
             append_domain_log_always("backend", msg)
             return msg
 
+        from vaf.core.subagent_ipc import (BackgroundRun, get_current_background_run,
+                                           set_current_background_run)
+        _prior_run = get_current_background_run()
         try:
             # ... (Rest of the method logic) ...
 
-            # Set environment variables for non-interactive automation mode
+            # The run declares itself in its own context: its calls, the workers that copy the
+            # context and the sub-agents it starts are the automation's (silent, the pro model,
+            # no workflow matching), and a chat turn or another automation running at the same
+            # time is not touched.
+            set_current_background_run(BackgroundRun(kind="automation"))
+
+            # Set the environment variable for non-interactive automation mode
             # This prevents user prompts during automation execution.
-            # Both are process-global, so the PRIOR value is remembered and put back in the
+            # It is process-global, so the PRIOR value is remembered and put back in the
             # cleanup below. Without that, VAF_NONINTERACTIVE stayed set for the life of the
             # process after the first automation, and a live chat turn - which reads it at
             # agent.py:6330 and :6464, not only at construction - stopped asking the human
@@ -2623,7 +2632,6 @@ vaf automation delete <id>   # Delete task
             import os
             _prior_noninteractive = os.environ.get("VAF_NONINTERACTIVE")
             os.environ["VAF_NONINTERACTIVE"] = "1"
-            os.environ["VAF_IN_AUTOMATION"] = "1"
             
             # If workflow_steps exist, use workflow engine (n8n-like)
             if task.workflow_steps and len(task.workflow_steps) > 0:
@@ -2843,21 +2851,20 @@ vaf automation delete <id>   # Delete task
                 agent._background_run = True
 
                 # Tell the agent it is the same agent, just running an automation in the background.
-                if os.environ.get("VAF_IN_AUTOMATION", "").strip() in ("1", "true", "yes"):
-                    automation_notice = (
-                        "\n\n## AUTOMATION MODE\n"
-                        "You are the **main agent**. You are currently **executing an automation in the background** (autonomous / selbständig). "
-                        "Act on your own to complete the task given in the user message below.\n"
-                        "This runs silently: the user sees only your final result, not your steps. "
-                        "If you need the user, use `ask_user` — but this is a HIGH BAR: ONLY for a genuine blocker "
-                        "or an important clarification you truly cannot resolve on your own, NEVER for status "
-                        "('starting', 'working on it'). If you can proceed on a reasonable assumption, do so and "
-                        "note the assumption in your result instead of asking. When you do call `ask_user`, your "
-                        "full working context is handed to the user's main agent, which continues the task after "
-                        "they reply — so ask once, clearly, then stop."
-                    )
-                    if agent.history and agent.history[0].get("role") == "system":
-                        agent.history[0]["content"] = (agent.history[0]["content"] or "") + automation_notice
+                automation_notice = (
+                    "\n\n## AUTOMATION MODE\n"
+                    "You are the **main agent**. You are currently **executing an automation in the background** (autonomous / selbständig). "
+                    "Act on your own to complete the task given in the user message below.\n"
+                    "This runs silently: the user sees only your final result, not your steps. "
+                    "If you need the user, use `ask_user`, but this is a HIGH BAR: ONLY for a genuine blocker "
+                    "or an important clarification you truly cannot resolve on your own, NEVER for status "
+                    "('starting', 'working on it'). If you can proceed on a reasonable assumption, do so and "
+                    "note the assumption in your result instead of asking. When you do call `ask_user`, your "
+                    "full working context is handed to the user's main agent, which continues the task after "
+                    "they reply, so ask once, clearly, then stop."
+                )
+                if agent.history and agent.history[0].get("role") == "system":
+                    agent.history[0]["content"] = (agent.history[0]["content"] or "") + automation_notice
 
                 # Capture the stream untouched. The reasoning strip after the run removes whole
                 # marked blocks, so it needs every block whole: a chunk with its tags stripped keeps
@@ -3210,14 +3217,16 @@ vaf automation delete <id>   # Delete task
                 except Exception:
                     pass
 
-            # Clean up environment variables: put back exactly what was there.
-            # NAMED BOUNDARY on the shape: two automations running at once still share these
-            # two process-global names, so a save/restore pair can interleave. Closing that
-            # means carrying the flags per run the way the session id now is, which is a
-            # change of its own; this one stops the permanent leak, which is the part that
-            # outlives every run and silently disarms a human's confirmation prompt.
+            # The run ends here for this context too: the delivery below is not its work.
+            set_current_background_run(_prior_run)
+
+            # Clean up the environment variable: put back exactly what was there.
+            # NAMED BOUNDARY on the shape: two automations running at once still share the
+            # process-global VAF_NONINTERACTIVE, so a save/restore pair can interleave. Closing
+            # that means deciding per run whether VAF may ask a person, which is a change of
+            # its own; this one stops the permanent leak, which is the part that outlives
+            # every run and silently disarms a human's confirmation prompt.
             import os
-            os.environ.pop("VAF_IN_AUTOMATION", None)
             if _prior_noninteractive is None:
                 os.environ.pop("VAF_NONINTERACTIVE", None)
             else:

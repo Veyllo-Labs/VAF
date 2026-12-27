@@ -106,26 +106,13 @@ def _emit_to_web_ui() -> bool:
     tool/log/status updates into any live chat session. Automations deliver only their final result
     (via _push_result_to_web_ui); the live progress noise must stay out of whoever is the active user.
 
-    The thinking half asks the call's own context (`subagent_ipc.in_thinking_run`): a thinking
-    pass declares itself on its thread, so its emits stay quiet and a chat turn running at the
-    same time keeps its status, retry and context-bar updates. It used to read a process-wide
-    environment flag the pass set for its whole duration, which silenced every chat of the
-    process while it ran.
-
-    NAMED BOUNDARY - the automation half still reads the process environment
-    (`VAF_IN_AUTOMATION`, set in-process around an in-process automation run, see the
-    boundary written in `automation.py`), so while one runs the same suppression reaches a
-    concurrent chat turn. Its conversion uses the same per-context declaration.
+    It asks the call's own context (`subagent_ipc.get_current_background_run`): both lanes
+    declare themselves there, so their emits stay quiet and a chat turn running at the same time
+    keeps its status, retry and context-bar updates. A process-wide environment flag, which each
+    used to set for its whole duration, silenced every chat of the process while it ran.
     """
-    try:
-        from vaf.core.subagent_ipc import in_thinking_run
-        if in_thinking_run():
-            return False
-    except Exception:
-        pass
-    if os.environ.get("VAF_IN_AUTOMATION", "").strip() in ("1", "true", "yes"):
-        return False
-    return True
+    from vaf.core.subagent_ipc import get_current_background_run
+    return get_current_background_run() is None
 
 
 def _extract_action_text(text: str):
@@ -2216,14 +2203,17 @@ class Agent:
         # never the process-global env vars: env is shared across threads, so a
         # concurrent automation run makes every other agent in the process look
         # like an automation (live incident 2026-07-13: a thinking question was
-        # misrouted into an automation handoff bundle). The env sniff below is
-        # only a fallback for constructors that predate the kwarg (embedders,
-        # subprocess lanes) - first-party construction sites pass it explicitly.
+        # misrouted into an automation handoff bundle). The fallback below is only
+        # for constructors that predate the kwarg (embedders, subprocess lanes):
+        # an automation is read from this context's own declaration.
+        # First-party construction sites pass the kind explicitly.
         if run_kind is None:
             if os.environ.get("VAF_THINKING_MODE", "").strip() in ("1", "true", "yes"):
                 run_kind = "thinking"
-            elif os.environ.get("VAF_IN_AUTOMATION", "").strip() in ("1", "true", "yes"):
-                run_kind = "automation"
+            else:
+                from vaf.core.subagent_ipc import in_automation_run
+                if in_automation_run():
+                    run_kind = "automation"
         self._run_kind = run_kind
         # Positive opt-in for host-speaker audio (TTS, fillers, answer chime).
         # (see _is_thinking_run below for why every thinking gate reads this instance)
@@ -8889,7 +8879,8 @@ class Agent:
 
         # Skip workflow matching in automation mode - automations should execute prompts directly
         # Automations have their own workflow_steps if they need multi-step execution
-        if os.environ.get("VAF_IN_AUTOMATION", "").strip() in ("1", "true", "yes"):
+        from vaf.core.subagent_ipc import in_automation_run
+        if in_automation_run():
             return None
 
         # Skip workflow matching when Document Editor is active (user has editor content in context).
@@ -13561,14 +13552,12 @@ class Agent:
                     UI.event("Tool", f"{function_name}", style="highlight")
                     
                     # Tool card: start (the UI event `tool_update`, see agent_events)
-                    # NOTE: Do NOT gate on _emit_to_web_ui() here. Its automation half reads the
-                    # process-wide VAF_IN_AUTOMATION env var, which a concurrent in-process
-                    # automation run sets - that would block tool_update for active WebUI
-                    # sessions. broadcast routes updates by session_id, so this is always safe.
-                    # EXCEPTION — a background run (scheduled automation): it has no own web session, so the
+                    # NOTE: Do NOT gate on _emit_to_web_ui() here: it is False in a thinking run too,
+                    # whose tool cards are published for its own chat. A card goes only to the chat
+                    # or room it is stamped with, so that is always safe.
+                    # EXCEPTION - a background run (scheduled automation): it has no own web session, so the
                     # get_current_session_id() fallback would route this tool bubble to whoever is the active
                     # web user (observed: an automation's web_search bubbles leaked into a LAN user's chat).
-                    # The per-agent flag is race-free, unlike the process-wide env a concurrent real turn trips.
                     try:
                         if not getattr(self, '_background_run', False):
                             _tool_session = getattr(self, 'current_session_id', None)
@@ -13637,7 +13626,7 @@ class Agent:
                         time.sleep(2)
                         
                     # Tool card: end or error
-                    # NOTE: Do NOT gate on _emit_to_web_ui() — same race condition as Tool Start.
+                    # NOTE: Do NOT gate on _emit_to_web_ui(), for the reason at Tool Start.
                     _tool_end_emitted = False
                     try:
                         r_str = str(result) if result else ""

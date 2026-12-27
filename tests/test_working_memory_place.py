@@ -331,7 +331,6 @@ def run_automation(lab, tmp_path):
     patch.setattr(LockManager, "release", lambda lock_id: None)
     patch.setattr(automation, "_push_result_to_web_ui", lambda *a, **k: None)
     patch.setattr(AutomationManager, "_sync_workspace_automation_state", lambda *a, **k: None)
-    patch.setenv("VAF_IN_AUTOMATION", "1")
     real, tasks, numbers = agent_mod.Agent, tmp_path / "tasks", itertools.count()
 
     def _run(scope, replies=("Done, the report is written.",), steps=None):

@@ -3,13 +3,14 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """run_kind instance truth vs process-global env (incident 2026-07-13 07:01).
 
-Env vars are shared across threads: while an automation run had VAF_IN_AUTOMATION
-set, a concurrent thinking run's ask_user took the automation-HANDOFF branch and
+Env vars are shared across threads: while an automation run had its flag set there, a
+concurrent thinking run's ask_user took the automation-HANDOFF branch and
 snapshotted 82 messages of chat history (incl. third-party medical data) into a
 handoff bundle - three times in three weeks, always in the 07:00 window. Decisions
-that vary per run now key on the per-instance Agent._run_kind; env remains only a
-fallback for constructors that do not pass the kwarg.
+that vary per run now key on the per-instance Agent._run_kind; what the call's own
+context declares (subagent_ipc.BackgroundRun) is only a fallback for an agent without it.
 """
+import contextvars
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,14 +25,10 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path))
 
 
-# ── ask_user branch: instance truth beats a concurrent automation's env ───────
+# ── ask_user branch: instance truth beats the context's declaration ───────────
 
-def _run_ask_user(monkeypatch, tmp_path, agent, env_automation):
+def _run_ask_user(monkeypatch, tmp_path, agent, in_automation):
     _isolate(monkeypatch, tmp_path)
-    if env_automation:
-        monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
-    else:
-        monkeypatch.delenv("VAF_IN_AUTOMATION", raising=False)
     calls = []
     from vaf.tools.ask_user import AskUserTool
     tool = AskUserTool()
@@ -40,36 +37,40 @@ def _run_ask_user(monkeypatch, tmp_path, agent, env_automation):
     import vaf.core.thinking_mode as tm
     monkeypatch.setattr(tm, "deliver_tracked_message",
                         lambda *a, **kw: calls.append("tracked") or {"id": "r1", "delivered": True})
-    tool.run(message="Frage?", _agent=agent, user_scope_id="s1", username="u")
+
+    def _call():
+        from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
+        set_current_background_run(BackgroundRun("automation") if in_automation else None)
+        tool.run(message="Frage?", _agent=agent, user_scope_id="s1", username="u")
+
+    contextvars.copy_context().run(_call)
     return calls
 
 
-def test_thinking_agent_never_takes_handoff_despite_automation_env(monkeypatch, tmp_path):
-    # THE incident: concurrent automation env must not flip a thinking question
-    # into a handoff bundle.
+def test_thinking_agent_never_takes_handoff_despite_a_declared_automation(monkeypatch, tmp_path):
+    # THE incident: an automation must not flip a thinking question into a handoff bundle.
     calls = _run_ask_user(monkeypatch, tmp_path,
-                          SimpleNamespace(_run_kind="thinking", history=[]), env_automation=True)
+                          SimpleNamespace(_run_kind="thinking", history=[]), in_automation=True)
     assert calls == ["tracked"]
 
 
 def test_chat_agent_with_none_kind_never_takes_handoff(monkeypatch, tmp_path):
     calls = _run_ask_user(monkeypatch, tmp_path,
-                          SimpleNamespace(_run_kind=None, history=[]), env_automation=True)
+                          SimpleNamespace(_run_kind=None, history=[]), in_automation=True)
     assert calls == ["tracked"]
 
 
-def test_automation_agent_takes_handoff_without_env(monkeypatch, tmp_path):
-    # Inverse race: the automation's own env may already be popped by an
-    # overlapping run finishing first - instance truth still hands off.
+def test_automation_agent_takes_handoff_without_a_declaration(monkeypatch, tmp_path):
+    # A call on a thread that declared nothing: instance truth still hands off.
     calls = _run_ask_user(monkeypatch, tmp_path,
-                          SimpleNamespace(_run_kind="automation", history=[]), env_automation=False)
+                          SimpleNamespace(_run_kind="automation", history=[]), in_automation=False)
     assert calls == ["handoff"]
 
 
 def test_env_fallback_without_instance_kind(monkeypatch, tmp_path):
-    # Foreign objects without the attribute (tests, embedders) keep env semantics.
+    # Foreign objects without the attribute (tests, embedders): the context decides.
     calls = _run_ask_user(monkeypatch, tmp_path,
-                          SimpleNamespace(history=[]), env_automation=True)
+                          SimpleNamespace(history=[]), in_automation=True)
     assert calls == ["handoff"]
 
 

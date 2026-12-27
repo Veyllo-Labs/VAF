@@ -29,24 +29,24 @@ def _deepseek_pro_trigger() -> Optional[str]:
     """Why this call counts as background work that DeepSeek Auto sends to the pro model, or
     None for a chat call (flash).
 
-    A thinking run is asked per call context (`subagent_ipc.in_thinking_run`), so it moves its
-    own calls, its workers' and its sub-agents' and nobody else's. NAMED BOUNDARY: the other
-    three are still process-wide environment flags, and each one turns a concurrent DeepSeek
-    Auto chat turn of the same process into pro for its duration: `VAF_IN_AUTOMATION` (set
-    in-process by `automation.py` around an in-process run, a boundary written there),
-    `VAF_COMPACTION_IN_PROGRESS` (`agent.py`, one compaction call long) and
+    A thinking run and an automation are asked per call context (`subagent_ipc.in_thinking_run`,
+    `in_automation_run`), so each moves its own calls, its workers' and its sub-agents' and
+    nobody else's. NAMED BOUNDARY: the other two are still process-wide environment flags, and
+    each one turns a concurrent DeepSeek Auto chat turn of the same process into pro for its
+    duration: `VAF_COMPACTION_IN_PROGRESS` (`agent.py`, one compaction call long) and
     `VAF_IN_WORKFLOW_TERMINAL` (set in-process by `workflow_executor.py` and
     `agent_workflow_builder.py`, and per process, correctly, in a `vaf workflow` child). The
     declaration this reads is the primitive their conversion would use.
     """
     try:
-        from vaf.core.subagent_ipc import in_thinking_run
+        from vaf.core.subagent_ipc import in_automation_run, in_thinking_run
         if in_thinking_run():
             return "thinking_run"
+        if in_automation_run():
+            return "automation"
     except Exception:
         pass
     for trigger, var in (("workflow_terminal", "VAF_IN_WORKFLOW_TERMINAL"),
-                         ("automation", "VAF_IN_AUTOMATION"),
                          ("compaction", "VAF_COMPACTION_IN_PROGRESS")):
         if os.environ.get(var, "").strip() in ("1", "true", "yes"):
             return trigger

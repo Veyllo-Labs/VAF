@@ -17,11 +17,14 @@ never computed by `estimate_cost` here, so a change to the pricing rule cannot
 move the expectation with it. The ledger is a scratch directory; the real store is
 never read.
 """
+import contextvars
+
 import pytest
 
 from vaf.core import cost as cost_mod
 from vaf.core.api_backend import APIBackendManager
 from vaf.core.cost import blank_request_usage, usage_totals
+from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
 
 _MSGS = [{"role": "user", "content": "hi"}]
 # 10,000 prompt tokens of which 9,000 were cache hits, 400 out.
@@ -116,11 +119,18 @@ def test_deepseek_auto_chat_books_the_flash_model_at_flash_price(spend_dir, flas
     assert totals["estimated_usd_incomplete"] is False
 
 
-def test_a_pro_trigger_books_the_pro_model(spend_dir, flash_context, monkeypatch):
+def _in_automation(fn):
+    """``fn()`` as an automation's call: the run declares itself in its own context."""
+    def _body():
+        set_current_background_run(BackgroundRun("automation"))
+        return fn()
+    return contextvars.copy_context().run(_body)
+
+
+def test_a_pro_trigger_books_the_pro_model(spend_dir, flash_context):
     """MUTATION: as above; with the stamp gone the row is `deepseek/deepseek-auto`."""
-    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
     mgr = _manager()
-    list(mgr.chat_completion(_MSGS))
+    _in_automation(lambda: list(mgr.chat_completion(_MSGS)))
     assert mgr.provider.sent == ["deepseek-v4-pro"]
     totals = _rows()
     assert set(totals["providers"]) == {"deepseek/deepseek-v4-pro"}
@@ -215,8 +225,7 @@ def test_a_call_that_failed_at_the_provider_names_the_model_it_was_sent_to(flash
     assert booked == [("deepseek", "deepseek-flash")]
 
 
-def test_overlapping_calls_each_book_the_model_that_served_them(flash_context, booked,
-                                                                monkeypatch):
+def test_overlapping_calls_each_book_the_model_that_served_them(flash_context, booked):
     """Two calls on one manager overlap: A is resolved to pro and still streaming
     when B runs on flash from start to finish (a `call_with_deadline` worker keeps
     its call going after the timeout while the turn makes the next one). With
@@ -226,10 +235,8 @@ def test_overlapping_calls_each_book_the_model_that_served_them(flash_context, b
     mgr = _manager()
     events = []
     mgr.event_sink = events.append
-    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
     call_a = mgr.chat_completion(_MSGS)
-    assert next(call_a) == "answer"
-    monkeypatch.delenv("VAF_IN_AUTOMATION")
+    assert _in_automation(lambda: next(call_a)) == "answer"
     assert list(mgr.chat_completion(_MSGS)) == ["answer"]
     assert list(call_a) == []
     assert mgr.provider.sent == ["deepseek-v4-pro", "deepseek-flash"]

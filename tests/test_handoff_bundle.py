@@ -128,21 +128,27 @@ def test_ask_user_routes_to_handoff_in_automation(monkeypatch, tmp_path):
     the injected agent's history into a bundle, and records the linked request."""
     _isolate(monkeypatch, tmp_path)
     _stub_delivery(monkeypatch)
-    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
+    import contextvars
     import vaf.core.thinking_requests as tr
+    from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
 
     class _FakeAgent:
         history = _HIST
 
     from vaf.tools.ask_user import AskUserTool
-    out = AskUserTool().run(
-        message="I found 3 flights — which destination?",
-        proposed_action="book it",
-        details="X, Y, Z",
-        user_scope_id=SCOPE_A,
-        username="max",
-        _agent=_FakeAgent(),
-    )
+
+    def _in_the_run():
+        set_current_background_run(BackgroundRun("automation"))
+        return AskUserTool().run(
+            message="I found 3 flights, which destination?",
+            proposed_action="book it",
+            details="X, Y, Z",
+            user_scope_id=SCOPE_A,
+            username="max",
+            _agent=_FakeAgent(),
+        )
+
+    out = contextvars.copy_context().run(_in_the_run)
     reqs = tr.list_requests(SCOPE_A, status="asked")
     assert len(reqs) == 1 and reqs[0]["bundle_id"]
     assert "bundle" in out.lower()

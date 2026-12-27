@@ -49,7 +49,8 @@ Plus five per-context variables: the session, the turn, the room and the convers
 own in `vaf.core.subagent_ipc`, and the folder the turn works in (`vaf.core.work_folder`).
 `bind_turn` declares all five. A sixth, the background
 run (`set_current_background_run`), is no binding: the thinking lane declares it for its own
-pass, in a context of its own, so a runner lane's thread never sees one and has none to clear.
+pass, in a context of its own, and an automation for its run, putting back what was declared
+before, so a runner lane's thread never keeps one and has none to clear.
 
 THE ORDER inside `bind_turn` puts everything the prompt reads in place before the
 conversation's prompt is built: the account check (nothing has changed when it refuses), the

@@ -142,8 +142,6 @@ class AskUserTool(BaseTool):
     }
 
     def run(self, **kwargs) -> str:
-        import os
-
         message = (kwargs.get("message") or "").strip()
         if not message:
             return "Error: message must not be empty."
@@ -159,8 +157,8 @@ class AskUserTool(BaseTool):
         # The branch keys on the CALLING agent's per-instance run kind, never on the
         # process-global env: env is shared across threads, so a concurrent automation
         # made a thinking run's question take this handoff path (live 2026-07-13, and
-        # twice before in the same 07:00 window). Env fallback only when no agent
-        # instance was injected (direct tool invocation, tests).
+        # twice before in the same 07:00 window). Without an injected agent instance
+        # (direct tool invocation, tests) this context's own declaration decides.
         _agent = kwargs.get("_agent")
         _MISSING = object()
         _rk = getattr(_agent, "_run_kind", _MISSING) if _agent is not None else _MISSING
@@ -169,7 +167,8 @@ class AskUserTool(BaseTool):
             # plain chat agent - explicitly NOT an automation, even mid-window.
             in_automation = _rk == "automation"
         else:
-            in_automation = os.environ.get("VAF_IN_AUTOMATION", "").strip() in ("1", "true", "yes")
+            from vaf.core.subagent_ipc import in_automation_run
+            in_automation = in_automation_run()
         if _rk is not _MISSING and _rk == "chat":
             return self._ask_in_chat(message, options)
         # The background lanes deliver a text: the options become its numbered list.

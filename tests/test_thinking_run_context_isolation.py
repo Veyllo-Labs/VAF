@@ -84,6 +84,10 @@ def iso(monkeypatch, tmp_path):
     monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
     for var in _FLAGS:
         monkeypatch.delenv(var, raising=False)
+    # A context that was never told of a run: an earlier test on this thread may have declared
+    # "none", which is an answer and hides the environment a child reads its run from.
+    from vaf.core import subagent_ipc
+    never_told = subagent_ipc._background_run_ctx.set(subagent_ipc._UNSET)
 
     from vaf.core.config import Config
     settings = {"thinking_provider": "inherit", "thinking_model": None}
@@ -113,7 +117,8 @@ def iso(monkeypatch, tmp_path):
     monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: False))
     monkeypatch.setattr(Platform, "has_command", staticmethod(lambda name: name == "xterm"))
     monkeypatch.setattr(subprocess, "Popen", _capture)
-    return {"settings": settings, "spawned": spawned, "dir": tmp_path}
+    yield {"settings": settings, "spawned": spawned, "dir": tmp_path}
+    subagent_ipc._background_run_ctx.reset(never_told)
 
 
 def _spawn_env(iso, tag: str) -> dict:
@@ -371,6 +376,14 @@ def test_the_caller_keeps_its_own_context_after_a_run(iso, monkeypatch):
 
 # ── 4. the readers ────────────────────────────────────────────────────────────
 
+def _in_automation(fn):
+    """``fn()`` inside a declared automation, in a context of its own."""
+    def _body():
+        set_current_background_run(BackgroundRun("automation"))
+        return fn()
+    return contextvars.copy_context().run(_body)
+
+
 def _in_run(fn, run_id="runS0001", scope=SCOPE_A):
     """``fn()`` inside a declared thinking run, in a context of its own."""
     def _body():
@@ -381,14 +394,15 @@ def _in_run(fn, run_id="runS0001", scope=SCOPE_A):
 
 
 def test_the_emit_gate_reads_the_call_context_not_the_environment(iso, monkeypatch):
-    """MUTATION: read `VAF_THINKING_MODE` again in `_emit_to_web_ui` (the first assertion goes
-    red), or drop its automation half (the last one does)."""
-    monkeypatch.setenv("VAF_THINKING_MODE", "1")
-    assert agent_mod._emit_to_web_ui() is True
+    """Neither lane's variable means anything, both declarations do. MUTATIONS: read
+    `VAF_THINKING_MODE` or `VAF_IN_AUTOMATION` again in `_emit_to_web_ui`, or ask for a
+    thinking run only - red."""
+    for var in ("VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
+        monkeypatch.setenv(var, "1")
+        assert agent_mod._emit_to_web_ui() is True, var
+        monkeypatch.delenv(var)
     assert _in_run(agent_mod._emit_to_web_ui) is False
-    monkeypatch.delenv("VAF_THINKING_MODE")
-    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
-    assert agent_mod._emit_to_web_ui() is False
+    assert _in_automation(agent_mod._emit_to_web_ui) is False
 
 
 def test_update_intent_is_a_no_op_only_inside_a_run(iso, monkeypatch):

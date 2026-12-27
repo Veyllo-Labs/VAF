@@ -93,6 +93,8 @@ For everybody who runs VAF:
   test make the settings it needs. A single `.env` was never uploaded and still is not: the answer
   is "Access denied: .env". Files with a longer name, such as `.env.production`, go along as
   before.
+- **`VAF_IN_AUTOMATION` is no longer set.** Affected: a script of your own that an automation runs
+  and that reads this variable. Pass the script an argument in the automation's prompt instead.
 
 For programs of your own that talk to VAF's server:
 
@@ -492,6 +494,8 @@ For applications built on VAF's library:
 
 ### Fixed
 
+- A chat keeps its live display while an automation runs: the context figures stay current,
+  workflows are found, and DeepSeek Auto no longer switches the chat to the more expensive model.
 - The coder survives a dropped connection to the model provider. It waits a few seconds and asks
   again, up to four times, shows that while it waits, and goes on where it was. Before, one failed
   connection ended the run with "VAF Server offline".

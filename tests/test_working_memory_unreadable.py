@@ -678,7 +678,6 @@ def test_an_automation_run_with_an_unreadable_goal_completes(home, monkeypatch, 
     monkeypatch.setattr(AutomationManager, "_sync_workspace_automation_state",
                         lambda *a, **k: None)
     monkeypatch.setattr(agent_mod, "Agent", _agent_class(monkeypatch, []))
-    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
 
     store = _filled()                       # the store of the lanes without a chat
     for name in ("user_intent.md", "model_health.json"):

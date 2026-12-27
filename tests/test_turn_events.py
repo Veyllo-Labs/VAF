@@ -105,15 +105,13 @@ def test_no_retraction_in_a_thinking_run_or_automation(monkeypatch):
     agent = _retracting()
     agent_events.add_agent_listener(agent, heard.append)
 
-    def in_a_thinking_run():
-        set_current_background_run(BackgroundRun(kind="thinking"))
+    def in_a_run(kind):
+        set_current_background_run(BackgroundRun(kind=kind))
         _clear(agent, CHAT_A)
 
-    contextvars.copy_context().run(in_a_thinking_run)
-    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
-    _clear(agent, CHAT_A)
+    for kind in ("thinking", "automation"):
+        contextvars.copy_context().run(in_a_run, kind)
     assert heard == []
-    monkeypatch.delenv("VAF_IN_AUTOMATION")
     _clear(agent, CHAT_A)
     assert len(heard) == 1, "the control: a foreground retraction is published"
 
@@ -122,12 +120,10 @@ def test_no_retraction_in_a_thinking_run_or_automation(monkeypatch):
                                    {"_background_run": True}])
 def test_a_background_agent_takes_nothing_back(monkeypatch, marks):
     """An agent that is itself a background run (built as a thinking or automation agent,
-    or marked as one) publishes no retraction, also on a thread that declared no thinking run
-    and with no automation flag in the environment: the stamp would say `background`, but
-    only after every listener had the event. MUTATION: drop the instance check in
+    or marked as one) publishes no retraction, also on a thread that declared no run:
+    the stamp would say `background`, but only after every listener had the event. MUTATION: drop the instance check in
     `_clear_last_assistant_ui` - red."""
     monkeypatch.setattr(agent_events, "_listeners", ())
-    monkeypatch.delenv("VAF_IN_AUTOMATION", raising=False)
     heard = []
     agent = _retracting(**marks)
     agent_events.add_agent_listener(agent, heard.append)

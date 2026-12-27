@@ -420,7 +420,7 @@ engine marks it, for every lane:
 as `data["round"]`, for the chat of the retry (the agent's own when the thread names none), so a
 UI drops that round's bubble and never an earlier round's text. It calls no UI itself: VAF's web
 interface is a listener of the port, and so is an embedder's. The background gates stay first:
-`_emit_to_web_ui()` (nothing in a thinking run or with `VAF_IN_AUTOMATION`) and the agent's own
+`_emit_to_web_ui()` (nothing in a context that declares a thinking run or an automation) and the agent's own
 `agent_events.runs_in_background` (nothing from a thinking or automation agent, or one marked a
 background run, also on a thread that declared nothing); the web listener also sends nothing
 for a retraction stamped `background` or one without its `round`.

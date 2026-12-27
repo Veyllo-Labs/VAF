@@ -1399,10 +1399,16 @@ def get_current_conversation_id() -> Optional[str]:
 # accounting label, and `complete()` replaces it with its caller for each call
 # (`tool:web_search`), so "is this call part of a thinking run" cannot be read from it.
 #
-# NAMED BOUNDARY: not on the public facade. The only writer is the thinking lane
-# (`vaf/core/thinking_mode.py`); nothing in vaf/cli, vaf/api or web/ reads it, and no sentence of
-# docs/EMBEDDING.md promises background model routing. An embedder's agent built with
-# `run_kind="thinking"` keeps its own gates (the instance truth) and declares no run here.
+# An automation declares itself the same way (`AutomationManager.run_task`, kind `automation`).
+# Its process-wide flag had the same two defects: a chat turn beside the run lost its live
+# updates and its workflows and went to the pro model, and of two overlapping automations the one
+# that ended first took the flag from the other.
+#
+# NAMED BOUNDARY: not on the public facade. The only writers are the thinking lane
+# (`vaf/core/thinking_mode.py`) and the automation lane (`vaf/core/automation.py`); nothing in
+# vaf/cli, vaf/api or web/ reads it, and no sentence of docs/EMBEDDING.md promises background
+# model routing. An embedder's agent built with `run_kind="thinking"` or `"automation"` keeps its
+# own gates (the instance truth) and declares no run here.
 _background_run_ctx: "contextvars.ContextVar[Any]" = contextvars.ContextVar(
     "vaf_current_background_run", default=_UNSET
 )
@@ -1439,7 +1445,9 @@ def set_current_background_run(run: Optional[BackgroundRun]) -> None:
     """Declare which background run this context's work belongs to, or `None` for none.
     Mirrors `set_current_session_id`: per context, `None` is a declaration, sets never restores.
     The thinking lane runs its pass in a context of its own (`contextvars.copy_context().run`),
-    so the declaration ends with the pass and never reaches the thread that started it."""
+    so the declaration ends with the pass and never reaches the thread that started it. An
+    automation runs on its caller's thread, so `run_task` reads the declaration first and puts
+    it back at the end."""
     try:
         _background_run_ctx.set(run)
     except Exception:
@@ -1470,6 +1478,12 @@ def in_thinking_run() -> bool:
     """True when this context's work belongs to a thinking run (see `get_current_background_run`)."""
     run = get_current_background_run()
     return run is not None and run.kind == "thinking"
+
+
+def in_automation_run() -> bool:
+    """True when this context's work belongs to an automation (see `get_current_background_run`)."""
+    run = get_current_background_run()
+    return run is not None and run.kind == "automation"
 
 
 def get_ipc() -> SubAgentIPC:

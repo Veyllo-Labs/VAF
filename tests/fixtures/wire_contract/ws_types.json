@@ -260,7 +260,93 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room), payload_value_types and shape_value_types (the value type of every plain declared field), shape_required (the fields every object of a shape carries), and chat_frame_value_types, chat_shape_value_types, chat_shape_required and client_value_types (the same for the other frames a chat page handles, a row of its chat list and the frames it sends) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "http_routes": {
+  "GET /api/auth/me": {
+   "answers": {
+    "id": "str",
+    "role": "str",
+    "username": "str"
+   },
+   "codes": [],
+   "sends": {}
+  },
+  "GET /api/auth/needs-setup": {
+   "answers": {
+    "needs_setup": "bool",
+    "protocolVersion": "int",
+    "setup_code_required": "bool?"
+   },
+   "codes": [],
+   "sends": {}
+  },
+  "GET /api/file": {
+   "answers": {},
+   "codes": [],
+   "sends": {
+    "path": "str"
+   }
+  },
+  "GET /api/version": {
+   "answers": {
+    "protocolVersion": "int",
+    "version": "str"
+   },
+   "codes": [],
+   "sends": {}
+  },
+  "POST /api/auth/bootstrap": {
+   "answers": {
+    "temp_token": "str",
+    "user": "dict"
+   },
+   "codes": [],
+   "sends": {
+    "password": "str",
+    "setup_code": "str?",
+    "username": "str"
+   }
+  },
+  "POST /api/auth/login": {
+   "answers": {
+    "needs_2fa_setup": "bool?",
+    "requires_2fa": "bool?",
+    "temp_token": "str?",
+    "user": "dict?"
+   },
+   "codes": [],
+   "sends": {
+    "password": "str",
+    "username": "str"
+   }
+  },
+  "POST /api/auth/logout": {
+   "answers": {},
+   "codes": [],
+   "sends": {}
+  },
+  "POST /api/auth/setup-2fa": {
+   "answers": {
+    "qr_code_base64": "str",
+    "secret": "str"
+   },
+   "codes": [],
+   "sends": {}
+  },
+  "POST /api/auth/verify-2fa": {
+   "answers": {
+    "ok": "bool"
+   },
+   "codes": [
+    "code_spent",
+    "sign_in_expired"
+   ],
+   "sends": {
+    "code": "str",
+    "temp_token": "str"
+   }
+  }
+ },
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes, payload_fields (the declared payload fields of the frames a page rebuilds field by field), payload_shapes, payload_nested and shape_nested (their declared nested objects), routing_keys (the stamps that route a frame to its chat or room), payload_value_types and shape_value_types (the value type of every plain declared field), shape_required (the fields every object of a shape carries), and chat_frame_value_types, chat_shape_value_types, chat_shape_required and client_value_types (the same for the other frames a chat page handles, a row of its chat list and the frames it sends), and http_routes (the HTTP routes the version covers, each with what a client sends, reads and decides by; a trailing ? marks a field that may be missing) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
  "payload_fields": {
   "browser_frame_update": [
    "frame",

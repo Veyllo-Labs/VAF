@@ -1087,9 +1087,11 @@ only and needs none. A change is the security event `tls_certificate_changed`.
 
 ### 7. Authentication Endpoints
 
+Seven of these are promised to web interfaces of others: `me`, `logout`, `login`, `setup-2fa`, `verify-2fa`, `needs-setup` and `bootstrap`. A change that breaks a client of theirs raises `protocolVersion` ([BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md), `HTTP_ROUTES` in `vaf/harness/ws_protocol.py`); the others may change with a changelog line only.
+
 | Method | Endpoint | Auth Required | Description |
 |--------|----------|---------------|-------------|
-| GET | `/api/auth/needs-setup` | No | Check if first admin must be created; `setup_code_required` says whether this browser needs the setup code |
+| GET | `/api/auth/needs-setup` | No | Check if first admin must be created; `setup_code_required` says whether this browser needs the setup code, `protocolVersion` which version of the messages and requests VAF speaks |
 | POST | `/api/auth/setup-code` | No | First run only: check the setup code `vaf setup code` shows (401 wrong, rate-limited; 403 once an admin exists) |
 | POST | `/api/auth/bootstrap` | No (a browser not on this machine sends `setup_code`) | Create first admin account. Answers `{temp_token, user}`: the step token for the second factor, and the wizard's own one-hour session as the `vaf_token` cookie. A refusal is `{detail, code}` (`setup_code`, `password_too_short`, `password_common`, ...) |
 | POST | `/api/auth/login` | No | Username/password login. Body `{username, password}`. With a second factor (every account VAF creates): `{requires_2fa, needs_2fa_setup, temp_token}`; without one: `{user}` and the cookie |

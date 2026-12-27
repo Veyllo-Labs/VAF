@@ -1364,6 +1364,69 @@ def test_a_changed_value_type_is_breaking():
         assert name in wire.NOTE, f"NOTE (scripts/wire_contract.py) does not name {name}"
 
 
+def test_the_snapshot_carries_the_promised_http_routes(built):
+    """Every route the registry promises, with what a client sends, reads and decides by, in the
+    registry's dump and in both copies of ws_types.json, each type in the grammar's one spelling.
+    None of it reaches the TypeScript. MUTATION: leave `codes` out of the dump, or hand-edit a
+    field out of ws_types.json - red."""
+    from vaf.harness.ws_protocol import HTTP_ROUTES
+    expected = {route: {"sends": dict(row["sends"]), "answers": dict(row["answers"]),
+                        "codes": sorted(row["codes"])} for route, row in HTTP_ROUTES.items()}
+    assert len(expected) == 9
+    for source in (built[wire.REGISTRY], built["ws_types.json"], _committed("ws_types.json")):
+        assert source["http_routes"] == expected
+    for route, row in expected.items():
+        for field, token in {**row["sends"], **row["answers"]}.items():
+            assert wire.value_type_ts(route, field, token.removesuffix("?"))
+    assert "http_routes" in wire.NOTE and "http_routes.<route>" in wire.WS_LEGEND
+    assert "needs-setup" not in TS_FILE.read_text(encoding="ascii")
+
+
+_ROUTE = {"sends": {"name": "str", "code": "str?"}, "answers": {"ok": "bool", "user": "dict?"},
+          "codes": ["code_spent"]}
+
+
+@pytest.mark.parametrize("part, change, breaks, line", [
+    # What a client sends.
+    ("sends", {"name": "str?", "code": "str?"}, False, "changed name:str to name:str?"),
+    ("sends", {"name": "str", "code": "str"}, True, "changed code:str? to code:str"),
+    ("sends", {"name": "str", "code": "str?", "new": "str?"}, False, "added new:str?"),
+    ("sends", {"name": "str", "code": "str?", "new": "str"}, True, "added new:str"),
+    ("sends", {"name": "str"}, True, "removed code:str?"),
+    ("sends", {"name": "int", "code": "str?"}, True, "changed name:str to name:int"),
+    # What it reads.
+    ("answers", {"ok": "bool?", "user": "dict?"}, True, "changed ok:bool to ok:bool?"),
+    ("answers", {"ok": "bool", "user": "dict"}, False, "changed user:dict? to user:dict"),
+    ("answers", {"ok": "bool", "user": "dict?", "new": "str"}, False, "added new:str"),
+    ("answers", {"ok": "bool", "user": "dict?", "new": "str?"}, False, "added new:str?"),
+    ("answers", {"ok": "bool"}, True, "removed user:dict?"),
+    ("answers", {"ok": "str", "user": "dict?"}, True, "changed ok:bool to ok:str"),
+    # What it decides by.
+    ("codes", [], True, "removed code_spent"),
+    ("codes", ["code_spent", "locked"], False, "added locked"),
+])
+def test_a_change_of_a_promised_route_that_breaks_a_client_says_so(part, change, breaks, line):
+    """The two halves read the `?` the opposite way. MUTATION: treat what is sent like what is
+    answered - red."""
+    ws = {"note": "n", "protocol_version": 1, "http_routes": {"POST /api/x": _ROUTE}}
+    text = wire.describe_drift("ws_types.json", ws, {
+        **ws, "http_routes": {"POST /api/x": {**_ROUTE, part: change}}})
+    assert f"http_routes.POST /api/x.{part}: {line}\n" in text, text
+    assert text.startswith("BREAKING: ") is breaks, text
+
+
+def test_a_promised_route_that_goes_breaks_and_a_new_one_does_not():
+    """And the first snapshot that carries the table breaks nothing. MUTATION: report a removed
+    route without `BREAKING:` - red."""
+    ws = {"note": "n", "protocol_version": 1, "http_routes": {"POST /api/x": _ROUTE}}
+    more = {**ws, "http_routes": {**ws["http_routes"], "GET /api/y": _ROUTE}}
+    added, removed = (wire.describe_drift("ws_types.json", *pair) for pair in ((ws, more), (more, ws)))
+    assert not added.startswith("BREAKING") and "http_routes: added GET /api/y" in added
+    assert removed.startswith("BREAKING: ") and "http_routes: removed GET /api/y" in removed
+    first = wire.describe_drift("ws_types.json", {"note": "n", "protocol_version": 1}, ws)
+    assert not first.startswith("BREAKING")
+
+
 @pytest.mark.parametrize("token,ts", [
     ("str", "string"), ("int", "number"), ("float", "number"), ("bool", "boolean"),
     ("list", "WireValue[]"), ("dict", "WireValue"), ("json", "WireValue"), ("null", "null"),

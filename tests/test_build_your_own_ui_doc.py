@@ -158,6 +158,7 @@ def test_the_words_of_the_sign_in_part_are_the_servers():
     """Every route, body, answer, code and header the page names outside its tables, against the
     code that reads and writes it. MUTATIONS: rename `temp_token`, `qr_code_base64`,
     `sign_in_expired`, `Retry-After`, `/api/auth/me` or `VAF_WEB_UI_DEV_ORIGIN` in the page - red;
+    name `GET /api/sessions` there, or drop a route from `HTTP_ROUTES` - red;
     "within 30 seconds" for a load - red."""
     import inspect
 
@@ -170,11 +171,15 @@ def test_the_words_of_the_sign_in_part_are_the_servers():
     text = _text()
     routes = {(method.upper(), path) for path, item in shared_app().openapi()["paths"].items()
               for method in item}
-    named = re.findall(r"`(GET|POST) (/api/[\w/-]+)`", text)
-    assert {path.rsplit("/", 1)[1] for _, path in named} == {
-        "me", "logout", "login", "setup-2fa", "verify-2fa", "needs-setup", "bootstrap"}
-    assert set(named) <= routes, set(named) - routes
-    assert ("GET", "/api/file") in routes and "`/api/file?path=`" in text
+    promised = {tuple(route.split(" ")) for route in ws_protocol.HTTP_ROUTES}
+    assert promised <= routes, promised - routes
+    named = set(re.findall(r"`(GET|POST) (/api/[\w/-]+)`", text))
+    assert "`/api/file?path=`" in text and named | {("GET", "/api/file")} == promised, named ^ promised
+    # No other route in any spelling: what the page names is what the version covers.
+    assert set(re.findall(r"/api/[\w/-]+", text)) == {path for _, path in promised}
+    words = set(re.findall(r"\w+", text))
+    for route, row in ws_protocol.HTTP_ROUTES.items():
+        assert {*row["sends"], *row["answers"], *row["codes"]} <= words, route
     # What the reader sends, against the request models.
     bodies = {"/api/auth/login": auth_routes.LoginRequest,
               "/api/auth/verify-2fa": auth_routes.Verify2FARequest}
@@ -277,6 +282,17 @@ def test_a_visitor_finds_the_way_to_an_interface_of_their_own():
     picture = ROOT / "docs" / "assets" / "own-web-ui.png"
     assert picture.stat().st_size < 100_000
     assert "/VAF/main/docs/assets/own-web-ui.png" in section and "docs/assets/own-web-ui.png" in example
+
+
+def test_no_document_says_that_the_http_requests_have_no_version():
+    """The number covers the requests the page names. MUTATION: put one of the old sentences
+    back - red."""
+    old = re.compile(r"not\s+versioned\s+yet|no\s+version\s+number\s+of\s+their\s+own\s+yet")
+    found = [(path.name, hit.group()) for path in sorted((ROOT / "docs").rglob("*.md"))
+             for hit in old.finditer(path.read_text(encoding="utf-8"))]
+    assert found == []
+    text = " ".join(_text().split())
+    assert "the number covers the messages and the HTTP requests on this page" in text
 
 
 def test_no_document_lets_a_browser_in_without_a_sign_in():

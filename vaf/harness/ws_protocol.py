@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """VAF's /ws protocol, version 1: every message type on both sides, the error codes, and the
-gate every frame of a browser passes before the handler dispatches on it.
+gate every frame of a browser passes before the handler dispatches on it. And the few HTTP
+routes a page needs beside the socket (``HTTP_ROUTES``), under the same version.
 
 The table, in one place:
 
@@ -19,9 +20,10 @@ The table, in one place:
   person and may be reworded. An error frame also names the client type it answers
   (``command``), except the gate's two answers, which never echo what they refused.
 * ``PROTOCOL_VERSION``: sent in the first frame of every connection (``auth_state``,
-  ``protocolVersion``). The version rule: it goes up only for a break, a type or a field a
-  client reads removed or renamed, or a field whose meaning changed. A new type, a new
-  optional field or a new error code keeps it. Every change of the types, the version or the
+  ``protocolVersion``), and answered by ``GET /api/version`` and ``GET /api/auth/needs-setup``.
+  The version rule: it goes up only for a break, a type or a field a client reads removed or
+  renamed, or a field whose meaning changed, and what ``HTTP_ROUTES`` names for a route. A new
+  type, a new optional field or a new error code keeps it. Every change of the types, the version or the
   codes, breaking or not, changes the digest of tests/fixtures/wire_contract/ws_types.json and
   so needs a CHANGELOG line (scripts/wire_contract.py).
 * ``STEP_LIST_SOURCE_WORDS``: the speakers of a ``new_log`` line the web UI shows in a chat's
@@ -94,6 +96,19 @@ The table, in one place:
   who builds a web interface needs (docs/BUILD_YOUR_OWN_UI.md is written from them and compared
   with them). Recorded in the snapshot (``chat_frame_value_types``, ``chat_shape_value_types``,
   ``chat_shape_required``, ``client_value_types``), so a removed or changed field is a break.
+
+* ``HTTP_ROUTES``: the HTTP routes docs/BUILD_YOUR_OWN_UI.md names, each with the fields a page
+  sends (``sends``, a query's or the JSON body's), the fields it reads in the answer
+  (``answers``) and the ``code`` of a failure it decides by (``codes``), in the same grammar; a
+  trailing ``?`` says that the field may be missing. One number for both halves, because a page
+  needs both: ``PROTOCOL_VERSION`` goes up when a listed route, a field or a code goes, is
+  renamed or changes its type or meaning, when a field of an answer that was always there may be
+  missing, and when a field has to be sent that did not. A new route, a new field of an answer
+  and a new optional field to send keep it. Every other route under ``/api`` serves VAF's own
+  interface: recorded in the snapshot's openapi.json, changed with a changelog line only.
+  Recorded in the snapshot (``http_routes``), compared with the page
+  (tests/test_build_your_own_ui_doc.py) and with what the server really answers
+  (tests/test_http_routes_promised.py).
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -604,6 +619,35 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
 # `payload_fields`.
 PAYLOAD_FIELDS: Mapping[str, frozenset] = MappingProxyType({
     **VAF_LIVE_VIEW_FIELDS, **VAF_EVENT_FIELDS, **SERVER_OWN_PAYLOAD_FIELDS,
+})
+
+# The HTTP routes a web interface of one's own is written against (the docstring has the rule).
+# The step token of a sign-in travels to `setup-2fa` in the `Authorization` header, so it is no
+# field there. `GET /api/file` answers the file itself. Not listed because the page does not name
+# them: fields only VAF's own interface sends or reads (`remember_me`, `agent_name`).
+HTTP_ROUTES: Mapping[str, Mapping[str, Any]] = MappingProxyType({
+    route: MappingProxyType({"sends": MappingProxyType(sends), "answers": MappingProxyType(answers),
+                             "codes": codes})
+    for route, (sends, answers, codes) in {
+        "GET /api/auth/me": ({}, {"id": "str", "username": "str", "role": "str"}, ()),
+        "POST /api/auth/logout": ({}, {}, ()),
+        "POST /api/auth/login": (
+            {"username": "str", "password": "str"},
+            {"user": "dict?", "requires_2fa": "bool?", "needs_2fa_setup": "bool?",
+             "temp_token": "str?"}, ()),
+        "POST /api/auth/setup-2fa": ({}, {"qr_code_base64": "str", "secret": "str"}, ()),
+        "POST /api/auth/verify-2fa": (
+            {"code": "str", "temp_token": "str"}, {"ok": "bool"},
+            ("code_spent", "sign_in_expired")),
+        "GET /api/auth/needs-setup": (
+            {}, {"needs_setup": "bool", "setup_code_required": "bool?", "protocolVersion": "int"},
+            ()),
+        "POST /api/auth/bootstrap": (
+            {"username": "str", "password": "str", "setup_code": "str?"},
+            {"temp_token": "str", "user": "dict"}, ()),
+        "GET /api/file": ({"path": "str"}, {}, ()),
+        "GET /api/version": ({}, {"version": "str", "protocolVersion": "int"}, ()),
+    }.items()
 })
 
 # The `code` of an error frame and of an answer frame with an `error` text, and what it means.

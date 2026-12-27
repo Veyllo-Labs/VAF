@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 import vaf.api.auth_routes as auth_routes
+from vaf.harness.ws_protocol import PROTOCOL_VERSION
 
 
 def _client(monkeypatch, db_ctx) -> TestClient:
@@ -72,7 +73,8 @@ def test_setup_mode_offers_a_name_and_normal_mode_does_not(monkeypatch):
     assert data.get("inference_profile") in ("local", "api")
 
     c2 = _client(monkeypatch, _db(_AdminResult()))
-    assert c2.get("/api/auth/needs-setup").json() == {"needs_setup": False}
+    assert c2.get("/api/auth/needs-setup").json() == {
+        "needs_setup": False, "protocolVersion": PROTOCOL_VERSION}
 
 
 def _recorder(monkeypatch):

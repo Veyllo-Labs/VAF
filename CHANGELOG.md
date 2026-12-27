@@ -307,6 +307,12 @@ For applications built on VAF's library:
   receives, each with its value type, are now declared and recorded with the rest of the server
   API, so a removed or changed one is listed here as a breaking change. No message changes
   (wire contract `571ec5f7c852`).
+- For whoever builds a web interface or a program on VAF's server: `protocolVersion` now also covers
+  the HTTP requests `docs/BUILD_YOUR_OWN_UI.md` names (sign-in, first setup, files, version). A
+  change that breaks a client of theirs raises the number. `GET /api/version` and
+  `GET /api/auth/needs-setup` answer it too, so a program and a sign-in page of your own can check it
+  before they connect. Every other route under `/api` belongs to VAF's own interface and may change
+  with a line here (wire contract `31f089aa4c5e`).
 - The connection of a web interface now sends the open permission question of the chat it opens
   right after connecting, so a page that is loaded again while the agent waits for an answer
   shows the question at once.

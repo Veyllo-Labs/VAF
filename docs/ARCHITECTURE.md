@@ -119,7 +119,7 @@ question is where your interface runs:
 | You build | the page: HTML, CSS and JavaScript | the window, its threads, and the sign-in if several people use it | starting the process, reading its lines, showing them |
 | Contract | [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md) | [EMBEDDING.md](EMBEDDING.md#build-your-own-ui) | [OBSERVABILITY.md](OBSERVABILITY.md#vaf-prompt-scripting-and-subprocess-integration) |
 | Example | [own_web_ui](../examples/own_web_ui/README.md) | [14_own_ui.py](../examples/14_own_ui.py) | [03_stream_json_subprocess.py](../examples/03_stream_json_subprocess.py) |
-| Versioned by | `protocolVersion`, in the first message of every connection | the names in `vaf.__all__`, under the rules in [RELEASING.md](setup/RELEASING.md) | nothing yet: the lines carry no version number |
+| Versioned by | `protocolVersion`, in the first message of every connection and in `GET /api/version`; it covers the messages and the HTTP requests of the contract | the names in `vaf.__all__`, under the rules in [RELEASING.md](setup/RELEASING.md) | nothing yet: the lines carry no version number |
 
 **What a page gets from VAF.** Each of these is there before you write a line, and each can be checked:
 
@@ -147,15 +147,16 @@ The page owns everything that is seen: layout, colours, words, and which of the 
 | Make a sign-in page of your own | [If you want a sign-in page of your own](BUILD_YOUR_OWN_UI.md#if-you-want-a-sign-in-page-of-your-own) |
 | Work with a development server | [Working with a build tool](BUILD_YOUR_OWN_UI.md#working-with-a-build-tool) |
 
-**When VAF's messages change.** `protocolVersion` goes up only when a message or a field is removed, renamed
-or changes its meaning; a new one keeps it, so a page ignores what it does not know. The message
-types and the HTTP routes are recorded in
+**When VAF's messages change.** `protocolVersion` goes up only when a message, one of the HTTP routes the
+contract names, or a field of either is removed, renamed or changes its meaning; a new one keeps it, so a
+page ignores what it does not know. The message types and all HTTP routes are recorded in
 [tests/fixtures/wire_contract/](../tests/fixtures/wire_contract/), and a test fails when one changes
 without a line in the changelog. A page written for the current version and never changed since is run
 through a whole conversation in a browser on every push
 ([what protects interfaces of others](../.github/CONTRIBUTING.md#what-protects-interfaces-of-others)).
-The HTTP routes have no version number of their own yet. A program that is not a browser can use the
-same `/ws` with a token for programs (`vaf users token`).
+The other HTTP routes belong to VAF's own interface: they may change with a changelog line and no new
+number. A program that is not a browser can use the same `/ws` with a token for programs
+(`vaf users token`).
 
 ---
 

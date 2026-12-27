@@ -37,7 +37,7 @@ only prepares the auth tables and waits for the one-time chat repair before it s
 
 **Endpoints**:
 - `GET /`: Health check endpoint (includes the running `version`)
-- `GET /api/version`: The running VAF version (source of truth: `vaf/version.py`)
+- `GET /api/version`: The running VAF version (`version`, source of truth: `vaf/version.py`) and the version of the messages and requests an interface is written against (`protocolVersion`, `PROTOCOL_VERSION` in `vaf/harness/ws_protocol.py`)
 - `WebSocket /ws`: Real-time bidirectional communication
 
 #### 2. Interface Manager (`web_interface.py`)

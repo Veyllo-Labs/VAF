@@ -249,8 +249,9 @@ remove or change a route, a request or response model or a message type on purpo
    schema, a parameter, a message type the handler dispatches on, a message the server no longer
    sends, an error code, a declared payload field, a declared nested field or shape nesting, a
    nested field whose container changed, a routing key, a removed or changed value type of a
-   declared field, or a field of a nested object that may now be missing, and when the protocol
-   version changed), a 12-character digest and the marker to add. Review
+   declared field, a field of a nested object that may now be missing, or a promised HTTP
+   route, one of its fields or codes, and when the protocol version changed), a 12-character
+   digest and the marker to add. Review
    `git diff tests/fixtures/wire_contract/` for the details of each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Breaking changes`
@@ -288,6 +289,7 @@ The second question is for you and the review. These tests ask the other two:
 | `tests/test_build_your_own_ui_doc.py` | the page for builders names every message and field a chat page meets | correct `docs/BUILD_YOUR_OWN_UI.md`, or the change it caught |
 | `tests/test_older_web_ui.py` | a page written for the current protocol version, and never changed since, still holds a whole conversation in a browser | the page is right: see below |
 | `tests/test_own_web_ui.py` | the example and the smallest page of its README work, and a real run sends only declared fields | fix the server; change the example only when it was wrong |
+| `tests/test_http_routes_promised.py` | the HTTP routes the page for builders names answer the fields and codes `HTTP_ROUTES` promises | send the old field too, or raise the version as above |
 | `tests/test_ui_try.py` | `vaf server ui try`, the test server for builders, does what it prints, keeps to itself and leaves nothing behind | fix the server or the command; `vaf/harness/ui_try.py` says what is promised |
 | `tests/test_engine_upward_calls_ratchet.py`, `tests/test_slim_base_import.py` | the framework answers, uses a tool, asks and publishes its events without VAF's own product | move what the engine needs into the framework, or let the product register it |
 

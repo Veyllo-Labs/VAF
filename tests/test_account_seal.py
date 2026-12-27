@@ -301,6 +301,7 @@ def test_an_installation_that_had_an_admin_is_never_a_fresh_install_again(monkey
 
     import vaf.api.auth_routes as auth_routes
     from vaf.auth import user_admin
+    from vaf.harness.ws_protocol import PROTOCOL_VERSION
     monkeypatch.setattr(account_seal, "admin_established", lambda: True)
 
     class _Db:
@@ -319,7 +320,8 @@ def test_an_installation_that_had_an_admin_is_never_a_fresh_install_again(monkey
     app = FastAPI()
     app.include_router(auth_routes.router)
     c = TestClient(app, raise_server_exceptions=False)
-    assert c.get("/api/auth/needs-setup").json() == {"needs_setup": False}
+    assert c.get("/api/auth/needs-setup").json() == {
+        "needs_setup": False, "protocolVersion": PROTOCOL_VERSION}
     assert c.post("/api/auth/test-veyllo-key", json={"api_key": "k"}).status_code == 403
 
 

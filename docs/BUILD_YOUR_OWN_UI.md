@@ -58,7 +58,8 @@ also in a browser on the machine VAF runs on.
 
 ### If you want a sign-in page of your own
 
-Put a `login.html` into the folder. VAF then shows yours. All bodies and answers are JSON:
+Put a `login.html` into the folder. VAF then shows yours. First check `protocolVersion` in the answer of
+`GET /api/auth/needs-setup`, the way you do when you [connect](#connect). All bodies and answers are JSON:
 
 | Request | You send | You get |
 |---|---|---|
@@ -73,7 +74,7 @@ When it fails, look at the status first and then at `code` in the answer:
 - 429: too many tries. The header `Retry-After` says how many seconds to wait.
 
 A new VAF has no account yet, and with your own page the first setup is yours too. If VAF is set up
-already, you need none of this. `GET /api/auth/needs-setup` answers `{needs_setup, setup_code_required}`.
+already, you need none of this. `GET /api/auth/needs-setup` also answers `{needs_setup, setup_code_required}`.
 When `needs_setup` is true, `POST /api/auth/bootstrap` with `{username, password}` makes the first account,
 and with `setup_code` too when `setup_code_required` is true (`vaf setup code` shows it on VAF's machine).
 You get `{temp_token, user}`; go on with `setup-2fa`.
@@ -293,5 +294,7 @@ Let it write into the folder VAF serves and reload the page.
 - [NETWORK_FEATURES.md](setup/NETWORK_FEATURES.md#7-authentication-endpoints): all sign-in requests, and
   tokens for programs that are not a browser.
 - [EMBEDDING.md](EMBEDDING.md#build-your-own-ui): an interface in Python, without a web server.
-- What changes between versions is in the [CHANGELOG](../CHANGELOG.md). A change that breaks a page
-  raises `protocolVersion`.
+- What changes between versions is in the [CHANGELOG](../CHANGELOG.md). A change that breaks a page raises
+  `protocolVersion`: the number covers the messages and the HTTP requests on this page. Every other route
+  under `/api` belongs to VAF's own interface and may change with a line in the changelog only. A program
+  that opens no `/ws` reads the number from `GET /api/version`.

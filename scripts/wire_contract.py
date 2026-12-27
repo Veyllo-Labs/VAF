@@ -16,8 +16,9 @@ message type cannot change without a changelog line that says so. The snapshot r
 code does today, mismatches included. The versioned protocol is the registry beside it,
 vaf/harness/ws_protocol.py: the snapshot carries its `protocol_version` and its error codes, so
 a version bump or a code change needs a changelog line too, and tests/test_ws_protocol.py ties
-the registry's type lists to what these extractors measure. The HTTP half carries no version
-number of its own (`info.version` reads "snapshot").
+the registry's type lists to what these extractors measure. The version covers the few HTTP routes
+the registry promises to a client as well (HTTP_ROUTES, carried as `http_routes`); every other
+route of the HTTP half is recorded without a promise (`info.version` reads "snapshot").
 
 web/lib/wsProtocol.ts is the registry as TypeScript for the web UI (the version, the type
 lists and the error codes, each with its union type, the declared payload fields of the frames
@@ -115,13 +116,14 @@ ones once the snapshot carries the registry's types, plus sent_without_a_handler
 server type, an error code, a declared payload field, a declared nested field (a shape's field,
 a nesting or a shape nesting, a changed container included), a routing key, a declared value type
 (a changed one included) or a shape's field from the ones that are always there, a chat page's
-tables included; and when the protocol version changes (it goes up only for a break). An added error code, payload field, nested
-field, routing key, value type or always present field is listed. A type that is still sent and only
-moves between the lists (the UI starts or stops handling it) is listed, not marked. A changed
-operation or schema is listed as changed, and marked only for a field or parameter it lost (a
-renamed one is lost to its reader). A field whose type changed and a newly required one stay
-"changed": whether they break a client depends on the direction, and most operations declare no
-typed answer to tell it from.
+tables included, or a promised HTTP route, a field of it or a code of its failures (`_route_drift`
+says which way a changed one breaks); and when the protocol version changes (it goes up only for
+a break). An added error code, payload field, nested field, routing key, value type or always
+present field is listed. A type that is still sent and only moves between the lists (the UI starts
+or stops handling it) is listed, not marked. A changed operation or schema is listed as changed,
+and marked only for a field or parameter it lost (a renamed one is lost to its reader). A field
+whose type changed and a newly required one stay "changed": whether they break a client depends on
+the direction, and most operations declare no typed answer to tell it from.
 
 Every extractor has an anchor and raises when the anchor is gone, instead of returning an empty
 list that would pin nothing. Standard library only, ASCII output.
@@ -160,7 +162,9 @@ NOTE = ("Characterisation snapshot of the /ws message types: the lists are measu
         "value type of every plain declared field), shape_required (the fields every "
         "object of a shape carries), and chat_frame_value_types, chat_shape_value_types, "
         "chat_shape_required and client_value_types (the same for the other frames a chat page "
-        "handles, a row of its chat list and the frames it sends) are the versioned registry's "
+        "handles, a row of its chat list and the frames it sends), and http_routes (the HTTP "
+        "routes the version covers, each with what a client sends, reads and decides by; a "
+        "trailing ? marks a field that may be missing) are the versioned registry's "
         "(vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and "
         "name the printed digest in CHANGELOG.md.")
 
@@ -234,7 +238,9 @@ WS_LEGEND = textwrap.fill(
     "object of the shape carries, so a removed one may now be missing; "
     "chat_frame_value_types.<type>, chat_shape_value_types.<shape>, chat_shape_required.<shape> "
     "and client_value_types.<type>: the same for the other frames a chat page handles, a row of "
-    "its chat list and the frames it sends)",
+    "its chat list and the frames it sends; http_routes.<route>: a promised HTTP route, with "
+    "the fields a client sends and the fields it reads in the answer as field:type, a trailing "
+    "? for one that may be missing, and the codes of its failures)",
     width=80, initial_indent="  ", subsequent_indent="  ",
     break_long_words=False, break_on_hyphens=False)
 
@@ -513,6 +519,10 @@ def build_ws_types(root: Path = ROOT, registry: Optional[Dict[str, Any]] = None)
         out["chat_shape_required"] = {
             shape: sorted(fields) for shape, fields
             in sorted((registry.get("chat_shape_required") or {}).items())}
+        out["http_routes"] = {
+            route: {"sends": dict(sorted(row["sends"].items())),
+                    "answers": dict(sorted(row["answers"].items())), "codes": sorted(row["codes"])}
+            for route, row in sorted((registry.get("http_routes") or {}).items())}
     return out
 
 
@@ -965,6 +975,10 @@ def _emit(outdir: str) -> int:
                 "client_value_types": {
                     kind: dict(types)
                     for kind, types in sorted(ws_protocol.CLIENT_FIELD_TYPES.items())},
+                "http_routes": {
+                    route: {"sends": dict(row["sends"]), "answers": dict(row["answers"]),
+                            "codes": list(row["codes"])}
+                    for route, row in sorted(ws_protocol.HTTP_ROUTES.items())},
                 "value_type_names": list(ws_protocol.VALUE_TYPE_NAMES),
                 "step_list_source_words": list(ws_protocol.STEP_LIST_SOURCE_WORDS)}
     (out / "registry.json").write_bytes(json.dumps(registry, sort_keys=True).encode("utf-8"))
@@ -1102,6 +1116,47 @@ def _parameters(op: Dict[str, Any]) -> Set[str]:
             if isinstance(p, dict) and "name" in p}
 
 
+def _route_drift(old: Dict[str, Any], new: Dict[str, Any]) -> "tuple[List[str], bool]":
+    """What changed in the promised HTTP routes, and whether it breaks a client. The two halves
+    read the `?` the opposite way: an answer's field that may newly be missing breaks who reads
+    it, and a field to send that may no longer be missing, a new one included, breaks who does
+    not send it."""
+    lines: List[str] = []
+    breaking = False
+    for route in sorted(set(old) | set(new)):
+        if route not in new:
+            lines.append(f"  http_routes: removed {route}")
+            breaking = True
+            continue
+        if route not in old:
+            lines.append(f"  http_routes: added {route}")
+            continue
+        for part in ("sends", "answers"):
+            before, after = old[route][part], new[route][part]
+            for field in sorted(set(before) | set(after)):
+                was, now = before.get(field), after.get(field)
+                if was == now:
+                    continue
+                key = f"  http_routes.{route}.{part}:"
+                if was is None:
+                    lines.append(f"{key} added {field}:{now}")
+                    breaking |= part == "sends" and not now.endswith("?")
+                elif now is None:
+                    lines.append(f"{key} removed {field}:{was}")
+                    breaking = True
+                else:
+                    lines.append(f"{key} changed {field}:{was} to {field}:{now}")
+                    breaking |= (was.rstrip("?") != now.rstrip("?")
+                                 or now.endswith("?") == (part == "answers"))
+        before, after = set(old[route]["codes"]), set(new[route]["codes"])
+        for code in sorted(before - after):
+            lines.append(f"  http_routes.{route}.codes: removed {code}")
+            breaking = True
+        for code in sorted(after - before):
+            lines.append(f"  http_routes.{route}.codes: added {code}")
+    return lines, breaking
+
+
 def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> str:
     """What changed, per entry. A removal from the wire starts the text with BREAKING:."""
     if old is None:
@@ -1159,6 +1214,9 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
                     breaking = True
             for item in sorted(new_set - old_set):
                 lines.append(f"  {key}: added {item}")
+        routes, broken = _route_drift(old.get("http_routes") or {}, new.get("http_routes") or {})
+        lines += routes
+        breaking |= broken
         # Independent of the list moves: a type that was sent and no longer is, whichever
         # list it ends up in (losing the last sender only moves it to handled_without_a_sender).
         for item in sorted(_sent(before) - _sent(after)):

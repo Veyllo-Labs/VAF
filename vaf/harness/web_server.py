@@ -58,8 +58,9 @@ router = APIRouter()
 
 @router.get("/api/version")
 async def api_version():
-    """The running VAF version (single source of truth: vaf/version.py)."""
-    return {"version": __version__}
+    """The running VAF version (single source of truth: vaf/version.py), and the version of the
+    messages and requests a client is written against (vaf/harness/ws_protocol.py)."""
+    return {"version": __version__, "protocolVersion": PROTOCOL_VERSION}
 
 # Active model download cancel events keyed by websocket id (for cancel_model_download)
 _active_model_download_cancels: dict[int, threading.Event] = {}

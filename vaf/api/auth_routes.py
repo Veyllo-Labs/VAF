@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from vaf.auth.models import LocalUser, UserSession
 from vaf.auth.database import get_auth_db
 from vaf.auth import account_seal, owner_password
+from vaf.harness.ws_protocol import PROTOCOL_VERSION
 from vaf.auth.sessions import end_account_sessions, end_session, open_session, signed_in_from
 from vaf.auth.crypto import (
     password_fingerprint,
@@ -288,13 +289,15 @@ async def needs_setup(request: Request):
     While PostgreSQL is still booting or the auth tables are still being created
     (both happen in parallel to this server on startup), responds 503 so the
     frontend keeps polling instead of falling back to the login form.
+    `protocolVersion` stands in every answer: a sign-in page of one's own asks this before
+    anybody is signed in, and no other promised route answers it then.
     """
     import asyncio
     last_exc: Exception | None = None
     # The keyring knows whether this installation has had an admin. Deleting, demoting or
     # deactivating every admin row in the database does not make it a fresh install again.
     if account_seal.admin_established():
-        return {"needs_setup": False}
+        return {"needs_setup": False, "protocolVersion": PROTOCOL_VERSION}
     for attempt in range(3):
         try:
             async with get_auth_db() as db:
@@ -303,7 +306,7 @@ async def needs_setup(request: Request):
                 )
                 has_admin = result.scalar_one_or_none() is not None
             if has_admin:
-                return {"needs_setup": False}
+                return {"needs_setup": False, "protocolVersion": PROTOCOL_VERSION}
             # The suggestion travels with the answer so the wizard's name step can
             # offer the same shape the terminal setup offers - generated HERE, not
             # duplicated in JavaScript, which is also why the dice button in the
@@ -314,7 +317,8 @@ async def needs_setup(request: Request):
             # local model to fall back on (only while no admin exists, like the rest).
             answer = {"needs_setup": True, "agent_name_suggestion": suggest_agent_name(),
                       "inference_profile": inference_profile(),
-                      "setup_code_required": _setup_code_required(request)}
+                      "setup_code_required": _setup_code_required(request),
+                      "protocolVersion": PROTOCOL_VERSION}
             if answer["inference_profile"] == "local":
                 # The wizard's engine choice: the verdict's class only. No GPU name or
                 # numbers, since this answer needs no session; worked out once per process

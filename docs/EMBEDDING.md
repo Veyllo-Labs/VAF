@@ -1105,8 +1105,10 @@ Four things to know, stated plainly:
   go on: the next `run()` works, and VAF's task queue keeps answering your other threads.
 - **A web page is the other way, and needs no Python.** VAF's web server serves a folder of yours in
   place of its own interface, behind VAF's sign-in, and the page talks to the agent over the
-  versioned WebSocket `/ws`: [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md). The HTTP routes under
-  `/api` are recorded and checked by the tests, but not versioned yet (named boundary). A program
+  versioned WebSocket `/ws`: [BUILD_YOUR_OWN_UI.md](BUILD_YOUR_OWN_UI.md). The same number,
+  `protocolVersion`, covers the HTTP routes that page names (`HTTP_ROUTES` in
+  `vaf/harness/ws_protocol.py`); every other route under `/api` belongs to VAF's own interface and
+  may change with a line in the changelog only. A program
   that is not a browser speaks the same `/ws` with a token for programs (`vaf users token`), as
   VAF's own terminal app does (`vaf/harness/ws_client.py`). VAF's terminal printer listens only in
   VAF's own lanes: an agent you build prints nothing on your stdout, also when your program ends.

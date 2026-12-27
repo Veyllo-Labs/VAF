@@ -461,8 +461,8 @@ def test_every_browser_test_runs_in_the_job_on_github():
     assert {"tests/test_older_web_ui.py", "tests/test_own_web_ui.py"} <= launching
     assert listed == launching | {
         "tests/test_wire_contract_snapshot.py", "tests/test_build_your_own_ui_doc.py",
-        "tests/test_ui_try.py", "tests/test_slim_base_import.py",
-        "tests/test_engine_upward_calls_ratchet.py"}
+        "tests/test_ui_try.py", "tests/test_http_routes_promised.py",
+        "tests/test_slim_base_import.py", "tests/test_engine_upward_calls_ratchet.py"}
     versions = [step["with"]["python-version"] for step in job["steps"] if "setup-python" in step.get("uses", "")]
     assert [tuple(int(n) for n in version.split(".")) >= (3, 11) for version in versions] == [True]
 

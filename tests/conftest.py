@@ -257,6 +257,13 @@ for _var in ISOLATED_ENV_AXES:
 # it - a proof that derives its own expectation is not a proof.
 _os.environ["VAF_TEST_STORE_ROOT"] = str(_STORE_ROOT)
 
+# The key store of the operating system is nobody's directory, so no redirect above reaches
+# it: a token test wrote its made-up token into the developer's own (Secret Service, Keychain,
+# Credential Manager). Four modules of VAF ask for it by themselves, each with a memory of its
+# own, so it is taken away from the whole run and its child processes. A test that needs a
+# working one puts its own in place of `keyring`.
+_os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+
 
 def _home_needs_redirect() -> bool:
     """True when HOME is the account's own home on a developer machine: POSIX, not GitHub

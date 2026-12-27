@@ -562,6 +562,17 @@ def test_the_session_store_is_not_the_developers_real_one():
     assert Path(SessionManager().storage_dir).resolve() != real.resolve()
 
 
+def test_the_key_store_of_the_system_is_out_of_reach():
+    """Neither this process nor a child of a test may write into it: a made-up token of a test
+    stood in a real one. MUTATION: take the variable out of conftest - red."""
+    import keyring
+
+    assert os.environ.get("PYTHON_KEYRING_BACKEND") == "keyring.backends.fail.Keyring"
+    assert type(keyring.get_keyring()).__module__ == "keyring.backends.fail"
+    with pytest.raises(Exception):
+        keyring.set_password("vaf-test", "probe", "x")
+
+
 def test_minting_a_key_never_touches_the_real_desktop(tmp_path):
     """The recovery note is written OUTSIDE the data directory, by design.
 

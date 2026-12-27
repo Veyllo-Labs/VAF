@@ -66,8 +66,9 @@ Rules, each against its failure mode:
   web_server.py: a turn is in the history or in the replay, never in both and never in
   neither) needs four answers from here: `turn_ids` (what was on record before the chat was
   loaded), the snapshot's `left` (the turns that are over), `keep_leaving` (what a turn had
-  shown when it left while the view was being sent), and `in_replay` (the live frames that wait
-  for nothing, because the replay brings them).
+  shown when it left while the view was being sent), and `record`'s own (whether a replay read
+  from then on brings the event, and its number, so a live frame that is late is told apart
+  from one the replay has). `Waiting` holds the frames that follow the replay.
 """
 from __future__ import annotations
 
@@ -75,7 +76,7 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Hashable, Iterator, List, Optional, Set
+from typing import Any, Callable, Dict, Hashable, Iterator, List, NamedTuple, Optional, Set
 
 MAX_SESSIONS = 32
 MAX_ENTRIES = 600
@@ -118,19 +119,14 @@ _WORKFLOW = frozenset({"workflow_start", "workflow_update", "workflow_done", "wo
 # When an event that names no turn was recorded, on the clock of the stored messages: it tells two
 # messages of the same words apart. A field of the record alone, taken off before the event is sent.
 SAID_AT = "_saidAt"
+# What `_apply` answers for an event that only took something out of the record.
+_CLEARED = ("cleared",)
 
 
-def in_replay(event: dict) -> bool:
-    """Whether a replay read after this event brings it. Not a turn's end: it is kept only beside
-    something else of the turn, and a second one changes nothing. The end of VAF's own words
-    names no turn: sent again, it would end whatever the replay left open."""
-    etype = event.get("type")
-    if etype == "message_complete":
-        return not event.get("turnId")
-    return isinstance(etype, str) and (
-        etype in _TURN_EVENTS or etype in _WORKFLOW or etype in RING_SIZES
-        or etype.endswith("_state") or etype in (
-            "subagent_update", "browser_frame_update", "document_preview_wait"))
+class Recorded(NamedTuple):
+    """What `LiveViewLedger.record` says about an event the record has now."""
+    number: int                 # its place among everything recorded, compared with a snapshot's
+    owner: Optional[str]        # whose record it is
 
 
 # Eviction ranks: the lowest goes first.
@@ -293,6 +289,90 @@ class _Chat:
             self.departed.popitem(last=False)
 
 
+def _merged(old: dict, fresh: dict) -> dict:
+    """A worker's state after one more update, the way the page merges it: field by field, and
+    the previous step list stays when an update carries none."""
+    return {**old, **{k: v for k, v in fresh.items()
+                      if k != "steps" or (isinstance(v, list) and v)}}
+
+
+# Beside a worker's state: what only its newest value says.
+_LAST_VALUE = frozenset({"subagent_update", "browser_frame_update", "document_preview_wait",
+                         "stats", "status_update", "chat_wait"})
+
+
+class Waiting:
+    """The live frames of one chat that wait for one connection which takes them slowly
+    (`WebInterfaceManager.opening`): in their order, a streamed text and a state with their
+    newest value only, as the record keeps them, and within the record's limits."""
+
+    def __init__(self, max_entries: int = MAX_ENTRIES, max_bytes: int = MAX_BYTES) -> None:
+        self._max_entries, self._max_bytes = max_entries, max_bytes
+        self._entries: "OrderedDict[Hashable, dict]" = OrderedDict()
+        self._sizes: Dict[Hashable, int] = {}
+        self._rings: Dict[str, List[Hashable]] = {}
+        self._count, self._last = 0, None       # type: ignore[var-annotated]
+        self.bytes = 0
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def _drop(self, key: Hashable) -> Optional[dict]:
+        self.bytes -= self._sizes.pop(key, 0)
+        return self._entries.pop(key, None)
+
+    def _key(self, etype: str, event: dict) -> Hashable:
+        self._count += 1
+        turn, number = event.get("turnId") or "", event.get("round")
+        numbered = isinstance(number, int) and not isinstance(number, bool)
+        if etype == "agent_message_update":
+            if turn and numbered:
+                return ("msg", turn, number)
+            # Without a round the text belongs to the bubble before it, until anything else of a
+            # turn came in between.
+            if self._last in self._entries and self._last[:3] == ("msg", turn, None):
+                return self._last
+            return ("msg", turn, None, self._count)
+        if etype == "clear_last_assistant":
+            texts = [k for k in self._entries if k[0] == "msg" and k[2] == (number if numbered else None)]
+            for key in texts if numbered else texts[-1:]:
+                self._drop(key)
+        if etype in _LAST_VALUE or etype.endswith("_state"):
+            return ("last", etype)
+        return ("one", self._count)
+
+    def add(self, event: dict) -> bool:
+        """Take one more frame. False when the limits are passed: this connection is too slow."""
+        etype = str(event.get("type") or "")
+        if etype == "browser_frame_update" and _size(event) > self._max_bytes:
+            return True             # no picture is worth the connection; the next one comes
+        key = self._key(etype, event)
+        if key[0] == "last":        # its place is that of its newest value
+            old = self._drop(key)
+            if old is not None and (etype == "subagent_update" or etype.endswith("_state")):
+                event = _merged(old, event)
+        self.bytes -= self._sizes.get(key, 0)
+        self._entries[key], self._sizes[key] = dict(event), _size(event)
+        self.bytes += self._sizes[key]
+        if etype in TURN_EVENT_TYPES:
+            self._last = key
+        if etype in RING_SIZES:
+            ring = self._rings.setdefault(etype, [])
+            ring.append(key)
+            while len(ring) > RING_SIZES[etype]:
+                self._drop(ring.pop(0))
+        return len(self._entries) <= self._max_entries and self.bytes <= self._max_bytes
+
+    def take(self, session_id: str) -> Optional[dict]:
+        """The next frame, without what was forgotten in its chat while it waited."""
+        if not self._entries:
+            return None
+        event = self._entries[next(iter(self._entries))]
+        self._drop(next(iter(self._entries)))
+        env = _forgotten(session_id)
+        return _scrub_cut_tails(_scrub(event, env), env)
+
+
 class _Kept:
     """What one view being sent keeps of the turns that leave meanwhile (`keep_leaving`)."""
     __slots__ = ("owner", "events", "sizes", "bytes")
@@ -336,6 +416,7 @@ class LiveViewLedger:
         # Per chat whose view is being sent right now: one per `keep_leaving`.
         self._keeping: Dict[str, List[_Kept]] = {}
         self._last_sweep = clock()
+        self._number = 0                        # of the newest recorded event
 
     # ── writing ────────────────────────────────────────────────────────────────────────
 
@@ -357,18 +438,19 @@ class LiveViewLedger:
         except Exception:
             return None
 
-    def record(self, session_id: Optional[str], event: Any) -> None:
-        """Record one event as it is about to be delivered to the chat's viewers."""
+    def record(self, session_id: Optional[str], event: Any) -> Optional[Recorded]:
+        """Record one event as it is about to be delivered to the chat's viewers. None when the
+        record does not have it: a replay read from now on does not bring it."""
         if not session_id or not isinstance(event, dict):
-            return
+            return None
         etype = event.get("type")
         if not isinstance(etype, str) or not etype:
-            return
+            return None
         sid = str(session_id)
         with self._lock:
             known = sid in self._chats
         if not known and not self._wanted(etype, event):
-            return
+            return None
         # Outside the lock: the owner is read from the store, once per new record.
         owner = None if known else self._lookup_owner(sid)
         with self._lock:
@@ -380,16 +462,21 @@ class LiveViewLedger:
             chat = self._chat(sid, owner)
             self._purge(chat, now)
             clean = _scrub(event, env)
+            kept = False
             if etype in TURN_EVENT_TYPES and chat.departed.get(str(event.get("turnId") or "")):
                 # Not part of the record any more (`_apply`), but of what the turn had shown:
                 # the loop can deliver a turn's end after the runner said that it left.
-                self._keep(sid, chat, [_cap(clean)])
-            self._apply(chat, etype, clean, now)
+                kept = self._keep(sid, chat, [_cap(clean)])
+            key = self._apply(chat, etype, clean, now)
             self._bound(chat)
+            kept = kept or key == _CLEARED or (key is not None and key in chat.entries)
+            self._number += 1
+            recorded = Recorded(self._number, chat.owner) if kept else None
             if chat.empty:
                 self._chats.pop(sid, None)
             if now - self._last_sweep >= SWEEP_EVERY:
                 self._sweep(now)
+            return recorded
 
     @staticmethod
     def _wanted(etype: str, event: dict) -> bool:
@@ -423,14 +510,15 @@ class LiveViewLedger:
             chat.depart(chat.turn_id, left=False)
         chat.turn_id = tid
 
-    def _apply(self, chat: _Chat, etype: str, event: dict, now: float) -> None:
+    def _apply(self, chat: _Chat, etype: str, event: dict, now: float) -> Optional[Hashable]:
+        """Take the event into the record; the key it stands under, None when it does not."""
         # A turn that left the queue (or was superseded) records nothing more: its late text,
         # tool step, file or end would stand in the replay of the turns after it. A late file
         # is not lost by this: its announcement stores it on the session (record_created_file),
         # and the transcript shows it on its answer.
         if etype in _TURN_EVENTS or etype == "message_complete":
             if str(event.get("turnId") or "") in chat.departed:
-                return
+                return None
         if etype in TURN_EVENT_TYPES and not event.get("turnId"):
             event = {**event, SAID_AT: self._wall()}
         if etype in _TURN_STREAM:
@@ -445,7 +533,7 @@ class LiveViewLedger:
             # The end of the turn is part of its picture until the turn leaves the queue.
             # Nothing of a turn on record: no entry.
             if not chat.entries and not chat.prompts:
-                return
+                return None
             tid = str(event.get("turnId") or chat.turn_id or "")
             # At the end of the record: a second completion of the turn (the correction pass
             # ends the turn again) must stay the last word. It replaces the first one's entry,
@@ -456,7 +544,7 @@ class LiveViewLedger:
             key = ("end", tid) if tid else ("end", "", chat.untagged_seg)
             chat.put(key, _Entry(TURN, _cap(event), now, ENTRY_TTL, R_STATE), to_end=True)
             chat.last_turn_key = None
-            return
+            return key
 
         if etype == "agent_message_update":
             tid = event.get("turnId") or ""
@@ -470,7 +558,7 @@ class LiveViewLedger:
                 key = ("msg", tid, "u", chat.untagged_seg)
             chat.put(key, _Entry(TURN, _cap(event), now, ENTRY_TTL, R_TURN))
             chat.last_turn_key = key
-            return
+            return key
 
         if etype == "clear_last_assistant":
             rnd = event.get("round")
@@ -483,7 +571,7 @@ class LiveViewLedger:
                 if untagged:
                     chat.drop(untagged[-1])
             chat.last_turn_key = None
-            return
+            return _CLEARED
 
         if etype == "tool_update":
             tool_id = event.get("toolId")
@@ -492,7 +580,7 @@ class LiveViewLedger:
                 chat.seq += 1
                 chat.put(("tool", None, chat.seq), _Entry(TURN, _cap(event), now, ENTRY_TTL, R_TURN))
                 chat.last_turn_key = ("tool", None, chat.seq)
-                return
+                return chat.last_turn_key
             if sub == "start":
                 key = ("tool", str(tool_id), "start")
                 # A tool that started and has not ended is the step the person is waiting on.
@@ -507,16 +595,16 @@ class LiveViewLedger:
                     start.rank = R_TURN
                     start.expires = min(start.expires, now + ENTRY_TTL)
             chat.last_turn_key = key
-            return
+            return key
 
         if etype == "file_created":
             path = event.get("filePath")
             if not path:
-                return
+                return None
             key = ("file", str(path), event.get("turnId") or "")
             chat.put(key, _Entry(TURN, _cap(event), now, ENTRY_TTL, R_TURN))
             chat.last_turn_key = key
-            return
+            return key
 
         if etype == "document_preview_wait":
             try:
@@ -525,21 +613,21 @@ class LiveViewLedger:
                 position = 0
             if position > 0:
                 chat.put(("preview",), _Entry(PREVIEW, _cap(event), now, PREVIEW_TTL, R_STATE))
-            else:
-                chat.drop(("preview",))
-            return
+                return ("preview",)
+            chat.drop(("preview",))
+            return None
         if etype in ("document_preview_busy", "sidebar_documents_set"):
             chat.drop(("preview",))
-            return
+            return None
 
         if etype == "browser_frame_update":
             frame = event.get("frame")
             if isinstance(frame, str) and len(frame) > MAX_FRAME:
                 chat.drop(("last", etype))
-                return
+                return None
             chat.put(("last", etype), _Entry(WORKER, _cap(event, MAX_FRAME), now, ENTRY_TTL, R_LINES),
                      to_end=True)
-            return
+            return ("last", etype)
 
         if etype in RING_SIZES:
             chat.seq += 1
@@ -549,36 +637,30 @@ class LiveViewLedger:
             ring.append(key)
             while len(ring) > RING_SIZES[etype]:
                 chat.drop(ring[0])
-            return
+            return key
 
         if etype == "workflow_start":
             chat.drop_group(WORKER, lambda k: isinstance(k, tuple) and len(k) > 1 and k[1] in _WORKFLOW)
             chat.ring_keys.pop("workflow_output_stream", None)
             chat.put(("wf", "workflow_start"), _Entry(WORKER, _cap(event), now, ENTRY_TTL, R_STATE))
-            return
+            return ("wf", "workflow_start")
         if etype == "workflow_update":
             chat.seq += 1
             step = event.get("stepId")
             key = ("wf", "workflow_update", str(step)) if step else ("wf", "workflow_update", None, chat.seq)
             chat.put(key, _Entry(WORKER, _cap(event), now, ENTRY_TTL, R_TURN))
-            return
+            return key
         if etype == "workflow_done":
             chat.put(("wf", "workflow_done"), _Entry(WORKER, _cap(event), now, WORKER_DONE_TTL, R_STATE))
             for key, entry in chat.entries.items():
                 if isinstance(key, tuple) and len(key) > 1 and (key[0] == "wf" or key[1] in _WORKFLOW):
                     entry.expires = min(entry.expires, now + WORKER_DONE_TTL)
-            return
+            return ("wf", "workflow_done")
 
         if etype == "subagent_update" or etype.endswith("_state"):
             key = ("last", etype)
             old = chat.entries.get(key)
-            merged = dict(old.event) if old is not None else {}
-            fresh = _cap(event)
-            for k, v in fresh.items():
-                # The page keeps the previous step list when an update carries none.
-                if k == "steps" and not (isinstance(v, list) and v):
-                    continue
-                merged[k] = v
+            merged = _merged(old.event if old is not None else {}, _cap(event))
             ttl = ENTRY_TTL
             presence = str(event.get("presence") or "").strip().lower()
             if etype == "subagent_update" and presence in ("idle", "error"):
@@ -586,8 +668,9 @@ class LiveViewLedger:
             # Moved to the end on each write: the replay plays a worker's states in the order
             # they happened (a frame after an idle would otherwise wake the window again).
             chat.put(key, _Entry(WORKER, merged, now, ttl, R_STATE), to_end=True)
-            return
+            return key
         # Everything else (history_update, chat_wait, toasts, signals) is not part of the view.
+        return None
 
     def _over(self, chat: _Chat) -> bool:
         return (len(chat.entries) + len(chat.prompts) > self._max_entries
@@ -685,13 +768,14 @@ class LiveViewLedger:
             if chat.empty:
                 self._chats.pop(str(session_id), None)
 
-    def _keep(self, sid: str, chat: _Chat, events: List[dict]) -> None:
+    def _keep(self, sid: str, chat: _Chat, events: List[dict]) -> bool:
         """Hand these events of a turn that left to every view of the chat that is being sent
-        (`keep_leaving`). Caller holds the lock."""
-        for kept in self._keeping.get(sid, ()):
-            if kept.owner == chat.owner:
-                for event in events:
-                    kept.add(event, self._max_entries, self._max_bytes)
+        (`keep_leaving`); whether there is one. Caller holds the lock."""
+        views = [kept for kept in self._keeping.get(sid, ()) if kept.owner == chat.owner]
+        for kept in views:
+            for event in events:
+                kept.add(event, self._max_entries, self._max_bytes)
+        return bool(views)
 
     def scrub(self, session_id: Optional[str], env: Dict[str, str]) -> None:
         """Replace forgotten values in everything kept for the chat (entries and prompts)."""
@@ -760,8 +844,9 @@ class LiveViewLedger:
     def snapshot(self, session_id: Optional[str], *, active: bool, owner: Optional[str] = None,
                  kept: Optional[_Kept] = None) -> dict:
         """`{"prompts": [entry, ...], "events": [event, ...], "turn": bool, "left": [id, ...],
-        "words_ended": seconds or None, "gone": [event, ...]}` for one chat, events in record
-        order; `gone` are the events `kept` has of the turns that left (`keep_leaving`), read in
+        "words_ended": seconds or None, "gone": [event, ...], "number": int}` for one chat, events
+        in record order; `number` is that of the newest event recorded by now (`Recorded`), so
+        a replay made of this answer has every kept event up to it; `gone` are the events `kept` has of the turns that left (`keep_leaving`), read in
         the same moment, so a turn is in one of the two lists; `turn` says
         whether a running turn is on record, `left` names the turns that are over (they left the
         queue, newest last, bounded), `words_ended` is when the newest end that names no turn was
@@ -773,11 +858,12 @@ class LiveViewLedger:
         `owner` is the chat's current owning account: a record stamped for another one is
         dropped and nothing is returned. Every caller in the product passes it."""
         empty: dict = {"prompts": [], "events": [], "turn": False, "left": [],
-                       "words_ended": None, "gone": []}
+                       "words_ended": None, "gone": [], "number": 0}
         if not session_id:
             return empty
         sid = str(session_id)
         with self._lock:
+            empty["number"] = self._number
             if kept is not None:
                 empty["gone"] = list(kept.events)
             chat = self._chats.get(sid)
@@ -796,4 +882,4 @@ class LiveViewLedger:
             return {"prompts": prompts, "events": events, "turn": turn,
                     "words_ended": end.expires - ENTRY_TTL if end is not None else None,
                     "left": [tid for tid, left in chat.departed.items() if left],
-                    "gone": empty["gone"]}
+                    "gone": empty["gone"], "number": empty["number"]}

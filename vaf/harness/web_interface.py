@@ -8,7 +8,6 @@ import logging
 import os
 import threading
 import time
-from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -42,7 +41,7 @@ from vaf.core.composer_lane import set_local_model_loader
 from vaf.core.parent_relay import address, internal_api_base, post, relay, send
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
-from vaf.harness.live_view import in_replay
+from vaf.harness.live_view import Recorded, Waiting
 
 import queue
 from datetime import datetime as _dt
@@ -114,13 +113,21 @@ def _resolve_log_dir():
 
 
 class _Opening:
-    """A chat on its way to one connection (`WebInterfaceManager.opening`)."""
-    __slots__ = ("session_id", "waiting", "replayed")
+    """A chat on its way to one connection (`WebInterfaceManager.opening`), and what its replay
+    brought from then on."""
+    __slots__ = ("session_id", "owner", "waiting", "number", "done")
 
-    def __init__(self, session_id: str) -> None:
-        self.session_id = session_id
-        self.waiting: List[str] = []    # the frames that go out behind the replay
-        self.replayed = False           # the replay is read: it brings nothing that comes later
+    def __init__(self, session_id: str, owner: Optional[str]) -> None:
+        self.session_id, self.owner = session_id, owner
+        self.waiting = Waiting()        # the frames that go out behind the replay
+        # The newest event the replay can hold (`Recorded.number`); None until it is read.
+        self.number: Optional[int] = None
+        self.done = False               # nothing waits any more: live frames go out at once
+
+    def brings(self, recorded: Optional[Recorded]) -> bool:
+        """Whether the replay brings this event, or brought it."""
+        return (recorded is not None and (self.owner is None or self.owner == recorded.owner)
+                and (self.number is None or recorded.number <= self.number))
 
 
 class WebInterfaceManager:
@@ -191,8 +198,9 @@ class WebInterfaceManager:
         # credential is replaced in it like in every other place the chat is kept.
         from vaf.harness.live_view import LiveViewLedger
         self.live_view = LiveViewLedger(owner_of=self._session_owner_scope)
-        # The connections a chat is being opened on right now (`opening`).
+        # The chat each connection opened last, from its history on (`opening`).
         self._opening: Dict[WebSocket, "_Opening"] = {}
+        self._tasks: set = set()        # the running `_drain` and `_close` of slow connections
         try:
             from vaf.core.forget_secrets import add_listener as _add_forget_listener
             _add_forget_listener(self._forget_in_live_view)
@@ -278,6 +286,7 @@ class WebInterfaceManager:
         if websocket in self.connection_sessions:
             del self.connection_sessions[websocket]
         self.connection_subscribed.pop(websocket, None)
+        self._opening.pop(websocket, None)
         if websocket in self.connection_users:
             del self.connection_users[websocket]
         if websocket in self.connection_usernames:
@@ -388,26 +397,95 @@ class WebInterfaceManager:
         """Get the session ID a connection is subscribed to."""
         return self.connection_sessions.get(websocket)
 
-    @contextmanager
-    def opening(self, websocket: WebSocket, session_id: str):
-        """While a chat's history and its replay go to this connection: no live frame of that
-        chat between the two. What the live record keeps is in the replay, which is read last
-        (`replayed`); every other frame waits in `waiting` and goes out behind it. A page told a
-        turn's end before it has the turn's text would show the answer twice."""
-        held = self._opening[websocket] = _Opening(session_id)
-        try:
-            yield held
-        finally:
-            if self._opening.get(websocket) is held:
-                del self._opening[websocket]
+    def opening(self, websocket: WebSocket, session_id: str, owner: Optional[str]) -> "_Opening":
+        """A chat's history is about to go to this connection, and its replay behind it. No live
+        frame of the chat comes between the two: what the live record kept is in the replay,
+        which is read last (its `number` is set then), and every other frame waits and follows it
+        (`release`). A page told a turn's end before it has the turn's text would show the
+        answer twice."""
+        view = self._opening[websocket] = _Opening(session_id, owner)
+        return view
 
-    async def _deliver(self, connection: WebSocket, message: dict) -> None:
-        """One frame of a chat to one connection, now or behind the replay (`opening`)."""
-        held = self._opening.get(connection)
-        if held is None or held.session_id != message.get("sessionId"):
-            await connection.send_text(json.dumps(message))
-        elif held.replayed or not in_replay(message):
-            held.waiting.append(json.dumps(message))
+    def release(self, websocket: WebSocket, view: "_Opening", *, sent: bool = True) -> None:
+        """The replay is out (`sent`), or the chat could not be sent. What waits goes out on a
+        task of its own: the connection's next command must not wait for a slow reader."""
+        if self._opening.get(websocket) is not view:
+            return
+        if not sent:
+            del self._opening[websocket]
+        elif view.waiting:
+            self._spawn(self._drain(websocket, view))
+        else:
+            view.done = True
+
+    def _spawn(self, work) -> None:
+        task = asyncio.get_running_loop().create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _drain(self, websocket: WebSocket, view: "_Opening") -> None:
+        """Send what waits, until nothing does. A chat the connection has left meanwhile is worth
+        no more than the news that its turn is over."""
+        try:
+            while True:
+                newest = self._opening.get(websocket)
+                if newest is None or (newest is not view and newest.session_id == view.session_id):
+                    return              # gone, or the same chat was opened once more
+                message = view.waiting.take(view.session_id)
+                if message is None:
+                    view.done = True    # no await since: the next live frame goes out by itself
+                    return
+                if (self.connection_sessions.get(websocket) == view.session_id
+                        or message.get("type") in TERMINAL_SESSION_EVENTS):
+                    await websocket.send_text(json.dumps(message))
+        except Exception as err:
+            _diag_log(f"[SEND_FAIL] behind the replay of {view.session_id} err={err}")
+            self.disconnect(websocket)
+
+    async def _close(self, websocket: WebSocket) -> None:
+        try:
+            await websocket.close(code=1013, reason="Too slow")
+        except Exception:
+            pass
+
+    def _held(self, connection: WebSocket, message: dict, recorded: Optional[Recorded]) -> bool:
+        """Whether this frame of a chat is not to be sent to this connection now: the replay
+        brings it, or it waits behind the replay. Never waits for anything itself."""
+        view = self._opening.get(connection)
+        if view is None or view.session_id != message.get("sessionId"):
+            return False
+        # A turn's end goes out in any case: a second one changes nothing, and a page tells the
+        # person by the live one.
+        if view.brings(recorded) and not (
+                message.get("type") == "message_complete" and message.get("turnId")):
+            return True
+        if view.done:
+            return False
+        if not view.waiting.add(message):
+            # It takes less than the chat produces. It connects again and gets the chat as it is.
+            _diag_log(f"[SLOW] {view.session_id}: connection closed, "
+                      f"{len(view.waiting)} frames of {view.waiting.bytes} bytes waited")
+            self.disconnect(connection)
+            self._spawn(self._close(connection))
+        return True
+
+    async def _send_to(self, connections: List[WebSocket], message: dict,
+                       recorded: Optional[Recorded], lane: str) -> int:
+        """Send one frame to these connections, chosen in the moment it was recorded. Each is
+        asked right before its own send (`_held`): while a slow one is served, another can open
+        the chat and have the frame in its replay. Returns how many got it."""
+        text, sent = json.dumps(message), 0
+        for connection in connections:
+            if self._held(connection, message, recorded):
+                continue
+            try:
+                await connection.send_text(text)
+                sent += 1
+            except Exception as send_err:
+                # Log send failures so we can diagnose proxy relay issues
+                _diag_log(f"[SEND_FAIL] {lane} type={message.get('type')} err={send_err}")
+                self.disconnect(connection)
+        return sent
 
     # ═══════════════════════════════════════════════════════════════════════════
     # BROADCASTING (Session-Scoped)
@@ -442,25 +520,13 @@ class WebInterfaceManager:
         message['sessionId'] = session_id  # Ensure sessionId is always present
         # Recorded BEFORE it is sent, on the loop that also builds the replay: a live frame
         # a viewer already got is then always contained in a replay sent after it.
-        self.record_live(session_id, message)
-
-        sent_count = 0
-        disconnected = []
-        for connection in self.active_connections:
-            conn_session = self.connection_sessions.get(connection)
-            # Send ONLY if connection is explicitly subscribed to this session.
-            # This ensures privacy and prevents "message leakage" to new connections.
-            if conn_session == session_id:
-                try:
-                    await self._deliver(connection, message)
-                    sent_count += 1
-                except Exception as send_err:
-                    disconnected.append(connection)
-                    # Log send failures so we can diagnose proxy relay issues
-                    _diag_log(f"[SEND_FAIL] broadcast_to_session({session_id}) type={message.get('type')} err={send_err}")
-
-        for conn in disconnected:
-            self.disconnect(conn)
+        recorded = self.record_live(session_id, message)
+        # Send ONLY if connection is explicitly subscribed to this session.
+        # This ensures privacy and prevents "message leakage" to new connections.
+        targets = [c for c in self.active_connections
+                   if self.connection_sessions.get(c) == session_id]
+        sent_count = await self._send_to(
+            targets, message, recorded, f"broadcast_to_session({session_id})")
 
         # Diagnostic: log every broadcast attempt for key event types (always written, not gated by debug flag)
         msg_type = message.get('type', '')
@@ -474,7 +540,7 @@ class WebInterfaceManager:
             _diag_log(
                 f"[BROADCAST] session={session_id} type={msg_type} "
                 f"sent={sent_count} active={len(self.active_connections)} "
-                f"subs={list(self.connection_sessions.values())} disconnected={len(disconnected)} "
+                f"subs={list(self.connection_sessions.values())} of={len(targets)} "
                 f"loop={loop_id}"
             )
 
@@ -496,31 +562,26 @@ class WebInterfaceManager:
         if not session_id:
             return await self.broadcast(message)
         message['sessionId'] = session_id
-        self.record_live(session_id, message)
+        recorded = self.record_live(session_id, message)
         owner = str(owner_scope).strip() if owner_scope else ""
-        disconnected = []
-        for connection in self.active_connections:
-            subscribed = self.connection_sessions.get(connection) == session_id
-            conn_user = self.connection_users.get(connection)
-            is_owner = bool(owner) and conn_user is not None and str(conn_user).strip() == owner
-            if not (subscribed or is_owner):
-                continue
-            try:
-                await self._deliver(connection, message)
-            except Exception as send_err:
-                disconnected.append(connection)
-                _diag_log(f"[SEND_FAIL] broadcast_to_session_and_owner({session_id}) "
-                          f"type={message.get('type')} err={send_err}")
-        for conn in disconnected:
-            self.disconnect(conn)
 
-    def record_live(self, session_id: Optional[str], message: dict) -> None:
-        """Record one event of a chat for its replay (`live_view`). Never raises: the record
-        is a view aid, and a failure in it must not cost the live event its delivery."""
+        def _is_owner(connection) -> bool:
+            conn_user = self.connection_users.get(connection)
+            return bool(owner) and conn_user is not None and str(conn_user).strip() == owner
+        await self._send_to(
+            [c for c in self.active_connections
+             if self.connection_sessions.get(c) == session_id or _is_owner(c)],
+            message, recorded, f"broadcast_to_session_and_owner({session_id})")
+
+    def record_live(self, session_id: Optional[str], message: dict) -> Optional[Recorded]:
+        """Record one event of a chat for its replay (`live_view`); None when the record does not
+        have it. Never raises: the record is a view aid, and a failure in it must not cost the
+        live event its delivery."""
         try:
-            self.live_view.record(session_id, message)
+            return self.live_view.record(session_id, message)
         except Exception as exc:
             _diag_log(f"[LIVE_VIEW] record failed type={message.get('type')} err={exc}")
+            return None
 
     def _forget_in_live_view(self, env=None, session_id=None, transcript_scrubbed=False, **_):
         """forget_secrets listener: the chat's live record is one more place the chat is kept.
@@ -554,25 +615,19 @@ class WebInterfaceManager:
                 session_id, self._session_owner_scope(str(session_id)), data)
         return self.broadcast_to_session(session_id, data)
 
-    async def broadcast_to_user(self, user_id: str, message: dict):
+    async def broadcast_to_user(self, user_id: str, message: dict,
+                                recorded: Optional[Recorded] = None):
         """
-        Broadcast a message only to clients authenticated as a specific user.
+        Broadcast a message only to clients authenticated as a specific user. `recorded`: what
+        `record_live` said of an event of a chat, for a connection that opens that chat now.
         """
         if not user_id:
             return
-            
-        disconnected = []
         target_id = str(user_id).strip()
-        for connection in self.active_connections:
-            conn_user = self.connection_users.get(connection)
-            if conn_user and str(conn_user).strip() == target_id:
-                try:
-                    await connection.send_text(json.dumps(message))
-                except Exception:
-                    disconnected.append(connection)
-        
-        for conn in disconnected:
-            self.disconnect(conn)
+        await self._send_to(
+            [c for c in self.active_connections
+             if str(self.connection_users.get(c) or "").strip() == target_id],
+            message, recorded, "broadcast_to_user")
 
     # ═══════════════════════════════════════════════════════════════════════════
     # PUBLIC API (for Agent/TUI to call)
@@ -904,11 +959,11 @@ class WebInterfaceManager:
             if turn_room and room_scope:
                 data['roomId'] = str(turn_room)
                 # The room lane bypasses broadcast_to_session; the chat's record must not.
-                self.record_live(session_id, data)
+                recorded = self.record_live(session_id, data)
                 loop = self._get_dispatch_loop()
                 if loop:
                     asyncio.run_coroutine_threadsafe(
-                        self.broadcast_to_user(str(room_scope), data),
+                        self.broadcast_to_user(str(room_scope), data, recorded),
                         loop
                     )
                 else:
@@ -922,11 +977,11 @@ class WebInterfaceManager:
                      else self.room_route_for_session(session_id))
             if route:
                 data['roomId'] = route[0]
-                self.record_live(session_id, data)
+                recorded = self.record_live(session_id, data)
                 loop = self._get_dispatch_loop()
                 if loop:
                     asyncio.run_coroutine_threadsafe(
-                        self.broadcast_to_user(route[1], data),
+                        self.broadcast_to_user(route[1], data, recorded),
                         loop
                     )
                 else:

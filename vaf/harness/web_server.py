@@ -1936,19 +1936,20 @@ def _live_history_update(loaded, sid: str, *, auto_load: bool = False,
     return frame
 
 
-def _replay_events(stored: _Stored, before: _Look, kept) -> list:
+def _replay_events(stored: _Stored, before: _Look, kept) -> tuple:
     """The events of the `live_replay` that belongs to the transcript `stored`: the worker views
     and the preview place as they are, and the events of every turn the transcript does not
     hold, those of the turns that left the queue since the history was built (`kept`) first,
     because they ran first. `before`: the look the history was built on. A turn that was on
     record then and that no queue knows, then or now, is not replayed: nothing would ever end
-    it."""
+    it. And the number of the newest event the record had by then."""
     look = _look_at_turns(stored, kept)
     ran = look.busy or before.busy
     events = look.snap["gone"] + [
         e for e in look.snap["events"] if ran or e.get("type") not in TURN_EVENT_TYPES
         or e not in before.snap["events"]]
-    return [{k: v for k, v in e.items() if k != SAID_AT} for e in _unstored(events, stored).events]
+    return ([{k: v for k, v in e.items() if k != SAID_AT}
+             for e in _unstored(events, stored).events], look.snap["number"])
 
 
 def _why(exc: BaseException) -> str:
@@ -2003,7 +2004,7 @@ def _frame_text(payload: dict) -> str:
     return text
 
 
-def _live_view_text(stored: _Stored, before: _Look, kept) -> str:
+def _live_view_text(stored: _Stored, before: _Look, kept) -> tuple:
     """The chat's live record as the one `live_replay` frame behind its `history_update`: always
     exactly one, empty when nothing is on record or when it cannot be built, so the page can
     draw a running chat's transcript and its live events together instead of guessing whether
@@ -2011,14 +2012,15 @@ def _live_view_text(stored: _Stored, before: _Look, kept) -> str:
 
     Only ever for a connection that already passed the chat's ownership gate and is subscribed
     to it, and with the chat's current owner, so a record kept for another account is never
-    sent. The arguments: `_replay_events`."""
+    sent. The arguments, and the number that comes with the text: `_replay_events` (0 when the
+    replay is empty because it could not be built)."""
     sid = stored.sid
     try:
-        return _frame_text({"type": "live_replay", "sessionId": sid,
-                            "events": _replay_events(stored, before, kept)})
+        events, number = _replay_events(stored, before, kept)
+        return _frame_text({"type": "live_replay", "sessionId": sid, "events": events}), number
     except Exception as exc:
         append_domain_log("webui", f"live record of {sid} not replayed: {_why(exc)}")
-        return _frame_text({"type": "live_replay", "sessionId": sid, "events": []})
+        return _frame_text({"type": "live_replay", "sessionId": sid, "events": []}), 0
 
 
 def _open_question(loaded, sid: str) -> Optional[dict]:
@@ -2071,15 +2073,14 @@ async def _open_chat_view(websocket, sid: str, loaded, seen, *, auto_load: bool 
         # read right before its own send: an event recorded by then is in it, and a later one
         # goes out after it, so none is lost and none comes before what it belongs to.
         manager.subscribe_to_session(websocket, sid)
+        view = manager.opening(websocket, sid, _chat_owner(loaded))
         try:
-            with manager.opening(websocket, sid) as held:
-                await websocket.send_text(text)
-                text = _live_view_text(stored, look, kept)
-                held.replayed = True
-                await websocket.send_text(text)
-                while held.waiting:
-                    await websocket.send_text(held.waiting.pop(0))
+            await websocket.send_text(text)
+            text, view.number = _live_view_text(stored, look, kept)
+            await websocket.send_text(text)
+            manager.release(websocket, view)
         except Exception as exc:
+            manager.release(websocket, view, sent=False)
             append_domain_log("webui", f"chat {sid} not sent: {_why(exc)}")
             return loaded, frame
     for build in (_build_artifact_payload, _open_question, _sidebar_restored):
@@ -3551,9 +3552,8 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
             # written.
             data["roomId"] = room_hint
             # The room lane bypasses broadcast_to_session; the chat's record must not.
-            if session_id:
-                manager.record_live(session_id, data)
-            await manager.broadcast_to_user(room_scope, data)
+            recorded = manager.record_live(session_id, data) if session_id else None
+            await manager.broadcast_to_user(room_scope, data, recorded)
         elif session_id:
             # A room-ordered task that DID run under a session still routes to
             # the room watcher: the IPC task record carries the ordering room.
@@ -3562,8 +3562,8 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
                      else manager.room_route_for_session(session_id))
             if route:
                 data["roomId"] = route[0]
-                manager.record_live(session_id, data)
-                await manager.broadcast_to_user(route[1], data)
+                recorded = manager.record_live(session_id, data)
+                await manager.broadcast_to_user(route[1], data, recorded)
             else:
                 # Same decision as the in-process push: a terminal event
                 # reaches the owner too, everything else stays per subscription.
@@ -7956,6 +7956,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # (subscribe itself leaks the live stream). allow_missing lets the first message into
                         # a brand-new session through.
                         _chat_allowed, _chat_now = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
+                        if _chat_allowed and _chat_now is None and _chat_file_exists(session_id) \
+                                and not is_admin_identity(manager.get_connection_user_role(websocket),
+                                                          user_scope_id):
+                            # Let through for an id that was free, and there is a file by now:
+                            # another account's. Whether it can be read is not said.
+                            _chat_allowed = False
                         if not _chat_allowed:
                             log("API", f"Access denied: chat into {session_id} not owned by {user_scope_id}")
                             await websocket.send_json(error_frame("access_denied", "Access denied", command=type))

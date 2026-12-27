@@ -45,13 +45,11 @@ SID = "green123456"
 BOB = "ab12cd34-0000-4000-8000-000000000001"
 
 
-def _now(coro):
-    """Run a coroutine that never waits for anything."""
-    try:
-        coro.send(None)
-    except StopIteration as done:
-        return done.value
-    raise AssertionError("the coroutine waited")
+class _Pause:
+    """One turn of the server's loop."""
+
+    def __await__(self):
+        yield
 
 
 class _Record(LiveViewLedger):
@@ -76,15 +74,27 @@ class _Store(SessionManager):
 
 
 class _Connection:
-    """The browser: every frame it is sent, and the server's loop running on while it sends."""
+    """The browser: every frame it is sent, and the server's loop running on while it sends.
+    `stalls`: after which of its frames it takes nothing for so many turns of the loop. What is
+    sent meanwhile is written and waits too, first come first served, as uvicorn does it."""
 
-    def __init__(self, world):
-        self.world, self.frames = world, []
+    def __init__(self, world, stalls=None):
+        self.world, self.frames, self.stalls = world, [], stalls or {}
+        self.closed, self.sending = None, []
 
     async def send_text(self, text):
         self.frames.append(json.loads(text))
         if self.world.opening is self:
             self.world.stop(loop=True)
+        mine, hold = object(), self.stalls.get(len(self.frames), 0)
+        self.sending.append(mine)
+        while hold > 0 or self.sending[0] is not mine:
+            hold -= self.sending[0] is mine
+            await _Pause()
+        self.sending.pop(0)
+
+    async def close(self, code=1000, reason=None):
+        self.closed = code
 
 
 # ── the runner's side: a program of steps ──────────────────────────────────────────────────
@@ -181,9 +191,10 @@ class Words:
             if not self.split:
                 world.publish({"type": "agent_message_update", "content": self.answer})
             world.publish({"type": "message_complete", "content": self.answer})
-        # Named boundary: words without an id that the loop delivers after the chat was stored
-        # AND read cannot be told from new ones, so their end is not held back here.
-        yield True, end
+        # Named boundary: words without an id that the loop records after the chat was stored AND
+        # read cannot be told from new ones, so their end is not held back here. On the lane of a
+        # room the runner's thread records them itself.
+        yield not world.room, end
         yield False, lambda: world.save_words(self)
         yield False, lambda: world.queue.release_session_claim(SID)
 
@@ -191,9 +202,10 @@ class Words:
 # ── the world both sides share ─────────────────────────────────────────────────────────────
 
 class World:
-    def __init__(self, server, folder, program):
-        self.server, self.program = server, program
+    def __init__(self, server, folder, program, room=False):
+        self.server, self.program, self.room = server, program, room
         self.opening, self.stops, self.plan = None, 0, {}
+        self.tasks, self.running = [], []   # what the server's loop has to do, and does now
         self.pending, self._leaving = [], None
         self.time = 1_800_000_000.0         # the clock on the wall: a step takes ten seconds
         TaskQueue._instance = None
@@ -211,7 +223,8 @@ class World:
         manager = server.manager
         manager.live_view, server.session_mgr = self.record, self.store
         manager.active_connections, manager.connection_sessions = [], {}
-        manager.connection_users = {}
+        manager.connection_users, manager._opening = {}, {}
+        manager._spawn = self.tasks.append
         server._ws_session_owner_ok = lambda ws, sid, loaded=None, **kw: (True, loaded)
         chat = self.store.new(user_scope_id=BOB, name="chat")
         chat.id = SID
@@ -243,7 +256,10 @@ class World:
         assert self.queue.get(timeout=0, worker_id="w1").turn_id == turn.id
 
     def publish(self, event, turn_id=None):
-        self.pending.append(dict(event, turnId=turn_id))
+        if self.room:           # recorded here and now, sent to the account by the loop
+            self.server.manager._push_session_update(SID, dict(event, turnId=turn_id))
+        else:
+            self.pending.append(dict(event, turnId=turn_id))
 
     def announce(self, path, turn_id):
         chat = SessionManager.load(self.store, SID)
@@ -305,9 +321,25 @@ class World:
 
     # The schedule.
     def deliver(self):
-        """The server's loop runs: every event that waits is recorded and sent."""
+        """The server's loop runs one turn: every event that waits is recorded and sent, and
+        whoever waited for a slow connection looks again."""
         while self.pending:
-            _now(self.server.manager.session_event_coroutine(SID, self.pending.pop(0)))
+            self.tasks.append(self.server.manager.session_event_coroutine(SID, self.pending.pop(0)))
+            self.turn(self.tasks[-1:])
+        self.turn(self.tasks)
+
+    def turn(self, tasks):
+        for task in list(tasks):
+            if task in self.running or task not in self.tasks:
+                continue
+            self.running.append(task)
+            try:
+                task.send(None)
+            except StopIteration as done:
+                self.tasks.remove(task)
+                self.result = done.value
+            finally:
+                self.running.remove(task)
 
     def step(self, loop):
         if not self.todo or (self.todo[0][0] and not loop):
@@ -334,16 +366,23 @@ class World:
         while self.step(True):
             self.deliver()
         self.deliver()
+        while self.tasks:
+            self.deliver()
 
-    def open(self, plan=None):
+    def open(self, plan=None, stalls=None, connection=None):
         """One `load_session`, with `plan`: how many steps the runner takes at which stop."""
-        connection = _Connection(self)
+        connection = connection or _Connection(self, stalls)
+        self.server.manager.connection_users[connection] = BOB
         self.opening, self.stops, self.plan, self.at = connection, 0, plan or {}, []
         self.server.manager.active_connections.append(connection)
         self.stop(loop=True)
         seen = self.record.turn_ids(SID)
         loaded = self.store.load(SID)
-        _now(self.server._open_chat_view(connection, SID, loaded, seen))
+        opens = self.server._open_chat_view(connection, SID, loaded, seen)
+        self.tasks.append(opens)
+        self.turn([opens])
+        while opens in self.tasks:          # the connection takes its time
+            self.stop(loop=True)
         self.opening = None
         return connection
 
@@ -357,7 +396,9 @@ def worlds(folder):
              (server, "_session_is_active"), (server.manager, "live_view"),
              (server.manager, "active_connections"), (server.manager, "connection_sessions"),
              (server.manager, "connection_users"), (server.manager, "_session_owner_scope"),
-             (server.manager, "subscribe_to_session"), (web_interface, "_diag_log"),
+             (server.manager, "subscribe_to_session"), (server.manager, "_opening"),
+             (server.manager, "_spawn"), (server.manager, "_get_dispatch_loop"),
+             (server.manager, "room_route_for_session"), (web_interface, "asyncio"), (web_interface, "_diag_log"),
              (agent_events, "_listeners"),
              (TaskQueue, "_instance")]
     saved = [(owner, name, vars(owner).get(name, None), name in vars(owner))
@@ -379,11 +420,18 @@ def worlds(folder):
     server.manager._session_owner_scope = lambda sid: None
     agent_events._listeners = (lambda event: here["world"].heard(event),)
 
-    def make(program):
+    server.manager._get_dispatch_loop = lambda: "the loop"
+    server.manager.room_route_for_session = lambda sid: (
+        ("room-1", BOB) if here["world"].room else None)
+    web_interface.asyncio = SimpleNamespace(
+        run_coroutine_threadsafe=lambda work, _loop: here["world"].tasks.append(work),
+        get_running_loop=lambda: None)
+
+    def make(program, room=False):
         here["n"] += 1
         place = Path(folder) / str(here["n"])
         place.mkdir()
-        here["world"] = World(server, place, program)
+        here["world"] = World(server, place, program, room)
         return here["world"]
     try:
         yield make
@@ -391,7 +439,7 @@ def worlds(folder):
         for owner, name, value, there in saved:
             if there:
                 setattr(owner, name, value)
-            else:
+            elif name in vars(owner):
                 delattr(owner, name)
 
 
@@ -465,26 +513,48 @@ def shown(frames):
             "files": +files, "twice": +twice, "over": over}
 
 
-def wrong(world, plan, second=None):
+def wrong(world, plan, second=None, stalls=None, viewer=None):
     """What is wrong with the chat as a connection saw it that opened it with `plan`, or None.
-    `second`: another load by the same page afterwards, judged alike."""
-    connection = world.open(plan)
+    `second`: another load by the same page afterwards, judged alike. `viewer`: a connection that
+    has shown the chat all along, and is judged too."""
+    connection = world.open(plan, stalls)
     history = next(f for f in connection.frames if f["type"] == "history_update")
     replays = [f for f in connection.frames if f["type"] == "live_replay"]
     if second is not None:
         world.server.manager.connection_sessions.pop(connection)
-        found = wrong(world, second)
+        found = wrong(world, second, stalls=stalls, viewer=viewer)
         if found:
             return f"the second load: {found}"
         return None
     ran = world.ran
     world.finish()
-    view, quiet = shown(connection.frames), shown(world.open().frames)
+    quiet = world.open().frames
+    if viewer is not None:
+        found = _judged(world, viewer.frames, quiet)
+        if found:
+            return f"the one who watched: {found}"
     bad = []
     if len(replays) != 1:
         bad.append(f"{len(replays)} replays")
     if connection.frames[connection.frames.index(history) + 1]["type"] != "live_replay":
         bad.append("a live frame between the history and its replay")
+    # "Working" has to end: by the end of a turn, or by that of VAF's own words.
+    later = connection.frames[connection.frames.index(history) + 1:]
+    ends = [e for f in later for e in (f["events"] if f["type"] == "live_replay" else [f])
+            if e["type"] in ("message_complete", "turn_left_queue")]
+    if history["isActive"] and not ends:
+        bad.append("active, and nothing ends it")
+    if history["live"] and not history["isActive"]:
+        bad.append("live without being active")
+    if ran and not history["isActive"]:
+        bad.append("something runs, and the chat is not active")
+    bad.append(_judged(world, connection.frames, quiet))
+    return "; ".join(filter(None, bad)) or None
+
+
+def _judged(world, frames, later):
+    """What a page shows after `frames` against what it shows after a quiet load, or None."""
+    view, quiet, bad = shown(frames), shown(later), []
     if view["twice"]:
         bad.append(f"twice: {dict(view['twice'])}")
     failed = {j.id for j in world.program if isinstance(j, Turn) and j.ends == "failed"}
@@ -507,16 +577,6 @@ def wrong(world, plan, second=None):
         for part in ("texts", "questions", "tools", "files"):
             if view[part] != quiet[part]:
                 bad.append(f"{part}: {dict(view[part])}, and later {dict(quiet[part])}")
-    # "Working" has to end: by the end of a turn, or by that of VAF's own words.
-    later = connection.frames[connection.frames.index(history) + 1:]
-    ends = [e for f in later for e in (f["events"] if f["type"] == "live_replay" else [f])
-            if e["type"] in ("message_complete", "turn_left_queue")]
-    if history["isActive"] and not ends:
-        bad.append("active, and nothing ends it")
-    if history["live"] and not history["isActive"]:
-        bad.append("live without being active")
-    if ran and not history["isActive"]:
-        bad.append("something runs, and the chat is not active")
     return "; ".join(bad) or None
 
 
@@ -529,7 +589,7 @@ def _run_to(world, left):
 
 def _steps(*jobs):
     """How many steps the runner takes for these."""
-    nobody = SimpleNamespace(leave=None, free=None)
+    nobody = SimpleNamespace(leave=None, free=None, room=False)
     return sum(len(list(job.steps(nobody))) for job in jobs)
 
 
@@ -575,7 +635,11 @@ def _draw(rng, make):
     if rng.random() < 0.15:
         program = [job for job in program if not isinstance(job, Words)]
         program.append(Turn("d", ends="dropped"))
-    world = make(program)
+    world = make(program, room=rng.random() < 0.2)
+
+    def stalls():
+        return {rng.randint(1, 12): rng.randint(1, 6) for _ in range(rng.choice((0, 0, 1, 2, 4)))}
+    viewer = world.open(stalls=stalls()) if rng.random() < 0.5 else None
     _run_to(world, rng.randint(0, len(world.todo)))
 
     def plan():
@@ -584,8 +648,10 @@ def _draw(rng, make):
             out[rng.randint(0, 14)] = rng.randint(1, 6)
         return out
     first, second = plan(), (plan() if rng.random() < 0.3 else None)
-    found = wrong(world, first, second)
-    return found, [vars(job) for job in program], first, second
+    slow = stalls()
+    found = wrong(world, first, second, slow, viewer)
+    return (found, [vars(job) for job in program], first, second, slow,
+            viewer.stalls if viewer else None)
 
 
 # ── the tests ──────────────────────────────────────────────────────────────────────────────
@@ -660,10 +726,149 @@ def test_stored_words_are_not_repeated_while_the_next_message_waits_or_runs(make
     assert [e["content"] for e in replayed] == ["answ"]
 
 
+@pytest.mark.parametrize("job", [lambda: Turn("a", split=True), lambda: Words("w")],
+                         ids=["turn", "own-words"])
+def test_every_order_on_the_lane_of_a_room(make, job):
+    """A turn that a room ordered: its events are recorded on the runner's thread and go to every
+    screen of the account. MUTATIONS: send them past the chat that is being opened; do not say
+    what the record has - red."""
+    in_a_room = lambda program: make(program, room=True)        # noqa: E731
+    _none_wrong(_orders(in_a_room, lambda: [job()], 3))
+
+
 def test_two_summaries_in_a_row(make):
     """The older one, stored, is not replayed with the newer one, and two that end while the
     history is being sent stay two messages."""
     _none_wrong(_orders(make, lambda: [Words("v"), Words("w")], 3))
+
+
+def _frames_of(connection, kind):
+    return [f for f in connection.frames if f["type"] == kind]
+
+
+def test_a_chat_that_opens_while_another_connection_is_slow(make):
+    """The first connection takes nothing for a while. The event it is sent was recorded before
+    the second one opened the chat, which has it in its replay, and got it once more when the
+    first one went on. MUTATION: choose the connections one after the other and compare nothing
+    with what the replay had - red."""
+    for left in range(1, 8):
+        world = make([Words("v"), Words("w", tools=1)])
+        viewer = world.open(stalls={n: 3 for n in range(3, 12)})
+        _run_to(world, left)
+        assert wrong(world, {}, viewer=viewer) is None, left
+    world = make([Words("v"), Words("w")])
+    viewer = world.open(stalls={5: 50})
+    _run_to(world, _steps(Words("v"), Words("w")) - 3)      # the first end is on its way
+    opened = world.open()
+    world.finish()
+    ends = [f for f in opened.frames if f["type"] == "message_complete"]
+    assert len(_frames_of(opened, "live_replay")[0]["events"]) == 2 and len(ends) == 1
+    assert len(_frames_of(viewer, "message_complete")) == 2
+
+
+def test_a_slow_connection_does_not_hold_the_next_command(make):
+    """What waits behind the replay goes out on its own: the load is done, the connection takes
+    nothing yet, and a text that grows waits with its newest value only. A forgotten value goes
+    out in none of it. MUTATIONS: send what waits before the load is done; keep every frame;
+    send what waited as it was - red."""
+    from vaf.core import forget_secrets
+    world = make([Turn("a", tools=1)])
+    _run_to(world, _steps(Turn("a", tools=1)) - 1)
+    opened = world.open(stalls={3: 500}, plan={10: 3})
+    assert len(opened.frames) == 2 and world.tasks, "what waits holds the command that opened"
+    world.deliver()
+    assert len(opened.frames) == 3 and world.tasks, "the third frame is still on its way"
+    view = world.server.manager._opening[opened]
+    for size in range(200):
+        world.publish({"type": "agent_message_update", "round": 9, "content": "s3cret " * size}, "t9")
+    world.publish({"type": "tool_update", "subType": "end", "toolId": "k", "name": "n",
+                   "data": "x" * (MAX_STRING - 6) + "s3cret [truncated]"}, "t9")
+    world.deliver()
+    before = len(view.waiting)
+    assert before < 12 and view.waiting.bytes < 200_000
+    old, forget_secrets.session_env = forget_secrets.session_env, lambda sid: {"KEY": "s3cretvalue"}
+    try:
+        for _ in range(600):
+            world.deliver()
+    finally:
+        forget_secrets.session_env = old
+    assert not world.tasks and view.done
+    texts = [f["content"] for f in _frames_of(opened, "agent_message_update") if f.get("round") == 9]
+    assert texts == ["s3cret " * 199]
+    assert "s3cret" not in _frames_of(opened, "tool_update")[-1]["data"]
+
+
+def test_a_connection_that_takes_too_little_is_closed(make):
+    """The frames that wait have the limits of the live record. Past them the connection is
+    closed, connects again and gets the chat as it is; nothing is left behind. MUTATION: no
+    limit - red."""
+    from vaf.harness.live_view import MAX_BYTES, MAX_ENTRIES, Waiting
+    world = make([Turn("a")])
+    opened = world.open(stalls={1: 0, 2: 0})
+    manager = world.server.manager
+    view = manager._opening[opened]
+    view.done = False                       # as if its replay were still on its way
+    for number in range(MAX_ENTRIES + 5):
+        world.publish({"type": "tool_update", "subType": "start", "toolId": f"k{number}",
+                       "name": "n", "data": "x" * 100}, "t9")
+        world.deliver()
+        assert view.waiting.bytes <= MAX_BYTES and len(view.waiting) <= MAX_ENTRIES + 1
+    assert opened.closed == 1013 and opened not in manager.active_connections
+    assert opened not in manager._opening
+    # A console's lines and the pictures of a browser push each other out instead.
+    waiting = Waiting()
+    for number in range(5_000):
+        assert waiting.add({"type": "subagent_output_stream", "line": f"{number} " + "x" * 500})
+        assert waiting.add({"type": "browser_frame_update", "frame": "y" * 1_000_000})
+    assert len(waiting) == 201 and waiting.take(SID)["line"].startswith("4800 ")
+
+
+def test_what_waits_keeps_its_order_and_its_newest_values():
+    """MUTATIONS: a new place for every text; the place of its first value for a state; keep a
+    text that was taken back - red."""
+    from vaf.harness.live_view import Waiting
+    waiting = Waiting()
+
+    def text(content, turn="t1", number=1):
+        return {"type": "agent_message_update", "content": content, "turnId": turn, "round": number}
+    own = {"type": "agent_message_update", "content": "own"}
+    for event in (text("a"), {"type": "coder_state", "loop": 1, "steps": ["s"]},
+                  {"type": "tool_update", "subType": "start", "toolId": "k", "turnId": "t1"},
+                  text("ab"), text("b", number=2), {"type": "clear_last_assistant", "round": 2},
+                  text("c", number=2), own, {**own, "content": "own words"},
+                  {"type": "message_complete", "content": "own words"}, own,
+                  {"type": "coder_state", "loop": 2, "steps": []},
+                  {"type": "turn_left_queue", "turnId": "t1", "dropped": False}):
+        assert waiting.add(event)
+    out = []
+    while waiting:
+        event = waiting.take(SID)
+        out.append(event.get("content") or event.get("loop") or event["type"])
+    assert out == ["ab", "tool_update", "clear_last_assistant", "c", "own words", "own words",
+                   "own", 2, "turn_left_queue"]
+    assert waiting.bytes == 0 and waiting.take(SID) is None
+
+
+@pytest.mark.parametrize("event", [
+    {"type": "document_preview_wait", "position": 0},
+    {"type": "browser_frame_update", "frame": "x" * 1_600_000},
+    {"type": "message_complete", "content": "said"}, {"type": "status_update", "status": "x"}],
+    ids=lambda event: event["type"])
+def test_a_frame_the_record_does_not_keep_still_arrives(make, event):
+    """Sent while the history is on its way. MUTATION: go by the kind of the event - red."""
+    world = make([])
+    world.todo = [(True, lambda: world.pending.append(dict(event)))]
+    connection = world.open({7: 1})
+    world.finish()
+    late = [f for f in connection.frames if f["type"] == event["type"]]
+    assert len(late) == 1, late
+
+
+def test_a_record_of_unknown_owner_costs_no_live_frame(make):
+    """Its events are in no replay. MUTATION: do not ask whose record it is - red."""
+    world = make([Words("w")])
+    world.record._owner_of = lambda sid: None
+    assert wrong(world, {7: 3}) is None
 
 
 def test_two_summaries_of_the_same_words(make):
@@ -746,7 +951,7 @@ def test_a_value_forgotten_while_the_chat_is_sent_does_not_come_back(make, monke
                 forgotten["KEY"] = "s3cretvalue"
                 world.record.scrub(SID, forgotten)
     connection = _Forgets(world)
-    _now(world.server._open_chat_view(connection, SID, world.store.load(SID), set()))
+    world.open(connection=connection)
     replay = connection.frames[1]
     assert [e["type"] for e in replay["events"]] == ["agent_message_update", "message_complete"]
     assert "[KEY]" in json.dumps(replay) and "s3cret" not in json.dumps(replay)

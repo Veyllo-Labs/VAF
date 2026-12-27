@@ -401,7 +401,8 @@ def test_record_never_raises_on_odd_input():
     led.record(None, {"type": "coder_state"})
     led.record("", {"type": "coder_state"})
     assert led.snapshot(None, active=True) == {"prompts": [], "events": [], "turn": False,
-                                               "left": [], "words_ended": None, "gone": []}
+                                               "left": [], "words_ended": None, "gone": [],
+                                               "number": 0}
 
 
 def test_every_live_view_type_of_vaf_is_kept_beside_the_turn():

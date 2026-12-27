@@ -325,9 +325,15 @@ Key rules:
   people the live events reached. Each of the two frames reads the record right before its
   send, with no await in between: an event recorded earlier is in the frame, and one recorded
   later reaches this (already subscribed) connection by its own send, so no event is lost. No
-  live frame of the chat comes between the two (`WebInterfaceManager.opening`): what the record
-  keeps is in the replay, every other frame waits and follows it. So a page is never told a
-  turn's end before it has the turn's text. **The server wins:** a turn
+  live frame of the chat comes between the two (`WebInterfaceManager.opening`), on no lane, the
+  room's included: `record` says whether it kept an event and as which number, a replay knows
+  the newest number it has, and what it does not have waits and follows it. So a page is never
+  told a turn's end before it has the turn's text. What waits is kept like the record keeps it
+  (`Waiting`: the newest value of a streamed text and of a state, the same limits, forgotten
+  credentials taken out at the send) and goes out on a task of its own, so a slow connection's
+  next command is answered meanwhile. One that takes less than the chat produces is closed with
+  the code 1013 when the limits are passed, and gets the chat as it is when it connects again.
+  **The server wins:** a turn
   the queue says is over (`TaskQueue.is_busy_for_session` false) is never replayed, neither
   its events nor its prompt, so a turn that ended while nobody watched cannot come back as a
   spinner. **A turn is in the history or in the replay, never in both and never in neither.**
@@ -348,8 +354,8 @@ Key rules:
   something runs; a file announced for a stored turn between the read and the subscription shows
   after the next load; and VAF's own words whose live event the server's loop delivers only
   after the chat was stored and read reach the connection once more. Worst case 32 x 2 MB of
-  server memory, and 2 MB more for each view that is being sent (`keep_leaving`, until its
-  replay is out); a usual active chat holds a few hundred KB.
+  server memory, and for each view that is being sent 2 MB more (`keep_leaving`, until its
+  replay is out) and 2 MB behind the replay (`Waiting`); a usual active chat holds a few hundred KB.
   **The terminal UI does not need this (named boundary):** it runs every turn and every chat
   switch on one lane thread (`_lane_loop`/`_submit` in `vaf/cli/tui_app/agent_bridge.py`), so
   a switch waits behind a running turn and replays the stored transcript; it never shows one

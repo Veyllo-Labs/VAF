@@ -305,6 +305,34 @@ def test_a_message_into_a_chat_that_cannot_be_opened_is_refused(service, who, ho
         assert client.until("chat_queued", "error")[-1]["type"] == "chat_queued"
 
 
+@pytest.mark.parametrize("how", ["whole", "cut"])
+def test_a_chat_of_somebody_else_that_appears_behind_the_gate_is_not_told_apart(
+        service, monkeypatch, how):
+    """The gate lets an account through for a free id, and another account's chat stands under it
+    a moment later: refused like any foreign chat, whether it can be read or not. MUTATION: load
+    the file whatever the gate saw - red."""
+    service.chat("bob", "newest")
+    client = service.connect("bob")
+    gate, taken = service.server._ws_session_owner_ok, []
+
+    def _gate(ws, sid, **kw):
+        answer = gate(ws, sid, **kw)
+        if kw.get("allow_missing") and answer == (True, None) and not taken:
+            foreign = service.store.new(user_scope_id=service.scopes["admin"], name="foreign")
+            foreign.id = sid
+            foreign.messages = [Message(role="user", content="theirs")]
+            service.store.save(foreign)
+            if how == "cut":
+                _damage(service, sid, "cut")
+            taken.append(sid)
+        return answer
+    monkeypatch.setattr(service.server, "_ws_session_owner_ok", _gate)
+    free = service.store.new(user_scope_id=None).id
+    client.sock.send("chat", content="hello", sessionId=free)
+    answer = client.until("chat_queued", "error")[-1]
+    assert taken and answer == dict(DENIED, command="chat")
+
+
 # ── a room command that fails ────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("command", ["open_room", "open_app_room", "room_say",

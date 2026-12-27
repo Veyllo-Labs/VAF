@@ -1134,7 +1134,12 @@ For applications built on VAF's library:
   your own makes the call. The error for a call VAF could not run no longer repeats them.
   Everything else the tool receives is shown in the confirmation, long values shortened. In
   plain text such as a command line, the word that follows a name like `password` is hidden, and
-  the rest of the line stays.
+  the rest of the line stays. This holds inside quotes too: a command inside a value or behind it
+  is readable before you allow it. That one word is hidden whatever it is, so a program or a path
+  directly behind such a name is hidden as well. A password of several words in quotes is hidden
+  whole for `curl`, `wget`, `mysql` and similar programs at the start of the command; elsewhere,
+  and where the program could take it for a command, its first word is, in the confirmation and in
+  the event that carries it.
 - **A password you gave the agent stays out of the terminal's word suggestions.** Once the agent
   has stored it, it is gone from the suggestions of every open terminal and from the saved list,
   whether the terminal runs the agent itself or is connected to the running VAF. The input history

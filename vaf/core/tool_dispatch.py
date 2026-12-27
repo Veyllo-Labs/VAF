@@ -1991,7 +1991,7 @@ class ToolCaller:
             from vaf.core.work_folder import current_work_folder
             refusal = resolve_confirmation_gate(
                 name, reason=(ask_reason if forced_ask else decision.reason),
-                args=mask_secret_args(args, secret_names(tool), tools=self.tools),
+                args=mask_secret_args(args, secret_names(tool), tools=self.tools, to_decide=True),
                 ignore_standing_grants=fresh,
                 offer_standing=not fresh,
                 trust_folder=bool(getattr(tool, "trusted_dir_grants", True)),

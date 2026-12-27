@@ -17,7 +17,8 @@ Three transformations, in this order:
    field stripper, so a 2 MB file body never becomes a preview.
 2. `neutralize` - characters that change how text READS without changing what
    it MEANS become visible markers.
-3. `redact` - credential material becomes a placeholder.
+3. `redact` - credential material becomes a placeholder, and nothing that runs does: in a text
+   a person decides on, a value ends where a shell would read on (`_WORD`).
 
 Then the string is cut with a marker that fits INSIDE the limit, because the
 event field is documented as at most 300 characters (docs/OBSERVABILITY.md).
@@ -27,9 +28,11 @@ Stdlib-only: this runs on the dispatch hot path, before any tool executes.
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections import deque
 from collections.abc import Iterator
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 # Bidi controls, zero-width characters and invisible separators: the set is
 # shared with the skill scanner (vaf/skills/scanner.py), which flags the same
@@ -107,12 +110,18 @@ class _GluedMysqlPassword:
     are each found once, and a flag is paired with the leftmost command before it that no line
     break or quote separates from it. `subn` is the one method `_scan` calls."""
 
-    _COMMAND = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\b")
+    _COMMANDS = r"(?:mysql|mysqldump|mysqladmin|mariadb)\b"
     _FLAG = re.compile(r"\s-p(?!\[redacted\])(?!\$)(?=[^\s-])[^\s\"'\\]+")
     _BREAK = re.compile(r'[\n"]')
-    # The match a replacement reads: group 1 runs from the command to the flag's "-p".
-    _SPLIT = re.compile(r"(.*\s-p).*", re.DOTALL)
+    # The match a replacement reads: group 1 runs from the command to the flag's "-p" and, where
+    # the flag takes one, the quote that opens the value.
+    _SPLIT = re.compile(r"""(.*\s-p(?:\\"|')?).*""", re.DOTALL)
     pattern = "mysql-family command, then -p<value>"
+
+    def __init__(self, flag: str | None = None, begin: str = r"\b"):
+        self._COMMAND = re.compile(begin + self._COMMANDS)
+        if flag is not None:
+            self._FLAG = re.compile(flag)
 
     def subn(self, repl, text: str):
         commands = [(m.start(), m.end()) for m in self._COMMAND.finditer(text)]
@@ -142,7 +151,202 @@ class _GluedMysqlPassword:
 _SECRET_PATTERNS = tuple((_GluedMysqlPassword() if pattern is None else pattern, keep)
                          for pattern, keep in _SECRET_PATTERNS)
 
+
+# THE SAME ROWS FOR A TEXT A PERSON DECIDES ON (`redact(..., to_decide=True)`). `_VALUE` takes
+# a quoted value whole, but the text alone does not say that a quote opens a value: it can be
+# the end of a string, and then the "value" is a command between two strings. In a real value a
+# substitution runs, and a quoted value handed on to another shell is read again there. So one
+# word is hidden, and it ends at whatever a shell reads on at: a quote, a blank, an operator, a
+# backtick, a backslash, an expansion ("$$" is only a number). The word is taken whole and
+# never given back, as the name in _SECRET_NAME.
+# NAMED BOUNDARY: one plain word after such a name is hidden, whatever the text uses it for.
+def _word_chars(also: str = "") -> str:
+    return rf"""(?:[^\s"'\\&;|<>(){{`${also}]|\$\$)+"""
+
+
+_WORD = rf"(?!\[redacted\])(?=(?P<word>{_word_chars()}))(?P=word)"
+_QUOTE = r"""(?:\\"|')?"""
+# The value of such a name is the program that asks for the credential, not the credential.
+_NO_PROGRAM = r"(?![A-Za-z0-9_]*(?:askpass|command|cmd)(?![A-Za-z0-9_]))"
+# `token=make(` in code: what is called, not a value.
+_NO_CALL = r"""(?!=*[^\s"'\\&;|<>(){`$=]*\()"""
+# Whole quoted text without a substitution. Never past a bare quote: in the preview that is the end
+# of an argument, and the next one would be hidden with it. A quote of the text's own is `\"`.
+_DOUBLE_QUOTED = r'\\"(?:[^"\\`$]|\$(?![({]))*\\"'
+_QUOTED = _DOUBLE_QUOTED + r"""|'(?:[^"'\\`$]|\\["\\]|\$(?![({]))*'"""
+_OPTION = r"--?(?:password|passwd|pass|token|api[-_]?key|secret|client[-_]secret|access[-_]token)"
+# What a shell reads as a blank between two words, as the preview writes it.
+_GAP = r"(?:\s|\\t|\\\\\\n)"
+# These run the first word after their own options, and an option of theirs can take any text: in
+# `sudo -p --token make` the program is `make`. So it is behind a redirection, whose target can be
+# any word, and behind a variable that stands for a program. The word that may start stays readable.
+_LAUNCHED = (r"(?:(?<![\w-])|(?<=\\n))(?:sudo|doas|env|exec|xargs|nice|ionice|nohup|setsid|timeout|"
+             r"sshpass|ssh|watch|strace|time|command|su|runuser|chroot)"
+             rf"""(?:{_GAP}+-[ughpCDRTtUra]{_GAP}+(?!-)(?:{_QUOTED}|[^\s"'\\])+(?={_GAP})"""
+             rf"""|{_GAP}+(?!{_OPTION}=)-[^\s"\\]+)+"""
+             rf"""(?:{_GAP}+(?:Bearer|[\w-]+:))?{_GAP}+[^\s"]+"""
+             rf"""|(?:[<>][|-]?{_GAP}*(?:Bearer|[\w-]+:|{_OPTION})|\$Bearer){_GAP}+[^\s"]+""")
+# A word's begin, or the quote that opens it; not the quote that ends one (`X=''Api-Key: make`).
+_BEGINS = r"""(?:^|\s|(?<=\\n)|-H|(?<![^\s\[({,:=])(?:\\"|["']))"""
+# A line break in the preview is the two characters `\n`: the next word begins behind them.
+_LINE = r"(?<=\\n)"
+_HEADER = "(?:X-Api-Key|X-Auth-Token|X-Access-Token|Api-Key|Private-Token)"
+
+_PATTERNS_TO_DECIDE = (
+    (re.compile(r'("' + _NO_PROGRAM + _SECRET_NAME + r'"\s*:\s*")' + _WORD, re.IGNORECASE), r"\1"),
+    (re.compile(rf"{_LAUNCHED}|((?<![\w=)`])Bearer\s+)(?!\$)[A-Za-z0-9._~+/=\-]{{8,}}",
+                re.IGNORECASE), r"\1"),
+    _SECRET_PATTERNS[2],
+    (re.compile(rf"{_LAUNCHED}|((?:{_BEGINS}{_HEADER}\s*:\s*|={_HEADER}:){_QUOTE}){_WORD}",
+                re.IGNORECASE), r"\1"),
+    # To the last @ of the segment, or to the character before it that ends a word.
+    (re.compile(r'(//[^/\s:@"\\]+:)(?!\[redacted\])'
+                rf"(?:{_word_chars('/')}(?=@)|(?=(?P<word>{_word_chars('/')}))(?P=word)"
+                r"""(?=['&;|<>(){`$][^/\s"\\]*@))"""), r"\1"),
+    # With a blank the value is a word of its own, so the option has to begin one: glued to the
+    # quote that ends another word (`X=''--token make`) it does not, and `make` is what runs.
+    (re.compile(rf"""{_LAUNCHED}|((?:(?:^|[\s"']|{_LINE}){_OPTION}="""
+                rf"""|(?:^|\s|{_LINE}|(?<![^\s\[({{,:])"){_OPTION}\s+)"""
+                rf"{_QUOTE}){_WORD}", re.IGNORECASE), r"\1"),
+    # An address (`-u https://...`) is no user:password.
+    (re.compile(rf"((?:^|[\s\"']|{_LINE})(?:-u|--user|--proxy-user)(?:=|\s*){_QUOTE}[^\s:\"'\\,]+:)"
+                rf"(?!//){_WORD}"), r"\1"),
+    (re.compile(rf"((?:^|[\s\"'])-u\s+{_QUOTE}[^\s:\"'\\,]+,){_WORD}"), r"\1"),
+    (re.compile(rf"((?:\b|{_LINE})sshpass\s+-p\s*{_QUOTE}){_WORD}"), r"\1"),
+    (_GluedMysqlPassword(rf"\s-p{_QUOTE}(?!-){_WORD}", rf"(?:\b|{_LINE})"), r"\1"),
+    *_SECRET_PATTERNS[-3:-1],           # known token shapes: no character of theirs runs
+    (re.compile(rf"((?:^|[^A-Za-z0-9_]){_NO_PROGRAM}{_SECRET_NAME}={_NO_CALL}{_QUOTE}){_WORD}",
+                re.IGNORECASE), r"\1"),
+)
+
+# A quoted value of several words is hidden whole only where it is certain to be one: the text
+# begins with a client that hands its credential to no shell, from there to the value nothing but
+# plain words and whole quotes was read, and the option before the value is one: a word after an
+# option can be that option's value, and some clients run it (`_RUNS_A_WORD`). Never one with a
+# substitution. cmd.exe, which runs the commands on Windows, knows no single quotes.
+_CERTAIN = _DOUBLE_QUOTED if os.name == "nt" else _QUOTED
+# A blank is a space here: a shell joins what a no-break space separates, and a tab or a line break
+# is an escape in the preview, where the walk ends.
+# Only in the argument called `command`. A tool may put its arguments together for one shell, and
+# text in front of another one (`command` before `args`) would pair its quotes differently. What
+# follows `command` changes nothing in it: a shell reads from the left, and a quote left open at
+# its end hides nothing here. NAMED BOUNDARY: a tool that puts another argument before `command`.
+_CLIENT = re.compile(r'(?<="command": )" *(curl|wget|lftp|mysql|mysqldump|mysqladmin|mariadb|twine|'
+                     r"sshpass(?= +-p))(?= )")
+_CERTAIN_PIECE = re.compile(_CERTAIN)
+_CLIENT_WORD = re.compile(rf"""(?P<quoted>{_CERTAIN})| |[^ "'\\`$&;|<>()^]+""")
+# What stands before a quoted argument, and the start of it that is no part of the credential.
+_USER = r" (?:-u|--user|--proxy-user)(?:=| *)"
+_BEFORE_CREDENTIAL = {"": ((re.compile(rf" {_OPTION}(?:=| +)$", re.IGNORECASE), ""),)}
+_BEFORE_CREDENTIAL["curl"] = (
+    (re.compile(_USER + r"[^\s:\"'\\,]+:$", re.IGNORECASE), ""),
+    (re.compile(_USER + "$", re.IGNORECASE), r"[^:/]+:(?!//)"),
+    (re.compile(r" (?:-H|--header)(?:=| *)$"), _HEADER + r"\s*:\s*"))
+_BEFORE_CREDENTIAL["wget"] = _BEFORE_CREDENTIAL["curl"][2:]
+_BEFORE_CREDENTIAL["lftp"] = ((re.compile(r" -u *[^\s:\"'\\,]+,$"), ""),
+                              (re.compile(r" -u *$"), "[^:,]+,"))
+_BEFORE_CREDENTIAL.update(dict.fromkeys(("mysql", "mysqldump", "mysqladmin", "mariadb"),
+                                        ((re.compile(r" -p$"), ""),)))
+_SSHPASS_OWN = re.compile(rf" +-p *(?P<quoted>{_CERTAIN})")
+# These have options that run the next word, whatever it looks like (`mysql -e`, `lftp -c`,
+# `wget --use-askpass`). So the word before a credential's option must not be able to take it: it
+# is no option, brings its value with it, or is one of the few that take none. Any other option
+# leaves it open, and one word is hidden.
+_RUNS_A_WORD = frozenset({"mysql", "mariadb", "lftp", "wget"})
+_TAKES_NO_WORD = re.compile(r"(?!-)|--.*=|-[euhPDS].|-[ABCEHNXnqrstvw]+$", re.DOTALL)
+# What the shell makes another word of before the client gets it: braces and patterns, which can
+# also leave several words or none, a tilde and history outside quotes, a variable also in double
+# quotes (`%NAME%` in cmd.exe). Unquoted variables, substitutions, escapes and `$'...'` end the walk.
+_EXPANDS = re.compile(r"[{*?\[~!%$]")
+_EXPANDS_IN_QUOTES = re.compile(r"[$%]" if os.name == "nt" else r"\$")
+_LONGEST_OPTION = 100          # characters read back from a quote: a short option and a user name
+
+
+def _client_passwords(text: str) -> Tuple[str, int]:
+    out, last, count = [], 0, 0
+    for client in _CLIENT.finditer(text):
+        name, pos = client.group(1), client.end()
+        if name == "sshpass":
+            # Only its own password. What it starts is another program, with its own arguments.
+            own = _SSHPASS_OWN.match(text, pos)
+            pieces = [(own, "")] if own else []
+        else:
+            pieces = _client_arguments(text, name, pos)
+        for piece, visible in pieces:
+            quote = 1 if piece["quoted"][0] == "'" else 2
+            start, end = piece.start("quoted") + quote, piece.end("quoted") - quote
+            kept = re.match(visible, text[start:end], re.IGNORECASE)
+            if kept and start + kept.end() < end:
+                out += [text[last:start + kept.end()], REDACTED]
+                last = end
+                count += 1
+    return "".join(out) + text[last:], count
+
+
+def _word_as_given(raw: str) -> str:
+    """A word of the command as the client gets it, without its quotes; "-", an option nobody
+    knows, when the shell makes something else of it."""
+    outside = _CERTAIN_PIECE.sub("", raw)
+    if _EXPANDS.search(outside) or any(piece[0] != "'" and _EXPANDS_IN_QUOTES.search(piece)
+                                       for piece in _CERTAIN_PIECE.findall(raw)):
+        return "-"
+    return re.sub(r"""\\"|'""", "", raw)
+
+
+def _client_arguments(text: str, name: str, pos: int) -> Iterator:
+    """Each quoted argument of the client ``name`` that holds a credential, with the pattern of
+    the start that stays readable."""
+    begin = word = pos                          # where the walk and the present word begin
+    words = deque(maxlen=3)                     # the ones before it, each with its end
+    known = _BEFORE_CREDENTIAL[""] + _BEFORE_CREDENTIAL.get(name, ())
+    while piece := _CLIENT_WORD.match(text, pos):
+        if piece["quoted"]:
+            before = max(begin, pos - _LONGEST_OPTION)
+            for option, visible in known:
+                if found := option.search(text[before:pos]):
+                    at = before + found.start()
+                    previous = next((w for end, w in reversed(words) if end <= at), "")
+                    if name not in _RUNS_A_WORD or _TAKES_NO_WORD.match(previous):
+                        yield piece, visible
+                    break
+        elif piece.group() == " ":
+            if word < pos:
+                words.append((pos, _word_as_given(text[word:pos])))
+            word = piece.end()
+        pos = piece.end()
+
+
+# In the query of a URL a parenthesis belongs to the value: a shell makes no call of it, and code
+# has no `https://host/?name=make(1)`. One that was not opened in the value ends it.
+_URL = re.compile(r"""(?<=[A-Za-z]:)//[^\s"'\\;|<>{`$]+""")
+_QUERY_VALUE = re.compile(rf"([?&]{_SECRET_NAME}=)(?!\[redacted\])(?:\([^&()]*\)|[^&)])+",
+                          re.IGNORECASE)
+
+
+def _url_query_passwords(text: str) -> Tuple[str, int]:
+    count = 0
+
+    def hide(url):
+        nonlocal count
+        shown, n = _QUERY_VALUE.subn(r"\1" + REDACTED, url.group())
+        count += n
+        return shown
+
+    return _URL.sub(hide, text), count
+
+
 REDACTED = "[redacted]"
+# What a shell runs also inside a value.
+_SUBSTITUTION = re.compile(r"`|\$[({]")
+
+
+def _hidden(value: Any) -> str:
+    """A credential inside a text as it is shown to who decides: hidden up to a substitution."""
+    runs = _SUBSTITUTION.search(value) if isinstance(value, str) else None
+    return value[runs.start():] if runs and not runs.start() else REDACTED + (
+        value[runs.start():] if runs else "")
+
+
 TRUNCATION_MARK = "... [cut]"
 
 
@@ -166,6 +370,21 @@ def neutralize(text: str) -> Tuple[str, int]:
 
 
 _SECRET_KEY = re.compile(r"^" + _SECRET_NAME + r"$", re.IGNORECASE)
+_SECRET_KEY_TO_DECIDE = re.compile(r"^" + _NO_PROGRAM + _SECRET_NAME + r"$", re.IGNORECASE)
+
+
+class _For(NamedTuple):
+    """Whom a masked copy is for. ``decides``: the gate, whose dialog and responder must be able to
+    read what runs; everybody else keeps a record. ``in_text``: the receiver gets the value as
+    text."""
+    decides: bool = False
+    in_text: bool = False
+
+    def is_secret(self, name: Any) -> bool:
+        return bool((_SECRET_KEY_TO_DECIDE if self.decides else _SECRET_KEY).match(str(name)))
+
+    def hidden(self, value: Any) -> str:
+        return _hidden(value) if self.decides and self.in_text else REDACTED
 
 
 def secret_names(tool: Any) -> Dict[str, str]:
@@ -184,7 +403,7 @@ def secret_names(tool: Any) -> Dict[str, str]:
 
 
 def mask_secret_args(args: Any, declared: Iterable[str] = (), *,
-                     tools: Any = None) -> Any:
+                     tools: Any = None, to_decide: bool = False) -> Any:
     """A copy of a tool's arguments with every credential replaced by [redacted]: the
     arguments the tool DECLARES as secret (``declared``, from `secret_names`) and any key whose
     name says it is one (password, token, api_key, FTP_PASS, ...). For everything that records
@@ -216,42 +435,49 @@ def mask_secret_args(args: Any, declared: Iterable[str] = (), *,
     12]]}``) are data and stay as they are: nothing reads them as names, and the name rule
     would hide ordinary two-column tables from the person who approves them.
 
+    ``to_decide``: the copy is for who allows the call (the gate alone sets it), so nothing that
+    runs may be hidden with a credential. In a TEXT (JSON under ``args``) a shell may be the
+    reader: there a substitution in a value and what follows it are shown, and an argument that
+    names a program (``GIT_ASKPASS``) is shown. Any other argument named like a credential is
+    hidden whole, the name being the tool's own. Without it (the events, the tool-use log, the
+    timeline) every such value is hidden whole.
+
     Anything that is neither a dict nor a list (a tuple counts as one) comes back unchanged."""
     if isinstance(args, (list, tuple)) and args:
         read = _pairs_as_dict(args)
         args = args if read is None else read
-    declared = frozenset(declared or ())
+    declared, reader = frozenset(declared or ()), _For(to_decide)
     uses = args.get("tool_uses") if isinstance(args, dict) else None
     if not isinstance(uses, (list, tuple)) or "tool_uses" in declared:
-        return _masked(args, declared, tools, named=frozenset())
-    out = _masked({**args, "tool_uses": None}, declared, tools, named=frozenset())
-    out["tool_uses"] = [_masked(item, frozenset(), tools, is_call=True) for item in uses]
+        return _masked(args, declared, tools, reader, named=frozenset())
+    out = _masked({**args, "tool_uses": None}, declared, tools, reader, named=frozenset())
+    out["tool_uses"] = [_masked(item, frozenset(), tools, reader, is_call=True) for item in uses]
     return out
 
 
-def _masked(value: Any, declared: frozenset, tools: Any, *,
+def _masked(value: Any, declared: frozenset, tools: Any, reader: _For, *,
             named: frozenset | None = None, is_call: bool = False) -> Any:
     """``named``: the secrets of the tool whose arguments stand under ``args``; read from the
     object itself when not given. ``is_call``: a wrapper runs ``value`` as a call."""
     if isinstance(value, (list, tuple)):
-        return [_masked(item, frozenset(), tools) for item in value]
+        return [_masked(item, frozenset(), tools, reader) for item in value]
     if not isinstance(value, dict):
         return value
     from vaf.core.tool_dispatch import WRAPPED_CALL_ARGS_KEYS
     out: Dict[str, Any] = {}
     for key, item in value.items():
-        if item not in (None, "") and (key in declared or _SECRET_KEY.match(str(key))):
-            out[key] = REDACTED
+        if item not in (None, "") and (key in declared or reader.is_secret(key)):
+            out[key] = reader.hidden(item)
         elif key in WRAPPED_CALL_ARGS_KEYS:
             if named is None:
                 named = _named_secrets(value, tools)
-            out[key] = _masked_call_args(item, named, tools, is_call)
+            out[key] = _masked_call_args(item, named, tools, reader, is_call)
         elif isinstance(item, _Earlier):
             if named is None:
                 named = _named_secrets(value, tools)
-            out[key] = [_masked(entry, declared, tools, named=named) for entry in item]
+            out[key] = [_masked(entry, declared, tools, reader, named=named) for entry in item]
         elif isinstance(item, (dict, list, tuple)):
-            out[key] = _masked(item, frozenset(), tools)
+            out[key] = _masked(item, frozenset(), tools, reader)
         else:
             out[key] = item
     return out
@@ -268,7 +494,8 @@ def _named_secrets(value: dict, tools: Any) -> frozenset:
         return frozenset()
 
 
-def _masked_call_args(item: Any, declared: frozenset, tools: Any, is_call: bool) -> Any:
+def _masked_call_args(item: Any, declared: frozenset, tools: Any, reader: _For,
+                      is_call: bool) -> Any:
     """What stands under ``args`` or ``parameters``, masked by the name rule and ``declared``.
 
     JSON text is masked as the object, or the list of pairs, it decodes to; text inside text is
@@ -311,18 +538,19 @@ def _masked_call_args(item: Any, declared: frozenset, tools: Any, is_call: bool)
             # The masking stays inside this try: each text is held to the depth limit on its
             # own, but a text in a text in a text adds up to more than the interpreter's stack.
             if read is not None and nesting_depth(read, MAX_ARGUMENT_DEPTH) <= MAX_ARGUMENT_DEPTH:
-                shown = _masked_object(value, read, declared, tools, is_call)
+                shown = _masked_object(value, read, declared, tools,
+                                       reader._replace(in_text=not is_call), is_call)
                 return item if shown == value and not (is_call and repeated) else shown
         except Exception:                                         # noqa: BLE001
             pass
         if is_call and declared:
             return REDACTED
-        shown = _redact_fields(item)
-        return redact(shown)[0] if is_call else shown
+        shown = _redact_fields(item, reader._replace(in_text=True))
+        return redact(shown, to_decide=reader.decides)[0] if is_call else shown
     read = item if isinstance(item, dict) else _pairs_as_dict(item)
     if read is not None:
-        return _masked_object(item, read, declared, tools, is_call)
-    return REDACTED if is_call and declared else _masked(item, frozenset(), tools)
+        return _masked_object(item, read, declared, tools, reader, is_call)
+    return REDACTED if is_call and declared else _masked(item, frozenset(), tools, reader)
 
 
 class _Earlier(list):
@@ -335,16 +563,19 @@ _NUMBER_OR_BOOL = re.compile(r"-?[0-9][0-9.eE+-]*|true|false")
 # In text that is no JSON nobody can say where a quoted value ends, so one word is taken.
 _FIELD_WORD = re.compile(r'("' + _SECRET_NAME + r'\\*"\s*:\s*\\*")(?!\[redacted\])(?!\$)'
                          r"""[^\s"'\\&;]+""", re.IGNORECASE)
+_FIELD_WORD_TO_DECIDE = re.compile(
+    r'("' + _NO_PROGRAM + _SECRET_NAME + r'\\*"\s*:\s*\\*")' + _WORD, re.IGNORECASE)
 
 
-def _redact_fields(text: str) -> str:
+def _redact_fields(text: str, reader: _For = _For(in_text=True)) -> str:
     """``text`` with the values of credential-like names hidden and nothing else changed.
 
     JSON is read string by string, exactly and without recursion into its nesting: the string or
-    number that belongs to such a name is hidden, and a string that holds JSON itself is read the
-    same way and written back only when something in it was hidden. JSON too deep for the decoder
-    counts as JSON. In any other text only the one word after ``"name": "`` is hidden, because
-    what follows it is a command or a sentence as likely as the rest of a value.
+    number that belongs to such a name is hidden (for who decides, up to a substitution), and a
+    string that holds JSON itself is read the same way and written back only when something in it
+    was hidden. JSON too deep for the decoder counts as JSON. In any other text only the one
+    word after ``"name": "`` is hidden, because what follows it is a command or a sentence as
+    likely as the rest of a value.
 
     Linear in the text for each layer of text inside text, and a layer costs its backslashes
     twice over, so there are few."""
@@ -353,7 +584,8 @@ def _redact_fields(text: str) -> str:
     except RecursionError:
         pass
     except ValueError:
-        return _FIELD_WORD.sub(r"\1" + REDACTED, text)
+        fields = _FIELD_WORD_TO_DECIDE if reader.decides else _FIELD_WORD
+        return fields.sub(r"\1" + REDACTED, text)
     out, last, pos = [], 0, 0
     while True:
         found = _JSON_STRING.match(text, start) if (start := text.find('"', pos)) >= 0 else None
@@ -363,18 +595,24 @@ def _redact_fields(text: str) -> str:
         colon = _COLON.match(text, pos)
         if colon:
             pos = colon.end()
-            if not _SECRET_KEY.match(_decoded(found.group())):
+            if not reader.is_secret(_decoded(found.group())):
                 continue
             found = _JSON_STRING.match(text, pos) or _NUMBER_OR_BOOL.match(text, pos)
             if found is None or found.group() == '""':
                 continue
             pos = found.end()
-            shown = f'"{REDACTED}"' if found.group()[0] == '"' else REDACTED
+            shown = REDACTED
+            if found.group()[0] == '"':
+                value = _decoded(found.group())
+                hidden = reader.hidden(value)
+                if hidden == value:
+                    continue
+                shown = json.dumps(hidden, ensure_ascii=found.group().isascii())
         else:
             inner = _decoded(found.group())
             if not inner.lstrip().startswith(("{", "[", '"')):
                 continue
-            masked = _redact_fields(inner)
+            masked = _redact_fields(inner, reader)
             if masked == inner:
                 continue
             shown = json.dumps(masked, ensure_ascii=found.group().isascii())
@@ -402,13 +640,15 @@ def _pairs_as_dict(value: Any) -> dict | None:
     return arguments_as_dict(value)
 
 
-def _masked_object(value: Any, read: dict, declared: frozenset, tools: Any, is_call: bool) -> Any:
+def _masked_object(value: Any, read: dict, declared: frozenset, tools: Any, reader: _For,
+                   is_call: bool) -> Any:
     if isinstance(value, dict):
-        return _masked(value, declared, tools)
-    return _masked_pairs(value, read, declared, tools, is_call)
+        return _masked(value, declared, tools, reader)
+    return _masked_pairs(value, read, declared, tools, reader, is_call)
 
 
-def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any, is_call: bool) -> list:
+def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any, reader: _For,
+                  is_call: bool) -> list:
     """``pairs`` with every value masked that the dict they make (``read``) would mask, and
     nothing else changed: a pair a later one replaces is still shown, masked by its own name.
 
@@ -421,11 +661,11 @@ def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any, is_ca
     out = []
     for element in pairs:
         key, item = element
-        shown = _masked({key: item}, declared, tools, named=named)[key]
+        shown = _masked({key: item}, declared, tools, reader, named=named)[key]
         if isinstance(element, (list, tuple)):
             out.append([key, shown])
         elif isinstance(element, dict):
-            own = _masked(element, declared, tools)
+            own = _masked(element, declared, tools, reader)
             out.append({key: own[key], REDACTED: own[item]} if is_call and shown is REDACTED
                        else own)
         else:
@@ -433,27 +673,40 @@ def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any, is_ca
     return out
 
 
-def _scan(text: str, found: Optional[List[str]] = None) -> Tuple[str, int]:
-    """The one pass over `_SECRET_PATTERNS`: `text` with every value replaced, and how many.
+def _scan(text: str, found: Optional[List[str]] = None,
+          patterns: tuple = _SECRET_PATTERNS) -> Tuple[str, int]:
+    """The one pass over a pattern table: `text` with every value replaced, and how many.
     With `found`, each replaced value is appended to it as the pattern saw it (the pass works
     on the text the earlier rows already replaced, so a value may contain a placeholder)."""
     count = 0
-    for pattern, keep in _SECRET_PATTERNS:
+    for pattern, keep in patterns:
         def _replace(m, k=keep):
+            nonlocal count
+            if m.group(1) is None:                  # what a launcher starts (`_LAUNCHED`)
+                return m.group(0)
+            count += 1
             kept = m.expand(k)
             if found is not None:
                 found.append(m.group(0)[len(kept):])
             return kept + REDACTED
-        text, n = pattern.subn(_replace, text)
-        count += n
+        text, _n = pattern.subn(_replace, text)
     return text, count
 
 
-def redact(text: str) -> Tuple[str, int]:
-    """Replace credential material with a placeholder. Returns (text, count)."""
+def redact(text: str, *, to_decide: bool = False) -> Tuple[str, int]:
+    """Replace credential material with a placeholder. Returns (text, count).
+
+    ``to_decide``: a person decides by this text whether something runs, so nothing that runs may
+    be hidden with a credential; see `_WORD`. Without it (a log, a crash report, what a model is
+    shown) a quoted value is hidden whole, whatever it holds."""
     if not text:
         return text, 0
-    return _scan(text)
+    if not to_decide:
+        return _scan(text)
+    text, quoted = _client_passwords(text)
+    text, queries = _url_query_passwords(text)
+    text, words = _scan(text, patterns=_PATTERNS_TO_DECIDE)
+    return text, quoted + queries + words
 
 
 def secret_values(text: str) -> List[str]:
@@ -485,7 +738,8 @@ def build_preview(tool_name: str, args: Dict[str, Any] | None,
                   limit: int = 300) -> Dict[str, Any]:
     """The preview plus what had to be done to it.
 
-    Returns {"text", "truncated", "neutralized", "redacted"}. Never raises: a
+    The gate hands over arguments that `mask_secret_args` has been through; here only the text
+    patterns are applied. Returns {"text", "truncated", "neutralized", "redacted"}. Never raises: a
     preview is a convenience, and an argument that cannot be encoded must not
     turn a security decision into an exception.
     """
@@ -510,7 +764,7 @@ def build_preview(tool_name: str, args: Dict[str, Any] | None,
             return result
 
     text, n_hidden = neutralize(text)
-    text, n_secret = redact(text)
+    text, n_secret = redact(text, to_decide=True)
     if len(text) > limit:
         # The marker lives INSIDE the limit: the field is documented as at most
         # `limit` characters, and a dialog must be able to tell a short command

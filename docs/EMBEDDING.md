@@ -2600,8 +2600,16 @@ text or as (name, value) pairs. Text under `args` or `parameters` that is no JSO
 loses only the first word after `"password": "`, because what follows may be a
 command. It does not look into the text of any other argument: a password inside a
 message body or a JSON string is shown as it is, except in the dialog, where known
-forms (`Bearer ...`, `--password ...`, `sk-...`) are hidden too. And what your tool
-answers is its own to keep clean. After a call that did not fail the full agent
+forms (`Bearer ...`, `--password ...`, `sk-...`) are hidden too, one word of each at
+most: the rest of the line, a substitution inside the value included, is shown,
+because it may run. That one plain word is hidden even when it is a program or a
+path. (A quoted value of several words is hidden whole for a client such as `curl`
+or `mysql` at the start of an argument called `command`; so put nothing in front
+of that one when your tool hands it to a shell.) A substitution in JSON text under `args`
+is shown in the dialog and to the responder too, and a name that points to a
+program (`GIT_ASKPASS`, `PASSWORD_COMMAND`) hides nothing there; the event stream
+and the tool-use log hide both whole. And what your tool answers is its own to keep
+clean. After a call that did not fail the full agent
 forgets the value everywhere it keeps the chat: its history, the saved chat, the
 stored intent, the context archives, the channel store, the recent debug logs and
 whatever a lane registered through `vaf.core.forget_secrets.add_listener`. Nothing

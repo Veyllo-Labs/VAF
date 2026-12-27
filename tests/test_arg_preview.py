@@ -17,9 +17,14 @@ before this table existed, against the JSON form the preview is built from:
 Every row runs through `build_preview`, the function the gate calls, so the table measures
 what the dialog receives rather than what a regex does in isolation.
 """
+import json
+import os
+import random
+
 import pytest
 
-from vaf.core.arg_preview import SECRET_ASSIGNMENT, build_preview
+from vaf.core.arg_preview import (REDACTED, SECRET_ASSIGNMENT, build_preview, mask_secret_args,
+                                  redact, secret_values)
 
 SECRET = "s3cr3tVALUE9"
 
@@ -55,6 +60,19 @@ def test_the_secret_never_reaches_the_dialog(command):
     assert SECRET not in pv["text"], pv["text"]
     assert pv["redacted"] >= 1
     assert "[redacted]" in pv["text"]
+
+
+@pytest.mark.parametrize("command", [
+    f"cd /srv\nmysql -u root -p{SECRET} db",
+    f"cd /srv\nsshpass -p {SECRET} ssh h",
+    f"tool \\\n--password {SECRET}",
+    f"mysql -u root -p'{SECRET}' db",
+])
+def test_the_dialog_reads_every_line_of_a_command(command):
+    """A line break in the preview is the two characters `\\n`, and a word begins behind them.
+    MUTATION: `_LINE` matches nothing - red."""
+    pv = _preview(command)
+    assert SECRET not in pv["text"] and pv["redacted"] == 1, pv["text"]
 
 
 @pytest.mark.parametrize("command", [
@@ -102,3 +120,386 @@ def test_the_access_log_uses_the_same_assignment_rule(line, expected):
 
     assert _SECRET_QS_RE is SECRET_ASSIGNMENT
     assert SECRET_ASSIGNMENT.sub(r"\1***", line) == expected
+
+
+# ── what runs is shown ──────────────────────────────────────────────────────────
+
+# Every way this table introduces a credential, in front of the value.
+NAMES = ["--password ", "--password=", "--token ", "FTP_PASS=", "sshpass -p ", "mysql -p",
+         "curl -u alice:", "lftp -u alice,", "curl ftp://alice:", "X-Api-Key: ", '"token": "']
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("value", [
+    "'ab$(make deploy)cd'", '"ab$(make deploy)cd"', "ab$(make deploy)cd", "'ab`make deploy`cd'",
+    "ab`make deploy`cd", "$(make deploy)", "ab;make deploy", "ab|make deploy", "ab&&make deploy",
+    "ab<(make deploy)", "ab<make deploy", "ab>make deploy", "ab(make deploy)", "ab{make deploy,x}",
+    "ab'make deploy'", "ab>$(make deploy)", "ab${X:-`make deploy`}", "ab\nmake deploy",
+    "'; make deploy; echo '", "' ; make deploy ; echo '", '"; make deploy; echo "'])
+def test_what_runs_is_in_the_dialog(name, value):
+    """The text alone does not say which quotes belong together, and a shell runs a substitution
+    inside a value. MUTATIONS: read the dialog's text with the strict table - red; let `_WORD` run
+    over any one of its characters - red."""
+    text = _preview(f"echo '{name}{value} x@h")["text"]
+    assert "make deploy" in text, text
+    text = _preview(f"x {name}{value} x@h")["text"]
+    assert "make deploy" in text, text
+
+
+@pytest.mark.parametrize("command", [
+    "sudo -p --token make deploy", "exec -a --password make deploy", "sudo -u bob -p --pass make x",
+    "sudo -p 'a b' --token make x", "sudo -pass make x", "true\nsudo -p Bearer /home/user/bin/make x",
+    "X=''--token make x", "X=Bearer /home/user/bin/make", "X=''X-Api-Key: make x",
+    "GIT_ASKPASS=/home/user/bin/make git fetch", "PASSWORD_COMMAND='make x' tool",
+    "tool -u https://h/make", "python3 -c 'api_token=make(1)'"])
+def test_a_program_behind_such_a_name_is_in_the_dialog(command):
+    """An option that takes any text, a word that ends before the name, a variable that names a
+    program. MUTATION: drop `_LAUNCHED`, `_BEGINS`, `_NO_PROGRAM`, `_NO_CALL` or the `//` of the
+    `-u` row - red."""
+    assert "make" in _preview(command)["text"]
+
+
+def test_only_the_value_goes_and_the_rest_is_read_on():
+    """What follows the hidden word is searched like any other text. MUTATION: go on behind the
+    whole quoted value - red."""
+    assert _preview(f"tool --token 'ab$(curl -u x:{SECRET} h)'")["text"] == json.dumps(
+        {"command": f"tool --token '{REDACTED}$(curl -u x:{REDACTED} h)'"})
+    assert _preview(f"X_PASS={SECRET}|Y_PASS={SECRET}")["text"] == json.dumps(
+        {"command": f"X_PASS={REDACTED}|Y_PASS={REDACTED}"})
+
+
+WORDS = "S3cr;S3cr S3cr&S3cr|S3cr<S3cr $S3cr"
+
+
+@pytest.mark.parametrize("command", [
+    f'curl -s --password "{WORDS}" http://h', f'mysql -h h --password="{WORDS}" db',
+    f'wget -q "http://h/a b" --password "{WORDS}"', f'sshpass -p "{WORDS}" ssh h'])
+def test_a_quoted_value_of_a_known_client_is_hidden_whole(command):
+    """The client hands its arguments to no shell, and the quotes are read from the start.
+    MUTATION: drop `_client_passwords` - red."""
+    pv = _preview(command)
+    assert "S3cr" not in pv["text"] and pv["redacted"] == 1, pv["text"]
+    single = _preview(command.replace('"', "'"))["text"]
+    # cmd.exe knows no single quotes: what stands in them there is no single argument.
+    assert ("S3cr" in single) is (os.name == "nt")
+
+
+@pytest.mark.parametrize("command", [
+    "true; curl --password \"a; make\"", "ssh h curl --password \"a; make\"",
+    "curl x; ssh h y --password \"a; make\"", "curl \\\" --password \"a; make\"",
+    "curl --password \"a$(make)\"", "sshpass -p x ssh h --password \"a; make\""])
+def test_where_that_is_not_certain_one_word_is_hidden(command):
+    """MUTATION: start at any command, or read on over an operator, an escape or a substitution
+    in `_CLIENT_ARGUMENT` - red."""
+    assert "make" in _preview(command)["text"]
+
+
+def test_who_decides_nothing_sees_less():
+    """A log, a crash report and what a person typed keep the strict reading: the quoted value is
+    hidden whole, whatever it holds. MUTATION: `to_decide` for every reader - red."""
+    text = json.dumps({"command": f"tool --token 'ab$(x {SECRET})'"})
+    assert redact(text) == (json.dumps({"command": f"tool --token {REDACTED}"}), 1)
+    assert SECRET in redact(text, to_decide=True)[0]
+    assert secret_values(f"--token 'ab$(x {SECRET})'") == [f"'ab$(x {SECRET})'"]
+
+
+def _for_the_gate(args):
+    return mask_secret_args(args, to_decide=True)
+
+
+def test_a_substitution_in_a_json_text_is_shown_to_who_decides():
+    """The tool gets text, and a shell may read it. An argument of the tool's own that is named
+    like a credential stays hidden whole. A record hides every one of them whole. MUTATIONS: hide
+    the value in the text whole - red; show it in the argument - red; show it in a record - red."""
+    deep = "[" * 120 + "]" * 120
+    for value, shown in (("$(make deploy)", "$(make deploy)"), ("ab`make`cd", f"{REDACTED}`make`cd"),
+                         ("ab${X:-1}", f"{REDACTED}${{X:-1}}"), ("ab $ cd; ef", REDACTED)):
+        assert _for_the_gate({"password": value}) == {"password": REDACTED}
+        assert _for_the_gate({"args": {"password": value}}) == {"args": {"password": REDACTED}}
+        texts = [json.dumps({"token": value}), json.dumps([["token", value]]),
+                 json.dumps({"steps": [{"args": json.dumps({"token": value})}]}),
+                 json.dumps({"token": value})[:-1] + f', "d": {deep}}}']
+        for text in texts:
+            decided = json.dumps(_for_the_gate({"args": text}), ensure_ascii=False)
+            recorded = json.dumps(mask_secret_args({"args": text}))
+            assert shown in decided and "ab" not in decided
+            assert REDACTED in recorded and "make" not in recorded and "${X" not in recorded
+        assert _for_the_gate({"args": texts[-1]})["args"] == json.dumps(
+            {"token": shown})[:-1] + f', "d": {deep}}}'
+    # In text that is no JSON, one word at most.
+    assert _for_the_gate({"args": 'x "token": "ab$(make)"'}) == {
+        "args": f'x "token": "{REDACTED}$(make)"'}
+    program = {"GIT_ASKPASS": "/home/user/ask"}
+    assert _for_the_gate(program) == program
+    assert mask_secret_args(program) == {"GIT_ASKPASS": REDACTED}
+
+
+def test_a_wrapped_call_shows_what_runs():
+    """Its text arguments get the patterns before the dialog does. MUTATION: `redact(shown)`
+    without `to_decide` in `_masked_call_args` - red."""
+    call = {"tool_uses": [{"recipient_name": "run",
+                           "parameters": f"tool --token 'ab`make`' --token {SECRET}"}]}
+    shown = json.dumps(_for_the_gate(call))
+    assert "`make`" in shown and SECRET not in shown
+    recorded = json.dumps(mask_secret_args(call))
+    assert "make" not in recorded and SECRET not in recorded
+
+
+def test_the_gate_shows_and_the_records_hide(monkeypatch):
+    """One call through the real funnel: the dialog and its responder can read what runs, the
+    event and the tool-use log keep nothing of the value. MUTATIONS: no `to_decide` at the gate -
+    red; `to_decide` in `ToolCaller._preview` - red."""
+    import vaf
+
+    class Run(vaf.BaseTool):
+        name = "zz_run"
+        description = "probe"
+
+        def run(self, **kwargs):
+            return "ran"
+
+    events, asked, logged = [], [], []
+    monkeypatch.setattr("vaf.core.log_helper.log_tool_use",
+                        lambda *a, **k: logged.append((a, k)))
+
+    def decide(tool_name, reason, *, preview=None, args=None, **_kw):
+        asked.append((preview, args))
+        return "allow_once"
+
+    caller = vaf.ToolCaller({"zz_run": Run()}, on_event=events.append, decide=decide,
+                            authorize=lambda request: request.ask("look"), interactive=True)
+    assert caller.call("zz_run", {"args": json.dumps({"token": f"{SECRET}`make`x"})}).result == "ran"
+    ((preview, args),) = asked
+    assert "`make`x" in preview["text"] and "`make`x" in repr(args) and SECRET not in repr(asked)
+    start = next(e for e in events if e["type"] == "tool_start")
+    assert "make" not in repr(start) and REDACTED in repr(start)
+    assert "make" not in repr(logged) and SECRET not in repr((events, logged))
+
+
+# ── one argument never hides another ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("opening", [
+    "curl --password 'a", "curl --pass '", "sshpass -p 'a", "mysql -p'a", "curl -u 'x:a",
+    "curl -H 'X-Api-Key: a", "lftp -u x,'a", "sudo -p 'a", "tool --token 'a"])
+def test_a_quote_that_is_not_closed_ends_with_its_argument(opening):
+    """MUTATION: a bare quote inside `_QUOTED`'s single-quoted form - red."""
+    for closing in ("make clean #'", "'; make clean; echo '", "' make clean '"):
+        for args in ({"note": opening, "command": closing}, {"steps": [opening, closing]},
+                     {"note": opening, "args": [closing, "last"]}):
+            shown = build_preview("run", args)["text"]
+            assert "make clean" in shown, shown
+            read = json.loads(shown)
+            assert read.keys() == args.keys() and json.dumps(closing)[1:-1] in shown
+
+
+@pytest.mark.parametrize("command, shown", [
+    ("mysql -u root -p'{}' db", "mysql -u root -p'{}' db"),
+    ("curl -s -u alice:'{}' http://h", "curl -s -u alice:'{}' http://h"),
+    ("curl -u 'alice:{}' http://h", "curl -u 'alice:{}' http://h"),
+    ("curl --user='alice:{}' http://h", "curl --user='alice:{}' http://h"),
+    ("curl --proxy-user 'alice:{}' http://h", "curl --proxy-user 'alice:{}' http://h"),
+    ("lftp -u bob,'{}' h", "lftp -u bob,'{}' h"), ("lftp -u 'bob,{}' h", "lftp -u 'bob,{}' h"),
+    ("curl -H 'Accept: a b' -H 'X-Api-Key: {}' h", "curl -H 'Accept: a b' -H 'X-Api-Key: {}' h"),
+    ("wget --header='Private-Token: {}' h", "wget --header='Private-Token: {}' h"),
+    ("curl --password '{}' h", "curl --password '{}' h"),
+    ("mysql --password='{}' db", "mysql --password='{}' db"),
+    ("sshpass -p '{}' ssh h", "sshpass -p '{}' ssh h")])
+def test_the_common_forms_of_a_client_hide_the_whole_value(command, shown):
+    """And nothing but the value: the name, both quotes and the rest stay. MUTATIONS: drop a row
+    of `_BEFORE_CREDENTIAL` - red; hide the quote too - red."""
+    for quote in "'\"":
+        there, wanted = (t.replace("'", quote) for t in (command, shown))
+        for value in ("abc", "a b;c", "Q(6g6%&jCZ", "a|b <c> $d", "-x y"):
+            got = redact(json.dumps({"command": there.format(value)}), to_decide=True)
+            if quote == "'" and os.name == "nt":
+                continue                        # cmd.exe knows no single quotes
+            assert got == (json.dumps({"command": wanted.format(REDACTED)}), 1), there
+        text = redact(json.dumps({"command": there.format("a$(make)")}), to_decide=True)[0]
+        assert "$(make)" in text
+
+
+@pytest.mark.parametrize("option, value", [
+    ("-e", "-p'{}'"), ("-Be", "-p'{}'"), ("'-e'", "-p'{}'"), ("-'e'", "--password='{}'"),
+    ("--execute", "--password='{}'"), ("--loose-execute", "--password '{}'"), ("--ex", "-p'{}'"),
+    ("-uroot -N -e", "-p'{}'"), ("-N=e", "-p'{}'"), ("--unknown", "-p'{}'")])
+def test_a_word_that_an_option_can_take_is_shown(option, value):
+    """The client runs the word behind some of its options, whatever it looks like. MUTATION: ask
+    nothing about the word before - red; look for it only right before the quote - red."""
+    for quote in "'\"":
+        given = f"mysql {option} " + f"{value} db".replace("'", quote)
+        shown = redact(json.dumps({"command": given.format("!make x")}), to_decide=True)[0]
+        assert shown == json.dumps({"command": given.format(f"{REDACTED} x")})
+    for command in ("lftp -c -u bob,'!make x'", "lftp -e -u 'bob,!make x'",
+                    "wget --use-askpass --password='./a b' h"):
+        assert " x'" in _preview(command)["text"] or " b'" in _preview(command)["text"]
+
+
+@pytest.mark.parametrize("word", [
+    "{-B,-e}", "-e{x,}", "{=,-e}", "-e {,}", "*e", "[-]e", "x?", "~", "!x", "%OPT%", '"$OPT"', '"-$-"',
+    '"x$-"y'])
+def test_a_word_the_shell_makes_another_of_is_doubtful(word):
+    """The client gets what the shell made of it, and that can be such an option. MUTATIONS: take
+    any one character out of `_EXPANDS` - red; `_word_as_given` reads no quotes - red."""
+    given = f'mysql {word} -p"!make x" db'
+    text = redact(json.dumps({"command": given}), to_decide=True)[0]
+    assert "x\\\" db" in text, text
+    # In quotes a pattern is a word like any other.
+    given = 'mysql -e "select * from {{a}} where b=\'~\' or c[1]?" -p"{}" db'
+    assert redact(json.dumps({"command": given.format("a b")}), to_decide=True)[0] == json.dumps(
+        {"command": given.format(REDACTED)})
+
+
+@pytest.mark.parametrize("word", ["$OPT", "`opt`", "\\-e", "-\\e", "$'-e'", "'-'e", '-"e"', "'-e'"])
+def test_a_word_in_escapes_or_quotes_is_read_as_the_shell_reads_it(word):
+    """The walk ends at the first, and reads the others as the shell does. MUTATION: keep the quotes
+    in the word - red."""
+    text = redact(json.dumps({"command": f"mysql {word} -p'!make x' db"}), to_decide=True)[0]
+    assert " x' db" in text, text
+
+
+@pytest.mark.parametrize("args, shown", [
+    ({"command": "echo '", "args": "mysql -p'; make x; ''"}, "; make x; ''"),
+    ({"command": "eval", "args": "mysql -p'; make x'"}, "; make x'"),
+    ({"command": "eval", "args": ["mysql -p'; make x'"]}, "; make x'"),
+    ({"command": ["eval", "mysql -p'; make x'"]}, "; make x'"),
+    ({"command": "eval", "args": "curl -u 'a:b; make x'"}, f"{REDACTED}; make x'"),
+    ({"command": "eval", "args": "sshpass -p '; make x' ssh h"}, "; make x' ssh h"),
+    ({"note": "mysql -p'; make x'"}, "; make x'")])
+def test_only_the_command_itself_is_read_from_its_start(args, shown):
+    """A tool can put another argument in front of these. MUTATION: `_CLIENT` at the start of any
+    argument - red."""
+    text = build_preview("run", args)["text"]
+    assert json.dumps(shown)[1:-1] in text, text
+
+
+@pytest.mark.parametrize("command, args, shown", [
+    # A quote left open in the command: what it encloses is not known here, so all of it is shown.
+    ("mysql -p'", "; make x; '", None), ("mysql -h 'a", "' -p'; make x'", None),
+    ("mysql -p'a b' -e", "-p'! make x'", ("mysql -p'{}' -e", "-p'! make x'")),
+    ("mysql -p'a b'", "; make x", ("mysql -p'{}'", "; make x")),
+    ("mysql -p'a b'", "' make x '", ("mysql -p'{}'", "' make x '"))])
+def test_what_follows_the_command_is_shown_and_changes_nothing_in_it(command, args, shown):
+    """MUTATION: a bare quote inside `_DOUBLE_QUOTED` - red."""
+    def with_args(first, second):
+        first, second = first.replace("'", '"'), second.replace("'", '"')
+        return [{"command": first, "args": second}, {"command": first, "args": [second]}]
+
+    wanted = (command, args) if shown is None else (shown[0].format(REDACTED), shown[1])
+    for given, want in zip(with_args(command, args), with_args(*wanted)):
+        assert json.loads(build_preview("run", given)["text"]) == want
+
+
+def test_a_no_break_space_separates_no_words():
+    """For the shell the option takes all of it. MUTATION: `\\s` for the space in `_CLIENT_WORD` and
+    ` -p$` - red."""
+    for command in ("mysql -e x\u00a0-p'!make x'", "mysql -e\u00a0-p'!make x'"):
+        text = redact(json.dumps({"command": command}, ensure_ascii=False), to_decide=True)[0]
+        assert " x'" in text, text
+
+
+@pytest.mark.parametrize("command", [
+    'mysql -p"{}" -e "select 1"', 'mysql -uroot -p"{}"', 'mysql -N -B -h db.example.org -p"{}" db',
+    'mysql --user=root --password="{}"', 'mysql -e "select 1" -p"{}"', 'mysql -h "a b" -p"{}"',
+    'mysql -e"select 1"  -p"{}"', 'lftp -p 21 -u bob,"{}" h', 'curl -sS -o x -u "bob:{}" h',
+    'wget -q --password "{}" h', 'mysqldump --opt -p"{}" db'])
+def test_a_password_no_option_can_take_is_hidden_whole(command):
+    """MUTATION: hide one word behind every option - red."""
+    assert redact(json.dumps({"command": command.format("a b;c")}), to_decide=True) == (
+        json.dumps({"command": command.format(REDACTED)}), 1)
+
+
+def test_a_glued_password_keeps_its_opening_quote():
+    """Also where the command does not begin with the client. MUTATION: `_SPLIT` without the
+    quote - red."""
+    for quote in "'\"":
+        assert _preview(f"true; mysql -p{quote}abc{quote} db")["text"] == json.dumps(
+            {"command": f"true; mysql -p{quote}{REDACTED}{quote} db"})
+
+
+def test_no_quoted_password_of_a_client_is_readable():
+    """Random passwords with every shell character, in the forms above. VAF_FUZZ_DRAWS draws more."""
+    rng = random.Random(898)
+    forms = ["mysql -p{} db", "mysql --password={} db", "curl -u alice:{} h", "curl --password {} h",
+             "lftp -u bob,{} h", "sshpass -p {} ssh h", "wget --password={} h"]
+    signs = "abcXYZ0189 !#%&()*+,-./:;<=>?@[]^_{|}~$"
+    for _ in range(int(os.environ.get("VAF_FUZZ_DRAWS", "1500"))):
+        quote = '"' if os.name == "nt" else rng.choice("'\"")
+        value = "Q" + "".join(rng.choice(signs + ("\"\\" if quote == "'" else ""))
+                              for _ in range(rng.randint(4, 22))) + "Z"
+        if "$(" in value or "${" in value:
+            continue
+        form = rng.choice(forms)
+        text, count = redact(json.dumps({"command": form.format(quote + value + quote)}),
+                             to_decide=True)
+        want = json.dumps({"command": form.format(quote + REDACTED + quote)})
+        assert (text, count) == (want, 1), (form, value)
+
+
+@pytest.mark.parametrize("command", [
+    "echo x > --token make deploy", "echo x >> --password make x", "echo x 2> Bearer /home/user/make",
+    "echo x >| X-Api-Key: make x", "cat <<- --token make x", "cat <<-Bearer /home/user/make",
+    "echo x > \\\n --token make x", "echo x >\t--token make x", "sudo \\\n -p --token make x",
+    "sudo\t-p --token make x", "sudo -u bob \\\n -p --pass make x", "< Bearer /home/user/bin/make", "$Bearer /home/user/bin/make"])
+def test_the_program_behind_a_redirection_is_in_the_dialog(command):
+    """The target of one can be any word, so the word after it may be the command. MUTATION: drop
+    that half of `_LAUNCHED` - red."""
+    assert "make" in _preview(command)["text"]
+
+
+@pytest.mark.parametrize("command, shown", [
+    ("curl 'https://h/?password=Winter(2026)Blue&x=1'", f"curl 'https://h/?password={REDACTED}&x=1'"),
+    ("curl https://h/a?x=1&api_key=a(b)c", f"curl https://h/a?x=1&api_key={REDACTED}"),
+    ("curl 'https://h/?token=ab$(make)'", f"curl 'https://h/?token={REDACTED}$(make)'"),
+    ("[a](https://h/?token=ab)make x", f"[a](https://h/?token={REDACTED})make x"),
+    ("f(https://h/?token=a(b)c&x=1)make x", f"f(https://h/?token={REDACTED}&x=1)make x"),
+    ("python3 -c 'api_token=make(1)'", "python3 -c 'api_token=make(1)'"),
+    ("f(a//b&token==make(1))", "f(a//b&token==make(1))")])
+def test_a_parenthesis_belongs_to_the_value_only_in_a_url(command, shown):
+    """MUTATIONS: drop `_url_query_passwords` - red; read it without the scheme - red."""
+    assert redact(json.dumps({"command": command}), to_decide=True)[0] == json.dumps({"command": shown})
+
+
+def test_random_commands_show_what_runs_and_no_credential():
+    """Two questions about every draw: is each credential gone, is each program there? Programs
+    stand wherever a shell would start one. VAF_FUZZ_DRAWS draws more of them."""
+    rng = random.Random(897)
+    plain = "abcdefXYZ0123456789#%^*,.!?+=~_-[]"
+    forms = ["tool --password {}", "tool --token='{}' x", 'tool --secret "{}"', "FTP_PASS={} tool",
+             'X_TOKEN="{}" tool', "sshpass -p {} ssh h", "mysql -u root -p{} db",
+             "curl -H 'X-Api-Key: {}' h", "lftp -u bob,{} h", "sudo -u bob curl -u alice:{} h",
+             "curl ftp://alice:{}@h/", "curl 'http://h/?api_key={}'", 'sh -c "tool --token \'{}\'"']
+    starts = ["{};{}", "{} && {}", "{}|{}", "{}\n{}", "{}' ; {} ; echo '", "{}';{};echo '", "{}$({})",
+              "'{}$({})'", "'{}`{}`'", '"{}`{}`"', "{}<({})", '"{}";{}', "'{} '| {} |x '"]
+    for draw in range(int(os.environ.get("VAF_FUZZ_DRAWS", "1500"))):
+        parts, secrets, programs = [], [], []
+        for n in range(rng.randint(1, 4)):
+            if rng.random() < 0.5:
+                secrets.append("q" + "".join(rng.choice(plain) for _ in range(rng.randint(8, 20))))
+                parts.append(rng.choice(forms).format(secrets[-1]))
+            else:
+                programs.append(f"make{n}run")
+                name = rng.choice(NAMES)
+                parts.append(name + rng.choice(starts).format("ab", programs[-1] + " it"))
+        between = rng.choice([" ; ", " && ", "\n", " | "])
+        command = rng.choice(["", "echo '", "true; "]) + between.join(parts)
+        shown, _count = redact(json.dumps({"command": command}), to_decide=True)
+        assert not [s for s in secrets if s[:6] in shown or s[-6:] in shown], (draw, command, shown)
+        assert all(p in shown for p in programs), (draw, command, shown)
+
+
+@pytest.mark.parametrize("unit", ["pass", "token=a|", "--token '", "sudo -p ", "sudo -p 'a''a' ",
+                                  "sudo -", "//a:b", "//a:b;c@", "$$", "mysql -p'", "curl ", "-u a:'b' ",
+                                  "?token=a(", "https://h?token=a(&", "> --token ", "> \\\n", "-p'a' ", "-e -p'a' ", "https://h?token=(",
+                                  "https://h?token=a(b)", "--token 'a' ", "pass_command", "token=a(", "X-Api-Key: "])
+def test_reading_a_long_command_is_linear(unit):
+    """MUTATION: read the arguments of every client's name anew, not only at the start of the
+    command (`_CLIENT` without its quote) - red."""
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    def read(size):
+        text = json.dumps({"command": "curl " + unit * (size // len(unit))})
+        return lambda: redact(text, to_decide=True)
+
+    short = max(best_cpu_time(read(4_000)), 4 * cpu_clock_step())
+    long = best_cpu_time(read(32_000), bound=24 * short)
+    assert long <= 24 * short, f"{short:.4f} s became {long:.4f} s"

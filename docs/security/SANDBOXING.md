@@ -970,7 +970,12 @@ each use is controlled:
    tool everywhere plus trust for the folder the turn works in) or **cancel**. The rendered arguments
    are hardened (`vaf/core/arg_preview.py`): hidden and direction-changing characters become
    visible markers, credential material is redacted, and a truncation says so, so the
-   approved text cannot differ from the executed one.
+   approved text cannot differ from the executed one. Of a credential one word is hidden, up to
+   the first character a shell reads on at, so a substitution or a further command stays visible
+   also inside quotes. Named boundary: that one plain word is hidden even when it is a program or
+   a path. A quoted value of several words is hidden whole only as an argument of a client such as
+   `curl`, `wget` or `mysql` at the start of the command, and not where an option in front of it
+   could take it as a command (`mysql -e`).
 2. **The coding agent and workflow steps run it without asking** (`vaf/tools/coder.py`,
    `vaf/workflows/engine.py` with `gate_enabled=False`). Deliberate: both run unattended, a
    dialog would stall them, and a coder that needs a local build or a host CLI must not stop

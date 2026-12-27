@@ -686,6 +686,21 @@ def test_the_example_says_at_once_that_a_chat_cannot_be_opened(page, why):
     page.ask("still here")
 
 
+def test_the_example_gives_back_a_message_for_a_chat_that_became_unreadable(page):
+    """The chat is on screen and its file breaks: the message is refused with an `error` the page
+    has known from the start, and the words are back in the box. MEASURED BEFORE: the message was
+    taken and answered with the inner text of an exception. MUTATION: take the message - red."""
+    page.ask("while it still works")
+    spoil(page.world, page.tab.evaluate("current"))
+    page.say("words to keep")
+    page.tab.locator(".note", has_text="VAF refused").wait_for(timeout=10_000)
+    assert "VAF cannot read it" in page.texts(".note")[-1]
+    assert page.tab.input_value("#text") == "words to keep"
+    assert "words to keep" not in page.texts(".entry .words")
+    page.tab.fill("#text", "")
+    page.new_chat()
+
+
 def test_the_example_says_when_the_sign_out_failed(page):
     """MUTATION: go to the sign-in page whatever the answer is - red."""
     page.tab.route("**/api/auth/logout", lambda route: route.fulfill(status=503, body="{}"))

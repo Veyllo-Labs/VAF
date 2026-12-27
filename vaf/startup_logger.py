@@ -12,8 +12,9 @@ def _get_startup_log_path():
     return get_dated_log_path("startup_trace", "txt")
 
 
-def log(component, message):
-    """Writes a log entry to the central startup trace file. No-op when Debug Logs is off."""
+def log(component, message, level=""):
+    """Writes a log entry to the central startup trace file. No-op when Debug Logs is off.
+    `level` (such as "ERROR") stands before the message."""
     try:
         from vaf.core.log_helper import is_debug_logging_enabled
         if not is_debug_logging_enabled():
@@ -21,7 +22,7 @@ def log(component, message):
         log_file = _get_startup_log_path()
         log_file.parent.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        entry = f"[{timestamp}] [{component}] {message}\n"
+        entry = f"[{timestamp}] [{component}] {f'[{level}] ' if level else ''}{message}\n"
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(entry)
         # A sub-agent subprocess's stdout is streamed into the WebUI console; the

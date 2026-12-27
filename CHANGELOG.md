@@ -547,6 +547,11 @@ For applications built on VAF's library:
   own: `load_session` is answered with an `error` (`not_found` or `failed`) where it was answered
   with nothing.
 - When your newest chat cannot be shown, VAF opens the next one instead of an empty page.
+- A message into a chat that cannot be opened is refused with the reason, and your text goes back
+  into the message box. Before, VAF took it and answered with an internal error.
+- A room action that fails unexpectedly says so. Before, it closed the connection of the page.
+- A terminal attached to VAF names a chat by its title when it cannot be opened, and says so after a
+  reconnect, where it said that VAF was not back yet.
 - Opening a chat in the moment its answer is finished shows the answer, its tools and its files
   exactly once. They could appear twice, or not until the next reload, and a finished helper's
   summary was repeated while the next message ran.

@@ -11,6 +11,7 @@ client then waited for its own time limit. Now each of them gets an `error` that
 that is no administrator still cannot tell a foreign chat from a missing or a damaged one.
 """
 import json
+import os
 import random
 import time
 
@@ -45,6 +46,7 @@ def service(live_service, monkeypatch, tmp_path):  # noqa: F811
 class _Service:
     def __init__(self, base, server, store, admin_scope, admin_token):
         self.base, self.server, self.store, self.sockets = base, server, store, []
+        self.clock = time.time() - 10_000
         self.scopes = {"admin": admin_scope, "bob": BOB}
         self.tokens = {"admin": admin_token, "bob": jwt.encode(
             {"sub": "2", "user_scope_id": BOB, "username": "bob", "role": "user",
@@ -55,7 +57,9 @@ class _Service:
         chat.messages = [Message(role="user", content=f"question in {name}"),
                          Message(role="assistant", content="answer")]
         self.store.save(chat)
-        time.sleep(0.02)                    # the list goes by the file's time
+        # The list goes by the file's time, and some file systems keep it in whole seconds.
+        self.clock += 10
+        os.utime(self.file(chat.id), (self.clock, self.clock))
         return chat.id
 
     def file(self, sid):
@@ -155,7 +159,7 @@ def test_every_load_is_answered(service, monkeypatch, how):
             {"code": "not_found", "message": "This chat does not exist any more."}
             if how == "gone" else
             {"code": "failed", "message": "This chat's file is there, but VAF cannot read it. "
-                                          "VAF's log names the reason."})}]
+                                          "VAF's log usually names the reason."})}]
     assert client.chat == before
     lines = [line for domain, line in logged if f"load_session {chat} failed" in line]
     assert len(lines) == 1 and "Error" in lines[0], logged
@@ -268,6 +272,76 @@ def test_a_command_that_cannot_be_queued_does_not_cost_the_chat(service, monkeyp
     assert [f["type"] for f in client.load(chat)] == ["history_update", "live_replay"]
 
 
+# ── a message into such a chat ───────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("who, how", [("admin", "cut"), ("admin", "unbuildable"),
+                                      ("bob", "unbuildable")])
+def test_a_message_into_a_chat_that_cannot_be_opened_is_refused(service, who, how):
+    """The same answer as to a load of it, for the message (`command`): nothing is queued or
+    stored, and the connection stays on the chat it had. MEASURED BEFORE: it was taken, and the
+    turn ended in the chat with the inner text of an exception. MUTATIONS: take the message;
+    refuse it after the connection has moved - red."""
+    from vaf.core.task_queue import TaskQueue
+    chat, shown = service.chat(who), service.chat(who, "newest")
+    if how == "cut":
+        _damage(service, chat, "cut")
+    else:
+        service.stored(chat, who, messages=[{"role": "user", "content": "y",
+                                             "metadata": {"images": 5}}])
+    before = service.file(chat).read_bytes()
+    client = service.connect(who)
+    client.sock.send("chat", content="hello", sessionId=chat,
+                     client_id="11111111-1111-4111-8111-111111111111")
+    client.sock.send("get_tools")
+    answer = [f for f in client.until("tools_list") if f["type"] in ("error", "chat_queued")]
+    assert answer == [{"type": "error", "code": "failed", "command": "chat",
+                       "message": service.server.CHAT_UNREADABLE}]
+    assert not TaskQueue().pending_for_session(chat) and client.chat == shown
+    assert service.file(chat).read_bytes() == before
+    # A chat without a file is no damaged one: the first message makes it, and a stored one goes on.
+    fresh = service.store.new(user_scope_id=None).id
+    for sid in (fresh, shown):
+        client.sock.send("chat", content="hello", sessionId=sid)
+        assert client.until("chat_queued", "error")[-1]["type"] == "chat_queued"
+
+
+# ── a room command that fails ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("command", ["open_room", "open_app_room", "room_say",
+                                     "accept_room_invite", "invite_account"])
+def test_a_room_command_that_fails_is_answered(service, monkeypatch, command):
+    """Each of the five handlers meets an error nobody foresaw: the person is told, and the
+    connection goes on. MEASURED BEFORE: the line for the log raised an error of its own, which
+    closed the whole connection. MUTATION: `log` without a level - red."""
+    import vaf.core.app_link.room as app_room
+    import vaf.core.session as session
+
+    def _breaks(*_a, **_k):
+        raise RuntimeError("something nobody foresaw")
+    client = service.connect("bob")
+    monkeypatch.setattr(app_room, "view", _breaks)
+    monkeypatch.setattr(session, "_room_rows", _breaks)
+    monkeypatch.setattr(session, "member_room_ids", _breaks)
+    client.sock.send(command, room_id="room-1", text="hello", account="alice")
+    answer = client.until("error")[-1]
+    assert (answer["code"], answer["command"]) == ("room_failed", command)
+    assert "foresaw" not in answer["message"]
+    client.sock.send("get_tools")
+    assert client.until("tools_list")
+
+
+def test_a_log_line_can_carry_a_level(monkeypatch, tmp_path):
+    """MUTATION: drop the level from the line - red."""
+    from vaf import startup_logger
+    from vaf.core import log_helper
+    monkeypatch.setattr(log_helper, "is_debug_logging_enabled", lambda: True)
+    monkeypatch.setattr(startup_logger, "_get_startup_log_path", lambda: tmp_path / "trace.txt")
+    startup_logger.log("API", "it broke", "ERROR")
+    startup_logger.log("API", "it runs")
+    broke, runs = (tmp_path / "trace.txt").read_text(encoding="utf-8").splitlines()
+    assert broke.endswith("] [API] [ERROR] it broke") and runs.endswith("] [API] it runs")
+
+
 # ── the chat the server opens itself ─────────────────────────────────────────────────
 
 @pytest.mark.parametrize("broken, opens", [(1, "the next one"), (2, "the next one"),
@@ -299,6 +373,39 @@ def test_the_connect_always_opens_a_chat(service, monkeypatch, broken, opens):
         assert service.file(client.chat)
         listed = [f for f in client.first if f["type"] == "session_list"][-1]
         assert client.chat in [row["id"] for row in listed["sessions"]]
+
+
+def test_the_chat_opened_at_the_connect_is_judged_by_the_gate(service, monkeypatch):
+    """The chat's id belongs to another account by the time it is read: it is passed over like
+    one that cannot be shown. MUTATION: open what the list named without asking - red."""
+    mine, taken = service.chat("bob", "mine"), service.chat("bob", "taken")
+    load = service.store.load
+
+    def _load(sid, *a, **kw):
+        loaded = load(sid, *a, **kw)
+        if sid == taken:
+            loaded.metadata["user_scope_id"] = service.scopes["admin"]
+        return loaded
+    monkeypatch.setattr(service.store, "load", _load)
+    client = service.connect("bob")
+    assert client.chat == mine
+    assert taken not in json.dumps([f for f in client.first if f["type"] != "session_list"])
+
+
+def test_a_new_chat_that_cannot_be_shown_leaves_the_connection_standing(service, monkeypatch):
+    """MUTATION: no guard around it - red."""
+    from vaf.harness.ws_client import ServiceSocket
+
+    def _broken(*_a, **_k):
+        raise ValueError("cannot be shown")
+    monkeypatch.setattr(service.server, "_live_history_update", _broken)
+    sock = ServiceSocket.connect(service.tokens["bob"], base=service.base, open_timeout=10)
+    try:
+        sock.send("get_workflows")
+        while sock.recv(timeout=10)["type"] != "workflows_list":
+            pass
+    finally:
+        sock.close()
 
 
 # ── the order of the reads, over the socket ──────────────────────────────────────────

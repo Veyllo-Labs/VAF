@@ -432,13 +432,19 @@ def _ends_like_a_refusal(out, cause, step):
      "Check the key under Settings > General > API Keys."),
     (403, "DeepSeek refused access with this API key (HTTP 403).",
      "Check the key under Settings > General > API Keys"),
-    (404, "DeepSeek refused the request (HTTP 404).", "DeepSeek said:"),
+    (402, "DeepSeek refused the request (HTTP 402).",
+     "Check the balance of your account at DeepSeek. DeepSeek said:"),
+    (404, "DeepSeek refused the request (HTTP 404).",
+     "Check the chosen model under Settings > AI & Model. DeepSeek said:"),
+    (413, "DeepSeek refused the request (HTTP 413).",
+     "The request was too large. Continuing the job starts with a short history."),
+    (422, "DeepSeek refused the request (HTTP 422).", "DeepSeek said:"),
     (503, "DeepSeek has a problem of its own (HTTP 503).",
      "This is usually temporary. Try again later."),
 ])
 def test_a_refusal_is_not_tried_again_and_says_what_to_do(rig, status, cause, step):
     """MUTATION: put the provider's words before the kept files - red. MUTATION: leave out the
-    step for 401, 403 or 5xx - red."""
+    step for any status that has one - red."""
     out = rig.run(PLAN, WRITE, status)
     assert rig.waits == [] and len(rig.requests) == 3
     _ends_like_a_refusal(out, cause, step)
@@ -527,6 +533,82 @@ def test_a_continued_job_that_wrote_nothing_names_the_files_of_earlier_runs(rig)
     out = rig.run(503, resume=True)
     assert "1 file of earlier runs was kept in the folder." in _shown_by_a_workflow(out)
     assert "wrote no file in this run." in out
+
+
+def test_a_stored_plan_counts_only_files_inside_the_folder(tmp_path):
+    """The plan lies in the project, so a project somebody else made can name any path.
+    MUTATION: count the recorded names as they stand - red (absolute, upward and linked).
+    MUTATION: drop the check for a list - red."""
+    import os
+    project = tmp_path / "proj"
+    project.mkdir()
+    for path in (tmp_path / "outside.txt", project / "in.py", project / "abs.py"):
+        path.write_text("x", encoding="utf-8")
+    names = ["in.py", str(project / "abs.py"), "sub/../in.py",
+             str(tmp_path / "outside.txt"), "../outside.txt", "a/../../outside.txt",
+             "../proj2/x", "bad\x00name", 7]
+    try:
+        os.symlink(tmp_path / "outside.txt", project / "link.txt")
+        names.append("link.txt")
+    except OSError:                       # Windows without the right to make links
+        pass
+    plan = SimpleNamespace(failed_tasks=lambda: [], todos=[
+        {"task": "t", "status": "pending", "files_created": names},
+        {"task": "u", "status": "pending", "files_created": 5}])
+    out = coder._unfinished_outcome("Error: x.", "", [], str(project), plan)
+    assert "but 2 files of earlier runs were kept" in out
+    outside = SimpleNamespace(failed_tasks=lambda: [], todos=[
+        {"task": "t", "status": "pending", "files_created": names[3:]}])
+    out = coder._unfinished_outcome("Error: x.", "", [], str(project), outside)
+    assert "earlier runs" not in out
+
+
+def test_a_plan_that_names_the_real_folder_counts_behind_a_link(tmp_path):
+    """MUTATION: ask only the folder's name as given - red."""
+    import os
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "a.py").write_text("x", encoding="utf-8")
+    try:
+        os.symlink(real, tmp_path / "link", target_is_directory=True)
+    except OSError:
+        pytest.skip("no right to make links here")
+    plan = SimpleNamespace(todos=[{"files_created": [str(real.resolve() / "a.py")]}])
+    assert len(coder._stored_plan_files(plan, str(tmp_path / "link"))) == 1
+
+
+def test_a_link_neither_doubles_a_file_nor_moves_it(rig):
+    """The file tools read `..` as text: `alias/../result.py` lands in `result.py`, although
+    the file system would follow `alias` first and mean `src/result.py`.
+    MUTATION: resolve the name before reading `..` - red (src/result.py). MUTATION: compare
+    the files by name only - red (deep.py twice)."""
+    import os
+    (rig.project / "src" / "nested").mkdir(parents=True)
+    (rig.project / "src" / "result.py").write_text("old = 1\n", encoding="utf-8")
+    try:
+        os.symlink(rig.project / "src" / "nested", rig.project / "alias", target_is_directory=True)
+    except OSError:
+        pytest.skip("no right to make links here")
+    code = "print('hello world')\n"
+    out = rig.run(PLAN,
+                  _sse(_call("c2", "write_file", path="alias/../result.py", content=code)),
+                  _sse(_call("c3", "write_file", path="alias/deep.py", content=code)),
+                  _sse(_call("c4", "write_file", path="src/nested/deep.py", content=code + "x = 1\n")),
+                  503)
+    assert (rig.project / "result.py").read_text(encoding="utf-8") == code
+    assert (rig.project / "src" / "result.py").read_text(encoding="utf-8") == "old = 1\n"
+    listed = [line.split(" (")[0].split(" ", 2)[2] for line in out.splitlines() if " bytes) " in line]
+    assert listed == ["result.py", os.path.join("alias", "deep.py")], out
+
+
+def test_the_providers_words_are_plain_and_short():
+    """MUTATION: drop terminal_text - red. MUTATION: drop the cut - red."""
+    said = coder._provider_said("DeepSeek", "bad\nkey\u2028 x\x1b[31mred\u202e")
+    assert said == ' DeepSeek said: "bad key xred"'
+    long = coder._provider_said("DeepSeek", "start " + "x" * 5000 + " end")
+    assert len(long) < coder._PROVIDER_WORDS_SHOWN + 40
+    assert "start xx" in long and long.endswith('x end"')
+    assert coder._provider_said("DeepSeek", None) == "" == coder._provider_said("DeepSeek", " \n")
 
 
 def test_the_file_list_is_short_and_tells_equal_names_apart(tmp_path):

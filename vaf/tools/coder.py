@@ -858,10 +858,17 @@ def _model_failure(who: str, kind: str, losses: int, local: bool) -> tuple:
             "connection and try again later.")
 
 
+# How much of a provider's own words an answer quotes, in characters.
+_PROVIDER_WORDS_SHOWN = 300
+
+
 def _provider_said(who: str, text: str) -> str:
-    """The provider's own words, quoted on one line, so they never run into a sentence of
-    ours; "" when it said nothing."""
-    text = " ".join(str(text or "").split())
+    """The provider's own words, quoted on one line without escape sequences and bidi
+    controls and cut in the middle when long, so they never run into a sentence of ours;
+    "" when it said nothing."""
+    from vaf.core.tool_dispatch import clip_middle
+    text = " ".join(terminal_text(text).split())
+    text = " ".join(clip_middle(text, _PROVIDER_WORDS_SHOWN, marker="...").split())
     return f' {_start_upper(who)} said: "{text}"' if text else ""
 
 
@@ -882,7 +889,12 @@ def _http_refusal(who: str, status: int, said: str, local: bool) -> tuple:
     if status >= 500:
         return (f"Error: {who_first} has a problem of its own (HTTP {status}).",
                 f"This is usually temporary. Try again later.{words}")
-    return f"Error: {who_first} refused the request (HTTP {status}).", words.strip()
+    # The others leave nothing for a person to do that is true for every provider.
+    step = {402: f"Check the balance of your account at {who}.",
+            404: "Check the chosen model under Settings > AI & Model.",
+            413: "The request was too large. Continuing the job starts with a short history.",
+            }.get(status, "")
+    return f"Error: {who_first} refused the request (HTTP {status}).", f"{step}{words}".strip()
 
 
 def _coder_deepseek_auto_model(in_workflow: bool, subagent_model: Optional[str]) -> str:
@@ -3104,13 +3116,37 @@ def _file_key(path: str, pathmod=os.path) -> str:
 
 
 def _existing_files(files, base_dir: str) -> list:
-    """The full paths of ``files`` (relative ones lie in ``base_dir``) that exist, each once."""
+    """The full paths of ``files`` (relative ones lie in ``base_dir``) that exist, each once,
+    also when a link gives one file two names. A ``..`` is read as text, before any link is
+    followed, because the file tools read it so (`is_safe_path`): ``alias/../a.py`` was
+    written as ``a.py``, wherever ``alias`` leads."""
     found: Dict[str, str] = {}
     for name in files:
         full = os.path.normpath(os.path.join(base_dir, str(name)))
         if os.path.isfile(full):
-            found.setdefault(_file_key(full), full)
+            found.setdefault(_file_key(os.path.realpath(full)), full)
     return list(found.values())
+
+
+def _stored_plan_files(task_mgr, base_dir: str) -> list:
+    """The files a stored plan's tasks recorded, only those inside the project folder. The
+    plan lies in the folder, so a project somebody else made can name any path in it: whether
+    one lies inside is decided before anything looks at it (``contained_path``)."""
+    from vaf.core.path_jail import contained_path
+    # The run may name the folder by a link, and the plan by where it really is.
+    roots = dict.fromkeys((base_dir, os.path.realpath(base_dir)))
+    found = []
+    for task in (task_mgr.todos if task_mgr else []):
+        names = task.get("files_created")
+        for name in (names if isinstance(names, list) else []):
+            for root in roots:
+                try:
+                    inside = os.path.relpath(os.path.join(root, str(name)), root)
+                    found.append(str(contained_path(root, inside)))
+                    break
+                except ValueError:          # outside (PathEscape), or another drive
+                    continue
+    return found
 
 
 def _unfinished_outcome(cause: str, detail: str, files: list, base_dir: str, task_mgr,
@@ -3135,9 +3171,7 @@ def _unfinished_outcome(cause: str, detail: str, files: list, base_dir: str, tas
                   f"{_format_file_links(written, base_dir, limit=_UNFINISHED_FILES_SHOWN)}")
     else:
         # A continued plan knows what its earlier runs wrote.
-        earlier = _existing_files(
-            [f for t in (task_mgr.todos if task_mgr else []) for f in t.get("files_created") or []],
-            base_dir)
+        earlier = _existing_files(_stored_plan_files(task_mgr, base_dir), base_dir)
         said = "The job is not finished."
         if earlier:
             said = (f"The job is not finished, but {counted(earlier, ' of earlier runs')} kept "
@@ -7253,7 +7287,7 @@ Task {task_idx + 1}: {current_task}
                                     f"Error: {_start_upper(_llm_name)} rejected the request "
                                     f"{loop.consecutive_400} times (HTTP 400).",
                                     "Compressing the history did not help, so it was not a context "
-                                    f"problem.{_provider_said(_llm_name, error_msg[:400])}")
+                                    f"problem.{_provider_said(_llm_name, error_msg)}")
 
                             tui.set_action(f"Context error (400). Compression Level {loop.consecutive_400}...")
                             append_with_context(f"[WARN] Context limit reached (Level {loop.consecutive_400}). Compressing...")
@@ -7354,7 +7388,7 @@ Task {task_idx + 1}: {current_task}
                     return _unfinished(
                         f"Error: {_start_upper(_llm_name)}'s request limit is reached (HTTP 429).",
                         f"VAF waits at most {_rl_budget:.0f}s for it. This is temporary: try "
-                        f"again later.{_provider_said(_llm_name, _rl_text)}")
+                        f"again later.{_provider_said(_llm_name, _refusal)}")
 
                 # Reset consecutive 400 counter on success
                 if stream_response.status_code == 200:
@@ -7368,7 +7402,7 @@ Task {task_idx + 1}: {current_task}
                     error_text = _refusal[:200] or "No error details"
                     append_with_context(f"[ERROR] Server returned {stream_response.status_code}: {error_text}")
                     return _unfinished(*_http_refusal(
-                        _llm_name, stream_response.status_code, _refusal[:200],
+                        _llm_name, stream_response.status_code, _refusal,
                         local=not _is_api_mode))
                 
                 # Collect streamed response

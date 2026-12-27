@@ -496,7 +496,8 @@ For applications built on VAF's library:
   again, up to four times, shows that while it waits, and goes on where it was. Before, one failed
   connection ended the run with "VAF Server offline".
 - The coder gives up connecting to a provider after 20 seconds and then tries again. Before, one
-  try could take five minutes. On a slow connection, raise `api_timeout_connect`.
+  try could take five minutes. On a slow connection, raise `api_timeout_connect` in
+  `~/.vaf/config.json` while VAF is stopped.
 - When the provider stays unreachable or refuses a request, the coder names it, says what you can
   do, and lists the files it has written and the open tasks with the call that continues them.
   Before, only the error came back, and the agent could tell you that nothing had been built.

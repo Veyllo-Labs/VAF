@@ -100,7 +100,8 @@ class Turn:
         self.prompt = prompt
         # Over before the loop heard anything of it: taken, answered and ended in one step.
         self.quick = quick
-        self.split = split              # its last text went out before its end, on its own
+        # Its last text went out before its end, on its own (a quick one says all at once).
+        self.split = split and not quick
         self.closing = 3 if ends == "stored" else 2     # the steps behind its end
         self.name, self.tools, self.files, self.rounds = name, tools, files, rounds
         self.answer, self.ends = (f"answer {name}" if answer else ""), ends
@@ -563,10 +564,13 @@ def _draw(rng, make):
                                  says=rng.choice((None, None, "Done."))))
         else:
             tools = rng.randint(0, 3)
+            # A turn that failed without a prompt or a word leaves no trace in the live record,
+            # so nothing remembers that it is over in the moment before its chat is free.
+            ends = rng.choice(("stored",) * 8 + ("failed",))
             program.append(Turn(name, tools=tools, files=min(tools, rng.randint(0, 2)),
-                                rounds=rng.random() < 0.7, answer=rng.random() < 0.9,
-                                ends=rng.choice(("stored",) * 8 + ("failed",)),
-                                split=rng.random() < 0.3, prompt=rng.random() < 0.8,
+                                rounds=rng.random() < 0.7, answer=rng.random() < 0.9, ends=ends,
+                                split=rng.random() < 0.3,
+                                prompt=ends == "failed" or rng.random() < 0.8,
                                 quick=tools == 0 and rng.random() < 0.2))
     if rng.random() < 0.15:
         program = [job for job in program if not isinstance(job, Words)]
@@ -666,6 +670,10 @@ def test_two_summaries_of_the_same_words(make):
     """"Done." twice: the stored first one is no proof that the second one is stored. MUTATION:
     compare the words alone - red."""
     _none_wrong(_orders(make, lambda: [Words("v", says="Done."), Words("w", says="Done.")], 3))
+    # Both in the time the history takes, the chat free before and after.
+    world = make([Words("u", says="Done."), Words("v", says="Done."), Words("w", says="Done.")])
+    _run_to(world, _steps(Words("v"), Words("w")))
+    assert wrong(world, {7: 20}) is None
     # And stored long ago, its live record gone.
     world = make([Words("v", says="Done."), Turn("b"), Words("w", says="Done.")])
     _run_to(world, 2)                       # the second has ended and is not stored

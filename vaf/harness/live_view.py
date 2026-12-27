@@ -115,8 +115,8 @@ TURN_EVENT_TYPES = _TURN_EVENTS | {"message_complete"}
 _WORKFLOW = frozenset({"workflow_start", "workflow_update", "workflow_done", "workflow_output_stream"})
 
 
-# When an end that names no turn was recorded, on the clock of the stored messages: a field of the
-# record alone, taken off before the event is sent.
+# When an event that names no turn was recorded, on the clock of the stored messages: it tells two
+# messages of the same words apart. A field of the record alone, taken off before the event is sent.
 SAID_AT = "_saidAt"
 
 
@@ -431,6 +431,8 @@ class LiveViewLedger:
         if etype in _TURN_EVENTS or etype == "message_complete":
             if str(event.get("turnId") or "") in chat.departed:
                 return
+        if etype in TURN_EVENT_TYPES and not event.get("turnId"):
+            event = {**event, SAID_AT: self._wall()}
         if etype in _TURN_STREAM:
             self._enter_turn(chat, event)
         if etype in _TURN_EVENTS:
@@ -452,10 +454,7 @@ class LiveViewLedger:
             # One end per message of VAF's own: they name no turn, and only the end between two
             # of them says where the next one begins.
             key = ("end", tid) if tid else ("end", "", chat.untagged_seg)
-            kept = _cap(event)
-            if not event.get("turnId"):
-                kept[SAID_AT] = self._wall()
-            chat.put(key, _Entry(TURN, kept, now, ENTRY_TTL, R_STATE), to_end=True)
+            chat.put(key, _Entry(TURN, _cap(event), now, ENTRY_TTL, R_STATE), to_end=True)
             chat.last_turn_key = None
             return
 

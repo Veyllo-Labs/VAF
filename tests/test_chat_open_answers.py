@@ -405,6 +405,18 @@ STORING = (("chat", {"content": "whose?"}), ("new_session", {}),
            ("create_automation_note", {"content": "whose?"}))
 
 
+def _keeps_sending(client, chat):
+    """A client that does not know yet that it is shut out. The server ends the line at the first
+    command it does not take, so a later one may find it gone, which is just as much a refusal."""
+    from websockets.exceptions import ConnectionClosed
+    for number, (kind, fields) in enumerate(STORING):
+        try:
+            client.sock.send(kind, **fields, **({"sessionId": chat} if kind == "chat" else {}))
+        except ConnectionClosed:
+            assert number, "the line was gone before the first command"
+            return
+
+
 def _nobody_ran(service, chat, before):
     """Whatever was queued or stored belongs to the account of the connection."""
     from vaf.core.automation_planner import list_notes
@@ -450,8 +462,7 @@ def test_a_connection_closed_as_too_slow_gives_no_command(service):
     assert len(view.waiting) == 0, "what nobody gets any more is kept in memory"
     assert manager.is_closing(client.connection) and client.connection not in manager.active_connections
     assert manager.get_connection_user(client.connection) == BOB
-    for kind, fields in STORING:
-        client.sock.send(kind, **fields, **({"sessionId": chat} if kind == "chat" else {}))
+    _keeps_sending(client, chat)
     timing.settle(0.5)              # nothing of it happens
     _nobody_ran(service, chat, before)
     stall.end()
@@ -479,8 +490,7 @@ def test_whoever_ends_a_connection_shuts_it_out_before_it_is_closed(service, why
         stall.run(closing, wait=False)
         assert timing.wait_until(lambda: manager.is_closing(client.connection), 10)
     assert manager.is_closing(client.connection) and client.connection not in manager.active_connections
-    for kind, fields in STORING:
-        client.sock.send(kind, **fields, **({"sessionId": chat} if kind == "chat" else {}))
+    _keeps_sending(client, chat)
     timing.settle(0.5)              # nothing of it happens
     from vaf.core.task_queue import TaskQueue
     assert TaskQueue().pending_for_session(chat) == []

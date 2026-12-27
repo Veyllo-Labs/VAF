@@ -1151,12 +1151,13 @@ vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
 - **One open question per chat.** While a chat has an unanswered question, a second one
   for the same chat (your application asking from two threads at once) is answered
   "cancel" at once; it opens nothing and no listener hears of it (a warning in the log
-  names the tool and the chat), and the first one stays open. VAF's own chat lane asks one call at a time, so it never meets this rule.
-  Each waiter holds its own question: a later question can neither take its answer nor
-  give it a second one. A question never outlives its waiter: however the wait ends (an
-  exception raised through a listener included), an unanswered question is answered
-  "cancel", so your dialog closes and the chat takes its next question. A `timeout` that
-  is not a finite number opens nothing and answers "cancel".
+  names the tool and the chat), and the first one stays open. VAF's own chat lane asks
+  one call at a time, so it never meets this rule. Each waiter holds its own question: a
+  later question can neither take its answer nor give it a second one. A question never
+  outlives its waiter: however the wait ends (an exception raised through a listener
+  included), an unanswered question is answered "cancel", so your dialog closes and the
+  chat takes its next question. A `timeout` that is not a finite number opens nothing
+  and answers "cancel".
 - `vaf.answer_confirmation(session_id, decision, *, gate_id)` answers the OPEN question
   of that chat, by its id, and returns `True` for the first answer only. An answer
   without the id, with the id of a question that is no longer open (another tab
@@ -2558,21 +2559,30 @@ rest of its list), because a step's answer is data for the next step.
 VAF's `read_file` declares `("Access denied:", "Invalid path", "Error:", "Error reading ")`.
 
 **An argument that is a credential.** A tool that takes a password, a token or a
-login as an argument declares it: `secret_args = ("password",)`. The funnel then
-never lets the value reach the tool-use log, the event stream or the confirmation
-dialog (it becomes `[redacted]` there; a key NAMED like a credential - `password`,
-`api_key`, `FTP_PASS` - is masked even undeclared), in whichever form the call hands its
-arguments over, and after a call that did not
-fail the full agent forgets it everywhere it keeps the chat: its history, the saved
-chat, the stored intent, the context archives, the channel store, the recent debug
-logs and whatever a lane registered through `vaf.core.forget_secrets.add_listener`. Nothing is deleted - the
-value is replaced by `[<secret_placeholder()>]` inside the messages, so every tool
-call keeps its result and the provider's history contract holds. Override
-`secret_placeholder(self, args, arg)` to name it (VAF's `store_credential` names it
-`VAF_SECRET_<NAME>`). What already left the machine stays where it went: the turn at
-the model provider, a message on a platform that cannot delete it. A loop of your
-own around CoreAgent gets the masking and the save-time scrub, and calls
-`forget_secrets.forget(...)` itself for its own history.
+login as an argument declares it: `secret_args = ("password",)`. The value of that
+argument is then `[redacted]` in the tool-use log, the event stream and the
+confirmation dialog, and the funnel's own refusals and corrections do not repeat it;
+an argument NAMED like a credential (`password`, `api_key`, `FTP_PASS`) is masked
+even undeclared, and so is a declared one under a synonym from `input_aliases`.
+Everything else the tool receives is shown, long values shortened (only a parameter
+called `tool_uses` is read as a list of tool calls, each masked by the tool it
+names). This goes by names, whether the arguments arrive as an object, as its JSON
+text or as (name, value) pairs. Text under `args` or `parameters` that is no JSON
+loses only the first word after `"password": "`, because what follows may be a
+command. It does not look into the text of any other argument: a password inside a
+message body or a JSON string is shown as it is, except in the dialog, where known
+forms (`Bearer ...`, `--password ...`, `sk-...`) are hidden too. And what your tool
+answers is its own to keep clean. After a call that did not fail the full agent
+forgets the value everywhere it keeps the chat: its history, the saved chat, the
+stored intent, the context archives, the channel store, the recent debug logs and
+whatever a lane registered through `vaf.core.forget_secrets.add_listener`. Nothing
+is deleted - the value is replaced by `[<secret_placeholder()>]` inside the
+messages, so every tool call keeps its result and the provider's history contract
+holds. Override `secret_placeholder(self, args, arg)` to name it (VAF's
+`store_credential` names it `VAF_SECRET_<NAME>`). What already left the machine
+stays where it went: the turn at the model provider, a message on a platform that
+cannot delete it. A loop of your own around CoreAgent gets the masking and the
+save-time scrub, and calls `forget_secrets.forget(...)` itself for its own history.
 
 **How long one call may take.** The funnel waits `tool_timeout_seconds` (120 s)
 for a call and then stops waiting. A tool whose calls legitimately take longer -

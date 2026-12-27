@@ -14,6 +14,8 @@ The prefix ``Error: Unknown tool`` is contract (the event ``ok`` flag and
 tests/test_dispatch_event_baseline.py pin it); what these tests pin is the correction that
 follows it, shape by shape, and that the hint can never take the refusal down with it.
 """
+import pytest
+
 from vaf.core.tool_dispatch import ToolCaller, unknown_tool_hint
 from vaf.tools.base import BaseTool
 
@@ -76,6 +78,44 @@ def test_a_parameter_called_as_a_tool_is_redirected_to_the_exact_call():
 def test_a_call_with_several_arguments_gets_a_placeholder_not_a_guess():
     result = _caller(_registry(_wm())).execute("mark_task_done", {"index": 0, "note": "x"})
     assert "update_working_memory(mark_task_done=...)" in result
+
+
+@pytest.mark.parametrize("name, args", [
+    ("phrase", {"value": "S3cr"}),              # the parameter the owner declares
+    ("phrase", [["value", "S3cr"]]),
+    ("label", {"password": "S3cr"}),            # the name the value came under
+    ("api_key", {"value": "S3cr"}),             # the parameter's own name
+    ("label", {"value": {"token": "S3cr"}}),    # inside the value
+    ("label", {"value": "Authorization: Bearer S3crS3crS3cr"}),
+])
+def test_the_corrected_call_never_repeats_a_credential(name, args):
+    """The answer is stored in the chat and goes out in `tool_end`, while `tool_start` hides
+    the same value. MUTATION: put any value into the correction - red."""
+    owner = _tool("store_credential", {"phrase": {"type": "string"},
+                                       "label": {"type": "string"},
+                                       "api_key": {"type": "string"}})
+    owner.secret_args = ("phrase",)
+    events = []
+    result = _caller(_registry(owner), events).execute(name, args)
+    assert f"call store_credential({name}=...) instead" in result
+    assert "S3cr" not in result
+    assert events[-1]["type"] == "tool_end" and "S3cr" not in repr(events[-1])
+
+
+@pytest.mark.parametrize("as_pairs", [False, True], ids=["object", "pairs"])
+def test_the_corrected_call_knows_the_secrets_of_a_tool_inside_the_value(as_pairs):
+    """A step names a tool that declares a secret of its own. MUTATION: mask without the
+    registry - red."""
+    login = _tool("zz_login", {"login": {"type": "string"}})
+    login.secret_args = ("login",)
+    registry = _registry(_tool("run_step", {"step": {"type": "object"}}), login)
+    step = {"name": "zz_login", "args": {"login": "S3cr"}}
+    events = []
+    result = _caller(registry, events).execute(
+        "step", [["value", step]] if as_pairs else {"value": step})
+    assert "call run_step(step=...) instead" in result and "S3cr" not in repr((result, events))
+    step["args"] = {"host": "h"}
+    assert '"host": "h"' in _caller(registry).execute("step", {"value": step})
 
 
 def test_a_string_value_is_quoted_in_the_corrected_call():

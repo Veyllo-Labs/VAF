@@ -240,10 +240,13 @@ def _wait_seconds(timeout) -> Optional[float]:
 
 
 def _wait(session_id: str, gate: Dict, should_cancel, timeout: float) -> str:
-    """Wait on THIS question; whatever ends the wait, the question is closed (`_close`)."""
+    """Wait on THIS question; whatever ends the wait, the question is closed (`_close`). A
+    timeout that is no finite number waits for nobody: an answer already given counts,
+    otherwise it is "cancel"."""
     try:
-        deadline = time.monotonic() + max(1.0, float(timeout))
-        while not gate["event"].wait(timeout=0.5):
+        seconds = _wait_seconds(timeout)
+        deadline = time.monotonic() + (seconds or 0.0)
+        while seconds is not None and not gate["event"].wait(timeout=0.5):
             try:
                 cancel = bool(should_cancel()) if should_cancel is not None else False
             except Exception:

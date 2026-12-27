@@ -108,7 +108,8 @@ modules does not churn it:
   the TypeScript (the registry says why); a removed or changed one is a break like above.
 
 The drift text starts with BREAKING: when something leaves the wire: an HTTP operation, a
-schema, a field of a schema, a parameter of an operation, a socket path, a dispatched client type, a type the server sent before and sends no
+schema, a field of a schema, a parameter of an operation, a socket path, a dispatched client
+type, a type the server sent before and sends no
 more (handled_by_the_web_ui minus handled_without_a_sender, and of those only the registered
 ones once the snapshot carries the registry's types, plus sent_without_a_handler), a registered
 server type, an error code, a declared payload field, a declared nested field (a shape's field,
@@ -1096,6 +1097,7 @@ def _schema_fields(schema: Any) -> Set[str]:
 
 
 def _parameters(op: Dict[str, Any]) -> Set[str]:
+    """An operation's own parameters. FastAPI writes all of them there, none on the path item."""
     return {f"{p['name']} ({p.get('in')})" for p in op.get("parameters") or []
             if isinstance(p, dict) and "name" in p}
 
@@ -1129,7 +1131,8 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
         for key in sorted(set(old_schemas) & set(new_schemas)):
             if old_schemas[key] != new_schemas[key]:
                 lines.append(f"  changed schema {key}")
-                for item in sorted(_schema_fields(old_schemas[key]) - _schema_fields(new_schemas[key])):
+                gone = _schema_fields(old_schemas[key]) - _schema_fields(new_schemas[key])
+                for item in sorted(gone):
                     lines.append(f"  schema {key}: removed field {item}")
                     breaking = True
         old_level, new_level = _path_level(old), _path_level(new)

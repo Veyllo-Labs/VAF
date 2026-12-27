@@ -264,7 +264,7 @@ def _overrides(tool: Any, method: str) -> bool:
 
 
 def repair_arguments(tool: Any, args: dict, *, tool_name: str,
-                     model_name: str | None = None) -> tuple[dict, list]:
+                     model_name: str | None = None, tools: Any = None) -> tuple[dict, list]:
     """Validate the model's arguments against the tool's schema and repair weak shapes.
 
     Handles the mistakes small models make with tool schemas - a bare string where an array
@@ -278,14 +278,17 @@ def repair_arguments(tool: Any, args: dict, *, tool_name: str,
     repair pass must not become a broken dispatcher.
 
     Returns ``(args, errors)``; a non-empty ``errors`` means the arguments still violate the
-    schema.
+    schema. No error repeats a credential, one of a tool in ``tools`` (the registry) that a
+    value names included.
     """
     errors: list = []
     try:
+        from vaf.core.arg_preview import secret_names
         from vaf.core.tool_input_repair import repair_tool_input
         args, applied, errors = repair_tool_input(
             getattr(tool, "parameters", None), args,
             getattr(tool, "input_aliases", None),
+            secret=secret_names(tool), tools=tools,
         )
         if applied:
             try:
@@ -1578,13 +1581,21 @@ def resolve_agent_display_name(username) -> str:
     return str(fn(str(username)) or "").strip()
 
 
-def _sole_value(args) -> str | None:
-    """The one argument value as JSON text when the call carried exactly one, else None."""
+def _sole_value(args, parameter: str, owner, tools) -> str | None:
+    """The one argument value as JSON text when the call carried exactly one, else None. Also
+    None when the value is a credential or holds one, by the name it came under, by the
+    ``parameter`` of the ``owner`` tool it would go to, or by a tool in ``tools`` it names: the
+    answer it is meant for is stored and shown."""
     if not isinstance(args, dict) or len(args) != 1:
         return None
-    (value,) = args.values()
     try:
-        return json.dumps(make_json_serializable(value), ensure_ascii=False)
+        from vaf.core.arg_preview import mask_secret_args, redact, secret_names
+        ((key, value),) = make_json_serializable(args).items()
+        for call in ({key: value}, {parameter: value}):
+            if mask_secret_args(call, secret_names(owner), tools=tools) != call:
+                return None
+        text = json.dumps(value, ensure_ascii=False)
+        return None if redact(text)[1] else text
     except Exception:
         return None
 
@@ -1600,8 +1611,8 @@ def unknown_tool_hint(name, tools, args=None, *, limit: int = 3) -> str:
     mistake get three answers, tried in this order:
 
     1. the name is a parameter of a registered tool - name the owner and spell out the
-       exact call, with the value the model already passed when it passed exactly one
-       (``call update_working_memory(mark_task_done=0) instead``); several owners are
+       exact call, with the value the model already passed when it passed exactly one that is
+       no credential (``call update_working_memory(mark_task_done=0) instead``); several owners are
        listed, capped at ``limit``;
     2. the name is a near miss of a tool name (case-insensitive) - the closest names, each
        rendered with the same call signature ``search_tools`` gives a discovered tool;
@@ -1641,7 +1652,7 @@ def _unknown_tool_correction(name, tools, args=None, *, limit: int = 3, keep=Non
         if owners:
             owners.sort()
             if len(owners) == 1:
-                value = _sole_value(args)
+                value = _sole_value(args, wanted, tools[owners[0]], tools)
                 return (f"'{wanted}' is a parameter of {owners[0]}, not a tool: call "
                         f"{owners[0]}({wanted}={value if value is not None else '...'}) instead.",
                         (owners[0],))
@@ -1965,11 +1976,11 @@ class ToolCaller:
         confirmed = verdict.decision == "allow"
         if needs_gate and self.gate_enabled:
             # The dialog shows what will run, never a credential the tool declared.
-            from vaf.core.arg_preview import mask_secret_args
+            from vaf.core.arg_preview import mask_secret_args, secret_names
             from vaf.core.work_folder import current_work_folder
             refusal = resolve_confirmation_gate(
                 name, reason=(ask_reason if forced_ask else decision.reason),
-                args=mask_secret_args(args, getattr(tool, "secret_args", ()), tools=self.tools),
+                args=mask_secret_args(args, secret_names(tool), tools=self.tools),
                 ignore_standing_grants=fresh,
                 offer_standing=not fresh,
                 trust_folder=bool(getattr(tool, "trusted_dir_grants", True)),
@@ -2150,9 +2161,9 @@ class ToolCaller:
         """Argument preview for the event stream - heavy fields stripped, Paths stringified,
         credentials masked (the tool's declared secret_args and any key named like one, and
         in a nested tool call those of the tool it names)."""
-        from vaf.core.arg_preview import mask_secret_args
+        from vaf.core.arg_preview import mask_secret_args, secret_names
         serializable = mask_secret_args(make_json_serializable(args) if args else {},
-                                        getattr((self.tools or {}).get(name), "secret_args", ()),
+                                        secret_names((self.tools or {}).get(name)),
                                         tools=self.tools)
         try:
             from vaf.core.subagent_debug import sanitize_args
@@ -2179,7 +2190,7 @@ class ToolCaller:
             return f"{refusal}. {hint}" if hint else refusal
         tool_args = dict(args) if args else {}
         tool_args, errors = repair_arguments(tool, tool_args, tool_name=name,
-                                             model_name=self.model_name)
+                                             model_name=self.model_name, tools=self.tools)
         # The repair parses a string field holding a JSON array (and wraps strings and
         # items), so a call one level deep can come out of it thousands of levels deep:
         # measured through `edit_file.edits` and `update_working_memory.tasks`. What the

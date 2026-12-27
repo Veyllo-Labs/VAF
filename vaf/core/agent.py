@@ -13566,9 +13566,9 @@ class Agent:
                         # timeline event along with it.
                         # Credentials masked: the timeline is hash-chained and cannot be
                         # cleaned afterwards (BaseTool.secret_args, arg_preview).
-                        from vaf.core.arg_preview import mask_secret_args
+                        from vaf.core.arg_preview import mask_secret_args, secret_names
                         _args_preview = json.dumps(make_json_serializable(mask_secret_args(
-                            arguments, getattr(self.tools.get(function_name), "secret_args", ()),
+                            arguments, secret_names(self.tools.get(function_name)),
                             tools=self.tools)),
                             ensure_ascii=False) if arguments else ""
                         log_timeline_event('tool_start', tool=function_name, call_id=_tl_call_id,
@@ -13594,11 +13594,12 @@ class Agent:
                                 _tool_session = get_current_session_id()
                             # Credentials masked, those of a wrapped call included: the
                             # browser and every listener may keep these arguments.
-                            from vaf.core.arg_preview import mask_secret_args as _mask_args
+                            from vaf.core.arg_preview import (mask_secret_args as _mask_args,
+                                                              secret_names as _secret_names)
                             agent_events.publish(self, "tool_update", {
                                 "subType": "start", "toolId": tc['id'], "name": function_name,
                                 "data": json.dumps(_mask_args(
-                                    arguments, getattr(self.tools.get(function_name), "secret_args", ()),
+                                    arguments, _secret_names(self.tools.get(function_name)),
                                     tools=self.tools)),
                             }, session_id=_tool_session, tool_call_id=tc.get('id'))
                         else:
@@ -14933,15 +14934,24 @@ class Agent:
         call keeps them: the value would otherwise be gone before it was stored anywhere.
         Never raises - a turn is not lost to its own cleanup."""
         try:
+            from vaf.core.arg_preview import secret_names
             tool = (self.tools or {}).get(name)
-            declared = tuple(getattr(tool, "secret_args", ()) or ())
+            declared = secret_names(tool)          # a synonym of the argument included
             if not declared or not isinstance(args, dict):
                 return
             from vaf.core.context import tool_result_is_error
             if tool_result_is_error(str(result or "")):
                 return
-            env = {tool.secret_placeholder(args, arg): args[arg] for arg in declared
-                   if isinstance(args.get(arg), str) and args.get(arg)}
+            env = {}
+            for given, arg in declared.items():
+                value = args.get(given)
+                if isinstance(value, str) and value and value not in env.values():
+                    # Two values may share a placeholder (an argument and its synonym, or two
+                    # arguments of a tool with the default one); each is forgotten.
+                    slot = tool.secret_placeholder(args, arg)
+                    while slot in env:
+                        slot += "_2"
+                    env[slot] = value
             if not env:
                 return
             from vaf.core import forget_secrets

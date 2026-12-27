@@ -155,6 +155,43 @@ def test_a_stored_credential_leaves_the_history_and_the_chat_stays_valid(agent):
         "the call keeps its answer"
 
 
+def test_a_credential_given_under_a_synonym_is_hidden_and_forgotten(agent, monkeypatch):
+    """The call uses a name from `input_aliases`: the tool card, the timeline and every event
+    hide it, and after the call it is gone from the history. The person did not type the value,
+    so nothing else hides it. MUTATIONS: read `secret_args` alone for the card, for the timeline
+    or for the forgetting - each red."""
+    import vaf.core.agent as agent_module
+    timeline = []
+    monkeypatch.setattr(agent_module, "log_timeline_event",
+                        lambda kind, **fields: timeline.append((kind, fields)))
+    monkeypatch.setattr(agent.tools["store_credential"], "input_aliases", {"secret": ["value"]},
+                        raising=False)
+    heard = _hear_everything(agent, monkeypatch)
+    model, value = _Model(), "Kiesel#Wolke4"
+    model.args = {"name": "FTP_PASS", "value": value}
+    _turn(agent, model, text="Speicher die Zugaenge bitte")
+    assert us.env_for("$VAF_SECRET_FTP_PASS", username="admin") == {"VAF_SECRET_FTP_PASS": value}
+    cards = [b for _, kind, b in heard if kind == "tool_update"]
+    assert cards and any("[redacted]" in b for b in cards), "the setup is real: the tool ran"
+    assert value not in _blob(heard)
+    starts = [f for kind, f in timeline if kind == "tool_start"]
+    assert starts and "[redacted]" in starts[0]["args"] and value not in _blob(timeline)
+    assert value not in _blob(agent.history) and "[VAF_SECRET_FTP_PASS]" in _blob(agent.history)
+
+
+def test_two_credentials_with_one_placeholder_are_both_forgotten(agent):
+    """An argument beside its own synonym. MUTATION: let the second value replace the first
+    under the same placeholder - red."""
+    tool = agent.tools["store_credential"]
+    tool.input_aliases = {"secret": ["value"]}
+    model, first, second = _Model(), "Kiesel#Wolke4", "Birke#Regen5"
+    model.args = {"name": "FTP_PASS", "secret": first, "value": second}
+    _turn(agent, model, text="Speicher die Zugaenge bitte")
+    history = _blob(agent.history)
+    assert first not in history and second not in history
+    assert "[VAF_SECRET_FTP_PASS]" in history and "[VAF_SECRET_FTP_PASS_2]" in history
+
+
 def test_a_failed_store_forgets_nothing(agent):
     _turn(agent, _Model(name="123"))
     assert VALUE in _blob(agent.history), "the value must stay until it is stored somewhere"

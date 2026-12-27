@@ -1071,9 +1071,12 @@ For applications built on VAF's library:
 - **On a Mac the protection of folders also recognises them under their other names,** in the file
   tools, for project folders and in the check of commands that delete folders. Blocked file names
   are recognised in any letter case on macOS and Windows.
-- **Passwords and keys passed to a tool are hidden as `[redacted]` in every form a call can
-  take,** in the confirmation, the tool card and the logs, also when code in the sandbox or an
-  application of your own makes the call.
+- **Passwords and keys passed to a tool are hidden as `[redacted]` in more cases,** in the
+  confirmation, the tool card and the logs, also when code in the sandbox or an application of
+  your own makes the call. The error for a call VAF could not run no longer repeats them.
+  Everything else the tool receives is shown in the confirmation, long values shortened. In
+  plain text such as a command line, the word that follows a name like `password` is hidden, and
+  the rest of the line stays.
 
 ## [0.1.0a38] - 2026-12-03
 

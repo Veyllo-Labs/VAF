@@ -631,6 +631,18 @@ def test_an_interrupted_wait_closes_its_question(world):
     assert _next_question_is_asked(world) == "allow_once"
 
 
+def test_a_wait_on_an_open_question_with_no_real_timeout_closes_it(world):
+    """`wait_gate` raised OverflowError for such a value. An answer already given still counts.
+    MUTATION: `float(timeout)` in `_wait` again - red."""
+    for bad in (10 ** 1000, "soon"):
+        gid = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+        assert world.store.wait_gate(SESSION, gid, timeout=bad) == "cancel"
+        assert world.store.pending_confirmation(SESSION) is None
+        gid = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+        assert world.store.answer_confirmation(SESSION, "allow_once", gate_id=gid) is True
+        assert world.store.wait_gate(SESSION, gid, timeout=bad) == "allow_once"
+
+
 def test_a_refused_second_question_is_said_in_the_log(world, caplog):
     """The person sees nothing of it and the model reads an ordinary cancel, so the log is the
     one place that names the cause: the tool and the chat, never the reason or the arguments.

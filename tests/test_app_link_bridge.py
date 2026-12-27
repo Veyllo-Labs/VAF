@@ -188,6 +188,19 @@ def test_remove_closes_session(app_link_home):
     assert pipe2.session.closed
 
 
+def test_remove_hooks_takes_a_hook_out_of_both_lists():
+    """A stopped relay connector must hear of neither. MUTATION: drop either `remove` - red."""
+    heard = []
+    bridge.add_offline_hook(heard.append)
+    bridge.add_online_hook(heard.append)
+    try:
+        assert heard.append in bridge._offline_hooks and heard.append in bridge._online_hooks
+    finally:
+        bridge.remove_hooks(heard.append)
+    assert heard.append not in bridge._offline_hooks
+    assert heard.append not in bridge._online_hooks
+
+
 def test_send_to_user_app_branch(app_link_home, monkeypatch):
     from vaf.auth import user_workspace
     from vaf.core import messaging_connections as mc

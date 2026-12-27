@@ -34,6 +34,10 @@ MISSING_REQUIRED = "missing required"
 # carries its own closing instruction (the workflow planner) cuts the line here.
 RETRY_SAME_CALL = "Retry the SAME call"
 
+# The rules whose message names arguments and never quotes a value, so it is kept as it is also
+# when one of the arguments beside them is a credential: the model needs the name to repair.
+_NAMES_ONLY = frozenset({"additionalProperties", "unevaluatedProperties", "dependentRequired"})
+
 
 def _type_set(prop: dict) -> set:
     t = prop.get("type")
@@ -49,8 +53,36 @@ def _looks_like_json_array(s: str) -> bool:
     return s.startswith("[") and s.endswith("]")
 
 
-def _localize(err) -> str:
-    """Turn a jsonschema ValidationError into a short, model-readable line."""
+def _masked_arguments(args: dict, secret: Any, tools: Any) -> Any:
+    """The arguments as the event and the dialog show them, or None when they nest too deep to
+    be walked (the repair parses text). Raising would drop the schema errors, and the call would
+    run."""
+    from vaf.core.arg_preview import mask_secret_args
+    try:
+        return mask_secret_args(args, secret, tools=tools)
+    except Exception:
+        return None
+
+
+def _holds_a_secret(err, masked: Any) -> bool:
+    """Whether the value ``err`` is about is a credential or holds one: read in the ``masked``
+    arguments at the path of the error, so everything around the value counts."""
+    from vaf.core.arg_preview import REDACTED
+    if masked is None:
+        return True
+    try:
+        for part in err.absolute_path:
+            if masked == REDACTED:              # hidden with everything in it
+                return True
+            masked = masked[part]
+        return masked != err.instance and REDACTED in repr(masked)
+    except Exception:
+        return True
+
+
+def _localize(err, masked: Any) -> str:
+    """Turn a jsonschema ValidationError into a short, model-readable line. The line is stored
+    and shown like any tool answer, so it never repeats a credential."""
     if err.validator == "required":
         # err.message reads e.g. "'body' is a required property" - too thin for a
         # weak model, which then re-sends the SAME incomplete call. Name each missing
@@ -77,16 +109,26 @@ def _localize(err) -> str:
         expected = err.schema.get("type") if isinstance(err.schema, dict) else None
         if expected:
             return f"field '{path}' expects {expected}, got {type(err.instance).__name__}"
-    return f"field '{path}': {err.message}" if path else err.message
+    message = err.message
+    if err.validator not in _NAMES_ONLY and _holds_a_secret(err, masked):
+        # jsonschema words its message around the value, in a form of its own per rule.
+        rule = err.validator_value
+        limit = f" {rule!r}" if isinstance(rule, (str, int, float)) else ""
+        message = f"the value ([redacted]) does not satisfy {err.validator}{limit}"
+    return f"field '{path}': {message}" if path else message
 
 
-def repair_tool_input(schema: Any, args: Any, aliases: Any = None):
+def repair_tool_input(schema: Any, args: Any, aliases: Any = None, *, secret: Any = (),
+                      tools: Any = None):
     """Validate ``args`` against ``schema``; repair common weak-model shape errors.
 
     ``aliases`` (optional) maps a canonical property name to a list of synonym
     keys the model might use instead (a tool's ``input_aliases``); R0 remaps a
     present synonym to the canonical name before validation. Kept out of the
     schema so it never reaches a model-facing tool definition.
+    ``secret`` (optional) names the arguments whose value no error line may repeat (a
+    tool's `arg_preview.secret_names`); a credential-like name counts without it.
+    ``tools`` (optional, name -> tool) adds the secrets of a tool that a value names.
 
     Returns ``(repaired_args, applied, errors)``:
 
@@ -205,5 +247,7 @@ def repair_tool_input(schema: Any, args: Any, aliases: Any = None):
                     {req[0]: v} if isinstance(v, str) and v.strip() else v for v in val[start:]]
                 applied.append(f"{key}: bare-string-item-wrap")
 
-    errors = [_localize(e) for e in Draft202012Validator(schema).iter_errors(repaired)]
+    remaining = list(Draft202012Validator(schema).iter_errors(repaired))
+    masked = _masked_arguments(repaired, secret, tools) if remaining else None
+    errors = [_localize(e, masked) for e in remaining]
     return repaired, applied, errors

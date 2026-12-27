@@ -237,6 +237,34 @@ def test_on_new_mail_registers_an_observer_once_per_process(monkeypatch):
     assert calls == [("scope-a", "a@x", {"new": 1})]
 
 
+def test_a_sync_that_brought_mail_tells_the_observers(monkeypatch):
+    """The front office answers inbound mail from this call. MUTATION: drop the `tell` in
+    `_sync_one` - red; tell without new mail - red."""
+    from types import SimpleNamespace
+
+    import vaf.mail.imap_client as imap_client
+    import vaf.mail.service as service
+    import vaf.mail.sync as mail_sync
+    from vaf.core.listeners import Listeners
+
+    stats, told = {}, []
+    monkeypatch.setattr(mail_sup, "_new_mail_observers", Listeners())
+    mail_sup.on_new_mail(lambda *args: told.append(args))
+    monkeypatch.setattr(imap_client, "build_imap_client", lambda *a: object())
+    monkeypatch.setattr(imap_client, "_safe_logout", lambda client: None)
+    monkeypatch.setattr(service, "MailService", lambda scope: SimpleNamespace(
+        store=object(), settle_verification=lambda acc, cred: None))
+    monkeypatch.setattr(mail_sync, "ImapSyncEngine", lambda *a, **kw: SimpleNamespace(
+        account_pk=1, sync_account=lambda: stats))
+    account = {"account_id": "a@x", "provider": "imap"}
+
+    stats.update({"INBOX": {"new": 0}})
+    assert mail_sup._sync_one("scope-a", "alice", account)["ok"] is True and told == []
+    stats.update({"INBOX": {"new": 2}, "Work": {"new": 1}})
+    assert mail_sup._sync_one("scope-a", "alice", account)["ok"] is True
+    assert told == [("scope-a", "a@x", {"new": 3, "folders": stats})]
+
+
 def test_web_server_starts_both_supervisors_through_the_guard():
     src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "asyncio.create_task(MailSyncSupervisor().run())" not in src, "the bare start ran twice under TLS"

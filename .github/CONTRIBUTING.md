@@ -250,9 +250,8 @@ remove or change a route, a request or response model or a message type on purpo
    sends, an error code, a declared payload field, a declared nested field or shape nesting, a
    nested field whose container changed, a routing key, a removed or changed value type of a
    declared field, or a field of a nested object that may now be missing, and when the protocol
-   version changed), a 12-character
-   digest and the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of
-   each change.
+   version changed), a 12-character digest and the marker to add. Review
+   `git diff tests/fixtures/wire_contract/` for the details of each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Breaking changes`
    and says who is affected and what to do.

@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Iterator
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 # Bidi controls, zero-width characters and invisible separators: the set is
 # shared with the skill scanner (vaf/skills/scanner.py), which flags the same
@@ -167,26 +168,49 @@ def neutralize(text: str) -> Tuple[str, int]:
 _SECRET_KEY = re.compile(r"^" + _SECRET_NAME + r"$", re.IGNORECASE)
 
 
+def secret_names(tool: Any) -> Dict[str, str]:
+    """The names under which a call of ``tool`` may carry a credential, each with the declared
+    argument it stands for: the arguments in ``secret_args``, and every synonym the tool accepts
+    for one of them (``input_aliases``), which the schema repair renames only once the call is
+    under way."""
+    out = {name: name for name in getattr(tool, "secret_args", ()) or ()}
+    aliases = getattr(tool, "input_aliases", None)
+    for name in list(out) if isinstance(aliases, dict) else ():
+        synonyms = aliases.get(name)
+        if isinstance(synonyms, (list, tuple)):       # what the repair reads, nothing else
+            for alias in synonyms:
+                out.setdefault(alias, name)
+    return out
 
-def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = (), *,
+
+def mask_secret_args(args: Any, declared: Iterable[str] = (), *,
                      tools: Any = None) -> Any:
     """A copy of a tool's arguments with every credential replaced by [redacted]: the
-    arguments the tool DECLARES as secret (BaseTool.secret_args) and any key whose name says
-    it is one (password, token, api_key, FTP_PASS, ...). For everything that records or shows
-    a call - the tool-use log, the timeline, the event stream, the confirmation dialog.
+    arguments the tool DECLARES as secret (``declared``, from `secret_names`) and any key whose
+    name says it is one (password, token, api_key, FTP_PASS, ...). For everything that records
+    or shows a call - the tool-use log, the timeline, the event stream, the confirmation dialog.
+    Everything else the tool receives is shown as it is.
 
-    Lists are masked item by item, and a tool call nested in the arguments (an object with
-    its arguments in ``parameters`` or ``args``, as an object or as its JSON text: what
-    ``multi_tool_use.parallel`` carries) is masked by the same rule, with the own
-    ``secret_args`` of the tool it names when ``tools`` (the registry, name -> tool) is given.
-    The name is read by ``tool_dispatch.read_wrapped_call``, the reading the wrapper runs the
-    call by, so every spelling it accepts is covered; an item whose name names no known tool
-    still has its arguments decoded and masked by the name rule. The outer tool's
-    declaration says nothing about the calls it wraps, so the wrapper's arguments used to
-    reach every observer in clear.
+    Lists are masked item by item, and what stands under ``parameters`` or ``args`` is read as an
+    object, as its JSON text or as a list of (name, value) pairs. Whose secrets hide there
+    depends on where it stands:
+
+    - THE CALLS A WRAPPER CARRIES are the items of the arguments' own ``tool_uses`` list (what
+      ``multi_tool_use.parallel`` runs). Each is masked by the secrets of the tool it names in
+      ``tools`` (the registry, name -> tool) on top of the name rule, and what cannot be masked
+      name by name is hidden whole. The name is read by ``tool_dispatch.read_wrapped_call``, the
+      reading the wrapper runs the call by, so every spelling it accepts is covered.
+    - The arguments themselves are never a call: a tool may have parameters called ``name`` and
+      ``args``, and only the name rule applies to them.
+    - Any other object that names a tool beside its ``args`` (a step of a workflow being built)
+      is masked by that tool's secrets name by name, and never hidden whole.
+
+    NAMED BOUNDARIES: in such an object a value under the very name of a secret of the tool it
+    names is hidden whether or not the receiver treats it as a call, and a tool with a parameter
+    of its own called ``tool_uses`` is read as a wrapper.
 
     Arguments given as a list of (name, value) pairs are masked as the dict the tool gets
-    (``tool_dispatch.arguments_as_dict``). In a nested call the pairs stay pairs and only the
+    (``tool_dispatch.arguments_as_dict``). Under ``args`` the pairs stay pairs and only the
     values are masked: `args` is an ordinary parameter name too, and a command line shown as
     an object would not be what runs. Pairs INSIDE an argument value (``{"rows": [["passed",
     12]]}``) are data and stay as they are: nothing reads them as names, and the name rule
@@ -194,24 +218,38 @@ def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = (), *,
 
     Anything that is neither a dict nor a list (a tuple counts as one) comes back unchanged."""
     if isinstance(args, (list, tuple)) and args:
-        from vaf.core.tool_dispatch import arguments_as_dict
-        read = arguments_as_dict(args)
+        read = _pairs_as_dict(args)
         args = args if read is None else read
-    return _masked(args, frozenset(declared or ()), tools)
+    declared = frozenset(declared or ())
+    uses = args.get("tool_uses") if isinstance(args, dict) else None
+    if not isinstance(uses, (list, tuple)) or "tool_uses" in declared:
+        return _masked(args, declared, tools, named=frozenset())
+    out = _masked({**args, "tool_uses": None}, declared, tools, named=frozenset())
+    out["tool_uses"] = [_masked(item, frozenset(), tools, is_call=True) for item in uses]
+    return out
 
 
-def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
+def _masked(value: Any, declared: frozenset, tools: Any, *,
+            named: frozenset | None = None, is_call: bool = False) -> Any:
+    """``named``: the secrets of the tool whose arguments stand under ``args``; read from the
+    object itself when not given. ``is_call``: a wrapper runs ``value`` as a call."""
     if isinstance(value, (list, tuple)):
         return [_masked(item, frozenset(), tools) for item in value]
     if not isinstance(value, dict):
         return value
-    inner = _nested_call_secrets(value, tools)
+    from vaf.core.tool_dispatch import WRAPPED_CALL_ARGS_KEYS
     out: Dict[str, Any] = {}
     for key, item in value.items():
         if item not in (None, "") and (key in declared or _SECRET_KEY.match(str(key))):
             out[key] = REDACTED
-        elif inner is not None and key in _wrapped_args_keys():
-            out[key] = _masked_call_args(item, inner, tools)
+        elif key in WRAPPED_CALL_ARGS_KEYS:
+            if named is None:
+                named = _named_secrets(value, tools)
+            out[key] = _masked_call_args(item, named, tools, is_call)
+        elif isinstance(item, _Earlier):
+            if named is None:
+                named = _named_secrets(value, tools)
+            out[key] = [_masked(entry, declared, tools, named=named) for entry in item]
         elif isinstance(item, (dict, list, tuple)):
             out[key] = _masked(item, frozenset(), tools)
         else:
@@ -219,74 +257,179 @@ def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
     return out
 
 
-def _wrapped_args_keys() -> tuple:
-    from vaf.core.tool_dispatch import WRAPPED_CALL_ARGS_KEYS
-    return WRAPPED_CALL_ARGS_KEYS
-
-
-def _nested_call_secrets(value: dict, tools: Any) -> frozenset | None:
-    """The declared secrets of the tool a nested call names, or None when ``value`` carries no
-    call arguments. Fails closed: an item whose name is missing, empty or names no known tool
-    is still a call, masked by the name rule (an empty set here)."""
-    if not any(k in value for k in _wrapped_args_keys()):
-        return None
+def _named_secrets(value: dict, tools: Any) -> frozenset:
+    """The secrets of the tool an object names, by the reading the wrapper runs a call by. Empty
+    for a name that is missing or names no known tool: the name rule still applies."""
     try:
         from vaf.core.tool_dispatch import read_wrapped_call
         _raw, name, _arguments = read_wrapped_call(value)
-        tool = (tools or {}).get(name) if name else None
-        return frozenset(getattr(tool, "secret_args", ()) or ())
+        return frozenset(secret_names((tools or {}).get(name)) if name else ())
     except Exception:
         return frozenset()
 
 
-def _masked_call_args(item: Any, declared: frozenset, tools: Any) -> Any:
-    """A nested call's arguments, masked with its own tool's declaration. Its JSON text is
-    masked as the object, or the list of pairs, it decodes to; text inside text is decoded
-    too, because the wrapper decodes once and the funnel once more. Arguments that make no
-    object (text that does not decode to one, or decodes deeper than any call may nest, or
-    another value) are replaced whole when the tool declares a secret, because the text
-    patterns know names like `password` and not the declared `login`; otherwise they keep
-    only what those patterns let through."""
-    from vaf.core.nesting import nesting_depth
-    from vaf.core.tool_dispatch import MAX_ARGUMENT_DEPTH, arguments_as_dict
-    value = item
+def _masked_call_args(item: Any, declared: frozenset, tools: Any, is_call: bool) -> Any:
+    """What stands under ``args`` or ``parameters``, masked by the name rule and ``declared``.
+
+    JSON text is masked as the object, or the list of pairs, it decodes to; text inside text is
+    decoded too, because the wrapper decodes once and the funnel once more. A text without a
+    credential comes back as it was written.
+
+    Text that makes no object, or nests too deep to be read, is shown as text without the values
+    of credential-like names (`_redact_fields`): the tool receives it, so the person has to see
+    it. NAMED BOUNDARY: in such a text an object or list under a credential-like name is shown,
+    and in text that is no JSON at all, what follows the first word of a value. The text patterns
+    are left to the dialog, which applies them to every argument alike.
+
+    Only the arguments of a call a wrapper runs (``is_call``) get the text patterns here as well,
+    and are replaced whole when its tool declares a secret: the patterns know names like
+    `password` and not the declared `login`."""
     if isinstance(item, str):
+        from vaf.core.nesting import nesting_depth
+        from vaf.core.tool_dispatch import MAX_ARGUMENT_DEPTH
+        repeated = []
+
+        def _object(pairs):
+            made = dict(pairs)
+            earlier = [{name: value} for name, value in pairs if made[name] is not value]
+            if earlier:
+                repeated.append(True)
+                if not is_call:
+                    # A wrapper runs the last value of a name; any other receiver gets the
+                    # text with all of them.
+                    label = "(repeated)"
+                    while label in made:
+                        label += "+"
+                    made[label] = _Earlier(earlier)
+            return made
+
+        value = item
         try:
             while isinstance(value, str):
-                value = json.loads(value.strip())
-            if nesting_depth(arguments_as_dict(value), MAX_ARGUMENT_DEPTH) > MAX_ARGUMENT_DEPTH:
-                value = None
-        except Exception:
-            value = None
+                value = json.loads(value.strip(), object_pairs_hook=_object)
+            read = value if isinstance(value, dict) else _pairs_as_dict(value)
+            # The masking stays inside this try: each text is held to the depth limit on its
+            # own, but a text in a text in a text adds up to more than the interpreter's stack.
+            if read is not None and nesting_depth(read, MAX_ARGUMENT_DEPTH) <= MAX_ARGUMENT_DEPTH:
+                shown = _masked_object(value, read, declared, tools, is_call)
+                return item if shown == value and not (is_call and repeated) else shown
+        except Exception:                                         # noqa: BLE001
+            pass
+        if is_call and declared:
+            return REDACTED
+        shown = _redact_fields(item)
+        return redact(shown)[0] if is_call else shown
+    read = item if isinstance(item, dict) else _pairs_as_dict(item)
+    if read is not None:
+        return _masked_object(item, read, declared, tools, is_call)
+    return REDACTED if is_call and declared else _masked(item, frozenset(), tools)
+
+
+class _Earlier(list):
+    """The values a JSON text gave a name before its last one, each as ``{name: value}``."""
+
+
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+_COLON = re.compile(r"\s*:\s*")
+_NUMBER_OR_BOOL = re.compile(r"-?[0-9][0-9.eE+-]*|true|false")
+# In text that is no JSON nobody can say where a quoted value ends, so one word is taken.
+_FIELD_WORD = re.compile(r'("' + _SECRET_NAME + r'\\*"\s*:\s*\\*")(?!\[redacted\])(?!\$)'
+                         r"""[^\s"'\\&;]+""", re.IGNORECASE)
+
+
+def _redact_fields(text: str) -> str:
+    """``text`` with the values of credential-like names hidden and nothing else changed.
+
+    JSON is read string by string, exactly and without recursion into its nesting: the string or
+    number that belongs to such a name is hidden, and a string that holds JSON itself is read the
+    same way and written back only when something in it was hidden. JSON too deep for the decoder
+    counts as JSON. In any other text only the one word after ``"name": "`` is hidden, because
+    what follows it is a command or a sentence as likely as the rest of a value.
+
+    Linear in the text for each layer of text inside text, and a layer costs its backslashes
+    twice over, so there are few."""
+    try:
+        json.loads(text.strip(), strict=False, parse_int=str)
+    except RecursionError:
+        pass
+    except ValueError:
+        return _FIELD_WORD.sub(r"\1" + REDACTED, text)
+    out, last, pos = [], 0, 0
+    while True:
+        found = _JSON_STRING.match(text, start) if (start := text.find('"', pos)) >= 0 else None
+        if found is None:
+            break
+        pos = found.end()
+        colon = _COLON.match(text, pos)
+        if colon:
+            pos = colon.end()
+            if not _SECRET_KEY.match(_decoded(found.group())):
+                continue
+            found = _JSON_STRING.match(text, pos) or _NUMBER_OR_BOOL.match(text, pos)
+            if found is None or found.group() == '""':
+                continue
+            pos = found.end()
+            shown = f'"{REDACTED}"' if found.group()[0] == '"' else REDACTED
+        else:
+            inner = _decoded(found.group())
+            if not inner.lstrip().startswith(("{", "[", '"')):
+                continue
+            masked = _redact_fields(inner)
+            if masked == inner:
+                continue
+            shown = json.dumps(masked, ensure_ascii=found.group().isascii())
+        out += [text[last:found.start()], shown]
+        last = found.end()
+    return "".join(out) + text[last:] if out else text
+
+
+def _decoded(string: str) -> str:
+    """A JSON string literal as the text it stands for."""
+    if "\\" not in string:
+        return string[1:-1]
+    try:
+        return json.loads(string, strict=False)
+    except ValueError:                      # only in text too deep to be checked as a whole
+        return string[1:-1]
+
+
+def _pairs_as_dict(value: Any) -> dict | None:
+    """The dict a list of (name, value) pairs makes, or None. A list that holds a one-shot
+    iterator is left alone: reading it here would take the values away from the tool."""
+    from vaf.core.tool_dispatch import arguments_as_dict
+    if not isinstance(value, (list, tuple)) or any(isinstance(e, Iterator) for e in value):
+        return None
+    return arguments_as_dict(value)
+
+
+def _masked_object(value: Any, read: dict, declared: frozenset, tools: Any, is_call: bool) -> Any:
     if isinstance(value, dict):
         return _masked(value, declared, tools)
-    if isinstance(value, (list, tuple)):
-        read = arguments_as_dict(value)
-        if read is not None:
-            return _masked_pairs(value, read, declared, tools)
-    if declared:
-        return REDACTED
-    return redact(item)[0] if isinstance(item, str) else _masked(item, frozenset(), tools)
+    return _masked_pairs(value, read, declared, tools, is_call)
 
 
-def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any) -> list:
+def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any, is_call: bool) -> list:
     """``pairs`` with every value masked that the dict they make (``read``) would mask, and
     nothing else changed: a pair a later one replaces is still shown, masked by its own name.
-    An element that is no list or tuple but makes a pair all the same (``dict()`` reads the two
-    keys of an object, or a two-character string, as name and value) keeps its form, or is
-    hidden whole when its name is a secret's."""
-    from vaf.core.tool_dispatch import read_wrapped_call
-    # A pair may itself carry a nested call's arguments; whose, the pair with its name says.
-    raw_name = read_wrapped_call(read)[0]
-    named = {"name": raw_name} if isinstance(raw_name, str) else {}
+
+    ``dict()`` also reads an object with two keys as a pair, the first key as the name and the
+    SECOND KEY as the value. So in a call a wrapper runs, an object is masked by its own keys,
+    and under a secret's name the second key is hidden as well, never what it holds. Any other
+    receiver gets the objects themselves, and their keys are shown."""
+    # A pair may itself carry the arguments of a tool; whose, the pair with its name says.
+    named = _named_secrets(read, tools)
     out = []
     for element in pairs:
         key, item = element
-        shown = _masked({**named, key: item}, declared, tools)[key]
+        shown = _masked({key: item}, declared, tools, named=named)[key]
         if isinstance(element, (list, tuple)):
             out.append([key, shown])
+        elif isinstance(element, dict):
+            own = _masked(element, declared, tools)
+            out.append({key: own[key], REDACTED: own[item]} if is_call and shown is REDACTED
+                       else own)
         else:
-            out.append(REDACTED if shown is REDACTED else _masked(element, frozenset(), tools))
+            out.append(REDACTED if shown is REDACTED else element)
     return out
 
 

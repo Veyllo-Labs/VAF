@@ -63,6 +63,75 @@ def test_missing_required_names_field_description_and_retry():
     assert "body" in e and "reply text" in e and "retry" in e and "required" in e
 
 
+def test_a_schema_error_never_repeats_a_credential():
+    """The line is the tool's answer: stored in the chat and sent to every observer. The
+    declared name, a credential-like one, a nested one, and an object that holds one.
+    MUTATIONS: use jsonschema's own message - red; ignore `secret` - red."""
+    schema = {"type": "object", "properties": {
+        "passphrase": {"type": "string", "minLength": 30},
+        "login": {"type": "string", "pattern": "^[a-z]+$"},
+        "auth": {"type": "object", "properties": {"api_key": {"enum": ["a"]}}},
+        "both": {"type": "object", "maxProperties": 1}}}
+    call = {"passphrase": "S3cr", "login": "S3cr", "auth": {"api_key": "S3cr"},
+            "both": {"token": "S3cr", "host": "h"}}
+    _out, _applied, errors = repair_tool_input(schema, call, secret=("login",))
+    assert "S3cr" not in repr(errors)
+    assert sorted(errors) == [
+        "field 'auth.api_key': the value ([redacted]) does not satisfy enum",
+        "field 'both': the value ([redacted]) does not satisfy maxProperties 1",
+        "field 'login': the value ([redacted]) does not satisfy pattern '^[a-z]+$'",
+        "field 'passphrase': the value ([redacted]) does not satisfy minLength 30"]
+
+
+def test_a_schema_error_inside_a_hidden_value_hides_it_too():
+    """The path goes on below what was masked whole. MUTATIONS: look into the placeholder - red;
+    show the value when the arguments could not be walked - red."""
+    from types import SimpleNamespace
+
+    from vaf.core.tool_input_repair import _holds_a_secret
+    schema = {"type": "object", "properties": {
+        "tokens": {"type": "array", "items": {"type": "string", "minLength": 30}}}}
+    _out, _applied, errors = repair_tool_input(schema, {"tokens": ["S3cr"]})
+    assert errors == ["field 'tokens.0': the value ([redacted]) does not satisfy minLength 30"]
+    assert _holds_a_secret(SimpleNamespace(absolute_path=(), instance={"a": 1}), None)
+
+
+def test_a_schema_error_reads_the_value_where_it_stands():
+    """The tool a step names stands beside the value the error is about, not inside it.
+    MUTATION: mask the value alone - red."""
+    from types import SimpleNamespace
+    schema = {"type": "object", "properties": {"steps": {"type": "array", "items": {
+        "type": "object", "properties": {"args": {"type": "object", "properties": {
+            "login": {"type": "string", "minLength": 30},
+            "host": {"type": "string", "minLength": 30}}}}}}}}
+    call = {"steps": [{"tool": "zz_login", "args": {"login": "S3cr", "host": "h"}}]}
+    _out, _applied, errors = repair_tool_input(
+        schema, call, tools={"zz_login": SimpleNamespace(secret_args=("login",))})
+    assert sorted(errors) == [
+        "field 'steps.0.args.host': 'h' is too short",
+        "field 'steps.0.args.login': the value ([redacted]) does not satisfy minLength 30"]
+
+
+def test_an_unexpected_argument_is_named_beside_a_credential():
+    """Those messages hold names only, and the model needs the name to repair the call.
+    MUTATION: word them like the others - red."""
+    schema = {"type": "object", "properties": {"token": {"type": "string"}},
+              "additionalProperties": False}
+    _out, _applied, errors = repair_tool_input(schema, {"token": "S3cr", "colour": "red"})
+    assert errors == ["Additional properties are not allowed ('colour' was unexpected)"]
+    schema = {"type": "object", "properties": {"token": {"type": "string"}},
+              "dependentRequired": {"token": ["host"]}}
+    _out, _applied, errors = repair_tool_input(schema, {"token": "S3cr"})
+    assert errors == ["'host' is a dependency of 'token'"]
+
+
+def test_an_ordinary_schema_error_still_names_the_value():
+    """MUTATION: hide every value - red."""
+    schema = {"type": "object", "properties": {"status": {"enum": ["pending", "done"]}}}
+    _out, _applied, errors = repair_tool_input(schema, {"status": "S0on"}, secret=("login",))
+    assert errors == ["field 'status': 'S0on' is not one of ['pending', 'done']"]
+
+
 def test_protected_content_field_never_coerced():
     sch = {
         "type": "object",

@@ -90,7 +90,8 @@ class BaseTool(ABC):
     failure_openers: tuple[str, ...] = ()
 
     # The arguments that carry a credential - a password, a token, a login. Declared, the
-    # value never reaches a log, the event stream or a confirmation dialog, and after a call
+    # value never reaches a log, the event stream or a confirmation dialog, also when the call
+    # uses one of the argument's `input_aliases`, and after a call
     # that did not fail it is forgotten everywhere VAF keeps the conversation: the agent's
     # history, the saved chat, the stored intent, the context archives, the channel store,
     # and whatever else registered for it (vaf/core/forget_secrets.py). Nothing is deleted

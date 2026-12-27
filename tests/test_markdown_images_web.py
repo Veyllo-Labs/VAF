@@ -563,6 +563,28 @@ def test_the_chat_uses_the_wrapper_and_the_moved_link_rule():
     assert 'href="/api/file?path=%2Fhome%2Fuser%2Fr.pdf"' in out[-1] and "data-icon" not in out[-1], out[-1]
 
 
+@pytest.mark.parametrize("dark", [False, True], ids=["bot", "user"])
+def test_a_wide_block_stays_inside_its_bubble(dark):
+    """A fence without a language kept its text on one line, and the bubble grew with it, across
+    the panel beside the chat. MUTATIONS: drop the `pre` or the `table` of ChatMarkdown.tsx; take
+    `min-w-0` or `break-words` from a bubble - red."""
+    text, code, table = _run([
+        ["chat", "```\none long line\n```", dark], ["chat", "```python\nx = 1\n```", dark],
+        ["chat", "| a |\n|---|\n| b |", dark]])
+    for html, wraps in ((text, True), (code, False)):
+        (box,) = re.findall(r'<pre class="([^"]*)"', html)
+        assert html.count("<pre") == 1, html
+        assert ("whitespace-pre-wrap" in box and "break-words" in box) is wraps, box
+        assert ("overflow-x-auto" in box) is not wraps, box
+    assert re.search(r'<div class="overflow-x-auto"><table', table), table
+    page = _source(PAGE)
+    bubbles = [line for line in page.splitlines() if "leading-relaxed" in line and "shadow-sm" in line
+               and "rounded-2xl" in line and re.search(r"px-[45] py-[23]", line)]
+    assert len(bubbles) == 4, bubbles
+    for line in bubbles:
+        assert "break-words" in line and re.search(r"min-w-0|max-w-full|max-w-\[95%\]", line), line
+
+
 # -- links in Markdown: every renderer of the wrapper ------------------------------------------
 
 RENDERERS = [("chat", False), ("chat", True), ("preview", None), ("markdown", None)]

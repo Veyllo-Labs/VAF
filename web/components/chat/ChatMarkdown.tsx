@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import { memo, type ComponentProps } from 'react';
+import { isValidElement, memo, type ComponentProps } from 'react';
 import { Markdown } from '@/components/Markdown';
 
 type Components = NonNullable<ComponentProps<typeof Markdown>['components']>;
@@ -32,15 +32,20 @@ const chatComponents = (dark: boolean): Components => {
         h4: ({ children: c }) => <h4 className="text-sm font-semibold mt-2 mb-0.5 first:mt-0">{c}</h4>,
         h5: ({ children: c }) => <h5 className="text-sm font-semibold mt-1 mb-0.5 first:mt-0">{c}</h5>,
         h6: ({ children: c }) => <h6 className="text-sm font-medium mt-1 first:mt-0">{c}</h6>,
-        code: ({ className, children: codeChildren }) => {
-            const isBlock = className?.includes('language-');
-            if (isBlock) {
-                const preClass = dark ? 'bg-gray-700 text-gray-200 rounded p-2 text-xs overflow-x-auto my-2' : 'bg-gray-100 text-gray-800 rounded p-2 text-xs overflow-x-auto my-2';
-                return <pre className={preClass}><code>{codeChildren}</code></pre>;
-            }
+        // A fence that names a language is code: its lines stay whole and the box scrolls. One that
+        // names none is mostly text to copy (a drafted message), often one long line: it wraps.
+        pre: ({ children: block }) => {
+            const named = isValidElement<{ className?: string }>(block) && !!block.props.className?.includes('language-');
+            const box = dark ? 'bg-gray-700 text-gray-200' : 'bg-gray-100 text-gray-800';
+            const lines = named ? 'overflow-x-auto' : 'whitespace-pre-wrap break-words';
+            return <pre className={`${box} ${lines} rounded p-2 text-xs my-2 [&>code]:bg-transparent [&>code]:p-0`}>{block}</pre>;
+        },
+        code: ({ children: codeChildren }) => {
             const codeClass = dark ? 'bg-gray-700 text-gray-200 px-1 rounded text-xs' : 'bg-gray-100 text-gray-800 px-1 rounded text-xs';
             return <code className={codeClass}>{codeChildren}</code>;
         },
+        // Wider than the bubble: the table scrolls, not the page.
+        table: ({ children: rows }) => <div className="overflow-x-auto"><table>{rows}</table></div>,
     };
 };
 const LIGHT = chatComponents(false);

@@ -515,6 +515,9 @@ For applications built on VAF's library:
 
 ### Fixed
 
+- A reply no longer runs out of its bubble and under the panel beside the chat. One long line in a
+  text box, a wide table or a long path made the whole bubble as wide as itself. Text in a box now
+  wraps; code and wide tables scroll inside the bubble.
 - A chat keeps its live display while an automation runs: the context figures stay current,
   workflows are found, and DeepSeek Auto no longer switches the chat to the more expensive model.
 - The coder survives a dropped connection to the model provider. It waits a few seconds and asks

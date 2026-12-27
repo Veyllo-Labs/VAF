@@ -10522,7 +10522,7 @@ function VAFDashboardContent() {
                                         {/* Bubble + timestamp. ACTIVE → amber bubble; DONE → neutral bubble (amber stays only in the TIMER label). */}
                                         <div className="flex flex-col items-start min-w-0">
                                             <div className={cn(
-                                                "rounded-2xl rounded-tl-none border px-5 py-3 text-[15px] leading-relaxed shadow-sm",
+                                                "max-w-full break-words rounded-2xl rounded-tl-none border px-5 py-3 text-[15px] leading-relaxed shadow-sm",
                                                 _wakeDone ? "border-gray-200 bg-gray-50 text-gray-700" : "border-amber-300 bg-amber-50 text-amber-800"
                                             )}>
                                                 <div className="mb-1 flex items-center gap-1.5 text-amber-500">
@@ -10764,7 +10764,7 @@ function VAFDashboardContent() {
                                     kind: 'say' as const,
                                     state: 'done' as TimelineAction['state'],
                                     node: (
-                                        <div className="max-w-[95%] rounded-2xl rounded-tl-none border border-gray-200 bg-white px-4 py-2 text-[14px] leading-relaxed text-gray-700 shadow-sm">
+                                        <div className="max-w-[95%] break-words rounded-2xl rounded-tl-none border border-gray-200 bg-white px-4 py-2 text-[14px] leading-relaxed text-gray-700 shadow-sm">
                                             <div className="chat-markdown"><ChatMarkdown>{sayText}</ChatMarkdown></div>
                                         </div>
                                     ),
@@ -10828,7 +10828,7 @@ function VAFDashboardContent() {
                                                     />
                                                     {wf.rest ? (
                                                         <div className="relative group flex items-end">
-                                                            <div className="px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed bg-white text-gray-800 rounded-tl-none border border-transparent">
+                                                            <div className="min-w-0 break-words px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed bg-white text-gray-800 rounded-tl-none border border-transparent">
                                                                 <div className="chat-markdown"><ChatMarkdown>{wf.rest}</ChatMarkdown></div>
                                                             </div>
                                                             <button
@@ -10851,7 +10851,8 @@ function VAFDashboardContent() {
                                             );
                                         })() : (
                                             <div className="relative group flex items-end">
-                                                <div className={cn("px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed",
+                                                {/* min-w-0: a line that cannot wrap never makes the bubble wider than its column. */}
+                                                <div className={cn("min-w-0 break-words px-5 py-3 rounded-2xl shadow-sm text-[15px] leading-relaxed",
                                                     isBot ? "bg-white text-gray-800 rounded-tl-none border border-transparent" : "bg-gray-800 dark:bg-[#242424] text-white rounded-tr-none",
                                                     // Voice-call delegation: the voice agent (not the
                                                     // user) wrote this - red ring + soft STATIC glow

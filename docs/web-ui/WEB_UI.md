@@ -1444,6 +1444,7 @@ to the browsers that have the chat open.
 
 - **User**: Right-aligned, indigo background, rounded corners
 - **Assistant**: Left-aligned, white background with border, includes bot icon. When the agent uses tools mid-turn, the reply is split: the part before the tool stays in one bubble, the part after the tool appears in a new bubble so tool usage and the follow-up answer are visible separately.
+- **Width**: a bubble is never wider than its column, whatever it holds (`min-w-0`, `break-words`). A fence without a language is text and wraps; a fence that names one keeps its lines and scrolls inside the bubble, and so does a table (`web/components/chat/ChatMarkdown.tsx`).
 - **System**: Timeline-style with icons, minimal styling
 - **Tool**: Card-style component showing tool name, arguments, status (running/completed), and result
 

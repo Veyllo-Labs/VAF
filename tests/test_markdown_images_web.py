@@ -566,7 +566,7 @@ def test_the_chat_uses_the_wrapper_and_the_moved_link_rule():
 @pytest.mark.parametrize("dark", [False, True], ids=["bot", "user"])
 def test_a_wide_block_stays_inside_its_bubble(dark):
     """A fence without a language kept its text on one line, and the bubble grew with it, across
-    the panel beside the chat. MUTATIONS: drop the `pre` or the `table` of ChatMarkdown.tsx; take
+    the panel beside the chat. MUTATIONS: drop the `pre` (or its `[&>code]` classes) or the `table` of ChatMarkdown.tsx; take
     `min-w-0` or `break-words` from a bubble - red."""
     text, code, table = _run([
         ["chat", "```\none long line\n```", dark], ["chat", "```python\nx = 1\n```", dark],
@@ -576,6 +576,8 @@ def test_a_wide_block_stays_inside_its_bubble(dark):
         assert html.count("<pre") == 1, html
         assert ("whitespace-pre-wrap" in box and "break-words" in box) is wraps, box
         assert ("overflow-x-auto" in box) is not wraps, box
+        # The look of inline code, a padding of its own, would push the first line in.
+        assert "[&amp;&gt;code]:bg-transparent [&amp;&gt;code]:p-0" in box, box
     assert re.search(r'<div class="overflow-x-auto"><table', table), table
     page = _source(PAGE)
     bubbles = [line for line in page.splitlines() if "leading-relaxed" in line and "shadow-sm" in line

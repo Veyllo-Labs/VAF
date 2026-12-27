@@ -314,12 +314,13 @@ def test_a_folder_of_links_without_an_end_is_walked_at_once(home, followed, shap
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows resolves links in the system, with its own limit")
 def test_links_of_very_long_text_are_refused_before_they_are_resolved(home, monkeypatch):
-    """The kernel opens such a chain. One long link is ordinary enough and stays.
+    """The kernel opens such a chain. A few long links are ordinary enough and stay. A link's
+    text holds about a thousand characters here, what macOS allows in one.
     MUTATION: count the links and not their length - red."""
     folder = home / "Documents" / "x"
     (folder / "d").mkdir(parents=True)
     (folder / "end.txt").write_text("x")
-    around = "d/../" * 780
+    around = "d/../" * 190
     names = ["end.txt"] + [f"l{i}" for i in range(8)]
     for before, name in zip(names, names[1:]):
         (folder / name).symlink_to(around + before)
@@ -332,7 +333,7 @@ def test_links_of_very_long_text_are_refused_before_they_are_resolved(home, monk
     assert not ok and "too long" in answer
     assert not any(p.endswith("l7") for p in resolved)
     names = {e.name for e in _entries(walk_allowed(str(folder))).values()}
-    assert names == {"d", "end.txt", "l0"}
+    assert names == {"d", "end.txt", "l0", "l1", "l2", "l3"}
 
 
 def test_many_good_links_ask_the_rule_once_for_their_folder(home, monkeypatch):

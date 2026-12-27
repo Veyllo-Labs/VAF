@@ -972,6 +972,59 @@ def test_the_long_command_axis_refuses_what_windows_refuses(tmp_path, monkeypatc
         capsys.readouterr().out
 
 
+# The LONG LINK TEXT axis.
+
+_LINK_CHILD = r'''
+import errno, os, sys
+snippet, folder, host = sys.argv[1:4]
+plain = os.symlink
+if host == "darwin":
+    sys.platform = "darwin"
+if host == "nt":
+    os.name = "nt"
+with open(snippet, encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+if host != "linux":
+    print(os.symlink is plain)
+    raise SystemExit(0)
+from pathlib import Path
+
+
+def made(name, text):
+    try:
+        Path(folder, name).symlink_to(text)
+    except OSError as exc:
+        return errno.errorcode[exc.errno]
+    return str(len(os.readlink(os.path.join(folder, name))))
+
+
+print(made("a", "x" * 1023))
+print(made("b", "x" * 1024))
+print(made("c", "\u00fc" * 512))            # 1024 bytes in UTF-8
+print(os.path.lexists(os.path.join(folder, "b")))
+'''
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="macOS has the real limit, Windows none")
+def test_the_long_link_axis_refuses_what_macos_refuses(tmp_path, monkeypatch, capsys):
+    """1023 bytes make a link, one more does not, and they are bytes, not characters.
+    MUTATION: drop the wrapper; `>=` for `>`; count characters; install it on a real macOS or
+    Windows; drop the announcement line - red."""
+    snippet = tmp_path / "sitecustomize_snippet.py"
+    snippet.write_text(_blocker(), encoding="utf-8")
+
+    def child(host):
+        out = subprocess.run([sys.executable, "-c", _LINK_CHILD, str(snippet), str(tmp_path), host],
+                             capture_output=True, text=True, timeout=60, env=_clean_env())
+        assert out.returncode == 0, out.stderr
+        return out.stdout.split()
+
+    assert child("linux") == ["1023", "ENAMETOOLONG", "ENAMETOOLONG", "False"]
+    assert child("darwin") == ["True"] and child("nt") == ["True"]
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert "  long link text  a symlink with more than 1023 bytes" in capsys.readouterr().out
+
+
 # The OLD TARFILE axis, checked in a child that ran the snippet: the filter functions are
 # gone, a filter keyword is a TypeError, and a call without one unpacks every member as it
 # is, a member that climbs out of the target included, without a warning.

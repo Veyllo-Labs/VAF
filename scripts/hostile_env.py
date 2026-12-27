@@ -327,6 +327,13 @@ locally, in the time the suite already takes:
                   Named boundary: subprocess.Popen only, and what goes through it
                   (run, asyncio's processes), not os.exec* or os.posix_spawn; the
                   `cmd.exe /c` Windows puts before a shell=True line is not counted.
+  LONG LINK TEXT  a symlink whose text is longer than 1023 bytes is refused with
+                  ENAMETOOLONG, as macOS does it (PATH_MAX is 1024 there, with the NUL),
+                  on every host that is neither macOS nor Windows. A test built its links
+                  with 3900 characters each: Linux takes 4095, and only the macOS runner
+                  failed. Named boundary: os.symlink only, which pathlib and tarfile go
+                  through; a program that makes links itself is not measured, and neither
+                  is a path of more than 1023 bytes handed to another call.
   CASELESS TEMP   TMPDIR and pytest's basetemp lie in a folder that ignores case, as
                   macOS's APFS and Windows' NTFS do by default: a tmpfs of 8 GB (the
                   kernel's default would be half the RAM; the run prints its use at the
@@ -753,6 +760,18 @@ if _os.name != "nt":
         return _host_putenv(name, value)
 
     _os.putenv = _windows_putenv
+
+
+if _os.name != "nt" and sys.platform != "darwin":
+    _host_symlink = _os.symlink
+
+    def _mac_symlink(src, dst, *args, **kwargs):
+        """Refuse the link text macOS refuses: more than 1023 bytes."""
+        if len(_os.fsencode(src)) > 1023:
+            raise OSError(36, "File name too long", src, None, dst)
+        return _host_symlink(src, dst, *args, **kwargs)
+
+    _os.symlink = _mac_symlink
 
 
 import pathlib as _pathlib
@@ -1537,6 +1556,9 @@ def main() -> int:
         print(f"  long command    " + (
             "a program started with more than 32766 UTF-16 units of command line is refused, as "
             "on Windows" if os.name != "nt" else "real host, Windows has the real limit"))
+        print(f"  long link text  " + (
+            "a symlink with more than 1023 bytes of text is refused, as on macOS"
+            if os.name != "nt" and sys.platform != "darwin" else "real host, not simulated"))
         print(f"  caseless temp   " + (
             f"TMPDIR and pytest's basetemp in {caseless_tmp}, a folder that ignores case "
             f"(tmpfs casefold of {_CASELESS_SIZE} in a user namespace), as on macOS's APFS"

@@ -290,7 +290,7 @@ def test_the_session_ref_moves_with_the_switch():
 def test_a_reconnect_keeps_the_open_chat():
     """MUTATION: drop the autoLoad branch - red."""
     hist = _between(_page(), "else if (data.type === 'history_update')", "const isActive")
-    branch = "if (data.autoLoad && prevSessionId && data.sessionId !== prevSessionId) {"
+    branch = "if (data.autoLoad && prevSessionId && data.sessionId !== prevSessionId"
     assert "                        reaskRef.current = prevSessionId;\n" \
            "                        requestHistory(wsSocketRef.current, prevSessionId, false);\n" \
            "                        return;" in hist
@@ -459,14 +459,18 @@ _LOADS_KNOWN = """(() => {
   const state = {requests: [], notice: null, loading: true, released: []};
   const asks = new m.LoadAsks(), reask = {current: null}, auto = {current: null};
   const shown = {current: "A"};
-  return {state, loadAsksRef: {current: asks}, reaskRef: reask, autoLoadedRef: auto,
+  const page = {state, loadAsksRef: {current: asks}, reaskRef: reask, autoLoadedRef: auto,
     currentSessionIdRef: shown, chatOpenNoticeKey: m.chatOpenNoticeKey, wsSocketRef: {current: null},
+    pickedFromListRef: {current: null},
     acts: {ask: (f) => { asks.asked(f.id); if (f.again) reask.current = f.id; },
-           auto: (f) => { auto.current = f.id; }, show: (f) => { shown.current = f.id; }},
+           auto: (f) => { auto.current = f.id; },
+           pick: (f) => { page.pickedFromListRef.current = shown.current = f.id; asks.asked(f.id); },
+           show: (f) => { shown.current = f.id; }},
     requestHistory: (_s, id, wait) => { asks.asked(id); state.requests.push([id, wait]); },
     setHistoryLoading: (v) => { state.loading = v; },
     releaseChat: (id) => { state.released.push(id); },
     setChatOpenNotice: (v) => { state.notice = typeof v === "function" ? v(state.notice) : v; }};
+  return page;
 })()"""
 
 
@@ -475,9 +479,11 @@ def _loads_run(frames):
     refusal = _between(src, "if (answers === 'load_session') {",
                        "else if (data.type === 'context_checkpoint')")
     refusal = refusal[:refusal.rindex("}")]
-    history = _between(src, "// The answer to a load carries `live`", "// The connect-time auto-load")
+    history = _between(src, "// The answer to a load carries `live`",
+                       "if (data.sessionId === reaskRef.current) reaskRef.current = null;")
     more = (f"function onError(data: any) {{ const code = data.code, answers = data.command; {refusal} }}\n"
-            f"function onHistory(data: any) {{ {history} }}\n"
+            f"function onHistory(data: any) {{ const prevSessionId = currentSessionIdRef.current;"
+            f" {history} currentSessionIdRef.current = data.sessionId; }}\n"
             "function route(data: any) { return data.type === 'error' ? onError(data)"
             " : onHistory(data); }\n")
     return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _LOADS_KNOWN, more=more)
@@ -509,18 +515,34 @@ def test_a_refusal_is_said_in_the_chat_it_is_about_only():
     asked for again - red."""
     ask_a, ask_b = {"type": "ask", "id": "A"}, {"type": "ask", "id": "B"}
     show_b = {"type": "show", "id": "B"}
-    out = _loads_run([ask_a, show_b, ask_b, _refusal("failed")])["state"]
-    assert out["notice"] is None and out["loading"] is True
+    for frames in ([ask_a, show_b, ask_b, _refusal("failed")], [ask_a, show_b, _refusal("failed")]):
+        out = _loads_run(frames)["state"]
+        assert out["notice"] is None and out["loading"] is True
     out = _loads_run([ask_a, show_b, ask_b, _refusal("failed"), _refusal("not_found")])["state"]
     assert out["notice"] == {"chatId": "B", "key": "chatOpenGone"}
     out = _loads_run([ask_a, ask_a, _refusal("failed")])["state"]
     assert out["notice"] is None
-    # An answered load is no longer open, a repaint and the server's own pick answer none.
+    # An answered load is no longer open and does not take the screen from the chat asked for
+    # after it; a repaint and the server's own pick answer none. MUTATION: show it - red.
     out = _loads_run([ask_b, ask_a, _loaded("B"), _refusal("failed")])["state"]
     assert out["notice"] == {"chatId": "A", "key": "chatOpenFailed"}
     for frame in (_loaded("A", live=None), _loaded("A", autoLoad=True)):
         out = _loads_run([ask_a, frame, _refusal("failed")])["state"]
         assert out["notice"] == {"chatId": "A", "key": "chatOpenFailed"}
+
+
+def test_a_chat_the_page_picked_itself_is_not_asked_for_again():
+    """The first load: the page takes the newest chat from the list, the server passes it over
+    because it cannot be shown and sends the next one. That one is on screen, without a word
+    about a chat the person never opened. A chat the person had open is asked for again.
+    MUTATION: ask for every chat again - red."""
+    server_pick = _loaded("next", autoLoad=True)
+    out = _loads_run([{"type": "pick", "id": "newest"}, server_pick, _refusal("failed")])["state"]
+    assert out["requests"] == [] and out["notice"] is None
+    # Another connection later: now it is the person's open chat.
+    out = _loads_run([{"type": "pick", "id": "newest"}, _loaded("newest"), server_pick])["state"]
+    assert out["requests"] == [["newest", False]]
+    assert "pickedFromListRef.current = chats[0].id;" in _page()
 
 
 def test_the_notice_goes_when_its_chat_opens():

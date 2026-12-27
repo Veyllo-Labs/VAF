@@ -5442,6 +5442,10 @@ function VAFDashboardContent() {
     // meanwhile) the page takes the chat the server auto-loaded instead.
     const reaskRef = useRef<string | null>(null);
     const autoLoadedRef = useRef<string | null>(null);
+    // The chat the page chose from the list by itself, until a history arrives. The person did
+    // not have it open: when the server passes it over at the connect (it cannot be shown) and
+    // sends the next one, that one is simply the chat on screen.
+    const pickedFromListRef = useRef<string | null>(null);
     // The account of this page load's first connect (undefined before it). A later connect
     // of another account reloads the page (web/lib/socketAccount.ts); the frames that arrive
     // until the reload are not applied.
@@ -6855,6 +6859,7 @@ function VAFDashboardContent() {
                         const sessionIds = new Set(chats.map((s: Session) => s.id));
                         if (!activeSessionId || !sessionIds.has(activeSessionId)) {
                             setCurrentSessionId(chats[0].id);
+                            pickedFromListRef.current = chats[0].id;
                             // The history is on its way again: a list that arrives after the
                             // 15 s guard gave up must not show the welcome screen and a centred
                             // composer until history_update (it also re-arms the guard).
@@ -7627,14 +7632,23 @@ function VAFDashboardContent() {
                     // when one is not read here.
                     const prevSessionId = currentSessionIdRef.current;
                     // The answer to a load carries `live`, and so does the chat the server picked.
-                    if (typeof data.live === 'boolean' && !data.autoLoad) loadAsksRef.current.answered(data.sessionId);
+                    if (typeof data.live === 'boolean' && !data.autoLoad) {
+                        loadAsksRef.current.answered(data.sessionId);
+                        // Of two chats asked for in a row only the second counts: the first one's
+                        // answer must not take the screen, or a refusal of the second would be
+                        // about a chat that is not on it.
+                        if (loadAsksRef.current.waiting && data.sessionId !== prevSessionId) return;
+                    }
                     setChatOpenNotice(prev => (
                         prev && prev.chatId === data.sessionId && prev.key !== 'chatOpenMoved' ? null : prev));
                     // The connect-time auto-load is the server's pick (the newest chat). A view
                     // that already shows a chat - a reconnect - keeps it and asks for it again,
                     // which also subscribes this new socket to it.
                     if (data.autoLoad) autoLoadedRef.current = data.sessionId;
-                    if (data.autoLoad && prevSessionId && data.sessionId !== prevSessionId) {
+                    const pickedFromList = pickedFromListRef.current;
+                    pickedFromListRef.current = null;
+                    if (data.autoLoad && prevSessionId && data.sessionId !== prevSessionId
+                        && prevSessionId !== pickedFromList) {
                         reaskRef.current = prevSessionId;
                         requestHistory(wsSocketRef.current, prevSessionId, false);
                         return;

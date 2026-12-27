@@ -629,6 +629,17 @@ def test_two_summaries_in_a_row(make):
     _none_wrong(_orders(make, lambda: [Words("v"), Words("w")], 3))
 
 
+def test_a_second_summary_that_has_said_nothing_yet_keeps_the_chat_active(make):
+    """The stored end of the first one is no end of the second. MUTATION: take the stored words
+    for the end of whatever claim holds the chat - red."""
+    world = make([Words("v"), Words("w")])
+    _run_to(world, _steps(Words("w")) + 1)          # stored, and still held by its own claim
+    first = next(f for f in world.open().frames if f["type"] == "history_update")
+    _run_to(world, _steps(Words("w")) - 1)          # the second claim
+    second = next(f for f in world.open().frames if f["type"] == "history_update")
+    assert (first["isActive"], second["isActive"]) == (False, True)
+
+
 def test_words_the_store_never_got_are_replayed_while_something_runs(make):
     """As before: a summary cut at the record's limit matches nothing, and nothing is hidden
     that the transcript does not hold."""

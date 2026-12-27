@@ -29,6 +29,7 @@ import tempfile
 import threading
 from collections import Counter
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,7 +95,11 @@ class Turn:
     published and nothing is stored)."""
 
     def __init__(self, name, tools=0, files=0, rounds=True, answer=True, ends="stored",
-                 split=False):
+                 split=False, prompt=True, quick=False):
+        # Of another channel: the live record holds no message of the person's.
+        self.prompt = prompt
+        # Over before the loop heard anything of it: taken, answered and ended in one step.
+        self.quick = quick
         self.split = split              # its last text went out before its end, on its own
         self.closing = 3 if ends == "stored" else 2     # the steps behind its end
         self.name, self.tools, self.files, self.rounds = name, tools, files, rounds
@@ -119,7 +124,8 @@ class Turn:
         if self.ends == "dropped":
             yield False, lambda: world.queue.drop_queued_tasks_for_session(SID)
             return
-        yield True, lambda: world.take(self)
+        if not self.quick:
+            yield True, lambda: world.take(self)
         for number in range(1, self.tools + 1):
             tool = f"{self.name}-{number}"
             yield True, lambda n=number: self._said(world, n, self.text(n))
@@ -131,11 +137,13 @@ class Turn:
             yield True, lambda t=tool: world.publish(
                 {"type": "tool_update", "subType": "end", "toolId": t, "name": "read_file",
                  "data": f"result {t}", "timestamp": t + "."}, self.id)
-        if self.answer:
+        if self.answer and not self.quick:
             yield True, lambda: self._said(
                 world, self.tools + 1, self.answer if self.split else self.answer[:4])
 
         def end():
+            if self.quick:
+                world.take(self)
             if self.answer and not self.split:
                 self._said(world, self.tools + 1, self.answer)
             world.publish({"type": "message_complete", "content": self.answer}, self.id)
@@ -151,8 +159,8 @@ class Words:
 
     closing = 2
 
-    def __init__(self, name, tools=0, split=False):
-        self.name, self.tools, self.answer = name, tools, f"summary {name}"
+    def __init__(self, name, tools=0, split=False, says=None):
+        self.name, self.tools, self.answer = name, tools, says or f"summary {name}"
         self.split = split
 
     def steps(self, world):
@@ -186,6 +194,7 @@ class World:
         self.server, self.program = server, program
         self.opening, self.stops, self.plan = None, 0, {}
         self.pending, self._leaving = [], None
+        self.time = 1_800_000_000.0         # the clock on the wall: a step takes ten seconds
         TaskQueue._instance = None
         # Its own clock, a millisecond per look: some systems' clocks stand still for longer
         # than a step takes here.
@@ -196,7 +205,7 @@ class World:
         self.queue = TaskQueue()
         self.queue._clock = clock
         self.store = _Store(storage_dir=str(folder))
-        self.record = _Record(owner_of=lambda sid: BOB, clock=clock)
+        self.record = _Record(owner_of=lambda sid: BOB, clock=clock, wall=lambda: self.time)
         self.store.stop = self.record.stop = self.stop
         manager = server.manager
         manager.live_view, server.session_mgr = self.record, self.store
@@ -211,9 +220,10 @@ class World:
         for job in program:                 # every message is in the line from the start
             if isinstance(job, Turn):
                 job.id = self.queue.add(SID, f"question {job.name}", metadata={}).turn_id
-                self.record.set_prompt(SID, job.id, {
-                    "role": "user", "content": f"question {job.name}", "timestamp": "t"},
-                    owner=BOB)
+                if job.prompt:
+                    self.record.set_prompt(SID, job.id, {
+                        "role": "user", "content": f"question {job.name}", "timestamp": "t"},
+                        owner=BOB)
         self.todo = [step for job in program for step in self.told(job)]
         # Whether something runs whose end is not out yet: now, and when the history went out.
         self.runs = self.ran = False
@@ -262,6 +272,7 @@ class World:
     def save_words(self, words):
         chat = SessionManager.load(self.store, SID)
         chat.add_message(role="assistant", content=words.answer)
+        chat.messages[-1].timestamp = datetime.fromtimestamp(self.time).isoformat()
         self.store.save(chat)
 
     def leave(self):
@@ -300,6 +311,7 @@ class World:
     def step(self, loop):
         if not self.todo or (self.todo[0][0] and not loop):
             return False
+        self.time += 10
         self.todo.pop(0)[1]()
         return True
 
@@ -488,6 +500,9 @@ def wrong(world, plan, second=None):
             silent = tuple(j.name for j in world.program if isinstance(j, Turn) and not j.answer)
             view["texts"] = Counter({t: n for t, n in view["texts"].items()
                                      if not (t.startswith("before") and t.endswith(silent))})
+        if any(isinstance(j, Turn) and not j.prompt for j in world.program):
+            # What a person wrote elsewhere reaches a page with the next load, in no live frame.
+            view["questions"] = quiet["questions"] = {}
         for part in ("texts", "questions", "tools", "files"):
             if view[part] != quiet[part]:
                 bad.append(f"{part}: {dict(view[part])}, and later {dict(quiet[part])}")
@@ -544,13 +559,15 @@ def _draw(rng, make):
     for _ in range(rng.choice((1, 1, 2, 2, 3))):
         name = next(names)
         if rng.random() < 0.35:
-            program.append(Words(name, tools=rng.randint(0, 1), split=rng.random() < 0.3))
+            program.append(Words(name, tools=rng.randint(0, 1), split=rng.random() < 0.3,
+                                 says=rng.choice((None, None, "Done."))))
         else:
             tools = rng.randint(0, 3)
             program.append(Turn(name, tools=tools, files=min(tools, rng.randint(0, 2)),
                                 rounds=rng.random() < 0.7, answer=rng.random() < 0.9,
                                 ends=rng.choice(("stored",) * 8 + ("failed",)),
-                                split=rng.random() < 0.3))
+                                split=rng.random() < 0.3, prompt=rng.random() < 0.8,
+                                quick=tools == 0 and rng.random() < 0.2))
     if rng.random() < 0.15:
         program = [job for job in program if not isinstance(job, Words)]
         program.append(Turn("d", ends="dropped"))
@@ -643,6 +660,25 @@ def test_two_summaries_in_a_row(make):
     """The older one, stored, is not replayed with the newer one, and two that end while the
     history is being sent stay two messages."""
     _none_wrong(_orders(make, lambda: [Words("v"), Words("w")], 3))
+
+
+def test_two_summaries_of_the_same_words(make):
+    """"Done." twice: the stored first one is no proof that the second one is stored. MUTATION:
+    compare the words alone - red."""
+    _none_wrong(_orders(make, lambda: [Words("v", says="Done."), Words("w", says="Done.")], 3))
+    # And stored long ago, its live record gone.
+    world = make([Words("v", says="Done."), Turn("b"), Words("w", says="Done.")])
+    _run_to(world, 2)                       # the second has ended and is not stored
+    frames = world.open().frames
+    assert frames[0]["isActive"] is True
+    assert [e.get("content") for e in frames[1]["events"]] == ["Done.", "Done."]
+    assert "_saidAt" not in json.dumps(frames)
+
+
+def test_a_turn_nobody_heard_of_before_it_was_over(make):
+    """Of another channel, without a prompt on record, and all of it between two moments of the
+    server's loop: its events reach the page behind the subscription."""
+    _none_wrong(_orders(make, lambda: [Turn("a", prompt=False, quick=True)], 4, free=True))
 
 
 def test_the_end_of_vafs_own_words_is_not_said_twice(make):

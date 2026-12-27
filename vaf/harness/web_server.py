@@ -25,7 +25,7 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.harness.live_view import TURN_EVENT_TYPES
+from vaf.harness.live_view import SAID_AT, TURN_EVENT_TYPES
 from vaf.harness.web_interface import CHAT_ONLY_EVENTS, _chat_text, get_web_interface
 from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
@@ -1818,14 +1818,20 @@ class _Stored:
         return _stored_turn_ids(self.loaded)
 
     @functools.cached_property
-    def words(self) -> set:
-        """The answers that carry no turn id, as the live record has them."""
-        out = set()
+    def words(self) -> dict:
+        """The answers that carry no turn id, as the live record has them, each with the time it
+        was stored last (seconds; never too old when the file names none)."""
+        out: dict = {}
         for msg in getattr(self.loaded, "messages", None) or []:
             read = msg.get if isinstance(msg, dict) else lambda key, _m=msg: getattr(_m, key, None)
             meta = read("metadata") or {}
             if read("role") == "assistant" and not (isinstance(meta, dict) and meta.get(TURN_ID_KEY)):
-                out.add(str(_chat_text(read("content"), self.sid) or "").strip())
+                text = str(_chat_text(read("content"), self.sid) or "").strip()
+                try:
+                    at = _datetime.fromisoformat(str(read("timestamp"))).timestamp()
+                except (ValueError, OSError, OverflowError):
+                    at = float("inf")
+                out[text] = max(at, out.get(text, at))
         return out
 
 
@@ -1853,14 +1859,22 @@ def _own_words(event) -> bool:
 def _stored_words_end(events: list, stored: _Stored) -> int:
     """The index of the last event of VAF's own words that the transcript holds already, -1 when
     it holds none. They carry no turn id, neither live nor stored, so the text of their end
-    decides. Words longer than the record's limit are cut there, match nothing and are
+    decides, and its time: "Done." stored before this end was heard is an earlier message of the
+    same words. The runner stores a message right after its end, and the loop can record that
+    end a moment later (SAME_WORDS_S). Words longer than the record's limit are cut there, match nothing and are
     replayed."""
     for i in range(len(events) - 1, -1, -1):
         if events[i].get("type") == "message_complete" and _own_words(events[i]):
             said = str(_chat_text(events[i].get("content"), stored.sid) or "").strip()
-            if said and said in stored.words:
+            if said and stored.words.get(said, 0.0) >= float(
+                    events[i].get(SAID_AT) or 0.0) - SAME_WORDS_S:
                 return i
     return -1
+
+
+# How late the loop may record an end after its message was stored, in seconds. Two messages of the
+# same words are further apart than that: the model writes the second one in between.
+SAME_WORDS_S = 2.0
 
 
 def _unstored(events: list, stored: _Stored, left=()) -> _Unstored:
@@ -1934,7 +1948,7 @@ def _replay_events(stored: _Stored, before: _Look, kept) -> list:
     events = look.snap["gone"] + [
         e for e in look.snap["events"] if ran or e.get("type") not in TURN_EVENT_TYPES
         or e not in before.snap["events"]]
-    return _unstored(events, stored).events
+    return [{k: v for k, v in e.items() if k != SAID_AT} for e in _unstored(events, stored).events]
 
 
 def _why(exc: BaseException) -> str:

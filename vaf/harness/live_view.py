@@ -115,6 +115,10 @@ TURN_EVENT_TYPES = _TURN_EVENTS | {"message_complete"}
 _WORKFLOW = frozenset({"workflow_start", "workflow_update", "workflow_done", "workflow_output_stream"})
 
 
+# When an end that names no turn was recorded, on the clock of the stored messages: a field of the
+# record alone, taken off before the event is sent.
+SAID_AT = "_saidAt"
+
 
 def in_replay(event: dict) -> bool:
     """Whether a replay read after this event brings it. Not a turn's end: it is kept only beside
@@ -319,12 +323,13 @@ class LiveViewLedger:
     def __init__(self, *, max_sessions: int = MAX_SESSIONS, max_entries: int = MAX_ENTRIES,
                  max_bytes: int = MAX_BYTES, max_prompts: int = MAX_PROMPTS,
                  clock: Callable[[], float] = time.monotonic,
+                 wall: Callable[[], float] = time.time,
                  owner_of: Optional[Callable[[str], Optional[str]]] = None) -> None:
         self._max_sessions = max_sessions
         self._max_entries = max_entries
         self._max_bytes = max_bytes
         self._max_prompts = max_prompts
-        self._clock = clock
+        self._clock, self._wall = clock, wall
         self._owner_of = owner_of
         self._lock = threading.Lock()
         self._chats: "OrderedDict[str, _Chat]" = OrderedDict()
@@ -447,8 +452,10 @@ class LiveViewLedger:
             # One end per message of VAF's own: they name no turn, and only the end between two
             # of them says where the next one begins.
             key = ("end", tid) if tid else ("end", "", chat.untagged_seg)
-            chat.put(key, _Entry(TURN, _cap(event), now, ENTRY_TTL, R_STATE),
-                     to_end=True)
+            kept = _cap(event)
+            if not event.get("turnId"):
+                kept[SAID_AT] = self._wall()
+            chat.put(key, _Entry(TURN, kept, now, ENTRY_TTL, R_STATE), to_end=True)
             chat.last_turn_key = None
             return
 

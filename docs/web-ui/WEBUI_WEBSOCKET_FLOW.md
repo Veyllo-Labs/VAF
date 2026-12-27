@@ -339,8 +339,9 @@ Key rules:
   was read (`turn_ids`) and is in neither now was stored in between, so the transcript is read
   once more, and the ownership gate judges it again; (3) the events of a turn that leaves while
   the history is being sent are kept for the replay (`keep_leaving`). VAF's own words (the
-  summary of a helper, no `turnId`) follow the same rules by their text, because they name no
-  turn: what the transcript holds of them is not replayed, also not while the next message
+  summary of a helper, no `turnId`) follow the same rules by their text and its time, because
+  they name no turn (the same words stored before their end was heard are an earlier message):
+  what the transcript holds of them is not replayed, also not while the next message
   waits or runs. The record keeps an end for each message of them, which is what parts two.
   `tests/test_turn_shown_once.py` runs every order of the two sides. Named boundaries: words of
   VAF's own longer than 64 KB are cut in the record, match nothing and are replayed as long as

@@ -472,11 +472,12 @@ def test_a_load_that_cannot_be_done_ends_at_once(held, how, said):
     _on_one_chat(held, THIRD)
 
 
-def test_a_late_refusal_does_not_take_the_load_that_waits(held):
+@pytest.mark.parametrize("how", ["refused", "failed"])
+def test_a_late_refusal_does_not_take_the_load_that_waits(held, how):
     """A load is given up and refused after that, while the next one waits: the refusal cannot
     name its load and is said of the one that waits, whose chat still opens when its answer
     comes. MUTATION: take that load off the list - red."""
-    held.service.denied.add(THIRD)
+    _end_loads_of(held, THIRD, how)
     held.bridge.load_session(THIRD)
     held.expire()
     held.bridge.load_session(OTHER)

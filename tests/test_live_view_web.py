@@ -428,6 +428,14 @@ def test_a_refused_reask_takes_the_servers_chat():
     assert out["state"]["notice"] == {"chatId": "newest", "key": "chatOpenMoved"}
     out = _loads_run([*reask, _refusal("access_denied"), _loaded("newest")])
     assert out["state"]["notice"] == {"chatId": "newest", "key": "chatOpenMoved"}
+    # The person picked another chat before the refusal came, and maybe went back: their choice
+    # stands. MUTATION: fall back whenever the asked chat is refused - red.
+    ask_b, show_b = {"type": "ask", "id": "B"}, {"type": "show", "id": "B"}
+    for since in ([show_b, ask_b], [show_b, ask_b, {"type": "show", "id": "A"}, {"type": "ask", "id": "A"}]):
+        out = _loads_run([*reask, *since, _refusal("access_denied")])["state"]
+        assert out["requests"] == [] and out["notice"] is None
+    out = _loads_run([*reask, *since, _refusal("failed"), _loaded("B"), _refusal("failed")])["state"]
+    assert out["requests"] == [] and out["notice"] == {"chatId": "A", "key": "chatOpenFailed"}
     out = _loads_run([{"type": "ask", "id": "B"}, *reask, _refusal("failed")])
     assert out["state"]["requests"] == [] and out["state"]["notice"] is None
     out = _loads_run([*reask, {**_refusal("failed"), "command": "rename_session"}])
@@ -465,6 +473,7 @@ _LOADS_KNOWN = """(() => {
     acts: {ask: (f) => { asks.asked(f.id); if (f.again) reask.current = f.id; },
            auto: (f) => { auto.current = f.id; },
            pick: (f) => { page.pickedFromListRef.current = shown.current = f.id; asks.asked(f.id); },
+           choose: () => { page.pickedFromListRef.current = null; },
            show: (f) => { shown.current = f.id; }},
     requestHistory: (_s, id, wait) => { asks.asked(id); state.requests.push([id, wait]); },
     setHistoryLoading: (v) => { state.loading = v; },
@@ -535,14 +544,22 @@ def test_a_chat_the_page_picked_itself_is_not_asked_for_again():
     """The first load: the page takes the newest chat from the list, the server passes it over
     because it cannot be shown and sends the next one. That one is on screen, without a word
     about a chat the person never opened. A chat the person had open is asked for again.
-    MUTATION: ask for every chat again - red."""
+    The page's own pick ends with any choice of the person's, also of the same chat. MUTATIONS:
+    ask for every chat again; keep the mark when the person picks a chat - red."""
     server_pick = _loaded("next", autoLoad=True)
     out = _loads_run([{"type": "pick", "id": "newest"}, server_pick, _refusal("failed")])["state"]
     assert out["requests"] == [] and out["notice"] is None
     # Another connection later: now it is the person's open chat.
     out = _loads_run([{"type": "pick", "id": "newest"}, _loaded("newest"), server_pick])["state"]
     assert out["requests"] == [["newest", False]]
-    assert "pickedFromListRef.current = chats[0].id;" in _page()
+    src = _page()
+    assert "pickedFromListRef.current = chats[0].id;" in src
+    switch = _between(src, "const handleSessionSwitch = (id: string) => {",
+                      "if (currentSessionId === id) return;")
+    assert "pickedFromListRef.current = null;" in switch
+    # Back to the picked chat by hand: the server passed it over, and now it is asked for again.
+    out = _loads_run([{"type": "pick", "id": "newest"}, {"type": "choose"}, server_pick])["state"]
+    assert out["requests"] == [["newest", False]]
 
 
 def test_the_notice_goes_when_its_chat_opens():

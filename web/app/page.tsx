@@ -5590,6 +5590,8 @@ function VAFDashboardContent() {
         setRoomRateNotice(null);
         setRoomView(null);
         setRoomMembersOpen(false);
+        // From here on the open chat is the person's choice, also the one the page had picked.
+        pickedFromListRef.current = null;
         if (currentSessionId === id) return;
 
         // 1. Save current session state before switching (messages + animation). Document Viewer is already keyed by session in state.
@@ -8035,18 +8037,22 @@ function VAFDashboardContent() {
                     }
                     if (answers === 'load_session') {
                         const refusedChat = loadAsksRef.current.refused();
-                        if (reaskRef.current && reaskRef.current === refusedChat && autoLoadedRef.current) {
+                        const reasked = !!refusedChat && refusedChat === reaskRef.current;
+                        if (reasked) reaskRef.current = null;
+                        // Only while that chat is still the one the person looks at: a refusal
+                        // of a chat they left, or asked for again since, changes nothing here.
+                        const stillOpen = !!refusedChat && refusedChat === currentSessionIdRef.current
+                            && !loadAsksRef.current.waiting;
+                        if (stillOpen && reasked && autoLoadedRef.current) {
                             // The chat a reconnect asked for again (deleted meanwhile): the view
                             // takes the chat the server auto-loaded for this connection instead
                             // of keeping a picture of a chat it no longer shows, and says so. (A
                             // reconnect of another account never gets here: the page reloads on
                             // its first frame.)
                             const fallback = autoLoadedRef.current;
-                            reaskRef.current = null;
                             requestHistory(wsSocketRef.current, fallback, true);
                             setChatOpenNotice({ chatId: fallback, key: 'chatOpenMoved' });
-                        } else if (refusedChat && refusedChat === currentSessionIdRef.current
-                                   && !loadAsksRef.current.waiting) {
+                        } else if (stillOpen) {
                             // The chat on screen: the placeholder ends at once and the line above
                             // the message box says why. What the page kept of the chat stays. No
                             // end of a turn of it reaches this socket, so no loader waits for one.

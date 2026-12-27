@@ -9,9 +9,11 @@ by force, and signs an account in. So what holds here holds for the server a per
 on, and the reverse: tests/test_own_web_ui.py and tests/test_older_web_ui.py are its long run,
 tests/test_ui_try.py its command line and its walls.
 """
+import json
 import os
 from pathlib import Path
 
+from vaf.core.secure_store import _atomic_write_bytes
 from vaf.harness.ui_try import USERS, TryServer
 
 
@@ -25,6 +27,16 @@ class World(TryServer):
 
     def __init__(self, base: Path, ui_dir: Path = None):
         super().__init__(ui_dir, parent=base, extra_env=_simulated())
+
+    def chat_file(self, chat: str) -> Path:
+        return next(self.home.rglob(f"{chat}.json"))
+
+    def spoil(self, chat: str, owner: str) -> None:
+        """Break a chat for the account that owns it (`owner`: its scope), from outside: its file
+        says whose it is, and holds a message no history can be built from."""
+        _atomic_write_bytes(self.chat_file(chat), json.dumps({
+            "id": chat, "name": "broken", "metadata": {"user_scope_id": owner}, "messages": [
+                {"role": "user", "content": "x", "metadata": {"images": 5}}]}).encode())
 
     def sign_in(self, username: str = "alice") -> str:
         """The account's token, out of the cookie a real sign-in sets."""

@@ -33,7 +33,7 @@ from pathlib import Path
 import pytest
 
 from _own_ui_world import World
-from test_own_web_ui import Client, chromium  # noqa: F401  (chromium: the fixture)
+from test_own_web_ui import Client, chromium, spoil  # noqa: F401  (chromium: the fixture)
 
 from vaf.harness.ws_protocol import PROTOCOL_VERSION
 
@@ -140,8 +140,8 @@ def world(tmp_path_factory):
 
 def test_a_page_written_earlier_still_holds_a_whole_conversation(chromium, world):  # noqa: F811
     """Sign-in, the chat list, a new chat, text with its reasoning left out, a tool, a file, a
-    question asked again after a reload, a no, a message that waits in line, Stop, a refused
-    request, the way back to a chat, a message dropped meanwhile, a lost connection, sign-out. MUTATIONS, in the
+    question asked again after a reload, a no, a message that waits in line, Stop, two refused
+    chats, the way back to a chat, a message dropped meanwhile, a lost connection, sign-out. MUTATIONS, in the
     server: another name for `content` of `agent_message_update`, for `offer_standing` or for
     `protocolVersion`; no `turn_left_queue` for a dropped message - red."""
     with Older(chromium, world) as page:
@@ -201,6 +201,18 @@ def test_a_page_written_earlier_still_holds_a_whole_conversation(chromium, world
         tab.locator(".note").wait_for()
         command, code, message = page.texts(".note")[0].split(": ", 2)
         assert (command, code) == ("load_session", "access_denied") and message not in ("", "undefined")
+
+        # A chat whose history cannot be built is refused at once too, and the page, written
+        # when nothing was said, ends its wait instead of giving up after 15 seconds.
+        spoiled = Client(world)
+        spoiled.socket.send("new_session")
+        broken = spoiled.until("history_update")[-1]["sessionId"]
+        spoiled.close()
+        spoil(world, broken)
+        tab.evaluate("id => load(id)", broken)
+        tab.locator(".note", has_text="failed").wait_for(timeout=10_000)
+        assert page.texts(".note")[-1].startswith("load_session: failed: ")
+        assert tab.evaluate("wanted") is None
 
         said = ["read it", "file", "ask me", "ask again", "hold on"]
         tab.click(f"#chats button[data-id='{first}']")

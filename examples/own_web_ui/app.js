@@ -10,7 +10,7 @@
 // Everything the server sends enters the page as text (textContent), never as HTML.
 
 const PROTOCOL = 1;             // the version of the messages this page was written for
-const LOAD_TIMEOUT = 15000;     // a chat that cannot be loaded may be answered with nothing
+const LOAD_TIMEOUT = 15000;     // VAF answers at once; an older VAF, or a broken line, with nothing
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls = "", text = "") => {

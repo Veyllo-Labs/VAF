@@ -319,7 +319,8 @@ Key rules:
   chat's current owner; a record kept for another account (a deleted chat's id claimed by a
   second account while a late event re-created it) is dropped, not sent.
   `load_session` (after its ownership gate) and the connect-time auto-load (the connection's
-  own newest chat) send the `history_update` and then exactly one `live_replay`; nothing else
+  own newest chat) send the `history_update` and then exactly one `live_replay`, both through
+  `_open_chat_view`; nothing else
   reads the record, and it is never read for prompt content, so a replay reaches exactly the
   people the live events reached. Each of the two frames reads the record right before its
   send, with no await in between: an event recorded earlier is in the frame, and one recorded
@@ -329,7 +330,23 @@ Key rules:
   event corrects it. **The server wins:** a turn
   the queue says is over (`TaskQueue.is_busy_for_session` false) is never replayed, neither
   its events nor its prompt, so a turn that ended while nobody watched cannot come back as a
-  spinner. Worst case 32 x 2 MB of server memory; a usual active chat holds a few hundred KB.
+  spinner. **A turn is in the history or in the replay, never in both and never in neither.**
+  The runner publishes a turn's end, stores the chat, says that the turn left the queue and
+  frees the chat, on its own thread, while the server reads the transcript and then the
+  record. The transcript that is sent decides (`_unstored`): (1) a turn whose id it carries is
+  over for this view, so its events are not replayed and neither `live` nor `isActive` counts
+  it (`besides` of `is_busy_for_session`); (2) a turn that was on record before the transcript
+  was read (`turn_ids`) and is in neither now was stored in between, so the transcript is read
+  once more, and the ownership gate judges it again; (3) the events of a turn that leaves while
+  the history is being sent are kept for the replay (`keep_leaving`). VAF's own words (the
+  summary of a helper, no `turnId`) follow the same rules by their text, because they name no
+  turn: what the transcript holds of them is not replayed, also not while the next message
+  waits or runs, and what reached the connection live since the history is not repeated.
+  `tests/test_turn_shown_once.py` runs every order of the two sides. Named boundaries: words of
+  VAF's own longer than 64 KB are cut in the record, match nothing and are replayed as long as
+  something runs; a file announced for a stored turn between the read and the subscription shows
+  after the next load; and VAF's own words whose live event the server's loop delivers only
+  after the chat was stored and read reach the connection once more. Worst case 32 x 2 MB of server memory; a usual active chat holds a few hundred KB.
   **The terminal UI does not need this (named boundary):** it runs every turn and every chat
   switch on one lane thread (`_lane_loop`/`_submit` in `vaf/cli/tui_app/agent_bridge.py`), so
   a switch waits behind a running turn and replays the stored transcript; it never shows one
@@ -730,7 +747,7 @@ name the snapshot's digest.
 
 - `chat`: user input (must include `sessionId`). Always answered on the sending connection: with `chat_queued`, or with an `error` whose `command` is `chat` (`access_denied`; `invalid_command` for a message with neither text nor file; `failed` when the message could not be taken in). Optional: `client_id` (a UUID the client chose for the message, given back in that answer; not stored); `sidebarDocuments` (`Array<{ name, data, mimeType? }>`, same format as `set_sidebar_documents`); `editorDocument` (`{ name, content }`, plain text of Document Editor when open); `editorSelections` (`Array<{ start, end, text }>`, marked ranges in the editor for `replace_editor_selection`); `codeViewerFile` (`{ name, path, content }`, full text of the file currently open in the Code Viewer, sent automatically on every chat message while the Code Viewer is open - content is NOT stored in the message history); `files` (`Array<{ name, data (base64 data-URI), mimeType }>`, used for **vision/image input** - files with `mimeType` starting with `image/` bypass Librarian text extraction and are passed directly to the LLM as multimodal content blocks via `task.metadata["images"]`; non-image files are extracted as text as before). If present, the backend stores sidebar docs in `session.runtime_state["sidebar_documents"]`, editor doc in `session.runtime_state["editor_document"]`, refreshes the attachment index for that session/scope, prepends the editor doc to the user turn as `--- CURRENT DOCUMENT (Editor): ... ---`, stores `codeViewerFile` in `session.runtime_state["code_viewer_file"]` (the headless runner then injects it into `effective_input` as a numbered-line block per turn and clears it afterwards - keeping it out of persisted message history), and stores editor selections in `session.runtime_state["editor_selections"]` for the selection-based tool path. For native DOCX sessions, `editorDocument.content` is flattened from the native DOCX model instead of browser HTML.
 - `set_sidebar_documents`: set documents shown in the Document Viewer (attachments panel) for the current session. Payload: `{ sessionId?, documents: Array<{ name, data (base64/data-URL), mimeType? }> }`. Backend stores extracted text in `session.runtime_state["sidebar_documents"]`, rebuilds the session-scoped attachment index, and injects attachment **top-k snippets** into the next user turn (with an explicit "document context active" header). Send `documents: []` to clear (this also clears session attachment index entries).
-- `get_sessions` and `new_session` (no payload), `load_session` (`{ id }`), `delete_session`. `get_sessions` is answered with `session_list`; `new_session` with `session_list` and then a `history_update` with `messages: []` and the new chat's `sessionId`, without `live` and `isActive`. For `load_session`, the server also enqueues `__CMD__:LOAD_SESSION:{id}` so the headless runner immediately loads that session’s context (history and runtime state); the agent stays in sync when the user only switches sessions without sending a message. `new_session` creates and stores the new chat in the server and enqueues `__CMD__:NEW_SESSION`, which a runner worker answers with nothing: every task binds its own chat before it runs, and a reset there used to empty the history while the worker still claimed the chat it served last, so that chat's next message ran without its history. `load_session`, `delete_session`, `rename_session`, and `hide_session` each verify session ownership before acting and reply with `Access denied` (without closing the socket) if the caller does not own the session and is not admin. `delete_session` and `hide_session` additionally take `archive` (keep a copy) and `confirmed`. **`confirmed` is not advisory:** it says a person read the delete dialog, and without it the server decides for itself whether the chat may go unasked - `is_untouched` in `vaf/core/session.py`, read from the record, because the browser's sidebar row carries a message count that no chat turn refreshes. A chat that holds anything is not deleted; the server answers `session_delete_result` with `needsConfirm: true` and the browser opens the dialog. A record that cannot be read counts as not untouched, so an unreadable file is asked about rather than removed silently.
+- `get_sessions` and `new_session` (no payload), `load_session` (`{ id }`), `delete_session`. `get_sessions` is answered with `session_list`; `new_session` with `session_list` and then a `history_update` with `messages: []` and the new chat's `sessionId`, without `live` and `isActive`. `load_session` is answered with the chat (`history_update`, `live_replay`, then its artifact, its open question and its sidebar documents, each when there is one), or with one `error` that names it as `command`, before the answer to the connection's next frame: `access_denied` when the gate refuses, `not_found` when the chat has no file any more, `failed` when its file cannot be read or its history cannot be built. The last two are said only past the gate, to an administrator or to the account just recognised as the owner, so for everybody else a missing, a foreign and a damaged chat (their own damaged one included, whose owner stands in the file nobody can read) get the same `access_denied`. The refusal names neither the chat (the answers come in order, and a page drops frames that name another chat than the one on screen) nor the reason, which is in the `webui` log. Behind the chat, the server also enqueues `__CMD__:LOAD_SESSION:{id}` so the headless runner immediately loads that session’s context (history and runtime state); the agent stays in sync when the user only switches sessions without sending a message. `new_session` creates and stores the new chat in the server and enqueues `__CMD__:NEW_SESSION`, which a runner worker answers with nothing: every task binds its own chat before it runs, and a reset there used to empty the history while the worker still claimed the chat it served last, so that chat's next message ran without its history. `load_session`, `delete_session`, `rename_session`, and `hide_session` each verify session ownership before acting and reply with `Access denied` (without closing the socket) if the caller does not own the session and is not admin. `delete_session` and `hide_session` additionally take `archive` (keep a copy) and `confirmed`. **`confirmed` is not advisory:** it says a person read the delete dialog, and without it the server decides for itself whether the chat may go unasked - `is_untouched` in `vaf/core/session.py`, read from the record, because the browser's sidebar row carries a message count that no chat turn refreshes. A chat that holds anything is not deleted; the server answers `session_delete_result` with `needsConfirm: true` and the browser opens the dialog. A record that cannot be read counts as not untouched, so an unreadable file is asked about rather than removed silently.
 - `rename_session` (`{ id, newName }`): renames a chat the caller owns (`Access denied`
   otherwise), tells the runner (`RENAME_SESSION`) and answers every connection of the account
   with a fresh `session_list`. A missing `id` or `newName` changes nothing and gets no reply.
@@ -754,7 +771,7 @@ name the snapshot's digest.
   chat's tabs (`_push_session_update`, never the global lane). Every tab of the chat hears
   `gate_decision` (`{ gate_id, tool, decision }`) and closes that dialog, and `load_session`
   and the connect-time auto-load send a confirmation the chat is still waiting on to the tab
-  that opens it, behind its `live_replay` (`_send_open_question` in `web_server.py`)
+  that opens it, behind its `live_replay` (`_open_question` in `web_server.py`)
   (`vaf.pending_confirmation`, the very frame the live tabs got). A question nobody is asked
   (an automation, a thinking run, another agent's request, a non-interactive agent, no chat)
   opens nothing and sends no frame; the call is refused.
@@ -1344,18 +1361,19 @@ name the snapshot's digest.
   their chat, and every `history_update` it gets is of the chat it receives at that moment. So a
   `chat` sent after a `load_session` moves the connection back to its own chat, whenever the
   load's answer is read. The answers carry no request id. The answer to `new_session` is never
-  the frame with `autoLoad: true`, which comes first on every connection. A load that is refused
-  (`access_denied`) moves nothing: for an account that is no administrator also a missing chat
-  and one whose file cannot be read, whose owner nobody can tell. Neither does a load that fails
-  before its `history_update` is built, which is answered nothing: an administrator's load of
-  such a chat, or a history that cannot be built. Each element
+  the frame with `autoLoad: true`, which comes first on every connection: when the newest chat
+  cannot be shown, the server opens the next one of the list, and after three of them a new one,
+  without an `error`. A load that is refused (`access_denied`, `not_found`, `failed`) moves
+  nothing: the connection goes on receiving the chat it had. A stored text with half a surrogate
+  pair in it, which no text frame can carry, is sent with escapes (`_frame_text`). Each element
   of `messages` is the declared shape `history_message`: `role`, `content`, `timestamp`,
   `kind` (a proactive bubble's tag), `images` (`[{url, name}]`, the shape `history_image`),
   `turnId`, `toolName`, `toolId` and `toolStatus` (a tool card), `round` and `roundAnswer` (a
   round of a turn stored per round) and `files` (`[{path, name, purpose?, toolId?}]`, the
   shape `history_file`); every key but `role`, `content` and `timestamp` is sent only when it
   applies. `isActive`
-  answers "is a turn running or queued in THIS chat" and is read from the queue
+  answers "is a turn running or queued in THIS chat", beyond the turns `messages` holds
+  already, and is read from the queue
   (`TaskQueue.is_busy_for_session`), never from process-global agent state: only worker 1
   is ever registered on the interface manager and `latest_state.status` is one field for
   the whole process (unwritten on the headless product path), so the former construction
@@ -1369,7 +1387,8 @@ name the snapshot's digest.
   regenerate repaint keeps its literal `isActive: true`, and its queued turn reports through
   `chat_wait`.
   The `load_session` and auto-load builds also carry `live` (bool: a running turn of this
-  chat is on record, so the `live_replay` right behind brings its streamed text and cards)
+  chat is on record and not in `messages`, so the `live_replay` right behind brings its streamed
+  text and cards)
   and, while a web turn of the chat is queued or running, its prompt as the LAST message
   (`{role: "user", content, timestamp, turnId, images?}`, the text as typed; the regenerate repaint's
   precedent), because the runner stores the prompt only with the answer. The auto-load build
@@ -1425,7 +1444,10 @@ name the snapshot's digest.
   written (storage blocked), the page takes the account without that reload, because a
   reload it cannot mark could repeat forever. With the same account it asks for its own
   chat again; if the server refuses (`error`: the chat was deleted meanwhile), the page takes
-  the chat the server auto-loaded.
+  the chat the server auto-loaded and says so above the message box (`chatOpenMoved`). Any other
+  refused load ends the placeholder at once and says why there, in the refused chat only: the
+  page keeps its open requests in order (`LoadAsks` in `web/components/chat/liveView.ts`), since
+  the refusal names no chat.
   A chat turn stored per generation round (its answer's metadata carries `rounds`, see
   `agent_message_update` below) is projected the way it streamed (`_history_projection`):
   one assistant entry per round with text, carrying `round` and `roundAnswer`, each followed

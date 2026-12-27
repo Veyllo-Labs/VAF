@@ -391,7 +391,7 @@ start the person stopped (Ctrl+C, a closed window), or whom the door refused, en
 | The account store cannot be reached | 1 s; for a service that has just started, 40 s after its start |
 | The account store accepts and stays silent | 30 s, then up to 10 s for the sign-in's end |
 | The service refuses the sign-in, stays silent, or speaks another protocol version | 10 s |
-| The chat asked for does not open | 10 s |
+| The chat asked for cannot be opened (not this account's, gone, unreadable) | at once; 10 s with a service that was not restarted after an update |
 | Something unforeseen (a missing package); the details are in the crash log | at once |
 
 **Waiting for the service.** A VAF that was started a moment ago needs seconds until it holds its
@@ -457,9 +457,10 @@ Named boundary, Windows: there is no SIGHUP, and a console window that is closed
 process without a handler, so the token stays listed until it expires.
 
 **The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
-start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits, since
-the service answers nothing for a chat it cannot load, and gives up after 10 seconds); a chat
-the account may not open is one of the reasons above. Without
+start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits. The
+service says at once when it cannot open the chat; one that was not restarted after an update may
+say nothing, and the terminal gives up after 10 seconds); a chat that cannot be opened is one of
+the reasons above. Without
 `--session` the service creates a new chat. The chat the service opens on its own at connect
 (`autoLoad`) is never the one shown. A new chat the terminal created and nobody wrote in is
 removed when the terminal leaves it or quits, by the service's own rule (it removes only an
@@ -486,8 +487,8 @@ untouched. Once the service sent another chat than the one on screen and no swit
 terminal asks for the chat on screen again, once and without a note: that brings the service
 back when the switch after a late answer opened nothing, and shows which waiting messages were
 dropped while the service was on the other chat. Named boundaries: when the
-chat on screen can no longer be loaded (deleted elsewhere, unreadable), that request gets no
-answer and the service may stay on the other chat until the next switch or message; a message
+chat on screen can no longer be loaded (deleted elsewhere, unreadable), that request opens
+nothing and the service may stay on the other chat until the next switch or message; a message
 still goes to the chat on screen and takes the service there. A refusal names no chat, so one
 that comes after its wait ran out is said of the next load; that chat still opens when its
 answer comes. An unused empty chat can stay in the list.
@@ -495,14 +496,16 @@ answer comes. An unused empty chat can stay in the list.
 A message goes only to the chat on screen:
 when the terminal has moved to another chat the screen does not show yet (a late answer), the
 message is not sent and comes back. One rename at a time, reported once the service's chat
-list shows the new name. A refusal (`access_denied`) names the client type it answers
-(`command`): it goes to the oldest request of that kind still unanswered (a chat load, a
+list shows the new name. A chat that cannot be opened ends its wait at once, with a note that says
+why and that the current chat stays. A refusal (`access_denied`, and for a chat load also
+`not_found` and `failed`) names the client type it answers (`command`): it goes to the oldest request of that kind still unanswered (a chat load, a
 rename, a delete, a message, a stop), so a refused message ends that message's turn while a
 load still waits, and a refused confirmation answer says so. A service started before that
 field (one not restarted after an update) sends no `command`; its refusal goes to the oldest
 chat load, rename, delete or stop still unanswered, and to a message only when none of those
 waits. A load whose wait ran out drops out of that count: the service answers a load at once,
-also with a refusal, so a load it never answered was a chat it could not load. Named boundary:
+also with a refusal, so a load it never answered was a chat that an older service could not load.
+Named boundary:
 a service slower than the 10-second wait that then refuses that load gives the refusal to the
 next request.
 
@@ -729,8 +732,9 @@ Named boundaries: a message still in the old connection when it is judged as cut
 The terminal compares the text of a message the service had not answered; one longer than the
 service's live record keeps (64 KB), or one that repeats the chat's last question word for word, can
 count as cut off although it was answered. What a browser wrote within a second of the last frame
-shows when the chat is opened again. A chat whose file is there but cannot be loaded gets no answer,
-so the terminal goes on trying. An update that keeps the version number is not noticed.
+shows when the chat is opened again. A chat whose file is there but cannot be loaded (`failed`) may be
+readable again later, so the terminal goes on trying; one that is gone (`not_found`) is replaced by a
+new chat. An update that keeps the version number is not noticed.
 
 **Named boundaries** (later parts of this lane): three commands do not run here yet. Each
 answers its own sentence before anything else, a picker or a confirmation question included

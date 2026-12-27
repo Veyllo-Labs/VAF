@@ -113,7 +113,7 @@ turn at a time. A message sent meanwhile is fine: it waits in line.
 
 | `type` | Fields | What it does |
 |---|---|---|
-| `load_session` | `id` string | Opens a chat. You get `history_update`, `live_replay` and an open question |
+| `load_session` | `id` string | Opens a chat. You get `history_update`, `live_replay` and an open question. When it cannot be opened, you get an `error` with `command` `load_session` instead, at once, and VAF goes on sending the chat you had |
 | `new_session` | none | Makes a chat. You get `session_list`, then an empty `history_update` with the new `sessionId` |
 | `get_sessions` | none | Asks for the chat list again |
 | `chat` | `content` string; `sessionId` string; `client_id` string; `files` list | Sends a message. `client_id` is a UUID you make up (`crypto.randomUUID()`), it comes back in `chat_queued`. Anything that is not a UUID comes back as an empty string. `files` is a list of `{name, mimeType, data}` with `data` in base64 |
@@ -153,9 +153,9 @@ before, so do not show its `content`.
 | `session_unread` | none | Useful. There is something new in that chat |
 | `error` | `code` string; `message` string; `command` string; `client_id` string | **Needed.** VAF refused what you sent. `command` is the `type` you sent. Decide by `code`; `message` is an English sentence for a person. An `error` for `chat` is about your oldest message that has no `chat_queued` yet: VAF answers them in order. `client_id` comes only with messages to rooms |
 
-The codes a chat page can meet: `access_denied` (not a chat of this account, or no such chat),
-`invalid_command` (a message without text or file), `failed` (VAF tried and could not), `unknown_type`
-and `bad_frame` (a mistake in your page), `unavailable` (not here, for example on the test server).
+The codes a chat page can meet: `access_denied` (not a chat of this account, or no such chat), `not_found`
+(no such chat any more), `invalid_command` (no text and no file), `failed` (VAF could not, or cannot read the
+chat), `unknown_type` and `bad_frame` (a mistake in your page), `unavailable` (not here, as on the test server).
 
 One chat row:
 
@@ -254,11 +254,11 @@ signed in. If you already show a chat, ignore the `history_update` with `autoLoa
 arrived: show it to the person again and let them decide. You need no ping. The browser answers VAF's.
 
 **Loading a chat.** After a `history_update` with `live` comes one `live_replay`. While turns run or wait,
-`messages` ends with what the person wrote for them, each with its `turnId`, the running one first. The
-agent's text and tools so far are in `live_replay`. Draw everything in the order it arrives. The same
-`tool_update` or `file_created` can arrive twice, once live and once inside `live_replay`: draw it once. It is
-the same when `turnId`, `toolId`, `subType` and `timestamp` (for a file `turnId` and `filePath`) are the same.
-Give up after 15 seconds, also on `new_session`: a chat that cannot be read is sometimes answered with nothing.
+`messages` ends with what the person wrote for them, each with its `turnId`, the running one first. What the
+agent did in a turn is in `messages` or in `live_replay`, never in both. Draw all in the order it arrives. The
+same `tool_update` or `file_created` can come twice, live and in `live_replay`: draw it once. It is the same when
+`turnId`, `toolId`, `subType` and `timestamp` (for a file `turnId` and `filePath`) are the same. Give up after
+15 seconds, also on `new_session`: VAF says at once when a chat cannot be opened, but an older VAF may say nothing.
 
 **A message that never ran.** You hear that a waiting message was dropped only while its chat is on screen. So
 keep the `turnId` and the text of each message until its turn is over. When a chat you load says that

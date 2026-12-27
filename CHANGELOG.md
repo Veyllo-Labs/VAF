@@ -542,6 +542,14 @@ For applications built on VAF's library:
   steps took longer than the pause between two keys: the letters fell further behind the longer
   you wrote. Word suggestions never hold up typing or anything else, and never show a word for
   text you have already changed.
+- A chat that cannot be opened is reported at once. The web interface says why, where it showed an
+  empty new chat after 15 seconds, and `vaf run` no longer waits 10 seconds. For interfaces of your
+  own: `load_session` is answered with an `error` (`not_found` or `failed`) where it was answered
+  with nothing.
+- When your newest chat cannot be shown, VAF opens the next one instead of an empty page.
+- Opening a chat in the moment its answer is finished shows the answer, its tools and its files
+  exactly once. They could appear twice, or not until the next reload, and a finished helper's
+  summary was repeated while the next message ran.
 - Typing in a long conversation is instant again. Before, the web interface drew the whole
   conversation again for every key and for every update from the agent. In a conversation with many
   tool steps that took longer than the pause between two keys, so the letters fell further behind

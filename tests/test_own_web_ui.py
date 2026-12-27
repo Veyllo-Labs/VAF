@@ -80,6 +80,15 @@ class Client:
         self.socket.close()
 
 
+def spoil(world, chat):
+    """Make a chat of alice's unreadable: VAF says so from the next load on."""
+    asking = Client(world)
+    world.spoil(chat, asking.frames[0]["accountId"])
+    asking.socket.send("load_session", id=chat)
+    assert asking.until("error")[-1]["code"] == "failed"
+    asking.close()
+
+
 @pytest.fixture
 def client(world):
     opened = Client(world)
@@ -651,6 +660,32 @@ def test_the_example_opens_the_new_chat_although_another_one_loads(page):
     page.status("Ready")
     assert page.texts(".entry") == []
     page.ask("in the third")
+
+
+@pytest.mark.parametrize("why", ["gone", "unreadable"])
+def test_the_example_says_at_once_that_a_chat_cannot_be_opened(page, why):
+    """Its file gone, or one no history can be built from: the page says so well
+    under its own 15 seconds, although it was written before VAF answered every load. MEASURED
+    BEFORE: nothing came for an unreadable one. MUTATION: name the chat in the refusal
+    (`sessionId`), which this page takes for another chat's message - red."""
+    page.ask("words to lose")
+    lost = page.tab.evaluate("current")
+    page.new_chat()
+    if why == "gone":
+        page.world.chat_file(lost).unlink()
+        said = "Access denied"
+    else:
+        spoil(page.world, lost)
+        said = "VAF cannot read it"
+    started = time.monotonic()
+    page.tab.evaluate("id => open(id)", lost)
+    page.tab.locator(".note", has_text="could not be opened").wait_for(timeout=10_000)
+    assert time.monotonic() - started < 10
+    assert said in page.texts(".note")[-1]
+    page.tab.click("#new")                      # and the page goes on
+    page.tab.locator("#log .first").wait_for()
+    page.status("Ready")
+    page.ask("still here")
 
 
 def test_the_example_says_when_the_sign_out_failed(page):

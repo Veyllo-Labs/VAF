@@ -672,7 +672,9 @@ def list_rooms() -> None:
     from vaf import joined_rooms, unread_counts
     key = _key()
     pending = unread_counts(key)
+    empty = True
     for room, identity in joined_rooms(key):
+        empty = False
         _emit({"room": room.room_id, "kind": room.kind, "topic": room.manifest.get("topic", ""),
                "role": identity.role, "peer": identity.peer_id,
                "unread": pending.get(room.room_id, 0),
@@ -681,11 +683,14 @@ def list_rooms() -> None:
     # member yet, so no role, no peer and no unread count: the line names the door.
     from vaf import invited_rooms
     for room, invitation in invited_rooms(_scope()):
+        empty = False
         _emit({"room": room.room_id, "kind": room.kind, "topic": room.manifest.get("topic", ""),
                "invited": True, "invited_by": invitation.get("minted_by_label", ""),
                "invitation": invitation.get("id", ""),
                "expires_at": invitation.get("expires_at"),
                "accept": f"vaf a2a accept {room.room_id}"})
+    if empty:
+        _hint("You are in no room, and no invitation is waiting. Open one with: vaf a2a create")
 
 
 @app.command()

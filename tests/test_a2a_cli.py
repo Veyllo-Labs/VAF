@@ -246,6 +246,27 @@ def test_list_shows_unread_and_mode(rooms):
     assert row["room"] == room_id and row["unread"] == 1 and row["mode"] == "assist"
 
 
+def test_list_says_on_stderr_that_there_is_nothing_to_list(rooms, monkeypatch):
+    """stdout stays empty for a program that reads it, one JSON object per line; a person
+    reads why nothing was printed. MUTATIONS: print it to stdout - red; hint always - red."""
+    empty = runner.invoke(a2a_cmd.app, ["list"])
+    assert (empty.exit_code, empty.stdout) == (0, "")
+    assert empty.stderr.strip() == (
+        "You are in no room, and no invitation is waiting. Open one with: vaf a2a create")
+
+    room_id = _lines(runner.invoke(a2a_cmd.app, ["create"]))[0]["room"]
+    listed = runner.invoke(a2a_cmd.app, ["list"])
+    assert [r["room"] for r in _lines(listed)] == [room_id] and listed.stderr == ""
+
+    # An invitation alone is something to list.
+    import vaf
+    monkeypatch.setitem(vars(vaf), "joined_rooms", lambda key: [])
+    monkeypatch.setitem(vars(vaf), "invited_rooms",
+                        lambda scope: [(Room.open(room_id, base=rooms), {})])
+    invited = runner.invoke(a2a_cmd.app, ["list"])
+    assert _lines(invited)[0]["invited"] is True and invited.stderr == ""
+
+
 def test_log_renders_a_group_chat_for_a_human(rooms):
     room_id = _lines(runner.invoke(a2a_cmd.app, ["create", "--kind", "chain"]))[0]["room"]
     room, guest = _guest(room_id, rooms)

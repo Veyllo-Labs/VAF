@@ -848,6 +848,8 @@ For applications built on VAF's library:
   another worker is running: it goes to its own chat only.
 - The terminal app can confirm tools on an install without the server extra; before, every
   confirmation was cancelled.
+- The terminal says so when it cannot report to the web interface, and what you will not see
+  there. `vaf a2a list` says so when you are in no room.
 - For applications built on VAF: every confirmation listener hears a question before its
   answer, also when another listener is interrupted; a wait time too large to be a number
   answers "cancel" instead of raising; and a second question refused in the same chat leaves

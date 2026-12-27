@@ -298,7 +298,7 @@ def test_a_listener_added_during_a_call_hears_its_end_under_the_calls_stamp():
 
 
 def test_a_broken_web_module_is_reported_and_a_missing_one_is_not(monkeypatch, caplog):
-    """Only a missing module is a slim install. MUTATION: catch every ImportError silently,
+    """Only a missing fastapi is a slim install. MUTATION: catch every ImportError silently,
     or let a broken module's ImportError escape - red."""
     import builtins
     import logging
@@ -311,7 +311,7 @@ def test_a_broken_web_module_is_reported_and_a_missing_one_is_not(monkeypatch, c
 
     monkeypatch.setattr("vaf.framework.CoreAgent", _Stub)
     real_import = builtins.__import__
-    for error, logged in ((ModuleNotFoundError("No module named 'fastapi'"), False),
+    for error, logged in ((ModuleNotFoundError("No module named 'fastapi'", name="fastapi"), False),
                           (ImportError("cannot import name 'x'"), True)):
         def fake_import(name, *a, _error=error, **k):
             if name == "vaf.harness.web_interface":

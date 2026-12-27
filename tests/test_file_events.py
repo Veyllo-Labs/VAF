@@ -512,13 +512,20 @@ def test_install_web_listener_registers_the_sink(tmp_path):
 
 
 def test_a_slim_install_has_nothing_to_install(monkeypatch, caplog):
+    """Only a missing `fastapi` is the slim install; everything else is said with what is lost,
+    and the lane starts. MUTATIONS: silence every ModuleNotFoundError - red; catch only
+    ImportError - red."""
     import builtins
     import logging
 
     from vaf.cli.web_listener import install_web_listener
     real_import = builtins.__import__
-    for error, warned in ((ModuleNotFoundError("No module named 'fastapi'"), False),
-                          (ImportError("cannot import name 'x'"), True)):
+    for error, warned in (
+            (ModuleNotFoundError("No module named 'fastapi'", name="fastapi"), False),
+            (ModuleNotFoundError("No module named 'starlette'", name="starlette"), True),
+            (ModuleNotFoundError("No module named 'vaf.x'", name="vaf.x"), True),
+            (ImportError("cannot import name 'x'"), True),
+            (SyntaxError("invalid syntax"), True)):
         def fake_import(name, *a, _error=error, **k):
             if name == "vaf.harness.web_interface":
                 raise _error
@@ -530,7 +537,10 @@ def test_a_slim_install_has_nothing_to_install(monkeypatch, caplog):
             install_web_listener()
         monkeypatch.setattr(builtins, "__import__", real_import)
         lines = [r for r in caplog.records if "web UI listener not installed" in r.message]
-        assert bool(lines) is warned, (error, lines)
+        assert len(lines) == int(warned), (error, lines)
+        for line in lines:
+            assert "will not show what this process does" in line.message
+            assert str(error) in line.message and "\n" not in line.message
 
 
 def _function(rel, name):

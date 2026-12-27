@@ -25,12 +25,15 @@ import logging
 
 def install_web_listener() -> None:
     """Import the web interface, which registers its listener. A slim install has no web
-    UI and nothing to install; a module that is there and breaks on import is a defect, so it
-    is said (a warning on ``vaf.cli``), and the lane still starts, without the web UI's view
-    of this process's agents."""
+    UI and nothing to install: there ``fastapi``, the one package of the ``[server]`` extra
+    that module imports itself, is what is missing. Anything else is a defect (a broken
+    install, a module that breaks on import), so it is said, a warning on ``vaf.cli``, and the
+    lane still starts, without the web UI's view of this process's agents."""
     try:
         import vaf.harness.web_interface  # noqa: F401
-    except ModuleNotFoundError:
-        pass
-    except ImportError as exc:
-        logging.getLogger("vaf.cli").warning("web UI listener not installed: %s", exc)
+    except Exception as exc:                                      # noqa: BLE001
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "fastapi":
+            return
+        logging.getLogger("vaf.cli").warning(
+            "web UI listener not installed, so the web UI will not show what this process "
+            "does (tool cards, files, context): %s", exc)

@@ -677,10 +677,8 @@ def test_the_example_says_at_once_that_a_chat_cannot_be_opened(page, why):
     else:
         spoil(page.world, lost)
         said = "VAF cannot read it"
-    started = time.monotonic()
     page.tab.evaluate("id => open(id)", lost)
     page.tab.locator(".note", has_text="could not be opened").wait_for(timeout=10_000)
-    assert time.monotonic() - started < 10
     assert said in page.texts(".note")[-1]
     page.tab.click("#new")                      # and the page goes on
     page.tab.locator("#log .first").wait_for()

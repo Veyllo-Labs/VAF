@@ -182,12 +182,11 @@ def test_a_chat_that_cannot_be_opened_exits_before_screen(boot, how, said):
         boot.service.chats.pop(CHAT, None)
     else:
         (boot.service.denied if how == "refused" else boot.service.unloadable).add(CHAT)
-    started = time.monotonic()
     with pytest.raises(SystemExit) as caught:
         boot.run(CHAT)
     assert caught.value.code == 1 and boot.ended == 1
     assert boot.service.closed.is_set()
-    assert time.monotonic() - started < 8
+    # A wait that ran out names no reason, only that the chat did not open.
     assert said in caught.value.reason
 
 

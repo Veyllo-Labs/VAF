@@ -1899,7 +1899,7 @@ def _live_history_update(loaded, sid: str, *, auto_load: bool = False,
                  or any(e.get("type") in TURN_EVENT_TYPES for e in events))
     frame = {"type": "history_update",
              "messages": _history_projection(loaded, sid, _unstored_prompts(prompts, loaded)),
-             "sessionId": sid, **activity, "live": bool(activity.get("isActive")) and on_record}
+             "sessionId": sid, **activity, "live": bool(activity.get("isActive") and on_record)}
     if auto_load:
         frame["autoLoad"] = True
     return frame

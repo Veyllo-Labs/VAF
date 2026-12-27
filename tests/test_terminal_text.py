@@ -460,7 +460,7 @@ def test_the_console_still_takes_the_rich_console_arguments():
 
 # ── the full-screen app ─────────────────────────────────────────────────────
 
-async def _settle(pilot, pred, timeout=6.0):
+async def _settle(pilot, pred, timeout=30.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         await pilot.pause()

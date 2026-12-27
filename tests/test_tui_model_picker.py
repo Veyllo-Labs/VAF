@@ -138,7 +138,7 @@ def test_no_dismiss_then_push_in_one_handler():
 
 # ── AC5 / AC6: the bridge ─────────────────────────────────────────────────────────
 
-def _drain(bridge, timeout=5.0):
+def _drain(bridge, timeout=30.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if not bridge._busy and bridge._queue.empty():

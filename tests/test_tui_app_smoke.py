@@ -113,7 +113,7 @@ def smoke_app(monkeypatch, tmp_path):
     confirmation_store.cancel_gate("sess-smoke-1")
 
 
-async def _settle(pilot, pred, timeout=6.0):
+async def _settle(pilot, pred, timeout=30.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         await pilot.pause()

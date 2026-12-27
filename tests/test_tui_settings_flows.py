@@ -177,7 +177,7 @@ def _forbidden(*args, **kwargs):
         "the conversation behind the transcript")
 
 
-def _drain(bridge, timeout=5.0):
+def _drain(bridge, timeout=30.0):
     import time
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

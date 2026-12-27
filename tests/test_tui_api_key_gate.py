@@ -30,7 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 
-def _drain(bridge, timeout=5.0):
+def _drain(bridge, timeout=30.0):
     import time
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

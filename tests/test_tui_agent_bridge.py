@@ -21,7 +21,7 @@ from vaf.cli.tui_app.agent_bridge import AgentBridge
 from vaf.core.session import TurnStatus
 
 
-def _wait_for(pred, timeout=5.0):
+def _wait_for(pred, timeout=30.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if pred():

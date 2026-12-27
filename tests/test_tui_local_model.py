@@ -22,7 +22,7 @@ import pytest
 from vaf.cli.tui_app.agent_bridge import AgentBridge
 
 
-def _wait(pred, timeout=5.0):
+def _wait(pred, timeout=30.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if pred():

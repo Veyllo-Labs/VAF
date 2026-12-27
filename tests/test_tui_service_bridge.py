@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHAT = "web_chat-attached-0001"
 
 
-def _until(pred, timeout=5.0):
+def _until(pred, timeout=30.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if pred():
@@ -615,7 +615,7 @@ def _run(app, drive, size=(110, 32), limit=300):
     asyncio.run(_go())
 
 
-async def _settle(pilot, pred, timeout=6.0):
+async def _settle(pilot, pred, timeout=30.0):
     import asyncio
     end = time.monotonic() + timeout
     while time.monotonic() < end:

@@ -168,6 +168,7 @@ def test_the_socket_answers_and_goes_on(server_world, monkeypatch):  # noqa: F81
     monkeypatch.setattr(server_world, "autosuggest_for",
                         lambda scope: _Suggester(lambda text: held.wait(20) and 0))
     with _connect(server_world, BOB, "bob") as socket:
+        _until(socket, "live_replay")       # the greeting brings a session_list of its own
         for text in ("ha", " hallo"):
             _send(socket, {"type": "get_autosuggest", "text": text})
         _send(socket, {"type": "get_sessions"})

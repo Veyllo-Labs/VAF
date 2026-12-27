@@ -291,6 +291,50 @@ export function holdsRestored(box: string, restored: string | null): boolean {
     return !!restored && box.startsWith(restored);
 }
 
+/**
+ * The chats this socket asked for (`load_session`) and has no answer for, oldest first. The
+ * server answers one connection's frames in order, and a refusal names no chat, so the oldest
+ * open request is the refused one: a late refusal of chat X is never shown in chat Y.
+ */
+export class LoadAsks {
+    private open: string[] = [];
+
+    asked(chatId: string): void {
+        this.open.push(chatId);
+    }
+
+    /** The chat's history arrived. Whatever was asked before it got no answer. */
+    answered(chatId: unknown): void {
+        const at = this.open.findIndex(id => id === chatId);
+        if (at >= 0) this.open.splice(0, at + 1);
+    }
+
+    /** A load was refused: its chat, or null when none is open. */
+    refused(): string | null {
+        return this.open.shift() ?? null;
+    }
+
+    /** Whether another request is still on its way: the next answer decides then. */
+    get waiting(): boolean {
+        return this.open.length > 0;
+    }
+
+    /** A new socket: the requests of the old one are answered no more. */
+    reset(): void {
+        this.open = [];
+    }
+}
+
+/** The line above the message box when a chat could not be opened: a key of the `main`
+ *  catalogue. `chatOpenMoved` stands in the chat the page shows instead. */
+export type ChatOpenNoticeKey = 'chatOpenDenied' | 'chatOpenGone' | 'chatOpenFailed' | 'chatOpenMoved';
+
+/** What a refused load says, by the refusal's `code`. */
+export function chatOpenNoticeKey(code: unknown): ChatOpenNoticeKey {
+    if (code === 'access_denied') return 'chatOpenDenied';
+    return code === 'not_found' ? 'chatOpenGone' : 'chatOpenFailed';
+}
+
 /** An artifact edit waiting for its save: the chat it was made in, and what it saves. */
 export type PendingArtifactSave = { chatId: string | null; file: string; code: string };
 

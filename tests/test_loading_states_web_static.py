@@ -183,14 +183,21 @@ def test_a_fresh_load_waits_for_the_newest_chat_not_the_welcome_screen():
     """The newest chat is auto-loaded from the first session list, past handleSessionSwitch, so
     the flag starts true: the welcome screen never shows before the history, and the composer
     stands at the bottom where the conversation will put it. A dead socket ends after 15 s.
-    MUTATION: `useState(false)`, drop `!historyLoading` from the centring, or delete the guard."""
+    A chat that could not be opened is no new chat either: with its notice up (`openNotice`)
+    neither the welcome nor the centred box shows. MUTATION: `useState(false)`, drop
+    `!historyLoading` or `!openNotice` from either condition, or delete the guard."""
     src = _src(_PAGE)
     assert "const [historyLoading, setHistoryLoading] = useState(true);" in src
     guard = _between(src, "const [historyLoading, setHistoryLoading] = useState(true);", "const snapshotLenRef")
     assert "setTimeout(() => setHistoryLoading(false), 15000)" in guard
     centre = _between(src, '"absolute left-0 right-0 w-full z-40', '"top-auto bottom-0 translate-y-0"')
-    assert "messages.length === 0 && !roomView && !historyLoading && !roomOpening" in centre
-    assert "{messages.length === 0 && !roomView && !historyLoading && !roomOpening && (" in src
+    empty = "messages.length === 0 && !roomView && !historyLoading && !roomOpening && !openNotice"
+    assert empty + "\n" in centre
+    assert "{" + empty + " && (" in src
+    notice = _between(src, "const openNotice =", ";")
+    assert "!roomView" in notice and "chatOpenNotice.chatId === currentSessionId" in notice
+    assert '{openNotice && (\n' in src and 'marker="data-chat-open-notice"' in src
+    assert "{tMain(openNotice)}" in src
     handler = _between(src, "else if (data.type === 'history_update') {", "else if (data.type === 'context_checkpoint')")
     assert "setHistoryLoading(false);" in handler
 

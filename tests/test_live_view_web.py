@@ -419,13 +419,122 @@ def test_the_cache_is_bounded_on_every_update():
 
 def test_a_refused_reask_takes_the_servers_chat():
     """A reconnect re-asks for the open chat; a refusal (deleted, another account) takes the
-    chat the server auto-loaded. MUTATION: no error branch - red."""
+    chat the server auto-loaded, and says so there until the person goes on. Only the refusal of
+    that load does it. MUTATIONS: no fallback - red; fall back at the refusal of another chat,
+    or of another command - red; say nothing - red."""
+    reask = [{"type": "auto", "id": "newest"}, {"type": "ask", "id": "A", "again": True}]
+    out = _loads_run([*reask, _refusal("access_denied")])
+    assert out["state"]["requests"] == [["newest", True]]
+    assert out["state"]["notice"] == {"chatId": "newest", "key": "chatOpenMoved"}
+    out = _loads_run([*reask, _refusal("access_denied"), _loaded("newest")])
+    assert out["state"]["notice"] == {"chatId": "newest", "key": "chatOpenMoved"}
+    out = _loads_run([{"type": "ask", "id": "B"}, *reask, _refusal("failed")])
+    assert out["state"]["requests"] == [] and out["state"]["notice"] is None
+    out = _loads_run([*reask, {**_refusal("failed"), "command": "rename_session"}])
+    assert out["state"]["requests"] == [] and out["state"]["notice"] is None
     src = _page()
-    err = _between(src, "else if (data.type === 'error') {", "else if (data.type === 'context_checkpoint')")
-    assert "if (reaskRef.current && autoLoadedRef.current) {" in err
-    assert "requestHistory(wsSocketRef.current, fallback, true);" in err
     hist = _between(src, "else if (data.type === 'history_update')", "const isActive")
     assert "reaskRef.current = prevSessionId;" in hist
+
+
+def test_the_oldest_open_request_is_the_refused_one():
+    """MUTATIONS: take the newest - red; keep what was asked before an answered one - red."""
+    out = _run(LIVE, """(() => {
+        const asks = new m.LoadAsks(), out = [];
+        out.push(asks.refused());
+        for (const id of ['A', 'B', 'C', 'B']) asks.asked(id);
+        out.push(asks.refused(), asks.waiting);     // A
+        asks.answered('Z');                         // nobody asked for it
+        asks.answered('C');                         // B before it got no answer
+        out.push(asks.refused(), asks.waiting, asks.refused());
+        asks.asked('D'); asks.reset();
+        out.push(asks.refused());
+        return out;
+    })()""")
+    assert out == [None, "A", True, "B", False, None, None]
+
+
+# A refused load, run through the page's own code: what `error` and `history_update` do for it.
+_LOADS_KNOWN = """(() => {
+  const state = {requests: [], notice: null, loading: true, released: []};
+  const asks = new m.LoadAsks(), reask = {current: null}, auto = {current: null};
+  const shown = {current: "A"};
+  return {state, loadAsksRef: {current: asks}, reaskRef: reask, autoLoadedRef: auto,
+    currentSessionIdRef: shown, chatOpenNoticeKey: m.chatOpenNoticeKey, wsSocketRef: {current: null},
+    acts: {ask: (f) => { asks.asked(f.id); if (f.again) reask.current = f.id; },
+           auto: (f) => { auto.current = f.id; }, show: (f) => { shown.current = f.id; }},
+    requestHistory: (_s, id, wait) => { asks.asked(id); state.requests.push([id, wait]); },
+    setHistoryLoading: (v) => { state.loading = v; },
+    releaseChat: (id) => { state.released.push(id); },
+    setChatOpenNotice: (v) => { state.notice = typeof v === "function" ? v(state.notice) : v; }};
+})()"""
+
+
+def _loads_run(frames):
+    src = _page()
+    refusal = _between(src, "if (answers === 'load_session') {",
+                       "else if (data.type === 'context_checkpoint')")
+    refusal = refusal[:refusal.rindex("}")]
+    history = _between(src, "// The answer to a load carries `live`", "// The connect-time auto-load")
+    more = (f"function onError(data: any) {{ const code = data.code, answers = data.command; {refusal} }}\n"
+            f"function onHistory(data: any) {{ {history} }}\n"
+            "function route(data: any) { return data.type === 'error' ? onError(data)"
+            " : onHistory(data); }\n")
+    return _run_branches(PAGE, *_PAGE_BRANCHES, frames, _LOADS_KNOWN, more=more)
+
+
+def _refusal(code):
+    return {"type": "error", "code": code, "message": "x", "command": "load_session"}
+
+
+def _loaded(sid, **fields):
+    return {"type": "history_update", "sessionId": sid, "messages": [], "live": False, **fields}
+
+
+@pytest.mark.parametrize("code, key", [
+    ("access_denied", "chatOpenDenied"), ("not_found", "chatOpenGone"),
+    ("failed", "chatOpenFailed"), ("something new", "chatOpenFailed")])
+def test_a_refused_load_ends_the_placeholder_and_says_why(code, key):
+    """MEASURED BEFORE: the placeholder stood for 15 seconds, then the welcome of a new chat
+    under the refused chat's name. MUTATIONS: leave the placeholder - red; one text for every
+    code - red; keep the loader of the chat - red."""
+    out = _loads_run([{"type": "ask", "id": "A"}, _refusal(code)])["state"]
+    assert out["notice"] == {"chatId": "A", "key": key}
+    assert out["loading"] is False and out["released"] == ["A"] and out["requests"] == []
+
+
+def test_a_refusal_is_said_in_the_chat_it_is_about_only():
+    """The person moved on, or asked again, before the refusal came. MUTATIONS: show it in the
+    chat on screen without asking which load it answers - red; show it while the same chat is
+    asked for again - red."""
+    ask_a, ask_b = {"type": "ask", "id": "A"}, {"type": "ask", "id": "B"}
+    show_b = {"type": "show", "id": "B"}
+    out = _loads_run([ask_a, show_b, ask_b, _refusal("failed")])["state"]
+    assert out["notice"] is None and out["loading"] is True
+    out = _loads_run([ask_a, show_b, ask_b, _refusal("failed"), _refusal("not_found")])["state"]
+    assert out["notice"] == {"chatId": "B", "key": "chatOpenGone"}
+    out = _loads_run([ask_a, ask_a, _refusal("failed")])["state"]
+    assert out["notice"] is None
+    # An answered load is no longer open, a repaint and the server's own pick answer none.
+    out = _loads_run([ask_b, ask_a, _loaded("B"), _refusal("failed")])["state"]
+    assert out["notice"] == {"chatId": "A", "key": "chatOpenFailed"}
+    for frame in (_loaded("A", live=None), _loaded("A", autoLoad=True)):
+        out = _loads_run([ask_a, frame, _refusal("failed")])["state"]
+        assert out["notice"] == {"chatId": "A", "key": "chatOpenFailed"}
+
+
+def test_the_notice_goes_when_its_chat_opens():
+    """MUTATION: keep it until the next switch - red."""
+    asked = [{"type": "ask", "id": "A"}, _refusal("failed")]
+    assert _loads_run([*asked, _loaded("B")])["state"]["notice"] is not None
+    assert _loads_run([*asked, {"type": "ask", "id": "A"}, _loaded("A")])["state"]["notice"] is None
+    src = _page()
+    switch = _between(src, "// 5. Request sync", "// Entering the chat a stored workflow run")
+    assert "setChatOpenNotice(null);" in switch
+    send = _between(src, "const sendMessage = async (", "// The waiting room is NOT cleared here")
+    assert "setChatOpenNotice(prev => prev?.key === 'chatOpenMoved' ? null : prev);" in send
+    assert "loadAsksRef.current.reset();" in _between(
+        src, "const socket = new WebSocket(wsUrl);", "socket.onopen = () => {")
 
 
 def test_sign_out_and_the_sign_in_page_clear_the_workflow_panel():

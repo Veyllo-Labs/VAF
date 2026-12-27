@@ -34,7 +34,7 @@ import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/l
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredShape, DeclaredView, ServerFrame, WireValue } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
-import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, repeatsTurnEnd, restoreDropped, holdsRestored, ChatTurns, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, repeatsTurnEnd, restoreDropped, holdsRestored, chatOpenNoticeKey, ChatTurns, ComposerDrafts, LoadAsks, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type ChatOpenNoticeKey, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -3452,11 +3452,19 @@ function VAFDashboardContent() {
     // session list, a proactive message adopting a chat) goes through here, so none can leave
     // the wait to an older timer. Only state setters inside, so the socket handler's closure
     // from the first render may call it.
+    // `loadAsksRef` keeps the requests that have no answer yet: a refusal names no chat (LoadAsks).
+    const loadAsksRef = useRef(new LoadAsks());
     const requestHistory = useCallback((socket: WebSocket | null | undefined, id: string, wait: boolean) => {
         setHistoryLoading(wait);
         setHistoryRequests(n => n + 1);
-        socket?.send(JSON.stringify({ type: 'load_session', id }));
+        if (!socket) return;
+        socket.send(JSON.stringify({ type: 'load_session', id }));
+        loadAsksRef.current.asked(id);
     }, []);
+    // Why the chat on screen is not there: its load was refused, or (`chatOpenMoved`) the page
+    // shows this chat because the one that was open could not be opened again after a reconnect.
+    // It goes with the next chat the person opens; a refusal also with a history of its chat.
+    const [chatOpenNotice, setChatOpenNotice] = useState<{ chatId: string; key: ChatOpenNoticeKey } | null>(null);
     // How many messages of `messages` came from a snapshot (a history_update, or the cache on a
     // switch): those rows mount as they are, without the enter animation, because the whole
     // transcript mounting at once made the entire panel fade and slide up. Rows at or past this
@@ -4948,6 +4956,9 @@ function VAFDashboardContent() {
     const clearChatWait = useCallback((sessionId?: string | null) => {
         setChatWait(prev => (prev && (!sessionId || prev.sessionId === sessionId)) ? null : prev);
     }, []);
+    // Of the chat on screen, and not over a room, which stands in its place.
+    const openNotice = chatOpenNotice && !roomView && chatOpenNotice.chatId === currentSessionId
+        ? chatOpenNotice.key : null;
     const chatWaitLine = (chatWait && chatWait.position > 0 && chatWait.sessionId === currentSessionId)
         ? (chatWait.more
             ? tMain('chatWaitingMany', { count: chatWait.position - 1 })
@@ -5684,6 +5695,7 @@ function VAFDashboardContent() {
 
         // 5. Request sync — show a loading spinner only when there's nothing cached AND we have not
         //    already synced this session (a new/empty chat has nothing to load → no spinner flash).
+        setChatOpenNotice(null);
         requestHistory(ws, id, cached.length === 0 && !syncedSessions.current.has(id));
         // Entering the chat a stored workflow run belongs to: ask the backend
         // whether that run is actually still going. Its events were addressed to
@@ -5805,6 +5817,7 @@ function VAFDashboardContent() {
             const wsUrl = (base ? base + '/ws' : '/ws');
             const socket = new WebSocket(wsUrl);
             wsSocketRef.current = socket;
+            loadAsksRef.current.reset();
             socketCountRef.current += 1;
             const firstSocket = socketCountRef.current === 1;
             let opened = false;
@@ -7613,6 +7626,10 @@ function VAFDashboardContent() {
                     // PAYLOAD_SHAPES for chatWait and the messages); tests/test_frame_payload_fields.py fails
                     // when one is not read here.
                     const prevSessionId = currentSessionIdRef.current;
+                    // The answer to a load carries `live`, and so does the chat the server picked.
+                    if (typeof data.live === 'boolean' && !data.autoLoad) loadAsksRef.current.answered(data.sessionId);
+                    setChatOpenNotice(prev => (
+                        prev && prev.chatId === data.sessionId && prev.key !== 'chatOpenMoved' ? null : prev));
                     // The connect-time auto-load is the server's pick (the newest chat). A view
                     // that already shows a chat - a reconnect - keeps it and asks for it again,
                     // which also subscribes this new socket to it.
@@ -8002,14 +8019,27 @@ function VAFDashboardContent() {
                         const rid = refusalNotice(refused, openRoom);
                         if (rid) setRoomRateNotice(rid);
                     }
-                    // The server refused the chat a reconnect asked for again (deleted meanwhile):
-                    // the view takes the chat the server auto-loaded for this connection instead
-                    // of keeping a picture of a chat it no longer shows. (A reconnect of another
-                    // account never gets here: the page reloads on its first frame.)
-                    if (reaskRef.current && autoLoadedRef.current) {
-                        const fallback = autoLoadedRef.current;
-                        reaskRef.current = null;
-                        requestHistory(wsSocketRef.current, fallback, true);
+                    if (answers === 'load_session') {
+                        const refusedChat = loadAsksRef.current.refused();
+                        if (reaskRef.current && reaskRef.current === refusedChat && autoLoadedRef.current) {
+                            // The chat a reconnect asked for again (deleted meanwhile): the view
+                            // takes the chat the server auto-loaded for this connection instead
+                            // of keeping a picture of a chat it no longer shows, and says so. (A
+                            // reconnect of another account never gets here: the page reloads on
+                            // its first frame.)
+                            const fallback = autoLoadedRef.current;
+                            reaskRef.current = null;
+                            requestHistory(wsSocketRef.current, fallback, true);
+                            setChatOpenNotice({ chatId: fallback, key: 'chatOpenMoved' });
+                        } else if (refusedChat && refusedChat === currentSessionIdRef.current
+                                   && !loadAsksRef.current.waiting) {
+                            // The chat on screen: the placeholder ends at once and the line above
+                            // the message box says why. What the page kept of the chat stays. No
+                            // end of a turn of it reaches this socket, so no loader waits for one.
+                            setHistoryLoading(false);
+                            releaseChat(refusedChat);
+                            setChatOpenNotice({ chatId: refusedChat, key: chatOpenNoticeKey(code) });
+                        }
                     }
                 }
                 else if (data.type === 'context_checkpoint') {
@@ -9203,6 +9233,8 @@ function VAFDashboardContent() {
         endReturnHold();
         expectNewAssistantRef.current = true;
         lastUserSendTimeRef.current = Date.now();
+        // The person goes on in the chat shown instead of the one that was open.
+        setChatOpenNotice(prev => prev?.key === 'chatOpenMoved' ? null : prev);
         // A place from an earlier turn of this chat is over: a turn stopped within the
         // server's grace can still report its first place after the stop, and this turn
         // reports its own once it has waited.
@@ -12032,13 +12064,14 @@ function VAFDashboardContent() {
                                 // While a history or a room is on its way it stands at the bottom too,
                                 // where the conversation will put it, instead of floating mid-screen
                                 // over the placeholder and then sinking.
-                                messages.length === 0 && !roomView && !historyLoading && !roomOpening
+                                // Under a chat that could not be opened too: it is no new chat.
+                                messages.length === 0 && !roomView && !historyLoading && !roomOpening && !openNotice
                                     ? "top-1/2 -translate-y-1/2 bottom-auto max-md:top-[38%]"
                                     : "top-auto bottom-0 translate-y-0"
                             )}
                         >
                             <div className="bg-gradient-to-t from-white via-white to-transparent pt-10 pb-8 px-6 max-md:px-3 max-md:pt-6 max-md:pb-[max(1.5rem,calc(var(--safe-bottom)+0.75rem))] max-md:[&>*]:pointer-events-auto">
-                                {messages.length === 0 && !roomView && !historyLoading && !roomOpening && (
+                                {messages.length === 0 && !roomView && !historyLoading && !roomOpening && !openNotice && (
                                     <div className={cn(chatWidthClass, "mb-4 text-center")}>
                                         <div className="flex justify-center mb-8 max-md:mb-4 origin-center scale-[1.8] max-md:scale-[1.35]">
                                             <AgentAvatar mode="idle" />
@@ -12070,6 +12103,13 @@ function VAFDashboardContent() {
                                 {roomView && !appRoomWords && roomRateNotice === roomView.room.roomId && (
                                     <ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-room-rate-notice">
                                         {tMain('appRoomRateLimited')}
+                                    </ComposerNotice>
+                                )}
+                                {/* This chat could not be opened, or stands here for one that could
+                                    not (chatOpenNotice). Not timed: it is why the screen is empty. */}
+                                {openNotice && (
+                                    <ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-chat-open-notice">
+                                        {tMain(openNotice)}
                                     </ComposerNotice>
                                 )}
                                 {/* Messages that waited in this chat were dropped before they ran, or

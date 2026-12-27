@@ -976,6 +976,7 @@ def test_the_long_command_axis_refuses_what_windows_refuses(tmp_path, monkeypatc
 
 _LINK_CHILD = r'''
 import errno, os, sys
+import pathlib                      # before the wrapper, as a .pth file can have it
 snippet, folder, host = sys.argv[1:4]
 plain = os.symlink
 if host == "darwin":

@@ -810,6 +810,10 @@ if _os.name != "nt" and sys.platform != "darwin":
 
 import pathlib as _pathlib
 
+if _os.symlink.__name__ == "_mac_symlink" and hasattr(_pathlib, "_NormalAccessor"):
+    # Python 3.10 keeps the os.symlink it finds when pathlib is imported, which can be earlier.
+    _pathlib._NormalAccessor.symlink = staticmethod(_os.symlink)
+
 _crlf_list = _os.environ.get("VAF_HOSTILE_CRLF_FILES")
 if _crlf_list:
     with open(_crlf_list, encoding="utf-8") as _f:

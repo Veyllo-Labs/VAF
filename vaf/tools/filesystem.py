@@ -780,6 +780,11 @@ def is_safe_path(path, *, read_only=False):
         # or this would go on for as long as the answer differs. The RETURN VALUE stays the
         # unresolved abs_path - callers pin that.
         real = str(Path(abs_path).resolve())
+        if not os.path.isabs(real):
+            # On Windows, a Python without the fix of gh-102475: a later part spelled like a drive
+            # (`a\C:\x`) comes back as `C:x`, a name in the process's current folder. No file
+            # can have such a name, and what lies in that folder must not decide the answer.
+            return False, "Invalid path"
         if real != abs_path:
             if str(Path(real).resolve()) != real:
                 return False, ENDLESS_LINKS_REFUSAL

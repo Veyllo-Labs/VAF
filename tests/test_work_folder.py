@@ -478,6 +478,49 @@ def test_a_path_reads_the_same_under_windows_rules(monkeypatch):
     assert [p for p in paths if read(p, here) != read(p, "C:\\elsewhere", here)] == []
 
 
+def _resolve_like_python_3_12_on_windows(monkeypatch) -> list:
+    """`Path.resolve` as a Windows Python without the fix of gh-102475 (3.12.10, the runner's)
+    answers a path with a drive in a later part: `<here>\\a\\C:\\loop` comes back as `C:loop`, a
+    name in the process's current folder of that drive, and `resolve` then looks at it: a loop
+    of links there is a RuntimeError. Returns the paths it answered that way."""
+    from vaf.core.path_jail import links_without_end
+    real, answered = Path.resolve, []
+
+    def resolve(self, strict=False):
+        parts = self.parts
+        drives = [i for i, part in enumerate(parts) if len(part) == 2 and part[1] == ":"]
+        if not self.is_absolute() and str(self)[1:2] == ":":
+            return real(Path(os.getcwd(), str(self)[2:]), strict)
+        if not drives:
+            return real(self, strict)
+        rest = parts[drives[-1] + 1:]
+        answered.append(str(self))
+        if links_without_end(os.path.join(os.getcwd(), *rest)):
+            raise RuntimeError("Symlink loop from " + repr(str(self)))
+        return Path(parts[drives[-1]] + "/".join(rest))
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    return answered
+
+
+def test_a_drive_in_a_later_part_is_judged_alike_from_every_folder(folders, monkeypatch):
+    """The answer came from what lies in the process's current folder: "Invalid path" with a
+    loop of links there, and links without an end from anywhere else, for a path without a
+    link. MUTATION: drop the `isabs` question in `is_safe_path` - red."""
+    from vaf.tools.filesystem import is_safe_path
+    project, elsewhere = folders
+    plant_links(project, elsewhere)
+    answered = _resolve_like_python_3_12_on_windows(monkeypatch)
+    for cwd in folders:
+        monkeypatch.chdir(cwd)
+        with vaf.work_folder(project):
+            for path in ("~/notes.txt/x/C:/loop", "a/host/share/C:/loop", "a/C:/b", "a/C:"):
+                assert is_safe_path(path, read_only=True) == (False, "Invalid path"), (cwd, path)
+    del answered[:]
+    assert fuzz_paths(project, elsewhere, draws=1500, seed=788) == []
+    assert len(answered) > 20, "the fuzz drew no such path"
+
+
 # ── the guard of the readers ────────────────────────────────────────────────────────
 
 def test_a_copied_context_carries_the_folder(folders):

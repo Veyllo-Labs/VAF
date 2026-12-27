@@ -60,6 +60,17 @@ def test_a_run_without_samples_still_reports(monkeypatch, tmp_path):
             probe.main(["--out", str(tmp_path), *wrong])
 
 
+def test_a_key_of_any_letter(monkeypatch):
+    """The capital form of one letter can be two. MUTATION: `ord(char.upper())` for every
+    character - red."""
+    keys = {c: _probe(monkeypatch)._key_params(c)[0] for c in "a7 \u00df\u00e9,"}
+    assert [keys[c].get("code") for c in "a7 "] == ["KeyA", "Digit7", "Space"]
+    assert [keys[c]["windowsVirtualKeyCode"] for c in "a7 "] == [65, 55, 32]
+    for c, key in keys.items():
+        assert key["text"] == key["key"] == c
+    assert all("code" not in keys[c] for c in "\u00df\u00e9,")
+
+
 def test_no_built_web_interface_is_said_and_not_measured(monkeypatch, tmp_path, capsys):
     assert _probe(monkeypatch).main(["--out", str(tmp_path)]) == 2
     assert "npm run build" in capsys.readouterr().err

@@ -684,6 +684,36 @@ def test_a_stop_during_startup_ends_the_process(procs, monkeypatch):
     assert m._read_procs(env.id)[proc]["notified"] is True and woken == []
 
 
+@pytest.mark.parametrize("killed", [True, False])
+def test_a_start_whose_records_cannot_be_read_does_not_run_on(procs, monkeypatch, killed):
+    """Docker has started it and the records are in use by another program. The record can say
+    "stopped" by then, and such a process is watched by nobody and has no time limit: it is
+    ended, or the answer says that it may run. The records stay. MUTATION: raise without the
+    kill, or claim the end without asking - red."""
+    m, env, fake, _woken = procs
+    real, asked = m._read_procs, []
+
+    def read(env_id, *, to_write=False):
+        asked.append(to_write)
+        if asked.count(True) == 2:          # the reservation reads first, the start after docker
+            raise PermissionError("in use")
+        return real(env_id, to_write=to_write)
+
+    def docker(args, timeout=60, **kw):
+        if not killed and "kill" in args[-1]:
+            raise RuntimeError("docker does not answer")
+        return fake(args, timeout=timeout, **kw)
+
+    monkeypatch.setattr(m, "_read_procs", read)
+    monkeypatch.setattr(containers, "docker", docker)
+    with pytest.raises(envmod.EnvironmentRefused) as refused:
+        m.start_process("scope-alice", env.id, "sleep 999", session_id="chat-1")
+    assert ("was ended" if killed else "stop the sandbox") in str(refused.value)
+    assert bool(fake.alive) is not killed
+    [record] = real(env.id).values()
+    assert record["starting"]
+
+
 def test_a_stop_during_startup_whose_kill_fails_stays_tracked(procs, monkeypatch):
     """MUTATION: leave it reported, or leave it marked stopped, when the kill failed - red."""
     import threading

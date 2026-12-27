@@ -447,7 +447,9 @@ class EnvironmentManager:
         try:
             data = json.loads(read_past_a_writer(self._state_dir() / f"{env_id}.procs.json"))
             return data if isinstance(data, dict) else {}
-        except PermissionError:
+        except FileNotFoundError:
+            return {}
+        except OSError:
             if to_write:
                 raise
             return {}
@@ -1722,37 +1724,35 @@ class EnvironmentManager:
             started = r.returncode == 0
         except Exception:
             started, r = False, None
-        stopped_meanwhile = record_gone = False
-        with self._locked():
-            procs = self._read_procs(env.id, to_write=True)
-            if started and proc in procs:
-                procs[proc].pop("starting", None)
-                procs[proc]["running_since"] = time.time()
-                # Stopped while docker was starting it (its handle is listed from the
-                # placeholder on): the stop may have found nothing to kill yet, so it is
-                # killed here. stop_process marks `stopped` before its kill and reports the
-                # record only while it is still marked, so in every ordering the process is
-                # either killed by one of the two or, when both kills fail, stays tracked.
-                stopped_meanwhile = bool(procs[proc].get("stopped"))
-            elif started:
-                # The placeholder was removed while docker was still answering (a looker
-                # took it for a start that never ran). Running without a record it would
-                # be unlisted, unstoppable, outside the cap and the limit: ended here.
-                record_gone = True
-            else:
-                procs.pop(proc, None)
-            self._write_procs(env.id, procs)
-        if not started:
-            reason = (r.stderr or "").strip()[:200] if r is not None else "docker did not answer"
-            raise EnvironmentRefused(f"the process could not be started: {reason}")
-        if stopped_meanwhile or record_gone:
+
+        def end_it() -> bool:
             try:
-                killed = containers.docker(
+                return containers.docker(
                     ["exec", env.container, "sh", "-c",
                      containers.kill_marked_cmd("VAF_PROC_ID", proc)], timeout=20).returncode == 0
             except Exception:
-                killed = False
-            if killed:
+                return False
+
+        def unrecorded(e: OSError) -> EnvironmentRefused:
+            # The record can say "stopped" by now, and a process with such a record is watched
+            # by nobody and has no time limit: it must not run on.
+            logger.warning("sandbox %s: records of its processes not readable: %r", env.id, e)
+            return EnvironmentRefused(
+                "the records of this sandbox's processes cannot be read now, so " + (
+                    "the process was ended; try again" if end_it() else
+                    "it is not known whether the process still runs; stop the sandbox to end it"))
+
+        try:
+            procs = self._record_start(env, proc, started)
+        except OSError as e:
+            raise unrecorded(e) from e
+        if not started:
+            reason = (r.stderr or "").strip()[:200] if r is not None else "docker did not answer"
+            raise EnvironmentRefused(f"the process could not be started: {reason}")
+        record_gone = proc not in procs
+        stopped_meanwhile = not record_gone and bool(procs[proc].get("stopped"))
+        if stopped_meanwhile or record_gone:
+            if end_it():
                 self._finish(env, procs[proc] if proc in procs else record)
                 raise EnvironmentRefused(
                     "it was stopped while it was starting, so it does not run" if stopped_meanwhile
@@ -1760,16 +1760,42 @@ class EnvironmentManager:
             # Not ended: tracked again as a running process (not stopped, not reported), so
             # the cap, the limit and the report still reach it, and the start answers as a
             # start that worked.
-            with self._locked():
-                fresh = self._read_procs(env.id, to_write=True)
-                rec = fresh.get(proc) or {k: v for k, v in record.items() if k != "starting"}
-                rec.update(stopped=False, notified=False, running_since=time.time())
-                fresh[proc] = rec
-                self._write_procs(env.id, fresh)
+            try:
+                with self._locked():
+                    fresh = self._read_procs(env.id, to_write=True)
+                    rec = fresh.get(proc) or {k: v for k, v in record.items() if k != "starting"}
+                    rec.update(stopped=False, notified=False, running_since=time.time())
+                    fresh[proc] = rec
+                    self._write_procs(env.id, fresh)
+            except OSError as e:
+                raise unrecorded(e) from e
         self._touch(env)
         if watch:
             self._register_watch(env, proc)
         return self.process_handle(env.id, proc)
+
+    def _record_start(self, env: Environment, proc: str, started: bool) -> Dict[str, Dict[str, Any]]:
+        """Docker answered: the placeholder becomes a running process, or goes. The records as
+        they are then."""
+        with self._locked():
+            procs = self._read_procs(env.id, to_write=True)
+            if started and proc in procs:
+                procs[proc].pop("starting", None)
+                procs[proc]["running_since"] = time.time()
+                # Stopped while docker was starting it (its handle is listed from the
+                # placeholder on): the stop may have found nothing to kill yet, so the caller
+                # kills it. stop_process marks `stopped` before its kill and reports the
+                # record only while it is still marked, so in every ordering the process is
+                # either killed by one of the two or, when both kills fail, stays tracked.
+                #
+                # Not in the records any more: the placeholder was removed while docker was
+                # still answering (a looker took it for a start that never ran). Running
+                # without a record it would be unlisted, unstoppable, outside the cap and the
+                # limit, so the caller ends that one too.
+            elif not started:
+                procs.pop(proc, None)
+            self._write_procs(env.id, procs)
+        return procs
 
     @staticmethod
     def _starting(rec: Dict[str, Any], now: Optional[float] = None) -> bool:

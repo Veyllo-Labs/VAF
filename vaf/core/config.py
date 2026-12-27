@@ -1072,6 +1072,9 @@ class Config:
     # copy, merge and send the settings on before they save ({**cfg}, dict(cfg), the web
     # page, which sends all of them back), and a key goes along each time.
     UNREAD_KEY = "_settings_could_not_be_read"
+    UNREAD_TEXT = ("config.json could not be read when these settings were loaded, so they are "
+                   "only the defaults. Load them again (reload the page, start the command again) "
+                   "and repeat the change")
 
     @classmethod
     def _read_config_file(cls, *, last_good: bool) -> dict:
@@ -1089,12 +1092,14 @@ class Config:
 
         try:
             raw = read()
-        except PermissionError:
+        except FileNotFoundError:
+            raise
+        except OSError:
             # Lazy: secure_store imports Config at module level.
             from vaf.core.secure_store import _retry_sharing_violation, read_past_a_writer
             try:
                 raw = read_past_a_writer(path, read)
-            except PermissionError:
+            except OSError:
                 if not last_good:
                     raise
                 if cls._last_known[0] == str(path):
@@ -1103,7 +1108,7 @@ class Config:
                     raise
                 try:
                     raw = _retry_sharing_violation(read)
-                except PermissionError:
+                except OSError:
                     cls._waited_in_vain = str(path)
                     raise
         data = json.loads(raw)
@@ -1121,10 +1126,7 @@ class Config:
         error is the caller's, as a refused write is. A file that is not JSON is replaced, as
         it always was."""
         if config is not None and cls.UNREAD_KEY in config:
-            raise PermissionError(
-                "config.json could not be read when these settings were loaded, so they are "
-                "only the defaults. Load them again (reload the page, start the command again) "
-                "and repeat the change.")
+            raise PermissionError(cls.UNREAD_TEXT + ".")
         if cls.CONFIG_FILE.exists():
             try:
                 cls._read_config_file(last_good=False)
@@ -1199,7 +1201,9 @@ class Config:
             except (TypeError, ValueError):
                 result["n_ctx"] = 32768
             return result
-        except PermissionError:
+        except FileNotFoundError:
+            return cls.DEFAULTS.copy()
+        except OSError:
             return {**cls.DEFAULTS, cls.UNREAD_KEY: True}
         except Exception:
             return cls.DEFAULTS.copy()
@@ -1761,8 +1765,10 @@ class Config:
     def require_save_body(cls, body) -> None:
         """Refuse what a caller sends as a settings save: not a JSON object (``TypeError``,
         ``require_save_object``), nested deeper than ``MAX_SAVE_DEPTH``, or holding text
-        UTF-8 cannot encode (both ``ValueError``). Both lanes call it first and answer
-        either refusal as an error; the strip calls it again before it restores anything.
+        UTF-8 cannot encode, or carrying ``UNREAD_KEY`` (all ``ValueError``). Both lanes call it
+        first and answer either refusal as an error; the strip calls it again before it restores
+        anything. The key is refused here because a non-admin's save drops every key it does not
+        know, this one with them, and the defaults beside it would be saved.
 
         The depth is measured without recursion (`nesting.nesting_depth`): a value nested a
         few hundred levels deep was saved, and every account's config read failed on it
@@ -1770,6 +1776,8 @@ class Config:
         the read is sent as UTF-8; the body is encoded once to find one, after the depth
         bound keeps that walk short."""
         cls.require_save_object(body)
+        if cls.UNREAD_KEY in body:
+            raise ValueError(cls.UNREAD_TEXT)
         if _nesting_depth(body, cls.MAX_SAVE_DEPTH) > cls.MAX_SAVE_DEPTH:
             raise ValueError(f"a settings save may nest at most {cls.MAX_SAVE_DEPTH} levels")
         try:

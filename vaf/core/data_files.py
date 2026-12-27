@@ -265,6 +265,8 @@ def key_opens_other_files(path) -> bool:
                 raw = read_past_a_writer(found)
             except OSError:
                 continue
+            if not is_encrypted(raw):
+                continue                # replaced by plain text since its head was read
             try:
                 decrypt_bytes(raw)
                 return True

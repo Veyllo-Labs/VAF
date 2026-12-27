@@ -72,11 +72,13 @@ def test_page_holds_no_composer_text_state():
 
 def test_a_letter_that_leaves_the_list_as_it_is_sets_no_page_state():
     """The `/` and `@` list: the real handler, cut out of the page. MUTATION: set the list
-    unconditionally, or ask for the tools with every letter of the word - red."""
+    unconditionally, ask for the tools with every letter of the word, or compare without the
+    description the popup shows - red."""
     handler = _between(PAGE, "const showSuggestionList = (", "const handleSuggestionClick")
     out = run_dom(r"""
 const js = ts.transpileModule(input, opts).outputText;
 const state = {list: [], kind: null, index: 0}, sets = [], sent = [];
+let flows = [{id: 'daily', name: 'Daily', description: 'old'}];
 const names = ['suggestionList', 'suggestionType', 'selectedSuggestionIndex', 'setSuggestionList', 'setSuggestionType',
   'setSelectedSuggestionIndex', 'roomView', 'ws', 'WebSocket', 'roomTypingSentRef', 'tNav', 'tools', 'workflows'];
 const change = (text) => { sets.length = 0; sent.length = 0;
@@ -84,11 +86,16 @@ const change = (text) => { sets.length = 0; sent.length = 0;
     (v) => { sets.push('list'); state.list = v; }, (v) => { sets.push('type'); state.kind = v; },
     (v) => { sets.push('index'); state.index = v; }, null, {readyState: 1, send: (t) => sent.push(JSON.parse(t).type)},
     {OPEN: 1}, {current: 0}, (k) => k, [{name: 'read_file', description: ''}, {name: 'web_search', description: ''}],
-    [{id: 'daily', name: 'Daily'}], text);
-  return {sets: [...sets], sent: [...sent], shown: state.list.map((i) => i.name)}; };
-return ['Ha', 'Hal', 'Hal /', 'Hal /w', 'Hal /we', 'Hal /web/x', 'Hal /web/xy', 'Hal /web/xy ', 'Hal @d', 'Hal @da', 'Hal'].map(change);
+    flows, text);
+  return {sets: [...sets], sent: [...sent], shown: state.list.map((i) => i.name),
+          about: state.list.map((i) => i.description)}; };
+const steps = ['Ha', 'Hal', 'Hal /', 'Hal /w', 'Hal /we', 'Hal /web/x', 'Hal /web/xy', 'Hal /web/xy ', 'Hal @d', 'Hal @da', 'Hal'].map(change);
+change('Hal @d');
+flows = [{id: 'daily', name: 'Daily', description: 'new'}];
+return [...steps, change('Hal @da')];
 """, handler)
-    by = dict(zip(("Ha", "Hal", "/", "/w", "/we", "/web/x", "/web/xy", "end", "@d", "@da", "gone"), out))
+    by = dict(zip(("Ha", "Hal", "/", "/w", "/we", "/web/x", "/web/xy", "end", "@d", "@da", "gone",
+                   "described"), out))
     assert by["Ha"]["sets"] == by["Hal"]["sets"] == [], "a plain letter set page state"
     assert by["/"]["sent"] == ["get_mcp_servers"] and "read_file" in by["/"]["shown"]
     assert by["/we"]["shown"] == ["web_search"]
@@ -97,6 +104,7 @@ return ['Ha', 'Hal', 'Hal /', 'Hal /w', 'Hal /we', 'Hal /web/x', 'Hal /web/xy', 
     assert by["end"]["sets"] == ["list", "type"], "the list did not close"
     assert by["@d"]["shown"] == ["Daily"] and by["@da"]["sets"] == []
     assert by["gone"]["shown"] == []
+    assert by["described"]["about"] == ["new"], "the popup kept a description that has changed"
 
 
 def test_the_ask_waits_for_a_pause():

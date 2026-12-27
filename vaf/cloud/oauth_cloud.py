@@ -87,7 +87,7 @@ def _load_states(*, to_write: bool = False) -> Dict[str, Dict[str, Any]]:
         states = data.get("states") or {}
         now = time.time()
         return {k: v for k, v in states.items() if (v.get("created_at") or 0) + STATE_TTL_SECONDS > now}
-    except PermissionError:
+    except OSError:
         if to_write:
             raise
         return {}

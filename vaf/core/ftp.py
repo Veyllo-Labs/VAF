@@ -220,11 +220,13 @@ def _load(user_scope_id: Optional[str], *, to_write: bool = False) -> Dict[str, 
     try:
         data = json.loads(read_past_a_writer(account_dir(user_scope_id) / SERVERS_FILE))
         return data if isinstance(data, dict) else {}
-    except PermissionError:
+    except FileNotFoundError:
+        return {}
+    except OSError:
         if to_write:
             raise FtpError("the list of confirmed servers cannot be read now; try again") from None
         return {}
-    except (OSError, ValueError):
+    except ValueError:
         return {}
 
 

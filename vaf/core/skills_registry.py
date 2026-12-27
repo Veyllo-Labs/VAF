@@ -134,7 +134,7 @@ def load_manifest(*, to_write: bool = False) -> Dict[str, Any]:
             data.setdefault("version", 1)
             data.setdefault("skills", {})
             return data
-        except PermissionError:
+        except OSError:
             if to_write:
                 raise       # there, but in use: the empty manifest would replace it
             logger.error("%s: manifest.json is in use by another program", __name__)
@@ -473,6 +473,9 @@ def import_skill_zip(
             if scan["level"] == "high" and override:
                 emit_skill_security_event("skill_override", "import", skill_id, scan)
 
+            # The entry follows the folder: a manifest that cannot be read now raises here, while
+            # the installed skill is still whole.
+            load_manifest(to_write=True)
             if dest.exists():
                 shutil.rmtree(dest)
             shutil.move(str(extract_dir), str(dest))

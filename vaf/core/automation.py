@@ -1173,11 +1173,13 @@ def load_run_log(task_path: Path, *, to_write: bool = False) -> List[Dict[str, A
     cannot be read now, because the empty list would replace every run."""
     try:
         data = _read_json(_run_log_path(task_path))
-    except PermissionError:
+    except FileNotFoundError:
+        return []
+    except OSError:
         if to_write:
             raise
         return []
-    except (OSError, ValueError):
+    except ValueError:
         return []
     if not isinstance(data, dict):
         return []

@@ -108,7 +108,7 @@ def _load_mcp_manifest(to_write: bool = False) -> Dict[str, Any]:
     try:
         data = json.loads(read_past_a_writer(path))
     except Exception as exc:
-        if to_write and isinstance(exc, PermissionError):
+        if to_write and isinstance(exc, OSError):
             raise
         logger.error("mcp_registry: failed to read %s: %s", path, exc)
         return {}

@@ -107,7 +107,7 @@ def load_trust_state(user_scope_id: Optional[str] = None, *, to_write: bool = Fa
         trusted_dirs = set(data.get("trusted_dirs", []))
         tool_policies = dict(data.get("tool_policies", {}))
         return TrustState(trusted_dirs=trusted_dirs, tool_policies=tool_policies)
-    except PermissionError:
+    except OSError:
         if to_write:
             raise
         return TrustState(trusted_dirs=set(), tool_policies={})
@@ -296,8 +296,14 @@ def revoke_standing_grants(user_scope_id: Optional[str] = None, *, tools=(), dir
     wanted_tools = set(tools or ())
     wanted_dirs = {str(d) for d in (dirs or ())}
     scope = _scope_key(user_scope_id)
+    # A grant for the rest of a chat lives in this process alone, so it goes also when the
+    # stored ones cannot be read now; that error is raised at the end.
+    unread: Optional[OSError] = None
     with _store_lock:
-        state = load_trust_state(user_scope_id, to_write=True)
+        try:
+            state = load_trust_state(user_scope_id, to_write=True)
+        except OSError as e:
+            unread, state = e, TrustState(trusted_dirs=set(), tool_policies={})
         changed = False
         for name in [n for n in state.tool_policies if everything or n in wanted_tools]:
             if state.tool_policies.pop(name, None) == "allow":
@@ -318,6 +324,8 @@ def revoke_standing_grants(user_scope_id: Optional[str] = None, *, tools=(), dir
                     removed["tools"].append(name)
             if not names:
                 _chat_grants.pop(key, None)
+    if unread is not None:
+        raise unread
     removed["tools"].sort()
     removed["dirs"].sort()
     return removed

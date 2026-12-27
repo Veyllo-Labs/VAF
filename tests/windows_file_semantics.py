@@ -302,17 +302,19 @@ def retry_like_windows(monkeypatch):
     monkeypatch.setattr(secure_store, "_default_kek_backend", lambda: "file")
 
 
-def refuse_reads(monkeypatch, *targets):
+def refuse_reads(monkeypatch, *targets, error=ACCESS_DENIED):
     """`targets` cannot be opened for reading, by any thread, until `clear()` of the returned
     set: another program holds them, or this account may not read them. A replace still goes
-    through, as it does once such a holder lets go between a read and the write after it."""
+    through, as it does once such a holder lets go between a read and the write after it.
+    `error`: (errno, text) of the refusal; another errno is a failure of any system, such as no
+    free file handle."""
     refused = {WindowsFileSemantics._key(t) for t in targets}
     real = builtins.open
 
     def refusing(file, mode="r", *args, **kwargs):
         if (not isinstance(file, int) and str(mode).startswith("r")
                 and WindowsFileSemantics._key(file) in refused):
-            raise PermissionError(*ACCESS_DENIED, os.fsdecode(os.fspath(file)))
+            raise OSError(*error, os.fsdecode(os.fspath(file)))
         return real(file, mode, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "open", refusing)

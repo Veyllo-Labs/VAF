@@ -32,10 +32,13 @@ MUTATIONS, each turns the named test red:
 import ast
 import asyncio
 import copy
+import errno
+import io
 import json
 import re
 import threading
 import time
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -328,15 +331,18 @@ def test_a_store_is_read_past_a_writer(home, monkeypatch, store):
     assert seam.refusals >= 1, "the reader never met the writer"
 
 
+@pytest.mark.parametrize("error", [windows_file_semantics.ACCESS_DENIED,
+                                   (errno.EMFILE, "Too many open files")], ids=["refused", "emfile"])
 @pytest.mark.parametrize("store", [s for s in STORES if s not in (chat, chat_list)],
                          ids=lambda s: s.__name__)
-def test_a_store_that_stays_unreadable_is_not_written_over(home, monkeypatch, store):
+def test_a_store_that_stays_unreadable_is_not_written_over(home, monkeypatch, store, error):
     """Refused for good, then changed: the file keeps what it held, whatever the lane answers.
-    Readable again, the same change works."""
+    Readable again, the same change works. A process out of file handles says as little about
+    the file as a refusal does. MUTATION: `except PermissionError` in one store - red."""
     path, read, expected, change = store(home)
     before = path.read_bytes()
     monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
-    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path, error=error)
     try:
         change()
     except (OSError, RuntimeError, FtpError):       # as a refused write of these lanes does
@@ -415,6 +421,30 @@ def test_settings_loaded_from_an_unreadable_file_are_never_saved(home, monkeypat
     stored = json.loads(Config.CONFIG_FILE.read_bytes())
     assert (stored["provider"], stored["speech_language"], stored["n_ctx"]) == ("openai", "de-DE", 65536)
     assert Config.UNREAD_KEY not in stored
+
+
+@pytest.mark.parametrize("role", ["admin", "user"])
+def test_a_page_that_shows_defaults_cannot_save_them(home, monkeypatch, role):
+    """Sent to a page while the file could not be read, sent back after it can. A non-admin's
+    save drops the keys it does not know, so the mark is looked for before that. MUTATION: do
+    not ask for UNREAD_KEY in `require_save_body` - red."""
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
+    page = json.loads(json.dumps(Config.config_for_user(Config.load(), SCOPE, role)))
+    refused.clear()
+    with pytest.raises(ValueError, match="Load them again"):
+        Config.require_save_body(page)
+
+
+def test_the_key_probe_asks_the_bytes_it_opens(home, monkeypatch):
+    """Encrypted when its head was read, plain text when it was read whole: that says nothing
+    about the key. MUTATION: take the answer from the head alone - red."""
+    from vaf.core import data_stores
+    monkeypatch.setattr(data_files, "_key", lambda: b"k" * 32)
+    monkeypatch.setattr(data_stores, "sealed_trees", lambda: {"chats": (home, ("other*.json",))})
+    (home / "other.json").write_bytes(b"{}")
+    monkeypatch.setattr(data_files, "_head", lambda _p: data_files.FILE_MAGIC)
+    assert data_files.key_opens_other_files(home / "asked.json") is False
 
 
 def test_a_setting_is_saved_at_the_first_try_after_the_refusal(home, monkeypatch):
@@ -548,6 +578,69 @@ def test_a_source_is_not_replaced_beside_an_unreadable_manifest(home, monkeypatc
         with pytest.raises(PermissionError):
             edit()
     assert (source.read_text(encoding="utf-8"), skill.read_text(encoding="utf-8")) == ("old = 1", "old")
+
+
+def test_an_import_does_not_remove_the_skill_it_cannot_register(home, monkeypatch):
+    """The manifest is asked while the installed skill is whole. MUTATION: ask for it after the
+    folder is gone - red."""
+    from vaf.core import skills_registry, threat_db
+    from vaf.skills import scanner
+    installed = skills_registry.save_skill_md("mine", "old")
+    skills_registry.register_skill("mine", created_by="alice")
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("mine/SKILL.md", "---\nname: Mine\ndescription: new.\n---\nnew\n")
+    bundle = home / "mine.zip"
+    bundle.write_bytes(packed.getvalue())
+    monkeypatch.setattr(threat_db, "check_skill_folder", lambda _f: None)
+    monkeypatch.setattr(scanner, "scan_skill_folder", lambda _f: {"level": "clean", "findings": []})
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    windows_file_semantics.refuse_reads(monkeypatch, skills_registry._manifest_path())
+    with pytest.raises(PermissionError):
+        skills_registry.import_skill_zip(bundle, created_by="alice")
+    assert installed.read_text(encoding="utf-8") == "old"
+
+
+def test_an_edit_that_happened_is_not_reported_as_refused(home, monkeypatch):
+    """The new code is in place, then the manifest is refused: the edit stands and only its
+    date is missing. MUTATION: let that error through - red."""
+    from vaf.core import custom_tools_registry as tools
+    source = tools.save_tool_file("mine.py", "old = 1")
+    tools.register_tool("mine", "mine.py", "alice")
+    before = tools._manifest_path().read_bytes()
+    real, asked = tools.load_manifest, []
+
+    def load(**kwargs):
+        asked.append(kwargs)
+        if len(asked) == 2:
+            raise PermissionError("in use")
+        return real(**kwargs)
+
+    monkeypatch.setattr(tools, "load_manifest", load)
+    code = ("from vaf.tools.base import BaseTool\n\n\nclass Mine(BaseTool):\n    name = 'mine'\n"
+            "    description = 'd'\n    parameters = {}\n\n    def run(self, **kwargs):\n"
+            "        return 'new'\n")
+    tools.update_tool_source("mine", code, "alice")
+    assert len(asked) == 2 and source.read_text(encoding="utf-8") == code
+    assert tools._manifest_path().read_bytes() == before
+
+
+def test_a_chat_grant_is_revoked_beside_unreadable_stored_ones(home, monkeypatch):
+    """It lives in this process alone. The stored ones stay and the caller hears the error.
+    MUTATION: leave before the chat grants - red."""
+    from vaf.core import trust
+    path = grants(home)[0]
+    before = path.read_bytes()
+    monkeypatch.setattr(trust, "_chat_grants", {})
+    trust.grant_tool_for_chat("write_file", SCOPE, "web_green123456")
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    with pytest.raises(PermissionError):
+        trust.revoke_standing_grants(SCOPE, everything=True)
+    refused.clear()
+    monkeypatch.setattr("vaf.core.trust._inherited_chat_grants", lambda _k: frozenset())
+    assert trust.chat_grants(SCOPE, "web_green123456") == frozenset()
+    assert path.read_bytes() == before
 
 
 def test_a_bundle_that_never_opens_goes_with_its_age(home, monkeypatch):
@@ -746,6 +839,31 @@ def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
     monkeypatch.setattr(data_files, "read_json", read)
     session.flush()
     assert free == [True] and session._file_is_whole
+
+
+def test_two_writers_join_the_word_list_once(home, monkeypatch):
+    """The timer and a flush at the same moment. MUTATION: do not ask again under `_save_lock`
+    in `_file_is_whole_now` - red, the counts double."""
+    from vaf.cli.autosuggest import SmartAutoSuggest
+    path = suggestions(home)[0]
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    session = SmartAutoSuggest(path)
+    refused.clear()
+    both, real = threading.Barrier(2, timeout=10), session._stored_phrases
+
+    def read():
+        found = real()
+        both.wait()
+        return found
+
+    monkeypatch.setattr(session, "_stored_phrases", read)
+    writers = [threading.Thread(target=session.flush, daemon=True) for _ in range(2)]
+    for w in writers:
+        w.start()
+    for w in writers:
+        w.join(20)
+    assert json.loads(path.read_bytes()) == {"good": {"morning": 1}}
 
 
 def test_learned_words_are_added_once_the_file_reads_again(home, monkeypatch):

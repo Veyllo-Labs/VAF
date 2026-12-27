@@ -358,7 +358,7 @@ def read_authority(key_path: Path, cert_path: Path) -> Tuple[bytes, bytes]:
     for path in (key_path, cert_path):
         try:
             pems.append(read_past_a_writer(path))
-        except PermissionError as e:
+        except OSError as e:
             text = (f"{path} cannot be read ({e.strerror or e}). VAF keeps this certificate "
                     "authority and serves no other devices until it can be read. Give the account "
                     "VAF runs as read access to the file, or close the program that has it open, "

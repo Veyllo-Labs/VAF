@@ -18,11 +18,15 @@ Every run prints one JSON line. Two ways of typing:
 
 * one key at a time (the default): the next key waits until the letter is on screen.
   ``ms_per_key`` is the time from one key to the next, ``latency_ms`` from the key press to the
-  frame that shows the letter, ``script_ms`` / ``layout_ms`` / ``task_ms`` the main thread's
+  start of the frame that shows the letter, ``script_ms`` / ``layout_ms`` / ``task_ms`` the main thread's
   work for one key.
 * at a fixed rate (``--rate``, keys a second), the way a person types: the next key does not
   wait. ``trail_ms`` is how far the letters on screen are behind the keys, over the run. It
   grows when a key costs more than the pause between two keys.
+
+``latency_ms`` and ``trail_ms`` stop when the browser begins that frame, before it lays the page
+out and paints it: a letter is on the glass later by that much. ``layout_ms`` and ``task_ms`` hold
+that part of the work.
 
 Do not run it beside anything heavy: it measures time.
 """
@@ -252,9 +256,14 @@ async def _metrics(cdp) -> dict[str, float]:
 
 
 def _key_params(char: str) -> list[dict]:
-    upper = char.upper()
-    base = {"key": char, "code": "Space" if char == " " else f"Key{upper}",
-            "windowsVirtualKeyCode": ord(upper)}
+    """The key press of one character. Only a letter from a to z, a digit and the blank name a
+    key every keyboard has; for any other the text is what counts."""
+    base = {"key": char}
+    if char == " ":
+        base.update(code="Space", windowsVirtualKeyCode=32)
+    elif char.isascii() and char.isalnum():
+        base.update(code=f"Digit{char}" if char.isdigit() else f"Key{char.upper()}",
+                    windowsVirtualKeyCode=ord(char.upper()))
     return [{"type": "keyDown", "text": char, "unmodifiedText": char, **base}, {"type": "keyUp", **base}]
 
 

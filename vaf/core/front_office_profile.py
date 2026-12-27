@@ -78,9 +78,11 @@ def save_front_office_profile(username: Optional[str], **changes: Any) -> Dict[s
         stored = json.loads(read_past_a_writer(path))
         if not isinstance(stored, dict):
             stored = {}
-    except PermissionError:
+    except FileNotFoundError:
+        stored = {}
+    except OSError:
         raise               # there, but in use: written now, the briefing would be gone
-    except (OSError, ValueError):
+    except ValueError:
         stored = {}
     merged = dict(stored)
     merged.update(_coerce({**_coerce(stored), **changes}))

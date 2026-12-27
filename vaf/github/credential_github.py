@@ -112,7 +112,7 @@ def _load_fallback_data(*, to_write: bool = False) -> Dict[str, str]:
         aes = AESGCM(key)
         decrypted = aes.decrypt(nonce, ciphertext, None).decode("utf-8")
         return json.loads(decrypted)
-    except PermissionError:
+    except OSError:
         if to_write:
             raise
         logger.warning("The GitHub credential fallback is in use by another program")

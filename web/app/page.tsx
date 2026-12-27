@@ -4719,7 +4719,8 @@ function VAFDashboardContent() {
     // that leaves it as it is draws nothing but the message box.
     const showSuggestionList = (items: any[], type: 'tool' | 'workflow' | 'member' | null) => {
         const same = type === suggestionType && items.length === suggestionList.length
-            && items.every((item, i) => item.name === suggestionList[i].name && item.id === suggestionList[i].id);
+            && items.every((item, i) => (['name', 'id', 'description'] as const).every(
+                (shown) => item[shown] === suggestionList[i][shown]));
         if (!same) {
             setSuggestionList(items);
             setSuggestionType(type);

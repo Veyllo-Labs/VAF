@@ -109,7 +109,7 @@ def load_manifest(*, to_write: bool = False) -> Dict[str, Any]:
             data.setdefault("version", 1)
             data.setdefault("tools", {})
             return data
-        except PermissionError:
+        except OSError:
             if to_write:
                 raise       # there, but in use: the empty manifest would replace it
             logger.error("%s: manifest.json is in use by another program", __name__)
@@ -336,10 +336,10 @@ def update_tool_source(tool_name: str, new_code: str, updated_by: str) -> None:
     Validates that the new code contains a BaseTool subclass before writing
     so a bad edit cannot break the registry.
     Raises KeyError if the tool is not in the manifest.
-    Raises ValueError if the new code has no valid BaseTool subclass, and PermissionError
-    if the manifest cannot be read now. In each case the old file stays. Named boundary: a
-    manifest refused only after the file was replaced raises as well, and the new code is
-    then live while the manifest names the edit before it.
+    Raises ValueError if the new code has no valid BaseTool subclass, and OSError if the
+    manifest cannot be read now. In each case the old file stays. Once the file is replaced
+    the edit has happened: a manifest refused only then is logged and keeps the date and the
+    name of the edit before.
     """
     manifest = load_manifest(to_write=True)
     entry = manifest.get("tools", {}).get(tool_name)
@@ -381,12 +381,16 @@ def update_tool_source(tool_name: str, new_code: str, updated_by: str) -> None:
         raise
 
     # Update updated_at in the manifest
-    with _manifest_lock:
-        data = load_manifest(to_write=True)
-        if tool_name in data["tools"]:
-            data["tools"][tool_name]["updated_at"] = datetime.now(timezone.utc).isoformat()
-            data["tools"][tool_name]["updated_by"] = updated_by
-            _save_manifest(data)
+    try:
+        with _manifest_lock:
+            data = load_manifest(to_write=True)
+            if tool_name in data["tools"]:
+                data["tools"][tool_name]["updated_at"] = datetime.now(timezone.utc).isoformat()
+                data["tools"][tool_name]["updated_by"] = updated_by
+                _save_manifest(data)
+    except OSError as exc:
+        logger.warning("custom_tools_registry: '%s' is updated, its entry in the manifest is "
+                       "not: %s", tool_name, exc)
 
     logger.info("custom_tools_registry: updated source for '%s'", tool_name)
 

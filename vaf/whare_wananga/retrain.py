@@ -57,7 +57,9 @@ def _load_queue() -> Dict[str, Dict[str, Any]]:
     try:
         raw = json.loads(read_past_a_writer(_queue_path()))
         return raw if isinstance(raw, dict) else {}
-    except PermissionError:
+    except FileNotFoundError:
+        return {}
+    except OSError:
         raise       # there, but in use: every caller writes the queue back, and catches this
     except Exception:
         return {}

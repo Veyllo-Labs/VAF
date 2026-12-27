@@ -174,11 +174,11 @@ def load(tool: str, *, to_write: bool = False) -> Optional[Dict[str, Any]]:
         return None
     try:
         return json.loads(read_past_a_writer(p))
-    except PermissionError:
+    except OSError:
         if to_write:
             raise
         return None
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
         return None
 
 

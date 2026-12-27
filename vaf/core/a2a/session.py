@@ -232,7 +232,7 @@ def drain_outbox(paths: SessionPaths,
     for path in sorted(paths.outbox.glob("*.json")):
         try:
             payload = json.loads(read_past_a_writer(path))
-        except PermissionError:
+        except OSError:
             continue            # still being put there, or in use: the next round sends it
         except Exception as e:
             path.with_suffix(".rejected").write_text(

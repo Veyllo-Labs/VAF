@@ -641,6 +641,8 @@ def test_answer_codes_by_site():
         ("create_automation_result", "'No account on this connection'"): "'access_denied'",
         ("model_download_done", "'Admin permission required to download models.'"): "'admin_required'",
         ("model_download_done", "err"): "None if success else 'failed'",
+        # A settings save the file refused, beside the one the key ring refused.
+        ("config_saved", "f'Settings not saved: {describe_error(e)}'"): "'failed'",
         ("thinking_workspace_handoff_result", "refusal"): "refusal_code",
         # A busy voice model answers `busy`; a turn that produced nothing, `failed`.
         ("voice_call_error", "_outcome.error"): "'busy' if _outcome.error == 'busy_local' else 'failed'",
@@ -677,7 +679,7 @@ def test_answer_codes_by_site():
             counts[code.value] = counts.get(code.value, 0) + 1
     assert counts == {"admin_required": 18, "invalid_command": 23, "not_found": 5, "conflict": 4,
                       "busy": 2, "unavailable": 4, "blocked": 2, "access_denied": 2,
-                      "failed": 33}, counts
+                      "failed": 34}, counts
     helper = sum(1 for _, _, _, code, _ in _answer_sites()
                  if isinstance(code, ast.Call) and getattr(code.func, "id", None) == _CODE_HELPER)
     assert helper == 17, helper

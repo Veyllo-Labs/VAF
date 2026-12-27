@@ -988,7 +988,8 @@ For applications built on VAF's library:
   file that another program keeps in use is no longer written over; try the change again then.
 - On Windows, Linux and macOS a stored file that VAF may not read, such as one that belongs to
   another account after a start with `sudo`, is no longer replaced by an empty one. The change is
-  refused until the file can be read. The same holds for VAF's certificate authorities: they are
+  refused until the file can be read, and Settings says that it was not saved; before, the page
+  lost its connection there. Importing a skill again keeps the installed one then. The same holds for VAF's certificate authorities: they are
   kept, where VAF made new ones that every device had to install and every Veyllo App had to pair
   with again. If VAF needs the authority for a new certificate, other devices cannot reach it until
   then; the log and Settings, Local Network name the file and what to do.

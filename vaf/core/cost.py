@@ -635,7 +635,7 @@ def _record_spend_locked(path: Path, estimate: CostEstimate,
         if path.exists():
             try:
                 data = json.loads(read_past_a_writer(path))
-            except PermissionError:
+            except OSError:
                 raise           # there, but in use: this one call goes unrecorded, not all days
             except Exception:
                 data = {}

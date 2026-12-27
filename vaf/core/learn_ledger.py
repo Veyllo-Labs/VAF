@@ -128,7 +128,9 @@ class LearnLedger:
         p = cls.path_for(doc_tag, user_scope_id)
         try:
             raw = json.loads(read_past_a_writer(p))
-        except PermissionError:
+        except FileNotFoundError:
+            return None
+        except OSError:
             if to_write:
                 raise
             return None

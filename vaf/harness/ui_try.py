@@ -29,8 +29,8 @@ Named boundaries:
 - Everything is gone when it ends.
 - No name on the facade: a page needs a server a browser can open, and the command is that.
   Nobody has needed it as a Python object yet.
-- When the parent is killed on Windows, files the child still has open (its logs) can stay behind
-  in the temporary folder, because Windows deletes no open file.
+- When the parent is killed on Windows, the folder the child works in and files it still has open
+  (its logs) can stay behind in the temporary folder, because Windows deletes neither.
 
 Importing this module loads nothing heavy; the web server and the database layer are imported by
 the child only.
@@ -545,7 +545,6 @@ def run_child(root: Path, port: int) -> None:
         traceback.print_exc()
         print(f"the test server ended: {exc}", file=sys.stderr, flush=True)
         os._exit(1)
-    os.chdir(root.parent)
     # The input ended: the parent stops, or it is gone and nobody else cleans up. Windows deletes
     # no open file, so the log, which is this process's stderr, is let go of first.
     os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
@@ -560,8 +559,10 @@ def _serve(root: Path, port: int, own: dict) -> None:
     import uvicorn
 
     from vaf.core.headless_runner import run_headless_agent
+    from vaf.core.log_helper import WS_MAX_SIZE_BYTES, redacted_uvicorn_log_config
     from vaf.harness import ui_bundle, web_server
     from vaf.harness.web_interface import get_web_interface
+    from vaf.network.door import WS_PROTOCOL
 
     refused = ui_bundle.current_bundle(quiet=True).refused
     if refused:
@@ -570,8 +571,10 @@ def _serve(root: Path, port: int, own: dict) -> None:
     listening = _listen(port)
     own["own"] = listening.getsockname()[1]
     loop = asyncio.new_event_loop()
-    server = uvicorn.Server(uvicorn.Config(web_server.create_app(), lifespan="off",
-                                           log_level="error"))
+    # The tray's options for VAF's own listener, so a large file is taken here too.
+    server = uvicorn.Server(uvicorn.Config(
+        web_server.create_app(), lifespan="off", log_level="error", use_colors=False,
+        log_config=redacted_uvicorn_log_config(), ws_max_size=WS_MAX_SIZE_BYTES, ws=WS_PROTOCOL))
     threading.Thread(target=lambda: (asyncio.set_event_loop(loop),
                                      loop.run_until_complete(server.serve(sockets=[listening]))),
                      daemon=True).start()

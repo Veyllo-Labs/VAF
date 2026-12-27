@@ -65,8 +65,8 @@ READERS = {
             "`vaf automate install`, the command a person types to install that project"),
     ("vaf/cli/cmd/run.py", "prompt_once"):
         (2, "written into the saved chat as the project it belongs to; nothing there is opened"),
-    ("vaf/cli/cmd/server.py", "ui_set"):
-        (1, "makes the folder the person typed for `vaf server ui set` absolute"),
+    ("vaf/cli/cmd/server.py", "_served_folder_or_exit"):
+        (1, "makes the folder the person typed for `vaf server ui set` or `try` absolute"),
     ("vaf/cli/cmd/subagent.py", "run_subagent"): (1, "a line of the sub-agent's debug log"),
     ("vaf/cli/completion.py", "quick_paths"):
         (1, "what `.` and `..` stand for while a path is being typed"),

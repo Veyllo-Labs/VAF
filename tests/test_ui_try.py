@@ -9,6 +9,7 @@ and what it refuses. Its agent answers from a `vaf.ScriptedBackend`, so no test 
 model. How a page gets along with the same server is in tests/test_own_web_ui.py and
 tests/test_older_web_ui.py.
 """
+import base64
 import hashlib
 import importlib.util
 import json
@@ -20,7 +21,6 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
 from pathlib import Path
 
 import httpx
@@ -29,7 +29,7 @@ import pytest
 from typer.testing import CliRunner
 
 from _own_ui_world import World
-from test_own_web_ui import Client
+from test_own_web_ui import CLIENT_ID, Client
 from timing import wait_until
 
 from vaf.harness import ui_bundle, ui_try
@@ -191,6 +191,15 @@ def _file(client):
     answer = httpx.get(client.world.base + "/api/file", params={"path": made["filePath"]},
                        cookies={"vaf_token": client.world.sign_in()}, timeout=30)
     assert answer.status_code == 200 and answer.text == "tea"
+
+
+def test_a_large_file_is_taken_as_vaf_takes_it(client):
+    """Above the WebSocket library's own limit of 16 MB, which a server without VAF's options
+    has: a page would seem to break here and work there. MUTATION: drop `ws_max_size` - red."""
+    data = base64.b64encode(b"tea " * (4 * 1024 * 1024)).decode("ascii")
+    client.socket.send("chat", content="hello", sessionId=client.chat, client_id=CLIENT_ID,
+                       files=[{"name": "tea.txt", "mimeType": "text/plain", "data": data}])
+    client.until("turn_left_queue", turnId=client.until("chat_queued")[-1]["turnId"])
 
 
 def _hold(client):

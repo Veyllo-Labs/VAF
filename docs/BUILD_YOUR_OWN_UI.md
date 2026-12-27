@@ -277,7 +277,7 @@ Let it write into the folder VAF serves and reload the page.
 
 - For a development server with live reload, start VAF with that server's address in
   `VAF_WEB_UI_DEV_ORIGIN`, let the server pass `/api` and `/ws` on to VAF, and sign in at VAF's address
-  first. It works with `vaf server ui try` too.
+  first. It works with `vaf server ui try` too; name and open the development server at `127.0.0.1` then.
   [WEB_UI.md](web-ui/WEB_UI.md#running-frontend-locally) shows it with VAF's own interface.
 - **Such a server must listen on this machine only** (`next dev -H 127.0.0.1`; with Vite, never `--host`).
   To VAF everything it passes on comes from this machine: whoever reaches the server counts as VAF's owner,

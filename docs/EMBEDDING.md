@@ -2555,7 +2555,8 @@ VAF's `read_file` declares `("Access denied:", "Invalid path", "Error:", "Error 
 login as an argument declares it: `secret_args = ("password",)`. The funnel then
 never lets the value reach the tool-use log, the event stream or the confirmation
 dialog (it becomes `[redacted]` there; a key NAMED like a credential - `password`,
-`api_key`, `FTP_PASS` - is masked even undeclared), and after a call that did not
+`api_key`, `FTP_PASS` - is masked even undeclared), in whichever form the call hands its
+arguments over, and after a call that did not
 fail the full agent forgets it everywhere it keeps the chat: its history, the saved
 chat, the stored intent, the context archives, the channel store, the recent debug
 logs and whatever a lane registered through `vaf.core.forget_secrets.add_listener`. Nothing is deleted - the
@@ -2912,6 +2913,10 @@ was run` and the tool never runs, where the usual `json.loads` with a `{}` fallb
 would run it without the arguments the model meant - VAF's own loops did exactly
 that until a tool whose parameters were all optional reported success for a call it
 had never received. Handing the text over is how your loop gets that refusal for free.
+A list of (name, value) pairs is read as the dict it makes before anything else sees it,
+so your authorizer's `request.args`, the events and the tool all get that dict; a value
+that makes none (`[1, 2]`, `5`) is refused with `... are a JSON list, not an object, so
+nothing was run ...`. Missing or empty arguments run as `{}`.
 Arguments nested deeper than 100 levels (`vaf.core.tool_dispatch.MAX_ARGUMENT_DEPTH`,
 the arguments object counts as level 1) are refused with `Tool Error: the arguments of
 this '<tool>' call are nested deeper than 100 levels, so nothing was run`, whether you

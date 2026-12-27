@@ -1812,8 +1812,11 @@ class ToolCaller:
         ``args`` may be the JSON text the model sent, as it arrived: text that is not a JSON
         object is refused (`decode_arguments`) and nothing runs, where a loop's own
         ``json.loads`` with a ``{}`` fallback would run the tool without its arguments.
-        Arguments nested deeper than ``MAX_ARGUMENT_DEPTH``, as text, a dict or a list of
-        (name, value) pairs, are refused the same way, so this call does not raise for them
+        A list of (name, value) pairs is read as the dict it makes before anything else sees
+        it, so the log, the authorizer, the gate and the events get the names the tool gets;
+        a value that makes no dict is refused like text that is no object.
+        Arguments nested deeper than ``MAX_ARGUMENT_DEPTH``, in any of these forms, are
+        refused the same way, so this call does not raise for them
         either; so are arguments the schema repair turned that deep, after ``tool_start``,
         like a schema error.
 
@@ -1855,17 +1858,16 @@ class ToolCaller:
 
         tool = self.tools.get(name)
 
-        malformed = None
+        # A list of (name, value) pairs runs as the dict it makes, and it can come from
+        # model-written code (the sandbox tool bridge forwards its `args` as they are). Read
+        # here, before anything looks at it: the masking, the authorizer and the gate know an
+        # argument by its name, and a list has none.
+        if not isinstance(args, str):
+            read = arguments_as_dict(args)
+            args = args if read is None else read
         # A dict is asked too: it may be nested too deep for the recursive walks below, and an
         # embedder or the coder hands over a dict it decoded itself.
-        if isinstance(args, (str, dict)):
-            args, malformed = decode_arguments(name, args)
-        elif (isinstance(args, (list, tuple))
-              and nesting_depth(args, MAX_ARGUMENT_DEPTH + 1) > MAX_ARGUMENT_DEPTH + 1):
-            # A list of (name, value) pairs runs as the dict it makes, and it can come from
-            # model-written code (the sandbox tool bridge forwards its `args` as they are).
-            # The outer list and each pair stand for the one level of that dict, hence + 1.
-            args, malformed = {}, too_deep_refusal(name)
+        args, malformed = decode_arguments(name, args)
         self._audit_log(name, args)
         if malformed:
             # Like a schema error, about THIS call and nothing else; unlike one, there are no
@@ -2233,6 +2235,23 @@ class ToolCaller:
         return clip_middle(text, limit, marker=(
             "... [Output Truncated. Total length: {total} chars; {left_out} chars in the "
             "middle are left out, the end follows. Use specific filters or read sub-parts.]"))
+
+
+def arguments_as_dict(args: Any) -> dict | None:
+    """A call's arguments as the dict the tool gets, or None when they make none.
+
+    A dict comes back as the same object, nothing (``None``, ``[]``) as an empty one, and a
+    list of (name, value) pairs as ``dict()`` reads it: a later pair replaces an earlier one
+    of the same name. The funnel runs a call by this reading and the masking
+    (``arg_preview.mask_secret_args``) hides by it, so what is hidden is what runs. Text is
+    not its business: decode it first (``decode_arguments``). Never raises.
+    """
+    if isinstance(args, dict):
+        return args
+    try:
+        return dict(args) if args else {}
+    except Exception:                                             # noqa: BLE001
+        return None
 
 
 # Where a wrapped call carries its arguments, in the order read_wrapped_call takes them.

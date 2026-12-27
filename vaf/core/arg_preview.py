@@ -183,13 +183,25 @@ def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = (), *,
     call by, so every spelling it accepts is covered; an item whose name names no known tool
     still has its arguments decoded and masked by the name rule. The outer tool's
     declaration says nothing about the calls it wraps, so the wrapper's arguments used to
-    reach every observer in clear. Anything that is neither a dict nor a list comes back
-    unchanged."""
+    reach every observer in clear.
+
+    Arguments given as a list of (name, value) pairs are masked as the dict the tool gets
+    (``tool_dispatch.arguments_as_dict``). In a nested call the pairs stay pairs and only the
+    values are masked: `args` is an ordinary parameter name too, and a command line shown as
+    an object would not be what runs. Pairs INSIDE an argument value (``{"rows": [["passed",
+    12]]}``) are data and stay as they are: nothing reads them as names, and the name rule
+    would hide ordinary two-column tables from the person who approves them.
+
+    Anything that is neither a dict nor a list (a tuple counts as one) comes back unchanged."""
+    if isinstance(args, (list, tuple)) and args:
+        from vaf.core.tool_dispatch import arguments_as_dict
+        read = arguments_as_dict(args)
+        args = args if read is None else read
     return _masked(args, frozenset(declared or ()), tools)
 
 
 def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_masked(item, frozenset(), tools) for item in value]
     if not isinstance(value, dict):
         return value
@@ -200,7 +212,7 @@ def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
             out[key] = REDACTED
         elif inner is not None and key in _wrapped_args_keys():
             out[key] = _masked_call_args(item, inner, tools)
-        elif isinstance(item, (dict, list)):
+        elif isinstance(item, (dict, list, tuple)):
             out[key] = _masked(item, frozenset(), tools)
         else:
             out[key] = item
@@ -229,25 +241,53 @@ def _nested_call_secrets(value: dict, tools: Any) -> frozenset | None:
 
 def _masked_call_args(item: Any, declared: frozenset, tools: Any) -> Any:
     """A nested call's arguments, masked with its own tool's declaration. Its JSON text is
-    masked as the object it decodes to. Arguments that cannot be masked as an object (text
-    that does not decode to one, or decodes deeper than any call may nest, or a value that is
-    no object) are replaced whole when the tool declares a secret, because the text patterns
-    know names like `password` and not the declared `login`; otherwise they keep only what
-    those patterns let through."""
-    if isinstance(item, dict):
-        return _masked(item, declared, tools)
+    masked as the object, or the list of pairs, it decodes to; text inside text is decoded
+    too, because the wrapper decodes once and the funnel once more. Arguments that make no
+    object (text that does not decode to one, or decodes deeper than any call may nest, or
+    another value) are replaced whole when the tool declares a secret, because the text
+    patterns know names like `password` and not the declared `login`; otherwise they keep
+    only what those patterns let through."""
+    from vaf.core.nesting import nesting_depth
+    from vaf.core.tool_dispatch import MAX_ARGUMENT_DEPTH, arguments_as_dict
+    value = item
     if isinstance(item, str):
         try:
-            from vaf.core.nesting import nesting_depth
-            from vaf.core.tool_dispatch import MAX_ARGUMENT_DEPTH
-            parsed = json.loads(item)
-            if isinstance(parsed, dict) and nesting_depth(
-                    parsed, MAX_ARGUMENT_DEPTH) <= MAX_ARGUMENT_DEPTH:
-                return _masked(parsed, declared, tools)
+            while isinstance(value, str):
+                value = json.loads(value.strip())
+            if nesting_depth(arguments_as_dict(value), MAX_ARGUMENT_DEPTH) > MAX_ARGUMENT_DEPTH:
+                value = None
         except Exception:
-            pass
-        return REDACTED if declared else redact(item)[0]
-    return REDACTED if declared else _masked(item, frozenset(), tools)
+            value = None
+    if isinstance(value, dict):
+        return _masked(value, declared, tools)
+    if isinstance(value, (list, tuple)):
+        read = arguments_as_dict(value)
+        if read is not None:
+            return _masked_pairs(value, read, declared, tools)
+    if declared:
+        return REDACTED
+    return redact(item)[0] if isinstance(item, str) else _masked(item, frozenset(), tools)
+
+
+def _masked_pairs(pairs: Any, read: dict, declared: frozenset, tools: Any) -> list:
+    """``pairs`` with every value masked that the dict they make (``read``) would mask, and
+    nothing else changed: a pair a later one replaces is still shown, masked by its own name.
+    An element that is no list or tuple but makes a pair all the same (``dict()`` reads the two
+    keys of an object, or a two-character string, as name and value) keeps its form, or is
+    hidden whole when its name is a secret's."""
+    from vaf.core.tool_dispatch import read_wrapped_call
+    # A pair may itself carry a nested call's arguments; whose, the pair with its name says.
+    raw_name = read_wrapped_call(read)[0]
+    named = {"name": raw_name} if isinstance(raw_name, str) else {}
+    out = []
+    for element in pairs:
+        key, item = element
+        shown = _masked({**named, key: item}, declared, tools)[key]
+        if isinstance(element, (list, tuple)):
+            out.append([key, shown])
+        else:
+            out.append(REDACTED if shown is REDACTED else _masked(element, frozenset(), tools))
+    return out
 
 
 def _scan(text: str, found: Optional[List[str]] = None) -> Tuple[str, int]:

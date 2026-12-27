@@ -910,6 +910,24 @@ def test_the_funnel_refuses_a_deep_list_of_pairs(monkeypatch):
     assert spy.calls[0] == {"plan": "x"} and len(spy.calls) == 2
 
 
+@pytest.mark.parametrize("raw", [[1, 2], (1, 2), 5, [["a", 1, 2]], [["plan"]], [[["x"], 1]]])
+def test_the_funnel_refuses_a_value_that_makes_no_dict(monkeypatch, raw):
+    """It used to reach `tool_start` and answer with Python's own "cannot convert dictionary
+    update sequence". MUTATION: read what makes no dict as {} - red."""
+    spy, events, caller = _funnel(monkeypatch)
+    outcome = caller.call(spy.name, raw)
+    assert outcome.dispatched is False and "so nothing was run" in outcome.result
+    assert f"a JSON {type(raw).__name__}, not an object" in outcome.result
+    assert spy.calls == [] and events == []
+
+
+@pytest.mark.parametrize("raw", [None, [], (), 0, "", {}])
+def test_the_funnel_runs_missing_arguments_as_none(monkeypatch, raw):
+    spy, _events, caller = _funnel(monkeypatch)
+    assert caller.execute(spy.name, raw) == "ran"
+    assert spy.calls == [{}]
+
+
 def _funnel_outcome(monkeypatch, raw) -> tuple:
     spy, events, caller = _funnel(monkeypatch)
     outcome = caller.call(spy.name, raw)

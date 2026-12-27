@@ -318,7 +318,8 @@ async def _learn_batches_async(
         max_sections = int(Config.get("learn_max_sections", 0) or 0)
 
         # ── Ledger: fresh, resume, or refuse ────────────────────────────────
-        ledger = LearnLedger.load(doc_tag, str(user_scope_id or "")) if spec.resume else None
+        ledger = LearnLedger.load(doc_tag, str(user_scope_id or ""),
+                                  to_write=True) if spec.resume else None
         if ledger and ledger.content_sha256 != sha:
             if not spec.force_relearn:
                 outcome.status = "refused"

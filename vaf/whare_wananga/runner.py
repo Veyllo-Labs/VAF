@@ -308,7 +308,7 @@ def train_tool(agent, tool_name: str, progress: Optional[Callable[[dict], None]]
         finally:
             agent._ww_training = prev
 
-    rec = store.load(tool_name) or store.new_record(
+    rec = store.load(tool_name, to_write=True) or store.new_record(
         tool_name, side_effect_class=sec, tool_schema_hash=schema_hash, source="whare_wananga")
     # Lessons learned from REAL runtime failures survive the retrain: a live
     # incident's pitfall is irreplaceable (fresh probes may never reproduce the

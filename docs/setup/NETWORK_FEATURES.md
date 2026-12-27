@@ -530,6 +530,7 @@ With TLS on and no own certificate configured, VAF's `ssl_utils` module:
    - On each start the server certificate is checked: under 30 days left, unusable to strict verifiers (see below) or missing a current address means a new one, from the same CA
    - `vaf server cert reset` issues a new one at once, also from the same CA, and the running VAF serves it without a restart
    - The CA is kept across these re-issues, so every device that installed it keeps trusting the machine; it is replaced only when it cannot be verified (see below), when its key does not belong to it, or when only one of its two files is there, each time at WARNING level
+   - A CA that is there but cannot be read (no permission, or in use by another program on Windows) is kept as well. If VAF needs it to issue a certificate, Local Network does not start: VAF listens on this machine only, and the log and Settings, Local Network name the file and what to do
    - Both private keys are owner-only (0600) from their first byte: they are written to a file created owner-only and then renamed into place
    - `local_network_ssl_cert` / `local_network_ssl_key` are never written; they name your own certificate or nothing. A configuration from an older version that holds VAF's own paths there is read as VAF's own
 

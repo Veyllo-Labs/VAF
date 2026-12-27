@@ -100,18 +100,19 @@ class SmartAutoSuggest(AutoSuggest):
         # forget would otherwise end after the forget's own and put the value back into the file.
         self._write_lock = threading.Lock()
         self._save_timer = None
-        self._file_is_whole = True
+        self._forget_in_file: list = []     # values forgotten while the file was unreadable
         self._load_learned()
     
     def _load_learned(self):
         """Load learned phrases from file (a plaintext file from before encryption still opens)."""
+        self._file_is_whole = True
         try:
             from vaf.core import data_files
             data = data_files.read_json(self.history_file, default={}) or {}
             self.learned_phrases = {k: Counter(v) for k, v in data.items()}
         except (OSError, ValueError):
             # There but not readable now (in use, or its key is not here): what this process
-            # learns is not written over it.
+            # learns is not written over it. The next write reads it again and adds to it.
             self._file_is_whole = False
             self.learned_phrases = {}
         except Exception:
@@ -144,8 +145,24 @@ class SmartAutoSuggest(AutoSuggest):
                 self._save_timer = None
         self._write_learned()
 
+    def _file_is_whole_now(self) -> bool:
+        """Whether the corpus may be written. After a load that was refused, the file is read
+        again: what it holds and what was learned since are put together, and what was
+        forgotten since goes out of both."""
+        if self._file_is_whole:
+            return True
+        with self._save_lock:
+            learned = self.learned_phrases
+            self._load_learned()
+            for prefix, words in learned.items():
+                self.learned_phrases.setdefault(prefix, Counter()).update(words)
+            if self._file_is_whole and self._forget_in_file:
+                values, self._forget_in_file = self._forget_in_file, []
+                self.forget(values)
+        return self._file_is_whole
+
     def _write_learned(self):
-        if not self._file_is_whole:
+        if not self._file_is_whole_now():
             return
         try:
             with self._write_lock:
@@ -186,6 +203,8 @@ class SmartAutoSuggest(AutoSuggest):
         parts = _parts_to_forget(values)
         if not parts:
             return False
+        if not self._file_is_whole_now():
+            self._forget_in_file.extend(parts)
 
         def carries(text: str) -> bool:
             return any(part in text for part in parts)

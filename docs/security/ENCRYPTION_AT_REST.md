@@ -273,9 +273,10 @@ plain ones (settings, notifications, reminders, tool grants, registries) directl
 
 A file that stays refused raises the error. It is tried once from then on, without the wait, until
 one read works again, so a folder this account may not read does not slow down every listing.
-Whoever reads a store to change and write it writes nothing then. The settings answer with what
-the process read last; a process that has not read them yet waits half a second, then answers with
-the defaults and refuses to save them over the file.
+Whoever reads a store to change and write it writes nothing then, on every system. The settings answer
+with what the process read or wrote last. A process that knows nothing of them yet waits half a second
+once, then answers with the defaults. Those carry the key `Config.UNREAD_KEY`, which goes along when they
+are copied, merged or sent to a page and back, and a save refuses settings that carry it.
 
 ## What is deliberately NOT encrypted
 

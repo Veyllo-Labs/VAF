@@ -410,6 +410,42 @@ def test_tray_hands_each_listener_its_own_instance(listeners, monkeypatch):
     assert by_port[8005].state.settings.starts_services is False
 
 
+def test_without_a_certificate_the_tray_listens_on_this_machine_only(monkeypatch):
+    """Local Network on, and the certificate authority cannot be read: nothing speaks plain
+    HTTP to the network. Both listeners bind 127.0.0.1, the HTTPS proxy does not start, and
+    Settings, Local Network gets the reason. MUTATIONS: bind 0.0.0.0 without TLS; start the
+    proxy without a certificate; drop `set_proxy_failed` - red."""
+    import uvicorn
+
+    import vaf.network.https_proxy as https_proxy
+    import vaf.network.ssl_utils as ssl_utils
+    import vaf.tray as tray
+    from vaf.network import runtime_status
+
+    for name in ("uvicorn_server", "uvicorn_loop", "internal_api_server"):
+        monkeypatch.setattr(tray, name, getattr(tray, name, None), raising=False)
+    monkeypatch.setattr(runtime_status, "_status", dict(runtime_status._status))
+    _stub_listeners(monkeypatch)
+    bound, proxies = [], []
+
+    class Config(_Config):
+        def __init__(self, app=None, host=None, port=None, **kw):
+            bound.append((port, host, kw.get("ssl_certfile")))
+
+    def refused(*_a, **_k):
+        raise PermissionError("ca-key.pem cannot be read")
+
+    monkeypatch.setattr(uvicorn, "Config", Config)
+    monkeypatch.setattr(ssl_utils, "ensure_ssl_certificates", refused)
+    monkeypatch.setattr(https_proxy, "run_https_proxy", lambda *a, **k: proxies.append(a))
+    _in_thread(tray.start_uvicorn, wait_for_db=False)
+    assert _wait_for(lambda: len(bound) == 2), bound
+    assert sorted(bound) == [(8001, "127.0.0.1", None), (8005, "127.0.0.1", None)]
+    assert proxies == []
+    status = runtime_status.get_proxy_status()
+    assert status["bound"] is False and status["error"] == "ca-key.pem cannot be read"
+
+
 def test_listener_stubs_leave_the_environment_as_found():
     """A serving path writes VAF_WEBUI_ACTIVE=1; the stubs must hand the process back
     without it. MUTATION: delenv in place of setenv in _stub_listeners - red."""

@@ -70,7 +70,9 @@ def _state_path() -> Path:
     return _STATE_FILE
 
 
-def _load_states() -> Dict[str, Dict[str, Any]]:
+def _load_states(*, to_write: bool = False) -> Dict[str, Dict[str, Any]]:
+    """The open sign-ins. `to_write`: whoever changes and writes them gets the error of a file
+    that is there but cannot be read now, because {} would end every other sign-in."""
     from vaf.core.secure_store import read_past_a_writer
     path = _state_path()
     if not path.exists():
@@ -82,6 +84,10 @@ def _load_states() -> Dict[str, Dict[str, Any]]:
         # Remove expired
         states = {k: v for k, v in states.items() if (v.get("created_at") or 0) + STATE_TTL_SECONDS > now}
         return states
+    except PermissionError:
+        if to_write:
+            raise
+        return {}
     except Exception:
         return {}
 
@@ -352,7 +358,7 @@ def get_authorization_url(
     if login_hint and str(login_hint).strip():
         params["login_hint"] = str(login_hint).strip()
     auth_url = conf["auth_url"] + "?" + urlencode(params)
-    states = _load_states()
+    states = _load_states(to_write=True)
     states[state] = {
         "provider": provider,
         "code_verifier": verifier,
@@ -376,7 +382,7 @@ def exchange_code_for_tokens(
     Returns token response dict (with access_token, refresh_token, expires_in).
     Invalidates state after use. Raises ValueError on invalid state or exchange error.
     """
-    states = _load_states()
+    states = _load_states(to_write=True)
     entry = states.pop(state, None)
     _save_states(states)
     if not entry or entry.get("provider") != provider:

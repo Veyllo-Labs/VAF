@@ -993,8 +993,8 @@ class Config:
     # load() took that for a broken file and answered DEFAULTS, and a caller that
     # changed one key of them and saved wrote all defaults over the settings
     # (measured: provider, model and the sign-in secret gone). So a refused read
-    # is waited out, then answered with what the file held at its last good read,
-    # and a save writes nothing while the file cannot be read (_read_config_file).
+    # is waited out, then answered with what this process last read or wrote, and
+    # a save writes nothing while the file cannot be read (_read_config_file).
 
     _filelock = None  # lazy singleton; filelock is reentrant per (instance, thread)
     # Guards the singleton's creation. Two first users at once each made a FileLock and the
@@ -1055,20 +1055,33 @@ class Config:
             except OSError:
                 pass
             raise
+        with cls._last_known_lock:
+            cls._writes += 1
+            cls._last_known = (str(cls.CONFIG_FILE), payload.decode("utf-8"))
 
-    # (file, its text at the last read that worked) of this process.
-    _last_read: Tuple[str, str] = ("", "")
-    # The file load() answered DEFAULTS for because it could not be read, until it is read.
-    _unread_file: str = ""
+    # (file, its text) as this process last read or wrote it, for a read that is refused.
+    _last_known: Tuple[str, str] = ("", "")
+    # How many writes this process made: a read that began before one must not replace what
+    # that write left in _last_known.
+    _writes = 0
+    _last_known_lock = threading.Lock()
+    # The file a process that knows nothing of it yet has waited half a second for, in vain.
+    _waited_in_vain: str = ""
+    # In the settings load() answers when config.json is there and cannot be read: they are
+    # DEFAULTS and must never be saved. A key and not a flag beside them, because the callers
+    # copy, merge and send the settings on before they save ({**cfg}, dict(cfg), the web
+    # page, which sends all of them back), and a key goes along each time.
+    UNREAD_KEY = "_settings_could_not_be_read"
 
     @classmethod
     def _read_config_file(cls, *, last_good: bool) -> dict:
         """What config.json holds. A read Windows refuses while another process replaces the
         file is waited out (secure_store.read_past_a_writer, 75 ms at most). Refused after
-        that, `last_good` answers what this process read last, and a process that has read
-        nothing yet waits as long as a writer does (half a second); then the error is raised,
-        as it is at once without `last_good`."""
+        that, `last_good` answers what this process read or wrote last. A process that knows
+        nothing of the file yet waits as long as a writer does (half a second), once and not on
+        every Config.get; then the error is raised, as it is at once without `last_good`."""
         path = Path(cls.CONFIG_FILE)
+        writes = cls._writes
 
         def read() -> str:
             with open(path, "r") as f:
@@ -1084,30 +1097,39 @@ class Config:
             except PermissionError:
                 if not last_good:
                     raise
-                if cls._last_read[0] == str(path):
-                    return json.loads(cls._last_read[1])
-                raw = _retry_sharing_violation(read)
+                if cls._last_known[0] == str(path):
+                    return json.loads(cls._last_known[1])
+                if cls._waited_in_vain == str(path):
+                    raise
+                try:
+                    raw = _retry_sharing_violation(read)
+                except PermissionError:
+                    cls._waited_in_vain = str(path)
+                    raise
         data = json.loads(raw)
-        cls._last_read = (str(path), raw)
-        cls._unread_file = ""
+        with cls._last_known_lock:
+            if cls._writes == writes:
+                cls._last_known = (str(path), raw)
+        cls._waited_in_vain = ""
         return data
 
     @classmethod
-    def _refuse_if_unreadable(cls) -> None:
+    def _refuse_if_unreadable(cls, config: Optional[dict] = None) -> None:
         """Before a write: a file that is there and cannot be read now is not written over,
-        because what it holds would be gone. Neither is one that was refused when these
-        settings were loaded and reads again now: they are DEFAULTS. The error is the caller's,
-        as a refused write is, and the next try works. A file that is not JSON is replaced, as
+        because what it holds would be gone. Neither is it by a `config` that is only the
+        defaults, answered while the file could not be read (UNREAD_KEY), however long ago. The
+        error is the caller's, as a refused write is. A file that is not JSON is replaced, as
         it always was."""
+        if config is not None and cls.UNREAD_KEY in config:
+            raise PermissionError(
+                "Settings not saved: config.json could not be read when they were loaded, so "
+                "they are only the defaults. Load them again (reload the page, start the "
+                "command again) and repeat the change.")
         if cls.CONFIG_FILE.exists():
-            unread = cls._unread_file == str(cls.CONFIG_FILE)
             try:
                 cls._read_config_file(last_good=False)
             except ValueError:
                 pass
-            if unread:
-                raise PermissionError("config.json could not be read when these settings were "
-                                      "loaded, so they are not saved over it; try again")
 
     @classmethod
     def load(cls) -> dict:
@@ -1128,10 +1150,15 @@ class Config:
                     result["config_format_version"] = _mig.CONFIG_FORMAT_VERSION
                     if _applied:
                         # Persist against the sparse raw file (don't write all defaults).
+                        # From the file itself and not from `data`, which is what this process
+                        # knew last when the read was refused: another one may have changed it.
                         try:
-                            _raw, _ = _mig.run_config_migrations(dict(data), _stored_ver)
-                            _raw["config_format_version"] = _mig.CONFIG_FORMAT_VERSION
-                            cls._write_config_file(_raw)
+                            _disk = cls._read_config_file(last_good=False)
+                            _disk_ver = int(_disk.get("config_format_version", 1) or 1)
+                            if _disk_ver < _mig.CONFIG_FORMAT_VERSION:
+                                _raw, _ = _mig.run_config_migrations(_disk, _disk_ver)
+                                _raw["config_format_version"] = _mig.CONFIG_FORMAT_VERSION
+                                cls._write_config_file(_raw)
                         except Exception:
                             pass
             except Exception:
@@ -1173,8 +1200,7 @@ class Config:
                 result["n_ctx"] = 32768
             return result
         except PermissionError:
-            cls._unread_file = str(cls.CONFIG_FILE)
-            return cls.DEFAULTS.copy()
+            return {**cls.DEFAULTS, cls.UNREAD_KEY: True}
         except Exception:
             return cls.DEFAULTS.copy()
 
@@ -2459,7 +2485,7 @@ class Config:
         # Locked read-modify-write + atomic replace: see the block comment at
         # _locked/_write_config_file for the incident this prevents.
         with cls._locked():
-            cls._refuse_if_unreadable()
+            cls._refuse_if_unreadable(config)
             # Load existing to detect changes
             existing_config = cls.load()
 

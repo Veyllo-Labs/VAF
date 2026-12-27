@@ -437,13 +437,20 @@ class EnvironmentManager:
     # environment must not be able to rewrite it; WHETHER it runs, its exit code and its
     # output are read from the container (a VAF_PROC_ID marker, files under PROC_DIR), so
     # the web server, the CLI and a coder child all see the same truth.
-    def _read_procs(self, env_id: str) -> Dict[str, Dict[str, Any]]:
+    def _read_procs(self, env_id: str, *, to_write: bool = False) -> Dict[str, Dict[str, Any]]:
+        """The records. `to_write`: whoever changes and writes them gets the error of a file
+        that is there but cannot be read now: written from {}, processes would run on that
+        nobody lists, stops or counts."""
         from vaf.core.secure_store import read_past_a_writer
         if not _ID_RE.match(env_id or ""):
             return {}
         try:
             data = json.loads(read_past_a_writer(self._state_dir() / f"{env_id}.procs.json"))
             return data if isinstance(data, dict) else {}
+        except PermissionError:
+            if to_write:
+                raise
+            return {}
         except Exception:
             return {}
 
@@ -1687,7 +1694,7 @@ class EnvironmentManager:
         status_at = time.time()
         alive = self._proc_status(env)[0] if self._read_procs(env.id) else set()
         with self._locked():
-            known = self._read_procs(env.id)
+            known = self._read_procs(env.id, to_write=True)
             running = [p for p, r in known.items()
                        if p in alive or self._starting(r)
                        or float(r.get("running_since") or 0) >= status_at]
@@ -1717,7 +1724,7 @@ class EnvironmentManager:
             started, r = False, None
         stopped_meanwhile = record_gone = False
         with self._locked():
-            procs = self._read_procs(env.id)
+            procs = self._read_procs(env.id, to_write=True)
             if started and proc in procs:
                 procs[proc].pop("starting", None)
                 procs[proc]["running_since"] = time.time()
@@ -1754,7 +1761,7 @@ class EnvironmentManager:
             # the cap, the limit and the report still reach it, and the start answers as a
             # start that worked.
             with self._locked():
-                fresh = self._read_procs(env.id)
+                fresh = self._read_procs(env.id, to_write=True)
                 rec = fresh.get(proc) or {k: v for k, v in record.items() if k != "starting"}
                 rec.update(stopped=False, notified=False, running_since=time.time())
                 fresh[proc] = rec
@@ -1852,7 +1859,7 @@ class EnvironmentManager:
         # ordering left a process nobody tracked. A look skips a record being stopped, so
         # the kill is not reported as an exit.
         with self._locked():
-            procs = self._read_procs(env.id)
+            procs = self._read_procs(env.id, to_write=True)
             if proc in procs:
                 procs[proc]["stopped"] = True
                 self._write_procs(env.id, procs)
@@ -1864,14 +1871,14 @@ class EnvironmentManager:
                 # The kill did not happen (docker timed out): left marked, every look would
                 # skip a process that runs on. Tracked again before the error goes up.
                 with self._locked():
-                    procs = self._read_procs(env.id)
+                    procs = self._read_procs(env.id, to_write=True)
                     if proc in procs and not procs[proc].get("notified"):
                         procs[proc]["stopped"] = False
                         self._write_procs(env.id, procs)
                 raise
         rec = None
         with self._locked():
-            procs = self._read_procs(env.id)
+            procs = self._read_procs(env.id, to_write=True)
             # Only while still marked: a start whose own kill failed has taken the record
             # back as running (`stopped` cleared), and it must stay tracked.
             if proc in procs and procs[proc].get("stopped"):
@@ -1982,7 +1989,7 @@ class EnvironmentManager:
             return
         pruned: List[Dict[str, Any]] = []
         with self._locked():
-            fresh = self._read_procs(env.id)
+            fresh = self._read_procs(env.id, to_write=True)
             for p in never_started:
                 if p in fresh and fresh[p].get("starting") and not self._starting(fresh[p], now):
                     pruned.append(fresh.pop(p))

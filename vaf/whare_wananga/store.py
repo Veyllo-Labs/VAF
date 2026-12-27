@@ -164,14 +164,20 @@ def compute_tool_hash(tool_definition: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def load(tool: str) -> Optional[Dict[str, Any]]:
-    """Load the tool_knowledge record for `tool`, or None if absent/unreadable."""
+def load(tool: str, *, to_write: bool = False) -> Optional[Dict[str, Any]]:
+    """Load the tool_knowledge record for `tool`, or None if absent/unreadable. `to_write`:
+    a caller that starts a new record on None gets the error of a file that is there but
+    cannot be read now, because the new one would replace what was learned."""
     from vaf.core.secure_store import read_past_a_writer
     p = _path(tool)
     if not p.exists():
         return None
     try:
         return json.loads(read_past_a_writer(p))
+    except PermissionError:
+        if to_write:
+            raise
+        return None
     except (OSError, json.JSONDecodeError):
         return None
 

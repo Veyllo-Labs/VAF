@@ -1163,13 +1163,20 @@ def scoped_task_record(user_scope_id: str, task_id: str) -> Optional[Dict[str, A
     return data
 
 
-def load_run_log(task_path: Path) -> List[Dict[str, Any]]:
+def load_run_log(task_path: Path, *, to_write: bool = False) -> List[Dict[str, Any]]:
     """Newest-last run records, or [] when there are none.
 
     Tolerates a file without the format tag: a store that refuses to read what an earlier version
-    wrote turns an upgrade into data loss."""
+    wrote turns an upgrade into data loss.
+
+    `to_write`: whoever adds to the log and writes it gets the error of a file that is there but
+    cannot be read now, because the empty list would replace every run."""
     try:
         data = _read_json(_run_log_path(task_path))
+    except PermissionError:
+        if to_write:
+            raise
+        return []
     except (OSError, ValueError):
         return []
     if not isinstance(data, dict):
@@ -1187,7 +1194,7 @@ def append_run_log(task_path: Path, *, status: str, started_at: str, duration_se
     try:
         if not Path(task_path).exists():
             return
-        runs = load_run_log(task_path)
+        runs = load_run_log(task_path, to_write=True)
         runs.append({
             "status": "success" if status == "success" else "error",
             "at": started_at,

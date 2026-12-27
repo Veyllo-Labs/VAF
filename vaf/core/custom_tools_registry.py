@@ -336,9 +336,12 @@ def update_tool_source(tool_name: str, new_code: str, updated_by: str) -> None:
     Validates that the new code contains a BaseTool subclass before writing
     so a bad edit cannot break the registry.
     Raises KeyError if the tool is not in the manifest.
-    Raises ValueError if the new code has no valid BaseTool subclass.
+    Raises ValueError if the new code has no valid BaseTool subclass, and PermissionError
+    if the manifest cannot be read now. In each case the old file stays. Named boundary: a
+    manifest refused only after the file was replaced raises as well, and the new code is
+    then live while the manifest names the edit before it.
     """
-    manifest = load_manifest()
+    manifest = load_manifest(to_write=True)
     entry = manifest.get("tools", {}).get(tool_name)
     if entry is None:
         raise KeyError(f"Custom tool '{tool_name}' not found in manifest")
@@ -427,6 +430,7 @@ def save_tool_file(filename: str, code: str) -> Path:
     Returns the absolute path.  Caller is responsible for calling register_tool()
     afterwards to add the manifest entry.
     """
+    load_manifest(to_write=True)    # cannot be read now: raises before anything is written
     file_path = get_custom_tools_dir() / filename
     file_path.write_text(code, encoding="utf-8")
     return file_path

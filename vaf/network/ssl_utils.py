@@ -347,6 +347,27 @@ _NEW_CA_WARNING = ("Generating a new CA: any device that installed the old ca.pe
                    "install the new one.")
 
 
+def read_authority(key_path: Path, cert_path: Path) -> Tuple[bytes, bytes]:
+    """The two files of a certificate authority of VAF's. One that is there and cannot be read
+    (no permission, or in use by another program on Windows) raises, on every system: an
+    authority made anew would have to be installed on every device again. What needs it does
+    not start meanwhile; the desktop backend then listens on this machine only (vaf/tray.py).
+    The text names the file and the way out, because it is what the log and the settings show."""
+    from vaf.core.secure_store import read_past_a_writer
+    pems = []
+    for path in (key_path, cert_path):
+        try:
+            pems.append(read_past_a_writer(path))
+        except PermissionError as e:
+            text = (f"{path} cannot be read ({e.strerror or e}). VAF keeps this certificate "
+                    "authority and serves no other devices until it can be read. Give the account "
+                    "VAF runs as read access to the file, or close the program that has it open, "
+                    "and restart VAF.")
+            logger.error(text)
+            raise PermissionError(text) from e
+    return pems[0], pems[1]
+
+
 def _load_or_create_ca(ssl_dir: Path) -> tuple:
     """The local CA, kept when it is usable and created when it is not.
 
@@ -358,10 +379,8 @@ def _load_or_create_ca(ssl_dir: Path) -> tuple:
     ca_key_path = ssl_dir / "ca-key.pem"
     ca_cert_path = ssl_dir / "ca.pem"
     if ca_key_path.exists() and ca_cert_path.exists():
-        from vaf.core.secure_store import read_past_a_writer
-        # Outside the `try`: an authority that is in use by another program is not a broken
-        # one, and a new one would have to be installed on every device again.
-        key_pem, cert_pem = read_past_a_writer(ca_key_path), read_past_a_writer(ca_cert_path)
+        # Outside the `try`: an authority that cannot be read now is not a broken one.
+        key_pem, cert_pem = read_authority(ca_key_path, ca_cert_path)
         try:
             ca_key = serialization.load_pem_private_key(key_pem, password=None)
             ca_cert = x509.load_pem_x509_certificate(cert_pem)

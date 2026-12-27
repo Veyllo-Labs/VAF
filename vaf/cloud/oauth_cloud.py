@@ -75,7 +75,9 @@ def _state_path() -> Path:
     return _STATE_FILE
 
 
-def _load_states() -> Dict[str, Dict[str, Any]]:
+def _load_states(*, to_write: bool = False) -> Dict[str, Dict[str, Any]]:
+    """The open sign-ins. `to_write`: whoever changes and writes them gets the error of a file
+    that is there but cannot be read now, because {} would end every other sign-in."""
     from vaf.core.secure_store import read_past_a_writer
     path = _state_path()
     if not path.exists():
@@ -85,6 +87,10 @@ def _load_states() -> Dict[str, Dict[str, Any]]:
         states = data.get("states") or {}
         now = time.time()
         return {k: v for k, v in states.items() if (v.get("created_at") or 0) + STATE_TTL_SECONDS > now}
+    except PermissionError:
+        if to_write:
+            raise
+        return {}
     except Exception:
         return {}
 
@@ -283,7 +289,7 @@ def get_authorization_url(
     if provider == "dropbox":
         params["token_access_type"] = "offline"
     auth_url = conf["auth_url"] + "?" + urlencode(params)
-    states = _load_states()
+    states = _load_states(to_write=True)
     states[state] = {
         "provider": provider,
         "code_verifier": verifier,
@@ -314,7 +320,7 @@ def exchange_code_for_tokens(
     also what `enforce_callback_actor_binding` checks, so it is the same identity that was
     verified rather than a second guess at it.
     """
-    states = _load_states()
+    states = _load_states(to_write=True)
     entry = states.pop(state, None)
     _save_states(states)
     if not entry or entry.get("provider") != provider:

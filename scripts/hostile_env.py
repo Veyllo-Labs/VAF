@@ -795,12 +795,14 @@ if _os.name != "nt":
 
 
 if _os.name != "nt" and sys.platform != "darwin":
+    import errno as _link_errno
+
     _host_symlink = _os.symlink
 
     def _mac_symlink(src, dst, *args, **kwargs):
         """Refuse the link text macOS refuses: more than 1023 bytes."""
         if len(_os.fsencode(src)) > 1023:
-            raise OSError(36, "File name too long", src, None, dst)
+            raise OSError(_link_errno.ENAMETOOLONG, "File name too long", src, None, dst)
         return _host_symlink(src, dst, *args, **kwargs)
 
     _os.symlink = _mac_symlink

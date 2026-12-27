@@ -986,6 +986,12 @@ For applications built on VAF's library:
   saves that file. The settings could fall back to their defaults, which the next save kept, and
   notifications, reminders, paired devices, tool permissions or a saved question could be gone. A
   file that another program keeps in use is no longer written over; try the change again then.
+- On Windows, Linux and macOS a stored file that VAF may not read, such as one that belongs to
+  another account after a start with `sudo`, is no longer replaced by an empty one. The change is
+  refused until the file can be read. The same holds for VAF's certificate authorities: they are
+  kept, where VAF made new ones that every device had to install and every Veyllo App had to pair
+  with again. If VAF needs the authority for a new certificate, other devices cannot reach it until
+  then; the log and Settings, Local Network name the file and what to do.
 - `vaf users reset-password` failed after you typed the new password; it now sets it. If
   the account's record changes while you type, the command changes nothing and asks you to
   run it again. Stopping at the new password or at "Reset it anyway?" (no, Ctrl+C or the end

@@ -88,15 +88,17 @@ def _generate_device_ca(ssl_dir: Path):
 
 
 def device_ca():
-    """(key, certificate) of the device CA, created on first use."""
+    """(key, certificate) of the device CA, created on first use. Raises when it is there and
+    cannot be read: made anew, every device would have to pair again."""
     from vaf.network import ssl_utils
     with _lock:
         ssl_dir = _ssl_dir()
         key_path, cert_path = ssl_dir / DEVICE_CA_KEY, ssl_dir / DEVICE_CA_CERT
         if key_path.exists() and cert_path.exists():
+            key_pem, cert_pem = ssl_utils.read_authority(key_path, cert_path)
             try:
-                key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
-                cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+                key = serialization.load_pem_private_key(key_pem, password=None)
+                cert = x509.load_pem_x509_certificate(cert_pem)
                 if ssl_utils._key_belongs_to(cert, key):
                     return key, cert
                 logger.warning("The device CA key does not belong to its certificate; every "

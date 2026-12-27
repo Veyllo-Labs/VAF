@@ -316,8 +316,10 @@ def save_skill_md(skill_id: str, content: str) -> Path:
     """
     Write SKILL.md for a skill folder atomically (creates the folder).
     Returns the path. Caller validates content (parse_skill_md) and calls
-    register_skill afterwards.
+    register_skill afterwards. That needs the manifest, so one that cannot be read now
+    raises here, before the file changes.
     """
+    load_manifest(to_write=True)
     folder = skill_folder(skill_id)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "SKILL.md"

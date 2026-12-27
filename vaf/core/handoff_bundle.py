@@ -132,7 +132,15 @@ def cleanup(user_scope_id: Optional[str]) -> int:
             data = data_files.read_json(p, default=None)
         except (OSError, ValueError):
             # In use by another program, or encrypted under a key that is not here now: the
-            # bundle is whole and opens again.
+            # bundle may be whole and open again. Its age is all there is to go by, so one that
+            # never opens (cut off, its key gone for good) goes when every bundle would have.
+            # Plain text that is not JSON answers None and goes below, as before.
+            try:
+                if _now().timestamp() - p.stat().st_mtime > _RETENTION_DAYS * 86400:
+                    p.unlink()
+                    removed += 1
+            except OSError:
+                pass
             continue
         if not isinstance(data, dict):
             try:

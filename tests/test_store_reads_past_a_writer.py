@@ -21,13 +21,20 @@ MUTATIONS, each turns the named test red:
 - `_load(..., to_write=True)` without the argument, for one store
   -> that store's case of test_a_store_that_stays_unreadable_is_not_written_over;
 - `Config.load` answers DEFAULTS after a refused read -> test_the_settings_of_a_running_process;
-- drop `_unread_file` -> test_settings_loaded_from_an_unreadable_file_are_not_saved;
+- leave `_last_known` alone in `_write_config_file`, or ignore `_writes` in a read
+  -> test_the_last_known_settings_include_what_this_process_wrote;
+- drop `_waited_in_vain` -> test_a_process_without_settings_waits_for_them_once;
+- answer plain DEFAULTS for a refused file, or do not ask for UNREAD_KEY in `save`
+  -> test_settings_loaded_from_an_unreadable_file_are_never_saved;
 - drop `_stays_refused` -> test_a_reader_waits_a_short_time_and_once;
 - a plain read back in a store module -> test_no_store_file_is_read_past_the_helper.
 """
 import ast
+import copy
 import json
 import re
+import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,8 +66,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(Config, "CONFIG_FILE", root / "app" / "config.json")
     monkeypatch.setattr(Config, "_filelock", None)
     monkeypatch.setattr(Config, "_observers", [])
-    monkeypatch.setattr(Config, "_last_read", ("", ""))
-    monkeypatch.setattr(Config, "_unread_file", "")
+    monkeypatch.setattr(Config, "_last_known", ("", ""))
+    monkeypatch.setattr(Config, "_waited_in_vain", "")
     monkeypatch.setattr(secure_store, "_stays_refused", set())
     Config.CONFIG_FILE.write_text(json.dumps({
         "provider": "openai", "api_model_openai": "gpt-x", "file_encryption_enabled": False,
@@ -114,7 +121,7 @@ def devices(home):
     from vaf.core.app_link import devices
     devices._save({**devices._empty(), "devices": [{"device_id": "d", "user_scope_id": SCOPE}]})
     return devices._path(), lambda: [d["device_id"] for d in devices.all_devices()], ["d"], \
-        lambda: devices.drop_tombstone("m")
+        lambda: devices.chat_key(SCOPE)
 
 
 def spooled_file(home):
@@ -237,9 +244,74 @@ def retrain_queue(home):
         lambda: retrain.enqueue("write_file")
 
 
+def run_log(home):
+    from vaf.core import automation
+    task = home / "tasks" / "t1.json"
+    task.parent.mkdir()
+    task.write_bytes(b"{}")
+
+    def run(status):
+        automation.append_run_log(task, status=status, started_at="2026-01-01T00:00:00",
+                                  duration_seconds=1.0)
+    run("success")
+    return automation._run_log_path(task), \
+        lambda: [r["status"] for r in automation.load_run_log(task)], ["success"], \
+        lambda: run("error")
+
+
+def mail_sign_ins(home):
+    from vaf.core import oauth_pkce
+    oauth_pkce._STATE_FILE = None
+    oauth_pkce._save_states({"one": {"provider": "gmail", "created_at": time.time()}})
+    return oauth_pkce._state_path(), lambda: list(oauth_pkce._load_states()), ["one"], \
+        lambda: oauth_pkce.get_authorization_url("gmail", "http://127.0.0.1/cb")
+
+
+def cloud_sign_ins(home):
+    from vaf.cloud import oauth_cloud
+    oauth_cloud._save_states({"one": {"provider": "google_drive", "created_at": time.time()}})
+    return oauth_cloud._state_path(), lambda: list(oauth_cloud._load_states()), ["one"], \
+        lambda: oauth_cloud.get_authorization_url("google_drive", "http://127.0.0.1/cb")
+
+
+def learned_document(home):
+    from vaf.core.learn_ledger import LearnLedger
+
+    def new(checksum):
+        return LearnLedger(doc_tag="doc", user_scope_id=SCOPE, content_sha256=checksum,
+                           source_path="a.pdf", session_id="", total_pages=1, batch_pages=1,
+                           total_batches=1)
+    new("x").save()
+
+    def go_on():
+        ledger = LearnLedger.load("doc", SCOPE, to_write=True) or new("y")
+        ledger.source_path = "b.pdf"
+        ledger.save()
+    return LearnLedger.path_for("doc", SCOPE), \
+        lambda: LearnLedger.load("doc", SCOPE).content_sha256, "x", go_on
+
+
+def tool_knowledge(home):
+    from vaf.whare_wananga import store
+    store.save({**store.new_record("read_file"), "status": "confirmed"})
+
+    def train():
+        rec = store.load("read_file", to_write=True) or store.new_record("read_file")
+        store.save(rec)
+    return store._path("read_file"), lambda: store.load("read_file")["status"], "confirmed", train
+
+
+def device_authority(home):
+    from vaf.core.app_link import pki
+    made = pki.device_ca()[1].serial_number
+    return pki._ssl_dir() / pki.DEVICE_CA_CERT, lambda: pki.device_ca()[1].serial_number, made, \
+        pki.device_ca
+
+
 STORES = [chat, chat_list, settings, room, bundles, devices, spooled_file, notifications,
           reminders, ftp_servers, briefing, grants, custom_tools, skills, mcp_servers, spend,
-          credentials, github_tokens, certificate_authority, suggestions, retrain_queue]
+          credentials, github_tokens, certificate_authority, suggestions, retrain_queue, run_log, mail_sign_ins,
+          cloud_sign_ins, learned_document, tool_knowledge, device_authority]
 
 
 @pytest.mark.parametrize("store", STORES, ids=lambda s: s.__name__)
@@ -272,8 +344,16 @@ def test_a_store_that_stays_unreadable_is_not_written_over(home, monkeypatch, st
     assert path.exists() and path.read_bytes() == before
     change()
     after = read()
+    if store in (bundles, spooled_file, certificate_authority, device_authority):
+        assert path.read_bytes() == before and after == expected    # these lanes write nothing
+        return
+    assert path.read_bytes() != before, "the change was not written once the file read again"
     if isinstance(expected, list):
         assert set(expected) <= set(after)
+    elif isinstance(expected, dict):
+        assert expected.items() <= after.items()
+    else:
+        assert after == {spend: 2.0, room: "new"}.get(store, expected)
 
 
 def test_a_chat_that_stays_unreadable_is_not_replaced_by_an_empty_one(home, monkeypatch):
@@ -299,24 +379,224 @@ def test_the_settings_of_a_running_process(home, monkeypatch):
     assert (Config.get("provider"), Config.get("api_model_openai")) == ("openai", "gpt-x")
 
 
-def test_settings_loaded_from_an_unreadable_file_are_not_saved(home, monkeypatch):
-    """A process that never read the file has only the defaults to answer with. Saved after the
-    file reads again they would replace every setting: that one save is refused, the next
-    load and save work."""
+def _merged_into_good_settings(loaded):
+    """What a save of the web page writes: the settings it was sent, all of them sent back."""
+    page = json.loads(json.dumps(Config.config_for_user(loaded, SCOPE, "admin")))
+    return Config.merge_preserving_nonempty_sensitive(Config.load(), page)
+
+
+@pytest.mark.parametrize("before_the_save", [
+    lambda loaded: loaded,
+    lambda loaded: {**loaded, "speech_language": "de-DE"},
+    dict,
+    copy.deepcopy,
+    lambda loaded: Config.merge_preserving_nonempty_sensitive(loaded, {"n_ctx": 65536}),
+    _merged_into_good_settings,
+], ids=["as loaded", "spread", "dict", "deepcopy", "merged", "back from the page"])
+def test_settings_loaded_from_an_unreadable_file_are_never_saved(home, monkeypatch, before_the_save):
+    """A process that never read the file has only the defaults to answer with. Whatever is
+    read, by anyone, before they are saved, and however the caller copies them: they are not
+    written over the settings. Settings loaded afterwards are saved."""
     before = Config.CONFIG_FILE.read_bytes()
     monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
     refused = windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
     loaded = Config.load()
+    assert loaded["provider"] == Config.DEFAULTS["provider"]
     refused.clear()
-    loaded["speech_language"] = "de-DE"
-    with pytest.raises(PermissionError):
-        Config.save(loaded)
+
+    assert Config.get("provider") == "openai"           # a read that works, in between
+    with pytest.raises(PermissionError, match="Load them again"):
+        Config.save(before_the_save(loaded))
     assert Config.CONFIG_FILE.read_bytes() == before
-    loaded = Config.load()
-    loaded["speech_language"] = "de-DE"
-    Config.save(loaded)
+
+    Config.set("speech_language", "de-DE")
+    Config.save({**Config.load(), "n_ctx": 65536})
+    stored = json.loads(Config.CONFIG_FILE.read_bytes())
+    assert (stored["provider"], stored["speech_language"], stored["n_ctx"]) == ("openai", "de-DE", 65536)
+    assert Config.UNREAD_KEY not in stored
+
+
+def test_a_setting_is_saved_at_the_first_try_after_the_refusal(home, monkeypatch):
+    """`Config.set` reads the settings itself, so defaults answered earlier are none of its
+    business. MUTATION: refuse a set because of an earlier load - red."""
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
+    Config.load()
+    refused.clear()
+    Config.set("speech_language", "de-DE")
     stored = json.loads(Config.CONFIG_FILE.read_bytes())
     assert (stored["provider"], stored["speech_language"]) == ("openai", "de-DE")
+
+
+def test_a_broken_settings_file_can_be_replaced_after_a_refusal(home, monkeypatch):
+    """Refused first, then readable and not JSON: a save repairs it, as without the refusal.
+    MUTATION: keep a refusal in mind until a read parses - red."""
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
+    Config.load()
+    refused.clear()
+    Config.CONFIG_FILE.write_text("{cut off", encoding="utf-8")
+    Config.save({**Config.load(), "provider": "anthropic"})
+    assert json.loads(Config.CONFIG_FILE.read_bytes())["provider"] == "anthropic"
+
+
+def test_a_migration_is_not_written_from_what_was_known_last(home, monkeypatch):
+    """The file is refused for the load and readable for the write: the migrated settings come
+    from the file, with what another process saved meanwhile. MUTATION: migrate `data` - red."""
+    from vaf.core import migrations
+    monkeypatch.setattr(migrations, "CONFIG_FORMAT_VERSION", 100)
+    monkeypatch.setattr(migrations, "CONFIG_MIGRATIONS", [(100, lambda c: {**c, "migrated": True})])
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    old = json.loads(Config.CONFIG_FILE.read_bytes())
+    Config._last_known = (str(Config.CONFIG_FILE), json.dumps(old))
+    Config.CONFIG_FILE.write_text(json.dumps({**old, "speech_language": "de-DE"}), encoding="utf-8")
+    refused = windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
+    real = Config._read_config_file
+
+    def once_refused(*, last_good):
+        data = real(last_good=last_good)
+        refused.clear()
+        return data
+
+    monkeypatch.setattr(Config, "_read_config_file", once_refused)
+    Config.load()
+    stored = json.loads(Config.CONFIG_FILE.read_bytes())
+    assert (stored["speech_language"], stored["migrated"]) == ("de-DE", True)
+
+
+def test_a_process_without_settings_waits_for_them_once(home, monkeypatch):
+    """Half a second for a file it knows nothing of, and not again for every question the web
+    server asks. Read once, the file is waited for again."""
+    waited = []
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(waited.append))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
+    costs = []
+    for _ in range(5):
+        del waited[:]
+        Config.get("provider")
+        costs.append(round(sum(waited), 3))
+    assert costs == [0.575, 0, 0, 0, 0]
+    refused.clear()
+    assert Config.get("provider") == "openai" and Config._waited_in_vain == ""
+
+
+def test_the_last_known_settings_include_what_this_process_wrote(home, monkeypatch):
+    """A switch just turned off must not come back for the length of a refusal, neither from
+    the read before it nor from one that began before the write and ended after it."""
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    Config.set("speech_tts_enabled", True)
+    assert Config.get("speech_tts_enabled") is True
+    began, go_on = threading.Event(), threading.Event()
+    real = json.loads
+
+    def slow(text, *a, **k):
+        if threading.current_thread() is reader:
+            began.set()
+            go_on.wait(10)
+        return real(text, *a, **k)
+
+    reader = threading.Thread(target=lambda: Config._read_config_file(last_good=True), daemon=True)
+    monkeypatch.setattr("vaf.core.config.json", SimpleNamespace(
+        loads=slow, dumps=json.dumps, load=json.load, JSONDecodeError=json.JSONDecodeError))
+    reader.start()
+    assert began.wait(10)
+    Config.save({**Config.load(), "speech_tts_enabled": False})
+    known = real(Config._last_known[1])["speech_tts_enabled"]
+    go_on.set()
+    reader.join(10)
+    windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE)
+    assert known is False and Config.get("speech_tts_enabled") is False
+
+
+def test_the_processes_of_a_sandbox_are_not_forgotten(home, monkeypatch):
+    """Written from an empty answer, the commands of a sandbox would run on with nobody to list,
+    stop or count them. MUTATION: drop `to_write` at one of the changes, or its `raise` - red."""
+    from vaf.core import environments
+    manager = environments.EnvironmentManager()
+    monkeypatch.setattr(manager, "_state_dir", lambda: home)
+    manager._write_procs("env-ab12cd34", {"p": {"label": "server"}})
+    path = home / "env-ab12cd34.procs.json"
+    assert path.exists() and manager._read_procs("env-ab12cd34") == {"p": {"label": "server"}}
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    windows_file_semantics.refuse_reads(monkeypatch, path)
+    assert manager._read_procs("env-ab12cd34") == {}
+    with pytest.raises(PermissionError):
+        manager._read_procs("env-ab12cd34", to_write=True)
+
+    source = (REPO / "vaf" / "core" / "environments.py").read_text(encoding="utf-8")
+    for block in ast.walk(ast.parse(source)):
+        if isinstance(block, ast.With) and "_write_procs" in ast.unparse(block):
+            assert "_read_procs(env.id)" not in ast.unparse(block), block.lineno
+
+
+def test_a_source_is_not_replaced_beside_an_unreadable_manifest(home, monkeypatch):
+    """The entry follows the file, so a manifest that cannot be read refuses the edit before
+    the file changes: the caller's error and the code that runs agree. MUTATION: read the
+    manifest without `to_write` before the file is written, in either registry - red."""
+    from vaf.core import custom_tools_registry as tools, skills_registry
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    source = tools.save_tool_file("mine.py", "old = 1")
+    tools.register_tool("mine", "mine.py", "alice")
+    skill = skills_registry.save_skill_md("mine", "old")
+    skills_registry.register_skill("mine", created_by="alice")
+    windows_file_semantics.refuse_reads(
+        monkeypatch, tools._manifest_path(), skills_registry._manifest_path())
+    for edit in (lambda: tools.save_tool_file("mine.py", "new = 1"),
+                 lambda: tools.update_tool_source("mine", "new = 1", "alice"),
+                 lambda: skills_registry.save_skill_md("mine", "new")):
+        with pytest.raises(PermissionError):
+            edit()
+    assert (source.read_text(encoding="utf-8"), skill.read_text(encoding="utf-8")) == ("old = 1", "old")
+
+
+def test_a_bundle_that_never_opens_goes_with_its_age(home, monkeypatch):
+    """Kept while it may open again, gone when every bundle would have expired. MUTATION: keep
+    it for good, or delete it at once - red."""
+    import os
+
+    from vaf.core import handoff_bundle
+    path, _read, _expected, cleanup = bundles(home)
+    broken = path.with_name("broken.json")
+    broken.write_bytes(data_files.FILE_MAGIC + b"cut off")
+    monkeypatch.setattr(data_files, "_key", lambda: b"k" * 32)
+    assert cleanup() == 0 and broken.exists()
+    old = time.time() - (handoff_bundle._RETENTION_DAYS + 1) * 86400
+    os.utime(broken, (old, old))
+    assert cleanup() == 1 and not broken.exists() and path.exists()
+
+
+def test_learned_words_are_added_once_the_file_reads_again(home, monkeypatch):
+    """Both what was stored and what this session learned, without what was forgotten while the
+    file could not be read. MUTATIONS: never write again after a refused load; do not keep what
+    was forgotten - red."""
+    from vaf.cli.autosuggest import SmartAutoSuggest
+    path = suggestions(home)[0]
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    before = json.loads(path.read_bytes())
+    path.write_text(json.dumps({**before, "password": {"hunter22": 1}}), encoding="utf-8")
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    session = SmartAutoSuggest(path)
+    session.learn("something else")
+    session.forget(["hunter22"])
+    session.flush()
+    refused.clear()
+    session.flush()
+    stored = json.loads(path.read_bytes())
+    assert (stored["good"], stored["something"]) == ({"morning": 1}, {"else": 1})
+    assert "hunter22" not in path.read_text(encoding="utf-8")
+
+
+def test_an_unreadable_authority_says_which_file_and_what_to_do(home, monkeypatch, caplog):
+    """On every system, for the log and the settings. MUTATION: raise the bare error - red."""
+    from vaf.network import ssl_utils
+    path, _read, _made, _change = certificate_authority(home)
+    monkeypatch.setattr(secure_store, "_on_windows", lambda: False)
+    windows_file_semantics.refuse_reads(monkeypatch, path)
+    with pytest.raises(PermissionError) as refused:
+        ssl_utils._load_or_create_ca(path.parent)
+    text = str(refused.value)
+    assert str(path) in text and "read access" in text and "restart VAF" in text
+    assert text in caplog.text
 
 
 # ── how long a reader waits ──────────────────────────────────────────────────────────

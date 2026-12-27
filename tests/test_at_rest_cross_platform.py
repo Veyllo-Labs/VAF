@@ -263,12 +263,13 @@ def test_the_windows_file_seam_holds_a_file_while_it_is_replaced(tmp_path, monke
     def settle(dst):
         with pytest.raises(PermissionError):
             target.read_text(encoding="utf-8")
-        seen.append((dst, other.read_text(encoding="utf-8")))
+        with seam._real["open"](target, encoding="utf-8") as beside_the_seam:
+            seen.append((dst, beside_the_seam.read(), other.read_text(encoding="utf-8")))
 
     seam = windows_file_semantics.install(monkeypatch, tmp_path, settle=settle)
     secure_store._atomic_write_bytes(target, b"new")
 
-    assert seen == [(str(target), "other")] and seam.refusals == 1
+    assert seen == [(str(target), "new", "other")] and seam.refusals == 1
     assert target.read_text(encoding="utf-8") == "new"
 
 

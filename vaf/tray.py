@@ -637,6 +637,11 @@ def start_uvicorn(wait_for_db: bool = True):
                     log("Tray", f"TLS certificate ready: {ssl_cert}")
             except Exception as ssl_err:
                 log("Tray", f"Pre-startup SSL setup failed: {ssl_err}")
+                # No certificate, no HTTPS proxy: the listeners below stay on 127.0.0.1, and
+                # Settings, Local Network, shows the reason instead of "starting".
+                from vaf.network import runtime_status
+                runtime_status.set_proxy_failed(Config.get("local_network_https_port", 443),
+                                                str(ssl_err))
 
         # Check if port 8001 is available
         import socket
@@ -681,7 +686,7 @@ def start_uvicorn(wait_for_db: bool = True):
             register_tls_listener("desktop", server, loop)
         else:
             if tls_enabled:
-                log("Tray", "TLS enabled but no certificate to serve; starting without TLS")
+                log("Tray", "TLS enabled but no certificate to serve; this machine only, without TLS")
             print(f"[Tray] Starting Uvicorn thread on port 8001 ({host})...")
             log("Tray", f"Initializing Uvicorn Config ({host}:8001)...")
             config = uvicorn.Config(app, host=host, port=8001, **listener_options())

@@ -117,15 +117,20 @@ class LearnLedger:
         os.replace(tmp, target)
 
     @classmethod
-    def load(cls, doc_tag: str, user_scope_id: Optional[str]) -> Optional["LearnLedger"]:
+    def load(cls, doc_tag: str, user_scope_id: Optional[str], *,
+             to_write: bool = False) -> Optional["LearnLedger"]:
         """Load the ledger for (document, user), or None. Boundary coercion on
         the fields resume depends on (persisted files and model-shaped input
-        both pass through here - Rule 4.7)."""
+        both pass through here - Rule 4.7). `to_write`: the job that goes on with it gets the
+        error of a file that is there but cannot be read now, because None would start the
+        document over and write the finished batches away."""
         from vaf.core.secure_store import read_past_a_writer
         p = cls.path_for(doc_tag, user_scope_id)
         try:
             raw = json.loads(read_past_a_writer(p))
-        except FileNotFoundError:
+        except PermissionError:
+            if to_write:
+                raise
             return None
         except Exception:
             return None

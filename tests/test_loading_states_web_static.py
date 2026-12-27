@@ -334,7 +334,9 @@ def test_every_history_request_restarts_the_wait():
     # A refused re-ask takes the server's auto-loaded chat. (Another account on a reconnect
     # reloads the page instead, web/lib/socketAccount.ts.)
     assert "requestHistory(wsSocketRef.current, fallback, true);" in src
-    assert src.count("requestHistory(") == 6, "the six callers"
+    # And a refused message asks whether its chat can still be opened.
+    assert "requestHistory(wsSocketRef.current, refusedIn, false);" in src
+    assert src.count("requestHistory(") == 7, "the seven callers"
 
 
 def test_every_persona_writer_counts_against_a_late_refetch():

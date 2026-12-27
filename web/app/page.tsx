@@ -7999,7 +7999,12 @@ function VAFDashboardContent() {
                         const refusedIn = chatTurnsRef.current.refused();
                         if (refusedIn) {
                             releaseChat(refusedIn);
-                            if (refusedIn === currentSessionIdRef.current) landDropped();
+                            if (refusedIn === currentSessionIdRef.current) {
+                                landDropped();
+                                // `failed` can mean that the chat itself cannot be read any more. A
+                                // load tells: its refusal says why above the message box.
+                                if (code === 'failed') requestHistory(wsSocketRef.current, refusedIn, false);
+                            }
                         }
                     }
                     // A refused or failed artifact save: its chat's "Saving" becomes "Not saved",
@@ -12139,7 +12144,8 @@ function VAFDashboardContent() {
                                 {droppedNotice && !roomView && (
                                     <ComposerNotice widthClass={chatWidthClass} tone="quiet" marker="data-dropped-notice">
                                         <span>{tMain(droppedNotice.refused ? 'messageRefused' : 'droppedMessages')}</span>{' '}
-                                        <span>{tMain(droppedNotice.restored ? 'droppedTextRestored' : 'droppedSendAgain')}</span>{' '}
+                                        {/* Sending again helps nothing in a chat that cannot be opened. */}
+                                        <span>{droppedNotice.restored ? tMain('droppedTextRestored') : openNotice ? null : tMain('droppedSendAgain')}</span>{' '}
                                         {droppedNotice.images && <span>{tMain('droppedImagesLost')}</span>}
                                     </ComposerNotice>
                                 )}

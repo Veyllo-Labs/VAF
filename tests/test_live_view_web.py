@@ -922,7 +922,7 @@ def _page_frames_run(frames):
     dictation = _body(src, "else if (data.type === 'stt_result') {",
                       "else if (data.type === 'stt_error') {")
     history = _between(src, "const serverMsgs: Array<", "// Best practice for reload/network stability")
-    more = (helpers + f"function onError(data: any) {{ {error} }}\n"
+    more = (helpers + f"function onError(data: any) {{ const code = data.code; {error} }}\n"
             + f"function onDictation(data: any) {{ {dictation} }}\n"
             + f"function onHistory(data: any) {{ const isActive = !!data.isActive; {history} }}\n"
             + "function route(data: any) { return data.type === 'error' ? onError(data)"
@@ -1111,6 +1111,15 @@ def test_a_refused_message_releases_its_chat_and_comes_back():
     assert out["state"]["box"] == "hello" and _notices(out) == ["refused restored"]
     out = _page_frames_run([{"type": "stream", "sessionId": "A", "turnId": "t1"}, send, _REFUSED])
     assert _shown(out["calls"][2]) == [] and _notices(out) == ["refused restored"]
+    # `failed` may mean that the chat cannot be read any more: a load tells, and its refusal says
+    # so above the box. MUTATION: do not ask - red.
+    out = _page_frames_run([send, {**_REFUSED, "code": "failed"}])
+    assert [c[2:] for c in out["calls"][1] if c[0] == "requestHistory"] == [["A", False]]
+    assert out["state"]["box"] == "hello"
+    out = _page_frames_run([send, {**_REFUSED, "code": "access_denied"}])
+    assert not [c for c in out["calls"][1] if c[0] == "requestHistory"]
+    notice = _between(_page(), 'marker="data-dropped-notice"', "</ComposerNotice>")
+    assert "tMain('droppedTextRestored') : openNotice ? null : tMain('droppedSendAgain')" in notice
     out = _page_frames_run([send, {**_REFUSED, "command": "load_session"}])
     assert out["calls"][1] == [] and _notices(out) == []
 

@@ -60,14 +60,21 @@ Rules, each against its failure mode:
   AFTER its ownership gate and the connect-time auto-load of the connection's own newest
   chat, and both pass the chat's current owner: a record whose owner differs (a deleted chat's
   id claimed by another account while a late event re-created the record) is dropped, not
-  returned.
+  returned. `turn_ids` alone is asked before the gate: ids, which reach nobody.
+- A view of a chat is read in two parts, its history and then its replay, and the turn can be
+  stored and leave in between. The server's rule for that (`_open_chat_view` in
+  web_server.py: a turn is in the history or in the replay, never in both and never in
+  neither) needs three answers from here: `turn_ids` (what was on record before the chat was
+  loaded), the snapshot's `left` (the turns that are over), and `keep_leaving` (what a turn
+  had shown when it left while the view was being sent).
 """
 from __future__ import annotations
 
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Callable, Dict, Hashable, List, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Hashable, Iterator, List, Optional, Set, Tuple
 
 MAX_SESSIONS = 32
 MAX_ENTRIES = 600
@@ -101,6 +108,9 @@ _TURN_EVENTS = frozenset({"agent_message_update", "tool_update", "file_created",
 # The events that may tell which turn RUNS now. Not file_created: an async coder announces its
 # files minutes after its turn, with that older turn's id.
 _TURN_STREAM = frozenset({"agent_message_update", "tool_update", "clear_last_assistant"})
+# Every event that belongs to a turn: its stream and its end. The rest of a replay (a worker's
+# view, a preview's place) belongs to the chat.
+TURN_EVENT_TYPES = _TURN_EVENTS | {"message_complete"}
 _WORKFLOW = frozenset({"workflow_start", "workflow_update", "workflow_done", "workflow_output_stream"})
 
 # Eviction ranks: the lowest goes first.
@@ -148,6 +158,12 @@ def _scrub(obj: Any, env: Dict[str, str]) -> Any:
         return obj
     from vaf.core.forget_secrets import scrub_obj
     return scrub_obj(obj, env)
+
+
+def scrubbed(session_id: str, events: List[dict]) -> List[dict]:
+    """These events of a chat without what was forgotten in it since they were read."""
+    env = _forgotten(session_id)
+    return [_scrub(event, env) for event in events]
 
 
 def _scrub_cut_tails(obj: Any, env: Dict[str, str]) -> Any:
@@ -198,8 +214,9 @@ class _Chat:
         self.seq = 0
         self.turn_id: Optional[str] = None
         # The turns that left the queue (newest last, bounded): such a turn is over and can
-        # never be the current one again, whatever late event of it still arrives.
-        self.departed: "OrderedDict[str, None]" = OrderedDict()
+        # never be the current one again, whatever late event of it still arrives. False for one
+        # that another turn's stream replaced: the queue never said that it left.
+        self.departed: "OrderedDict[str, bool]" = OrderedDict()
         # The untagged stream (no `round`): a new bubble begins after any other turn event,
         # the way the page starts a new bubble after a tool card.
         self.untagged_seg = 0
@@ -238,8 +255,8 @@ class _Chat:
         for key in [k for k, e in self.entries.items() if e.group == group and (pred is None or pred(k))]:
             self.drop(key)
 
-    def clear_turn(self, turn_id: Optional[str] = None) -> None:
-        """Drop a turn's entries; every turn's with None. Entries that name no turn (recorded
+    def clear_turn(self, turn_id: Optional[str] = None) -> List[dict]:
+        """Drop a turn's entries; every turn's with None. Returns their events. Entries that name no turn (recorded
         outside a turn context) belong to the CURRENT turn, so only its own clearing takes them:
         a queued turn that leaves without ever running must not take the running turn's card.
         (A turn that left or was superseded records nothing more, see `_apply`, so no entry of
@@ -247,14 +264,16 @@ class _Chat:
         # With no tagged turn current, the nameless entries are the leaving turn's own (it ran
         # without a turn context); with another tagged turn current, they are that turn's.
         nameless = turn_id is None or self.turn_id is None or turn_id == self.turn_id
-        for key in [k for k, e in self.entries.items() if e.group == TURN and (
-                turn_id is None or e.turn == turn_id or (nameless and e.turn == ""))]:
+        gone = [(k, e.event) for k, e in self.entries.items() if e.group == TURN and (
+            turn_id is None or e.turn == turn_id or (nameless and e.turn == ""))]
+        for key, _event in gone:
             self.drop(key)
         self.last_turn_key = None
         self.untagged_seg += 1
+        return [event for _key, event in gone]
 
-    def depart(self, turn_id: str) -> None:
-        self.departed[turn_id] = None
+    def depart(self, turn_id: str, *, left: bool = True) -> None:
+        self.departed[turn_id] = left
         self.departed.move_to_end(turn_id)
         while len(self.departed) > MAX_DEPARTED:
             self.departed.popitem(last=False)
@@ -279,6 +298,8 @@ class LiveViewLedger:
         self._owner_of = owner_of
         self._lock = threading.Lock()
         self._chats: "OrderedDict[str, _Chat]" = OrderedDict()
+        # Per chat whose view is being sent right now: (owner, events) of each `keep_leaving`.
+        self._keeping: Dict[str, List[Tuple[Optional[str], List[dict]]]] = {}
         self._last_sweep = clock()
 
     # ── writing ────────────────────────────────────────────────────────────────────────
@@ -323,7 +344,12 @@ class LiveViewLedger:
             now = self._clock()
             chat = self._chat(sid, owner)
             self._purge(chat, now)
-            self._apply(chat, etype, _scrub(event, env), now)
+            clean = _scrub(event, env)
+            if etype in TURN_EVENT_TYPES and chat.departed.get(str(event.get("turnId") or "")):
+                # Not part of the record any more (`_apply`), but of what the turn had shown:
+                # the loop can deliver a turn's end after the runner said that it left.
+                self._keep(sid, chat, [_cap(clean)])
+            self._apply(chat, etype, clean, now)
             self._bound(chat)
             if chat.empty:
                 self._chats.pop(sid, None)
@@ -359,7 +385,7 @@ class LiveViewLedger:
             chat.prompts.pop(chat.turn_id, None)
             # Superseded: like a turn that left, it can never come back (a late event of it
             # would otherwise take the place, and the entries, of the turn that replaced it).
-            chat.depart(chat.turn_id)
+            chat.depart(chat.turn_id, left=False)
         chat.turn_id = tid
 
     def _apply(self, chat: _Chat, etype: str, event: dict, now: float) -> None:
@@ -606,24 +632,34 @@ class LiveViewLedger:
             if chat is None:
                 return
             if not turn_id:
-                chat.clear_turn()
+                gone = chat.clear_turn()
                 chat.turn_id = None
             else:
                 # Only this turn's entries: an upload the next queued turn announced while this
                 # one ran stays for that turn.
-                chat.clear_turn(str(turn_id))
+                gone = chat.clear_turn(str(turn_id))
                 chat.prompts.pop(str(turn_id), None)
                 chat.depart(str(turn_id))
                 if chat.turn_id == str(turn_id):
                     chat.turn_id = None
+            self._keep(str(session_id), chat, gone)
             if chat.empty:
                 self._chats.pop(str(session_id), None)
+
+    def _keep(self, sid: str, chat: _Chat, events: List[dict]) -> None:
+        """Hand these events of a turn that left to every view of the chat that is being sent
+        (`keep_leaving`). Caller holds the lock."""
+        for owner, kept in self._keeping.get(sid, ()):
+            if owner == chat.owner:
+                kept.extend(dict(event) for event in events)
 
     def scrub(self, session_id: Optional[str], env: Dict[str, str]) -> None:
         """Replace forgotten values in everything kept for the chat (entries and prompts)."""
         if not session_id or not env:
             return
         with self._lock:
+            for _owner, kept in self._keeping.get(str(session_id), ()):
+                kept[:] = [_scrub_cut_tails(_scrub(event, env), env) for event in kept]
             chat = self._chats.get(str(session_id))
             if chat is None:
                 return
@@ -646,20 +682,57 @@ class LiveViewLedger:
             return
         with self._lock:
             self._chats.pop(str(session_id), None)
+            for _owner, kept in self._keeping.get(str(session_id), ()):
+                kept.clear()
 
     # ── reading ────────────────────────────────────────────────────────────────────────
 
+    def turn_ids(self, session_id: Optional[str]) -> Set[str]:
+        """The turns on record for a chat, by their prompts and their events. Ids alone, so
+        this one answer may be asked before anybody checked whose chat it is."""
+        with self._lock:
+            chat = self._chats.get(str(session_id or ""))
+            if chat is None:
+                return set()
+            return set(chat.prompts) | {e.turn for e in chat.entries.values()
+                                        if e.group == TURN and e.turn}
+
+    @contextmanager
+    def keep_leaving(self, session_id: str, owner: Optional[str]) -> Iterator[List[dict]]:
+        """While a view of the chat is being sent: a list that gets the events of every turn that
+        leaves the queue meanwhile, and what still arrives of it afterwards. The history went out without such a turn, and its
+        record is gone before the replay is read, so without this the turn is in neither. Only
+        from a record of `owner`, the chat's owning account; scrubbed and dropped with the
+        record (`scrub`, `forget`)."""
+        sid, kept = str(session_id), []         # type: ignore[var-annotated]
+        reader = (str(owner) if owner is not None else None, kept)
+        with self._lock:
+            self._keeping.setdefault(sid, []).append(reader)
+        try:
+            yield kept
+        finally:
+            with self._lock:
+                rest = [r for r in self._keeping.get(sid, ()) if r is not reader]
+                if rest:
+                    self._keeping[sid] = rest
+                else:
+                    self._keeping.pop(sid, None)
+
     def snapshot(self, session_id: Optional[str], *, active: bool,
                  owner: Optional[str] = None) -> dict:
-        """`{"prompts": [entry, ...], "events": [event, ...], "turn": bool}` for one chat,
-        events in record order; `turn` says whether a running turn is on record.
+        """`{"prompts": [entry, ...], "events": [event, ...], "turn": bool, "left": [id, ...],
+        "words_ended": seconds or None}` for one chat, events in record order; `turn` says
+        whether a running turn is on record, `left` names the turns that are over (they left the
+        queue, newest last, bounded), `words_ended` is when the newest end that names no turn was
+        recorded (monotonic clock).
 
         `active` is the queue's answer for this chat. When it says no turn runs or waits,
         neither the prompts nor the turn's events are returned: the server says the turn is
         over, and a kept picture of it would only show a spinner that nothing will clear.
         `owner` is the chat's current owning account: a record stamped for another one is
         dropped and nothing is returned. Every caller in the product passes it."""
-        empty: dict = {"prompts": [], "events": [], "turn": False}
+        empty: dict = {"prompts": [], "events": [], "turn": False, "left": [],
+                       "words_ended": None}
         if not session_id:
             return empty
         sid = str(session_id)
@@ -675,4 +748,7 @@ class LiveViewLedger:
             prompts = ([{k: v for k, v in p.items() if not k.startswith("_")}
                         for p in chat.prompts.values()] if active else [])
             turn = active and (bool(prompts) or any(e.group == TURN for e in chat.entries.values()))
-            return {"prompts": prompts, "events": events, "turn": turn}
+            end = chat.entries.get(("end", ""))
+            return {"prompts": prompts, "events": events, "turn": turn,
+                    "words_ended": end.expires - ENTRY_TTL if end is not None else None,
+                    "left": [tid for tid, left in chat.departed.items() if left]}

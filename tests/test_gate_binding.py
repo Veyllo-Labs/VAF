@@ -117,17 +117,19 @@ def test_stop_ends_the_wait_with_cancel(store):
 
 
 def test_a_tab_that_opens_the_chat_later_sees_the_open_question(store):
-    """What `_send_open_question` sends is the store's open question, and load_session calls it.
-    MUTATION: drop the call from load_session (the source pin below), or keep no payload in
-    open_gate."""
+    """What `_open_question` sends is the store's open question, and the one function that
+    opens a chat sends it. MUTATION: drop it from _open_chat_view's parts, or keep no payload
+    in open_gate."""
     from pathlib import Path
     store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash", "args_preview": "ls"})
     shown = store.pending_confirmation(SESSION)
     assert shown["type"] == "gate_required" and shown["sessionId"] == SESSION and shown["gate_id"]
     src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
-    load = src[src.index('elif type == "load_session":'):src.index('elif type == "delete_session":')]
-    assert "await _send_open_question(websocket, sid)" in load
+    opens = src[src.index("async def _open_chat_view("):src.index("def _recording_notify(")]
+    assert "for build in (_build_artifact_payload, _open_question, _sidebar_restored):" in opens
+    from vaf.harness.web_server import _open_question
+    assert _open_question(None, SESSION) == shown
 
 
 def test_the_socket_drops_an_answer_without_its_question(store, monkeypatch):

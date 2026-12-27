@@ -76,7 +76,7 @@ import uuid
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Hashable, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Collection, Dict, Hashable, Iterable, List, Optional, Tuple
 
 from vaf.core import agent_events
 from vaf.core.fair_queue import (
@@ -154,7 +154,10 @@ class _RunningTurn:
 
 class _DrainClaim:
     """Holds a chat for work outside the queue (``TaskQueue.try_claim_session``)."""
-    __slots__ = ()
+    __slots__ = ("since",)
+
+    def __init__(self, since: float) -> None:
+        self.since = since
 
 
 class TaskQueue:
@@ -670,8 +673,16 @@ class TaskQueue:
         with self._mutex:
             if session_id in self._session_inflight:
                 return False
-            self._session_inflight[session_id] = _DrainClaim()
+            self._session_inflight[session_id] = _DrainClaim(self._clock())
             return True
+
+    def claimed_since(self, session_id: str) -> Optional[float]:
+        """When the claim that holds this chat was made, on the monotonic clock; None when no
+        claim holds it. Work under a claim has no turn id, so its age is what tells one claim
+        from the next."""
+        with self._mutex:
+            holder = self._session_inflight.get(str(session_id or ""))
+            return holder.since if isinstance(holder, _DrainClaim) else None
 
     def release_session_claim(self, session_id: str) -> None:
         """Release a try_claim_session() claim. Only call after a successful claim —
@@ -816,9 +827,17 @@ class TaskQueue:
                     continue
             return False
 
-    def is_busy_for_session(self, session_id: str) -> bool:
+    def is_busy_for_session(self, session_id: str, besides: Collection[str] = ()) -> bool:
         """True if this session has an in-flight OR queued task - "is a turn running
         or about to run in this chat", the per-session sibling of is_busy_for_scope().
+
+        ``besides``: turn ids that do not count. A turn stays in the queue until its chat is
+        stored, so a caller that already holds the stored turn asks whether anything ELSE
+        runs or waits. ``""`` names work without a turn (the drain's claim).
+
+        NAMED BOUNDARY: not on the facade. One caller asks it (`_session_is_active` in
+        vaf/harness/web_server.py, for a chat's view), and `vaf.Agent.load_session` reads a
+        chat that no queue of its own runs.
 
         `_session_inflight` is checked first because it is the wider set: it carries
         the worker in-flight sessions AND the drain's try_claim_session() claims,
@@ -832,9 +851,10 @@ class TaskQueue:
         if not sid:
             return False
         with self._mutex:
-            if sid in self._session_inflight:
+            if sid in self._session_inflight and (
+                    str(getattr(self._session_inflight[sid], "turn_id", "") or "") not in besides):
                 return True
-            return bool(self._queued_by_session.get(sid))
+            return any(str(t.turn_id) not in besides for t in self._queued_by_session.get(sid, ()))
 
     def pending_for_session(self, session_id: str) -> List[AgentTask]:
         """This chat's turns a worker has taken or that wait in the queue, oldest first (by

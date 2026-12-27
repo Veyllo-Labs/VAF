@@ -113,7 +113,9 @@ def render(server, prompt_entry) -> dict:
                                                   _QUEUED_IMAGES), owner=SCOPE)
         activity = {"isActive": True, "currentStatus": "working", "chatWait": None}
         with mock.patch.object(server.manager, "live_view", ledger), \
-                mock.patch.object(server, "_session_activity", lambda sid: dict(activity)):
+                mock.patch.object(server, "_session_is_active", lambda sid, besides=(): True), \
+                mock.patch.object(server, "_session_activity",
+                                  lambda sid, besides=(): dict(activity)):
             frame = server._live_history_update(_session(), SID, auto_load=auto_load)
         assert_conforms(frame)
         out[f"live{'_auto' if auto_load else ''}"] = json.dumps(frame)
@@ -122,7 +124,8 @@ def render(server, prompt_entry) -> dict:
     ledger.set_prompt("thinking_abc", "t9", prompt_entry("queued q", "2026-03-01T14:00:00"),
                       owner=SCOPE)
     with mock.patch.object(server.manager, "live_view", ledger), \
-            mock.patch.object(server, "_session_activity", lambda sid: {
+            mock.patch.object(server, "_session_is_active", lambda sid, besides=(): True), \
+            mock.patch.object(server, "_session_activity", lambda sid, besides=(): {
                 "isActive": True, "currentStatus": "working", "chatWait": None}), \
             mock.patch("vaf.core.thinking_mode.pop_user_reply_for_session",
                        lambda sid: {"reply": "yes", "at": "2026-03-01T13:00:00"}):

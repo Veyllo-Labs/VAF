@@ -478,7 +478,7 @@ def test_each_reader_refuses_a_record_kept_for_another_account(monkeypatch, read
     """A record stamped for Bob on a chat that now belongs to Alice (the id was freed and
     claimed). Each of the two readers is asked on its own, because the first one drops the
     record: tested together, the second would never see it.
-    MUTATION: drop owner= from _live_history_update - red; from _send_live_view - red."""
+    MUTATION: drop owner= from _look_at_turns, which both ask - red twice."""
     import vaf.harness.web_server as server
     from vaf.core.session import Session
     sid = "web-chat-0099"
@@ -493,11 +493,7 @@ def test_each_reader_refuses_a_record_kept_for_another_account(monkeypatch, read
         out = server._live_history_update(loaded, sid)
     else:
         sock = _Sock()
-
-        async def _send_json(obj):
-            sock.sent.append(obj)
-        sock.send_json = _send_json
-        asyncio.run(server._send_live_view(sock, sid, loaded))
+        asyncio.run(server._send_live_view(sock, sid, loaded, [], []))
         out = sock.sent
     assert "bob's" not in json.dumps(out)
 
@@ -548,9 +544,10 @@ def test_a_dropped_message_is_not_replayed_while_a_later_turn_runs(world, monkey
 
 def test_a_stored_question_keeps_naming_its_turn(world, monkeypatch):
     """The runner stores a turn's messages before the turn leaves the queue, so for a while the
-    chat is active and the question is no waiting prompt any more. A client that opens the
-    chat then finds its message by the turn: the stored question names it, also when no answer
-    is stored beside it. MEASURED BEFORE: only the answer named the turn. MUTATION: project
+    question is no waiting prompt any more although the queue still holds its turn. A client
+    that opens the chat then finds its message by the turn: the stored question names it, also
+    when no answer is stored beside it. MEASURED BEFORE: only the answer named the turn. The
+    stored turn is over for this view, so the chat is not active by it. MUTATION: project
     `turnId` for the answer alone - red."""
     from vaf.core.session import TURN_ID_KEY, Message
     from vaf.core.task_queue import TaskQueue
@@ -565,7 +562,8 @@ def test_a_stored_question_keeps_naming_its_turn(world, monkeypatch):
     loaded.messages.append(Message(role="user", content="still running?",
                                    metadata={TURN_ID_KEY: task.turn_id}))
     frame = server._live_history_update(loaded, SID)
-    assert frame["isActive"] is True
+    assert queue.is_busy_for_session(SID)
+    assert frame["isActive"] is False and frame["live"] is False
     named = [(m["role"], m["content"]) for m in frame["messages"]
              if m.get("turnId") == task.turn_id]
     assert named == [("user", "still running?")]

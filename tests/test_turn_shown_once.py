@@ -1,0 +1,714 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A chat opened at any moment shows each turn exactly once.
+
+The runner ends a turn in four steps on its own thread: the end is published, the chat is
+stored, the turn leaves the queue (its live record goes), the chat is free. The server opens a
+chat in several steps of its own. MEASURED BEFORE, over the orders of the two: a turn was shown
+twice when it was stored and still on record, and not at all when it was stored after the read
+of the chat and off the record before the replay was read; a finished helper's summary was
+replayed again while the next message ran.
+
+What runs here is real: the chat store, the task queue, the live record, the web listener's
+recording and broadcast, and the server's own `_open_chat_view`. Only the schedule is ours. The
+server stops at every point where another thread could come between (before each read of the
+store, the queue and the record, before the subscription) or where its loop can run something
+else (while a frame is sent), and the runner takes the steps the plan gives it there. What the
+connection was sent is read the way docs/BUILD_YOUR_OWN_UI.md tells a page to read it, and
+compared with what a load says once everything is quiet.
+
+Run as a program for the larger draw: `python tests/test_turn_shown_once.py 20000`.
+"""
+import itertools
+import json
+import random
+import shutil
+import sys
+import tempfile
+import threading
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from vaf.core import agent_events
+from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Message,
+                              SessionManager)
+from vaf.core.task_queue import TaskQueue
+from vaf.harness.live_view import LiveViewLedger
+
+SID = "green123456"
+BOB = "ab12cd34-0000-4000-8000-000000000001"
+
+
+def _now(coro):
+    """Run a coroutine that never waits for anything."""
+    try:
+        coro.send(None)
+    except StopIteration as done:
+        return done.value
+    raise AssertionError("the coroutine waited")
+
+
+class _Record(LiveViewLedger):
+    """The live record, stopping the server before each read."""
+    stop = staticmethod(lambda: None)
+
+    def turn_ids(self, session_id):
+        self.stop()
+        return super().turn_ids(session_id)
+
+    def snapshot(self, session_id, **kw):
+        self.stop()
+        return super().snapshot(session_id, **kw)
+
+
+class _Store(SessionManager):
+    stop = staticmethod(lambda: None)
+
+    def load(self, *args, **kw):
+        self.stop()
+        return super().load(*args, **kw)
+
+
+class _Connection:
+    """The browser: every frame it is sent, and the server's loop running on while it sends."""
+
+    def __init__(self, world):
+        self.world, self.frames = world, []
+
+    async def send_text(self, text):
+        self.frames.append(json.loads(text))
+        if self.world.opening is self:
+            self.world.stop(loop=True)
+
+
+# ── the runner's side: a program of steps ──────────────────────────────────────────────────
+
+class Turn:
+    """One message of a person. `rounds`: the text of each round, a tool between two of them.
+    `ends`: "stored", "dropped" (taken out of the line before it ran) or "failed" (its end is
+    published and nothing is stored)."""
+
+    def __init__(self, name, tools=0, files=0, rounds=True, answer=True, ends="stored"):
+        self.closing = 3 if ends == "stored" else 2     # the steps behind its end
+        self.name, self.tools, self.files, self.rounds = name, tools, files, rounds
+        self.answer, self.ends = (f"answer {name}" if answer else ""), ends
+        self.id = None
+
+    def text(self, number):
+        """The text of a round: before each tool, and the answer behind the last."""
+        return self.answer if number > self.tools else f"before {number} {self.name}"
+
+    def _said(self, world, number, text):
+        event = {"type": "agent_message_update", "role": "assistant", "content": text}
+        if self.rounds:
+            event["round"] = number
+            world.publish(event, self.id)
+        elif number > self.tools:       # one bubble for the whole turn
+            world.publish(event, self.id)
+
+    def steps(self, world):
+        """(on the server's loop only, step). A tool or a stream that runs is seconds away from
+        the end; only the end itself can still wait for the loop while the runner goes on."""
+        if self.ends == "dropped":
+            yield False, lambda: world.queue.drop_queued_tasks_for_session(SID)
+            return
+        yield True, lambda: world.take(self)
+        for number in range(1, self.tools + 1):
+            tool = f"{self.name}-{number}"
+            yield True, lambda n=number: self._said(world, n, self.text(n))
+            yield True, lambda t=tool: world.publish(
+                {"type": "tool_update", "subType": "start", "toolId": t, "name": "read_file",
+                 "timestamp": t}, self.id)
+            if number <= self.files:
+                yield True, lambda t=tool: world.announce(f"/w/{t}.txt", self.id)
+            yield True, lambda t=tool: world.publish(
+                {"type": "tool_update", "subType": "end", "toolId": t, "name": "read_file",
+                 "data": f"result {t}", "timestamp": t + "."}, self.id)
+        if self.answer:
+            yield True, lambda: self._said(world, self.tools + 1, self.answer[:4])
+
+        def end():
+            if self.answer:
+                self._said(world, self.tools + 1, self.answer)
+            world.publish({"type": "message_complete", "content": self.answer}, self.id)
+        yield False, end
+        if self.ends == "stored":
+            yield False, lambda: world.save(self)
+        yield False, world.leave
+        yield False, world.free
+
+
+class Words:
+    """VAF's own words, about a helper that is done: no turn id, a claim instead of a turn."""
+
+    closing = 2
+
+    def __init__(self, name, tools=0):
+        self.name, self.tools, self.answer = name, tools, f"summary {name}"
+
+    def steps(self, world):
+        yield True, lambda: world.queue.try_claim_session(SID)
+        if self.tools:
+            yield True, lambda: world.publish(
+                {"type": "agent_message_update", "content": self.answer[:5]})
+            for sub in ("start", "end"):
+                yield True, lambda s=sub: world.publish(
+                    {"type": "tool_update", "subType": s, "toolId": f"own-{self.name}",
+                     "name": "read_file"})
+        yield True, lambda: world.publish(
+            {"type": "agent_message_update", "content": self.answer[:9]})
+
+        def end():
+            world.publish({"type": "agent_message_update", "content": self.answer})
+            world.publish({"type": "message_complete", "content": self.answer})
+        # Named boundary: words without an id that the loop delivers after the chat was stored
+        # AND read cannot be told from new ones, so their end is not held back here.
+        yield True, end
+        yield False, lambda: world.save_words(self)
+        yield False, lambda: world.queue.release_session_claim(SID)
+
+
+# ── the world both sides share ─────────────────────────────────────────────────────────────
+
+class World:
+    def __init__(self, server, folder, program):
+        self.server, self.program = server, program
+        self.opening, self.stops, self.plan = None, 0, {}
+        self.pending, self._leaving = [], None
+        TaskQueue._instance = None
+        # Its own clock, a millisecond per look: some systems' clocks stand still for longer
+        # than a step takes here.
+        ticks = itertools.count(1)
+
+        def clock():
+            return next(ticks) / 1000
+        self.queue = TaskQueue()
+        self.queue._clock = clock
+        self.store = _Store(storage_dir=str(folder))
+        self.record = _Record(owner_of=lambda sid: BOB, clock=clock)
+        self.store.stop = self.record.stop = self.stop
+        manager = server.manager
+        manager.live_view, server.session_mgr = self.record, self.store
+        manager.active_connections, manager.connection_sessions = [], {}
+        manager.connection_users = {}
+        server._ws_session_owner_ok = lambda ws, sid, loaded=None, **kw: (True, loaded)
+        chat = self.store.new(user_scope_id=BOB, name="chat")
+        chat.id = SID
+        chat.messages = [Message(role="user", content="earlier"),
+                         Message(role="assistant", content="earlier answer")]
+        SessionManager.save(self.store, chat)
+        for job in program:                 # every message is in the line from the start
+            if isinstance(job, Turn):
+                job.id = self.queue.add(SID, f"question {job.name}", metadata={}).turn_id
+                self.record.set_prompt(SID, job.id, {
+                    "role": "user", "content": f"question {job.name}", "timestamp": "t"},
+                    owner=BOB)
+        self.todo = [step for job in program for step in self.told(job)]
+        # Whether something runs whose end is not out yet: now, and when the history went out.
+        self.runs = self.ran = False
+
+    def told(self, job):
+        """The job's steps, with a note of when it runs: from its first step to its end."""
+        steps = list(job.steps(self))
+        for number, (loop, step) in enumerate(steps):
+            def run(step=step, runs=number < len(steps) - 1 - job.closing):
+                step()
+                self.runs = runs and len(steps) > 1
+            yield loop, run
+
+    # The runner's steps.
+    def take(self, turn):
+        assert self.queue.get(timeout=0, worker_id="w1").turn_id == turn.id
+
+    def publish(self, event, turn_id=None):
+        self.pending.append(dict(event, turnId=turn_id))
+
+    def announce(self, path, turn_id):
+        chat = SessionManager.load(self.store, SID)
+        chat.runtime_state.setdefault(CREATED_FILES_KEY, []).append(
+            {"path": path, "name": path[3:], "turnId": turn_id})
+        self.store.save(chat)
+        self.publish({"type": "file_created", "filePath": path, "title": path[3:]}, turn_id)
+
+    def save(self, turn):
+        chat = SessionManager.load(self.store, SID)
+        chat.add_message(role="user", content=f"question {turn.name}",
+                         metadata={TURN_ID_KEY: turn.id})
+        calls = [f"{turn.name}-{n}" for n in range(1, turn.tools + 1)]
+        for call in calls:
+            chat.add_message(role="assistant", content="", tool_calls=[
+                {"id": call, "type": "function",
+                 "function": {"name": "read_file", "arguments": "{}"}}])
+            chat.add_message(role="tool", content=f"result {call}", tool_call_id=call,
+                             name="read_file")
+        if turn.answer:
+            rounds = [{"round": n, "text": turn.text(n), "tool_call_ids": calls[n - 1:n],
+                       "answer": n > turn.tools} for n in range(1, turn.tools + 2)]
+            chat.add_message(role="assistant", content=turn.answer, metadata={
+                TURN_ID_KEY: turn.id, **({TURN_ROUNDS_KEY: rounds} if turn.rounds else {})})
+        self.store.save(chat)
+
+    def save_words(self, words):
+        chat = SessionManager.load(self.store, SID)
+        chat.add_message(role="assistant", content=words.answer)
+        self.store.save(chat)
+
+    def leave(self):
+        """The queue's own `task_done`, held between its two halves: the turn has left, the
+        chat is not free yet."""
+        left, self._go = threading.Event(), threading.Event()
+        self._told = left
+
+        def done():
+            self.queue.task_done(worker_id="w1")
+        self._leaving = threading.Thread(target=done, daemon=True)
+        self._leaving.start()
+        assert left.wait(10)
+
+    def free(self):
+        self._go.set()
+        self._leaving.join(10)
+        self._leaving = None
+
+    def heard(self, event):
+        """The web listener's word on `turn_left_queue`: the record first, then the viewers."""
+        if event.type != "turn_left_queue":
+            return
+        self.record.turn_left_queue(event.session_id, event.data["turnId"])
+        self.pending.append({"type": "turn_left_queue", **event.data})
+        if threading.current_thread() is self._leaving:
+            self._told.set()
+            self._go.wait(10)
+
+    # The schedule.
+    def deliver(self):
+        """The server's loop runs: every event that waits is recorded and sent."""
+        while self.pending:
+            _now(self.server.manager.session_event_coroutine(SID, self.pending.pop(0)))
+
+    def step(self, loop):
+        if not self.todo or (self.todo[0][0] and not loop):
+            return False
+        self.todo.pop(0)[1]()
+        return True
+
+    def stop(self, loop=False):
+        """The server is at a point where the runner can come between."""
+        if self.opening is None:
+            return
+        number, self.stops = self.stops, self.stops + 1
+        self.at.append(loop)
+        if loop:
+            self.deliver()
+        for _ in range(self.plan.get(number, 0)):
+            if not self.step(loop):
+                break
+            if loop:
+                self.deliver()
+
+    def finish(self):
+        while self.step(True):
+            self.deliver()
+        self.deliver()
+
+    def open(self, plan=None):
+        """One `load_session`, with `plan`: how many steps the runner takes at which stop."""
+        connection = _Connection(self)
+        self.opening, self.stops, self.plan, self.at = connection, 0, plan or {}, []
+        self.server.manager.active_connections.append(connection)
+        self.stop(loop=True)
+        seen = self.record.turn_ids(SID)
+        loaded = self.store.load(SID)
+        _now(self.server._open_chat_view(connection, SID, loaded, seen))
+        self.opening = None
+        return connection
+
+
+@contextmanager
+def worlds(folder):
+    """A maker of worlds over the real server module, everything it changes put back."""
+    import vaf.harness.web_server as server
+    from vaf.harness import web_interface
+    names = [(server, "session_mgr"), (server, "_ws_session_owner_ok"),
+             (server, "_session_is_active"), (server.manager, "live_view"),
+             (server.manager, "active_connections"), (server.manager, "connection_sessions"),
+             (server.manager, "connection_users"), (server.manager, "_session_owner_scope"),
+             (server.manager, "subscribe_to_session"), (web_interface, "_diag_log"),
+             (agent_events, "_listeners"),
+             (TaskQueue, "_instance")]
+    saved = [(owner, name, vars(owner).get(name, None), name in vars(owner))
+             for owner, name in names]
+    here = {"world": None, "n": 0}
+    active, subscribe = server._session_is_active, server.manager.subscribe_to_session
+
+    def _active(sid, besides=()):
+        here["world"].stop()
+        return active(sid, besides)
+
+    def _subscribe(ws, sid):
+        here["world"].stop()
+        here["world"].ran = here["world"].runs
+        subscribe(ws, sid)
+    web_interface._diag_log = lambda line: None         # a line per event, a quarter of the run
+    server._session_is_active = _active
+    server.manager.subscribe_to_session = _subscribe
+    server.manager._session_owner_scope = lambda sid: None
+    agent_events._listeners = (lambda event: here["world"].heard(event),)
+
+    def make(program):
+        here["n"] += 1
+        place = Path(folder) / str(here["n"])
+        place.mkdir()
+        here["world"] = World(server, place, program)
+        return here["world"]
+    try:
+        yield make
+    finally:
+        for owner, name, value, there in saved:
+            if there:
+                setattr(owner, name, value)
+            else:
+                delattr(owner, name)
+
+
+# ── the page's side ────────────────────────────────────────────────────────────────────────
+
+def shown(frames):
+    """What a page built from docs/BUILD_YOUR_OWN_UI.md shows after these frames, as counters:
+    each text of the agent, each question, each tool with its state, each file. And the turns
+    it saw end."""
+    blocks, questions, tools, files, over = {}, {}, {}, Counter(), set()
+    twice, own, bubble = Counter(), 0, False
+
+    def say(turn, number, text):
+        nonlocal own, bubble
+        if turn is None:
+            own, bubble = (own if bubble else own + 1), True
+            blocks[("own", own)] = text
+        else:
+            if number is None:      # without a round: the turn's last block, or its first
+                mine = [key for key in blocks if key[0] == turn]
+                number = mine[-1][1] if mine else 0
+            blocks[(turn, number)] = text
+
+    def handle(frame):
+        nonlocal bubble
+        kind, turn = frame["type"], frame.get("turnId")
+        if kind == "agent_message_update":
+            say(turn, frame.get("round"), frame["content"])
+        elif kind == "message_complete":
+            if turn is None:
+                bubble = False
+            else:
+                over.add(turn)
+                if frame["content"] and not any(key[0] == turn for key in blocks):
+                    say(turn, None, frame["content"])
+        elif kind == "turn_left_queue":
+            over.add(turn)
+            if frame["dropped"]:
+                questions.pop(turn, None)
+        elif kind == "tool_update":
+            tool = frame["toolId"]
+            if frame["subType"] == "start":
+                if tools.get(tool) == "stored":
+                    twice[tool] += 1
+                tools.setdefault(tool, "runs")
+            elif tool in tools:         # an end without its card shows nothing
+                tools[tool] = "over"
+        elif kind == "file_created":
+            if files[frame["filePath"]] and frame["filePath"] in stored_files:
+                twice[frame["filePath"]] += 1
+            files[frame["filePath"]] = 1
+
+    history = next(f for f in frames if f["type"] == "history_update")
+    stored_files = set()
+    for n, message in enumerate(history["messages"]):
+        turn = message.get("turnId")
+        if message["role"] == "user":
+            questions[turn or f"old {n}"] = message["content"]
+        elif message["role"] == "tool":
+            tools[message["toolId"]] = "stored"
+        elif message["content"]:
+            blocks[(turn or f"old {n}", message.get("round") or 0)] = message["content"]
+        for file in message.get("files") or []:
+            files[file["path"]] += 1
+            stored_files.add(file["path"])
+    for frame in frames[frames.index(history) + 1:]:
+        for event in (frame["events"] if frame["type"] == "live_replay" else [frame]):
+            handle(event)
+    return {"texts": Counter(blocks.values()), "questions": Counter(questions.values()),
+            "tools": {t: "over" if state == "stored" else state for t, state in tools.items()},
+            "files": +files, "twice": +twice, "over": over}
+
+
+def wrong(world, plan, second=None):
+    """What is wrong with the chat as a connection saw it that opened it with `plan`, or None.
+    `second`: another load by the same page afterwards, judged alike."""
+    connection = world.open(plan)
+    history = next(f for f in connection.frames if f["type"] == "history_update")
+    replays = [f for f in connection.frames if f["type"] == "live_replay"]
+    if second is not None:
+        world.server.manager.connection_sessions.pop(connection)
+        found = wrong(world, second)
+        if found:
+            return f"the second load: {found}"
+        return None
+    ran = world.ran
+    world.finish()
+    view, quiet = shown(connection.frames), shown(world.open().frames)
+    bad = []
+    if len(replays) != 1:
+        bad.append(f"{len(replays)} replays")
+    if view["twice"]:
+        bad.append(f"twice: {dict(view['twice'])}")
+    failed = {j.id for j in world.program if isinstance(j, Turn) and j.ends == "failed"}
+    if not failed:
+        # A helper's own steps are never stored, so only a live view knows them.
+        own = {t for t in view["tools"] if t.startswith("own-")}
+        if any(view["tools"][t] != "over" for t in own):
+            bad.append("a step of a helper's summary still runs")
+        view["tools"] = {t: s for t, s in view["tools"].items() if t not in own}
+        # A stored transcript lays out rounds and files on the answer; a turn without one
+        # shows neither.
+        if any(isinstance(j, Turn) and not j.answer for j in world.program):
+            view["files"] = quiet["files"] = {}
+            silent = tuple(j.name for j in world.program if isinstance(j, Turn) and not j.answer)
+            view["texts"] = Counter({t: n for t, n in view["texts"].items()
+                                     if not (t.startswith("before") and t.endswith(silent))})
+        for part in ("texts", "questions", "tools", "files"):
+            if view[part] != quiet[part]:
+                bad.append(f"{part}: {dict(view[part])}, and later {dict(quiet[part])}")
+    # "Working" has to end: by the end of a turn, or by that of VAF's own words.
+    later = connection.frames[connection.frames.index(history) + 1:]
+    ends = [e for f in later for e in (f["events"] if f["type"] == "live_replay" else [f])
+            if e["type"] in ("message_complete", "turn_left_queue")]
+    if history["isActive"] and not ends:
+        bad.append("active, and nothing ends it")
+    if history["live"] and not history["isActive"]:
+        bad.append("live without being active")
+    if ran and not history["isActive"]:
+        bad.append("something runs, and the chat is not active")
+    return "; ".join(bad) or None
+
+
+def _run_to(world, left):
+    """The runner takes all but its last `left` steps."""
+    while len(world.todo) > left:
+        world.step(True)
+        world.deliver()
+
+
+def _steps(*jobs):
+    """How many steps the runner takes for these."""
+    nobody = SimpleNamespace(leave=None, free=None)
+    return sum(len(list(job.steps(nobody))) for job in jobs)
+
+
+def _orders(make, program, last, free=False):
+    """Every way the runner's last steps can fall between the stops of one load. Returns
+    (orders, [(plan, what is wrong)]). `free`: the last step is the freeing of the chat, which
+    comes at once, one stop later or behind the load; the others take every place."""
+    probe = make(program())
+    _run_to(probe, last)
+    probe.open()
+    stops = probe.stops + 2             # a load that reads the chat once more has two more
+    bad, orders = [], 0
+    for places in itertools.combinations_with_replacement(range(stops + 1), last - free):
+        for more in ((places[-1],), (places[-1] + 1,), (stops,)) if free else ((),):
+            plan = dict(Counter(places + more))
+            world = make(program())
+            _run_to(world, last)
+            found = wrong(world, plan)
+            orders += 1
+            if found:
+                bad.append((plan, found))
+    return orders, bad
+
+
+def _draw(rng, make):
+    """A drawn program, a drawn moment to begin with, drawn stops for one or two loads."""
+    names, program = iter("abc"), []
+    for _ in range(rng.choice((1, 1, 2, 2, 3))):
+        name = next(names)
+        if rng.random() < 0.35:
+            program.append(Words(name, tools=rng.randint(0, 1)))
+        else:
+            tools = rng.randint(0, 3)
+            program.append(Turn(name, tools=tools, files=min(tools, rng.randint(0, 2)),
+                                rounds=rng.random() < 0.7, answer=rng.random() < 0.9,
+                                ends=rng.choice(("stored",) * 8 + ("failed",))))
+    if rng.random() < 0.15:
+        program = [job for job in program if not isinstance(job, Words)]
+        program.append(Turn("d", ends="dropped"))
+    world = make(program)
+    _run_to(world, rng.randint(0, len(world.todo)))
+
+    def plan():
+        out = {}
+        for _ in range(rng.randint(1, 5)):
+            out[rng.randint(0, 14)] = rng.randint(1, 6)
+        return out
+    first, second = plan(), (plan() if rng.random() < 0.3 else None)
+    found = wrong(world, first, second)
+    return found, [vars(job) for job in program], first, second
+
+
+# ── the tests ──────────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def make(tmp_path):
+    with worlds(tmp_path) as maker:
+        yield maker
+
+
+def _none_wrong(result):
+    orders, bad = result
+    assert orders > 50
+    assert not bad, f"{len(bad)} of {orders} orders are wrong, such as " + "\n".join(
+        f"{plan}: {found}" for plan, found in bad[:5])
+
+
+def test_every_order_of_a_turn_that_ends(make):
+    """Its end, the store, the leaving and the freeing against every stop of a load."""
+    _none_wrong(_orders(make, lambda: [Turn("a", tools=1, files=1)], 4, free=True))
+
+
+def test_a_turn_without_rounds_and_a_message_behind_it(make):
+    """The end of a turn that streams one bubble, while the next message waits: the chat stays
+    active by that one, and its question stands in the history."""
+    def program():
+        return [Turn("a", rounds=False), Turn("b")]
+    # Of the second turn's steps only the start: it runs while the load goes on.
+    behind = _steps(Turn("b"))
+    probe = make(program())
+    _run_to(probe, behind + 4)
+    probe.open()
+    bad, orders = [], 0
+    for places in itertools.combinations_with_replacement(range(probe.stops + 3), 2):
+        for left in (places[-1], places[-1] + 1):
+            world = make(program())
+            _run_to(world, behind + 4)
+            found = wrong(world, dict(Counter((*places, left, left))))
+            orders += 1
+            if found:
+                bad.append((places, left, found))
+    _none_wrong((orders, bad))
+
+
+def test_every_order_of_vafs_own_words(make):
+    """A helper's summary: its end, the store and the freeing against every stop of a load."""
+    _none_wrong(_orders(make, lambda: [Words("w", tools=1)], 3))
+
+
+def test_stored_words_are_not_repeated_while_the_next_message_waits_or_runs(make):
+    """MEASURED BEFORE: every load replayed the finished summary for half an hour, whenever a
+    turn waited or ran."""
+    world = make([Words("w"), Turn("b")])
+    behind = _steps(Turn("b"))
+    _run_to(world, behind)
+    waits = world.open()
+    _run_to(world, behind - 2)              # it runs and has said its first word
+    runs = world.open()
+    for frames in (waits.frames, runs.frames):
+        history = next(f for f in frames if f["type"] == "history_update")
+        assert history["isActive"] is True and history["live"] is True
+        assert "summary w" in [m["content"] for m in history["messages"]]
+    assert [f for f in waits.frames if f["type"] == "live_replay"][0]["events"] == []
+    replayed = [f for f in runs.frames if f["type"] == "live_replay"][0]["events"]
+    assert [e["content"] for e in replayed] == ["answ"]
+
+
+def test_two_summaries_in_a_row(make):
+    """The record keeps the end of the newest summary only. The older one, stored, is recognised
+    by its text and not replayed with the new one."""
+    _none_wrong(_orders(make, lambda: [Words("v"), Words("w")], 3))
+
+
+def test_words_the_store_never_got_are_replayed_while_something_runs(make):
+    """As before: a summary cut at the record's limit matches nothing, and nothing is hidden
+    that the transcript does not hold."""
+    from vaf.harness.live_view import MAX_STRING
+    long = Words("w")
+    long.answer = "long " * MAX_STRING
+    world = make([long, Turn("b")])
+    _run_to(world, _steps(Turn("b")) - 2)
+    frames = world.open().frames
+    replayed = [f for f in frames if f["type"] == "live_replay"][0]["events"]
+    assert [e["type"] for e in replayed] == [
+        "agent_message_update", "message_complete", "agent_message_update"]
+
+
+def test_a_turn_that_is_not_stored_is_replayed_with_its_end(make):
+    """Its prompt, its rounds, its tool cards and its end; the chat is active and live."""
+    world = make([Turn("a", tools=1)])
+    _run_to(world, 3)                       # the end is out, nothing is stored
+    frames = world.open().frames
+    history = next(f for f in frames if f["type"] == "history_update")
+    assert history["isActive"] is True and history["live"] is True
+    assert history["messages"][-1]["content"] == "question a"
+    replayed = [f for f in frames if f["type"] == "live_replay"][0]["events"]
+    assert [(e["type"], e.get("subType"), e.get("content")) for e in replayed] == [
+        ("agent_message_update", None, "before 1 a"), ("tool_update", "start", None),
+        ("tool_update", "end", None), ("agent_message_update", None, "answer a"),
+        ("message_complete", None, "answer a")]
+
+
+def test_a_turn_that_ended_without_being_stored_does_not_keep_the_chat_busy(make):
+    """It failed: the queue holds it for a moment more, and no end of it can come any more."""
+    world = make([Turn("a", ends="failed")])
+    _run_to(world, 1)                       # it left, the chat is not free yet
+    assert world.queue.is_busy_for_session(SID)
+    history = next(f for f in world.open().frames if f["type"] == "history_update")
+    assert history["isActive"] is False and history["live"] is False
+
+
+def test_what_a_view_keeps_of_a_leaving_turn(make):
+    """`keep_leaving`: only from a record of the chat's owner, scrubbed with the record, gone
+    with the chat, and nothing is kept once the view is sent."""
+    record = LiveViewLedger(owner_of=lambda sid: BOB)
+    said = {"type": "agent_message_update", "content": "the key is s3cretvalue", "round": 1,
+            "turnId": "t1"}
+    with record.keep_leaving(SID, BOB) as mine, record.keep_leaving(SID, "somebody") as other:
+        record.record(SID, dict(said))
+        record.turn_left_queue(SID, "t1")
+        assert [e["content"] for e in mine] == [said["content"]] and other == []
+        record.scrub(SID, {"KEY": "s3cretvalue"})
+        assert "s3cretvalue" not in json.dumps(mine)
+        record.record(SID, {"type": "message_complete", "content": "late", "turnId": "t1"})
+        assert [e["type"] for e in mine] == ["agent_message_update", "message_complete"]
+        record.forget(SID)
+        assert mine == []
+    assert record._keeping == {}
+
+
+SEED, DRAWS = 812, 300
+
+
+def test_drawn_programs_and_moments(make):
+    """One to four turns and summaries, one or two loads, each at a drawn moment. A failure
+    names its draw. Outside the suite 20,000 draws of the same seed were run."""
+    rng = random.Random(SEED)
+    for number in range(DRAWS):
+        found, *drawn = _draw(rng, make)
+        assert not found, f"draw {number}: {found}\n{drawn}"
+
+
+if __name__ == "__main__":
+    draws, seed = int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else SEED
+    with tempfile.TemporaryDirectory() as scratch, worlds(scratch) as maker:
+        rng, mismatches = random.Random(seed), 0
+        for number in range(draws):
+            found, *drawn = _draw(rng, maker)
+            shutil.rmtree(Path(scratch), ignore_errors=True)
+            Path(scratch).mkdir(exist_ok=True)
+            if found:
+                mismatches += 1
+                if mismatches <= 10:
+                    print(f"draw {number}: {found}\n{drawn}", flush=True)
+        print(f"{draws} draws, seed {seed}: {mismatches} mismatches")
+        sys.exit(bool(mismatches))

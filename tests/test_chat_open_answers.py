@@ -1,0 +1,372 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A chat that cannot be opened is answered at once, over the real `/ws`.
+
+MEASURED BEFORE: `load_session` answered nothing for a chat that was missing, damaged, or whose
+history could not be built or sent (an administrator's own, and an account's own when only the
+building failed), and in the last case the connection was moved to it without a word. Every
+client then waited for its own time limit. Now each of them gets an `error` that names
+`load_session`, before the answer to its next command, and stays on the chat it had. An account
+that is no administrator still cannot tell a foreign chat from a missing or a damaged one.
+"""
+import json
+import random
+import time
+
+import jwt
+import pytest
+
+from test_tui_service_bridge import live_service  # noqa: F401
+from vaf.core.session import Message, existing_session_files
+
+BOB = "ab12cd34-0000-4000-8000-000000000001"
+DENIED = {"type": "error", "code": "access_denied", "message": "Access denied",
+          "command": "load_session"}
+
+
+@pytest.fixture
+def service(live_service, monkeypatch, tmp_path):  # noqa: F811
+    """The real server over a chat store of its own."""
+    from vaf.core.config import get_local_admin_scope_id
+    from vaf.core.session import SessionManager
+    from vaf.harness import web_server
+    from vaf.harness.live_view import LiveViewLedger
+    base, admin = live_service
+    store = SessionManager(storage_dir=str(tmp_path / "chats"))
+    monkeypatch.setattr(web_server, "session_mgr", store)
+    monkeypatch.setattr(web_server.manager, "live_view", LiveViewLedger(
+        owner_of=web_server.manager._session_owner_scope))
+    here = _Service(base, web_server, store, str(get_local_admin_scope_id()), admin)
+    yield here
+    here.close()
+
+
+class _Service:
+    def __init__(self, base, server, store, admin_scope, admin_token):
+        self.base, self.server, self.store, self.sockets = base, server, store, []
+        self.scopes = {"admin": admin_scope, "bob": BOB}
+        self.tokens = {"admin": admin_token, "bob": jwt.encode(
+            {"sub": "2", "user_scope_id": BOB, "username": "bob", "role": "user",
+             "type": "access", "is_2fa_verified": True}, "s" * 32, algorithm="HS256")}
+
+    def chat(self, who, name="chat"):
+        chat = self.store.new(user_scope_id=self.scopes[who], name=name)
+        chat.messages = [Message(role="user", content=f"question in {name}"),
+                         Message(role="assistant", content="answer")]
+        self.store.save(chat)
+        time.sleep(0.02)                    # the list goes by the file's time
+        return chat.id
+
+    def file(self, sid):
+        return existing_session_files(self.store.storage_dir, sid)[0]
+
+    def stored(self, sid, who, **fields):
+        """The chat's file with these fields, as another program could have written it."""
+        self.file(sid).write_text(json.dumps({
+            "id": sid, "name": "odd", "updated_at": "2026-01-01T00:00:00",
+            "metadata": {"user_scope_id": self.scopes[who]}, **fields}), encoding="utf-8")
+
+    def connect(self, who):
+        """A client that has read everything the connect sends."""
+        client = _Client(self, who)
+        self.sockets.append(client)
+        return client
+
+    def close(self):
+        for client in self.sockets:
+            client.sock.close()
+
+
+class _Client:
+    def __init__(self, service, who):
+        from vaf.harness.ws_client import ServiceSocket
+        self.manager = service.server.manager
+        others = set(self.manager.active_connections)
+        self.sock = ServiceSocket.connect(service.tokens[who], base=service.base, open_timeout=10)
+        self.first = self.until("tools_list", then="live_replay")
+        self.connection = next(c for c in self.manager.active_connections if c not in others)
+        self.ask("get_tools")
+
+    def until(self, *kinds, then=None):
+        """The frames up to the first of `kinds`, or up to `then` behind it."""
+        frames = []
+        while True:
+            frame = self.sock.recv(timeout=10)
+            assert frame is not None, "the server closed the connection"
+            frames.append(frame)
+            if frame["type"] in kinds:
+                if then is None:
+                    return frames
+                kinds, then = (then,), None
+
+    def ask(self, kind, **fields):
+        self.sock.send(kind, **fields)
+        return self.until("tools_list" if kind == "get_tools" else "live_replay", "error")
+
+    def load(self, sid):
+        """What a load is answered with, up to the answer of the next command."""
+        self.sock.send("load_session", id=sid)
+        self.sock.send("get_tools")
+        return [f for f in self.until("tools_list") if f["type"] in (
+            "history_update", "live_replay", "error")]
+
+    @property
+    def chat(self):
+        return self.manager.connection_sessions.get(self.connection)
+
+
+def _damage(service, sid, how):
+    path = service.file(sid)
+    data = path.read_bytes()
+    path.write_bytes({
+        "empty": b"", "cut": data[:len(data) // 2],
+        "one byte changed": data[:-5] + bytes([data[-5] ^ 0xFF]) + data[-4:],
+        "no object": b"[1, 2]", "nested too deep": b"[" * 200_000,
+        "messages null": json.dumps({"id": sid, "messages": None}).encode()}[how])
+
+
+DAMAGED = ("empty", "cut", "one byte changed", "no object", "nested too deep", "messages null")
+
+
+@pytest.mark.parametrize("how", ["gone", "unbuildable", *DAMAGED])
+def test_every_load_is_answered(service, monkeypatch, how):
+    """An administrator's own chat that is gone, damaged, or whose history cannot be built: one
+    `error`, before the answer to the next command, and the connection stays. The answer names
+    neither the chat nor the reason; the log has both. MUTATIONS: send nothing for any of the
+    kinds; subscribe before the frame is text; put the exception into the message - red."""
+    logged = []
+    monkeypatch.setattr(service.server, "append_domain_log",
+                        lambda domain, line: logged.append((domain, line)))
+    chat, before = service.chat("admin"), service.chat("admin", "newest")
+    if how == "gone":
+        service.file(chat).unlink()
+    elif how == "unbuildable":
+        service.stored(chat, "admin", messages=[
+            {"role": "user", "content": "x"},
+            {"role": "user", "content": "y", "metadata": {"images": 5}}])
+    else:
+        _damage(service, chat, how)
+    client = service.connect("admin")
+    assert client.chat == before
+    answer = client.load(chat)
+    assert answer == [{
+        "type": "error", "command": "load_session", **(
+            {"code": "not_found", "message": "This chat does not exist any more."}
+            if how == "gone" else
+            {"code": "failed", "message": "This chat's file is there, but VAF cannot read it. "
+                                          "VAF's log names the reason."})}]
+    assert client.chat == before
+    lines = [line for domain, line in logged if f"load_session {chat} failed" in line]
+    assert len(lines) == 1 and "Error" in lines[0], logged
+    assert [f["type"] for f in client.load(before)] == ["history_update", "live_replay"]
+
+
+def test_an_account_cannot_tell_a_foreign_chat_from_a_missing_one(service):
+    """Byte for byte the same refusal for a chat that is missing, another account's, another
+    account's and damaged, its own and damaged, and an id that names no chat. MUTATION: say
+    `not_found` for a missing chat without asking the gate - red."""
+    mine, foreign, broken = service.chat("bob"), service.chat("admin"), service.chat("admin")
+    own = service.chat("bob", "damaged")
+    missing = service.chat("admin", "gone")
+    service.file(missing).unlink()
+    _damage(service, broken, "cut")
+    _damage(service, own, "cut")
+    client = service.connect("bob")
+    seen = {}
+    for name, sid in (("missing", missing), ("foreign", foreign), ("foreign and damaged", broken),
+                      ("own and damaged", own), ("no id", None), ("a path", "../x"),
+                      ("an object", {"a": 1})):
+        client.sock.send("load_session", id=sid)
+        client.sock.send("get_tools")
+        seen[name] = [json.dumps(f) for f in client.until("tools_list") if f["type"] != "tools_list"]
+        assert client.chat == mine
+    assert set(map(tuple, seen.values())) == {(json.dumps(DENIED),)}, seen
+
+
+def test_an_accounts_own_chat_that_cannot_be_shown_is_said(service):
+    """The gate knew its owner, so the owner is told; another account is not."""
+    chat, _mine = service.chat("bob"), service.chat("bob", "newest")
+    service.stored(chat, "bob", messages=[{"role": "user", "content": "y",
+                                           "metadata": {"images": 5}}])
+    assert [f["code"] for f in service.connect("bob").load(chat)] == ["failed"]
+
+
+HALF = "x \ud83d y"
+
+
+def test_a_chat_with_half_a_character_opens(service):
+    """Half a surrogate pair in a stored file, which no text frame can carry as it is. MEASURED
+    BEFORE: no answer, and the connection had moved. MUTATION: `send_json` for the history -
+    red."""
+    chat, _newest = service.chat("bob"), service.chat("bob", "newest")
+    service.stored(chat, "bob", messages=[{"role": "user", "content": HALF}])
+    client = service.connect("bob")
+    history, replay = client.load(chat)
+    assert (history["type"], replay["type"]) == ("history_update", "live_replay")
+    assert history["messages"][0]["content"] == HALF and client.chat == chat
+
+
+def test_a_live_event_with_half_a_character_does_not_cost_the_replay(service):
+    """MEASURED BEFORE: the history went out and the replay never came. MUTATION: `send_json`
+    for the replay - red."""
+    from vaf.core.task_queue import TaskQueue
+    chat, _newest = service.chat("bob"), service.chat("bob", "newest")
+    turn = TaskQueue().add(chat, "running", metadata={"enqueue_user_scope_id": BOB}).turn_id
+    record = service.server.manager.live_view
+    record.set_prompt(chat, turn, {"role": "user", "content": "running", "timestamp": "t"},
+                      owner=BOB)
+    record.record(chat, {"type": "tool_update", "subType": "end", "toolId": "c1", "name": "n",
+                         "data": HALF, "turnId": turn})
+    history, replay = service.connect("bob").load(chat)
+    assert history["live"] is True
+    assert [e["data"] for e in replay["events"]] == [HALF]
+
+
+@pytest.mark.parametrize("broken", ["live record", "artifact", "question", "documents"])
+def test_a_part_that_fails_costs_only_itself(service, monkeypatch, broken):
+    """Behind the history nothing takes the chat away again: one `live_replay` always follows,
+    and each further part stands for itself. MUTATION: drop the guard of the replay, or of the
+    parts - red."""
+    def _fails(*_a, **_k):
+        raise RuntimeError("broken")
+    chat, _newest = service.chat("bob"), service.chat("bob", "newest")
+    client = service.connect("bob")
+    loaded = service.store.load(chat)
+    loaded.runtime_state = {"sidebar_documents": [{"name": "a.txt", "data": "QQ=="}],
+                            "providers": {"artifact": {"state": {"file": "a.html", "code": "<p>"}}}}
+    service.store.save(loaded)
+    monkeypatch.setattr(service.server, {
+        "live record": "_replay_events", "artifact": "_build_artifact_payload",
+        "question": "_open_question", "documents": "_sidebar_restored"}[broken], _fails)
+    client.sock.send("load_session", id=chat)
+    client.sock.send("get_tools")
+    kinds = [f["type"] for f in client.until("tools_list")]
+    assert kinds[:2] == ["history_update", "live_replay"] and "error" not in kinds
+    assert ("artifact_update" in kinds) is (broken != "artifact")
+    assert ("sidebar_documents_restored" in kinds) is (broken != "documents")
+    assert client.chat == chat
+
+
+def test_a_command_that_cannot_be_queued_does_not_cost_the_chat(service, monkeypatch):
+    """The runner's `LOAD_SESSION`. And a refused load does not move the runner. MUTATION: queue
+    it before the chat is sent - red."""
+    from vaf.core import task_queue
+    queued = []
+    chat, _newest = service.chat("admin"), service.chat("admin", "newest")
+    client = service.connect("admin")
+    monkeypatch.setattr(task_queue, "enqueue_system_command",
+                        lambda command, **_k: queued.append(command))
+    _damage(service, broken := service.chat("admin", "broken"), "cut")
+    assert [f["code"] for f in client.load(broken)] == ["failed"] and queued == []
+    client.load(chat)
+    assert queued == [f"LOAD_SESSION:{chat}"]
+
+    def _full(*_a, **_k):
+        raise RuntimeError("no queue")
+    monkeypatch.setattr(task_queue, "enqueue_system_command", _full)
+    assert [f["type"] for f in client.load(chat)] == ["history_update", "live_replay"]
+
+
+# ── the chat the server opens itself ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("broken, opens", [(1, "the next one"), (2, "the next one"),
+                                           (3, "a new one"), ("all", "a new one")])
+def test_the_connect_always_opens_a_chat(service, monkeypatch, broken, opens):
+    """The newest chats cannot be shown: the client still gets what it was promised, one
+    `history_update` with `autoLoad` and one `live_replay`, no `error` for something it did not
+    ask for, and the connection is on that chat. MEASURED BEFORE: the chat list and then
+    nothing, and the connection was on the chat that never came. MUTATIONS: no loop; no new
+    chat behind it; subscribe before the frame is built - red."""
+    older = None if broken == "all" else service.chat("bob", "older")
+    refused = [service.chat("bob", f"broken {n}") for n in range(2 if broken == "all" else broken)]
+    build = service.server._live_history_update
+
+    def _broken(loaded, sid, **kw):
+        if sid in refused:
+            raise ValueError("cannot be shown")
+        return build(loaded, sid, **kw)
+    monkeypatch.setattr(service.server, "_live_history_update", _broken)
+    client = service.connect("bob")
+    view = [f for f in client.first if f["type"] in ("history_update", "live_replay", "error")]
+    assert [f["type"] for f in view] == ["history_update", "live_replay"]
+    assert view[0]["autoLoad"] is True and view[0]["sessionId"] == view[1]["sessionId"]
+    assert client.chat == view[0]["sessionId"] not in refused
+    if opens == "the next one":
+        assert client.chat == older
+    else:
+        assert view[0]["messages"] == [] and client.chat != older
+        assert service.file(client.chat)
+        listed = [f for f in client.first if f["type"] == "session_list"][-1]
+        assert client.chat in [row["id"] for row in listed["sessions"]]
+
+
+# ── the order of the reads, over the socket ──────────────────────────────────────────
+
+@pytest.mark.parametrize("opened_by", ["load_session", "the connect"])
+def test_a_turn_stored_while_its_chat_is_read_is_shown(service, monkeypatch, opened_by):
+    """The runner stores a turn and the queue lets it go right after the server read the chat.
+    MEASURED BEFORE: the answer was nowhere until the next reload. MUTATIONS: read the turns on
+    record after the chat, in `load_session` or at the connect; do not read the chat again -
+    red. (Every order of the two: tests/test_turn_shown_once.py.)"""
+    from vaf.core.session import TURN_ID_KEY, SessionManager
+    from vaf.core.task_queue import TaskQueue
+    chat = service.chat("bob")
+    if opened_by == "load_session":
+        service.chat("bob", "newest")
+        client = service.connect("bob")
+    queue = TaskQueue()
+    turn = queue.add(chat, "the question", metadata={"enqueue_user_scope_id": BOB}).turn_id
+    assert queue.get(timeout=0, worker_id="w1").turn_id == turn
+    record = service.server.manager.live_view
+    record.set_prompt(chat, turn, {"role": "user", "content": "the question", "timestamp": "t"},
+                      owner=BOB)
+    load, runs = service.store.load, [turn]
+
+    def _load(sid, *a, **kw):
+        loaded = load(sid, *a, **kw)
+        if sid == chat and runs:
+            runs.clear()
+            other = SessionManager(storage_dir=str(service.store.storage_dir))
+            stored = other.load(chat)
+            for role, text in (("user", "the question"), ("assistant", "the answer")):
+                stored.add_message(role=role, content=text, metadata={TURN_ID_KEY: turn})
+            other.save(stored)
+            record.turn_left_queue(chat, turn)
+            queue.task_done(worker_id="w1")
+        return loaded
+    monkeypatch.setattr(service.store, "load", _load)
+    if opened_by == "load_session":
+        history = client.load(chat)[0]
+    else:
+        history = next(f for f in service.connect("bob").first if f["type"] == "history_update")
+    assert history["sessionId"] == chat and history["isActive"] is False
+    assert [m["content"] for m in history["messages"]][-2:] == ["the question", "the answer"]
+
+
+# ── the text of a frame ──────────────────────────────────────────────────────────────
+
+def test_the_text_of_a_frame():
+    """300 drawn frames: the text can be sent, reads back as what was meant, and is byte for
+    byte what `send_json` sends whenever that can be sent. MUTATION: always write escapes -
+    red; never - red."""
+    from vaf.harness.web_server import _frame_text
+    rng = random.Random(812)
+    letters = "aZ \"\\\n\t\u00e4\u20ac\u2028\U0001f600"
+    halves = "\ud83d\ude00\udfff"
+    split = 0
+    for _ in range(300):
+        pool = letters + (halves if rng.random() < 0.5 else "")
+        text = "".join(rng.choice(pool) for _ in range(rng.randint(0, 40)))
+        frame = {"type": "live_replay", "events": [{"content": text, text[:3]: [1.5, None, True]}]}
+        sent = _frame_text(frame)
+        plain = json.dumps(frame, separators=(",", ":"), ensure_ascii=False)
+        sent.encode("utf-8")
+        # Two halves that meet read back as the character they make.
+        meant = json.loads(json.dumps(frame))
+        assert json.loads(sent) == meant
+        if any(half in text for half in halves):
+            split += 1
+        else:
+            assert sent == plain
+    assert split > 50

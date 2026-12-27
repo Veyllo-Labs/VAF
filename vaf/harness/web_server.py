@@ -25,7 +25,8 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.harness.web_interface import CHAT_ONLY_EVENTS, get_web_interface
+from vaf.harness.live_view import TURN_EVENT_TYPES, scrubbed
+from vaf.harness.web_interface import CHAT_ONLY_EVENTS, _chat_text, get_web_interface
 from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
@@ -1700,8 +1701,9 @@ def _history_projection(loaded, sid, prompts=()) -> list:
     return out
 
 
-def _session_is_active(session_id) -> bool:
-    """Is a turn running or queued in THIS chat - the queue is the authority.
+def _session_is_active(session_id, besides=()) -> bool:
+    """Is a turn running or queued in THIS chat - the queue is the authority. `besides`: turn
+    ids that do not count (`_Unstored.over`).
 
     The former construction (registered agent's _session_id plus the global
     latest_state status) could not answer this: only worker 1 is registered,
@@ -1714,7 +1716,7 @@ def _session_is_active(session_id) -> bool:
         return False
     try:
         from vaf.core.task_queue import TaskQueue
-        return TaskQueue().is_busy_for_session(str(session_id))
+        return TaskQueue().is_busy_for_session(str(session_id), besides=besides)
     except Exception:
         return False
 
@@ -1736,12 +1738,13 @@ def _session_chat_wait(session_id):
     return {"position": position, "eta_ms": _eta_ms(info), "more": _beyond_counted(position)}
 
 
-def _session_activity(session_id) -> dict:
+def _session_activity(session_id, besides=()) -> dict:
     """The activity fields of a `history_update`: is a turn running or queued, its status
     label, and the queued turn's place. One helper for every history_update built from the
-    stored transcript, so a new field reaches all of them."""
+    stored transcript, so a new field reaches all of them. `besides`: turns that are over for
+    the transcript being sent, although the queue still holds them for a moment."""
     sid = str(session_id or "")
-    active = _session_is_active(sid)
+    active = _session_is_active(sid, besides)
     return {"isActive": active,
             "currentStatus": _session_status_label(sid) if active else "idle",
             "chatWait": _session_chat_wait(sid)}
@@ -1780,27 +1783,203 @@ def _chat_owner(loaded) -> Optional[str]:
         return None
 
 
-def _live_history_update(loaded, sid: str, *, auto_load: bool = False) -> dict:
+# ── Opening a chat: a turn is in the history or in the replay, never in both, never in neither
+#
+# The runner ends a turn in four steps on its own thread: it publishes the end, stores the chat,
+# says that the turn left the queue (its live record goes) and frees the chat. A view is read in
+# two parts, the transcript and the record, so any of those steps can fall between them. What
+# decides is the transcript that is being sent: a turn it holds is over for this view, and a
+# turn it does not hold is replayed, also when the queue is done with it by now.
+
+
+class _NoLongerAllowed(Exception):
+    """The chat was read once more and the ownership gate refused what it found."""
+
+
+class _Look(NamedTuple):
+    """One look at a chat's turns. The queue is asked first: a turn that is off the record after
+    the queue still named it has been stored since, never the other way round."""
+
+    busy: bool          # a turn the transcript does not hold runs or waits
+    snap: dict          # the live record of the chat (`LiveViewLedger.snapshot`), turns included
+
+
+class _Unstored(NamedTuple):
+    """What the live record has beyond a transcript."""
+
+    events: list        # the record's events without those of the turns that are over
+    over: frozenset     # those turns, "" for VAF's own words
+    words_ended: bool   # VAF's own words have ended, and the transcript does not hold them
+
+
+def _look_at_turns(loaded, sid: str) -> _Look:
+    busy = _session_is_active(sid, _stored_turn_ids(loaded))
+    return _Look(busy, manager.live_view.snapshot(sid, active=True, owner=_chat_owner(loaded)))
+
+
+def _own_words(event) -> bool:
+    """An event of a turn that names none: VAF speaks by itself, about a helper that is done
+    (the runner's drain, which holds the chat by a claim and never leaves the queue)."""
+    return event.get("type") in TURN_EVENT_TYPES and not event.get("turnId")
+
+
+def _stored_words_end(events: list, loaded, sid: str) -> int:
+    """The index of the last event of VAF's own words that the transcript holds already, -1 when
+    it holds none. They carry no turn id, neither live nor stored, so the text decides: that of
+    their end, or that of an earlier message of them (the record keeps only the newest end).
+    Nothing is compared before an end is on record. Words longer than the record's limit are cut
+    there, match nothing and are replayed."""
+    texts = [i for i, e in enumerate(events) if _own_words(e)
+             and e["type"] in ("message_complete", "agent_message_update")]
+    if not any(events[i]["type"] == "message_complete" for i in texts):
+        return -1
+    stored = set()
+    for msg in getattr(loaded, "messages", None) or []:
+        read = msg.get if isinstance(msg, dict) else lambda key, _m=msg: getattr(_m, key, None)
+        meta = read("metadata") or {}
+        if read("role") == "assistant" and not (isinstance(meta, dict) and meta.get(TURN_ID_KEY)):
+            stored.add(str(_chat_text(read("content"), sid) or "").strip())
+    for i in reversed(texts):
+        said = str(_chat_text(events[i].get("content"), sid) or "").strip()
+        # The newest text without its end is still being written.
+        if said and said in stored and (events[i]["type"] == "message_complete" or i != texts[-1]):
+            return i
+    return -1
+
+
+def _unstored(events: list, loaded, sid: str, left=()) -> _Unstored:
+    """`events` of the live record judged against the transcript `loaded`. `left`: turns the
+    queue is done with, stored or not."""
+    stored = _stored_turn_ids(loaded)
+    cut = _stored_words_end(events, loaded, sid)
+    kept = [e for i, e in enumerate(events) if e.get("type") not in TURN_EVENT_TYPES
+            or (str(e["turnId"]) not in stored if e.get("turnId") else i > cut)]
+    words = {e["type"] for e in kept if _own_words(e)}
+    over = stored | {str(tid) for tid in left}
+    if cut >= 0 and not words & {"agent_message_update", "tool_update", "message_complete"}:
+        over.add("")
+    return _Unstored(kept, frozenset(over), "message_complete" in words)
+
+
+def _stored_meanwhile(look: _Look, unstored: _Unstored, loaded, seen) -> bool:
+    """Was something stored between the load of the transcript and this look at the record? A
+    turn that was on record before the load (`seen`) and is in neither now, or VAF's own words
+    that have ended in a chat where nothing runs any more."""
+    on_record = {str(e.get("turnId") or "") for e in look.snap["events"]
+                 if e.get("type") in TURN_EVENT_TYPES}
+    on_record |= {str(p.get("turnId") or "") for p in look.snap["prompts"]}
+    gone = set(seen) - on_record - _stored_turn_ids(loaded)
+    return bool(gone) or (unstored.words_ended and not look.busy)
+
+
+def _claimed_after(ended: Optional[float], sid: str) -> bool:
+    """Is the chat held by a claim made after VAF's words on record ended? Then a second helper
+    is being summed up and nothing was said about it yet: the stored words do not end that."""
+    from vaf.core.task_queue import TaskQueue
+    since = TaskQueue().claimed_since(sid)
+    return since is not None and ended is not None and since > ended
+
+
+def _live_history_update(loaded, sid: str, *, auto_load: bool = False,
+                         look: Optional[_Look] = None) -> dict:
     """The `history_update` of a chat a connection opens: the stored transcript, the prompts
     of its running turns appended (the runner stores them only with the answer, the
     regenerate repaint's precedent), and `live` when a running turn is on record, whose
-    events the `live_replay` sent right after it brings (`_send_live_view`). `auto_load` adds
-    `autoLoad: true`, last: the server picked this chat at connect."""
-    activity = _session_activity(sid)
-    snap = manager.live_view.snapshot(sid, active=bool(activity.get("isActive")),
-                                      owner=_chat_owner(loaded))
+    events the `live_replay` sent right after it brings (`_send_live_view`). `isActive` and
+    `live` count no turn that this transcript holds already. `auto_load` adds `autoLoad: true`,
+    last: the server picked this chat at connect. `look`: the one the caller judged the
+    transcript by."""
+    look = look or _look_at_turns(loaded, sid)
+    prompts = look.snap["prompts"] if look.busy else []
+    events, over, _ended = _unstored(look.snap["events"], loaded, sid, look.snap["left"])
+    if "" in over and _claimed_after(look.snap["words_ended"], sid):
+        over -= {""}
+    activity = _session_activity(sid, over)
+    on_record = (any(str(p.get("turnId") or "") not in over for p in prompts)
+                 or any(e.get("type") in TURN_EVENT_TYPES for e in events))
     frame = {"type": "history_update",
-             "messages": _history_projection(loaded, sid, _unstored_prompts(snap["prompts"], loaded)),
-             "sessionId": sid, **activity, "live": bool(snap["turn"])}
+             "messages": _history_projection(loaded, sid, _unstored_prompts(prompts, loaded)),
+             "sessionId": sid, **activity, "live": bool(activity.get("isActive")) and on_record}
     if auto_load:
         frame["autoLoad"] = True
     return frame
 
 
-async def _send_live_view(websocket, sid: str, loaded) -> None:
+def _words_to_replay(words: list, since: list, sid: str) -> list:
+    """VAF's own words for the replay: `words`, what was on record of them when the history was
+    built. Not what the record says now (`since`): what came in between reached the subscribed
+    connection live, and without a turn id nobody can tell a repeated message from a second one.
+    So the texts of a message that was still being written go too, when more of it or its end
+    came. A tool has an id: one that ended in between is replayed with its end, or its card
+    would run for ever (the live end found no card)."""
+    words = scrubbed(sid, words)
+    if any(e not in words for e in since if _own_words(e)
+           and e["type"] in ("agent_message_update", "message_complete")):
+        done = max((i for i, e in enumerate(words) if e["type"] == "message_complete"), default=-1)
+        words = [e for i, e in enumerate(words) if i <= done or e["type"] != "agent_message_update"]
+    started = {e.get("toolId") for e in words if e["type"] == "tool_update"}
+    return words + [e for e in since if _own_words(e) and e["type"] == "tool_update"
+                    and e.get("subType") != "start" and e.get("toolId") in started
+                    and e not in words]
+
+
+def _replay_events(loaded, sid: str, words: list, left: list) -> list:
+    """The events of the `live_replay` that belongs to the transcript `loaded`: the worker views
+    and the preview place as they are, and the events of every turn the transcript does not
+    hold. `left` are those of the turns that left the queue since the history was built
+    (`keep_leaving`); they go first, because those turns ran first. `words`: VAF's own words as
+    the history found them (`_words_to_replay`). A turn on record that no queue knows is not
+    replayed: nothing would ever end it."""
+    look = _look_at_turns(loaded, sid)
+    now = [e for e in look.snap["events"]
+           if look.busy or e.get("type") not in TURN_EVENT_TYPES]
+    # Read after the record: a turn that left in between is in both.
+    gone = [e for e in left if e not in now]
+    words = _words_to_replay(words, [*left, *look.snap["events"]], sid)
+    # At their place in the record, or in front when the record has lost one of them.
+    placed = all(e in gone or e in now for e in words)
+    others = {id(e) for e in _unstored(
+        [e for e in gone + now if not _own_words(e)], loaded, sid).events}
+    kept = [e for e in gone + now
+            if id(e) in others or (placed and _own_words(e) and e in words)]
+    return kept if placed else words + kept
+
+
+def _why(exc: BaseException) -> str:
+    """The class and the text of an exception, for the log."""
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _chat_file_exists(sid) -> bool:
+    """Is there a file under this chat's id. True when nobody can tell."""
+    from vaf.core.session import existing_session_files
+    try:
+        return bool(existing_session_files(session_mgr.storage_dir, sid, first=True))
+    except Exception:
+        return True
+
+
+# How many chats of the list the server tries at connect before it opens a new one.
+AUTO_LOAD_TRIES = 3
+
+
+def _frame_text(payload: dict) -> str:
+    """A frame as the text `send_json` sends, byte for byte. That text can hold half a surrogate
+    pair (a stored chat file or a tool's output can), which no text frame can carry: such a
+    frame goes out with escapes, which every JSON reader takes."""
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = json.dumps(payload, separators=(",", ":"))
+    return text
+
+
+async def _send_live_view(websocket, sid: str, loaded, words: list, left: list) -> None:
     """Send the chat's live record as one `live_replay` frame, after its `history_update`:
-    always exactly one, empty when nothing is on record, so the page can draw a running chat's
-    transcript and its live events together instead of guessing whether more is coming.
+    always exactly one, empty when nothing is on record or when it cannot be built, so the page
+    can draw a running chat's transcript and its live events together instead of guessing
+    whether more is coming.
 
     Only ever called for a connection that already passed the chat's ownership gate (or opens
     its own newest chat) and is subscribed to it, and with the chat's current owner, so a
@@ -1809,20 +1988,78 @@ async def _send_live_view(websocket, sid: str, loaded) -> None:
     later goes to this subscribed connection by its own send, so no event is lost. Its own send
     can still reach the connection before this frame (another coroutine's send interleaves), so
     the page may see a live event and then an older value of the same entry; the next event of
-    that entry corrects it. A turn the queue says is over is not replayed."""
-    snap = manager.live_view.snapshot(sid, active=_session_is_active(sid), owner=_chat_owner(loaded))
-    await websocket.send_json({"type": "live_replay", "sessionId": sid, "events": snap["events"]})
+    that entry corrects it. `words` and `left`: `_replay_events`."""
+    try:
+        text = _frame_text({"type": "live_replay", "sessionId": sid,
+                            "events": _replay_events(loaded, sid, words, left)})
+    except Exception as exc:
+        append_domain_log("webui", f"live record of {sid} not replayed: {_why(exc)}")
+        text = _frame_text({"type": "live_replay", "sessionId": sid, "events": []})
+    await websocket.send_text(text)
 
 
-async def _send_open_question(websocket, sid: str) -> None:
-    """Send the confirmation the chat is waiting on, if any, after its history and its live
+def _open_question(loaded, sid: str) -> Optional[dict]:
+    """The confirmation the chat is waiting on, if any, sent after its history and its live
     record: the browser opened the chat after the dialog was pushed (a reload, a second
     window, a dropped connection). Only for a connection that was just sent this chat's
     history, so the question goes to nobody else."""
     from vaf import pending_confirmation
-    question = pending_confirmation(sid)
-    if question:
-        await websocket.send_json(question)
+    return pending_confirmation(sid)
+
+
+def _sidebar_restored(loaded, sid: str) -> Optional[dict]:
+    """The chat's sidebar documents, without their base64 data (too large): the page shows the
+    attached names again from these slim entries."""
+    saved = (getattr(loaded, "runtime_state", None) or {}).get("sidebar_documents") or []
+    if not saved:
+        return None
+    return {
+        "type": "sidebar_documents_restored",
+        "contents": [{k: v for k, v in d.items() if k != "data"} for d in saved],
+        "sessionId": sid,
+    }
+
+
+async def _open_chat_view(websocket, sid: str, loaded, seen, *, auto_load: bool = False):
+    """Send a chat to the connection that opens it (`load_session`, and the chat the server
+    picks at connect): its `history_update`, one `live_replay`, then its artifact, its open
+    question and its sidebar documents. Returns the transcript that was sent and the frame.
+
+    `loaded` passed the ownership gate, or is the connection's own newest chat. `seen`: the turns
+    on record before `loaded` was read (`turn_ids`).
+
+    What fails before the first frame leaves the connection on the chat it had and is raised for
+    the caller to answer. Once the connection is subscribed nothing raises: the chat is on
+    screen, and a part that fails costs only itself."""
+    with manager.live_view.keep_leaving(sid, _chat_owner(loaded)) as left:
+        look = _look_at_turns(loaded, sid)
+        if _stored_meanwhile(look, _unstored(look.snap["events"], loaded, sid), loaded, seen):
+            # Read once more, and never in a loop: every turn of this look was on record before
+            # this read, so it is in the one or in the other.
+            loaded = session_mgr.load(sid)
+            if not _ws_session_owner_ok(websocket, sid, loaded=loaded)[0]:
+                raise _NoLongerAllowed(f"chat {sid} changed its owner while it was opened")
+        frame = _live_history_update(loaded, sid, auto_load=auto_load, look=look)
+        text = _frame_text(frame)
+        words = [e for e in _unstored(look.snap["events"], loaded, sid).events
+                 if look.busy and _own_words(e)]
+        # Subscribed once the frame stands, with no await in between: an event of this chat
+        # reaches the connection behind its history.
+        manager.subscribe_to_session(websocket, sid)
+        try:
+            await websocket.send_text(text)
+            await _send_live_view(websocket, sid, loaded, words, left)
+        except Exception as exc:
+            append_domain_log("webui", f"chat {sid} not sent: {_why(exc)}")
+            return loaded, frame
+    for build in (_build_artifact_payload, _open_question, _sidebar_restored):
+        try:
+            payload = build(loaded, sid)
+            if payload:
+                await websocket.send_text(_frame_text(payload))
+        except Exception as exc:
+            append_domain_log("webui", f"{build.__name__} of {sid} not sent: {_why(exc)}")
+    return loaded, frame
 
 
 def _recording_notify(send, session_id):
@@ -6102,48 +6339,43 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
         # Auto-load latest Web UI session so WebUI gets a valid sessionId immediately (not a channel chat).
         # The first CONVERSATION: the list starts with the Veyllo App room and the agent rooms,
         # whose ids name no session, and loading one answered an empty history for it.
-        sid = first_conversation_id(web_sessions)
+        # `autoLoad`: the server picked this chat. A browser that already shows another one (a
+        # reconnect) asks for its own chat again instead of being moved here. A chat that cannot
+        # be shown is passed over for the next one of the list, and after AUTO_LOAD_TRIES of
+        # them for a new one: the client was promised one chat. It is told nothing about the
+        # others, because it asked for none, and one that asked for a chat of its own meanwhile
+        # would take an `error` for the answer to that.
+        rows = web_sessions
+        for _try in range(AUTO_LOAD_TRIES):
+            sid = first_conversation_id(rows)
+            if not sid:
+                break
+            try:
+                seen = manager.live_view.turn_ids(sid)
+                # A chat gone since the list was read is shown empty and not saved here.
+                loaded = session_mgr.load_or_new(sid, user_scope_id=user_scope_id, name="New Chat")
+                await _open_chat_view(websocket, sid, loaded, seen, auto_load=True)
+                break
+            except Exception as e:
+                append_domain_log("webui", f"auto-load of chat {sid} failed: {_why(e)}")
+                rows = [row for row in rows if str(row.get("id") or "") != sid]
+        else:
+            sid = None
         if not sid:
             # Create a new default session for the user if they have none
             new_sess = session_mgr.new(user_scope_id=user_scope_id)
-            session_mgr.save(new_sess)
-            sid = new_sess.id
+            try:
+                session_mgr.save(new_sess)
+            except Exception as e:
+                # Shown all the same: the first message stores it, and says so when it cannot.
+                append_domain_log("webui", f"new chat {new_sess.id} not stored: {_why(e)}")
             # Refresh the list for the client so they see the new session
             web_sessions = await _sidebar_sessions(user_scope_id)
             await websocket.send_json({
                 "type": "session_list",
                 "sessions": session_list_payload(web_sessions)
             })
-
-        try:
-            # Subscribe this connection to the session for scoped updates
-            manager.subscribe_to_session(websocket, sid)
-
-            # A chat gone since the list was read is shown empty and not saved here.
-            loaded = session_mgr.load_or_new(sid, user_scope_id=user_scope_id, name="New Chat")
-
-            # `autoLoad`: the server picked this chat. A browser that already shows another
-            # one (a reconnect) asks for its own chat again instead of being moved here.
-            await websocket.send_json(_live_history_update(loaded, sid, auto_load=True))
-            await _send_live_view(websocket, sid, loaded)
-            artifact_payload = _build_artifact_payload(loaded, sid)
-            if artifact_payload:
-                await websocket.send_json(artifact_payload)
-            await _send_open_question(websocket, sid)
-            # Restore sidebar documents from session on connect (so UI recovers after page refresh)
-            try:
-                _saved_sidebar = (getattr(loaded, "runtime_state", None) or {}).get("sidebar_documents") or []
-                if _saved_sidebar:
-                    _slim_sidebar = [{k: v for k, v in d.items() if k != "data"} for d in _saved_sidebar]
-                    await websocket.send_json({
-                        "type": "sidebar_documents_restored",
-                        "contents": _slim_sidebar,
-                        "sessionId": sid,
-                    })
-            except Exception:
-                pass
-        except Exception as e:
-            log("WebServer", f"Auto-load session failed: {e}")
+            await _open_chat_view(websocket, new_sess.id, new_sess, (), auto_load=True)
 
         # Frames a waiting voice turn read ahead come first, in arrival order (_ReadAhead).
         _rx = _ReadAhead(websocket)
@@ -6738,6 +6970,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                 elif type == "load_session":
                     sid = cmd.get("id")
                     user_scope_id = manager.get_connection_user(websocket)
+                    # Before the load: a turn stored and gone from the record while the chat is
+                    # read is recognised by it (_open_chat_view). Ids only, used for nothing else.
+                    seen = manager.live_view.turn_ids(sid)
                     try:
                         # 1. Load from disk + verify ownership before subscribing (strict, role-aware gate).
                         allowed, loaded = _ws_session_owner_ok(websocket, sid)
@@ -6748,46 +6983,19 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if loaded is None:
                             loaded = session_mgr.load(sid)
 
-                        # Push command to the runner to switch session, with the
-                        # connection's scope: a loop that serves one person tells by it whose
-                        # chat the command names.
-                        from vaf.core.task_queue import enqueue_system_command
-                        enqueue_system_command(f"LOAD_SESSION:{sid}", user_scope_id=user_scope_id)
-                        
-                        # Helper to clean historical messages (same logic as run.py)
-                        
-                        # 3. Send history to Frontend
-                        # Serialize messages for JSON (include tool metadata so UI shows tool names, not "Unknown Tool")
-                        # Then the live record of the chat, right behind it: what the running
-                        # turn and its workers did while this connection was not subscribed.
-                        _history_frame = _live_history_update(loaded, sid)
-                        # Subscribe this connection to the session for scoped updates: once its
-                        # history is built, so a load that fails and is answered nothing leaves
-                        # the connection where the client believes it is. No await in between:
-                        # an event of this chat reaches the connection behind its history.
-                        manager.subscribe_to_session(websocket, sid)
+                        # 2. Its history and its live record, and the connection on this chat.
+                        loaded, _history_frame = await _open_chat_view(websocket, sid, loaded, seen)
                         frontend_messages = _history_frame["messages"]
-                        await websocket.send_json(_history_frame)
-                        await _send_live_view(websocket, sid, loaded)
-                        artifact_payload = _build_artifact_payload(loaded, sid)
-                        if artifact_payload:
-                            await websocket.send_json(artifact_payload)
-                        await _send_open_question(websocket, sid)
 
-                        # Restore sidebar documents from session — without base64 data (too large).
-                        # The frontend can re-show attached document names from the saved slim entries.
+                        # 3. Push command to the runner to switch session, with the connection's
+                        # scope: a loop that serves one person tells by it whose chat the
+                        # command names. Behind the chat: a refused load does not move the
+                        # runner, and a command that cannot be queued does not cost the chat.
                         try:
-                            _saved_sidebar = (getattr(loaded, "runtime_state", None) or {}).get("sidebar_documents") or []
-                            if _saved_sidebar:
-                                # Strip data field to keep the WS response small
-                                _slim_sidebar = [{k: v for k, v in d.items() if k != "data"} for d in _saved_sidebar]
-                                await websocket.send_json({
-                                    "type": "sidebar_documents_restored",
-                                    "contents": _slim_sidebar,
-                                    "sessionId": sid,
-                                })
-                        except Exception:
-                            pass
+                            from vaf.core.task_queue import enqueue_system_command
+                            enqueue_system_command(f"LOAD_SESSION:{sid}", user_scope_id=user_scope_id)
+                        except Exception as e:
+                            append_domain_log("webui", f"LOAD_SESSION:{sid} not queued: {_why(e)}")
 
                         # 4. Send initial estimated stats (so UI is not empty)
                         try:
@@ -6843,9 +7051,20 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             print(f"[WebServer] context_status on load error: {e}")
 
                     except Exception as e:
-                        import traceback
-                        traceback.print_exc()
-                        print(f"Load error: {e}")
+                        # Only past the gate: for an administrator, or for the account that was
+                        # just recognised as the owner. Everybody else got `access_denied`,
+                        # which says neither whether the chat exists nor whether it is intact.
+                        # The reason goes to the log alone, it can hold a path.
+                        append_domain_log("webui", f"load_session {sid} failed: {_why(e)}")
+                        if isinstance(e, _NoLongerAllowed):
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
+                        elif isinstance(e, FileNotFoundError) and not _chat_file_exists(sid):
+                            await websocket.send_json(error_frame(
+                                "not_found", "This chat does not exist any more.", command=type))
+                        else:
+                            await websocket.send_json(error_frame(
+                                "failed", "This chat's file is there, but VAF cannot read it. "
+                                          "VAF's log names the reason.", command=type))
 
                 elif type == "delete_session":
                     sid = cmd.get("id")

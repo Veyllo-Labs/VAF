@@ -74,6 +74,32 @@ def test_queued_and_inflight_count_and_done_clears(legacy: bool) -> None:
 
 
 @pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "weighted_fair"])
+def test_named_turns_do_not_count(legacy: bool) -> None:
+    """`besides`: a view that already shows a stored turn asks whether anything ELSE runs or
+    waits. A running turn, a waiting one and a claim (named "") are each left out by name, and
+    only by name. MUTATIONS: ignore `besides` - red; let it hide the other waiting turn - red;
+    leave a claim out without being named - red."""
+    tq = _fresh_queue(legacy)
+    md = {"task_class": "interactive"}
+    first = tq.add("session-x", "x1", source="web", metadata=md)
+    assert tq.is_busy_for_session("session-x", besides={first.turn_id}) is False, "waiting"
+    assert tq.is_busy_for_session("session-x", besides={"another-turn", ""}) is True
+
+    assert tq.get(timeout=0.01, worker_id="w1") is first
+    assert tq.is_busy_for_session("session-x", besides={first.turn_id}) is False, "running"
+    assert tq.is_busy_for_session("session-x", besides={"another-turn", ""}) is True
+
+    second = tq.add("session-x", "x2", source="web", metadata=md)
+    assert tq.is_busy_for_session("session-x", besides={first.turn_id}) is True, "one more waits"
+    assert tq.is_busy_for_session("session-x", besides={second.turn_id}) is True, "one runs"
+    assert tq.is_busy_for_session("session-x", besides={first.turn_id, second.turn_id}) is False
+
+    assert tq.try_claim_session("session-y") is True
+    assert tq.is_busy_for_session("session-y", besides={first.turn_id}) is True, "a claim"
+    assert tq.is_busy_for_session("session-y", besides={""}) is False
+
+
+@pytest.mark.parametrize("legacy", [True, False], ids=["legacy", "weighted_fair"])
 def test_a_drain_claim_counts_as_busy(legacy: bool) -> None:
     """try_claim_session() has no task object in any heap or worker slot.
 
@@ -134,15 +160,16 @@ def test_web_server_history_update_consumes_the_primitive() -> None:
     )
     # Every history_update built from the stored transcript takes its activity from that
     # helper: the forget repaint directly, load_session and the connect-time auto-load through
-    # _live_history_update, which also hands the queue's answer to the live record.
+    # the one function that opens a chat and its _live_history_update, which also names the
+    # turns that are over for the transcript it sends.
     assert src.count("**_session_activity(") == 1, "the forget repaint"
     live = src[src.index("def _live_history_update("):src.index("async def _send_live_view(")]
-    assert "activity = _session_activity(sid)" in live and "**activity" in live, (
+    assert "activity = _session_activity(sid, over)" in live and "**activity" in live, (
         "the load/auto-load history_update no longer takes isActive from _session_activity"
     )
     assert '"isActive":' not in live, "the load/auto-load builder computes isActive by hand"
-    assert src.count("_live_history_update(loaded, sid)") == 1, "load_session"
-    assert src.count("_live_history_update(loaded, sid, auto_load=True)") == 1, "the auto-load"
+    assert src.count("_live_history_update(") == 2, "its def and _open_chat_view"
+    assert src.count("await _open_chat_view(websocket, ") == 3, "load_session and the connect"
     assert not re.search(
         r"latest_state\.get\(\"status\"\)\s*!=\s*\"idle\"", src
     ), (

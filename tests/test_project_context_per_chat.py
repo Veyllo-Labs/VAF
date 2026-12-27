@@ -74,7 +74,7 @@ def test_the_runner_starts_as_a_runner_lane():
     import inspect
     import vaf.core.headless_runner as hr
     src = inspect.getsource(hr)
-    at = src.index('agent = Agent(verbose=False, register_signals=False, run_kind="chat")')
+    at = src.index('agent = (make_agent or Agent)(verbose=False, register_signals=False, run_kind="chat")')
     first = src[at:at + 600]
     assert first.index('agent._current_chat_source = "web"') < first.index("agent.init_chat()")
 

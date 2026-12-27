@@ -286,6 +286,28 @@ def test_a_command_gets_the_run_but_not_its_provider(iso):  # noqa: F811
     assert "VAF_PROVIDER" not in env and "VAF_MODEL_OVERRIDE" not in env
 
 
+@pytest.mark.parametrize("declared, passed_on", [
+    (None, {}),
+    (BackgroundRun("automation"), {"VAF_BACKGROUND_RUN": "automation"}),
+    (BackgroundRun("thinking", "runS0002"),
+     {"VAF_BACKGROUND_RUN": "thinking", "VAF_BACKGROUND_RUN_ID": "runS0002"}),
+])
+def test_a_command_gets_nothing_of_an_inherited_run(iso, monkeypatch, declared,  # noqa: F811
+                                                    passed_on):
+    """In a sub-agent of a thinking run, whose own environment names that run: a context that
+    declares another run, or none, decides alone. MUTATIONS: keep either inherited name in
+    `processes.agent_env` - red."""
+    monkeypatch.setenv("VAF_BACKGROUND_RUN", "thinking")
+    monkeypatch.setenv("VAF_BACKGROUND_RUN_ID", "runS0001")
+
+    def _call():
+        set_current_background_run(declared)
+        return agent_env()
+
+    env = contextvars.copy_context().run(_call)
+    assert {k: v for k, v in env.items() if k.startswith("VAF_BACKGROUND_RUN")} == passed_on
+
+
 def test_no_code_asks_the_process_whether_it_is_an_automation():
     """MUTATION: read or set the variable anywhere in vaf/ - red."""
     root = Path(agent_mod.__file__).resolve().parents[1]

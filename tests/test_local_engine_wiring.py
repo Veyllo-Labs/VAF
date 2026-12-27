@@ -318,7 +318,7 @@ def test_every_stop_releases_vllm(monkeypatch, tmp_path, values):
     assert stops == [], "a plain stop leaves a vLLM another process started"
     mgr.stop_server(force_external=True)
     assert stops == ["vllm"]
-    mgr._vllm_started = True
+    mgr._vllm_pid = 999
     mgr.stop_server()
     assert stops == ["vllm", "vllm"], "what this manager started, it stops"
     monkeypatch.setattr(backend.ServerManager, "stop_server", lambda self, force_external=False: None)
@@ -326,6 +326,85 @@ def test_every_stop_releases_vllm(monkeypatch, tmp_path, values):
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(tmp_path) if p == "~" else p)
     assert backend.stop_local_server() == ""
     assert stops == ["vllm", "vllm", "vllm"]
+
+
+def test_a_manager_owns_only_the_vllm_it_started(monkeypatch, tmp_path, values):
+    """It is known by its pid: an engine switch or another process may have stopped it, and the
+    one that runs then is somebody else's, which neither this manager's plain stop nor the end
+    of its program touches. A stop that failed leaves it owned. MUTATIONS: remember only that a
+    vLLM was started; forget it after a failed stop - red."""
+    running, refusal, stops = {"pid": None}, {"text": "it hangs"}, []
+
+    def _stop(wait=15.0):
+        stops.append(running["pid"])
+        if not refusal["text"]:
+            running["pid"] = None
+        return refusal["text"]
+
+    def _start(repo, n_ctx, port=8080):
+        running["pid"] = 999
+        return True
+
+    values["local_engine"] = "vllm"
+    monkeypatch.setattr(vs, "is_installed", lambda: True)
+    monkeypatch.setattr(vs, "remembered_failure", lambda *a, **k: None)
+    monkeypatch.setattr(vs, "health_status", lambda port=8080: None)
+    monkeypatch.setattr(vs, "running_pid", lambda: running["pid"])
+    monkeypatch.setattr(vs, "start", _start)
+    monkeypatch.setattr(vs, "stop", _stop)
+    mgr = _manager(tmp_path)
+    monkeypatch.setattr(mgr, "hand_over_from_llama", lambda port: "")
+    assert mgr.started_a_server() is False
+    assert mgr.start_server("") is True
+    assert mgr.started_a_server() is True
+
+    mgr.stop_server()
+    assert stops == [999] and mgr.started_a_server() is True, "it still runs"
+    for now in (1000, None):
+        running["pid"] = now
+        assert mgr.started_a_server() is False
+        mgr.stop_server()
+        assert stops == [999], "another process's vLLM"
+    assert mgr.start_server("") is True
+    refusal["text"] = ""
+    mgr.stop_server()
+    assert stops == [999, 999] and mgr.started_a_server() is False
+
+
+def _answers(*statuses):
+    """`requests.get` that gives these answers to /health in turn, the last one for good."""
+    left = list(statuses)
+
+    def get(url, timeout=None):
+        status = left.pop(0) if len(left) > 1 else left[0]
+        if status is None:
+            raise requests.ConnectionError("no answer")
+        return _Resp(status, {"total_slots": 1})
+    return get
+
+
+@pytest.mark.parametrize("statuses", [(200,), (503, 200), (None, 200), (None, 503, 200)])
+def test_a_manager_that_reuses_its_own_server_stays_its_owner(monkeypatch, tmp_path, values,
+                                                              statuses):
+    """A chat that lost its connection starts the server again through the same manager, which
+    finds its own child running (ready, or still loading, by the port or by the pid file). Nobody
+    else holds that process, so without its handle it would outlive the program. A child that
+    ended while another server answers is let go. MUTATION: clear `process` on any of the four
+    reuse paths of `_start_server_locked` - red for its row."""
+    _argv, mgr, model = _llama_launch(monkeypatch, tmp_path, values, _ABSENT)
+    child = mgr.process
+    monkeypatch.setattr(backend, "_loaded_model_matches", lambda *a, **k: True)
+    monkeypatch.setattr(mgr, "_is_process_running", lambda pid: True)
+    monkeypatch.setattr(mgr, "_running_vision_state", lambda: "")
+
+    monkeypatch.setattr(backend.requests, "get", _answers(*statuses))
+    assert mgr.start_server(model) is True
+    assert mgr.process is child and mgr.started_a_server() is True
+
+    monkeypatch.setattr(_Proc, "poll", lambda self: 0)
+    monkeypatch.setattr(backend.requests, "get", _answers(*statuses))
+    assert mgr.start_server(model) is True
+    assert mgr.process is None and mgr.started_a_server() is False
 
 
 def test_ensure_model_present_follows_the_engine(monkeypatch, tmp_path, values):

@@ -33,6 +33,7 @@ reentrant (ensure_local_model -> start_server on one thread).
 import ast
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -267,7 +268,7 @@ def test_the_pid_path_waits_for_a_loading_server_instead_of_killing_it(tmp_path,
     mgr = backend.ServerManager.__new__(backend.ServerManager)
     mgr.pid_file = str(tmp_path / "server.pid")
     Path(mgr.pid_file).write_text("4242", encoding="utf-8")
-    mgr.process = object()
+    mgr.process = SimpleNamespace(poll=lambda: None)
 
     monkeypatch.setattr(backend.ServerManager, "_is_process_running", lambda self, pid: True)
     monkeypatch.setattr(backend.ServerManager, "ensure_server_exists", lambda self, port=8080: True)

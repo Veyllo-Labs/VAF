@@ -1033,7 +1033,7 @@ def test_a_server_that_did_not_stop_is_stopped_on_the_retry(linux_install, monke
     Windows the live server kept its folder locked for good. MUTATION: drop
     _keep_tracking and the retry goes red."""
     m, payload = linux_install
-    m.process, m._log_file, m._vllm_started = None, None, False
+    m.process, m._log_file, m._vllm_pid = None, None, None
     Path(m.bin_dir).mkdir(parents=True); _stub_server(m.server_path, 10021)
     Path(m.pid_file).write_text("4242", encoding="utf-8")
     Path(m._vision_state_file).write_text("/models/proj.gguf", encoding="utf-8")

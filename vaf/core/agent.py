@@ -6514,7 +6514,7 @@ class Agent:
             try:
                 response = requests.get("http://127.0.0.1:8080/health", timeout=1)
                 if response.status_code in (200, 503):
-                    self.server = ServerManager(skip_cleanup=True)
+                    self.server = self._manager_of_a_running_server()
                     self.use_server = True
                     UI.event("System", "Reusing existing HTTP backend on :8080.", style="dim")
                     return
@@ -6529,7 +6529,7 @@ class Agent:
                 try:
                     r = requests.get("http://127.0.0.1:8080/health", timeout=2)
                     if r.status_code in (200, 503):
-                        self.server = ServerManager(skip_cleanup=True)
+                        self.server = self._manager_of_a_running_server()
                         self.use_server = True
                         UI.event("System", "Reusing existing HTTP backend on :8080 (waited).", style="dim")
                         return
@@ -6703,6 +6703,12 @@ class Agent:
             self.llm = None
             UI.event("Backend", inference_profile.refuse("the local model"), style="warning")
 
+    def _manager_of_a_running_server(self) -> "ServerManager":
+        """The manager for a load that finds the local server already running: this agent's own
+        when that manager started a server that still runs (a load repeated after a Ctrl+C), so
+        the end of the program still stops it, else a new one, which owns nothing."""
+        return self.server if _started_a_server(self) else ServerManager(skip_cleanup=True)
+
     def _load_vllm_engine(self, skip_download_check: bool = False) -> None:
         """load_model under local_engine = vllm: the model is downloaded (unless the caller
         skips that), the ONE server started or reused through start_server, which hands the
@@ -6711,7 +6717,7 @@ class Agent:
         from vaf.core.narration import Narration as UI
         n_ctx = max(self.config.get("n_ctx", 32768), 32768)
         self._apply_local_model_identity()
-        self.server = ServerManager(skip_cleanup=True)
+        self.server = self._manager_of_a_running_server()
         model_dir = "" if skip_download_check else self.server.ensure_model_present()
         started = self.server.start_server(model_dir, n_gpu_layers=self.config.get("gpu_layers", 99),
                                            n_ctx=n_ctx)

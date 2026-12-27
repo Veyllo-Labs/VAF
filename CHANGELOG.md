@@ -926,6 +926,9 @@ For applications built on VAF's library:
 - A program built on VAF's library prints nothing of VAF's when it ends; it listed the command
   lines of other running programs, with their paths. If its agents use an API provider, it also
   leaves the local model server alone, which it could stop while the model was loading.
+- The local model server ends with the program that started it also after a chat had to connect to it
+  again, or when loading the model was interrupted and repeated. It went on running and kept its
+  memory.
 - The terminal app no longer ends with an error report when a text reaches the input box just as it
   closes, such as something you said into the microphone.
 - On Windows a part of `PYTHONPATH` that is a single blank no longer leaves an entry for the folder

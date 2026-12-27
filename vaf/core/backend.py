@@ -671,9 +671,11 @@ class ServerManager:
         # Attention). Skips the doomed first attempt on later restarts (idle unload /
         # config change) so each reload does not re-pay a full model load + crash.
         self._kv_vquant_unsupported = False
-        # This manager spawned the managed vLLM: a plain stop_server() stops it, as it stops
-        # a llama-server this manager spawned.
-        self._vllm_started = False
+        # The managed vLLM this manager spawned, by its pid: a plain stop_server() stops it, as
+        # it stops a llama-server this manager spawned. The pid and not a yes or no, because an
+        # engine switch or another process may have stopped it, and the one running then is
+        # somebody else's (_owns_vllm).
+        self._vllm_pid = None
         
         # PID file for tracking server process (survives crashes)
         self.pid_file = os.path.join(os.path.expanduser("~"), ".vaf", "server.pid")
@@ -1563,7 +1565,7 @@ class ServerManager:
                                  % (port, "without" if _wanted_mmproj else "with"),
                                  style="dim")
                     else:
-                        self.process = None  # Reuse existing external process
+                        self._keep_only_a_live_child()
                         UI.event("Server", f"Reusing existing server on :{port}...", style="dim")
                         return True
                 UI.event("Server",
@@ -1586,7 +1588,7 @@ class ServerManager:
                         response = requests.get(f"http://127.0.0.1:{port}/health", timeout=1)
                         if response.status_code == 200:
                             if _loaded_model_matches(model_path, port):
-                                self.process = None
+                                self._keep_only_a_live_child()
                                 UI.event("Server", f"Reusing existing server on :{port}...", style="dim")
                                 return True
                             break  # loaded, but the wrong model -> restart below
@@ -1610,7 +1612,7 @@ class ServerManager:
                         response = requests.get(f"http://127.0.0.1:{port}/health", timeout=1)
                         if response.status_code == 200 and _loaded_model_matches(model_path, port):
                             # Server läuft bereits, verwende ihn
-                            self.process = None  # Wir verwalten diesen Prozess nicht direkt
+                            self._keep_only_a_live_child()
                             UI.event("Server", f"Reusing existing server on :{port}...", style="dim")
                             return True
                         if response.status_code == 503:
@@ -1632,7 +1634,7 @@ class ServerManager:
                                     _r = requests.get(f"http://127.0.0.1:{port}/health", timeout=1)
                                     if _r.status_code == 200:
                                         if _loaded_model_matches(model_path, port):
-                                            self.process = None
+                                            self._keep_only_a_live_child()
                                             UI.event("Server",
                                                      f"Reusing existing server on :{port}...",
                                                      style="dim")
@@ -2257,7 +2259,7 @@ class ServerManager:
 
         started = vllm_server.start(repo, n_ctx, port=port)
         if started:
-            self._vllm_started = True
+            self._vllm_pid = vllm_server.running_pid()
         return started
 
     def _stop_llama(self, force_external=False):
@@ -2269,8 +2271,24 @@ class ServerManager:
         interrupted while it loaded its model: `start_server` had not answered yet, but the
         process is its child. A server it only reuses is not its own, and one that died, or that
         a failed start already ended, no longer runs."""
-        return bool(self._vllm_started
-                    or (self.process is not None and self.process.poll() is None))
+        return (self.process is not None and self.process.poll() is None) or self._owns_vllm()
+
+    def _owns_vllm(self) -> bool:
+        """Whether the managed vLLM that runs now is the one this manager started."""
+        started = getattr(self, "_vllm_pid", None)
+        if started is None:
+            return False
+        from vaf.core import vllm_server
+        return vllm_server.running_pid() == started
+
+    def _keep_only_a_live_child(self) -> None:
+        """A start found the server it wants already running and reuses it. When this manager
+        started that server itself (a chat that reconnects, a retry after an interrupted load),
+        it stays its owner: without the handle nobody would stop it at the end of the program. A
+        child that ended is let go. The living child is the server that answers: a second one
+        dies when it binds the port, and a model swap by another manager ends the first."""
+        if self.process is not None and self.process.poll() is not None:
+            self.process = None
 
     def stop_server(self, force_external=False, include_vllm=True):
         """Stop the local model server. ``force_external`` also stops a server another
@@ -2357,10 +2375,10 @@ class ServerManager:
         # Always remove PID file on clean stop
         self._remove_pid()
 
-        if include_vllm and (force_external or getattr(self, "_vllm_started", False)):
+        if include_vllm and (force_external or self._owns_vllm()):
             from vaf.core import vllm_server
-            if vllm_server.running_pid() is not None:
-                reason = vllm_server.stop()
-                if reason:
-                    UI.event("Server", reason, style="yellow")
-            self._vllm_started = False
+            reason = vllm_server.stop() if vllm_server.running_pid() is not None else ""
+            if reason:
+                UI.event("Server", reason, style="yellow")
+            else:
+                self._vllm_pid = None

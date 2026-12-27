@@ -70,7 +70,9 @@ Only a process with an agent that uses the local model server (`use_server`), or
 `ServerManager` started one that still runs (`started_a_server`), checks and stops. The second half
 covers a start that was interrupted while the model was loading: `use_server` is set when the start
 succeeded, the process is there from its first second. Such a server is stopped by the manager that
-started it and by nothing else.
+started it and by nothing else. A manager that finds its own server running and reuses it (a chat
+that reconnects, a load repeated after an interrupt) stays its owner. The managed vLLM is owned by
+its pid, so a vLLM that somebody else started after an engine switch is not taken for its own.
 
 A process with neither, such as one whose agents all use an API provider, ends at once and leaves
 `server.pid` and the process it names alone. Where the server was used, making a new

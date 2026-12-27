@@ -200,14 +200,33 @@ def test_a_manager_that_cannot_say_does_not_stop_the_end_of_the_others(ending):
     assert ending.stopped == ["new", "started", "used"]
 
 
-@pytest.mark.parametrize("ends_by_itself", [False, True])
+def test_a_repeated_vllm_load_keeps_the_manager_that_started_it(ending, monkeypatch):
+    """MUTATION: make a new manager in `_load_vllm_engine` whatever this agent holds - red."""
+    starts = []
+    for started in (True, False):
+        server = _server(ending, "vllm", started=started)
+        server.ensure_model_present = lambda: "/model"
+        server.start_server = lambda *a, **k: starts.append(a) or True
+        agent = ending.agent(server)
+        monkeypatch.setattr(agent, "_apply_local_model_identity", lambda: None)
+        monkeypatch.setattr(agent_module, "ServerManager", lambda **k: SimpleNamespace(
+            ensure_model_present=server.ensure_model_present, start_server=server.start_server))
+        agent._load_vllm_engine()
+        assert (agent.server is server) is started
+    assert len(starts) == 2
+
+
+@pytest.mark.parametrize("ends_by_itself, answers_again", [
+    (False, None), (True, None), (False, 0), (False, 1)])
 def test_an_interrupted_model_load_leaves_no_server_behind(ending, monkeypatch, tmp_path,
-                                                           ends_by_itself):
+                                                           ends_by_itself, answers_again):
     """The real `load_model`, stopped by a Ctrl+C while the server it started maps the model: the
     agent never says `use_server`, and the process it started is alive. The end of the program
     stops that process. The server is a stand-in process of the test (Python, asleep). One that
-    died by itself, a start that failed, is nothing to stop. MUTATION: filter by `use_server`
-    alone in `_exit_cleanup` - red."""
+    died by itself, a start that failed, is nothing to stop. With `answers_again` the load is
+    repeated and finds the server ready, at once or after that many looks: it stays the server of
+    the manager that started it. MUTATIONS: filter by `use_server` alone in `_exit_cleanup`; make
+    a new manager on either reuse of a running server in `load_model` - red."""
     from vaf.core import backend, inference_profile
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path))
@@ -241,6 +260,23 @@ def test_an_interrupted_model_load_leaves_no_server_behind(ending, monkeypatch, 
             with pytest.raises(KeyboardInterrupt):
                 agent.load_model()
         assert agent.use_server is False and agent.server.process is children[0]
+
+        if answers_again is not None:
+            looks = [None] * answers_again
+
+            def _ready(*a, **k):
+                if looks:
+                    looks.pop()
+                    raise OSError("refused")
+                return SimpleNamespace(status_code=200)
+            monkeypatch.setattr(agent_module.requests, "get", _ready)
+            with monkeypatch.context() as repeated:
+                repeated.setattr(agent_module.time, "sleep", only_on_thread(lambda s: None))
+                agent.load_model()
+            assert agent.use_server is True and len(children) == 1
+            ending.end()
+            assert children[0].poll() is not None, "the server this program started runs on"
+            return
 
         def _no_new_manager():
             raise AssertionError("a manager was made for a server that was never used")

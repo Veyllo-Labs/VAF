@@ -79,12 +79,17 @@ def agent_env(secret_env: Optional[Dict[str, str]] = None, **extra: str) -> Dict
     the mark.
 
     The run (``BackgroundRun.declaration_env``) is declared in the caller's context, which a
-    process cannot inherit. Without it a program built on VAF that an automation starts, and
+    process cannot inherit, and it is the whole answer: what this process inherited of an
+    earlier run (a sub-agent carries its run in its environment) is left out, so a context that
+    declares no run starts a command of no run, and one without an id passes on nobody's.
+    Without the declaration a program built on VAF that an automation starts, and
     that names no ``run_kind``, would take itself for a person's: its agent would ask, and its
     prompt would count as the user's answer to a question that is still open."""
     from vaf.core.subagent_ipc import get_current_background_run
     run = get_current_background_run()
-    return {**os.environ, "PYTHONIOENCODING": "utf-8", **extra, **(secret_env or {}),
+    inherited = {k: v for k, v in os.environ.items()
+                 if k not in ("VAF_BACKGROUND_RUN", "VAF_BACKGROUND_RUN_ID")}
+    return {**inherited, "PYTHONIOENCODING": "utf-8", **extra, **(secret_env or {}),
             **(run.declaration_env() if run is not None else {}), AGENT_COMMAND_ENV: "1"}
 
 

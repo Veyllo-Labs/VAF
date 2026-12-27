@@ -2526,6 +2526,10 @@ class WeatherTool(BaseTool):
         return f"It is sunny in {city}."
 ```
 
+Import `BaseTool` from `vaf`, wherever your tool lives. Only a tool that ships inside VAF
+(`vaf/tools/`) imports it from `vaf.tools.base`, as the README there shows: the engine may
+not import the facade that is built on it.
+
 Results are capped by the dispatch funnel (`max_result_chars`, 2000 by default)
 before they reach the model. The cut leaves out the MIDDLE: the start and the end
 both survive, because the end is where an exit code or a build error sits. A tool
@@ -5215,15 +5219,9 @@ conversations"): an account's conversations under the facade's owner rule; rooms
 from `vaf.joined_rooms` / `vaf.invited_rooms` / `vaf.unread_counts`.
 `vaf.core.subagent_ipc.get_current_session_id` stays internal too: read
 `Agent.session_id`, or the `session_id` an event carries.
-`vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
-`vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.UI_EVENT_TYPES`,
-`vaf.announce_file`, `vaf.announce_document`, `vaf.announce_change`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
-`vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`, `vaf.ScriptedBackend`,
-`vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
-`vaf.stored_turn_copy`, `vaf.returned_turn_copy`, `vaf.model_text`, `vaf.list_sessions`,
-`vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id`,
-`vaf.get_current_turn_id`, `vaf.work_folder` and `vaf.current_work_folder` are the deliberate exceptions: they live in `vaf.core` but are
-re-exported on the façade, and the façade names are the ones to import.
+Every name of `vaf.__all__` that lives in `vaf.core` (for example `vaf.ToolCaller`,
+`vaf.AgentEvent`, `vaf.read_workbook`) is a deliberate exception: import it from `vaf`, not
+from `vaf.core`.
 VAF's own product (the web server, its routes, the CLI, the terminal app, the tray and the
 examples) follows the same rule: it imports every public name from `vaf` and never through
 its internal module, and `tests/test_facade_import_ratchet.py` fails when it does. The

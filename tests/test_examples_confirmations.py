@@ -48,4 +48,9 @@ def test_a_stale_answer_is_ignored_and_the_question_then_cancelled(output):
 def test_nobody_to_ask_is_refused_and_nothing_is_shown(output):
     assert "3. nobody to ask: [ERROR] Tool 'empty_trash' requires confirmation" in output
     assert "to ask a person instead: agent.set_confirmation_responder(" in output
+    # The pointer fits a terminal: two lines. MUTATION: print it on one again - red.
+    lines = output.splitlines()
+    at = next(i for i, line in enumerate(lines) if "to ask a person instead" in line)
+    assert "vaf.wait_for_confirmation" in lines[at + 1]
+    assert all(len(line) <= 80 for line in lines[at:at + 2])
     assert "questions the UI was shown in all: 2" in output

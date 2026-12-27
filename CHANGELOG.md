@@ -839,8 +839,7 @@ For applications built on VAF's library:
   only letters or only digits ("Passwort ist letmein") is not recognised this way. The
   memory-snippets message no longer carries your message text.
 - A password or key passed to a tool is now hidden as `[redacted]` also when the model runs
-  several tools in one step: the tool card, the event stream and the logs showed the
-  arguments of those wrapped calls in clear.
+  several tools in one step: the tool card and the logs showed it in clear.
 - A tool confirmation of an automation run no longer pops up in the browsers of every
   signed-in account; a run nobody can answer (automation, background thinking, another
   agent's request) now shows no dialog in any browser and is refused at once. With

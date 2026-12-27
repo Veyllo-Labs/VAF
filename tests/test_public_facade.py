@@ -869,7 +869,6 @@ def test_session_resume_loads_and_checks_ownership(monkeypatch, tmp_path):
     import pytest
 
     import vaf.framework as fw
-    import vaf.core.session as session_mod
 
     factory = _patched_session_manager(monkeypatch, tmp_path)
 
@@ -1014,8 +1013,13 @@ def test_the_type_checking_block_binds_every_public_name():
                 bound[local] = (module, alias.name)
 
     runtime = set(vaf.__all__) - {"__version__", "markers"}
-    assert set(bound) - runtime == set(), "the block binds names that are not on the facade"
-    assert runtime - set(bound) == set(), "public names the type checker cannot see"
+    block = "the TYPE_CHECKING block in vaf/__init__.py"
+    extra, missing = sorted(set(bound) - runtime), sorted(runtime - set(bound))
+    assert not extra, (f"{block} binds names that are not in `__all__`: {extra}. Remove their "
+                       "import lines there, or export the names.")
+    assert not missing, (f"{block} lacks public names, so type checkers cannot see them: "
+                         f"{missing}. Add an import line for each there.")
     wrong = [local for local, (module, name) in bound.items()
              if getattr(module, name) is not getattr(vaf, local)]
-    assert not wrong, f"bound to another object than the facade serves: {sorted(wrong)}"
+    assert not wrong, (f"{block} binds these names to another object than the facade serves: "
+                       f"{sorted(wrong)}. Correct their import lines there.")

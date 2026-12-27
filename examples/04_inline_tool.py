@@ -18,8 +18,7 @@ import os
 import sys
 
 import vaf
-from vaf import Agent
-from vaf import BaseTool
+from vaf import Agent, BaseTool
 
 
 class UtcTimeTool(BaseTool):

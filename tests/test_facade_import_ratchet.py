@@ -69,6 +69,10 @@ THE CYCLE HAZARD, pinned below. Resolving the facade loads ``vaf.cli`` itself
 product now imports from ``vaf`` at module top in places (``vaf/cli/tui.py``,
 ``vaf/cli/cmd/run.py``). A fresh interpreter that imports one of those first and then
 resolves every public name proves the loop closes.
+
+A PATCH THAT DOES NOT REACH THE FACADE. ``vaf.CoreAgent`` is bound when ``vaf.framework`` is
+imported, so a test that patches ``vaf.core.agent.Agent`` does not change it; product code
+that builds its agent through ``vaf`` needs ``vaf.framework.CoreAgent`` patched.
 """
 import ast
 import functools
@@ -279,10 +283,11 @@ def _real_resolver():
 
 def _replacement(hit: Hit) -> str:
     if hit.shape == "attribute":
-        return f"from vaf import {hit.facade_name}, then call it directly"
+        return (f"write `from vaf import {hit.facade_name}` and call `{hit.facade_name}(...)` "
+                "without the module prefix")
     if hit.local != hit.facade_name:
-        return f"from vaf import {hit.facade_name} as {hit.local}"
-    return f"from vaf import {hit.facade_name}"
+        return f"write `from vaf import {hit.facade_name} as {hit.local}`"
+    return f"write `from vaf import {hit.facade_name}`"
 
 
 # ---------------------------------------------------------------------------------------
@@ -293,10 +298,24 @@ def test_no_harness_module_imports_a_public_name_through_its_internal_path():
     hits = scan(ROOT, _real_resolver())
     assert not hits, (
         "the product reaches a public name through its internal module:\n  "
-        + "\n  ".join(f"{h.rel}:{h.line}: write `{_replacement(h)}`" for h in hits)
+        + "\n  ".join(f"{h.rel}:{h.line}: {_replacement(h)}" for h in hits)
         + "\nA stranger builds on `vaf`; VAF's own product must stand on the same ground. "
-        "Keep the statement where it is (same function, same try) and change only its source."
+        "Keep the statement where it is (same function, same try) and change only its source. "
+        "If you just exported this name, converting the product files that import it belongs "
+        "to the same change."
     )
+
+
+def test_the_hint_can_be_copied_and_followed():
+    """Only code stands inside the backticks. MUTATION: put the prose back into them - red."""
+    def hint(local, shape):
+        return _replacement(Hit("vaf/api/x.py", 3, "revoke_account", local, shape))
+
+    assert hint("revoke_account", "attribute") == (
+        "write `from vaf import revoke_account` and call `revoke_account(...)` without the "
+        "module prefix")
+    assert hint("revoke_account", "from") == "write `from vaf import revoke_account`"
+    assert hint("_revoke", "from") == "write `from vaf import revoke_account as _revoke`"
 
 
 def _mini_tree(root: Path):

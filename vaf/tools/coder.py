@@ -303,7 +303,7 @@ _MAX_COMPRESSION_LEVELS = 3
 _RECONNECT_WAITS = (3.0, 6.0, 12.0, 24.0)
 # The waits plus the time spent on connects that got no answer: a network that swallows
 # every packet costs the whole connect timeout per try, and the count alone would then be
-# minutes of standing still.
+# minutes of standing still. A retry's connect gets what is left of it (_model_timeout).
 _RECONNECT_BUDGET = 90.0
 # How long a model request may stay silent, in seconds.
 _LLM_READ_TIMEOUT = 300
@@ -782,11 +782,20 @@ def coder_rate_limit_wait(gate, parsed_wait: Optional[float], cap: float) -> flo
 
 def _reconnect_wait(losses: int, spent: float) -> Optional[float]:
     """Seconds to wait before the next try, or None when this outage is given up: ``losses``
-    tries were waited out in a row already, ``spent`` seconds went into it so far."""
+    tries were waited out in a row already, ``spent`` seconds went into it so far. At least a
+    second of the budget must be left for the connect after the wait."""
     if losses >= len(_RECONNECT_WAITS):
         return None
     wait = _RECONNECT_WAITS[losses]
-    return wait if spent + wait <= _RECONNECT_BUDGET else None
+    return wait if spent + wait + 1.0 <= _RECONNECT_BUDGET else None
+
+
+def _model_timeout(connect: float, spent: float) -> tuple:
+    """The (connect, read) timeouts of a request to a provider: the connect is bounded like
+    the SDK lane's, and by what is left of an outage's budget once ``spent`` seconds went
+    into it."""
+    return (min(connect, max(1.0, _RECONNECT_BUDGET - spent)) if spent else connect,
+            _LLM_READ_TIMEOUT)
 
 
 def _wait_unless_stopped(seconds: float, stopped, *, sleep=time.sleep,
@@ -816,29 +825,64 @@ def _stream_lines(response, answer_complete):
         yield b"data: [DONE]"
 
 
-def _model_failure_report(who: str, kind: str, losses: int, local: bool) -> str:
-    """Why the model could not be asked, for a person and for the main agent. ``who`` is the
-    provider's label. The exception is never quoted: its text can carry an address with a
-    key or a proxy's password in it."""
+def _start_upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _model_failure(who: str, kind: str, losses: int, local: bool) -> tuple:
+    """Why the model could not be asked, as (the cause in one short sentence, the rest) for
+    ``_unfinished_outcome``. ``who`` is the provider's label. The exception is never quoted:
+    its text can carry an address with a key or a proxy's password in it."""
     from vaf.core import connection_failure as cf
+    who_first = _start_upper(who)
     if kind == cf.SILENT:
-        return (f"Error: {who[0].upper()}{who[1:]} sent nothing for {_LLM_READ_TIMEOUT} "
-                "seconds, so the request was given up.")
+        return (f"Error: {who_first} sent nothing for {_LLM_READ_TIMEOUT} seconds.",
+                "The request was given up. Try again later.")
     if kind == cf.TLS:
-        return (f"Error: There is no secure connection to {who}: the certificate or the TLS "
-                "settings were refused. Waiting does not cure this; check this computer's "
-                "clock and any proxy or virus scanner in between.")
+        return (f"Error: There is no secure connection to {who}.",
+                "The certificate or the TLS settings were refused. Waiting does not cure this: "
+                "check this computer's clock and any proxy or virus scanner in between.")
     if kind == cf.PROXY:
-        return (f"Error: {who[0].upper()}{who[1:]} could not be reached: the configured proxy "
-                "did not pass the request on. Check the proxy settings.")
+        return (f"Error: {who_first} could not be reached through the proxy.",
+                "The configured proxy did not pass the request on. Check the proxy settings.")
     if kind == cf.ADDRESS:
-        return f"Error: The address set for {who} is not valid, so nothing was sent."
+        return (f"Error: The address set for {who} is not valid.",
+                "Nothing was sent. Check the provider's settings.")
     if local:
-        return ("Error: The local model server (port 8080) cannot be reached. Start it, then "
-                "continue.")
+        return ("Error: The local model is not running.",
+                "VAF starts it with the next chat message. If it does not, restart VAF (in a "
+                "terminal: `vaf restart`). Then continue the job.")
     times = f"{losses + 1} times in a row" if losses else "once"
-    return (f"Error: {who[0].upper()}{who[1:]} could not be reached: the connection failed "
-            f"{times}.")
+    return (f"Error: {who_first} could not be reached: the connection failed {times}.",
+            "This is a problem of the connection, not of the job. Check the internet "
+            "connection and try again later.")
+
+
+def _provider_said(who: str, text: str) -> str:
+    """The provider's own words, quoted on one line, so they never run into a sentence of
+    ours; "" when it said nothing."""
+    text = " ".join(str(text or "").split())
+    return f' {_start_upper(who)} said: "{text}"' if text else ""
+
+
+def _http_refusal(who: str, status: int, said: str, local: bool) -> tuple:
+    """A refused request (any status but 200), as (cause, the rest): what it means for a
+    person and what to do next, then the provider's own words."""
+    who_first, words = _start_upper(who), _provider_said(who, said)
+    if local:
+        return (f"Error: The local model answered with an error (HTTP {status}).",
+                f"Try again. If it happens again, restart VAF (`vaf restart`).{words}")
+    if status == 401:
+        return (f"Error: {who_first} refused the API key (HTTP 401).",
+                f"Check the key under Settings > General > API Keys.{words}")
+    if status == 403:
+        return (f"Error: {who_first} refused access with this API key (HTTP 403).",
+                "Check the key under Settings > General > API Keys, and with the provider what "
+                f"it may use.{words}")
+    if status >= 500:
+        return (f"Error: {who_first} has a problem of its own (HTTP {status}).",
+                f"This is usually temporary. Try again later.{words}")
+    return f"Error: {who_first} refused the request (HTTP {status}).", words.strip()
 
 
 def _coder_deepseek_auto_model(in_workflow: bool, subagent_model: Optional[str]) -> str:
@@ -1038,13 +1082,15 @@ def _run_linter_for_files(files: List[str], history: List[Dict], local_tools: Di
             })
 
 
-def _format_file_links(files: list, base_dir: str) -> str:
-    """Formats files as clickable terminal links."""
+def _format_file_links(files: list, base_dir: str, limit: Optional[int] = None) -> str:
+    """Formats files as clickable terminal links, each named by its path in the project, so
+    two ``index.html`` in different folders can be told apart. With ``limit``, the files past
+    it are only counted."""
     if not files:
         return "- No files created"
     
     lines = []
-    for f in files:
+    for f in files[:limit]:
         full_path = f if os.path.isabs(f) else os.path.join(base_dir, f)
         try:
             size = os.path.getsize(full_path)
@@ -1053,13 +1099,20 @@ def _format_file_links(files: list, base_dir: str) -> str:
             size_str = "?"
         
         link = _get_clickable_path(full_path)
-        filename = os.path.basename(f)
+        try:
+            filename = os.path.relpath(full_path, base_dir)
+        except ValueError:                      # another drive on Windows
+            filename = os.pardir
+        if filename.split(os.sep)[0] == os.pardir:
+            filename = os.path.basename(f)
         
         # Add icon based on file type
         ext = os.path.splitext(filename)[1].lower()
         icon = "🌐" if ext == ".html" else "🐍" if ext == ".py" else "📜" if ext == ".js" else "📄"
         
         lines.append(f"- {icon} {filename} ({size_str}) → {link}")
+    if limit is not None and len(files) > limit:
+        lines.append(f"- ... and {len(files) - limit} more")
     
     return "\n".join(lines)
 
@@ -1339,6 +1392,11 @@ class AgenticLoop:
         self.last_token_count = 0
         self.same_action_count = 0
         self.idle_loop_count = 0 # Track loops without tool calls
+        # The outage running now: lost connections in a row, seconds spent on them, and when
+        # the last request went out. Both counts are 0 again after a whole answer.
+        self.connection_losses = 0
+        self.reconnect_seconds = 0.0
+        self.request_sent_at = 0.0
     
     def record_activity(self):
         """Record agent activity."""
@@ -3034,30 +3092,61 @@ def _plan_status(task_mgr, continuation: str = "") -> str:
     return text
 
 
-def _unfinished_outcome(report: str, files: list, base_dir: str, task_mgr,
+# How many of a run's files its unfinished answer lists, so the open tasks and the call that
+# continues them stay near the top.
+_UNFINISHED_FILES_SHOWN = 10
+
+
+def _file_key(path: str, pathmod=os.path) -> str:
+    """One key for every spelling of a path: ``./a/../b`` is ``b``, and on Windows ``A/B`` is
+    ``a\\b``."""
+    return pathmod.normcase(pathmod.normpath(path))
+
+
+def _existing_files(files, base_dir: str) -> list:
+    """The full paths of ``files`` (relative ones lie in ``base_dir``) that exist, each once."""
+    found: Dict[str, str] = {}
+    for name in files:
+        full = os.path.normpath(os.path.join(base_dir, str(name)))
+        if os.path.isfile(full):
+            found.setdefault(_file_key(full), full)
+    return list(found.values())
+
+
+def _unfinished_outcome(cause: str, detail: str, files: list, base_dir: str, task_mgr,
                         continuation: str = "") -> str:
     """The answer of a run that ended because the model could not be asked any further.
 
-    ``report`` opens it, and it opens with "Error:", which every lane reads as a failed call
-    (``vaf.core.context``). The first line also says that the job is unfinished and how much
-    exists, because a workflow shows only the first 200 characters of a failed step. The bare
-    error alone made the main agent say that nothing had been built while the files lay in
-    the folder. Nothing is committed and no README is written here: the work stays in the
-    folder as the last call left it, and ``continuation`` goes on from there."""
-    written = [f for f in dict.fromkeys(files)
-               if os.path.exists(f if os.path.isabs(f) else os.path.join(base_dir, f))]
+    ``cause`` opens it, one short sentence that begins with "Error:", which every lane reads
+    as a failed call (``vaf.core.context``). That the job is unfinished and how much exists
+    comes right after it, before the explanation (``detail``), because a workflow shows only
+    the first 200 characters of a failed step. The bare error alone made the main agent say
+    that nothing had been built while the files lay in the folder. Nothing is committed and
+    no README is written here: the work stays in the folder as the last call left it, and
+    ``continuation`` goes on from there."""
+    def counted(paths, what="") -> str:
+        return f"1 file{what} was" if len(paths) == 1 else f"{len(paths)} files{what} were"
+
+    written = _existing_files(files, base_dir)
+    listed = "The coder's file tools wrote no file in this run."
     if written:
-        count = "1 file was" if len(written) == 1 else f"{len(written)} files were"
-        said = f"The job is not finished, but {count} written and kept."
+        said = f"The job is not finished, but {counted(written)} written and kept."
         listed = (f"**📄 Files written in this run ({len(written)})**:\n"
-                  f"{_format_file_links(written, base_dir)}")
+                  f"{_format_file_links(written, base_dir, limit=_UNFINISHED_FILES_SHOWN)}")
     else:
+        # A continued plan knows what its earlier runs wrote.
+        earlier = _existing_files(
+            [f for t in (task_mgr.todos if task_mgr else []) for f in t.get("files_created") or []],
+            base_dir)
         said = "The job is not finished."
-        listed = "The coder's file tools wrote no file in this run."
+        if earlier:
+            said = (f"The job is not finished, but {counted(earlier, ' of earlier runs')} kept "
+                    "in the folder.")
     plan = _plan_status(task_mgr, continuation)
     if continuation and continuation not in plan:
         plan += f"\n\n**💡 To continue:**\n`{continuation}`"
-    return f"{report} {said}\n\n**Full Path**: `{base_dir}`\n{listed}{plan}"
+    detail = f"{detail}\n\n" if detail else ""
+    return f"{cause} {said}\n\n{detail}**Full Path**: `{base_dir}`\n{listed}{plan}"
 
 
 def _bounded_instructions(text: str) -> str:
@@ -4205,13 +4294,9 @@ Thumbs.db
             _llm_model = None  # fetched from /v1/models below
             _llm_chat_url = "http://127.0.0.1:8080/v1/chat/completions"
             _llm_models_url = "http://127.0.0.1:8080/v1/models"
-        from vaf.core.provider_registry import provider_label
-        _llm_name = provider_label(_provider) if _is_api_mode else "the local model server"
-        # The connect is bounded like the SDK lane's: a network that swallows packets would
-        # otherwise hold every try for the whole read timeout.
-        _request_timeout = (
-            (float(Config.get("api_timeout_connect", 20.0) or 20.0), _LLM_READ_TIMEOUT)
-            if _is_api_mode else _LLM_READ_TIMEOUT)
+        from vaf.core.provider_registry import provider_label_line
+        _llm_name = provider_label_line(_provider) if _is_api_mode else "the local model"
+        _connect_timeout = float(Config.get("api_timeout_connect", 20.0) or 20.0)
         # The key's request window (vaf/core/rate_limit_gate.py): every POST to
         # _llm_chat_url goes through send_gated, which holds while the window is closed
         # and feeds each answer back. None in local mode and for every provider without
@@ -5962,13 +6047,13 @@ Task {task_idx + 1}: {current_task}
 
         files_created = list(template_files)  # Start with template files
         
-        def _unfinished(report: str) -> str:
+        def _unfinished(cause: str, detail: str) -> str:
             """The answer of a run the provider ended (`_unfinished_outcome`). The files are
             the ones write_file and edit_file recorded, never `_rescue_edited_outcome`: in a
             run that wrote nothing yet, git's untracked files are the person's own and the
             plan store under .vaf."""
             return _unfinished_outcome(
-                report, files_created, base_dir, task_mgr,
+                cause, detail, files_created, base_dir, task_mgr,
                 # A content-only run's folder is temporary and holds no plan to come back to.
                 "" if skip_template else _continuation_call(base_dir, _deploy))
 
@@ -6427,8 +6512,10 @@ Task {task_idx + 1}: {current_task}
         # after the loop puts it first in the outcome (`_stopped_outcome`).
         _loop_stop_report = ""
         while True:
-            loop.increment_loop()
-            tui.increment_loop()
+            # A try after a lost connection is no new loop: a task's loops are limited.
+            if not loop.connection_losses:
+                loop.increment_loop()
+                tui.increment_loop()
             # Phase stepper: the first loop that runs inside a task context is
             # the build phase - one anchor covers every path into it (model
             # plan, auto plan, retry with fresh context).
@@ -7060,7 +7147,8 @@ Task {task_idx + 1}: {current_task}
                             _llm_chat_url,
                             headers=_req_headers,
                             json=_req_body,
-                            timeout=_request_timeout,
+                            timeout=(_model_timeout(_connect_timeout, loop.reconnect_seconds)
+                                     if _is_api_mode else _LLM_READ_TIMEOUT),
                             stream=True
                         ),
                         max_wait=_rate_budget - getattr(loop, "rate_limit_waited", 0.0),
@@ -7076,9 +7164,10 @@ Task {task_idx + 1}: {current_task}
                     except Exception:
                         pass
                     return _unfinished(
-                        f"Error: the provider's request limit stays closed for "
-                        f"{_held.seconds:.0f}s, past the {_rate_budget:.0f}s budget; "
-                        "nothing was sent.")
+                        f"Error: {_start_upper(_llm_name)}'s request limit is reached for another "
+                        f"{_held.seconds:.0f}s.",
+                        f"VAF waits at most {_rate_budget:.0f}s for it, so nothing was sent. This is "
+                        "temporary: try again later.")
                 
                 # What a refusal said, for the panel, the event log and the result: without the
                 # key, which a provider or a proxy may repeat. Read before anything is cut.
@@ -7161,9 +7250,10 @@ Task {task_idx + 1}: {current_task}
                                 except Exception:
                                     pass
                                 return _unfinished(
-                                    f"Error: the provider rejected the request {loop.consecutive_400} times "
-                                    f"and compressing the history did not help, so it was not a context "
-                                    f"problem. Provider said: {error_msg[:400]}")
+                                    f"Error: {_start_upper(_llm_name)} rejected the request "
+                                    f"{loop.consecutive_400} times (HTTP 400).",
+                                    "Compressing the history did not help, so it was not a context "
+                                    f"problem.{_provider_said(_llm_name, error_msg[:400])}")
 
                             tui.set_action(f"Context error (400). Compression Level {loop.consecutive_400}...")
                             append_with_context(f"[WARN] Context limit reached (Level {loop.consecutive_400}). Compressing...")
@@ -7262,8 +7352,9 @@ Task {task_idx + 1}: {current_task}
                     except Exception:
                         pass
                     return _unfinished(
-                        f"Error: the provider rate-limited every request for {_rl_budget:.0f}s. "
-                        f"Provider said: {_rl_text}")
+                        f"Error: {_start_upper(_llm_name)}'s request limit is reached (HTTP 429).",
+                        f"VAF waits at most {_rl_budget:.0f}s for it. This is temporary: try "
+                        f"again later.{_provider_said(_llm_name, _rl_text)}")
 
                 # Reset consecutive 400 counter on success
                 if stream_response.status_code == 200:
@@ -7276,8 +7367,9 @@ Task {task_idx + 1}: {current_task}
                 if stream_response.status_code != 200:
                     error_text = _refusal[:200] or "No error details"
                     append_with_context(f"[ERROR] Server returned {stream_response.status_code}: {error_text}")
-                    return _unfinished(
-                        f"Error: Server {stream_response.status_code} - {error_text}")
+                    return _unfinished(*_http_refusal(
+                        _llm_name, stream_response.status_code, _refusal[:200],
+                        local=not _is_api_mode))
                 
                 # Collect streamed response
                 collected_content = ""
@@ -7564,6 +7656,8 @@ Task {task_idx + 1}: {current_task}
                 
                 # The whole answer arrived: the next lost connection starts a new count. Not at
                 # the 200, which a provider sends before it drops the same long stream again.
+                if loop.connection_losses:
+                    append_with_context(f"[OK] The connection to {_llm_name} is back.")
                 loop.connection_losses, loop.reconnect_seconds = 0, 0.0
 
                 # Close any open <think> block before building the message
@@ -7885,14 +7979,13 @@ Task {task_idx + 1}: {current_task}
                 # message and no tool result of it exists yet. So the same request can go again.
                 from vaf.core.connection_failure import LOST, connection_failure
                 _failure = connection_failure(e)
-                _losses = getattr(loop, "connection_losses", 0)
-                _spent = getattr(loop, "reconnect_seconds", 0.0)
+                _losses, _spent = loop.connection_losses, loop.reconnect_seconds
                 if stream_response is None:
-                    _spent += time.monotonic() - getattr(loop, "request_sent_at", time.monotonic())
+                    _spent += time.monotonic() - loop.request_sent_at
                 try:
                     if lg:
                         lg.event("llm_connection_error" if _failure else "llm_stream_error",
-                                 kind=_failure, mid_stream=stream_response is not None,
+                                 failure=_failure, mid_stream=stream_response is not None,
                                  losses=_losses, error=type(e).__name__,
                                  detail=hide_key(str(e), _llm_api_key)[:600])
                 except Exception:
@@ -7921,18 +8014,20 @@ Task {task_idx + 1}: {current_task}
                     # The idle watchdog counts from the last answer: without this, a drop after
                     # a stream of several minutes ends the run instead of being retried.
                     loop.record_activity()
-                    # A failed try is no loop of the task, whose loops are limited.
-                    loop.loop_count -= 1
                     continue        # a stop during the wait is answered at the loop's start
 
                 if _failure:
-                    _report = _model_failure_report(_llm_name, _failure, _losses,
-                                                    local=not _is_api_mode)
+                    _cause, _detail = _model_failure(_llm_name, _failure, _losses,
+                                                     local=not _is_api_mode)
                 else:
-                    _report = (f"Error: The answer of {_llm_name} could not be processed "
-                               f"({type(e).__name__}: {hide_key(str(e), _llm_api_key)[:200]}).")
-                append_with_context(f"[ERROR] {_report.removeprefix('Error: ')}")
-                return _unfinished(_report)
+                    # Not a word about whose fault it is: a mistake of ours in reading the
+                    # answer lands here too. The event above keeps the exception.
+                    _cause = ("Error: Something went wrong while VAF "
+                              + (f"read the answer of {_llm_name}." if stream_response is not None
+                                 else f"sent its request to {_llm_name}."))
+                    _detail = "Try again. If it happens again, VAF's log says what it was."
+                append_with_context(f"[ERROR] {_cause.removeprefix('Error: ')} {_detail}")
+                return _unfinished(_cause, _detail)
                 
             # ═══════════════════════════════════════════════════════════════
             # PROCESS STREAMED RESPONSE
@@ -11164,7 +11259,7 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
             try:
                 # Stopped while the model could not be reached: asking it for a README would
                 # wait for it once more, and a stop ends the run now.
-                _doc_note = ("" if getattr(loop, "connection_losses", 0)
+                _doc_note = ("" if loop.connection_losses
                              else self._run_document_phase(base_dir, _run_start_sha, tui))
                 if _doc_note and lg:
                     lg.event("document_phase", note=_doc_note)

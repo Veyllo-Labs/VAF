@@ -22,6 +22,7 @@ from urllib3.exceptions import (MaxRetryError, NewConnectionError, ProtocolError
                                 ReadTimeoutError)
 
 import vaf.tools.coder as coder
+from fake_clock import only_on_thread
 from vaf.core import agent_events
 from vaf.core.connection_failure import (ADDRESS, LOST, PROXY, SILENT, TLS,
                                          connection_failure, error_chain)
@@ -29,6 +30,11 @@ from vaf.core.connection_failure import (ADDRESS, LOST, PROXY, SILENT, TLS,
 KEY = "sk-rig-0123456789abcdef"
 URL = "https://api.deepseek.com/v1/chat/completions"
 LOCAL_URL = "http://127.0.0.1:8080/v1/chat/completions"
+
+
+# A provider's own words at full length: longer than every cut, with the key it was sent, a
+# line break and no full stop.
+REFUSAL = f"no for {KEY}\nmaximum context length " + "and so on " * 80
 
 
 class _Stop(BaseException):
@@ -111,8 +117,8 @@ def rig(monkeypatch, tmp_path):
         if isinstance(step, BaseException):
             raise step
         if isinstance(step, int):
-            return SimpleNamespace(status_code=step, text=f"no for {KEY}", headers={},
-                                   json=lambda: {"error": "no"})
+            return SimpleNamespace(status_code=step, text=REFUSAL, headers={},
+                                   json=lambda: {"error": REFUSAL})
         lines, error = step if isinstance(step, tuple) else (step, None)
 
         def _lines():
@@ -145,6 +151,7 @@ def rig(monkeypatch, tmp_path):
     from vaf.core.task_queue import TaskQueue
     monkeypatch.setattr(TaskQueue, "should_stop", lambda self, _sid: rec.stopped)
 
+    rec.debug = tmp_path / "debug"
     rec.project = tmp_path / "proj"
     rec.project.mkdir()
     (rec.project / "index.html").write_text("<p>hi</p>\n", encoding="utf-8")   # edit mode
@@ -161,9 +168,20 @@ def rig(monkeypatch, tmp_path):
                 **kwargs)
         return contextvars.copy_context().run(go)
 
-    rec.run = run
+    def logged(kind):
+        lines = [json.loads(line) for path in rec.debug.rglob("events.jsonl")
+                 for line in path.read_text(encoding="utf-8").splitlines()]
+        return [e for e in lines if e["kind"] == kind]
+
+    rec.run, rec.logged = run, logged
     rec.kinds = lambda kind: [e for e in rec.events if e.get("kind") == kind]
     return rec
+
+
+def _shown_by_a_workflow(out):
+    """What a workflow shows of a failed step."""
+    from vaf.workflows.engine import _step_failure_reason
+    return _step_failure_reason(out)
 
 
 def _roles(request):
@@ -193,6 +211,12 @@ def test_the_wait_is_shown_in_plain_words(rig):
     said = [e["line"] for e in rig.kinds("line") if "was lost" in e["line"]]
     assert len(said) == 1 and "Trying again in 3s" in said[0]
     assert KEY not in json.dumps(rig.events)
+    # The log says what kind it was. MUTATION: pass it as `kind=`, a name the logger's own
+    # parameter has - red (no event at all).
+    (event,) = rig.logged("llm_connection_error")
+    assert (event["failure"], event["error"], event["mid_stream"]) == (
+        LOST, "ConnectionError", False)
+    assert KEY not in json.dumps(event)
 
 
 def test_a_stream_that_breaks_off_leaves_nothing_behind(rig):
@@ -268,11 +292,20 @@ def test_a_drop_after_a_long_stream_is_not_taken_for_an_idle_model(rig, monkeypa
 
 def test_a_failed_try_is_no_loop_of_the_task(rig):
     """A task may take 15 loops before it counts as stuck; an outage must not use them up.
-    MUTATION: drop `loop.loop_count -= 1` - red."""
+    MUTATION: count every pass of the loop - red (the log's loops and the panel's)."""
     with pytest.raises(_Stop):
         rig.run(_refused(), _refused(), PLAN)
     sent = [e["line"] for e in rig.kinds("line") if "Sending LLM request" in e["line"]]
     assert [line.split("(Loop ")[1].split(",")[0] for line in sent] == ["1", "1", "1", "2"]
+    assert [e["loop"] for e in rig.kinds("loop")] == [1, 2]
+
+
+def test_the_connection_is_reported_back_once(rig):
+    """MUTATION: drop the line - red. MUTATION: say it after every answer - red."""
+    with pytest.raises(_Stop):
+        rig.run(PLAN, _refused(), _refused(), READ, WRITE)
+    said = [e["line"] for e in rig.kinds("line") if "is back" in e["line"]]
+    assert len(said) == 1 and said[0].endswith("The connection to DeepSeek is back.")
 
 
 def test_a_drop_after_the_finish_reason_ends_the_answer(rig):
@@ -295,7 +328,6 @@ def test_the_end_names_the_provider_the_files_and_the_open_tasks(rig):
     """MUTATION: return the bare report instead of `_unfinished(...)` - red. MUTATION: quote
     the exception in `_model_failure_report` - red (the key in the address)."""
     from vaf.core.context import tool_result_is_error
-    from vaf.workflows.engine import _step_failure_reason
     out = rig.run(PLAN, WRITE, *[_refused()] * 5)
     assert rig.waits == [3.0, 6.0, 12.0, 24.0]
     assert out.startswith(
@@ -306,9 +338,9 @@ def test_the_end_names_the_provider_the_files_and_the_open_tasks(rig):
     assert "- Write style.css with the colours" in out and "- Write script.js with the menu" in out
     assert "resume=true" in out
     assert "offline" not in out.lower() and KEY not in out and "MaxRetryError" not in out
-    # Every lane still reads it as a failed call, and a workflow's 200 characters say it all.
+    # Every lane still reads it as a failed call.
     assert tool_result_is_error(out) and tool_result_is_error(out, content_carrying=True)
-    assert "1 file was written" in _step_failure_reason(out)
+    assert "1 file was written and kept." in _shown_by_a_workflow(out)
     # A workflow would start the coder again at once on these words (Agent._try_workflow).
     assert "Task Partially Complete" not in out
 
@@ -338,7 +370,8 @@ def test_nothing_written_is_said_too(rig):
 
 def test_a_swallowed_connect_ends_within_the_time_budget(rig, monkeypatch):
     """A network that swallows every packet costs the connect timeout per try.
-    MUTATION: do not count the failed connects (`_spent +=`) - red (four waits)."""
+    MUTATION: do not count the failed connects (`_spent +=`) - red (four waits). MUTATION:
+    give every connect the full 20 seconds - red (101 seconds)."""
     now = [1000.0]
     clock = SimpleNamespace(**{n: getattr(coder.time, n) for n in dir(coder.time)
                                if not n.startswith("_")})
@@ -347,18 +380,29 @@ def test_a_swallowed_connect_ends_within_the_time_budget(rig, monkeypatch):
     post = coder.requests.post
 
     def _slow(url, *a, **k):
-        now[0] += 20.0
+        now[0] += k["timeout"][0]
         return post(url, *a, **k)
     monkeypatch.setattr(coder.requests, "post", _slow)
     out = rig.run(*[requests.exceptions.ConnectTimeout("timed out")] * 9)
     assert rig.waits == [3.0, 6.0, 12.0]
     assert "the connection failed 4 times in a row" in out
+    assert [t[0] for t in rig.timeouts] == [20.0, 20.0, 20.0, 9.0]
+    assert now[0] - 1000.0 + sum(rig.waits) == coder._RECONNECT_BUDGET
+
+
+def test_the_budget_leaves_a_second_for_the_connect():
+    """MUTATION: drop the `+ 1.0` - red (a connect timeout of 0 is an error in urllib3)."""
+    assert coder._reconnect_wait(0, 86.0) == 3.0 and coder._reconnect_wait(0, 86.5) is None
+    assert coder._reconnect_wait(4, 0.0) is None
+    assert coder._model_timeout(20.0, 0.0) == (20.0, 300)
+    assert coder._model_timeout(20.0, 89.0) == (1.0, 300)
+    assert coder._model_timeout(120.0, 0.0) == (120.0, 300)      # the first connect is the setting's
 
 
 @pytest.mark.parametrize("error, said", [
-    (_bad_certificate(), "the certificate or the TLS settings were refused"),
+    (_bad_certificate(), "There is no secure connection to DeepSeek."),
     (requests.exceptions.ProxyError("Tunnel connection failed: 407 user:secret@proxy"),
-     "the configured proxy did not pass the request on"),
+     "DeepSeek could not be reached through the proxy."),
     (requests.exceptions.InvalidURL(f"no host in https://?key={KEY}"),
      "The address set for DeepSeek is not valid"),
     (requests.exceptions.ReadTimeout("read timeout=300"), "sent nothing for 300 seconds"),
@@ -368,18 +412,89 @@ def test_what_waiting_cannot_cure_is_not_tried_again(rig, error, said):
     MUTATION: put 180 back into the silence text - red."""
     out = rig.run(PLAN, WRITE, error)
     assert rig.waits == [] and len(rig.requests) == 3
-    assert out.startswith("Error: ") and said in out
-    assert "1 file was written" in out and "style.css" in out
-    assert KEY not in out and "secret" not in out
+    shown = _shown_by_a_workflow(out)
+    assert out.startswith("Error: ") and said in shown
+    assert "The job is not finished, but 1 file was written and kept." in shown
+    assert "style.css" in out and KEY not in out and "secret" not in out
 
 
-@pytest.mark.parametrize("status", [400, 401, 403, 503])
-def test_an_answer_that_refuses_is_not_tried_again_and_names_the_files(rig, status):
-    """MUTATION: return the bare status text - red."""
+def _ends_like_a_refusal(out, cause, step):
+    """The cause with the provider's name and the kept files come first, then what to do, then
+    the provider's words in quotes, so they run into no sentence of ours."""
+    assert out.startswith(
+        f"Error: {cause} The job is not finished, but 1 file was written and kept.\n")
+    assert "1 file was written and kept." in _shown_by_a_workflow(out)
+    assert step in out and KEY not in out and "style.css" in out and "resume=true" in out
+
+
+@pytest.mark.parametrize("status, cause, step", [
+    (401, "DeepSeek refused the API key (HTTP 401).",
+     "Check the key under Settings > General > API Keys."),
+    (403, "DeepSeek refused access with this API key (HTTP 403).",
+     "Check the key under Settings > General > API Keys"),
+    (404, "DeepSeek refused the request (HTTP 404).", "DeepSeek said:"),
+    (503, "DeepSeek has a problem of its own (HTTP 503).",
+     "This is usually temporary. Try again later."),
+])
+def test_a_refusal_is_not_tried_again_and_says_what_to_do(rig, status, cause, step):
+    """MUTATION: put the provider's words before the kept files - red. MUTATION: leave out the
+    step for 401, 403 or 5xx - red."""
     out = rig.run(PLAN, WRITE, status)
     assert rig.waits == [] and len(rig.requests) == 3
-    assert out.startswith(f"Error: Server {status} - ") and KEY not in out
-    assert "1 file was written" in out and "style.css" in out
+    _ends_like_a_refusal(out, cause, step)
+    assert 'DeepSeek said: "no for [API key] maximum context length and so on' in out
+
+
+def test_a_request_refused_after_every_compression_ends_the_same_way(rig, monkeypatch):
+    """MUTATION: the old one-sentence report in front - red."""
+    monkeypatch.setattr(coder.time, "sleep", only_on_thread(lambda _s: None))
+    out = rig.run(PLAN, WRITE, 400, 400, 400, 400)
+    _ends_like_a_refusal(out, "DeepSeek rejected the request 4 times (HTTP 400).",
+                         "Compressing the history did not help")
+    assert "DeepSeek said: \"{'error': 'no for" in out
+
+
+def test_a_request_limit_past_its_budget_ends_the_same_way(rig, monkeypatch):
+    """MUTATION: call it "the provider" again - red."""
+    monkeypatch.setattr(coder, "coder_rate_limit_wait", lambda *_a: 1000.0)
+    out = rig.run(PLAN, WRITE, 429)
+    _ends_like_a_refusal(out, "DeepSeek's request limit is reached (HTTP 429).",
+                         "This is temporary: try again later. DeepSeek said: \"no for")
+
+
+def test_a_window_that_stays_closed_ends_the_same_way(rig, monkeypatch):
+    """MUTATION: call it "the provider" again - red."""
+    import vaf.core.rate_limit_gate as rl
+    real = rl.send_gated
+
+    def _gated(gate, request_fn, **k):
+        if len(rig.requests) == 2:
+            raise rl.RateLimitHeld(120.0, "DeepSeek")
+        return real(gate, request_fn, **k)
+    monkeypatch.setattr(rl, "send_gated", _gated)
+    out = rig.run(PLAN, WRITE)
+    _ends_like_a_refusal(out, "DeepSeek's request limit is reached for another 120s.",
+                         "This is temporary: try again later.")
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "google", "openrouter", "local"])
+def test_every_ending_fits_the_first_200_characters(provider, tmp_path):
+    """With the longest names VAF has, and with files of earlier runs, whose sentence is the
+    longest. MUTATION: put the detail before the kept files - red."""
+    from vaf.core.provider_registry import provider_label_line
+    local = provider == "local"
+    who = "the local model" if local else provider_label_line(provider)
+    ends = [coder._model_failure(who, kind, 4, local) for kind in (LOST, SILENT, TLS, PROXY, ADDRESS)]
+    ends += [coder._http_refusal(who, status, REFUSAL, local) for status in (401, 403, 404, 500)]
+    (tmp_path / "a.py").write_text("x", encoding="utf-8")
+    plan = SimpleNamespace(failed_tasks=lambda: [], todos=[
+        {"task": "t", "status": "pending", "files_created": ["a.py"]}])
+    for cause, detail in ends:
+        assert cause.startswith("Error: ") and cause.endswith(".")
+        for files, said in ((["a.py"], "1 file was written and kept."),
+                            ([], "1 file of earlier runs was kept in the folder.")):
+            out = coder._unfinished_outcome(cause, detail, files, str(tmp_path), plan)
+            assert said in _shown_by_a_workflow(out), (cause, len(cause))
 
 
 def test_silence_in_the_middle_of_a_stream_is_silence(rig):
@@ -392,10 +507,56 @@ def test_silence_in_the_middle_of_a_stream_is_silence(rig):
 
 
 def test_an_error_of_another_kind_is_not_called_a_connection(rig):
+    """It may be our own fault: nobody is blamed, and the exception stays in the log.
+    MUTATION: quote the exception's class - red."""
     out = rig.run(PLAN, _dropping(_delta(content="x"), error=KeyError(KEY)))
     assert rig.waits == []
-    assert out.startswith("Error: The answer of DeepSeek could not be processed (KeyError")
-    assert KEY not in out
+    assert out.startswith("Error: Something went wrong while VAF read the answer of DeepSeek. "
+                          "The job is not finished.")
+    assert KEY not in out and "KeyError" not in out
+    (event,) = rig.logged("llm_stream_error")
+    assert event["error"] == "KeyError" and event["failure"] == ""
+    assert KEY not in json.dumps(event)
+
+
+# ── 2a. The files of an unfinished run ────────────────────────────────────────────────────
+
+def test_a_continued_job_that_wrote_nothing_names_the_files_of_earlier_runs(rig):
+    """MUTATION: say only that nothing was written - red."""
+    rig.run(PLAN, WRITE, 503)
+    out = rig.run(503, resume=True)
+    assert "1 file of earlier runs was kept in the folder." in _shown_by_a_workflow(out)
+    assert "wrote no file in this run." in out
+
+
+def test_the_file_list_is_short_and_tells_equal_names_apart(tmp_path):
+    """MUTATION: drop the limit - red. MUTATION: name a file by its last part only - red.
+    MUTATION: count the spellings instead of the files - red."""
+    names = ["index.html", "docs/index.html"] + [f"src/part{i}.js" for i in range(12)]
+    for name in names:
+        path = tmp_path.joinpath(*name.split("/"))
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+    spellings = names + ["./index.html", str(tmp_path / "docs" / ".." / "index.html"),
+                         str(tmp_path / "index.html"), "gone.css"]
+    plan = SimpleNamespace(todos=[{"task": "t", "status": "pending"}], failed_tasks=lambda: [])
+    out = coder._unfinished_outcome("Error: x.", "", spellings, str(tmp_path), plan, "CALL")
+    assert "but 14 files were written and kept." in out
+    listed = [line for line in out.splitlines() if " bytes) " in line]
+    assert len(listed) == coder._UNFINISHED_FILES_SHOWN and "- ... and 4 more" in out
+    import os
+    assert " index.html (" in listed[0] and f" {os.path.join('docs', 'index.html')} (" in listed[1]
+    assert out.endswith("`CALL`")
+
+
+def test_one_windows_file_has_one_key():
+    """MUTATION: drop normcase - red. MUTATION: drop normpath - red."""
+    import ntpath
+    import posixpath
+    keys = {coder._file_key(p, ntpath) for p in (
+        r"C:\Site\style.css", "C:/Site/style.css", r"c:\site\.\STYLE.css", r"C:\Site\x\..\style.css")}
+    assert len(keys) == 1
+    assert coder._file_key("/p/A.css", posixpath) != coder._file_key("/p/a.css", posixpath)
 
 
 # ── 3. Stop ───────────────────────────────────────────────────────────────────────────────
@@ -438,8 +599,9 @@ def test_a_local_server_that_is_gone_is_said_at_once(rig, monkeypatch):
     rig.url = LOCAL_URL
     out = rig.run(PLAN, WRITE, _refused("127.0.0.1"))
     assert rig.waits == [] and rig.timeouts[0] == 300
-    assert out.startswith("Error: The local model server (port 8080) cannot be reached.")
-    assert "1 file was written" in out and "offline" not in out.lower()
+    assert out.startswith("Error: The local model is not running. The job is not finished, but")
+    assert "1 file was written" in out and "offline" not in out.lower() and "8080" not in out
+    assert "VAF starts it with the next chat message." in out and "`vaf restart`" in out
 
 
 def test_a_local_stream_that_breaks_off_is_tried_again(rig, monkeypatch):
@@ -447,7 +609,7 @@ def test_a_local_stream_that_breaks_off_is_tried_again(rig, monkeypatch):
     rig.url = LOCAL_URL
     out = rig.run(PLAN, _dropping(_delta(content="Let")), _refused("127.0.0.1"))
     assert rig.waits == [3.0]
-    assert out.startswith("Error: The local model server (port 8080) cannot be reached.")
+    assert out.startswith("Error: The local model is not running.")
 
 
 # ── 5. The kinds ──────────────────────────────────────────────────────────────────────────

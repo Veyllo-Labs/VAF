@@ -493,12 +493,15 @@ For applications built on VAF's library:
 ### Fixed
 
 - The coder survives a dropped connection to the model provider. It waits a few seconds and asks
-  again, up to four times within about 45 seconds, shows that while it waits, and goes on where it
-  was. Before, one failed connection ended the run with "VAF Server offline".
-- When the provider stays unreachable, the coder says so by its name, says that the job is not
-  finished, and lists the files it has written and the open tasks with the call that continues them.
-  It does the same when the provider refuses a request. Before, only the error came back, and the
-  agent could tell you that nothing had been built.
+  again, up to four times, shows that while it waits, and goes on where it was. Before, one failed
+  connection ended the run with "VAF Server offline".
+- The coder gives up connecting to a provider after 20 seconds and then tries again. Before, one
+  try could take five minutes. On a slow connection, raise `api_timeout_connect`.
+- When the provider stays unreachable or refuses a request, the coder names it, says what you can
+  do, and lists the files it has written and the open tasks with the call that continues them.
+  Before, only the error came back, and the agent could tell you that nothing had been built.
+- A refused certificate, a wrong address, a proxy that blocks the request and a provider that stays
+  silent for five minutes are named as what they are. The coder does not try those again.
 - The linter works with current versions of ruff again, uses the project's own ruff settings also
   for a single file or a subfolder, and leaves no cache or class files in the project. A correct
   JavaScript file no longer counts as faulty, which kept the coding agent from finishing a task.

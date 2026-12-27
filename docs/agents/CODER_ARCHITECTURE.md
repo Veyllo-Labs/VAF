@@ -516,14 +516,18 @@ answer crosses instead).
     a refused or reset connect, a stream that broke off (also a TLS one cut off by an EOF), a
     host name that does not resolve, a connect that timed out. The run waits 3, 6, 12 and
     24 seconds (`_RECONNECT_WAITS`) and sends the same request again. History, plan and files
-    are untouched by a failed try, it is no loop of the task, and it counts as activity for
-    the idle watchdog. The count ends with an answer that arrived whole, not with a 200,
+    are untouched by a failed try, it is no loop of the task (neither in the run nor in the
+    panel), and it counts as activity for the idle watchdog. The count ends with an answer that arrived whole, not with a 200,
     because a provider sends the 200 before it drops the same long stream again. The waits
-    plus the time spent on connects without an answer stay within `_RECONNECT_BUDGET` (90 s);
-    in API mode one connect takes at most `api_timeout_connect`. While it waits, the action
-    line reads "No connection to DeepSeek - next try in 6s (2 of 4)", and Stop ends the wait
-    within a quarter of a second (without asking the model for a README, which could not
-    answer).
+    plus the time spent on connects without an answer are bounded by `_RECONNECT_BUDGET`
+    (90 s): in API mode one connect takes at most `api_timeout_connect`, and a retry's at most
+    what is left of the budget (`_model_timeout`). Resolving a name is outside that timeout,
+    and a host with several addresses gets it for each. While it waits, the action
+    line reads "No connection to DeepSeek - next try in 6s (2 of 4)"; the first whole answer
+    after it is announced as "The connection to DeepSeek is back." Stop ends the wait on both
+    paths: an inline run asks for it four times a second and leaves through the common end
+    (without asking the model for a README, which could not answer); a coder in a process of
+    its own is terminated with its process tree.
     *   A connection that breaks off after the model's `finish_reason` ends the answer like
         `[DONE]` (`_stream_lines`): the run has acted on that finish already, and a second
         request would save a cut-off file twice.
@@ -538,13 +542,19 @@ answer crosses instead).
         `finish_reason` and without `[DONE]` cannot be told from one that never sends those
         two, and its answer is taken as it is. Chunked HTTP reports a cut stream as an error.
 *   **When the model cannot be asked any further** (the cases above, and a 429 or a request
-    limit past its budget), the run ends with `_unfinished_outcome()`: a first line with
-    `Error:`, the provider's label, and how many files exist, then the files `write_file` and
-    `edit_file` recorded in this run, the task status and the call that continues the plan.
+    limit past its budget), the run ends with `_unfinished_outcome()`. Its first line is
+    `Error:`, one short cause with the provider's label, and how much exists ("The job is not
+    finished, but 2 files were written and kept."; a continued plan that wrote nothing counts
+    the files of its earlier runs). That order is deliberate: a workflow shows only the first
+    200 characters of a failed step. Then come what to do, the provider's own words in quotes,
+    the files `write_file` and `edit_file` recorded in this run (each once, by its path in the
+    project, at most 10), the task status and the call that continues the plan.
     The opening keeps it a failed call for every lane; the rest keeps the main agent from
     saying that nothing was built. The exception's own text is never quoted for a connection
     failure, because an address in it can carry a key or a proxy's password. `events.jsonl`
-    has `llm_connection_error` with its `kind`.
+    has `llm_connection_error` with the kind as `failure`. Any other exception while asking or
+    reading may be VAF's own mistake: the answer blames nobody and the exception is only in
+    the log (`llm_stream_error`).
 *   **400 (context):** a 400 whose text mentions context/length/tokens triggers the
     compression ladder (3 levels, down to system prompt plus one sentence), capped by
     `_MAX_COMPRESSION_LEVELS`: a 400 that survives the last level was never a context error,

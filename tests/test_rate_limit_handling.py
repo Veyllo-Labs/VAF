@@ -223,7 +223,7 @@ def test_coder_handles_429_with_the_shared_parser():
     # The exact `if` spelling: an `.index("status_code == 429")` alone stayed green
     # when the branch was disabled with a guard in front of the comparison.
     branch_at = src.index("if stream_response.status_code == 429:")
-    generic_at = src.index('f"Error: Server {stream_response.status_code}')
+    generic_at = src.index("_unfinished(*_http_refusal(")
     assert branch_at < generic_at, "the 429 branch must run before the generic non-200 return"
     block = src[branch_at:branch_at + 2200]
     assert "rate_limit_wait_seconds" in block, "the coder must reuse the shared parser"

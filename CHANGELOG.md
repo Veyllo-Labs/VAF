@@ -528,20 +528,10 @@ For applications built on VAF's library:
   Before, only the error came back, and the agent could tell you that nothing had been built.
 - A refused certificate, a wrong address, a proxy that blocks the request and a provider that stays
   silent for five minutes are named as what they are. The coder does not try those again.
-- **After `pip install "vaf[server]"` you can sign in.** The extra left out three packages the
-  accounts need (`sqlalchemy`, `asyncpg`, `pgvector`), so VAF started and showed its interface, but
-  signing in and creating the first account failed. Install it again with
-  `pip install -U --pre "vaf[server]"`. A pip install still brings no database, and VAF keeps its
-  accounts in one: docs/EMBEDDING.md, "Install", says how to give it one.
 - `pip install "vaf[server]"` now brings the packages the accounts need (`sqlalchemy`, `asyncpg`,
   `pgvector`). Without them VAF started and showed its interface, and signing in could not work.
   Install it again with `pip install -U --pre "vaf[server]"`. Signing in also needs a database, which a
   pip install does not bring: docs/EMBEDDING.md, "Install", has the two ways to get one.
-- Typing in a long conversation is instant again. The web interface drew the whole conversation
-  again for every key and for every update from the agent, which in a conversation with many tool
-  steps took longer than the pause between two keys: the letters fell further behind the longer
-  you wrote. Word suggestions never hold up typing or anything else, and never show a word for
-  text you have already changed.
 - A chat that cannot be opened is reported at once. The web interface says why, where it showed an
   empty new chat after 15 seconds, and `vaf run` no longer waits 10 seconds. For interfaces of your
   own: `load_session` is answered with an `error` (`not_found` or `failed`) where it was answered

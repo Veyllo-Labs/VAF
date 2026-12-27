@@ -222,6 +222,22 @@ def test_allow_chat_without_a_chat_is_only_this_call(trust):
     assert _gate(interactive=False, session_id=None) is not None
 
 
+@pytest.mark.parametrize("which", ["mark_trusted_dir", "set_tool_policy"])
+def test_an_always_that_cannot_be_stored_still_runs_the_call(trust, monkeypatch, caplog, which):
+    """The trust file is in use or not this account's: the person said yes to this call, so it
+    runs, and the event says that it counts for this call only. MUTATION: let the error of
+    either write through, or announce `allow_always` - red."""
+    def refused(*_a, **_k):
+        raise PermissionError("the grants are in use")
+
+    monkeypatch.setattr(f"vaf.core.trust.{which}", refused)
+    events = []
+    with caplog.at_level("WARNING"):
+        assert _gate(decide=lambda n, r: "allow_always", events=events) is None
+    assert [e["decision"] for e in events if e["type"] == "gate_decision"] == ["allow_once"]
+    assert "could not be stored" in caplog.text
+
+
 def test_allow_always_writes_both_halves_of_the_grant(trust):
     """As documented to embedders: the directory subtree AND the tool policy, at once."""
     from vaf.core.trust import chat_grants

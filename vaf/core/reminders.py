@@ -59,6 +59,8 @@ def _load(user_scope_id: Optional[Any], *, to_write: bool = False) -> List[Dict[
         data = json.loads(read_past_a_writer(p))
         items = data.get("reminders") if isinstance(data, dict) else None
         return items if isinstance(items, list) else []
+    except FileNotFoundError:
+        return []
     except OSError:
         if to_write:
             raise

@@ -363,6 +363,36 @@ def test_a_store_that_stays_unreadable_is_not_written_over(home, monkeypatch, st
         assert after == {spend: 2.0, room: "new"}.get(store, expected)
 
 
+@pytest.mark.parametrize("store", [s for s in STORES if s not in (
+    chat, chat_list, room, bundles, spooled_file, certificate_authority, device_authority)],
+    ids=lambda s: s.__name__)
+def test_a_file_that_goes_while_it_is_opened_is_a_missing_one(home, monkeypatch, store):
+    """Seen a moment ago, gone when it is opened: a missing file is an empty store, for a change
+    as for a read, and no error. MUTATION: treat it as a refusal in one store - red."""
+    path, _read, _expected, change = store(home)
+    before = path.read_bytes()
+    gone = windows_file_semantics.refuse_reads(
+        monkeypatch, path, error=(errno.ENOENT, "No such file or directory"))
+    change()
+    gone.clear()
+    assert path.read_bytes() != before, "the change was not written"
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EMFILE, errno.EIO])
+def test_settings_that_could_not_be_read_say_so(home, monkeypatch, code):
+    """Whatever kept the file from being read, in a process that never read it. A missing file
+    is a new installation and carries no mark. MUTATION: mark a refusal only - red."""
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(
+        monkeypatch, Config.CONFIG_FILE, error=(code, "not now"))
+    assert Config.UNREAD_KEY in Config.load()
+    refused.clear()
+    assert Config.UNREAD_KEY not in Config.load()
+    windows_file_semantics.refuse_reads(monkeypatch, Config.CONFIG_FILE,
+                                        error=(errno.ENOENT, "No such file or directory"))
+    assert Config.UNREAD_KEY not in Config.load()
+
+
 def test_a_chat_that_stays_unreadable_is_not_replaced_by_an_empty_one(home, monkeypatch):
     """Only a missing file makes a new chat."""
     mgr, path = _chats(home)
@@ -412,7 +442,7 @@ def test_settings_loaded_from_an_unreadable_file_are_never_saved(home, monkeypat
     refused.clear()
 
     assert Config.get("provider") == "openai"           # a read that works, in between
-    with pytest.raises(PermissionError, match="Load them again"):
+    with pytest.raises(PermissionError, match="Load them again.* read access"):
         Config.save(before_the_save(loaded))
     assert Config.CONFIG_FILE.read_bytes() == before
 
@@ -623,6 +653,27 @@ def test_an_edit_that_happened_is_not_reported_as_refused(home, monkeypatch):
     tools.update_tool_source("mine", code, "alice")
     assert len(asked) == 2 and source.read_text(encoding="utf-8") == code
     assert tools._manifest_path().read_bytes() == before
+
+
+def test_an_approved_call_runs_beside_unreadable_grants(home, monkeypatch):
+    """"Allow always" with the real trust file in use: the call runs, the file keeps what it
+    held and the next call asks again. MUTATION: let the error through the gate - red."""
+    from vaf.core.tool_dispatch import resolve_confirmation_gate
+    path = grants(home)[0]
+    before = path.read_bytes()
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    asked = []
+
+    def gate():
+        return resolve_confirmation_gate(
+            "write_file", reason="r", args={}, trust_dir=home, interactive=True, session_id="c",
+            user_scope_id=SCOPE, decide=lambda *_a: asked.append(1) or "allow_always")
+
+    assert gate() is None and gate() is None and len(asked) == 2
+    refused.clear()
+    assert path.read_bytes() == before
+    assert gate() is None and gate() is None and len(asked) == 3
 
 
 def test_a_chat_grant_is_revoked_beside_unreadable_stored_ones(home, monkeypatch):
@@ -839,6 +890,23 @@ def test_the_word_list_is_not_read_under_its_lock(home, monkeypatch):
     monkeypatch.setattr(data_files, "read_json", read)
     session.flush()
     assert free == [True] and session._file_is_whole
+
+
+def test_a_forget_reaches_the_file_at_once(home, monkeypatch):
+    """The list was not read yet and nothing of it is in memory, so nothing is dropped there:
+    the file is written all the same, without waiting for the next learned word. MUTATION:
+    write only when something was dropped from memory - red."""
+    from vaf.cli.autosuggest import SmartAutoSuggest
+    path = suggestions(home)[0]
+    path.write_text(json.dumps({"good": {"morning": 1}, "password": {"hunter22": 1}}),
+                    encoding="utf-8")
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda _s: None))
+    refused = windows_file_semantics.refuse_reads(monkeypatch, path)
+    session = SmartAutoSuggest(path)
+    refused.clear()
+    session.forget(["hunter22"])
+    assert session._save_timer is None
+    assert json.loads(path.read_bytes()) == {"good": {"morning": 1}, "password": {}}
 
 
 def test_two_writers_join_the_word_list_once(home, monkeypatch):

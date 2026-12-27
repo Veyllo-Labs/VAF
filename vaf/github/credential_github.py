@@ -112,6 +112,8 @@ def _load_fallback_data(*, to_write: bool = False) -> Dict[str, str]:
         aes = AESGCM(key)
         decrypted = aes.decrypt(nonce, ciphertext, None).decode("utf-8")
         return json.loads(decrypted)
+    except FileNotFoundError:
+        return {}
     except OSError:
         if to_write:
             raise

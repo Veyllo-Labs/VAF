@@ -107,6 +107,8 @@ def load_trust_state(user_scope_id: Optional[str] = None, *, to_write: bool = Fa
         trusted_dirs = set(data.get("trusted_dirs", []))
         tool_policies = dict(data.get("tool_policies", {}))
         return TrustState(trusted_dirs=trusted_dirs, tool_policies=tool_policies)
+    except FileNotFoundError:
+        return TrustState(trusted_dirs=set(), tool_policies={})
     except OSError:
         if to_write:
             raise

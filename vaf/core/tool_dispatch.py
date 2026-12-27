@@ -528,7 +528,8 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
     The four answers, and what each one leaves behind:
     ``allow_once`` runs THIS call and remembers nothing; ``allow_chat`` runs it and keeps the
     tool allowed for this person in this chat (``session_id``), in memory only;
-    ``allow_always`` persists the tool policy and trusts ``trust_dir`` for this person;
+    ``allow_always`` persists the tool policy and trusts ``trust_dir`` for this person, and
+    counts as ``allow_once`` when that cannot be stored;
     anything else cancels. Without a ``session_id`` there is no chat to remember, so
     ``allow_chat`` degrades to ``allow_once`` - it never widens.
 
@@ -734,11 +735,21 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
         # Both at once, as documented: the directory subtree AND the tool - the folder only
         # for a tool whose effect is in one. Outlives the process, per user - the only
         # persistent write on any dispatch path.
-        if trust_folder:
-            mark_trusted_dir(trust_dir, user_scope_id)
-        set_tool_policy(tool_name, "allow", user_scope_id)
+        remembered = True
+        try:
+            if trust_folder:
+                mark_trusted_dir(trust_dir, user_scope_id)
+            set_tool_policy(tool_name, "allow", user_scope_id)
+        except OSError as exc:
+            # The grants cannot be read or written now. The person said yes to this call, so it
+            # runs; the event says what the answer came to, and the next call asks again.
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "'Allow always' for '%s' could not be stored and counts for this call only: %s",
+                tool_name, exc)
+            remembered = False
         emit_event(emit, {"type": "gate_decision", "gate_id": gate_id, "tool": tool_name,
-                          "decision": "allow_always"})
+                          "decision": "allow_always" if remembered else "allow_once"})
         return None
     emit_event(emit, {"type": "gate_decision", "gate_id": gate_id, "tool": tool_name,
                           "decision": "cancel"})

@@ -107,6 +107,8 @@ def _load_mcp_manifest(to_write: bool = False) -> Dict[str, Any]:
         return {}
     try:
         data = json.loads(read_past_a_writer(path))
+    except FileNotFoundError:
+        return {}
     except Exception as exc:
         if to_write and isinstance(exc, OSError):
             raise

@@ -105,7 +105,7 @@ def append_notification(
     except Exception as e:
         logger.warning("Could not read notifications file %s: %s", path, e)
         items = []
-        whole = not isinstance(e, OSError)
+        whole = isinstance(e, FileNotFoundError) or not isinstance(e, OSError)
     items.append(item)
     items = _trim(items)
     try:

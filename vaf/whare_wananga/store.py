@@ -174,6 +174,8 @@ def load(tool: str, *, to_write: bool = False) -> Optional[Dict[str, Any]]:
         return None
     try:
         return json.loads(read_past_a_writer(p))
+    except FileNotFoundError:
+        return None
     except OSError:
         if to_write:
             raise

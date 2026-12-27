@@ -109,6 +109,8 @@ def load_manifest(*, to_write: bool = False) -> Dict[str, Any]:
             data.setdefault("version", 1)
             data.setdefault("tools", {})
             return data
+        except FileNotFoundError:
+            return {"version": 1, "tools": {}}
         except OSError:
             if to_write:
                 raise       # there, but in use: the empty manifest would replace it

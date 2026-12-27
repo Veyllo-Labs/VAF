@@ -1128,8 +1128,8 @@ Four things to know, stated plainly:
 A gated call asks a person "allow this tool?" and gets one of four answers:
 `"allow_once"` (this call only), `"allow_chat"` (this tool for this person in this
 chat, in memory), `"allow_always"` (the tool, and the folder the turn works in for a tool whose
-effect is in one, for this person, persisted) and `"cancel"`. Anything else, and an
-exception, is a cancel. Standing grants (previous section) are checked first and skip
+effect is in one, for this person, persisted; an answer that cannot be stored now counts for this call only) and
+`"cancel"`. Anything else, and an exception, is a cancel. Standing grants (previous section) are checked first and skip
 the question. VAF's own web UI and its terminal app are built on exactly the names
 below; neither reaches past them.
 

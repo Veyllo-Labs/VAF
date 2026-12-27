@@ -1074,7 +1074,8 @@ class Config:
     UNREAD_KEY = "_settings_could_not_be_read"
     UNREAD_TEXT = ("config.json could not be read when these settings were loaded, so they are "
                    "only the defaults. Load them again (reload the page, start the command again) "
-                   "and repeat the change")
+                   "and repeat the change. If this comes back, give the account VAF runs as read "
+                   "access to the file")
 
     @classmethod
     def _read_config_file(cls, *, last_good: bool) -> dict:
@@ -1099,6 +1100,8 @@ class Config:
             from vaf.core.secure_store import _retry_sharing_violation, read_past_a_writer
             try:
                 raw = read_past_a_writer(path, read)
+            except FileNotFoundError:
+                raise
             except OSError:
                 if not last_good:
                     raise
@@ -1130,7 +1133,7 @@ class Config:
         if cls.CONFIG_FILE.exists():
             try:
                 cls._read_config_file(last_good=False)
-            except ValueError:
+            except (FileNotFoundError, ValueError):
                 pass
 
     @classmethod

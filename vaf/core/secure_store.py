@@ -928,6 +928,8 @@ class SecureBlobStore:
             return json.loads(decrypted)
         except SecureStoreUnreadable:
             raise
+        except FileNotFoundError:
+            return {}           # gone since it was asked for
         except Exception as e:
             logger.warning("Failed to load secure store %s: %s", self.name, e)
             if strict or (to_write and isinstance(e, OSError)):

@@ -45,24 +45,28 @@ def test_only_the_test_server_replaces_the_account_store():
 
 def test_every_module_that_imported_the_door_gets_the_new_store(monkeypatch):
     """The name three route modules bound at their import reads the store at the call.
-    MUTATION: `get_auth_db = _store` instead of the function - red."""
+    MUTATIONS: `get_auth_db = _store` instead of the function; take no arguments - red."""
     from vaf.api import auth_routes, user_persona_routes, user_routes
     from vaf.auth import database
 
+    given = []
+
     @contextlib.asynccontextmanager
-    async def _store():
+    async def _store(*args, **kwargs):
+        given.append((args, kwargs))
         yield "mine"
 
     monkeypatch.setattr(database, "_store", database._store)     # put back at the end
     database.use_auth_store(_store)
 
     async def _read(module):
-        async with module.get_auth_db() as db:
+        async with module.get_auth_db("scope", kind="x") as db:
             return db
 
     import asyncio
     for module in (auth_routes, user_routes, user_persona_routes, database):
         assert asyncio.run(_read(module)) == "mine", module.__name__
+    assert given == [(("scope",), {"kind": "x"})] * 4
 
 
 def test_the_store_is_the_shared_database_until_somebody_replaces_it():

@@ -21,14 +21,15 @@ logger = logging.getLogger(__name__)
 _store = get_db
 
 
-def get_auth_db():
-    """A session of the account store: ``async with get_auth_db() as db``."""
-    return _store()
+def get_auth_db(*args, **kwargs):
+    """A session of the account store: ``async with get_auth_db() as db``. Arguments are the
+    store's own (``vaf.memory.database.get_db``)."""
+    return _store(*args, **kwargs)
 
 
 def use_auth_store(factory) -> None:
-    """Read and write this process's accounts through ``factory()``, an async context manager
-    that yields a session, instead of the PostgreSQL database.
+    """Read and write this process's accounts through ``factory()``, which takes what
+    ``get_auth_db`` is given and answers an async context manager that yields a session, instead of the PostgreSQL database.
 
     For a process that has no database: a test, or the test server for interface builders
     (vaf/harness/ui_try.py). The running product never calls it, because whoever decides where

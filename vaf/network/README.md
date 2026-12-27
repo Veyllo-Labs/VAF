@@ -65,8 +65,9 @@ It never dials loopback, where a tokenless request is the owner.
   implementation that makes a sender wait while its client reads nothing, uvicorn's sans-I/O
   one, named as `WS_PROTOCOL`, so a caller passes no `ws=` of its own), `door_event_loop()`
   (a 15 s TLS handshake), `raise_open_file_limit()`, and the body limits the proxy holds a
-  request to. The HTTPS proxy is built on it, and the tray's two loopback
-  listeners take its WebSocket implementation. Not imported by the
+  request to. The HTTPS proxy is built on it. `listener_options()` is what every listener of VAF
+  takes, the tray's two loopback ones and the test server for interface builders included: the
+  log configuration that masks tokens, the WebSocket frame limit and that implementation. Not imported by the
   package: it needs uvicorn.
 - **admission.py**: `AdmissionGuard(app)`, the admission check as a pure ASGI door: it
   refuses a client `is_allowed_ip` does not admit, HTTP with 403 and the connection closed

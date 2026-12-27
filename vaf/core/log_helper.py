@@ -64,6 +64,7 @@ WS_MAX_SIZE_BYTES = 200 * 1024 * 1024
 def redacted_uvicorn_log_config() -> Dict[str, Any]:
     """uvicorn's default LOGGING_CONFIG with the token-redaction filter wired
     onto the access and default handlers. Passed as uvicorn.Config(log_config=)
+    by every listener, through vaf.network.door.listener_options,
     so the mask survives uvicorn's own dictConfig at server start."""
     from uvicorn.config import LOGGING_CONFIG
     cfg = copy.deepcopy(LOGGING_CONFIG)

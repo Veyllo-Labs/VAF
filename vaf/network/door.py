@@ -748,6 +748,18 @@ def connection_cap() -> int:
     return cap
 
 
+def listener_options(log_level: str = "info") -> dict:
+    """The ``uvicorn.Config`` keyword arguments every listener of VAF takes, the door and the
+    loopback ones alike: VAF's own log configuration, whose filter keeps tokens out of every
+    server's log lines (uvicorn's loggers are process-wide, so one listener without it takes the
+    filter from all), a WebSocket frame limit that lets a large file through, and the WebSocket
+    implementation the door names."""
+    from vaf.core.log_helper import WS_MAX_SIZE_BYTES, redacted_uvicorn_log_config
+    return {"log_level": log_level, "use_colors": False,
+            "log_config": redacted_uvicorn_log_config(),
+            "ws_max_size": WS_MAX_SIZE_BYTES, "ws": WS_PROTOCOL}
+
+
 def door_options() -> dict:
     """The ``uvicorn.Config`` keyword arguments of a door (raises the open-file limit first).
 

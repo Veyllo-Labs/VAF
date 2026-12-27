@@ -658,15 +658,13 @@ def start_uvicorn(wait_for_db: bool = True):
         local_network_enabled = Config.get("local_network_enabled", False)
         host = "127.0.0.1" if local_network_enabled else "127.0.0.1"
         tls_enabled = Config.get("local_network_tls_enabled", False)
-        # Mask the /ws?token=<jwt> query param out of uvicorn's access log.
-        from vaf.core.log_helper import WS_MAX_SIZE_BYTES, redacted_uvicorn_log_config
-        # The WebSocket implementation the door names, on 8001 and 8005 as well, rather than
-        # uvicorn's own default (ws="auto"): that default moved once already to a protocol
-        # that never made a sender wait (uvicorn 0.50.0 to 0.52.0), and 8005 is the backend
-        # leg of every device WebSocket the HTTPS proxy relays, so a default that moved again
-        # would let a socket to a device that reads nothing grow this process.
-        from vaf.network.door import WS_PROTOCOL
-        _log_cfg = redacted_uvicorn_log_config()
+        # What every listener of VAF takes. Among it the WebSocket implementation the door names,
+        # on 8001 and 8005 as well, rather than uvicorn's own default (ws="auto"): that default
+        # moved once already to a protocol that never made a sender wait (uvicorn 0.50.0 to
+        # 0.52.0), and 8005 is the backend leg of every device WebSocket the HTTPS proxy relays,
+        # so a default that moved again would let a socket to a device that reads nothing grow
+        # this process.
+        from vaf.network.door import listener_options
         if tls_enabled and ssl_cert and ssl_key:
             print(f"[Tray] Starting Uvicorn with TLS (HTTPS/WSS) on port 8001 ({host})...")
             log("Tray", f"Initializing Uvicorn Config with TLS ({host}:8001)...")
@@ -675,10 +673,8 @@ def start_uvicorn(wait_for_db: bool = True):
             # reaches them, and they keep uvicorn's forwarded-header defaults.
             from vaf.network.ssl_utils import register_tls_listener, server_tls_options
             config = uvicorn.Config(
-                app, host=host, port=8001, log_level="info", use_colors=False,
-                log_config=_log_cfg,
+                app, host=host, port=8001, **listener_options(),
                 **server_tls_options(ssl_cert, ssl_key),
-                ws_max_size=WS_MAX_SIZE_BYTES, ws=WS_PROTOCOL,
             )
             server = uvicorn.Server(config)
             # A changed certificate is loaded into this listener without a restart.
@@ -688,8 +684,7 @@ def start_uvicorn(wait_for_db: bool = True):
                 log("Tray", "TLS enabled but no certificate to serve; starting without TLS")
             print(f"[Tray] Starting Uvicorn thread on port 8001 ({host})...")
             log("Tray", f"Initializing Uvicorn Config ({host}:8001)...")
-            config = uvicorn.Config(app, host=host, port=8001, log_level="info", use_colors=False, log_config=_log_cfg,
-                                    ws_max_size=WS_MAX_SIZE_BYTES, ws=WS_PROTOCOL)
+            config = uvicorn.Config(app, host=host, port=8001, **listener_options())
             server = uvicorn.Server(config)
         uvicorn_server = server
 
@@ -725,9 +720,8 @@ def start_uvicorn(wait_for_db: bool = True):
                     # frames into this channel, so a smaller ceiling on 8005
                     # would re-cap uploads the front door already accepted.
                     internal_app = create_app(AppSettings(label="internal", starts_services=False))
-                    internal_cfg = uvicorn.Config(internal_app, host="127.0.0.1", port=8005, log_level="warning", use_colors=False,
-                                                  log_config=redacted_uvicorn_log_config(),
-                                                  ws_max_size=WS_MAX_SIZE_BYTES, ws=WS_PROTOCOL)
+                    internal_cfg = uvicorn.Config(internal_app, host="127.0.0.1", port=8005,
+                                                  **listener_options("warning"))
                     internal_srv = uvicorn.Server(internal_cfg)
                     internal_srv.install_signal_handlers = lambda: None
                     internal_api_server = internal_srv  # track so restart/disable can stop it

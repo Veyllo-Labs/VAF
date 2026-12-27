@@ -559,10 +559,9 @@ def _serve(root: Path, port: int, own: dict) -> None:
     import uvicorn
 
     from vaf.core.headless_runner import run_headless_agent
-    from vaf.core.log_helper import WS_MAX_SIZE_BYTES, redacted_uvicorn_log_config
     from vaf.harness import ui_bundle, web_server
     from vaf.harness.web_interface import get_web_interface
-    from vaf.network.door import WS_PROTOCOL
+    from vaf.network.door import listener_options
 
     refused = ui_bundle.current_bundle(quiet=True).refused
     if refused:
@@ -571,10 +570,8 @@ def _serve(root: Path, port: int, own: dict) -> None:
     listening = _listen(port)
     own["own"] = listening.getsockname()[1]
     loop = asyncio.new_event_loop()
-    # The tray's options for VAF's own listener, so a large file is taken here too.
-    server = uvicorn.Server(uvicorn.Config(
-        web_server.create_app(), lifespan="off", log_level="error", use_colors=False,
-        log_config=redacted_uvicorn_log_config(), ws_max_size=WS_MAX_SIZE_BYTES, ws=WS_PROTOCOL))
+    server = uvicorn.Server(uvicorn.Config(web_server.create_app(), lifespan="off",
+                                           **listener_options("error")))
     threading.Thread(target=lambda: (asyncio.set_event_loop(loop),
                                      loop.run_until_complete(server.serve(sockets=[listening]))),
                      daemon=True).start()

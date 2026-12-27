@@ -11,8 +11,9 @@ The value lives ONCE (log_helper.WS_MAX_SIZE_BYTES); this pin walks every
 uvicorn.Config call and fails on any site that neither passes the constant nor
 carries a named exemption comment (pattern: test_terminal_spawn_lifetime).
 
-The same census holds every site to the redacting log_config and to the WebSocket
-implementation the door names (vaf.network.door.WS_PROTOCOL).
+Every site takes it from one function, vaf.network.door.listener_options, together with the
+redacting log_config and the WebSocket implementation the door names, so a sixth listener cannot
+forget one of the three.
 """
 import ast
 import re
@@ -51,25 +52,58 @@ def test_the_constant_is_defined_once_and_is_200mb():
     assert definers == ["log_helper.py"], f"WS_MAX_SIZE_BYTES defined in {definers}"
 
 
-def test_every_uvicorn_config_passes_the_shared_ceiling():
+def _config_call(file, line):
+    """The census site's uvicorn.Config call, read with ast."""
+    text = (ROOT / file).read_bytes().decode("utf-8")
+    for node in ast.walk(ast.parse(text)):
+        func = getattr(node, "func", None)
+        if (isinstance(node, ast.Call) and isinstance(func, ast.Attribute)
+                and func.attr == "Config" and isinstance(func.value, ast.Name)
+                and func.value.id == "uvicorn" and node.lineno == line):
+            return node
+    raise AssertionError(f"{file}:{line}: the census found a uvicorn.Config ast does not see")
+
+
+def _spreads_the_shared_options(call) -> bool:
+    return any(kw.arg is None and any(
+        isinstance(node, ast.Call)
+        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "listener_options"
+        for node in ast.walk(kw.value)) for kw in call.keywords)
+
+
+def test_every_uvicorn_config_takes_the_shared_options():
+    """And writes none of them by hand beside it. Each of the three was forgotten somewhere once:
+    a listener without the frame limit dropped an upload above about 12 MB in the middle, with only
+    the reconnect banner; one without the redacting log_config re-ran dictConfig with uvicorn's
+    defaults and strips the token filter from every other server in the process (measured: full
+    /ws?token=<jwt> lines, the desktop's live admin token among them, in tray_debug.log); one that
+    leaves the WebSocket implementation to uvicorn took a protocol that never made a sender wait
+    from 0.50.0 to 0.52.0, and a socket to a client that read nothing grew the process until the
+    out-of-memory killer ended it. MUTATION: build the tray's 8005 Config without
+    `**listener_options(...)`, or pass `ws="auto"` beside it - red."""
     sites = _uvicorn_config_sites()
-    assert len(sites) >= 4, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
+    assert len(sites) >= 5, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
     offenders = []
-    for file, line, window in sites:
-        if "ws_max_size=WS_MAX_SIZE_BYTES" in window:
-            continue
-        if "ws-exempt:" in window:
-            # Named exemption: the comment must say WHY this listener may keep
-            # the library default.
-            continue
-        offenders.append(f"{file}:{line}")
+    for file, line, _window in sites:
+        call = _config_call(file, line)
+        by_hand = {kw.arg for kw in call.keywords} & {"ws", "ws_max_size", "log_config"}
+        if by_hand or not _spreads_the_shared_options(call):
+            offenders.append(f"{file}:{line}")
     assert not offenders, (
-        f"uvicorn.Config without the shared ws_max_size: {offenders} - this lane "
-        f"caps WebSocket frames at uvicorn's 16 MB default, and an upload above "
-        f"~12 MB raw dies mid-transfer with only the reconnect banner. Pass "
-        f"ws_max_size=WS_MAX_SIZE_BYTES (vaf.core.log_helper) or add a named "
-        f"'ws-exempt: <reason>' comment."
-    )
+        f"uvicorn.Config without **listener_options() (vaf.network.door), or with one of its values "
+        f"written by hand: {offenders}")
+
+
+def test_the_shared_options_hold_all_three():
+    """MUTATION: drop one from `listener_options` - red."""
+    from vaf.core.log_helper import WS_MAX_SIZE_BYTES
+    from vaf.network import door
+    options = door.listener_options("warning")
+    assert (options["ws_max_size"], options["ws"]) == (WS_MAX_SIZE_BYTES, door.WS_PROTOCOL)
+    assert options["log_level"] == "warning" and options["use_colors"] is False
+    assert "redact_secrets" in options["log_config"]["filters"]
+    assert all("redact_secrets" in handler["filters"]
+               for handler in options["log_config"]["handlers"].values())
 
 
 def test_attachment_gates_share_the_number():
@@ -83,81 +117,3 @@ def test_attachment_gates_share_the_number():
     assert "MAX_ATTACH_BYTES = 100 * 1024 * 1024" in page, \
         "the client-side attachment gate drifted or vanished"
     assert "fileTooLargeToAttach" in page, "the size refusal lost its message"
-
-
-def test_every_uvicorn_config_carries_the_redacting_log_config():
-    """The uvicorn loggers are process-wide. One server built without the redacting
-    log_config re-runs dictConfig with uvicorn's defaults and strips the token filter from
-    every other server in the process - measured: the HTTPS proxy did it, and full
-    /ws?token=<jwt> lines (the desktop's live admin token among them) landed in
-    tray_debug.log. MUTATION: drop log_config from the proxy's Config and this goes red."""
-    tray = (ROOT / "vaf" / "tray.py").read_bytes().decode("utf-8")
-    assert "_log_cfg = redacted_uvicorn_log_config()" in tray
-    offenders = []
-    for file, line, window in _uvicorn_config_sites():
-        call = window.split("\n)", 1)[0].split("        )", 1)[0]
-        if "log_config=redacted_uvicorn_log_config()" in call or "log_config=_log_cfg" in call:
-            continue
-        if "log-exempt:" in call:
-            continue
-        offenders.append(f"{file}:{line}")
-    assert not offenders, (
-        f"uvicorn.Config without the redacting log_config: {offenders}. Pass "
-        f"log_config=redacted_uvicorn_log_config() (vaf.core.log_helper) or add a named "
-        f"'log-exempt: <reason>' comment."
-    )
-
-
-def _config_call(file, line):
-    """The census site's uvicorn.Config call, read with ast, and its source text."""
-    text = (ROOT / file).read_bytes().decode("utf-8")
-    for node in ast.walk(ast.parse(text)):
-        func = getattr(node, "func", None)
-        if (isinstance(node, ast.Call) and isinstance(func, ast.Attribute)
-                and func.attr == "Config" and isinstance(func.value, ast.Name)
-                and func.value.id == "uvicorn" and node.lineno == line):
-            return node, ast.get_source_segment(text, node)
-    raise AssertionError(f"{file}:{line}: the census found a uvicorn.Config ast does not see")
-
-
-def _names_the_door_protocol(call) -> bool:
-    """ws=WS_PROTOCOL as written, or the door's own options, which carry it."""
-    explicit = [kw.value for kw in call.keywords if kw.arg == "ws"]
-    if explicit:
-        value = explicit[0]
-        return (isinstance(value, ast.Name) and value.id == "WS_PROTOCOL") or (
-            isinstance(value, ast.Attribute) and value.attr == "WS_PROTOCOL")
-    for kw in call.keywords:
-        if kw.arg is None and isinstance(kw.value, ast.Call):
-            func = kw.value.func
-            if (isinstance(func, ast.Attribute) and func.attr == "door_options") or (
-                    isinstance(func, ast.Name) and func.id == "door_options"):
-                return True
-    return False
-
-
-def test_every_uvicorn_config_names_the_doors_websocket_implementation():
-    """uvicorn's own WebSocket default (ws="auto") moved under VAF once: from 0.50.0 to 0.52.0
-    it loaded a sans-I/O protocol that never made a sender wait, and a socket to a client that
-    read nothing grew the process until the out-of-memory killer ended it (measured with
-    uvicorn 0.49's sans-I/O protocol, the same code). uvicorn has no upper bound in the
-    manifests, so a default that moves again reaches every new install. The door names its
-    implementation (vaf.network.door.WS_PROTOCOL), and so does every other listener the
-    product starts: the tray's 8005 is the backend leg of every device WebSocket the HTTPS
-    proxy relays. A site passes ws=WS_PROTOCOL or **door.door_options(), or carries a named
-    'ws-protocol-exempt: <reason>' comment. MUTATION: drop ws=WS_PROTOCOL from the tray's
-    8005 Config, or write ws="auto" there - red."""
-    sites = _uvicorn_config_sites()
-    assert len(sites) >= 4, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
-    offenders = []
-    for file, line, _window in sites:
-        call, source = _config_call(file, line)
-        if _names_the_door_protocol(call) or "ws-protocol-exempt:" in source:
-            continue
-        offenders.append(f"{file}:{line}")
-    assert not offenders, (
-        f"uvicorn.Config without the door's WebSocket implementation: {offenders}. This "
-        f"listener takes uvicorn's default, which loaded a protocol that never makes a sender "
-        f"wait from 0.50.0 to 0.52.0. Pass ws=WS_PROTOCOL (vaf.network.door) or add a named "
-        f"'ws-protocol-exempt: <reason>' comment."
-    )

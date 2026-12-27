@@ -628,12 +628,15 @@ def _record_spend_locked(path: Path, estimate: CostEstimate,
                          *, lane: Optional[str] = None, provider: Optional[str] = None,
                          reported: bool = True, estimated: bool = False) -> float:
     """The read-modify-write itself. Called only with the ledger lock held."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
         day = _today()
         data = {}
         if path.exists():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(read_past_a_writer(path))
+            except PermissionError:
+                raise           # there, but in use: this one call goes unrecorded, not all days
             except Exception:
                 data = {}
         days = data.get("days") or {}
@@ -728,11 +731,12 @@ def _record_spend_locked(path: Path, estimate: CostEstimate,
 
 
 def spent_today(user_scope_id: Optional[str]) -> float:
+    from vaf.core.secure_store import read_past_a_writer
     try:
         path = _ledger_path(user_scope_id)
         if not path.exists():
             return 0.0
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(path))
         return float(((data.get("days") or {}).get(_today()) or {}).get("usd") or 0.0)
     except Exception:
         return 0.0
@@ -815,6 +819,7 @@ def usage_totals(days: int = 30) -> dict:
     """
     from datetime import datetime, timedelta
 
+    from vaf.core.secure_store import read_past_a_writer
     out = {"days": max(1, int(days or 1)), "users": [], "daily": [], "totals": {
         "input_tokens": 0, "output_tokens": 0, "tokens": 0,
         "usd": 0.0, "currencies": {}, "calls": 0, "providers": {},
@@ -834,7 +839,7 @@ def usage_totals(days: int = 30) -> dict:
         rows = []
         for path in sorted(base.glob("*.json")):
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(read_past_a_writer(path))
             except Exception:
                 continue  # a corrupt ledger must not hide every other user
             scope = path.stem
@@ -1035,12 +1040,13 @@ def fx_rate(base: str = "EUR", quote: str = "USD", *, max_age_hours: int = 20) -
     """
     import time
 
+    from vaf.core.secure_store import read_past_a_writer
     path = Platform.data_dir() / _FX_CACHE
     key = f"{base}{quote}".upper()
     cached = {}
     try:
         if path.exists():
-            cached = json.loads(path.read_text(encoding="utf-8")) or {}
+            cached = json.loads(read_past_a_writer(path)) or {}
             entry = cached.get(key)
             if entry and (time.time() - float(entry.get("fetched_at") or 0)) < max_age_hours * 3600:
                 return entry
@@ -1089,6 +1095,7 @@ def stamp_legacy_currency(currency: str, *, user_scope_id: Optional[str] = None)
     """
     import shutil
 
+    from vaf.core.secure_store import read_past_a_writer
     cur = str(currency or "").strip().upper()
     if cur not in {"EUR", "USD"}:
         return {"error": f"unsupported currency: {currency}"}
@@ -1103,7 +1110,7 @@ def stamp_legacy_currency(currency: str, *, user_scope_id: Optional[str] = None)
         if not path.exists():
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(read_past_a_writer(path))
         except Exception:
             continue
         changed = False

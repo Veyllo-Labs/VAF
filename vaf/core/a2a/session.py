@@ -144,8 +144,10 @@ def _pid_alive(pid: int) -> bool:
 
 
 def read_status(room_id: str) -> Optional[Dict[str, Any]]:
+    from vaf.core.secure_store import read_past_a_writer
+
     try:
-        data = json.loads(session_paths(room_id).status.read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(session_paths(room_id).status))
         return data if isinstance(data, dict) else None
     except Exception:
         return None
@@ -223,11 +225,15 @@ def drain_outbox(paths: SessionPaths,
     that send did not happen at all. An unreadable file is moved aside instead
     of retried forever.
     """
+    from vaf.core.secure_store import read_past_a_writer
+
     sent = 0
     rejected = 0
     for path in sorted(paths.outbox.glob("*.json")):
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = json.loads(read_past_a_writer(path))
+        except PermissionError:
+            continue            # still being put there, or in use: the next round sends it
         except Exception as e:
             path.with_suffix(".rejected").write_text(
                 f"unreadable payload: {e}", encoding="utf-8")

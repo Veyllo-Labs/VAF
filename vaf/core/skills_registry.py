@@ -123,17 +123,22 @@ def validate_skill_id(skill_id: str) -> str:
 # Manifest I/O  (always go through these)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_manifest() -> Dict[str, Any]:
+def load_manifest(*, to_write: bool = False) -> Dict[str, Any]:
+    from vaf.core.secure_store import read_past_a_writer
     with _manifest_lock:
         path = _manifest_path()
         if not path.exists():
             return {"version": 1, "skills": {}}
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
+            data = json.loads(read_past_a_writer(path))
             data.setdefault("version", 1)
             data.setdefault("skills", {})
             return data
+        except PermissionError:
+            if to_write:
+                raise       # there, but in use: the empty manifest would replace it
+            logger.error("%s: manifest.json is in use by another program", __name__)
+            return {"version": 1, "skills": {}}
         except Exception as exc:
             logger.error("skills_registry: failed to read manifest.json: %s", exc)
             return {"version": 1, "skills": {}}
@@ -251,7 +256,7 @@ def register_skill(
         shared_with = ["*"]
     now = datetime.now(timezone.utc).isoformat()
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         existing = data["skills"].get(skill_id, {})
         entry = {
             "folder": skill_id,
@@ -277,7 +282,7 @@ def register_skill(
 def delete_skill(skill_id: str) -> None:
     """Remove the skill from the manifest and delete its folder."""
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         entry = data["skills"].pop(skill_id, None)
         if entry is None:
             raise FileNotFoundError(f"Skill '{skill_id}' not found in manifest")
@@ -294,7 +299,7 @@ def delete_skill(skill_id: str) -> None:
 def update_skill_permissions(skill_id: str, shared_with: List[str]) -> None:
     """Update the shared_with list for an existing skill."""
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         if skill_id not in data["skills"]:
             raise KeyError(f"Skill '{skill_id}' not found in manifest")
         data["skills"][skill_id]["shared_with"] = shared_with
@@ -350,8 +355,9 @@ def get_skill_md_source(skill_id: str) -> Optional[str]:
     if folder is None:
         return None
     path = folder / "SKILL.md"
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        return path.read_text(encoding="utf-8")
+        return read_past_a_writer(path, lambda: path.read_text(encoding="utf-8"))
     except Exception as exc:
         logger.error("skills_registry: cannot read SKILL.md for '%s': %s", skill_id, exc)
         return None
@@ -496,7 +502,7 @@ def update_skill_scan(skill_id: str, scan: Dict[str, Any]) -> bool:
     Returns True when the entry existed and was written.
     """
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         entry = data.get("skills", {}).get(skill_id)
         if not isinstance(entry, dict):
             return False
@@ -514,7 +520,7 @@ def set_skill_quarantined(skill_id: str, reason: str) -> bool:
     path (get_visible_skill_ids_for_user gate) until an admin resolves it in
     the security dashboard (delete, or false-positive restore with 2FA)."""
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         entry = data.get("skills", {}).get(skill_id)
         if not isinstance(entry, dict):
             return False
@@ -527,7 +533,7 @@ def set_skill_quarantined(skill_id: str, reason: str) -> bool:
 def clear_skill_quarantine(skill_id: str) -> bool:
     """Lift the quarantine (admin false-positive decision)."""
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         entry = data.get("skills", {}).get(skill_id)
         if not isinstance(entry, dict) or not entry.get("quarantined"):
             return False
@@ -542,7 +548,7 @@ def set_skill_acknowledged(skill_id: str, by: str = "") -> bool:
     banner to amber (the admin has seen it and chose to keep it). Does NOT change
     what the agent can do (medium skills are visible to the agent either way)."""
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         entry = data.get("skills", {}).get(skill_id)
         if not isinstance(entry, dict):
             return False

@@ -348,9 +348,14 @@ def _discard(*paths: Path) -> None:
 
 
 def _is_sqlite(path: Path) -> bool:
-    try:
+    from vaf.core.secure_store import read_past_a_writer
+
+    def read() -> bytes:
         with open(path, "rb") as f:
-            return f.read(16) == _SQLITE_MAGIC
+            return f.read(16)
+
+    try:
+        return read_past_a_writer(path, read) == _SQLITE_MAGIC
     except OSError:
         return False
 
@@ -712,6 +717,8 @@ def _write_encrypted(out_path: Path, manifest: Dict, members: List[Tuple[str, Pa
                      to: List, pyrage, vanished: Optional[List[str]] = None) -> Tuple[int, str, int]:
     """Stream the tar through age into ``out_path``: no plaintext archive on disk. A file
     removed since the walk is skipped and named in ``vanished``."""
+    from vaf.core.secure_store import read_past_a_writer
+
     read_fd, write_fd = os.pipe()
     failure: List[BaseException] = []
     count = [0]
@@ -726,9 +733,10 @@ def _write_encrypted(out_path: Path, manifest: Dict, members: List[Tuple[str, Pa
                            checksums)
                 for arc, src in members:
                     # Opened first, measured on the open file: replaced between a stat and
-                    # the open, the header named one size and the read another.
+                    # the open, the header named one size and the read another. A store in
+                    # use may be in the last moment of a replace, which Windows refuses.
                     try:
-                        f = open(src, "rb")
+                        f = read_past_a_writer(src, lambda src=src: open(src, "rb"))
                     except FileNotFoundError:
                         gone.append(str(src))
                         continue

@@ -46,7 +46,8 @@ from typing import Any, Optional
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from vaf.core.config import Config
-from vaf.core.secure_store import _atomic_write_bytes, harden_dir, harden_path
+from vaf.core.secure_store import (_atomic_write_bytes, harden_dir, harden_path,
+                                   read_past_a_writer)
 
 logger = logging.getLogger("vaf.core.data_files")
 
@@ -90,6 +91,15 @@ def _key() -> bytes:
         return _key_cache
 
 
+def _head(path: Path) -> bytes:
+    """The first bytes of a store file, enough to tell whether it is encrypted."""
+    def read() -> bytes:
+        with open(path, "rb") as handle:
+            return handle.read(len(FILE_MAGIC))
+
+    return read_past_a_writer(path, read)
+
+
 def _encrypted_files_exist() -> bool:
     """Cheap probe: does any store already hold a VAFENC1 file?
 
@@ -109,9 +119,8 @@ def _encrypted_files_exist() -> bool:
     for root, patterns in sealed_trees().values():
         for path in (p for pattern in patterns for p in root.glob(pattern)):
             try:
-                with open(path, "rb") as handle:
-                    if handle.read(len(FILE_MAGIC)) == FILE_MAGIC:
-                        return True
+                if _head(path) == FILE_MAGIC:
+                    return True
             except OSError:
                 continue
     return False
@@ -251,11 +260,9 @@ def key_opens_other_files(path) -> bool:
         tried = 0
         for _mtime, found in sorted(files, reverse=True):
             try:
-                with open(found, "rb") as handle:
-                    head = handle.read(len(FILE_MAGIC))
-                    if not is_encrypted(head):
-                        continue        # says nothing about the key, and costs no try
-                    raw = head + handle.read()
+                if not is_encrypted(_head(found)):
+                    continue            # says nothing about the key, and costs no try
+                raw = read_past_a_writer(found)
             except OSError:
                 continue
             try:
@@ -283,10 +290,14 @@ def write_bytes_atomic(path, data: bytes, *, encrypt: Optional[bool] = None) -> 
 
 
 def read_bytes(path) -> bytes:
-    """Read and decrypt; b"" when the file does not exist."""
+    """Read and decrypt; b"" when the file does not exist, and only then.
+
+    A file Windows refuses while another lane replaces it is waited for (75 ms at most). One
+    that stays refused raises the PermissionError (`read_past_a_writer`): it is there, and a
+    caller that took the error for an empty store would write over it."""
     path = Path(path)
     try:
-        raw = path.read_bytes()
+        raw = read_past_a_writer(path)
     except FileNotFoundError:
         return b""
     return decrypt_bytes(raw)

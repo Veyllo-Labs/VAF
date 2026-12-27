@@ -261,6 +261,22 @@ is plaintext and is read as-is for as long as the store still tolerates
 plaintext (see the switch below), which is what lets chats written before this
 existed keep opening.
 
+### Reading a file while it is replaced
+
+A store file is always replaced whole, so a reader needs no lock to see a whole one. On Windows a
+reader can still be refused: the system does not open a file in the last moment of its replace, or
+while another program holds it alone. That says nothing about what is in the file.
+`secure_store.read_past_a_writer` waits it out, 75 ms at most and on Windows only, because a reader
+may stand on the event loop, and every reader of a file VAF replaces goes through it: the encrypted stores by `data_files.read_bytes`, the
+plain ones (settings, notifications, reminders, tool grants, registries) directly. The guard
+`tests/test_store_reads_past_a_writer.py` names the reads that stay outside, with the reason for each.
+
+A file that stays refused raises the error. It is tried once from then on, without the wait, until
+one read works again, so a folder this account may not read does not slow down every listing.
+Whoever reads a store to change and write it writes nothing then. The settings answer with what
+the process read last; a process that has not read them yet waits half a second, then answers with
+the defaults and refuses to save them over the file.
+
 ## What is deliberately NOT encrypted
 
 Named, not hidden - each of these is a decision with a reason:

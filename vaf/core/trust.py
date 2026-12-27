@@ -93,16 +93,24 @@ def _retire_legacy_store() -> None:
         pass
 
 
-def load_trust_state(user_scope_id: Optional[str] = None) -> TrustState:
+def load_trust_state(user_scope_id: Optional[str] = None, *, to_write: bool = False) -> TrustState:
+    """The grants of an account; none when they cannot be read. `to_write`: whoever changes and
+    writes them gets the error of a file that is there but refused now, because the empty state
+    would replace every grant."""
+    from vaf.core.secure_store import read_past_a_writer
     _retire_legacy_store()
     path = _trust_file(user_scope_id)
     if not path.exists():
         return TrustState(trusted_dirs=set(), tool_policies={})
     try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = json.loads(read_past_a_writer(path).decode("utf-8", errors="replace"))
         trusted_dirs = set(data.get("trusted_dirs", []))
         tool_policies = dict(data.get("tool_policies", {}))
         return TrustState(trusted_dirs=trusted_dirs, tool_policies=tool_policies)
+    except PermissionError:
+        if to_write:
+            raise
+        return TrustState(trusted_dirs=set(), tool_policies={})
     except Exception:
         return TrustState(trusted_dirs=set(), tool_policies={})
 
@@ -153,7 +161,7 @@ def is_trusted_dir(cwd: Path, user_scope_id: Optional[str] = None) -> bool:
 
 def mark_trusted_dir(cwd: Path, user_scope_id: Optional[str] = None) -> None:
     with _store_lock:
-        state = load_trust_state(user_scope_id)
+        state = load_trust_state(user_scope_id, to_write=True)
         state.trusted_dirs.add(_norm_dir(cwd))
         save_trust_state(state, user_scope_id)
 
@@ -164,7 +172,7 @@ def set_tool_policy(tool_name: str, policy: Literal["allow", "deny", "ask"],
     if policy == "deny":
         policy = "ask"
     with _store_lock:
-        state = load_trust_state(user_scope_id)
+        state = load_trust_state(user_scope_id, to_write=True)
         state.tool_policies[tool_name] = policy
         save_trust_state(state, user_scope_id)
 
@@ -289,7 +297,7 @@ def revoke_standing_grants(user_scope_id: Optional[str] = None, *, tools=(), dir
     wanted_dirs = {str(d) for d in (dirs or ())}
     scope = _scope_key(user_scope_id)
     with _store_lock:
-        state = load_trust_state(user_scope_id)
+        state = load_trust_state(user_scope_id, to_write=True)
         changed = False
         for name in [n for n in state.tool_policies if everything or n in wanted_tools]:
             if state.tool_policies.pop(name, None) == "allow":

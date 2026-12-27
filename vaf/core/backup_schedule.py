@@ -120,8 +120,9 @@ def state_path() -> Path:
 
 
 def read_state() -> Dict[str, Any]:
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        data = json.loads(state_path().read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(state_path()))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}

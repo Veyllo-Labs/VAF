@@ -215,14 +215,14 @@ def _task_events_path(user_scope_id: Optional[str], task_id: str) -> Path:
 
 
 def _load_json(path: Path, default: Any) -> Any:
-    from vaf.core.secure_store import _retry_sharing_violation
+    from vaf.core.secure_store import read_past_a_writer
 
     if not path.exists():
         return default
     try:
         # Windows refuses to open a file in the moment another lane replaces it; read as
         # "nothing there", a pending handoff or a mirrored task would be missing.
-        return json.loads(_retry_sharing_violation(path.read_bytes).decode("utf-8"))
+        return json.loads(read_past_a_writer(path))
     except Exception:
         return default
 

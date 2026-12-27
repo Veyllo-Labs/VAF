@@ -187,8 +187,10 @@ def create_recovery_wrap(dek: bytes, kek: Optional[bytes] = None) -> str:
 
 
 def _read_wrap() -> Optional[dict]:
+    from vaf.core.secure_store import read_past_a_writer
+
     try:
-        return json.loads(recovery_wrap_path().read_text(encoding="utf-8"))
+        return json.loads(read_past_a_writer(recovery_wrap_path()))
     except Exception:
         return None
 

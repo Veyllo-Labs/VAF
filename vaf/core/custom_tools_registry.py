@@ -92,23 +92,28 @@ def _manifest_path() -> Path:
 # Manifest I/O  (always go through these two functions)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_manifest() -> Dict[str, Any]:
+def load_manifest(*, to_write: bool = False) -> Dict[str, Any]:
     """
     Read manifest.json and return its parsed contents.
     Returns a safe empty structure if the file does not exist yet.
     Thread-safe.
     """
+    from vaf.core.secure_store import read_past_a_writer
     with _manifest_lock:
         path = _manifest_path()
         if not path.exists():
             return {"version": 1, "tools": {}}
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
+            data = json.loads(read_past_a_writer(path))
             # Ensure required keys exist even on an older manifest format
             data.setdefault("version", 1)
             data.setdefault("tools", {})
             return data
+        except PermissionError:
+            if to_write:
+                raise       # there, but in use: the empty manifest would replace it
+            logger.error("%s: manifest.json is in use by another program", __name__)
+            return {"version": 1, "tools": {}}
         except Exception as exc:
             logger.error("custom_tools_registry: failed to read manifest.json: %s", exc)
             return {"version": 1, "tools": {}}
@@ -263,7 +268,7 @@ def register_tool(
     now = datetime.now(timezone.utc).isoformat()
 
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         existing = data["tools"].get(tool_name, {})
         data["tools"][tool_name] = {
             "filename": filename,
@@ -287,7 +292,7 @@ def delete_tool(tool_name: str) -> None:
     Raises FileNotFoundError if the tool is not in the manifest.
     """
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         entry = data["tools"].pop(tool_name, None)
         if entry is None:
             raise FileNotFoundError(f"Custom tool '{tool_name}' not found in manifest")
@@ -312,7 +317,7 @@ def update_tool_permissions(tool_name: str, shared_with: List[str]) -> None:
     Raises KeyError if the tool is not in the manifest.
     """
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         if tool_name not in data["tools"]:
             raise KeyError(f"Custom tool '{tool_name}' not found in manifest")
         data["tools"][tool_name]["shared_with"] = shared_with
@@ -374,7 +379,7 @@ def update_tool_source(tool_name: str, new_code: str, updated_by: str) -> None:
 
     # Update updated_at in the manifest
     with _manifest_lock:
-        data = load_manifest()
+        data = load_manifest(to_write=True)
         if tool_name in data["tools"]:
             data["tools"][tool_name]["updated_at"] = datetime.now(timezone.utc).isoformat()
             data["tools"][tool_name]["updated_by"] = updated_by
@@ -408,8 +413,9 @@ def get_tool_source(tool_name: str) -> Optional[str]:
     file_path = get_custom_tools_dir() / entry["filename"]
     if not file_path.exists():
         return None
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        return file_path.read_text(encoding="utf-8")
+        return read_past_a_writer(file_path, lambda: file_path.read_text(encoding="utf-8"))
     except Exception as exc:
         logger.error("custom_tools_registry: cannot read source for '%s': %s", tool_name, exc)
         return None

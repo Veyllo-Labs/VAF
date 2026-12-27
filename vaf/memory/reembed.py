@@ -135,8 +135,9 @@ def _write_status(path: Optional[Path], payload: dict) -> None:
 
 def read_status() -> Optional[dict]:
     """Read the latest status snapshot, or None if there is none/unparsable."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        raw = status_file_path().read_bytes()
+        raw = read_past_a_writer(status_file_path())
         data = json.loads(raw.decode("utf-8"))
         return data if isinstance(data, dict) else None
     except Exception:

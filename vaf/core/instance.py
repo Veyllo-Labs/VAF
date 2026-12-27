@@ -198,10 +198,11 @@ def read_record() -> Optional[Instance]:
     steps, so a record written between them goes too; attaching works again
     after the next start of VAF. Never raises."""
     try:
+        from vaf.core.secure_store import read_past_a_writer
         path = record_path()
         if not path.exists():
             return None
-        seen = path.read_bytes()
+        seen = read_past_a_writer(path)
         raw = _parse_raw(seen) or {}
         try:
             pid = int(raw.get("pid"))
@@ -740,7 +741,8 @@ def _mode_of(proc) -> str:
 
 def _load_raw(path: Path) -> Optional[dict]:
     try:
-        return _parse_raw(path.read_bytes())
+        from vaf.core.secure_store import read_past_a_writer
+        return _parse_raw(read_past_a_writer(path))
     except Exception:
         return None
 

@@ -246,9 +246,10 @@ class JarRecord:
         instead, because the holder half and every write must not read it as "no
         holders" and overwrite it: the holders it lists would be lost, and a tag
         of another VAF version would be clobbered by an older one."""
+        from vaf.core.secure_store import read_past_a_writer
         path = self._path()
         try:
-            raw = path.read_bytes()
+            raw = read_past_a_writer(path)
         except FileNotFoundError:
             return {"holders": []}
         except Exception as e:

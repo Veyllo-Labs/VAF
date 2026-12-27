@@ -146,8 +146,10 @@ def _load_workflow_literal(file_path: Path) -> tuple[str, Dict[str, Any]]:
 
     Raises ValueError when the file is not exactly a module docstring (optional), comments and
     one ``WORKFLOW`` literal assignment."""
+    from vaf.core.secure_store import read_past_a_writer
+
     workflow_id = file_path.stem
-    source = file_path.read_bytes().decode("utf-8-sig")  # a BOM from a hand editor is fine
+    source = read_past_a_writer(file_path).decode("utf-8-sig")  # a BOM from a hand editor is fine
     module = ast.parse(source)
     assign = None
     for node in module.body:

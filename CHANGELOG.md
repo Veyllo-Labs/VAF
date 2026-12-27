@@ -982,6 +982,10 @@ For applications built on VAF's library:
   automation at that moment. An approved proposal counted as approved and changed nothing, the
   automation could miss its next start until VAF looked at it again, and deleting it could fail or
   leave a copy in the trash.
+- On Windows VAF no longer loses stored data when it reads a file at the moment another part of it
+  saves that file. The settings could fall back to their defaults, which the next save kept, and
+  notifications, reminders, paired devices, tool permissions or a saved question could be gone. A
+  file that another program keeps in use is no longer written over; try the change again then.
 - `vaf users reset-password` failed after you typed the new password; it now sets it. If
   the account's record changes while you type, the command changes nothing and asks you to
   run it again. Stopping at the new password or at "Reset it anyway?" (no, Ctrl+C or the end

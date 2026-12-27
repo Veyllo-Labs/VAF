@@ -121,9 +121,10 @@ class LearnLedger:
         """Load the ledger for (document, user), or None. Boundary coercion on
         the fields resume depends on (persisted files and model-shaped input
         both pass through here - Rule 4.7)."""
+        from vaf.core.secure_store import read_past_a_writer
         p = cls.path_for(doc_tag, user_scope_id)
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = json.loads(read_past_a_writer(p))
         except FileNotFoundError:
             return None
         except Exception:

@@ -80,11 +80,16 @@ def _empty() -> Dict[str, Any]:
             "spool": {}, "room_acks": {}, "room_seen": {}}
 
 
-def _load() -> Dict[str, Any]:
+def _load(*, to_write: bool = False) -> Dict[str, Any]:
+    """The device list. `to_write`: whoever writes it, or deletes files by it, gets the error of
+    a list that is there but cannot be read (in use by another program, its key not here now),
+    because the empty one would be written over it and unpair every device."""
     from vaf.core import data_files
     try:
         state = data_files.read_json(_path(), None)
     except Exception as exc:
+        if to_write:
+            raise
         logger.warning("The Veyllo App device list cannot be read: %s", exc)
         state = None
     if not isinstance(state, dict):
@@ -171,7 +176,7 @@ def chat_key(user_scope_id: Any) -> str:
     if not scope:
         raise ValueError("a chat needs the account's scope")
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         key = state["chats"].get(scope)
         if not key:
             key = secrets.token_hex(6)
@@ -269,7 +274,7 @@ def add_device(*, user_scope_id: Any, username: str, spki_sha256: str, cert_seri
            "relay_member": relay_member or None, "relay_cid": relay_cid or None,
            "outbox": [], "outbox_dropped": 0, "state": "active"}
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         if any(d.get("spki_sha256") == row["spki_sha256"] for d in state["devices"]):
             raise ValueError("this device key is already paired")
         if not state["chats"].get(scope):
@@ -281,7 +286,7 @@ def add_device(*, user_scope_id: Any, username: str, spki_sha256: str, cert_seri
 
 def _update(device_id: str, change: Callable[[Dict[str, Any]], Any]) -> Any:
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         row = next((d for d in state["devices"] if d["device_id"] == str(device_id)), None)
         if row is None:
             return None
@@ -360,7 +365,7 @@ def outbox_publish(user_scope_id: Any, device_ids: List[str], message_id: str, *
     ids = {row["device_id"] for row in all_devices()
            if row["device_id"] in wanted and row_stands(row)} if wanted else set()
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         rows = [row for row in state["devices"] if row["device_id"] in ids]
         if not rows:
             return [str(message_id)] if spool else []
@@ -416,7 +421,7 @@ def room_ack_record(user_scope_id: Any, line_id: str, now: Optional[float] = Non
         return
     now = time.time() if now is None else now
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         mine = {k: v for k, v in state["room_acks"].get(scope, {}).items()
                 if now - v <= ROOM_ACKS_MAX_AGE_SECONDS}
         mine[str(line_id)] = now
@@ -444,7 +449,7 @@ def set_room_seen(user_scope_id: Any, ts: float) -> None:
     if not scope:
         return
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         if float(state["room_seen"].get(scope, 0.0)) >= float(ts):
             return
         state["room_seen"][scope] = float(ts)
@@ -503,7 +508,7 @@ def spool_get(message_id: str) -> Optional[Dict[str, Any]]:
 
 def spool_ids() -> List[str]:
     with _lock:
-        return list(_load()["spool"])
+        return list(_load(to_write=True)["spool"])       # what is not listed is deleted
 
 
 def spool_drop(ids: List[str]) -> None:
@@ -511,7 +516,7 @@ def spool_drop(ids: List[str]) -> None:
     if not ids:
         return
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         if not any(i in state["spool"] for i in ids):
             return
         for key in ids:
@@ -524,7 +529,7 @@ def spool_unreferenced(now: Optional[float] = None) -> List[str]:
     was removed, its entry fell out), or older than the outbox keeps anything."""
     now = time.time() if now is None else now
     with _lock:
-        state = _load()
+        state = _load(to_write=True)
     held = {str(e.get("id")) for d in state["devices"] for e in d.get("outbox") or []}
     return [k for k, v in state["spool"].items()
             if k not in held or now - float(v.get("ts") or 0) > OUTBOX_MAX_AGE_SECONDS]
@@ -541,7 +546,7 @@ def take_dropped(device_id: str) -> int:
 
 def drop_tombstone(member: str) -> None:
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         state["member_tombstones"] = [m for m in state["member_tombstones"] if m != member]
         _save(state)
 
@@ -550,7 +555,7 @@ def clear_relay_state() -> int:
     """Forget every relay member and address and the tombstones (the relay instance was
     dissolved); the devices stay for the direct path."""
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         n = 0
         for row in state["devices"]:
             if row.get("relay_member") or row.get("relay_cid"):
@@ -602,7 +607,7 @@ def _after_removal(rows: List[Dict[str, Any]], by: str, reason: str) -> None:
 
 def _remove_where(predicate: Callable[[Dict[str, Any]], bool]) -> List[Dict[str, Any]]:
     with _locked():
-        state = _load()
+        state = _load(to_write=True)
         gone = [d for d in state["devices"] if predicate(d)]
         if not gone:
             return []

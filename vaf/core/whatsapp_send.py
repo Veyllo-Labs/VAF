@@ -128,11 +128,12 @@ def write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
 def read_bridge_state() -> Dict[str, Any]:
     """The running bridge's state as processes without it see it. `reply_rule` is True only
     for JSON true under `STATE_REPLY_RULE`, so a malformed value counts as an older bridge."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
         path = ipc_state_path()
         if not path.exists():
             return {"running": False, "usernames": [], "reply_rule": False}
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(path))
         if not isinstance(data, dict):
             return {"running": False, "usernames": [], "reply_rule": False}
         usernames = data.get("usernames") or []
@@ -163,11 +164,12 @@ def wait_for_external_send_result(
     voice_path: Optional[str] = None,
     document_path: Optional[str] = None,
 ) -> str:
+    from vaf.core.secure_store import read_past_a_writer
     deadline = time.time() + timeout
     while time.time() < deadline:
         if response_path.exists():
             try:
-                data = json.loads(response_path.read_text(encoding="utf-8"))
+                data = json.loads(read_past_a_writer(response_path))
             except Exception as e:
                 try:
                     response_path.unlink(missing_ok=True)

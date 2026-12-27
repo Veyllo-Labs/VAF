@@ -134,11 +134,12 @@ def _refuse_on_unparseable_config(legacy_config_key: str) -> None:
     orphan everything encrypted under the real one. A config file that exists
     but cannot be parsed therefore refuses key resolution outright.
     """
+    from vaf.core.secure_store import read_past_a_writer
     cfg_path = Path(Config.CONFIG_FILE)
     if not cfg_path.exists():
         return
     try:
-        json.loads(cfg_path.read_text(encoding="utf-8"))
+        json.loads(read_past_a_writer(cfg_path))
     except Exception as e:
         raise RuntimeError(
             f"config.json exists but could not be parsed while resolving "
@@ -148,12 +149,13 @@ def _refuse_on_unparseable_config(legacy_config_key: str) -> None:
 
 
 def _legacy_config_value(legacy_config_key: str) -> str:
+    from vaf.core.secure_store import read_past_a_writer
     value = str(Config.get(legacy_config_key, "") or "").strip()
     if value:
         return value
     # Config.get can answer from DEFAULTS after a failed load; re-read raw.
     try:
-        raw = json.loads(Path(Config.CONFIG_FILE).read_text(encoding="utf-8"))
+        raw = json.loads(read_past_a_writer(Config.CONFIG_FILE))
         return str(raw.get(legacy_config_key) or "").strip()
     except Exception:
         return ""
@@ -376,6 +378,7 @@ def ring_status() -> dict:
     """For `vaf secure status`: what is in the ring, what is still legacy."""
     from vaf.core.secure_store import kek_backend
 
+    from vaf.core.secure_store import read_past_a_writer
     names = []
     unreadable = False
     try:
@@ -407,7 +410,7 @@ def ring_status() -> dict:
         from vaf.core.mcp_secrets import secrets_in_manifest
         path = get_mcp_manifest_path()
         if path.exists():
-            for name in secrets_in_manifest(json.loads(path.read_text(encoding="utf-8"))):
+            for name in secrets_in_manifest(json.loads(read_past_a_writer(path).decode("utf-8"))):
                 legacy[f"mcp_servers.json:{name}"] = True
     except Exception:  # noqa: BLE001 - a status report never fails on an unreadable file
         pass

@@ -300,3 +300,24 @@ def retry_like_windows(monkeypatch):
     from vaf.core import secure_store
     monkeypatch.setattr(secure_store, "_on_windows", lambda: True)
     monkeypatch.setattr(secure_store, "_default_kek_backend", lambda: "file")
+
+
+def refuse_reads(monkeypatch, *targets):
+    """`targets` cannot be opened for reading, by any thread, until `clear()` of the returned
+    set: another program holds them, or this account may not read them. A replace still goes
+    through, as it does once such a holder lets go between a read and the write after it."""
+    refused = {WindowsFileSemantics._key(t) for t in targets}
+    real = builtins.open
+
+    def refusing(file, mode="r", *args, **kwargs):
+        if (not isinstance(file, int) and str(mode).startswith("r")
+                and WindowsFileSemantics._key(file) in refused):
+            raise PermissionError(*ACCESS_DENIED, os.fsdecode(os.fspath(file)))
+        return real(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refusing)
+    monkeypatch.setattr(io, "open", refusing)
+    accessor = getattr(pathlib, "_NormalAccessor", None)
+    if accessor is not None and "open" in vars(accessor):      # Python 3.10
+        monkeypatch.setattr(accessor, "open", staticmethod(refusing))
+    return refused

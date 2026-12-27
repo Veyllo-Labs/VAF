@@ -67,9 +67,10 @@ _repair_ran = False
 def _migrate_file(path: Path) -> str:
     """Rewrite one plaintext file as ciphertext. Returns 'migrated'|'skipped'|'failed'."""
     from vaf.core import data_files
+    from vaf.core.secure_store import read_past_a_writer
 
     try:
-        raw = path.read_bytes()
+        raw = read_past_a_writer(path)
     except OSError:
         return "failed"
     if not raw or data_files.is_encrypted(raw):
@@ -427,8 +428,7 @@ def _locked_by_key(path: Path) -> bool:
     start? Reads only the header, so the key is never asked for about plaintext."""
     from vaf.core import data_files
     try:
-        with open(path, "rb") as handle:
-            head = handle.read(len(data_files.FILE_MAGIC))
+        head = data_files._head(path)
     except OSError:
         return False
     return data_files.is_encrypted(head) and _file_key_missing()
@@ -454,11 +454,12 @@ def _drop_context_entry(path: Path, state: str) -> str:
     was deleted), 'unreadable', 'key_missing' or 'failed' (the write did not happen; the
     file is as it was)."""
     from vaf.core import data_files
+    from vaf.core.secure_store import read_past_a_writer
     from vaf.core.session import _append_lock
 
     with _append_lock(path.name[: -len(".json")]):
         try:
-            raw = path.read_bytes()
+            raw = read_past_a_writer(path)
             stat = path.stat()
         except FileNotFoundError:
             return "gone"
@@ -527,11 +528,12 @@ def _read_journal(sessions: Path):
     name and a symlink out of the folder are all refused."""
     from vaf.core import data_files
     from vaf.core.path_jail import contained_path
+    from vaf.core.secure_store import read_past_a_writer
 
     path = _journal_path()
     if not path.exists():
         return None
-    raw = path.read_bytes()
+    raw = read_past_a_writer(path)
     try:
         data = json.loads(data_files.decrypt_bytes(raw).decode("utf-8"))
     except Exception:

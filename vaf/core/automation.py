@@ -1036,25 +1036,26 @@ def _task_files(directory: Path) -> List[Path]:
 
 
 def _waiting_out_another_lane(op: Callable[[], Any]) -> Any:
-    """Run a file operation of this store that Windows refuses for the moment another lane has
-    the file in its hands, waiting for that lane (half a second at most, Windows only).
-
-    Most readers take no lock. Windows refuses them a file that is being replaced: taken for
-    a file that is not a task, the task was missing from that load, so an approved change was
-    answered "automation not found" and never written, and a scheduler refresh left the task
-    unarmed. And it refuses to move or delete a file a reader has open."""
+    """Move or delete a file of this store. Most readers take no lock, and Windows refuses both
+    while a reader has the file open: that is waited out (half a second at most, Windows
+    only)."""
     from vaf.core.secure_store import _retry_sharing_violation
 
     return _retry_sharing_violation(op)
 
 
 def _read_json(path: Path) -> Any:
-    """What a file of this store holds, read past another lane that is replacing it."""
+    """What a file of this store holds, also in the moment another lane replaces it. Windows
+    refuses that read: taken for a file that is not a task, the task was missing from that
+    load, so an approved change was answered "automation not found" and never written, and a
+    scheduler refresh left the task unarmed."""
+    from vaf.core.secure_store import read_past_a_writer
+
     def read() -> Any:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
 
-    return _waiting_out_another_lane(read)
+    return read_past_a_writer(path, read)
 
 
 def _read_task_record(path: Path, strict: bool = False) -> Optional[Dict[str, Any]]:
@@ -1063,7 +1064,7 @@ def _read_task_record(path: Path, strict: bool = False) -> Optional[Dict[str, An
     be edited or deleted.
 
     Read without the store lock, so on Windows a read can meet another lane's replace and be
-    refused for that moment (`_waiting_out_another_lane`).
+    refused for that moment (`_read_json`).
 
     `strict`: only a missing file answers None. A file that is there but cannot be read (any
     other `OSError`), does not parse (a manual edit half written) or holds no task record raises
@@ -2313,8 +2314,7 @@ vaf automation delete <id>   # Delete task
         
         try:
             # Load task from trash (preserves user_scope_id so we restore to correct dir)
-            with open(trash_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
+            data = _read_json(trash_path)
             task = AutomationTask.from_dict(data)
             if _once_already_ran(task):
                 # A one-time task that fired (moved to the trash while its run went, so the
@@ -2331,8 +2331,7 @@ vaf automation delete <id>   # Delete task
             with self._store_lock(filepath.parent):
                 # The trash copy as it is NOW: while this restore waited for the lock, another
                 # lane may have restored it, run it and moved it back with its mark.
-                with open(trash_path, 'r', encoding='utf-8') as f:
-                    task = AutomationTask.from_dict(json.load(f))
+                task = AutomationTask.from_dict(_read_json(trash_path))
                 if _once_already_ran(task):
                     append_domain_log("backend", f"[AUTOMATION] {task_id} not restored: a one-time "
                                                  f"automation that has already run stays in the trash")

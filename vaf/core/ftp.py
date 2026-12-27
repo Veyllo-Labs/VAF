@@ -213,10 +213,17 @@ def account_dir(user_scope_id: Optional[str]) -> Path:
     return folder
 
 
-def _load(user_scope_id: Optional[str]) -> Dict[str, Dict[str, Any]]:
+def _load(user_scope_id: Optional[str], *, to_write: bool = False) -> Dict[str, Dict[str, Any]]:
+    """The confirmed servers. `to_write`: whoever changes and writes them gets the error of a
+    file that is there but cannot be read now, because the empty list would replace it."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        data = json.loads((account_dir(user_scope_id) / SERVERS_FILE).read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(account_dir(user_scope_id) / SERVERS_FILE))
         return data if isinstance(data, dict) else {}
+    except PermissionError:
+        if to_write:
+            raise FtpError("the list of confirmed servers cannot be read now; try again") from None
+        return {}
     except (OSError, ValueError):
         return {}
 
@@ -248,7 +255,7 @@ def servers(user_scope_id: Optional[str]) -> List[Dict[str, Any]]:
 def forget(name: str, user_scope_id: Optional[str]) -> bool:
     """Remove a confirmed server: the next connection asks the person again."""
     name = str(name or "").strip()
-    data = _load(user_scope_id)
+    data = _load(user_scope_id, to_write=True)
     if not name or name not in data:
         return False
     del data[name]
@@ -257,7 +264,7 @@ def forget(name: str, user_scope_id: Optional[str]) -> bool:
 
 
 def _remember(target: Target, user_scope_id: Optional[str], trust: str, fingerprint: str) -> None:
-    data = _load(user_scope_id)
+    data = _load(user_scope_id, to_write=True)
     data[target.name] = {"trust": trust, "fingerprint": fingerprint,
                          "confirmed": time.strftime("%Y-%m-%dT%H:%M:%S")}
     _save(user_scope_id, data)

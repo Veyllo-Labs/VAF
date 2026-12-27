@@ -100,6 +100,7 @@ class SmartAutoSuggest(AutoSuggest):
         # forget would otherwise end after the forget's own and put the value back into the file.
         self._write_lock = threading.Lock()
         self._save_timer = None
+        self._file_is_whole = True
         self._load_learned()
     
     def _load_learned(self):
@@ -108,6 +109,11 @@ class SmartAutoSuggest(AutoSuggest):
             from vaf.core import data_files
             data = data_files.read_json(self.history_file, default={}) or {}
             self.learned_phrases = {k: Counter(v) for k, v in data.items()}
+        except (OSError, ValueError):
+            # There but not readable now (in use, or its key is not here): what this process
+            # learns is not written over it.
+            self._file_is_whole = False
+            self.learned_phrases = {}
         except Exception:
             self.learned_phrases = {}
     
@@ -139,6 +145,8 @@ class SmartAutoSuggest(AutoSuggest):
         self._write_learned()
 
     def _write_learned(self):
+        if not self._file_is_whole:
+            return
         try:
             with self._write_lock:
                 with self._save_lock:

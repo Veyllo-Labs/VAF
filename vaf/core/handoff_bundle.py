@@ -123,11 +123,17 @@ def cleanup(user_scope_id: Optional[str]) -> int:
     d = _dir(user_scope_id)
     if not d.exists():
         return 0
+    from vaf.core import data_files
     now_iso = _now().isoformat()
     entries: List[tuple] = []  # (created_at, path, data)
     removed = 0
     for p in d.glob("*.json"):
-        data = _read(p)
+        try:
+            data = data_files.read_json(p, default=None)
+        except (OSError, ValueError):
+            # In use by another program, or encrypted under a key that is not here now: the
+            # bundle is whole and opens again.
+            continue
         if not isinstance(data, dict):
             try:
                 p.unlink()

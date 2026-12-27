@@ -91,22 +91,25 @@ def _saving(closes: List[Any]):
                 pass
 
 
-def load_mcp_manifest() -> Dict[str, Any]:
+def load_mcp_manifest(*, to_write: bool = False) -> Dict[str, Any]:
     """Read mcp_servers.json. Returns {} on a missing or malformed file (fail-open, never raises).
     A secret found in the file is moved into the key ring and the file is saved without it,
-    under `_manifest_lock`."""
+    under `_manifest_lock`. `to_write`: whoever changes and writes it gets the error of a file
+    that is there but refused now, because {} would replace every server."""
     with _manifest_lock:
-        return _load_mcp_manifest()
+        return _load_mcp_manifest(to_write)
 
 
-def _load_mcp_manifest() -> Dict[str, Any]:
+def _load_mcp_manifest(to_write: bool = False) -> Dict[str, Any]:
+    from vaf.core.secure_store import read_past_a_writer
     path = get_mcp_manifest_path()
     if not path.exists():
         return {}
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+        data = json.loads(read_past_a_writer(path))
     except Exception as exc:
+        if to_write and isinstance(exc, PermissionError):
+            raise
         logger.error("mcp_registry: failed to read %s: %s", path, exc)
         return {}
     if not isinstance(data, dict):
@@ -843,7 +846,7 @@ def upsert_server(name: str, *, command: str = "", transport: str = "stdio", url
     # without the lock.
     closes: List[Any] = []
     with _saving(closes):
-        manifest = load_mcp_manifest() or {}
+        manifest = load_mcp_manifest(to_write=True) or {}
         servers = manifest.get("servers") if isinstance(manifest.get("servers"), dict) else {}
         entry = dict(servers.get(name) or {}) if isinstance(servers.get(name), dict) else {}
         before = dict(entry)
@@ -928,7 +931,7 @@ def remove_server(name: str) -> bool:
     from vaf.core.mcp_oauth import forget_server
     closes: List[Any] = []
     with _saving(closes):
-        manifest = load_mcp_manifest() or {}
+        manifest = load_mcp_manifest(to_write=True) or {}
         servers = manifest.get("servers") if isinstance(manifest.get("servers"), dict) else {}
         cfg = servers.pop(str(name), None)
         if cfg is None:

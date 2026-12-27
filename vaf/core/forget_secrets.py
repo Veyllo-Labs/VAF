@@ -241,7 +241,8 @@ def scrub_file(path: Path, env: Dict[str, str]) -> bool:
         if not env or not path.is_file():
             return False
         from vaf.core import data_files
-        raw = path.read_bytes()
+        from vaf.core.secure_store import read_past_a_writer
+        raw = read_past_a_writer(path)
         encrypted = data_files.is_encrypted(raw)
         text = (data_files.decrypt_bytes(raw) if encrypted else raw).decode("utf-8")
         new = scrub_text(text, env)

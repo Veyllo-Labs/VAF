@@ -989,6 +989,12 @@ class Config:
     # denied" whenever another thread or process read the config at that
     # instant. The readers are transient; the bounded retry outlasts them and
     # a permanent denial still raises.
+    # The other way round, a reader is refused in the last moment of a replace.
+    # load() took that for a broken file and answered DEFAULTS, and a caller that
+    # changed one key of them and saved wrote all defaults over the settings
+    # (measured: provider, model and the sign-in secret gone). So a refused read
+    # is waited out, then answered with what the file held at its last good read,
+    # and a save writes nothing while the file cannot be read (_read_config_file).
 
     _filelock = None  # lazy singleton; filelock is reentrant per (instance, thread)
     # Guards the singleton's creation. Two first users at once each made a FileLock and the
@@ -1050,13 +1056,65 @@ class Config:
                 pass
             raise
 
+    # (file, its text at the last read that worked) of this process.
+    _last_read: Tuple[str, str] = ("", "")
+    # The file load() answered DEFAULTS for because it could not be read, until it is read.
+    _unread_file: str = ""
+
+    @classmethod
+    def _read_config_file(cls, *, last_good: bool) -> dict:
+        """What config.json holds. A read Windows refuses while another process replaces the
+        file is waited out (secure_store.read_past_a_writer, 75 ms at most). Refused after
+        that, `last_good` answers what this process read last, and a process that has read
+        nothing yet waits as long as a writer does (half a second); then the error is raised,
+        as it is at once without `last_good`."""
+        path = Path(cls.CONFIG_FILE)
+
+        def read() -> str:
+            with open(path, "r") as f:
+                return f.read()
+
+        try:
+            raw = read()
+        except PermissionError:
+            # Lazy: secure_store imports Config at module level.
+            from vaf.core.secure_store import _retry_sharing_violation, read_past_a_writer
+            try:
+                raw = read_past_a_writer(path, read)
+            except PermissionError:
+                if not last_good:
+                    raise
+                if cls._last_read[0] == str(path):
+                    return json.loads(cls._last_read[1])
+                raw = _retry_sharing_violation(read)
+        data = json.loads(raw)
+        cls._last_read = (str(path), raw)
+        cls._unread_file = ""
+        return data
+
+    @classmethod
+    def _refuse_if_unreadable(cls) -> None:
+        """Before a write: a file that is there and cannot be read now is not written over,
+        because what it holds would be gone. Neither is one that was refused when these
+        settings were loaded and reads again now: they are DEFAULTS. The error is the caller's,
+        as a refused write is, and the next try works. A file that is not JSON is replaced, as
+        it always was."""
+        if cls.CONFIG_FILE.exists():
+            unread = cls._unread_file == str(cls.CONFIG_FILE)
+            try:
+                cls._read_config_file(last_good=False)
+            except ValueError:
+                pass
+            if unread:
+                raise PermissionError("config.json could not be read when these settings were "
+                                      "loaded, so they are not saved over it; try again")
+
     @classmethod
     def load(cls) -> dict:
         if not cls.CONFIG_FILE.exists():
             return cls.DEFAULTS.copy()
         try:
-            with open(cls.CONFIG_FILE, "r") as f:
-                data = json.load(f)
+            data = cls._read_config_file(last_good=True)
             result = {**cls.DEFAULTS, **data}
             # Ordered, additive config migrations (vaf/core/migrations.py). The
             # stored version is read from the RAW file (missing -> 1) so an old
@@ -1114,6 +1172,9 @@ class Config:
             except (TypeError, ValueError):
                 result["n_ctx"] = 32768
             return result
+        except PermissionError:
+            cls._unread_file = str(cls.CONFIG_FILE)
+            return cls.DEFAULTS.copy()
         except Exception:
             return cls.DEFAULTS.copy()
 
@@ -1171,8 +1232,7 @@ class Config:
             # (reentrant, so a load() inside save()/set() nests): without it a
             # concurrent save between the read and the write would be undone.
             with cls._locked():
-                with open(cls.CONFIG_FILE, "r") as _f:
-                    _raw = json.load(_f)
+                _raw = cls._read_config_file(last_good=False)
                 # Decided again on what is on disk now: another process may have
                 # changed the value or the lane's provider since the first read.
                 _disk = {**cls.DEFAULTS, **_raw}
@@ -2248,6 +2308,7 @@ class Config:
         # lose one of the two updates (server + tray + subagent children all
         # write this file).
         with cls._locked():
+            cls._refuse_if_unreadable()     # load() would answer the last good read, an older one
             config = cls.load()
             config[key] = value
             cls.save(config)
@@ -2398,6 +2459,7 @@ class Config:
         # Locked read-modify-write + atomic replace: see the block comment at
         # _locked/_write_config_file for the incident this prevents.
         with cls._locked():
+            cls._refuse_if_unreadable()
             # Load existing to detect changes
             existing_config = cls.load()
 

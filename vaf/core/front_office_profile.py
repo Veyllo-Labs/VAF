@@ -57,9 +57,10 @@ def _coerce(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 def load_front_office_profile(username: Optional[str]) -> Dict[str, Any]:
     """The profile with every key present; the defaults when there is no file yet."""
+    from vaf.core.secure_store import read_past_a_writer
     path = profile_path(username)
     try:
-        raw = json.loads(path.read_bytes().decode("utf-8"))
+        raw = json.loads(read_past_a_writer(path))
     except (OSError, ValueError):
         return dict(DEFAULT_PROFILE)
     return _coerce(raw if isinstance(raw, dict) else {})
@@ -68,14 +69,17 @@ def load_front_office_profile(username: Optional[str]) -> Dict[str, Any]:
 def save_front_office_profile(username: Optional[str], **changes: Any) -> Dict[str, Any]:
     """Merge the given keys into the profile and write it. Unknown keys are refused with a
     ValueError, so a typo never lands silently; a briefing longer than the cap is cut."""
+    from vaf.core.secure_store import read_past_a_writer
     unknown = sorted(set(changes) - set(DEFAULT_PROFILE))
     if unknown:
         raise ValueError(f"unknown Front Office profile keys: {unknown}")
     path = profile_path(username)
     try:
-        stored = json.loads(path.read_bytes().decode("utf-8"))
+        stored = json.loads(read_past_a_writer(path))
         if not isinstance(stored, dict):
             stored = {}
+    except PermissionError:
+        raise               # there, but in use: written now, the briefing would be gone
     except (OSError, ValueError):
         stored = {}
     merged = dict(stored)

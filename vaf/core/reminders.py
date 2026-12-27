@@ -48,14 +48,21 @@ def _path(user_scope_id: Optional[Any]) -> Path:
     return _dir() / f"{_scope_key(user_scope_id)}.json"
 
 
-def _load(user_scope_id: Optional[Any]) -> List[Dict[str, Any]]:
+def _load(user_scope_id: Optional[Any], *, to_write: bool = False) -> List[Dict[str, Any]]:
+    """The account's reminders. `to_write`: whoever changes and writes them gets the error of a
+    file that is there but cannot be read now, because the empty list would replace them."""
+    from vaf.core.secure_store import read_past_a_writer
     p = _path(user_scope_id)
     if not p.exists():
         return []
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(p))
         items = data.get("reminders") if isinstance(data, dict) else None
         return items if isinstance(items, list) else []
+    except OSError:
+        if to_write:
+            raise
+        return []
     except Exception:
         return []
 
@@ -116,7 +123,7 @@ def create_reminder(
     if when > now + timedelta(days=MAX_HORIZON_DAYS):
         return {"ok": False, "error": f"fire_at is beyond the {MAX_HORIZON_DAYS}-day horizon"}
     with _LOCK:
-        items = _load(user_scope_id)
+        items = _load(user_scope_id, to_write=True)
         pending = [r for r in items if r.get("status") == "pending"]
         if len(pending) >= MAX_PENDING_PER_USER:
             return {"ok": False, "error": f"pending-reminder cap reached ({MAX_PENDING_PER_USER})"}
@@ -143,7 +150,7 @@ def list_reminders(user_scope_id: Optional[Any], pending_only: bool = True) -> L
 
 def cancel_reminder(user_scope_id: Optional[Any], reminder_id: str) -> bool:
     with _LOCK:
-        items = _load(user_scope_id)
+        items = _load(user_scope_id, to_write=True)
         for r in items:
             if r.get("id") == (reminder_id or "").strip() and r.get("status") == "pending":
                 r["status"] = "cancelled"

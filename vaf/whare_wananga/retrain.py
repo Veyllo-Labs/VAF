@@ -53,9 +53,12 @@ def _queue_path() -> Path:
 
 
 def _load_queue() -> Dict[str, Dict[str, Any]]:
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        raw = json.loads(_queue_path().read_text(encoding="utf-8"))
+        raw = json.loads(read_past_a_writer(_queue_path()))
         return raw if isinstance(raw, dict) else {}
+    except PermissionError:
+        raise       # there, but in use: every caller writes the queue back, and catches this
     except Exception:
         return {}
 

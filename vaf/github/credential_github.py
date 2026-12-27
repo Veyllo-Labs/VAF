@@ -95,13 +95,15 @@ def _get_or_create_encryption_key() -> bytes:
     return get_data_key(_CREDENTIALS_KEY, legacy_config_key=_CREDENTIALS_KEY)
 
 
-def _load_fallback_data() -> Dict[str, str]:
-    """Load and decrypt fallback file."""
+def _load_fallback_data(*, to_write: bool = False) -> Dict[str, str]:
+    """Load and decrypt fallback file. `to_write`: whoever changes and writes it gets the error
+    of a file that is there but refused now, because {} would replace every account's token."""
+    from vaf.core.secure_store import read_past_a_writer
     path = _get_fallback_path()
     if not path.exists():
         return {}
     try:
-        raw = path.read_bytes()
+        raw = read_past_a_writer(path)
         if len(raw) < _NONCE_SIZE:
             return {}
         nonce = raw[:_NONCE_SIZE]
@@ -110,6 +112,11 @@ def _load_fallback_data() -> Dict[str, str]:
         aes = AESGCM(key)
         decrypted = aes.decrypt(nonce, ciphertext, None).decode("utf-8")
         return json.loads(decrypted)
+    except PermissionError:
+        if to_write:
+            raise
+        logger.warning("The GitHub credential fallback is in use by another program")
+        return {}
     except Exception as e:
         logger.warning("Failed to load GitHub credential fallback: %s", e)
         return {}
@@ -251,7 +258,7 @@ def set_github_oauth_tokens(
             return
         except Exception as e:
             logger.warning("Keyring set failed for GitHub, using fallback: %s", e)
-    data = _load_fallback_data()
+    data = _load_fallback_data(to_write=True)
     data[key] = value
     _save_fallback_data(data)
 
@@ -275,6 +282,6 @@ def delete_github_credentials(
             return
         except Exception as e:
             logger.warning("Keyring delete failed for GitHub: %s", e)
-    data = _load_fallback_data()
+    data = _load_fallback_data(to_write=True)
     data.pop(key, None)
     _save_fallback_data(data)

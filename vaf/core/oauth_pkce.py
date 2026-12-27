@@ -71,11 +71,12 @@ def _state_path() -> Path:
 
 
 def _load_states() -> Dict[str, Dict[str, Any]]:
+    from vaf.core.secure_store import read_past_a_writer
     path = _state_path()
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(path))
         states = data.get("states") or {}
         now = time.time()
         # Remove expired

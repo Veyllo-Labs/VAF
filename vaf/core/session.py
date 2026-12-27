@@ -2889,11 +2889,12 @@ def chat_attachment_workspace(path, session_id: Optional[str], *,
 
 def read_workspace_label(folder: Path) -> Optional[str]:
     """User-set display label from <folder>/.vaf_workspace.json, or None. Fully exception-guarded."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
         p = Path(folder) / WORKSPACE_LABEL_FILE
         if not p.is_file():
             return None
-        label = str((json.loads(p.read_text(encoding="utf-8")) or {}).get("label") or "").strip()
+        label = str((json.loads(read_past_a_writer(p)) or {}).get("label") or "").strip()
         return label or None
     except Exception:
         return None

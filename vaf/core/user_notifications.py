@@ -80,6 +80,7 @@ def append_notification(
     kind: "thinking" | "automation" | "channel_reply"
     status: "success" | "skipped" | "error"
     """
+    from vaf.core.secure_store import read_past_a_writer
     item = {
         "id": str(uuid.uuid4()),
         "kind": kind,
@@ -95,18 +96,23 @@ def append_notification(
     }
     path = _file_path(user_scope_id)
     items: List[Dict[str, Any]] = []
+    whole = True
     try:
         if path.exists():
-            with open(path, "r", encoding="utf-8") as f:
-                items = json.load(f)
+            items = json.loads(read_past_a_writer(path))
         if not isinstance(items, list):
             items = []
     except Exception as e:
         logger.warning("Could not read notifications file %s: %s", path, e)
         items = []
+        whole = not isinstance(e, OSError)
     items.append(item)
     items = _trim(items)
     try:
+        if not whole:
+            # In use by another program, not broken: this one entry is shown live and not kept,
+            # where writing it alone would drop every earlier one.
+            raise OSError("the stored notifications cannot be read now")
         # Encoded in full before any file is opened, then temp file + replace: a streamed
         # dump into the truncated file stopped at the first value that does not encode (a
         # lone surrogate), the cut-off file read back as an empty list, and the next append
@@ -174,12 +180,12 @@ def announce_room_invitation(room, invitation: dict, *, inviter_scope: Optional[
 
 def get_notifications(user_scope_id: Optional[str], limit: int = 50) -> List[Dict[str, Any]]:
     """Return the most recent notifications for the user (newest first)."""
+    from vaf.core.secure_store import read_past_a_writer
     path = _file_path(user_scope_id)
     items: List[Dict[str, Any]] = []
     try:
         if path.exists():
-            with open(path, "r", encoding="utf-8") as f:
-                items = json.load(f)
+            items = json.loads(read_past_a_writer(path))
         if not isinstance(items, list):
             items = []
     except Exception as e:

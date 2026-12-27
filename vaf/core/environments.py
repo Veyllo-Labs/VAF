@@ -404,10 +404,11 @@ class EnvironmentManager:
         return _Ctx()
 
     def _read_state(self, env_id: str) -> Optional[Dict[str, Any]]:
+        from vaf.core.secure_store import read_past_a_writer
         if not _ID_RE.match(env_id or ""):
             return None
         try:
-            return json.loads((self._state_dir() / f"{env_id}.json").read_text(encoding="utf-8"))
+            return json.loads(read_past_a_writer(self._state_dir() / f"{env_id}.json"))
         except Exception:
             return None
 
@@ -437,10 +438,11 @@ class EnvironmentManager:
     # output are read from the container (a VAF_PROC_ID marker, files under PROC_DIR), so
     # the web server, the CLI and a coder child all see the same truth.
     def _read_procs(self, env_id: str) -> Dict[str, Dict[str, Any]]:
+        from vaf.core.secure_store import read_past_a_writer
         if not _ID_RE.match(env_id or ""):
             return {}
         try:
-            data = json.loads((self._state_dir() / f"{env_id}.procs.json").read_text(encoding="utf-8"))
+            data = json.loads(read_past_a_writer(self._state_dir() / f"{env_id}.procs.json"))
             return data if isinstance(data, dict) else {}
         except Exception:
             return {}
@@ -806,9 +808,10 @@ class EnvironmentManager:
     def _read_mark(self, env_id: str) -> Optional[Dict[str, Any]]:
         """The start's mark, or None. A file that is there but unreadable counts as a mark
         with nothing to compare with (refused, never passed)."""
+        from vaf.core.secure_store import read_past_a_writer
         path = self._unverified_file(env_id)
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = read_past_a_writer(path).decode("utf-8")
         except FileNotFoundError:
             return None
         except OSError:

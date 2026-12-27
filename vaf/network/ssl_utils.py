@@ -358,9 +358,13 @@ def _load_or_create_ca(ssl_dir: Path) -> tuple:
     ca_key_path = ssl_dir / "ca-key.pem"
     ca_cert_path = ssl_dir / "ca.pem"
     if ca_key_path.exists() and ca_cert_path.exists():
+        from vaf.core.secure_store import read_past_a_writer
+        # Outside the `try`: an authority that is in use by another program is not a broken
+        # one, and a new one would have to be installed on every device again.
+        key_pem, cert_pem = read_past_a_writer(ca_key_path), read_past_a_writer(ca_cert_path)
         try:
-            ca_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
-            ca_cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
+            ca_key = serialization.load_pem_private_key(key_pem, password=None)
+            ca_cert = x509.load_pem_x509_certificate(cert_pem)
         except Exception:
             logger.warning("Failed to load the existing CA at %s. %s", ca_cert_path,
                            _NEW_CA_WARNING)

@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, TypeVar
+from typing import Callable, Dict, List, Optional, Tuple, TypeVar
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
@@ -168,22 +168,60 @@ def _replace_with_retry(tmp: str, path: Path) -> None:
 _Result = TypeVar("_Result")
 
 
-def _retry_sharing_violation(op: Callable[[], _Result]) -> _Result:
+def _retry_sharing_violation(op: Callable[[], _Result],
+                             waits: Optional[Tuple[float, ...]] = None) -> _Result:
     """Run a file operation that Windows refuses while another handle holds the file (a
     replace, an unlink), with the bounded retry described at `_replace_with_retry`; what it
     returned. POSIX never retries: there a PermissionError is a real one.
 
-    A READ meets it too: MoveFileEx holds the new file by a handle with DELETE access until
-    it is done, and `open()` does not share that, so a reader that takes no lock is refused
-    for that moment. A reader that answers "nothing there" for a file it could not open must
-    therefore read through this."""
-    for attempt in range(_REPLACE_ATTEMPTS):
+    `waits`: the pauses between the attempts, a writer's (half a second in all) when not
+    given. A read is `read_past_a_writer`."""
+    if waits is None:
+        waits = tuple(_REPLACE_BACKOFF_S * n for n in range(1, _REPLACE_ATTEMPTS))
+    for wait in waits:
         try:
             return op()
         except PermissionError:
-            if not _on_windows() or attempt == _REPLACE_ATTEMPTS - 1:
+            if not _on_windows():
                 raise
-            time.sleep(_REPLACE_BACKOFF_S * (attempt + 1))
+            time.sleep(wait)
+    return op()
+
+
+# A reader's pauses. It waits for the last moment of a replace, which is over in milliseconds,
+# and it may stand on the event loop: 75 ms in all (about 110 ms on Python 3.10, where Windows
+# rounds a sleep up to its 15.6 ms tick).
+_READ_WAITS_S = (0.005, 0.01, 0.02, 0.04)
+# Files that were still refused after those pauses, until one read of them works again: they
+# are tried once, so a folder of files this account may not read costs its wait once and not
+# on every listing.
+_stays_refused: set = set()
+
+
+def read_past_a_writer(path, read: Optional[Callable[[], _Result]] = None):
+    """The bytes of a store file (or what `read()` makes of it), also in the moment another
+    lane replaces it.
+
+    Every store file is replaced whole, so a reader needs no lock to see a whole one. On
+    Windows it can still be refused: MoveFileEx holds the new file by a handle with DELETE
+    access until it is done, and `open()` does not share that. The file is good and there. A
+    reader that took the refusal for "no file" or "empty" answered with defaults, and the
+    next save wrote them over the good file. So the refusal is waited out here, on Windows
+    only, and every reader of a file VAF replaces reads through this.
+
+    A file that stays refused raises the PermissionError: another program holds it, or this
+    account may not read it. That is never an answer about what is in the file, so whoever
+    reads it to change and write it must let the error through and write nothing."""
+    key = str(path)
+    waits = () if key in _stays_refused else _READ_WAITS_S
+    try:
+        data = _retry_sharing_violation(read or Path(path).read_bytes, waits)
+    except PermissionError:
+        if _on_windows():
+            _stays_refused.add(key)
+        raise
+    _stays_refused.discard(key)
+    return data
 
 
 def set_aside(path: Path, why: str) -> Path:
@@ -419,7 +457,7 @@ def drop_pre_migration_backup() -> bool:
 
 def _read_kek_marker() -> str:
     try:
-        return _kek_marker_path().read_text(encoding="utf-8").strip()
+        return read_past_a_writer(_kek_marker_path()).decode("utf-8").strip()
     except Exception:
         return ""
 
@@ -533,7 +571,7 @@ def _kek_from_keyring() -> Optional[bytes]:
 
 def _kek_from_file() -> Optional[bytes]:
     try:
-        encoded = _kek_file_path().read_text(encoding="utf-8").strip()
+        encoded = read_past_a_writer(_kek_file_path()).decode("utf-8").strip()
         k = base64.b64decode(encoded) if encoded else b""
         return k if len(k) == _KEY_SIZE else None
     except Exception:
@@ -566,7 +604,7 @@ def _legacy_config_kek() -> Optional[bytes]:
         cfg_path = Path(Config.CONFIG_FILE)
         if cfg_path.exists():
             try:
-                raw = json.loads(cfg_path.read_bytes().decode("utf-8"))
+                raw = json.loads(read_past_a_writer(cfg_path))
             except Exception as e:
                 raise SecureStoreUnreadable(
                     "config.json exists but could not be parsed while resolving the "
@@ -754,7 +792,7 @@ def rewrap_from_kek(old_kek: bytes, directory: Optional[Path] = None) -> List[st
     rewrapped: List[str] = []
     for wrap_path in sorted(Path(directory or Platform.data_dir()).glob("*.key.json")):
         try:
-            doc = json.loads(wrap_path.read_text("utf-8"))
+            doc = json.loads(read_past_a_writer(wrap_path))
             if doc.get("kdf") != "raw":
                 continue
             nonce = base64.b64decode(doc["nonce"])
@@ -832,9 +870,11 @@ class SecureBlobStore:
         the whole store with whatever the mutator put in - so one write into an
         unreadable keyring would discard every other key in it. The check runs
         inside the same lock as the save, so there is no window between them.
+        A payload or key file the system refuses to open is refused either way: it says
+        nothing about what is in it, and it opens again.
         """
         with self._tlock, self._file_lock():
-            data = self._load_locked(strict=strict)
+            data = self._load_locked(strict=strict, to_write=True)
             mutator(data)
             self._save_locked(data)
 
@@ -869,11 +909,11 @@ class SecureBlobStore:
 
     # -- payload I/O (must be called while holding the locks) ---------------
 
-    def _load_locked(self, strict: bool = False) -> Dict[str, str]:
+    def _load_locked(self, strict: bool = False, to_write: bool = False) -> Dict[str, str]:
         if not self.enc_path.exists():
             return {}
         try:
-            raw = self.enc_path.read_bytes()
+            raw = read_past_a_writer(self.enc_path)
             if len(raw) < _NONCE_SIZE:
                 if strict:
                     raise SecureStoreUnreadable(f"{self.name}: payload is truncated")
@@ -881,7 +921,7 @@ class SecureBlobStore:
             nonce, ciphertext = raw[:_NONCE_SIZE], raw[_NONCE_SIZE:]
             dek = self._get_dek(create=False)
             if dek is None:
-                if strict:
+                if strict or (to_write and self.wrap_path.exists()):
                     raise SecureStoreUnreadable(f"{self.name}: key material is unavailable")
                 return {}
             decrypted = AESGCM(dek).decrypt(nonce, ciphertext, None).decode("utf-8")
@@ -890,7 +930,7 @@ class SecureBlobStore:
             raise
         except Exception as e:
             logger.warning("Failed to load secure store %s: %s", self.name, e)
-            if strict:
+            if strict or (to_write and isinstance(e, OSError)):
                 raise SecureStoreUnreadable(f"{self.name}: payload could not be decrypted") from e
             return {}
 
@@ -1013,7 +1053,7 @@ class SecureBlobStore:
 
     def _unwrap_dek(self) -> Optional[bytes]:
         try:
-            doc = json.loads(self.wrap_path.read_text("utf-8"))
+            doc = json.loads(read_past_a_writer(self.wrap_path))
         except Exception as e:
             logger.warning("Cannot read wrap file for %s: %s", self.name, e)
             return None
@@ -1055,7 +1095,7 @@ class SecureBlobStore:
         """If the DEK is wrapped with the config KEK but a passphrase is now set,
         upgrade transparently to passphrase-derived wrapping."""
         try:
-            doc = json.loads(self.wrap_path.read_text("utf-8"))
+            doc = json.loads(read_past_a_writer(self.wrap_path))
         except Exception:
             return
         if doc.get("kdf") == "raw" and _get_passphrase():

@@ -108,6 +108,11 @@ def read(message_id: str) -> Optional[bytes]:
     try:
         from vaf.core import data_files
         data = data_files.read_bytes(blob)
+    except OSError:
+        # Held by another program: the file is there, and so its record stays. This time the
+        # message replays as its text line.
+        logger.debug("app link: a spooled file could not be read", exc_info=True)
+        return None
     except Exception:
         logger.debug("app link: a spooled file could not be read", exc_info=True)
         data = b""

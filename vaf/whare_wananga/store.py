@@ -166,12 +166,12 @@ def compute_tool_hash(tool_definition: Any) -> str:
 
 def load(tool: str) -> Optional[Dict[str, Any]]:
     """Load the tool_knowledge record for `tool`, or None if absent/unreadable."""
+    from vaf.core.secure_store import read_past_a_writer
     p = _path(tool)
     if not p.exists():
         return None
     try:
-        with p.open("r", encoding="utf-8") as f:
-            return json.load(f)
+        return json.loads(read_past_a_writer(p))
     except (OSError, json.JSONDecodeError):
         return None
 

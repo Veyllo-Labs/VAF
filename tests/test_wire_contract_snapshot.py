@@ -138,7 +138,7 @@ def test_the_changelog_names_the_digest(built):
     value = wire.digest(built)
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert wire.changelog_names(text, value), (
-        f"CHANGELOG.md does not contain {wire.changelog_marker(value)}. " + wire.HOW_TO_ACCEPT)
+        f"CHANGELOG.md does not contain {wire.changelog_marker(value)}.\n" + wire.HOW_TO_ACCEPT)
     # Cutting a release empties [Unreleased]; the line in the released section still counts.
     released = ("# Changelog\n\n## [Unreleased]\n\n## [0.1.0a99] - 2026-01-01\n\n### Added\n\n"
                 f"- A new route ({wire.changelog_marker(value)}).\n")
@@ -221,17 +221,25 @@ def test_unknown_arguments_are_refused(capsys):
 
 def test_a_fixtures_value_must_be_a_directory(built, tmp_path, monkeypatch, capsys):
     """`--fixtures` followed by an option is a missing value (MUTATION: take the option as
-    the directory - red, and --write would create ./--check); a directory that does not exist
-    is refused, not read as drift that advises --write (MUTATION: drop the is_dir check -
-    red). A real directory whose name starts with dashes is reachable by its path."""
+    the directory - red, and --write would create ./--check), and so is an empty one, which
+    would be the current folder (MUTATION: accept it - red); what is no existing directory, a
+    file included, is refused, with --write as well, not read as drift that advises --write
+    (MUTATION: drop the is_dir check - red). A real directory whose name starts with dashes is reachable by its path."""
     monkeypatch.setattr(wire, "build", lambda root=wire.ROOT: built)
     monkeypatch.chdir(tmp_path)
     assert wire.main(["--write", "--fixtures", "--check"]) == 2
     assert "--fixtures needs a directory" in capsys.readouterr().err
     assert not (tmp_path / "--check").exists()
-    assert wire.main(["--check", "--fixtures", str(tmp_path / "missing")]) == 2
-    assert "no such directory" in capsys.readouterr().err
-    assert not (tmp_path / "missing").exists()
+    for mode in ("--check", "--write"):
+        assert wire.main([mode, "--fixtures", ""]) == 2
+        assert "--fixtures needs a directory" in capsys.readouterr().err
+    a_file = tmp_path / "a_file"
+    a_file.write_bytes(b"kept")
+    for mode in ("--check", "--write"):
+        for value in (tmp_path / "missing", a_file):
+            assert wire.main([mode, "--fixtures", str(value)]) == 2
+            assert f"--fixtures: not an existing directory: {value}" in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ["a_file"] and a_file.read_bytes() == b"kept"
     shutil.copytree(FIXTURES, tmp_path / "--check")
     shutil.copyfile(TS_FILE, tmp_path / "--check" / wire.TS_NAME)
     # pathlib drops the "./" (str(Path(".") / "--check") is "--check"); os.path keeps it.
@@ -323,7 +331,8 @@ def test_data_named_description_is_wire():
 
 def test_prose_and_version_do_not_count():
     """MUTATION: stop stripping descriptions; strip every `description` key; keep
-    info.version - red."""
+    info.version; take `content`, `callbacks` or `links` out of _NAME_MAPS (an entry named
+    default is then kept whole, prose included) - each red."""
     def spec(prose: str, version: str):
         return {"openapi": "3.1.0", "info": {"title": "T", "version": version,
                                              "description": prose},
@@ -334,7 +343,12 @@ def test_prose_and_version_do_not_count():
                                              "default": {"description": prose, "content": {
                                                  "application/json": {"schema": {
                                                      "type": "integer", "default": 1,
-                                                     "description": prose}}}}}}}},
+                                                     "description": prose}},
+                                                 "default": {"schema": {"description": prose}}},
+                                                         "links": {"default": {
+                                                             "description": prose}}}},
+                                         "callbacks": {"default": {"/cb": {"post": {
+                                             "description": prose}}}}}}},
                 "components": {"schemas": {"Note": {"description": prose, "properties": {
                     "description": {"type": "string", "description": prose,
                                     "title": "Description"},
@@ -347,8 +361,11 @@ def test_prose_and_version_do_not_count():
     assert one["paths"]["/a"]["get"]["responses"]["200"] == {"headers": {"default": {}}}
     # "default" in a response map is the catch-all RESPONSE, not schema data: its prose goes,
     # while the schema's own default value inside it stays.
+    # So is a media type, a link or a callback of that name.
     assert one["paths"]["/a"]["get"]["responses"]["default"] == {"content": {
-        "application/json": {"schema": {"type": "integer", "default": 1}}}}
+        "application/json": {"schema": {"type": "integer", "default": 1}},
+        "default": {"schema": {}}}, "links": {"default": {}}}
+    assert one["paths"]["/a"]["get"]["callbacks"] == {"default": {"/cb": {"post": {}}}}
     assert "description" not in one["components"]["schemas"]["Note"]
     # A property NAMED description is wire: it stays, minus its own prose.
     assert one["components"]["schemas"]["Note"]["properties"]["description"] == {
@@ -1118,6 +1135,36 @@ def test_the_step_words_keep_the_registrys_order_and_leave_the_digest_alone(buil
     assert wire.digest(changed) == wire.digest(built)
 
 
+def test_a_field_or_parameter_that_leaves_the_wire_is_breaking():
+    """A renamed field is a removed one to its reader. MUTATIONS: do not mark the removal - red;
+    mark an added or a retyped field too - red."""
+    def spec(fields, parameters):
+        return {"paths": {"/a": {"get": {"operationId": "a_get", "parameters": parameters}}},
+                "components": {"schemas": {"A": {"type": "object", "properties": fields}}}}
+    text, number = {"type": "string"}, {"type": "integer"}
+    limit, page = {"name": "limit", "in": "query"}, {"name": "page", "in": "query"}
+    old = spec({"title": text, "size": number}, [limit, page])
+
+    def drift(new):
+        return wire.describe_drift("openapi.json", old, new)
+
+    renamed = drift(spec({"name": text, "size": number}, [limit, page]))
+    assert renamed.startswith("BREAKING: ")
+    assert "  schema A: removed field title" in renamed.splitlines()
+    gone = drift(spec({"title": text, "size": number}, [limit]))
+    assert gone.startswith("BREAKING: ")
+    assert "  GET /a: removed parameter page (query)" in gone.splitlines()
+    moved = drift(spec({"title": text, "size": number}, [limit, {**page, "in": "header"}]))
+    assert moved.startswith("BREAKING: ") and "removed parameter page (query)" in moved
+
+    grown = drift(spec({"title": text, "size": number, "new": text}, [limit, page, {
+        "name": "sort", "in": "query"}]))
+    retyped = drift(spec({"title": number, "size": number}, [limit, {**page, "required": True}]))
+    for text_ in (grown, retyped):
+        assert text_.startswith("openapi.json drifted:") and "removed" not in text_
+        assert "changed schema A" in text_ and "changed a_get (GET /a)" in text_
+
+
 def test_a_path_level_field_does_not_break_the_drift_text():
     """A path item may hold `parameters` (a list) beside its operations. MUTATION: treat every
     path-item value as an operation - red (AttributeError)."""
@@ -1133,11 +1180,22 @@ def test_a_path_level_field_does_not_break_the_drift_text():
 def test_the_acceptance_text_names_every_step():
     """What a contributor reads when the snapshot drifted: review the diff, the marker the
     line contains, where a removal goes and the rebase case."""
+    flowing = " ".join(wire.HOW_TO_ACCEPT.split())
     for needle in ("--write", "git diff tests/fixtures/wire_contract/", "contains the marker",
                    "### Breaking changes", "who is affected", "After a rebase", "update the digest"):
-        assert needle in wire.HOW_TO_ACCEPT, needle
+        assert needle in flowing, needle
     wire.HOW_TO_ACCEPT.encode("ascii")
     wire.WS_LEGEND.encode("ascii")
+
+
+def test_the_texts_fit_a_terminal_and_their_commands_can_be_copied():
+    """MUTATION: put any of the three on one line again - red."""
+    for text in (wire.HOW_TO_ACCEPT, wire.TS_HOW_TO_ACCEPT, wire.WS_LEGEND):
+        assert max(map(len, text.splitlines())) <= 80, text
+    write = "venv/bin/python scripts/wire_contract.py --write"
+    lines = [line.strip() for line in wire.HOW_TO_ACCEPT.splitlines()]
+    assert write in lines and "git diff tests/fixtures/wire_contract/" in lines
+    assert write in [line.strip() for line in wire.TS_HOW_TO_ACCEPT.splitlines()]
 
 
 def test_the_snapshot_carries_the_value_types(built):

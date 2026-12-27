@@ -245,11 +245,12 @@ remove or change a route, a request or response model or a message type on purpo
    reader that wants just that one.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
-   changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
-   the handler dispatches on, a message the server no longer sends, an error code, a declared
-   payload field, a declared nested field or shape nesting, a nested field whose container
-   changed, a routing key, a removed or changed value type of a declared field, or a field of a
-   nested object that may now be missing, and when the protocol version changed), a 12-character
+   changed (`BREAKING:` first when something left the wire: a route, a schema, a field of a
+   schema, a parameter, a message type the handler dispatches on, a message the server no longer
+   sends, an error code, a declared payload field, a declared nested field or shape nesting, a
+   nested field whose container changed, a routing key, a removed or changed value type of a
+   declared field, or a field of a nested object that may now be missing, and when the protocol
+   version changed), a 12-character
    digest and the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of
    each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the

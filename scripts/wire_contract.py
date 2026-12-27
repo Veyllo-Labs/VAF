@@ -108,7 +108,7 @@ modules does not churn it:
   the TypeScript (the registry says why); a removed or changed one is a break like above.
 
 The drift text starts with BREAKING: when something leaves the wire: an HTTP operation, a
-schema, a socket path, a dispatched client type, a type the server sent before and sends no
+schema, a field of a schema, a parameter of an operation, a socket path, a dispatched client type, a type the server sent before and sends no
 more (handled_by_the_web_ui minus handled_without_a_sender, and of those only the registered
 ones once the snapshot carries the registry's types, plus sent_without_a_handler), a registered
 server type, an error code, a declared payload field, a declared nested field (a shape's field,
@@ -117,8 +117,10 @@ a nesting or a shape nesting, a changed container included), a routing key, a de
 tables included; and when the protocol version changes (it goes up only for a break). An added error code, payload field, nested
 field, routing key, value type or always present field is listed. A type that is still sent and only
 moves between the lists (the UI starts or stops handling it) is listed, not marked. A changed
-operation or schema is listed as changed and never marked: whether a renamed field breaks a client
-is not decided here.
+operation or schema is listed as changed, and marked only for a field or parameter it lost (a
+renamed one is lost to its reader). A field whose type changed and a newly required one stay
+"changed": whether they break a client depends on the direction, and most operations declare no
+typed answer to tell it from.
 
 Every extractor has an anchor and raises when the anchor is gone, instead of returning an empty
 list that would pin nothing. Standard library only, ASCII output.
@@ -135,6 +137,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
 
@@ -195,22 +198,28 @@ _SENT = re.compile(r"""\.send\(\s*JSON\.stringify\(\s*\{\s*type\s*:\s*['"]([A-Za
 
 # What a contributor does when the snapshot drifted; the test and --check print the same text.
 HOW_TO_ACCEPT = (
-    "If the change is deliberate: run venv/bin/python scripts/wire_contract.py --write, review "
-    "git diff tests/fixtures/wire_contract/, and add a line to CHANGELOG.md [Unreleased] that "
-    "says what changed and contains the marker it prints (wire contract `<digest>`). A removal "
-    "(BREAKING: above) goes under ### Breaking changes and says who is affected and what to do. "
-    "After a rebase onto "
-    "another wire change, run --write again and update the digest in your line.")
+    "If the change is deliberate:\n"
+    "1. Run\n"
+    "     venv/bin/python scripts/wire_contract.py --write\n"
+    "2. Review\n"
+    "     git diff tests/fixtures/wire_contract/\n"
+    "3. Add a line to CHANGELOG.md [Unreleased] that says what changed and contains\n"
+    "   the marker it prints (wire contract `<digest>`).\n"
+    "4. A removal (BREAKING: above) goes under ### Breaking changes and says who is\n"
+    "   affected and what to do.\n"
+    "5. After a rebase onto another wire change, run --write again and update the\n"
+    "   digest in your line.")
 TS_HOW_TO_ACCEPT = (
-    f"{TS_REL} is generated from vaf/harness/ws_protocol.py: run venv/bin/python "
-    "scripts/wire_contract.py --write and never edit it by hand.")
+    f"{TS_REL} is generated from vaf/harness/ws_protocol.py. Run\n"
+    "     venv/bin/python scripts/wire_contract.py --write\n"
+    "and never edit it by hand.")
 
 # The typed tables of a chat page's own frames (CHAT_FRAME_FIELD_TYPES and its two siblings).
 CHAT_TABLES = ("chat_frame_value_types", "chat_shape_value_types", "client_value_types")
 
 # One line per ws_types.json list, for a reader who meets the names in the drift text.
-WS_LEGEND = (
-    "  (client_to_server: types the /ws handler dispatches on; handled_by_the_web_ui: types "
+WS_LEGEND = textwrap.fill(
+    "(client_to_server: types the /ws handler dispatches on; handled_by_the_web_ui: types "
     "the web UI's listeners handle; handled_without_a_sender: of those, types nothing in vaf/ "
     "sends; sent_without_a_handler: frames the web modules send that no listener handles; "
     "server_to_client.registered: the registry's server types; error_codes: the codes of the "
@@ -224,7 +233,9 @@ WS_LEGEND = (
     "object of the shape carries, so a removed one may now be missing; "
     "chat_frame_value_types.<type>, chat_shape_value_types.<shape>, chat_shape_required.<shape> "
     "and client_value_types.<type>: the same for the other frames a chat page handles, a row of "
-    "its chat list and the frames it sends)")
+    "its chat list and the frames it sends)",
+    width=80, initial_indent="  ", subsequent_indent="  ",
+    break_long_words=False, break_on_hyphens=False)
 
 
 class ExtractorError(RuntimeError):
@@ -1080,6 +1091,15 @@ def _ws_lists(obj: Dict[str, Any]) -> Dict[str, List[str]]:
     return lists
 
 
+def _schema_fields(schema: Any) -> Set[str]:
+    return set((schema.get("properties") if isinstance(schema, dict) else None) or {})
+
+
+def _parameters(op: Dict[str, Any]) -> Set[str]:
+    return {f"{p['name']} ({p.get('in')})" for p in op.get("parameters") or []
+            if isinstance(p, dict) and "name" in p}
+
+
 def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]) -> str:
     """What changed, per entry. A removal from the wire starts the text with BREAKING:."""
     if old is None:
@@ -1096,6 +1116,9 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
         for key in sorted(set(before) & set(after)):
             if before[key] != after[key]:
                 lines.append(f"  changed {after[key].get('operationId') or key} ({key})")
+                for item in sorted(_parameters(before[key]) - _parameters(after[key])):
+                    lines.append(f"  {key}: removed parameter {item}")
+                    breaking = True
         old_schemas = (old.get("components") or {}).get("schemas") or {}
         new_schemas = (new.get("components") or {}).get("schemas") or {}
         for key in sorted(set(old_schemas) - set(new_schemas)):
@@ -1106,6 +1129,9 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
         for key in sorted(set(old_schemas) & set(new_schemas)):
             if old_schemas[key] != new_schemas[key]:
                 lines.append(f"  changed schema {key}")
+                for item in sorted(_schema_fields(old_schemas[key]) - _schema_fields(new_schemas[key])):
+                    lines.append(f"  schema {key}: removed field {item}")
+                    breaking = True
         old_level, new_level = _path_level(old), _path_level(new)
         for key in sorted(set(old_level) | set(new_level)):
             if old_level.get(key) != new_level.get(key):
@@ -1174,12 +1200,14 @@ def main(argv: List[str]) -> int:
             write = True
         elif arg == "--check":
             check = True
-        elif arg == "--fixtures" and args and not args[0].startswith("--"):
+        elif arg == "--fixtures" and args and args[0] and not args[0].startswith("--"):
             # A following option is a missing value, not a directory: `--fixtures --check`
-            # would write into ./--check. A directory of that name is still ./--check.
+            # would write into ./--check. A directory of that name is still ./--check. An
+            # empty value (an unset shell variable) is one too: Path("") is the current folder.
             fixtures = Path(args.pop(0))
             if not fixtures.is_dir():
-                print(f"--fixtures: no such directory: {fixtures}\n{USAGE}", file=sys.stderr)
+                # Not created, with --write either: a typo would leave a stray copy behind.
+                print(f"--fixtures: not an existing directory: {fixtures}\n{USAGE}", file=sys.stderr)
                 return 2
         else:
             # A typo (--wirte) must not quietly run a check and look like a success.
@@ -1240,7 +1268,7 @@ def main(argv: List[str]) -> int:
         print(TS_HOW_TO_ACCEPT)
         return 1
     if not named:
-        print(f"CHANGELOG.md does not contain {changelog_marker(value)}. " + HOW_TO_ACCEPT)
+        print(f"CHANGELOG.md does not contain {changelog_marker(value)}.\n" + HOW_TO_ACCEPT)
         return 1
     if status == 0:
         print(f"wire contract unchanged, digest {value}")

@@ -288,6 +288,28 @@ def test_the_worlds_of_the_page_tests_are_this_server(tmp_path):
     assert not root.exists()
 
 
+def test_what_the_server_tells_its_parent_has_a_line_of_its_own():
+    """The engine says that its agent is ready at the moment the server tells its port, and rich
+    writes such a line in flushed pieces when stdout is a pipe on Windows (`legacy_windows_render`
+    in its source). The port must not end up between two pieces: the start would fail after three
+    minutes. The threads here write the way rich does. MUTATION: `print` the message - red."""
+    code = ("import sys, threading, time\n"
+            "from vaf.harness.ui_try import _tell_the_parent\n"
+            "def in_pieces():\n"
+            "    for _ in range(200):\n"
+            "        for piece in ('| ', 'System ', 'ready', '\\n'):\n"
+            "            sys.stdout.write(piece); sys.stdout.flush(); time.sleep(0.0005)\n"
+            "noise = [threading.Thread(target=in_pieces) for _ in range(3)]\n"
+            "[t.start() for t in noise]\n"
+            "for n in range(200):\n"
+            "    _tell_the_parent({'port': n}); time.sleep(0.0005)\n"
+            "[t.join() for t in noise]\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    told = [line for line in out.stdout.splitlines() if "port" in line]
+    assert told == [json.dumps({"port": n}) for n in range(200)]
+
+
 # ── it keeps to itself ────────────────────────────────────────────────────────────
 
 def test_the_persons_vaf_is_untouched_and_nothing_stays(running):

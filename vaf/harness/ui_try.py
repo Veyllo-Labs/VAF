@@ -216,6 +216,7 @@ class TryServer:
         self.folder, self.port, self.users = folder, port, dict(USERS)
         self._parent, self._extra_env = parent, extra_env
         self._proc: Optional[subprocess.Popen] = None
+        self._said: list = []           # what the child printed before its port
         # Called once, from a thread, with the address of a page that was turned away.
         self.on_refused_origin = lambda _origin: None
         self.root: Optional[Path] = None
@@ -223,6 +224,7 @@ class TryServer:
     def start(self) -> "TryServer":
         from vaf.core.python_start import child_env, vaf_command
         self.root = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX, dir=self._parent)).resolve()
+        self._said = []
         try:
             self.home, cwd = self.root / "home", self.root / "cwd"
             for made in (self.home / ".vaf", self.home / "tmp", cwd):
@@ -245,7 +247,8 @@ class TryServer:
             reader.start()
             reader.join(START_SECONDS)
             if not lines or not lines[0]:
-                raise RuntimeError("the test server did not start:\n" + self.tail())
+                raise RuntimeError("the test server did not start:\n" + self.tail()
+                                   + "\nIt said:\n" + "".join(self._said[-20:]))
             self.port = json.loads(lines[0])["port"]
         except BaseException:
             self.stop(0)
@@ -255,6 +258,7 @@ class TryServer:
     def _ready_line(self) -> str:
         """The line that says the port; what VAF's own printer writes before it is no JSON."""
         for line in self._proc.stdout:
+            self._said.append(line)
             if line.startswith('{"port"'):
                 threading.Thread(target=self._drain, daemon=True).start()
                 return line
@@ -371,7 +375,8 @@ def refuse_the_outside(root: Path) -> None:
             if name not in _OWN_NAMES:
                 _refuse(f"{event} {name!r}")
         elif event in _STARTS:
-            _refuse(f"{event} {args[:1]!r}")
+            # Windows names no program of its own, only the command line.
+            _refuse(f"{event} {(args[1:2] if args[:1] == (None,) else args[:1])!r}")
         elif event in _WRITES:
             if event == "open" and not (args[2] or 0) & _FOR_WRITING:
                 return
@@ -421,7 +426,7 @@ class GuideOnly:
         if foreign_request_reason(headers, scheme=scope.get("scheme", "http"),
                                   method=scope.get("method", "GET")) == "origin":
             self._told = True
-            print(json.dumps({"refused_origin": headers.get("origin")}), flush=True)
+            _tell_the_parent({"refused_origin": headers.get("origin")})
 
     async def __call__(self, scope, receive, send):
         from starlette.datastructures import Headers
@@ -730,6 +735,16 @@ def run_child(root: Path, port: int) -> None:
     os._exit(0)
 
 
+def _tell_the_parent(message: dict) -> None:
+    """One line of JSON for ``TryServer``, whatever the engine's threads print at the same moment.
+    On Windows rich hands a line for a pipe over piece by piece and flushes after each, and it
+    writes "agent initialized and ready" at the moment the port is told. A `print` between two
+    pieces ends up on that line, and the parent waits for a port it has been told. One write that
+    begins with a line end has its line to itself."""
+    sys.stdout.flush()
+    os.write(sys.stdout.fileno(), f"\n{json.dumps(message)}\n".encode())
+
+
 def _serve(root: Path, port: int) -> None:
     """Answer on ``port`` until the input ends."""
     import asyncio
@@ -768,7 +783,7 @@ def _serve(root: Path, port: int) -> None:
         if time.monotonic() > deadline:
             raise RuntimeError("the server or the agent did not get ready")
         time.sleep(0.02)
-    print(json.dumps({"port": listening.getsockname()[1]}), flush=True)
+    _tell_the_parent({"port": listening.getsockname()[1]})
     for line in sys.stdin:
         if line.strip() == "drop":
             for connection in list(manager.active_connections):

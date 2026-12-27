@@ -172,7 +172,7 @@ def test_session_option_replays_and_ignores_autoload(boot):
 
 @pytest.mark.parametrize("how, said", [
     ("refused", "refused to open chat"), ("gone", "does not exist any more"),
-    ("failed", "VAF's log names the reason")])
+    ("failed", "VAF's log usually names the reason")])
 def test_a_chat_that_cannot_be_opened_exits_before_screen(boot, how, said):
     """A chat the account may not open, one that is gone and one the service cannot read each
     end the boot at once (exit 1), with the reason, and the token. MEASURED BEFORE: only the
@@ -187,7 +187,9 @@ def test_a_chat_that_cannot_be_opened_exits_before_screen(boot, how, said):
     assert caught.value.code == 1 and boot.ended == 1
     assert boot.service.closed.is_set()
     # A wait that ran out names no reason, only that the chat did not open.
-    assert said in caught.value.reason
+    assert said in caught.value.reason and "Chat 0001" in caught.value.reason
+    # An agent in this terminal is no way out: VAF runs, only this chat does not open.
+    assert caught.value.about_chat is True
 
 
 @pytest.mark.parametrize("autoload_messages", [None, []])
@@ -1277,7 +1279,7 @@ def test_a_refused_load_is_the_loads_not_the_messages(boot):
     bridge.submit_turn("hello")
     bridge.load_session("web_chat-foreign-0008")
     boot.service.push({"type": "error", "code": "access_denied", "message": "Access denied"})
-    assert _until(lambda: any("cannot open web_chat-for" in n[1]
+    assert _until(lambda: any("cannot open chat" in n[1]
                               for n in events.of("event_note")))
     assert bridge.busy and bridge.send_refusal() == ""
 
@@ -1327,7 +1329,7 @@ def test_refused_load_with_command_is_the_oldest_load(boot):
     assert _session_notes(events, "cannot delete") == [
         ("Session", f"cannot delete {first[:12]}: this account may not delete it", "warning")]
     boot.service.push(_denied("load_session"))
-    assert _until(lambda: _session_notes(events, "cannot open web_chat-for"))
+    assert _until(lambda: _session_notes(events, "cannot open chat"))
     boot.service.push(_denied("delete_session"))
     assert _until(lambda: len(_session_notes(events, "cannot delete")) == 2)
     assert _session_notes(events, "cannot delete")[1][1].startswith(f"cannot delete {second[:12]}")
@@ -1488,7 +1490,7 @@ def test_an_expired_load_does_not_take_a_later_refusal(boot, monkeypatch, legacy
     boot.service.silent.discard("load_session")
     boot.service.denied.add("web_chat-foreign-0008")
     bridge.load_session("web_chat-foreign-0008")
-    assert _until(lambda: any("cannot open web_chat-for" in n[1]
+    assert _until(lambda: any("cannot open chat" in n[1]
                               for n in events.of("event_note")))
     assert bridge.send_refusal() == ""
 

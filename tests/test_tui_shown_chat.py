@@ -445,14 +445,15 @@ def test_a_refusal_ends_the_load_that_waits(held):
 
 
 @pytest.mark.parametrize("how, said", [
-    ("refused", "cannot open web_chat-oth: this account may not open it"),
-    ("failed", "cannot open web_chat-oth: This chat's file is there, but VAF cannot read it. "
-               "VAF's log names the reason"),
+    ("refused", 'cannot open chat "Plans": this account may not open it'),
+    ("failed", 'cannot open chat "Plans": This chat\'s file is there, but VAF cannot read it. '
+               "VAF's log usually names the reason"),
     ("gone", 'chat "Plans" does not exist any more')])
 def test_a_load_that_cannot_be_done_ends_at_once(held, how, said):
     """Each answer ends the wait without the ten seconds, says why, and leaves the chat on
     screen. MEASURED BEFORE: `failed` showed the service's sentence alone and the terminal went
-    on waiting. MUTATION: keep the request for anything but `access_denied` - red."""
+    on waiting. MUTATIONS: keep the request for anything but `access_denied`; name the chat by its
+    id - red."""
     held.bridge._rows = [{"id": OTHER, "name": "Plans"}]
     if how == "gone":
         del held.service.chats[OTHER]

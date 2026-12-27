@@ -364,7 +364,7 @@ def _refused(final="", code=0):
 def test_what_is_final(link, monkeypatch, why, sentence):
     """Some ends are final, each with its sentence and no later try; after anything else the
     terminal goes on until the service is there. MUTATION: treat a refused port as final; go on
-    after a final end - red."""
+    after a final end; say of an unreadable chat that the connection ended - red."""
     import vaf.core.instance as instance
     bridge, events = link.opened()
     searches = []
@@ -407,6 +407,14 @@ def test_what_is_final(link, monkeypatch, why, sentence):
     after.closed.clear()
     link.service = after.successor()
     assert link.again()
+    if why == "chat unreadable":
+        # A VAF that answers and only cannot read the chat is not away; said once, not per try.
+        said = sb.UNREADABLE_NOTE.format(chat='chat "Chat 0001"', said=(
+            "This chat's file is there, but VAF cannot read it. VAF's log usually names the "
+            "reason."))
+        assert link.notes()[0] == said and link.notes().count(said) == 1
+        assert link.notes()[-1] == sb.CONNECTED_NOTE
+        return
     assert link.notes() == [sb.LOST_NOTE, sb.CONNECTED_NOTE]
 
 
@@ -435,6 +443,28 @@ class _Clock:
             self.now += seconds
             self.on_pause()
         return self.stop
+
+
+def test_an_unreadable_chat_is_said_once_and_not_as_a_vaf_that_is_away(link, monkeypatch):
+    """VAF answers every try for five minutes that it cannot read the chat. MEASURED BEFORE: "VAF
+    is not back yet". MUTATIONS: say it at every try; go on to the notes about a VAF that is
+    away - red."""
+    monkeypatch.setattr(sb, "SAY_LOST_S", 10.0)
+    monkeypatch.setattr(sb, "RETRY_S", 1.0)
+    monkeypatch.setattr(sb, "RETRY_LONG_S", 5.0)
+    bridge, events = link.run(CHAT)
+    link.events = events
+    clock = _Clock(monkeypatch, bridge)
+
+    def _unreadable():
+        if sum(clock.pauses) < 300:
+            raise sb.ChatRefused("The VAF service could not open it.", said="VAF cannot read it.")
+        return True
+    monkeypatch.setattr(bridge, "_try_again", _unreadable)
+    bridge._connection_ended()
+    assert bridge._connect_again()
+    assert link.notes() == [sb.UNREADABLE_NOTE.format(chat='chat "Chat 0001"',
+                                                      said="VAF cannot read it.")]
 
 
 def test_the_pauses(link, monkeypatch):

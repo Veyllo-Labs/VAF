@@ -276,7 +276,7 @@ class FakeService:
             elif sid in self.unloadable:
                 self.push({"type": "error", "code": "failed", "command": kind,
                            "message": "This chat's file is there, but VAF cannot read it. "
-                                      "VAF's log names the reason."})
+                                      "VAF's log usually names the reason."})
             else:
                 self.subscribed = sid
                 self.push(self.history(sid))

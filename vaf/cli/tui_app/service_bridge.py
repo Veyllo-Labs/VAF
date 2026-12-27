@@ -273,6 +273,8 @@ LOST_NOTE = ("The connection to the VAF service ended. This terminal connects ag
              "can type; send once it is back.")
 STILL_AWAY_NOTE = ("VAF is not back yet. An update can take minutes. If VAF was stopped, `vaf "
                    "start` starts it. To go on without it, quit and run `vaf run --local{chat}`.")
+UNREADABLE_NOTE = ("VAF is back, but it could not open {chat}. {said} This terminal goes on trying. "
+                   "For another chat, quit and run `vaf run`.")
 CONNECTED_NOTE = "Connected again."
 SIGNED_OUT_NOTE = ("This terminal was signed out. `restart` signs it in again and opens this "
                    "chat.")
@@ -766,15 +768,21 @@ class ServiceBridge(LocalCommands):
             if frame.get("type") == "error":
                 code = frame.get("code")
                 if code == "access_denied":
-                    raise ChatRefused(f"The VAF service refused to open chat {session_id}.",
+                    raise ChatRefused(f"The VAF service refused to open {self._named(session_id)}.",
                                       gone=True)
                 if frame.get("command") == "load_session":
                     if code == "not_found":
-                        raise ChatRefused(f"Chat {session_id} does not exist any more. `vaf "
-                                          "session list` shows the chats.", gone=True)
-                    raise ChatRefused(f"The VAF service could not open chat {session_id}. "
-                                      f"{_sentence_of(frame)}".rstrip())
+                        raise ChatRefused(f"C{self._named(session_id)[1:]} does not exist any "
+                                          "more. `vaf session list` shows the chats.", gone=True)
+                    raise ChatRefused(f"The VAF service could not open {self._named(session_id)}. "
+                                      f"{_sentence_of(frame)} `vaf session list` shows the chats.",
+                                      said=_sentence_of(frame))
             self._on_frame(frame, booting=True)
+
+    def _named(self, sid) -> str:
+        """How a sentence names a chat: by its title in the list, else by its whole id."""
+        title = next((r["name"] for r in self._rows if r.get("id") == sid), "")
+        return _chat_label(title, sid) if title else f"chat {sid}"
 
     def start(self) -> None:
         """Start reading the service's frames on a daemon thread of its own, once. The app
@@ -871,6 +879,7 @@ class ServiceBridge(LocalCommands):
         goes_on = self._wait is not None and now - self._opened_at < LONG_WAIT_S
         if not goes_on:
             self._wait = SimpleNamespace(since=now, lost=False, away=False, said=False)
+        refused = ""                    # what VAF said about the chat, the last time it was asked
         wait, ended = self._wait, now
         while True:
             pause = 0.0
@@ -879,13 +888,15 @@ class ServiceBridge(LocalCommands):
             if self._stopping.wait(pause):
                 return False
             goes_on = True
-            final = None
+            final, answered = None, ""
             try:
                 if self._try_again():
                     self._opened_at = time.monotonic()
                     return True
             except _Final as exc:
                 final = str(exc)
+            except ChatRefused as exc:
+                answered = exc.said
             except (AttachFailed, Exception):       # AttachFailed is a SystemExit
                 logger.debug("connecting again failed", exc_info=True)
             if self._stopping.is_set():
@@ -893,6 +904,13 @@ class ServiceBridge(LocalCommands):
             if final:
                 self._end_for_good(final)
                 return False
+            if answered:
+                # VAF is back and answers; the notes about a VAF that is away would be wrong.
+                if answered != refused:
+                    refused, wait.said = answered, True
+                    self.events.system_note(UNREADABLE_NOTE.format(
+                        chat=self._named(str(self.session.id)), said=answered))
+                continue
             if not wait.lost and time.monotonic() - ended >= SAY_LOST_S:
                 wait.lost = wait.said = True
                 self.events.system_note(LOST_NOTE)
@@ -1427,13 +1445,13 @@ class ServiceBridge(LocalCommands):
         if entry is None and wanted in ("stop", "gate"):
             kind = wanted                  # the refusal names itself, request or not
         if kind == "load":
+            chat = self._named(target)
             if frame.get("code") == "access_denied":
-                said = f"cannot open {target[:12]}: this account may not open it"
+                said = f"cannot open {chat}: this account may not open it"
             elif frame.get("code") == "not_found":
-                title = next((r["name"] for r in self._rows if r.get("id") == target), "")
-                said = f"{_chat_label(title, target)} does not exist any more"
+                said = f"{chat} does not exist any more"
             else:
-                said = f"cannot open {target[:12]}: {_sentence_of(frame).rstrip('.')}"
+                said = f"cannot open {chat}: {_sentence_of(frame).rstrip('.')}"
             self.events.event_note("Session", f"{said}; the current chat stays", "error")
             self._keep_shown()
         elif kind == "rename":
@@ -2543,11 +2561,12 @@ _DENIED_KIND = {"load_session": "load", "rename_session": "rename",
 
 class ChatRefused(Exception):
     """The service did not open the chat it was asked for. `gone`: asking again cannot help, for
-    this account there is no such chat (any more)."""
+    this account there is no such chat (any more). `said`: the service's own sentence about a
+    chat it cannot read."""
 
-    def __init__(self, reason: str, *, gone: bool = False) -> None:
+    def __init__(self, reason: str, *, gone: bool = False, said: str = "") -> None:
         super().__init__(reason)
-        self.gone = gone
+        self.gone, self.said = gone, said
 
 
 class _Final(Exception):
@@ -2623,11 +2642,12 @@ class AttachFailed(SystemExit):
 class AttachRefused(AttachFailed):
     """This terminal cannot attach; `reason` is a sentence for the person. Nothing was printed:
     whoever asked for the attach decides whether the terminal ends or runs its own agent
-    (`_run_app` in vaf/cli/cmd/run.py)."""
+    (`_run_app` in vaf/cli/cmd/run.py). `about_chat`: VAF answers and only the chat does not open,
+    so an agent in this terminal is no way out."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, about_chat: bool = False) -> None:
         super().__init__()
-        self.reason = reason
+        self.reason, self.about_chat = reason, about_chat
 
 
 class StoreRefused(AttachRefused):
@@ -2994,7 +3014,7 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
             bridge.open_chat(session_id,
                              should_stop=(lambda: guard.signalled) if guard else None)
         except ChatRefused as exc:
-            raise AttachRefused(str(exc)) from None
+            raise AttachRefused(str(exc), about_chat=bool(exc.gone or exc.said)) from None
         _signalled(guard)
         if guard is not None:
             guard.bridge = bridge

@@ -692,6 +692,7 @@ again.". Local commands and quitting work in every phase.
 |---|---|
 | It is back within ten seconds | nothing; the top bar goes back to "ready" or "working" |
 | After ten seconds | The connection to the VAF service ended. This terminal connects again by itself. You can type; send once it is back. |
+| VAF is back and cannot read the chat | VAF is back, but it could not open chat "...". ... This terminal goes on trying. For another chat, quit and run `vaf run`. (Once, in place of the two lines about a VAF that is away) |
 | After a minute | VAF is not back yet. ... (`vaf start` starts a VAF that was stopped, and `vaf run --local --session <id>` goes on without it) |
 | Connected, after one of these | Connected again. |
 | The sign-in was ended, its password changed or its account deactivated | This terminal was signed out. `restart` signs it in again and opens this chat. |

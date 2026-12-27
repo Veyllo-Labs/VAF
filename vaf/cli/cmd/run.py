@@ -1113,7 +1113,8 @@ def _run_app(run_tui, message, theme, session, *, verbose: bool, attach: bool,
             raise AttachFailed()        # stopped while the refused start was cleaned up
         if attach:
             UI.error(refused.reason)
-            UI.info(LOCAL_HINT)
+            if not refused.about_chat:
+                UI.info(LOCAL_HINT)
             raise typer.Exit(1)
         if refused is not None:
             first = [f"{refused.reason} {LOCAL_INSTEAD}"]

@@ -385,14 +385,15 @@ def test_each_reason_falls_back(start, monkeypatch, stored_chat, why):
 
 @pytest.mark.parametrize("why", sorted(_REASONS))
 def test_each_reason_ends_attach(start, monkeypatch, stored_chat, why):
-    """`--attach` prints the reason and how to go on, exit 1, no agent. MUTATION: fall back
-    under `--attach` - red."""
+    """`--attach` prints the reason and how to go on, exit 1, no agent. MUTATIONS: fall back
+    under `--attach`; the same way on for every reason - red."""
     reason = _reason(why)
     _REASONS[why][0](start, monkeypatch)
     result = start.invoke("--attach", "--session", CHAT)
     assert result.exit_code == 1 and start.boots == start.shown == []
     assert reason.replace(" ", "") in start.output.replace(" ", "")       # a path may be wrapped
-    assert "`vaf run --local` runs the agent in this terminal." in start.output
+    # Not where VAF answers and only this chat does not open: an agent here is no way out.
+    assert ("`vaf run --local` runs the agent in this terminal." in start.output) is (why != "chat")
     assert start.store.ended == start.store.minted
 
 

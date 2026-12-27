@@ -134,13 +134,20 @@ def test_a_late_new_chat_is_removed_once_a_message_was_sent(held):
 
 # ── a switch that opens nothing, after one whose answer was not shown ───────────────
 
-@pytest.mark.parametrize("second", ["refused", "unanswered"])
+def _end_loads_of(held, sid, how):
+    """From now on every load of this chat is `refused`, answered as `failed`, or, by a service
+    from before that answer, `unanswered`."""
+    {"refused": held.service.denied, "failed": held.service.unloadable,
+     "unanswered": held.service.unanswered}[how].add(sid)
+
+
+@pytest.mark.parametrize("second", ["refused", "failed", "unanswered"])
 def test_the_chat_on_screen_is_asked_for_again(held, second):
     """A load's wait runs out, another chat is picked, the first answer comes and is not shown,
     then the second one opens nothing: the service is left on the first. The terminal asks for
     the chat on screen, once and without a word. MUTATION: no `_keep_shown` after a refused
-    load (refused); none after a wait that ran out (unanswered) - red."""
-    (held.service.denied if second == "refused" else held.service.unloadable).add(THIRD)
+    load (refused, failed); none after a wait that ran out (unanswered) - red."""
+    _end_loads_of(held, THIRD, second)
     held.bridge.load_session(OTHER)
     held.expire()
     held.bridge.load_session(THIRD)
@@ -160,7 +167,7 @@ def test_the_chat_on_screen_is_asked_for_again(held, second):
     assert held.events.of("session_switched") == [] == held.events.of("transcript_replay")
 
 
-@pytest.mark.parametrize("outcome", ["refused", "unanswered"])
+@pytest.mark.parametrize("outcome", ["refused", "failed", "unanswered"])
 def test_asking_again_that_fails_says_nothing_and_is_not_repeated(held, outcome):
     """The chat on screen can no longer be loaded. MUTATION: keep the service's chat after the
     refusal; say a refusal or a wait that ran out; ask again when the wait ran out - red."""
@@ -170,7 +177,7 @@ def test_asking_again_that_fails_says_nothing_and_is_not_repeated(held, outcome)
     held.service.denied.add(THIRD)
     held.answer()
     held.answer()
-    (held.service.denied if outcome == "refused" else held.service.unloadable).add(CHAT)
+    _end_loads_of(held, CHAT, outcome)
     said = held.events.of("event_note")
     held.answer()                                   # the chat on screen: refused, or nothing
     held.expire()
@@ -405,7 +412,7 @@ def test_a_chat_opens_again_after_a_load_answered_nothing(held, message):
     the service's word on the message shows that the first load got none, so the second one's
     answer opens the chat. MUTATION: keep the overtaken requests at `chat_queued` (queued); at
     a refused message (refused) - red."""
-    held.service.unloadable.add(OTHER)
+    held.service.unanswered.add(OTHER)
     held.bridge.load_session(OTHER)
     held.expire()
     if message == "refused":
@@ -416,7 +423,7 @@ def test_a_chat_opens_again_after_a_load_answered_nothing(held, message):
     if message == "refused":
         held.service.push(held.service.denied_frame("chat"))
         _read(held.service, held.bridge)
-    held.service.unloadable.discard(OTHER)
+    held.service.unanswered.discard(OTHER)
     held.bridge.load_session(OTHER)
     held.answer()
     _on_one_chat(held, OTHER)
@@ -426,15 +433,42 @@ def test_a_chat_opens_again_after_a_load_answered_nothing(held, message):
 def test_a_refusal_ends_the_load_that_waits(held):
     """A chat's load is answered nothing, then the same chat is refused: the second load ends
     at once, so the person can go on. MUTATION: find the refused load by its chat alone - red."""
-    held.service.unloadable.add(OTHER)
+    held.service.unanswered.add(OTHER)
     held.bridge.load_session(OTHER)
     held.expire()
     held.answer()
-    held.service.unloadable.clear()
+    held.service.unanswered.clear()
     held.service.denied.add(OTHER)
     held.bridge.load_session(OTHER)
     held.answer()
     assert held.bridge.send_refusal() == ""
+
+
+@pytest.mark.parametrize("how, said", [
+    ("refused", "cannot open web_chat-oth: this account may not open it"),
+    ("failed", "cannot open web_chat-oth: This chat's file is there, but VAF cannot read it. "
+               "VAF's log names the reason"),
+    ("gone", 'chat "Plans" does not exist any more')])
+def test_a_load_that_cannot_be_done_ends_at_once(held, how, said):
+    """Each answer ends the wait without the ten seconds, says why, and leaves the chat on
+    screen. MEASURED BEFORE: `failed` showed the service's sentence alone and the terminal went
+    on waiting. MUTATION: keep the request for anything but `access_denied` - red."""
+    held.bridge._rows = [{"id": OTHER, "name": "Plans"}]
+    if how == "gone":
+        del held.service.chats[OTHER]
+    else:
+        _end_loads_of(held, OTHER, how)
+    held.bridge.load_session(OTHER)
+    held.answer()
+    assert held.bridge.send_refusal() == "" and not held.bridge._switches
+    assert not held.bridge._asks
+    assert held.events.of("event_note") == [
+        ("Session", f"{said}; the current chat stays", "error")]
+    assert _notes(held) == []
+    _on_one_chat(held, CHAT)
+    held.bridge.load_session(THIRD)                 # and the next one opens
+    held.answer()
+    _on_one_chat(held, THIRD)
 
 
 def test_a_late_refusal_does_not_take_the_load_that_waits(held):
@@ -477,9 +511,9 @@ def test_a_failed_request_for_a_chat_left_since_asks_for_the_one_shown(held):
     held.expire()
     held.answer()                                   # THIRD: CHAT is asked for again
     held.answer()                                   # the new chat opens after all
-    held.service.unloadable.add(CHAT)
+    held.service.unanswered.add(CHAT)
     held.answer()                                   # the first request for CHAT
-    held.service.unloadable.clear()
+    held.service.unanswered.clear()
     held.answer()                                   # the second one
     assert held.service.subscribed == CHAT
     held.expire()
@@ -532,7 +566,7 @@ def _answer_to(sock, accept, seconds=10.0):
 
 
 def test_a_load_that_sends_no_history_does_not_move_the_connection(live_service, monkeypatch):  # noqa: F811
-    """The real `/ws`: a load whose `history_update` cannot be built is answered nothing, and
+    """The real `/ws`: a load whose `history_update` cannot be built is answered `failed`, and
     the connection stays subscribed where it was; one that works moves it. MUTATION: subscribe
     before the frame is built - red."""
     from vaf.harness import web_server
@@ -552,13 +586,17 @@ def test_a_load_that_sends_no_history_does_not_move_the_connection(live_service,
     try:
         def subscribed():
             return [manager.connection_sessions.get(c) for c in manager.active_connections]
-        sock.send("load_session", id=one)
-        _answer_to(sock, lambda f: f["type"] == "history_update" and f["sessionId"] == one)
+        sock.send("load_session", id=one)       # the connect opened it already, passing over two
+        _answer_to(sock, lambda f: f["type"] == "history_update" and f["sessionId"] == one
+                   and not f.get("autoLoad"))
         assert subscribed() == [one]
         sock.send("load_session", id=two)
         sock.send("get_tools")                      # answered after the load was handled
         _frame, seen = _answer_to(sock, lambda f: f["type"] == "tools_list")
         assert not [f for f in seen if f["type"] == "history_update"]
+        refused = [f for f in seen if f["type"] == "error"]
+        assert [(f["code"], f["command"]) for f in refused] == [("failed", "load_session")]
+        assert "cannot be shown" not in refused[0]["message"]
         assert subscribed() == [one]
         monkeypatch.setattr(web_server, "_live_history_update", build)
         sock.send("load_session", id=two)
@@ -599,6 +637,7 @@ def test_only_the_chat_opened_at_connect_says_auto_load(live_service):  # noqa: 
 # ── random orders ───────────────────────────────────────────────────────────────────
 
 _EMPTY, _FOREIGN, _GONE = "web_chat-empty-0004", "web_chat-foreign-0005", "web_chat-gone-0006"
+_DAMAGED = "web_chat-damaged-0007"
 
 
 class _Play:
@@ -613,8 +652,11 @@ class _Play:
         self.timers, self.failing = timers, failing
         self.service = FakeService(
             {CHAT: list(OLDER), OTHER: list(OLDER), THIRD: list(OLDER), _EMPTY: [],
-             _FOREIGN: list(OLDER)}, denied=(_FOREIGN,), store_files=False)
-        self.service.unloadable.add(_GONE)          # a missing chat is answered nothing
+             _FOREIGN: list(OLDER), _DAMAGED: list(OLDER)}, denied=(_FOREIGN,), store_files=False)
+        if failing:                                 # a service that does not answer every load
+            self.service.unanswered |= {_GONE, _DAMAGED}
+        else:
+            self.service.unloadable.add(_DAMAGED)
         self.events = Recorder()
         self.bridge = sb.ServiceBridge(self.service, self.events, token="tok",
                                        token_ends=time.time() + 3600, service=self._process())
@@ -707,7 +749,7 @@ class _Play:
 
     def load(self):
         self._picked(self.bridge.load_session, self.rnd.choice(
-            [CHAT, OTHER, THIRD, _EMPTY, _FOREIGN, _GONE,
+            [CHAT, OTHER, THIRD, _EMPTY, _FOREIGN, _GONE, _DAMAGED,
              *(row["id"] for row in self.bridge.list_sessions())]))
 
     def new(self):
@@ -866,9 +908,9 @@ def _fuzz(seeds, failing, steps=25):
 
 @pytest.mark.parametrize("failing", [False, True], ids=["answered", "failed-loads"])
 def test_random_orders_end_on_one_chat(failing):
-    """Random orders of messages, loads of stored, empty, refused and missing chats, new chats,
-    the service's work, stops from elsewhere, deliveries, waits that run out and repaints; with
-    `failed-loads` a load can fail without an answer. Every message goes to the chat on screen,
+    """Random orders of messages, loads of stored, empty, refused, damaged and missing chats, new
+    chats, the service's work, stops from elsewhere, deliveries, waits that run out and repaints;
+    with `failed-loads` the service is one that answers a load it cannot do with nothing. Every message goes to the chat on screen,
     the chat the person picked last is on it once its answer was read, unless a message followed
     the pick, and once everything is answered that chat is the one the service sends and nothing
     is busy.

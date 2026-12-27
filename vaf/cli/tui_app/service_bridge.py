@@ -126,6 +126,9 @@ terminal asks for the chat on screen again, without a word (`_keep_shown`). It d
 message too, which has taken the service back already: a waiting message that a stop from
 elsewhere dropped in the meantime is told only to the chat's viewers, and the answer shows that
 it is gone.
+A load the service cannot do is answered at once with an `error` that names `load_session`, and
+ends the wait. A service started before that answers nothing, so a wait ends by itself after
+OPEN_TIMEOUT_S.
 Named boundaries: when the chat on screen can no longer be loaded (deleted elsewhere,
 unreadable), that request opens nothing and the service may stay on the other chat until the
 next switch or message, which goes to the chat on screen and takes the service there. Refusals
@@ -189,11 +192,12 @@ shows that it is over (`_carried`); a turn of a browser's that this terminal nev
 that ended within a second of the last frame shows when the chat is opened again. The text of a
 message not answered before the connection ended is compared with the chat's, so one that is
 longer than the service's live record keeps, or that repeats the chat's last question word for
-word, can count as cut off. A chat whose file is there and cannot be loaded gets no answer: the
-terminal goes on trying. An update that keeps the version number is not noticed.
+word, can count as cut off. A chat whose file is there and cannot be loaded may be readable
+again later: the terminal goes on trying. An update that keeps the version number is not noticed.
 
 REFUSALS. Every `access_denied` the service sends names the client type it answers
-(`command`), and goes to the oldest outstanding request of that kind (`_on_denied`). A
+(`command`), and goes to the oldest outstanding request of that kind (`_on_denied`), and so does
+every other `error` that answers a load (`not_found`, `failed`). A
 service started before that field sends none, at the same protocol version: then the
 refusal goes to the oldest load, rename, delete or stop still unanswered, and to a message
 only when none of those waits (named boundary of that fallback only: a message refused while
@@ -727,7 +731,7 @@ class ServiceBridge(LocalCommands):
     def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S,
                   should_stop: Optional[Callable[[], bool]] = None) -> None:
         """Open `session_id`, or a new chat, and wait for the service's answer. Raises
-        `ChatRefused` when the account may not open it or the service does not answer, and
+        `ChatRefused` when the service says that it cannot be opened or does not answer, and
         AttachFailed as soon as `should_stop()` says a signal was recorded (the wait is read
         in short slices for that)."""
         if should_stop is not None and should_stop():
@@ -759,9 +763,17 @@ class ServiceBridge(LocalCommands):
             if frame is None:
                 raise ChatRefused("The VAF service closed the connection before it opened "
                                   "the chat.")
-            if frame.get("type") == "error" and frame.get("code") == "access_denied":
-                raise ChatRefused(f"The VAF service refused to open chat {session_id}.",
-                                  denied=True)
+            if frame.get("type") == "error":
+                code = frame.get("code")
+                if code == "access_denied":
+                    raise ChatRefused(f"The VAF service refused to open chat {session_id}.",
+                                      gone=True)
+                if frame.get("command") == "load_session":
+                    if code == "not_found":
+                        raise ChatRefused(f"Chat {session_id} does not exist any more. `vaf "
+                                          "session list` shows the chats.", gone=True)
+                    raise ChatRefused(f"The VAF service could not open chat {session_id}. "
+                                      f"{_sentence_of(frame)}".rstrip())
             self._on_frame(frame, booting=True)
 
     def start(self) -> None:
@@ -935,7 +947,7 @@ class ServiceBridge(LocalCommands):
                 self.open_chat(sid, OPEN_TIMEOUT_S, stop)
                 return False
             except ChatRefused as exc:
-                if not exc.denied:
+                if not exc.gone:
                     raise
         self.open_chat(None, OPEN_TIMEOUT_S, stop)
         return True
@@ -1277,8 +1289,8 @@ class ServiceBridge(LocalCommands):
 
     def _answered_switch(self, sid: str, has_messages: bool):
         """The outstanding switch `sid`'s answer belongs to, taken off the list with every
-        switch sent before it (answers come in order, so those were answered nothing: a chat
-        the service cannot load sends no answer at all). Returns (request, newer switches
+        switch sent before it (answers come in order, so those were answered nothing: an older
+        service sends none for a chat it cannot load). Returns (request, newer switches
         left) or (None, False). A load is matched by its chat id. A new chat's answer is an
         empty chat that was in none of the lists known when it was asked for and is no chat
         a load waits for: so an empty chat loaded late is never taken for the new one. Of two
@@ -1328,8 +1340,8 @@ class ServiceBridge(LocalCommands):
         code = frame.get("code")
         command = frame.get("command")
         command = command if isinstance(command, str) and command else None
-        if code == "access_denied":
-            self._on_denied(command)
+        if code == "access_denied" or command == "load_session":
+            self._on_denied(command, frame)
             return
         if command == "stop_generation":
             # Any other error answering a stop ends it too (the oldest outstanding one, as a
@@ -1370,8 +1382,9 @@ class ServiceBridge(LocalCommands):
         with self._state_lock:
             self._asks[:] = [a for a in self._asks if a is not entry]
 
-    def _on_denied(self, command: Optional[str] = None) -> None:
-        """An `access_denied`, given to the request it refuses.
+    def _on_denied(self, command: Optional[str], frame: Dict[str, Any]) -> None:
+        """An `access_denied`, or any `error` that answers a load, given to the request it
+        refuses.
 
         `command` (the client type the refusal answers) names the kind: the refusal goes to
         the oldest outstanding request of that kind, since the service handles one
@@ -1414,9 +1427,14 @@ class ServiceBridge(LocalCommands):
         if entry is None and wanted in ("stop", "gate"):
             kind = wanted                  # the refusal names itself, request or not
         if kind == "load":
-            self.events.event_note(
-                "Session", f"cannot open {target[:12]}: this account may not open it; the "
-                           "current chat stays", "error")
+            if frame.get("code") == "access_denied":
+                said = f"cannot open {target[:12]}: this account may not open it"
+            elif frame.get("code") == "not_found":
+                title = next((r["name"] for r in self._rows if r.get("id") == target), "")
+                said = f"{_chat_label(title, target)} does not exist any more"
+            else:
+                said = f"cannot open {target[:12]}: {_sentence_of(frame).rstrip('.')}"
+            self.events.event_note("Session", f"{said}; the current chat stays", "error")
             self._keep_shown()
         elif kind == "rename":
             if self._renaming is not None and self._renaming[0] == target:
@@ -1986,7 +2004,8 @@ class ServiceBridge(LocalCommands):
                        "ask": self._ask("load", wanted) if mode == "load" else None}
             self._switches.append(request)
         if timer:
-            # The service answers nothing for a chat it cannot load: the wait ends with a note.
+            # A service from before the answer to every load says nothing for a chat it cannot
+            # load: the wait ends with a note.
             waiter = threading.Timer(OPEN_TIMEOUT_S, self._switch_timed_out, args=(request,))
             waiter.daemon = True
             waiter.name = "vaf-attach-switch"
@@ -2030,8 +2049,8 @@ class ServiceBridge(LocalCommands):
             request["expired"] = True
             request["timer"] = None
             # The service answers a load at once, also a refusal: a load whose wait ran out
-            # was a chat it could not load, which gets no answer at all. Its ask is settled,
-            # so a later refusal is not taken for it (named boundary: a service slower than
+            # was a chat that an older service could not load, which gets no answer there. Its
+            # ask is settled, so a later refusal is not taken for it (named boundary: a service slower than
             # the wait that then refuses it gives that refusal to the next request, `_on_denied`).
             self._drop_ask(request["ask"])
         if request["back"]:
@@ -2523,11 +2542,12 @@ _DENIED_KIND = {"load_session": "load", "rename_session": "rename",
 
 
 class ChatRefused(Exception):
-    """The service did not open the chat it was asked for. `denied`: this account may not."""
+    """The service did not open the chat it was asked for. `gone`: asking again cannot help, for
+    this account there is no such chat (any more)."""
 
-    def __init__(self, reason: str, *, denied: bool = False) -> None:
+    def __init__(self, reason: str, *, gone: bool = False) -> None:
         super().__init__(reason)
-        self.denied = denied
+        self.gone = gone
 
 
 class _Final(Exception):
@@ -2563,6 +2583,11 @@ def _stamp(message) -> float:
 def _chat_label(name: str, sid: str) -> str:
     """How a note names a chat: its title when it has one, else the start of its id."""
     return f'chat "{name}"' if name else f"chat {sid[:12]}"
+
+
+def _sentence_of(frame: Dict[str, Any]) -> str:
+    """The service's sentence in an `error`."""
+    return str(frame.get("message") or "").strip() or "The VAF service named no reason."
 
 
 def _not_opened(session_id, title: str = "") -> str:
@@ -2962,8 +2987,8 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         if missing:
             bridge.start_notes.append(SESSION_MISSING_NOTE.format(id=missing))
         if session_id:
-            # The service says nothing about a chat it cannot load, so the wait below is
-            # silent; this line says what it waits for.
+            # An older service says nothing about a chat it cannot load, and a long chat takes
+            # a moment, so the wait below is silent; this line says what it waits for.
             UI.info(f"Opening chat {session_id} ...")
         try:
             bridge.open_chat(session_id,

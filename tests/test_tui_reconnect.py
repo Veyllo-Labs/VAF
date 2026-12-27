@@ -360,7 +360,7 @@ def _refused(final="", code=0):
     ("no greeting", sb.NO_GREETING_NOTE),
     ("expired", sb.EXPIRED_NOTE), ("nobody answers", ""), ("web server silent", ""),
     ("other account", ""), ("other folder", ""), ("no service", ""), ("an error", ""),
-    ("chat silent", "")])
+    ("chat silent", ""), ("chat unreadable", "")])
 def test_what_is_final(link, monkeypatch, why, sentence):
     """Some ends are final, each with its sentence and no later try; after anything else the
     terminal goes on until the service is there. MUTATION: treat a refused port as final; go on
@@ -383,7 +383,9 @@ def test_what_is_final(link, monkeypatch, why, sentence):
         link.running = None
     elif why == "chat silent":
         monkeypatch.setattr(sb, "OPEN_TIMEOUT_S", 0.05)
-        after.unloadable = {CHAT}
+        after.unanswered = {CHAT}
+    elif why == "chat unreadable":
+        after.unloadable = {CHAT}           # `failed`: it may be readable again later
     else:
         link.serving = {"web server silent": instance.NOT_SERVING,
                         "other account": instance.OTHER_ACCOUNT,
@@ -401,7 +403,7 @@ def test_what_is_final(link, monkeypatch, why, sentence):
     assert bridge.send_refusal() == sb.CLOSED_NOTE
     assert events.of("presence")[-1] == ("connecting", "")
     link.refuses, link.serving, link.running = None, instance.SERVING, _instance(1)
-    after.unloadable = set()
+    after.unloadable, after.unanswered = set(), set()
     after.closed.clear()
     link.service = after.successor()
     assert link.again()
@@ -915,18 +917,21 @@ def test_what_others_wrote_meanwhile_stands_below(link):
     assert [t for _r, t, _w in rows] == ["asked A", "answer A", "asked B", "answer B"]
 
 
-@pytest.mark.parametrize("why", ["no file", "refused"])
+@pytest.mark.parametrize("why", ["no file", "refused", "deleted meanwhile"])
 @pytest.mark.parametrize("used", [True, False])
 def test_a_chat_that_is_gone(link, monkeypatch, why, used):
     """A new chat opens on an empty screen, which is said only when there was something on it.
-    MUTATION: ask for the missing chat (it is answered nothing); say it of an unused chat; leave
-    the old conversation there - red."""
+    `deleted meanwhile`: the file is there when the terminal looks and gone when the service
+    does, which answers `not_found`. MUTATION: ask for the missing chat; go on trying after
+    `not_found`; say it of an unused chat; leave the old conversation there - red."""
     bridge, events = link.opened(CHAT if used else None)
     gone = bridge.session.id
     after = link.service.successor()
     if why == "refused":
         after.denied.add(gone)
     else:
+        if why == "deleted meanwhile":
+            monkeypatch.setattr(sb, "_has_file", lambda sid: True)
         after.chats = {k: v for k, v in after.chats.items() if k != gone}
     old, link.service = link.service, after
     old.close()
@@ -934,7 +939,7 @@ def test_a_chat_that_is_gone(link, monkeypatch, why, used):
     assert bridge.session.id == bridge._shown_id == after.new_id
     assert link.notes() == ([sb.CHAT_GONE_NOTE] if used else [])
     assert events.of("transcript_replay") == ([([], True)] if used else [])
-    assert ("load_session" in after.sent_types()) is (why == "refused")
+    assert ("load_session" in after.sent_types()) is (why != "no file")
     assert after.new_id in bridge._husks and gone not in bridge._husks
     assert bridge.submit_turn("hello") and after.sent[-1]["sessionId"] == after.new_id
 

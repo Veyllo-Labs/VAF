@@ -170,14 +170,25 @@ def test_session_option_replays_and_ignores_autoload(boot):
     assert events.of("agent_chunk") == []
 
 
-def test_access_denied_exits_before_screen(boot):
-    """A chat the account may not open ends the boot (exit 1) and the token. MUTATION:
-    continue on `access_denied` - red."""
-    boot.service.denied.add(CHAT)
+@pytest.mark.parametrize("how, said", [
+    ("refused", "refused to open chat"), ("gone", "does not exist any more"),
+    ("failed", "VAF's log names the reason")])
+def test_a_chat_that_cannot_be_opened_exits_before_screen(boot, how, said):
+    """A chat the account may not open, one that is gone and one the service cannot read each
+    end the boot at once (exit 1), with the reason, and the token. MEASURED BEFORE: only the
+    first did, the others after ten seconds and without a reason. MUTATION: continue on
+    `access_denied`; wait on for any other code - red."""
+    if how == "gone":
+        boot.service.chats.pop(CHAT, None)
+    else:
+        (boot.service.denied if how == "refused" else boot.service.unloadable).add(CHAT)
+    started = time.monotonic()
     with pytest.raises(SystemExit) as caught:
         boot.run(CHAT)
     assert caught.value.code == 1 and boot.ended == 1
     assert boot.service.closed.is_set()
+    assert time.monotonic() - started < 8
+    assert said in caught.value.reason
 
 
 @pytest.mark.parametrize("autoload_messages", [None, []])

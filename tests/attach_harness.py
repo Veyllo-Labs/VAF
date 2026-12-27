@@ -7,7 +7,8 @@
 **fields)`, `recv(timeout)`, `close()`) and answers the way `websocket_endpoint` in
 vaf/harness/web_server.py does for the frames a test sends: `new_session` with the new chat
 stored at once, a chat list and an empty `history_update`, `load_session` with the chat's `history_update` (its
-waiting messages with their turns, and whether any is left; or `access_denied`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
+waiting messages with their turns, and whether any is left; or an `error`: `access_denied`, `not_found`,
+`failed`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
 became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
 dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`). A refusal names the client type it answers (`command`), as the
 server does; `legacy=True` plays a service started before that field, before `chat_queued` and
@@ -16,7 +17,8 @@ with `push`, which names a turn frame's turn as the server does (`turnId`): the 
 waiting message, which counts as running from then on, else a turn of a browser's.
 `subscribed` is the chat the connection gets the frames of: a load that is answered, a new chat
 and a message the service takes move it, a refused or failed one does not (`unloadable`: chats
-whose load fails, which is answered nothing). With `hold` the frames sent wait until `serve()`
+whose load is answered `failed`; `unanswered`: chats a load of which is answered nothing, as by a
+service started before it answered every load). With `hold` the frames sent wait until `serve()`
 handles the next one, so a test decides when the service gets to it; `delete_session` is then
 answered too. `store_files=False` stores no chat file for a new chat.
 `save_config` is answered as the server does, its keys written with `Config.set` first
@@ -73,11 +75,13 @@ class FakeService:
         # Called with every frame sent, after the service's answer was queued: a test plays
         # the reader thread finishing something while `send` has not returned yet.
         self.on_send = None
-        # Frame types the service answers nothing for (a chat it cannot load sends nothing).
+        # Frame types the service answers nothing for.
         self.silent: set = set()
-        # The chat whose frames this connection gets, and the chats whose load fails.
+        # The chat whose frames this connection gets, the chats whose load fails, and those
+        # whose load an older service does not answer.
         self.subscribed = autoload or ""
         self.unloadable: set = set()
+        self.unanswered: set = set()
         # Whether frames wait for `serve()`, and those that wait.
         self.hold = False
         self.waiting: List[Dict[str, Any]] = []
@@ -136,7 +140,8 @@ class FakeService:
         after = FakeService(self.chats, denied=tuple(self.denied), new_id=f"{self.new_id}-r",
                             legacy=self.legacy, store_files=False, autoload=None)
         after.chats, after.titles, after.texts = self.chats, self.titles, dict(self.texts)
-        after.unloadable, after._made = self.unloadable, self._made + 100
+        after.unloadable, after.unanswered = self.unloadable, self.unanswered
+        after._made = self._made + 100
         if running:
             after.asked = self.asked
             after.turns = {sid: list(turns) for sid, turns in self.turns.items()}
@@ -261,10 +266,17 @@ class FakeService:
             self.push({"type": "history_update", "sessionId": made, "messages": []})
         elif kind == "load_session":
             sid = fields.get("id")
-            if sid in self.unloadable:
+            if sid in self.unanswered:
                 pass
-            elif sid in self.denied or sid not in self.chats:
+            elif sid in self.denied or (self.legacy and sid not in self.chats):
                 self.push(self.denied_frame(kind))
+            elif sid not in self.chats:
+                self.push({"type": "error", "code": "not_found", "command": kind,
+                           "message": "This chat does not exist any more."})
+            elif sid in self.unloadable:
+                self.push({"type": "error", "code": "failed", "command": kind,
+                           "message": "This chat's file is there, but VAF cannot read it. "
+                                      "VAF's log names the reason."})
             else:
                 self.subscribed = sid
                 self.push(self.history(sid))

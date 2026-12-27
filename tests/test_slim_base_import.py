@@ -345,7 +345,7 @@ def test_all_extra_references_every_other_extra():
 # would not have brought, worked out from the installed packages' own metadata, so a
 # distribution's requirements count too (pgvector's numpy) and no list here can go stale.
 _SERVER_EXTRA_ONLY = """\
-import importlib, re, sys, tomllib
+import importlib.util, re, sys, tomllib
 from importlib import metadata
 from packaging.requirements import Requirement
 from pathlib import Path
@@ -378,7 +378,9 @@ while todo:
 blocked = {top for top, owners in metadata.packages_distributions().items()
            if not any(_norm(owner) in names for owner in owners)}
 blocked -= {"vaf", "pip", "setuptools", "pkg_resources", "_distutils_hack"}
-assert "redis" in blocked and "onnxruntime" in blocked, "nothing is blocked"
+# Two that another extra brings are blocked wherever they are installed.
+for other in ("redis", "onnxruntime"):
+    assert other in blocked or importlib.util.find_spec(other) is None, "nothing is blocked"
 
 class _Blocker:
     def find_spec(self, fullname, path=None, target=None):

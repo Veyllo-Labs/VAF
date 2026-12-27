@@ -52,7 +52,7 @@ Named boundaries: a browser that sends no fetch metadata (Safari before 16.4) is
 
 **A web interface at another address is not supported, and none of the known cases needs it.** A page that a browser loaded from a portal of your own, from the disk (`Origin: null`) or from an app shell's own scheme (`tauri://localhost`) and that calls VAF directly is refused. There is no setting that trusts another address: every page on it could act with the sign-in of whoever opens it. What to do instead:
 
-- **You have a web server or a portal of your own:** let it pass `/api`, `/ws` and the sign-in page on to VAF, so that everything has one address ([NGINX_REVERSE_PROXY.md](NGINX_REVERSE_PROXY.md)). Or give VAF the folder: `vaf server ui set <folder>` ([BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md)).
+- **You have a web server or a portal of your own:** let it pass `/api`, `/ws` and the sign-in page on to VAF, so that everything has one address ([NGINX_REVERSE_PROXY.md](NGINX_REVERSE_PROXY.md)). It must set `X-Forwarded-For` to the visitor's address on every request it passes on, and drop what the visitor sent under that name: by that header VAF tells a visitor from this machine, which it trusts. Or give VAF the folder: `vaf server ui set <folder>` ([BUILD_YOUR_OWN_UI.md](../BUILD_YOUR_OWN_UI.md)).
 - **You build an app with a shell such as Electron or Tauri:** open VAF's address in its window, or connect from the app's own process, which sends no `Origin`, with a token for programs (`vaf users token`).
 - **You develop a page on a development server on this machine:** name its address in `VAF_WEB_UI_DEV_ORIGIN` ([WEB_UI.md](../web-ui/WEB_UI.md#running-frontend-locally)).
 

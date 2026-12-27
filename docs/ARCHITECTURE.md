@@ -148,7 +148,8 @@ The page owns everything that is seen: layout, colours, words, and which of the 
 | Work with a development server | [Working with a build tool](BUILD_YOUR_OWN_UI.md#working-with-a-build-tool) |
 
 **When VAF's messages change.** `protocolVersion` goes up only when a message, one of the HTTP routes the
-contract names, or a field of either is removed, renamed or changes its meaning; a new one keeps it, so a
+contract names, or a field of either is removed, renamed or changes its meaning, or when a request
+needs a field it did not need before. A new message, route, field of an answer or optional field keeps it, so a
 page ignores what it does not know. The message types and all HTTP routes are recorded in
 [tests/fixtures/wire_contract/](../tests/fixtures/wire_contract/), and a test fails when one changes
 without a line in the changelog. A page written for the current version and never changed since is run

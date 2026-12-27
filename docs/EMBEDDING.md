@@ -56,9 +56,13 @@ PostgreSQL with the pgvector extension. A source checkout starts one in Docker b
 install starts nothing. Until a database answers, the interface stays at "Starting the
 database..." and nobody can create an account or sign in. Two ways to give it one:
 
-- With Docker: start the `postgres` service of VAF's `docker-compose.memory.yml` by hand, from a
-  copy of the repository ([DOCKER_SERVICES.md](setup/DOCKER_SERVICES.md)). VAF finds it without
-  a setting.
+- With Docker, from a copy of the repository (`git clone https://github.com/Veyllo-Labs/VAF.git`),
+  in its folder. VAF finds the database without a setting, and Docker starts it again by itself:
+
+  ```bash
+  docker compose -f docker-compose.memory.yml up -d postgres
+  ```
+
 - With a PostgreSQL of your own: run `CREATE EXTENSION vector;` in the database once, and write its
   address into `memory_db_url` in `~/.vaf/config.json`
   (`postgresql://user:password@host:5432/database`). VAF creates its tables itself.

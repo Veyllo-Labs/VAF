@@ -10,9 +10,12 @@ no longer changed, with every test green. The web build runs no lint, so this te
 rule, react-hooks/exhaustive-deps, from web/node_modules.
 
 MUTATION: take `regenArmed` out of the transcript's list, `status` out of the list of
-`askSuggestion`, or `expanded` out of the timeline's reflow - red.
+`askSuggestion`, `authChecking` out of the socket effect's, or `expanded` out of the timeline's
+reflow - red. On GitHub the job `own-interface` runs this test; elsewhere it skips without
+web/node_modules.
 """
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,18 +29,29 @@ FILES = ("app/page.tsx", "components/TurnActionsTimeline.tsx", "components/chat/
          "components/chat/ChatImage.tsx", "components/chat/ChatMarkdown.tsx", "hooks/useLatestCallback.ts",
          "components/Markdown.tsx")
 
-# Hooks that leave something out, each by what the rule says of it. All of them are older than
-# this test; a new one is not added here but given its dependency.
+_ADD = "Either include {} or remove the dependency array."
+# Hooks that leave something out: what the rule says of each, whole, only the line numbers taken
+# out. All of them are older than this test; a new one is not added here but given its dependency.
 KNOWN = {
     "app/page.tsx": [
-        "useCallback has missing dependencies: 'addImagesAsAttachments', 'setDocumentViewerState', and 'tMain'",
-        "useCallback has missing dependencies: 'closeSubAgentWindow' and 'openSubAgentWindow'",
-        "useEffect has a missing dependency: 'durationKey'",
-        "useEffect has a missing dependency: 'preserveChatScroll'",
-        "useEffect has missing dependencies: '_chatGrew', 'scrollChatToMessage', and 'setChatScroll'",
+        "React Hook useCallback has missing dependencies: 'addImagesAsAttachments', 'setDocumentViewerState', "
+        "and 'tMain'. " + _ADD.format("them"),
+        "React Hook useCallback has missing dependencies: 'closeSubAgentWindow' and 'openSubAgentWindow'. "
+        + _ADD.format("them"),
+        "React Hook useEffect has a missing dependency: 'durationKey'. " + _ADD.format("it")
+        + " If 'setDurationSec' needs the current value of 'durationKey', you can also switch to useReducer "
+        "instead of useState and read 'durationKey' in the reducer.",
+        "React Hook useEffect has a missing dependency: 'preserveChatScroll'. " + _ADD.format("it"),
+        "React Hook useEffect has missing dependencies: '_chatGrew', 'scrollChatToMessage', and 'setChatScroll'. "
+        + _ADD.format("them"),
         # The socket's own effect: reconnecting on any of these would drop the connection.
-        "useEffect has missing dependencies: 'IDLE_SUB_AGENT_STATE', ...",
-        "'handleSessionSwitch' function makes the dependencies of useCallback change on every render",
+        "React Hook useEffect has missing dependencies: 'IDLE_SUB_AGENT_STATE', 'appendWorkflowLine', "
+        "'clearChatWait', 'clearDocPreviewWait', 'clearWorkflow', 'fireAgentReaction', 'forgetSocketAnswers', "
+        "'holdLiveHistory', 'loadWorkflow', 'openSubAgentWindow', 'refreshWorkspace', 'requestHistory', "
+        "'sendLatest', 'setDocumentEditorStateForSession', 'setDocumentViewerState', "
+        "'setDocumentViewerStateForSession', 'tMain', 'tRefusal', and 'updateStepStatus'. " + _ADD.format("them"),
+        "The 'handleSessionSwitch' function makes the dependencies of useCallback Hook (at line N) change on "
+        "every render. To fix this, wrap the definition of 'handleSessionSwitch' in its own useCallback() Hook.",
     ],
 }
 
@@ -61,15 +75,6 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
-def _short(message):
-    """The rule's sentence without its advice, and without the line numbers in it."""
-    text = message.removeprefix("React Hook ").removeprefix("The ").split(". Either ")[0].split(". To fix")[0]
-    text = text.split(" Hook (at line")[0] + (" change on every render" if "on every render" in text else "")
-    if "'IDLE_SUB_AGENT_STATE'" in text:
-        text = text.split(", ")[0] + ", ..."
-    return text
-
-
 def test_every_hook_names_what_it_reads():
     if shutil.which("node") is None:
         pytest.skip("node is not installed")
@@ -83,7 +88,8 @@ def test_every_hook_names_what_it_reads():
     assert set(found) == set(FILES)
     for file, messages in found.items():
         assert not [m for m in messages if m[2]], f"{file} could not be read: {messages}"
-        new = [f"{file}:{line}: {text}" for line, text, _ in messages if _short(text) not in KNOWN.get(file, [])]
+        said = [(line, re.sub(r"\(at line \d+\)", "(at line N)", text)) for line, text, _ in messages]
+        new = [f"{file}:{line}: {text}" for line, text in said if text not in KNOWN.get(file, [])]
         assert not new, "a hook does not name what it reads:\n" + "\n".join(new)
-        assert sorted(_short(m[1]) for m in messages) == sorted(KNOWN.get(file, [])), \
+        assert sorted(text for _, text in said) == sorted(KNOWN.get(file, [])), \
             "a known gap is closed: take it out of KNOWN"

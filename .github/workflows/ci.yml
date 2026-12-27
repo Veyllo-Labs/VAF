@@ -85,8 +85,10 @@ jobs:
     # (tests/test_own_web_ui.py), the test server they run on (tests/test_ui_try.py), the recorded
     # wire and the page that describes it, and the framework answering without the product
     # (tests/test_slim_base_import.py and the scan of its imports). With them run all other
-    # tests that drive a real browser. In the test matrix the browser tests skip, because nothing
-    # there installs Playwright's Chromium; here it is installed and nothing may skip.
+    # tests that drive a real browser, and the two that keep the chat page quick and up to date
+    # (tests/test_typing_render_cost_web.py and tests/test_hook_dependencies_web.py), which need
+    # the web packages. In the test matrix these skip, because nothing there installs
+    # Playwright's Chromium or the web packages; here both are installed and nothing may skip.
     #
     # Three things keep this job from passing without having tested anything:
     # VAF_REQUIRE_CHROMIUM turns a missing or broken browser into a failure, pytest ends with an
@@ -147,6 +149,8 @@ jobs:
           tests/test_dialog_focus_web.py
           tests/test_live_view_web.py
           tests/test_playwright_browsers_pass_through.py
+          tests/test_hook_dependencies_web.py
+          tests/test_typing_render_cost_web.py
           tests/test_wire_contract_snapshot.py
           tests/test_build_your_own_ui_doc.py
           tests/test_slim_base_import.py

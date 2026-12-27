@@ -836,8 +836,8 @@ class TaskQueue:
         runs or waits. ``""`` names work without a turn (the drain's claim).
 
         NAMED BOUNDARY: not on the facade. One caller asks it (`_session_is_active` in
-        vaf/harness/web_server.py, for a chat's view), and `vaf.Agent.load_session` reads a
-        chat that no queue of its own runs.
+        vaf/harness/web_server.py, for a chat's view), and an embedder without a web
+        server has no such view (`vaf.Agent.load_session_context` reads the stored chat).
 
         `_session_inflight` is checked first because it is the wider set: it carries
         the worker in-flight sessions AND the drain's try_claim_session() claims,

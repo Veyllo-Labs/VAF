@@ -256,9 +256,9 @@ class _Chat:
             self.drop(key)
 
     def clear_turn(self, turn_id: Optional[str] = None) -> List[dict]:
-        """Drop a turn's entries; every turn's with None. Returns their events. Entries that name no turn (recorded
-        outside a turn context) belong to the CURRENT turn, so only its own clearing takes them:
-        a queued turn that leaves without ever running must not take the running turn's card.
+        """Drop a turn's entries; every turn's with None. Returns their events. Entries that
+        name no turn (recorded outside a turn context) belong to the CURRENT turn, so only its
+        own clearing takes them: a queued turn that leaves without ever running must not take the running turn's card.
         (A turn that left or was superseded records nothing more, see `_apply`, so no entry of
         one can be left to clear.)"""
         # With no tagged turn current, the nameless entries are the leaving turn's own (it ran
@@ -652,6 +652,9 @@ class LiveViewLedger:
         for owner, kept in self._keeping.get(sid, ()):
             if owner == chat.owner:
                 kept.extend(dict(event) for event in events)
+                size = sum(map(_size, kept))
+                while kept and (len(kept) > self._max_entries or size > self._max_bytes):
+                    size -= _size(kept.pop(0))
 
     def scrub(self, session_id: Optional[str], env: Dict[str, str]) -> None:
         """Replace forgotten values in everything kept for the chat (entries and prompts)."""
@@ -700,10 +703,10 @@ class LiveViewLedger:
     @contextmanager
     def keep_leaving(self, session_id: str, owner: Optional[str]) -> Iterator[List[dict]]:
         """While a view of the chat is being sent: a list that gets the events of every turn that
-        leaves the queue meanwhile, and what still arrives of it afterwards. The history went out without such a turn, and its
-        record is gone before the replay is read, so without this the turn is in neither. Only
-        from a record of `owner`, the chat's owning account; scrubbed and dropped with the
-        record (`scrub`, `forget`)."""
+        leaves the queue meanwhile, and what still arrives of it afterwards. The history went out
+        without such a turn, and its record is gone before the replay is read, so without this the
+        turn is in neither. Only from a record of `owner`, the chat's owning account; scrubbed and
+        dropped with the record (`scrub`, `forget`), and bounded like one, the oldest first."""
         sid, kept = str(session_id), []         # type: ignore[var-annotated]
         reader = (str(owner) if owner is not None else None, kept)
         with self._lock:

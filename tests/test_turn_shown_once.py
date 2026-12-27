@@ -694,6 +694,11 @@ def test_what_a_view_keeps_of_a_leaving_turn(make):
         assert [e["type"] for e in mine] == ["agent_message_update", "message_complete"]
         record.forget(SID)
         assert mine == []
+        # A connection that takes its history slowly cannot make it grow without end.
+        for number in range(40):
+            record.record(SID, dict(said, content=f"{number:02} " + "x" * 60_000, turnId="t2"))
+            record.turn_left_queue(SID, "t2")
+        assert mine[-1]["content"].startswith("39") and len(json.dumps(mine)) < 2_200_000
     assert record._keeping == {}
 
 

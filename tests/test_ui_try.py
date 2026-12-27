@@ -370,7 +370,8 @@ def test_no_other_socket_opens(running, path):
 def test_a_message_is_never_a_command(running, client, words):
     """The agent has the script's tools only and no workflows: whatever a message says and whatever
     is allowed, nothing runs, and nothing even gets as far as the wall, which would write it into
-    the server's log. MUTATIONS: keep VAF's own tools;
+    the server's log. The machine's graphics card is not asked for either: that starts a program,
+    another one on each system. MUTATIONS: keep VAF's own tools; leave the model on "auto";
     leave `workflows_enabled` on - red."""
     from vaf.workflows.templates import WORKFLOW_TEMPLATES
     assert "deep_research" in WORKFLOW_TEMPLATES, "the name in the third message is no workflow"
@@ -385,7 +386,7 @@ def test_a_message_is_never_a_command(running, client, words):
         ended = frame["type"] == "turn_left_queue"
     (log,) = running.temporary.glob("*/server.log")
     refused = [line for line in log.read_text(encoding="utf-8").splitlines() if "] refused " in line]
-    assert all("nvidia-smi" in line for line in refused), refused
+    assert refused == []
     outcomes = [f["data"] for f in _of(frames, "tool_update") if f["subType"] != "start"]
     assert all(said.startswith("Error: Unknown tool") for said in outcomes), outcomes
     assert bool(outcomes) is ("tool_call" in words)

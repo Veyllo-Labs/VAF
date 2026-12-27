@@ -88,6 +88,9 @@ CONFIG = {
     "memory_enabled": False, "thinking_enabled": False, "local_network_enabled": False,
     # `@name` in a message starts a saved workflow without asking the model.
     "workflows_enabled": False,
+    # Named, not "auto": that would ask for the machine's graphics card, by starting a program
+    # (nvidia-smi, sysctl on a Mac, PowerShell on Windows).
+    "model": "scripted",
 }
 
 STORY = """# The tea shop at the end of the pier
@@ -197,7 +200,7 @@ def _remove(folder: Path) -> None:
         time.sleep(0.1)
 
 
-_EVERY_START = ("Minted new data key", "[test server] refused subprocess.Popen ('nvidia-smi'")
+_EVERY_START = "Minted new data key"
 
 
 class TryServer:

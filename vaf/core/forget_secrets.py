@@ -106,6 +106,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from vaf.core.listeners import Listeners
 from vaf.core.user_secrets import MIN_SCRUB_LENGTH
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,8 @@ _by_session: Dict[str, Dict[str, str]] = {}
 # Values a person typed in a credential phrase, per chat: hidden from observers, never from the
 # chat (`hold_typed`). A list, so the order they were found in is kept.
 _held_by_session: Dict[str, List[str]] = {}
-_listeners: List[Callable[..., None]] = []
+_listeners = Listeners(on_error=lambda fn, exc: logger.warning(
+    "forget listener %s failed: %s", getattr(fn, "__name__", fn), exc))
 
 #: The most typed values one chat holds for its observers. A new value pushes out the oldest,
 #: so a pasted configuration with many `key=value` lines never keeps a later password from
@@ -490,25 +492,13 @@ def add_listener(fn: Callable[..., None]) -> None:
     when a value is forgotten; `transcript_scrubbed=True` instead of env when a save of the chat
     has just replaced values (the web chat reloads its copy then). Must not raise; is isolated
     if it does."""
-    with _lock:
-        if fn not in _listeners:
-            _listeners.append(fn)
-
-
-def _notify(**kwargs) -> None:
-    with _lock:
-        listeners = list(_listeners)
-    for fn in listeners:
-        try:
-            fn(**kwargs)
-        except Exception as e:
-            logger.warning("forget listener %s failed: %s", getattr(fn, "__name__", fn), e)
+    _listeners.add(fn)
 
 
 def transcript_scrubbed(session_id: str) -> None:
     """A save of this chat has just replaced a forgotten value (SessionManager.save)."""
-    _notify(env=None, session_id=str(session_id), user_scope_id=None, username=None,
-            transcript_scrubbed=True)
+    _listeners.tell(env=None, session_id=str(session_id), user_scope_id=None, username=None,
+                    transcript_scrubbed=True)
 
 
 # ── the one entry point ─────────────────────────────────────────────────────────
@@ -543,8 +533,8 @@ def forget(env: Dict[str, str], *, session_id: Optional[str], user_scope_id: Opt
     except Exception as e:
         logger.warning("channel store scrub failed: %s", e)
     scrub_recent_logs(env)
-    _notify(env=env, session_id=session_id, user_scope_id=user_scope_id, username=username,
-            transcript_scrubbed=False)
+    _listeners.tell(env=env, session_id=session_id, user_scope_id=user_scope_id,
+                    username=username, transcript_scrubbed=False)
 
 
 def scrub_recent_logs(env: Dict[str, str]) -> int:

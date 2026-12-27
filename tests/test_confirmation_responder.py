@@ -657,7 +657,7 @@ def test_an_answered_question_is_no_longer_pending(world):
     assert world.store.pending_confirmation(SESSION) is None
 
 
-def test_every_listener_and_every_replay_gets_its_own_copy(world):
+def test_every_listener_and_every_replay_gets_its_own_copy(world, monkeypatch):
     """A listener that changes its notice, a nested list included, changes nothing another
     listener, a later replay or the stored question sees. MUTATION: hand the stored payload
     to the listeners - red; a shallow copy - red; a shallow replay - red."""
@@ -665,12 +665,13 @@ def test_every_listener_and_every_replay_gets_its_own_copy(world):
         notice.payload["tool"] = "something_else"
         notice.payload["command_categories"].append("injected")
 
-    world.store._listeners.insert(0, vandal)
-    try:
+    from vaf.core.listeners import Listeners
+    with monkeypatch.context() as patched:
+        patched.setattr(world.store, "_listeners", Listeners())
+        world.store.add_confirmation_listener(vandal)              # told first
+        world.store.add_confirmation_listener(world.heard.append)
         world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe",
                                         "command_categories": ["history_rewrite"]})
-    finally:
-        world.store.remove_confirmation_listener(vandal)
     (asked,) = world.heard
     assert asked.payload["tool"] == "danger_probe"
     assert asked.payload["command_categories"] == ["history_rewrite"]
@@ -709,7 +710,8 @@ def test_the_web_listens_once(world, browsers, monkeypatch):
     web = get_web_interface()
     live_loop = web._server_loop
     # A fresh registration as a new process would make it, done twice.
-    monkeypatch.setattr(confirmation_store, "_listeners", [])
+    from vaf.core.listeners import Listeners
+    monkeypatch.setattr(confirmation_store, "_listeners", Listeners())
     monkeypatch.setattr(web, "initialized", False)
     WebInterfaceManager()
     monkeypatch.setattr(web, "initialized", False)

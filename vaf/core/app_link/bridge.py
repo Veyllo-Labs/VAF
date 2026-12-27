@@ -66,6 +66,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from vaf.core import agent_events
 from vaf.core.app_link import CHANNEL, devices
 from vaf.core.app_link import protocol as pr
+from vaf.core.listeners import Listeners
 from vaf.core.rate_window import RateWindow
 
 logger = logging.getLogger(__name__)
@@ -95,8 +96,8 @@ _seen_ids: Dict[str, Dict[str, float]] = {}
 # Messages per device in any minute (session.MSG_PER_MINUTE, read at call time).
 _MSG_RATE = RateWindow(60)
 _touched: Dict[str, float] = {}
-_offline_hooks: List[Callable[[Dict[str, Any]], None]] = []
-_online_hooks: List[Callable[[str], None]] = []
+_offline_hooks = Listeners()
+_online_hooks = Listeners()
 _state = {"expired_at": 0.0}
 _thread: Optional[threading.Thread] = None
 _stop = threading.Event()
@@ -198,43 +199,24 @@ def close_device(device_id: str, reason: str = "removed") -> None:
 def add_offline_hook(hook: Callable[[Dict[str, Any]], None]) -> None:
     """``hook(device_row)`` runs when something lands in the outbox of a device that is not
     connected (the relay connector schedules its notify)."""
-    with _lock:
-        if hook not in _offline_hooks:
-            _offline_hooks.append(hook)
+    _offline_hooks.add(hook)
 
 
 def add_online_hook(hook: Callable[[str], None]) -> None:
-    with _lock:
-        if hook not in _online_hooks:
-            _online_hooks.append(hook)
+    _online_hooks.add(hook)
 
 
 def remove_hooks(hook) -> None:
-    with _lock:
-        if hook in _offline_hooks:
-            _offline_hooks.remove(hook)
-        if hook in _online_hooks:
-            _online_hooks.remove(hook)
+    _offline_hooks.remove(hook)
+    _online_hooks.remove(hook)
 
 
 def _went_offline(row: Dict[str, Any]) -> None:
-    with _lock:
-        hooks = list(_offline_hooks)
-    for hook in hooks:
-        try:
-            hook(row)
-        except Exception:
-            pass
+    _offline_hooks.tell(row)
 
 
 def _came_online(device_id: str) -> None:
-    with _lock:
-        hooks = list(_online_hooks)
-    for hook in hooks:
-        try:
-            hook(device_id)
-        except Exception:
-            pass
+    _online_hooks.tell(device_id)
 
 
 def _send(device_id: str, obj: Dict[str, Any]) -> bool:

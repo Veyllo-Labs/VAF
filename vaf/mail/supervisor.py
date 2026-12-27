@@ -25,6 +25,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from vaf.core.listeners import Listeners
 from vaf.core.sync_supervisor import Account, SyncSupervisor, account_key, collect_email_accounts
 
 logger = logging.getLogger("vaf.mail.supervisor")
@@ -32,7 +33,8 @@ logger = logging.getLogger("vaf.mail.supervisor")
 SWEEP_INTERVAL_SEC = 300          # periodic full-tier sweep per account
 IDLE_REISSUE_SEC = 25 * 60        # re-issue IDLE before the 29-min server cap
 IDLE_CHECK_SEC = 30               # idle_check poll granularity
-_new_mail_observers: List[Callable[[str, str, Dict[str, Any]], None]] = []
+_new_mail_observers = Listeners(
+    on_error=lambda fn, exc: logger.warning("new-mail observer failed: %s", exc))
 
 
 def on_new_mail(cb: Callable[[str, str, Dict[str, Any]], None]) -> None:
@@ -40,16 +42,7 @@ def on_new_mail(cb: Callable[[str, str, Dict[str, Any]], None]) -> None:
     same observer again is a no-op: this list is process-global while the web server's
     lifespan runs again in the same process on every backend restart, so a restart would
     otherwise add every observer again and run it twice per ingesting sync."""
-    if cb not in _new_mail_observers:
-        _new_mail_observers.append(cb)
-
-
-def _notify_new_mail(scope: str, account_id: str, stats: Dict[str, Any]) -> None:
-    for cb in list(_new_mail_observers):
-        try:
-            cb(scope, account_id, stats)
-        except Exception as e:
-            logger.warning("new-mail observer failed: %s", e)
+    _new_mail_observers.add(cb)
 
 
 def _wants_sync(acc: Dict[str, Any]) -> bool:
@@ -112,7 +105,7 @@ def _sync_one(scope: str, cred_username: Optional[str], acc: Dict[str, Any]) -> 
         svc.settle_verification(acc, cred_username)
         new_total = sum(int(s.get("new", 0)) for s in stats.values())
         if new_total:
-            _notify_new_mail(scope, account_id, {"new": new_total, "folders": stats})
+            _new_mail_observers.tell(scope, account_id, {"new": new_total, "folders": stats})
         try:
             from vaf.mail.migrate import import_legacy_artifacts
             import_legacy_artifacts(svc.store, cred_username or "", scope,

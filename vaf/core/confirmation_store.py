@@ -68,7 +68,9 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Optional
+
+from vaf.core.listeners import Listeners
 
 logger = logging.getLogger(__name__)
 
@@ -99,22 +101,18 @@ _lock = threading.RLock()
 # while the listeners are being told of the question; an answer arriving meanwhile leaves
 # its notice in "held" for the asking thread to send.
 _pending: Dict[str, Dict] = {}
-_listeners: List[Callable[[ConfirmationNotice], None]] = []
+_listeners = Listeners()
 
 
 def add_confirmation_listener(listener: Callable[[ConfirmationNotice], None]) -> None:
     """``listener(notice)`` hears of every question opened and every answer. Registered once:
     adding the same listener again changes nothing. It must not raise (an exception is
     swallowed) and must not block: it runs on the thread that opened or answered."""
-    with _lock:
-        if listener not in _listeners:
-            _listeners.append(listener)
+    _listeners.add(listener)
 
 
 def remove_confirmation_listener(listener: Callable[[ConfirmationNotice], None]) -> None:
-    with _lock:
-        if listener in _listeners:
-            _listeners.remove(listener)
+    _listeners.remove(listener)
 
 
 def _notify(kind: str, session_id: str, gate_id: str, tool, user_scope_id,
@@ -122,10 +120,8 @@ def _notify(kind: str, session_id: str, gate_id: str, tool, user_scope_id,
     """Tell every listener. An exception in one is swallowed; an interrupt (a
     ``BaseException``) is raised once all of them were told, because a listener left out
     here would hear this question's answer without the question."""
-    with _lock:
-        listeners = list(_listeners)
     interrupted: Optional[BaseException] = None
-    for listener in listeners:
+    for listener in _listeners:
         try:
             # A deep copy each: a listener that changes its notice (a nested list such as
             # command_categories included) changes nothing another listener or a replay sees.

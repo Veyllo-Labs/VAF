@@ -55,7 +55,8 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(log_helper, "get_app_log_dir", lambda: tmp_path / "logs")
     # Only the sinks a test adds itself: a lane registered in this process (the web server's
     # reload, the Telegram bridge) must not act on a test's chat.
-    monkeypatch.setattr(fs, "_listeners", [])
+    from vaf.core.listeners import Listeners
+    monkeypatch.setattr(fs, "_listeners", Listeners())
 
 
 @pytest.fixture

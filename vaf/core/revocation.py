@@ -43,11 +43,13 @@ through `account_stands` for the work it would start.
 from __future__ import annotations
 
 import threading
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Optional
+
+from vaf.core.listeners import Listeners
 
 _lock = threading.Lock()
 _revoked: set = set()
-_listeners: List[Callable[[str], None]] = []
+_listeners = Listeners()
 
 
 def _key(user_scope_id) -> str:
@@ -100,15 +102,11 @@ def account_stands(user_scope_id) -> bool:
 def add_revocation_listener(listener: Callable[[str], None]) -> None:
     """`listener(user_scope_id)` runs when an account's work is stopped; it must not raise
     (an exception is swallowed). The web server registers one that closes the sockets."""
-    with _lock:
-        if listener not in _listeners:
-            _listeners.append(listener)
+    _listeners.add(listener)
 
 
 def remove_revocation_listener(listener: Callable[[str], None]) -> None:
-    with _lock:
-        if listener in _listeners:
-            _listeners.remove(listener)
+    _listeners.remove(listener)
 
 
 def stop_session(session_id: str, *, include_subagents: bool = True,
@@ -186,13 +184,7 @@ def stop_account_work(user_scope_id) -> Dict:
     for sid in sorted(sessions):
         stop_session(sid, include_subagents=True, reason=reason)
     summary["sessions"] = len(sessions)
-    with _lock:
-        listeners = list(_listeners)
-    for listener in listeners:
-        try:
-            listener(key)
-        except Exception:
-            pass
+    _listeners.tell(key)
     return summary
 
 

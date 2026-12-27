@@ -217,25 +217,23 @@ def test_mail_supervisor_is_a_subclass_with_its_own_filter():
     assert sup.wants({"account_id": "a@x", "provider": "imap", "mail_enabled": False}) is False
 
 
-def test_on_new_mail_registers_an_observer_once_per_process():
+def test_on_new_mail_registers_an_observer_once_per_process(monkeypatch):
     """A backend restart runs the services lifespan again in the same process (as does a
     second TestClient context) and registers the same observer again; a doubled subscription
     would run the answering lane twice per ingesting sync.
-    MUTATION: append to _new_mail_observers without the membership check and the
+    MUTATION: let `Listeners.add` append without the membership check and the
     observer is called twice."""
+    from vaf.core.listeners import Listeners
     calls = []
 
     def observer(scope, account_id, stats):
         calls.append((scope, account_id, stats))
 
-    before = list(mail_sup._new_mail_observers)
-    mail_sup._new_mail_observers[:] = []          # a full run already holds handle_new_mail here
-    try:
-        mail_sup.on_new_mail(observer)
-        mail_sup.on_new_mail(observer)            # a restart's lifespan
-        mail_sup._notify_new_mail("scope-a", "a@x", {"new": 1})
-    finally:
-        mail_sup._new_mail_observers[:] = before
+    # A full run already holds handle_new_mail here.
+    monkeypatch.setattr(mail_sup, "_new_mail_observers", Listeners())
+    mail_sup.on_new_mail(observer)
+    mail_sup.on_new_mail(observer)                # a restart's lifespan
+    mail_sup._new_mail_observers.tell("scope-a", "a@x", {"new": 1})
     assert calls == [("scope-a", "a@x", {"new": 1})]
 
 

@@ -582,7 +582,8 @@ def test_a_revocation_between_the_store_read_and_the_lock_spawns_nothing(world, 
     MUTATION: drop `or revocation.is_revoked(scope)` under the lock - red."""
     from vaf.core import revocation
     spawned = _link_world(monkeypatch, lambda: [{"username": "alice", "user_scope_id": ALICE_SCOPE, "active": True}])
-    monkeypatch.setattr(revocation, "_listeners", [])
+    from vaf.core.listeners import Listeners
+    monkeypatch.setattr(revocation, "_listeners", Listeners())
 
     def stands_then_revoked(scope):
         with revocation._lock:

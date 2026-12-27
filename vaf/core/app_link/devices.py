@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from vaf.core.app_link import CHANNEL
+from vaf.core.listeners import Listeners
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ ROOM_ACKS_MAX_AGE_SECONDS = 30 * 86400
 _LOCK_TIMEOUT_S = 10
 
 _lock = threading.RLock()
-_removed_listeners: List[Callable[[str], None]] = []
+_removed_listeners = Listeners()
 
 
 def _path() -> Path:
@@ -564,15 +565,11 @@ def clear_relay_state() -> int:
 def add_removed_listener(listener: Callable[[str], None]) -> None:
     """``listener(device_id)`` runs after a device was removed (the link manager closes its
     session at once). Must not raise."""
-    with _lock:
-        if listener not in _removed_listeners:
-            _removed_listeners.append(listener)
+    _removed_listeners.add(listener)
 
 
 def remove_removed_listener(listener: Callable[[str], None]) -> None:
-    with _lock:
-        if listener in _removed_listeners:
-            _removed_listeners.remove(listener)
+    _removed_listeners.remove(listener)
 
 
 def _after_removal(rows: List[Dict[str, Any]], by: str, reason: str) -> None:
@@ -593,13 +590,7 @@ def _after_removal(rows: List[Dict[str, Any]], by: str, reason: str) -> None:
                         one, where=lambda t, did=did: (t.metadata or {}).get("app_device_id") == did)
         except Exception:
             pass
-        with _lock:
-            listeners = list(_removed_listeners)
-        for listener in listeners:
-            try:
-                listener(row["device_id"])
-            except Exception:
-                pass
+        _removed_listeners.tell(row["device_id"])
     # The account's Veyllo App room changed with its devices: its row goes with the last one.
     for scope in {_scope(row.get("user_scope_id")) for row in rows}:
         try:

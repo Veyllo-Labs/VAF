@@ -70,6 +70,57 @@ def test_page_holds_no_composer_text_state():
     assert not re.search(r"useComposerStore\((?!\))", PAGE), "the page subscribes to the message box"
 
 
+def test_an_unsent_message_does_not_wait_for_the_next_person():
+    """The page ends while its first message still waits for a chat: the socket's cleanup puts the
+    message back into the box, after the box was emptied. The store outlives the page, so the
+    next page in the same document showed it. Neither that message nor what stood in the box may
+    be there, between the pages or in the next one. The page's own effect and function run here,
+    in its order. MUTATIONS: let `setText` write while the box is closed; close with
+    the text left in it; `() => setInput('')` in the page again - red."""
+    begins = re.search(r"useEffect\([^;]*(?:setInput\(''\)|openComposer)[^;]*;", PAGE).group(0)
+    forget = _between(PAGE, "const forgetSocketAnswers = () => {", "sttViewsRef.current = [];") + "};"
+    assert PAGE.index(begins) < PAGE.index("const forgetSocketAnswers")
+    out = run_dom(_FIELD + r"""
+const js = ts.transpileModule(input.begins + input.forget, opts).outputText;
+const page = new Function('useEffect', 'useRef', 'setInput', 'openComposer', 'pending', 'on', `
+  const pendingSendRef = useRef(pending), pendingSessionRequestRef = useRef(false), currentSessionIdRef = useRef(null);
+  const setMessages = () => {}, setLoading = setMessages, setIsGenerating = setMessages;
+  ${js}
+  useEffect(() => { on.push('open'); return () => { forgetSocketAnswers(); on.push('closed'); }; }, []);`);
+const Page = ({pending, on}) => { page(React.useEffect, React.useRef, give, store.openComposer, pending, on);
+  return h('div', null, field()); };
+const on = [], given = [];
+const give = (next) => { if (typeof next === 'function') given.push(next('')); store.setComposerText(next); };
+const view = await mount(h(Page, {pending: {text: 'for my chat only'}, on, key: 'alice'}));
+await type(find(view.host, 'textarea'), 'half a sentence');
+await view.render(null);
+const between = store.composerText(), unsent = given.pop();
+await view.render(h(Page, {pending: null, on, key: 'bob'}));
+const box = find(view.host, 'textarea'), seen = box.value;
+await type(box, 'mine');
+return {unsent, between, seen, stored: store.composerText(), typed: box.value, on};
+""", {"begins": begins, "forget": forget})
+    assert out["on"] == ["open", "closed", "open"]
+    assert out["unsent"] == "for my chat only", "the socket's cleanup gave nothing back"
+    assert out["between"] == "" and out["seen"] == "", "the next person reads the message"
+    assert out["stored"] == out["typed"] == "mine", "the next page has no working box"
+
+
+def test_a_dropped_connection_still_gives_the_message_back():
+    """The other end of the same function: the page stays, so the text returns to its box.
+    MUTATION: close the box with the socket - red."""
+    forget = _between(PAGE, "const forgetSocketAnswers = () => {", "sttViewsRef.current = [];") + "};"
+    out = run_dom(_FIELD + r"""
+store.openComposer();
+const js = ts.transpileModule(input, opts).outputText;
+new Function('setInput', 'pendingSendRef', 'pendingSessionRequestRef', 'currentSessionIdRef', 'setMessages',
+  'setLoading', 'setIsGenerating', js + '\nforgetSocketAnswers();')(store.setComposerText,
+  {current: {text: 'not sent'}}, {current: true}, {current: 'chat-1'}, () => {}, () => {}, () => {});
+return store.composerText();
+""", forget)
+    assert out == "not sent"
+
+
 def test_a_letter_that_leaves_the_list_as_it_is_sets_no_page_state():
     """The `/` and `@` list: the real handler, cut out of the page. MUTATION: set the list
     unconditionally, ask for the tools with every letter of the word, or compare without the

@@ -8,6 +8,11 @@
  * changed its state drew the conversation again. Only the box itself subscribes
  * (components/chat/ComposerField.tsx); the page's handlers read and write the text through the
  * two functions below, which also work while the box is not on screen (dictation, a chat switch).
+ *
+ * The store outlives the page, so the text is bound to the page it was typed in: `openComposer`
+ * begins with an empty box and its closer empties it for good. What a page still writes while it
+ * ends (its socket gives an unsent message back) goes nowhere, whatever order its cleanups run
+ * in, and never waits for whoever opens the next page in this tab.
  */
 
 import { create } from 'zustand';
@@ -15,6 +20,8 @@ import { create } from 'zustand';
 interface ComposerState {
     text: string;
     suggestion: string;
+    /** The page that held the text has ended, and no other has begun. */
+    closed: boolean;
     /** Set the text. A suggestion belongs to the text it was asked for, so a change drops it. */
     setText: (next: string | ((prev: string) => string)) => void;
     /** An answer to `suggestionQuery`. Dropped when the text has changed since it was asked. */
@@ -37,7 +44,9 @@ export function suggestionQuery(text: string): string {
 export const useComposerStore = create<ComposerState>((set) => ({
     text: '',
     suggestion: '',
+    closed: false,
     setText: (next) => set((s) => {
+        if (s.closed) return s;
         const text = typeof next === 'function' ? next(s.text) : next;
         return text === s.text ? s : { text, suggestion: '' };
     }),
@@ -46,6 +55,12 @@ export const useComposerStore = create<ComposerState>((set) => ({
             ? { suggestion } : s)),
     clearSuggestion: () => set((s) => (s.suggestion ? { suggestion: '' } : s)),
 }));
+
+/** The page's one effect for its box: an empty box when it begins; returns what ends it. */
+export function openComposer(): () => void {
+    useComposerStore.setState({ text: '', suggestion: '', closed: false });
+    return () => useComposerStore.setState({ text: '', suggestion: '', closed: true });
+}
 
 /** The text right now, for a handler. A component that shows it uses the store. */
 export const composerText = (): string => useComposerStore.getState().text;

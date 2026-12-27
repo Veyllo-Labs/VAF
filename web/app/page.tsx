@@ -62,7 +62,7 @@ import { ComposerNotice } from '@/components/chat/ComposerNotice';
 import { ComposerField, ComposerSendButton } from '@/components/chat/ComposerField';
 import { ChatMarkdown } from '@/components/chat/ChatMarkdown';
 import { ChatImage } from '@/components/chat/ChatImage';
-import { composerText, setComposerText as setInput, useComposerStore } from '@/lib/composerStore';
+import { composerText, openComposer, setComposerText as setInput, useComposerStore } from '@/lib/composerStore';
 import type { SettingsChatJump } from '@/components/SettingsModal';
 import CreateAutomationPopup, { type CreateAutomationPayload, type EditAutomationTask } from '@/components/CreateAutomationPopup';
 import NotificationsModal, { type NotificationItem } from '@/components/NotificationsModal';
@@ -2970,8 +2970,8 @@ function VAFDashboardContent() {
 
     // The typed text is no state of the page: a letter must not draw the conversation again. It
     // lives in lib/composerStore.ts, which the message box alone subscribes to; the handlers here
-    // use composerText() and setInput(). It ends with the page, as its state did.
-    useEffect(() => () => setInput(''), []);
+    // use composerText() and setInput(). It begins and ends with the page, as its state did.
+    useEffect(() => openComposer(), []);
     const [insertedSelections, setInsertedSelections] = useState<InsertedSelectionRange[]>([]);
     const insertedSelectionsRef = useRef<InsertedSelectionRange[]>([]);
     useEffect(() => { insertedSelectionsRef.current = insertedSelections; }, [insertedSelections]);

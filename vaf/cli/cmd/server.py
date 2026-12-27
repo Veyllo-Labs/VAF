@@ -1084,10 +1084,12 @@ def ui_try(folder: str = typer.Argument(..., help="The folder of the web interfa
     """Run your web interface on a VAF without a model, to build and test it.
 
     It answers from a script, needs no key, no Docker and no running VAF, and keeps nothing.
-    It prints its address, its accounts and the words to write when it starts.
 
-    It works in a throwaway folder and does not open the settings, keys and chats of your own VAF,
-    which can run at the same time. It answers what the guide for builders names, and nothing else.
+    When it starts it prints its address, its accounts and the words to write.
+
+    It works in a throwaway folder. Your own VAF can run at the same time.
+
+    It answers what the guide for builders names, and nothing else.
 
     Exit code 0 ended with Ctrl+C, 1 refused or it could not start, 2 used the wrong way."""
     from vaf.harness import ui_try as server_side
@@ -1105,6 +1107,8 @@ def ui_try(folder: str = typer.Argument(..., help="The folder of the web interfa
         raise typer.Exit(EXIT_REFUSED)
     _line("Starting...")
     server = server_side.TryServer(resolved, port=port)
+    server.on_refused_origin = lambda origin: UI.warning(
+        server_side.about_a_refused_origin(origin, server.base))
     try:
         with server:
             _print_try(server_side, server)

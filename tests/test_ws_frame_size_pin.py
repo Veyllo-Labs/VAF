@@ -64,11 +64,23 @@ def _config_call(file, line):
     raise AssertionError(f"{file}:{line}: the census found a uvicorn.Config ast does not see")
 
 
+def _called(node) -> str:
+    """The name a call calls, "" for anything else."""
+    if not isinstance(node, ast.Call):
+        return ""
+    return getattr(node.func, "id", None) or getattr(node.func, "attr", None) or ""
+
+
 def _spreads_the_shared_options(call) -> bool:
-    return any(kw.arg is None and any(
-        isinstance(node, ast.Call)
-        and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) == "listener_options"
-        for node in ast.walk(kw.value)) for kw in call.keywords)
+    """`**listener_options(...)`, or the proxy's `**(listener_options() | door_options())`: the
+    calls themselves, so nothing between them can put another value in."""
+    for kw in call.keywords:
+        value = kw.value
+        if kw.arg is None and (_called(value) == "listener_options" or (
+                isinstance(value, ast.BinOp) and isinstance(value.op, ast.BitOr)
+                and (_called(value.left), _called(value.right)) == ("listener_options", "door_options"))):
+            return True
+    return False
 
 
 def test_every_uvicorn_config_takes_the_shared_options():
@@ -80,7 +92,8 @@ def test_every_uvicorn_config_takes_the_shared_options():
     leaves the WebSocket implementation to uvicorn took a protocol that never made a sender wait
     from 0.50.0 to 0.52.0, and a socket to a client that read nothing grew the process until the
     out-of-memory killer ended it. MUTATION: build the tray's 8005 Config without
-    `**listener_options(...)`, or pass `ws="auto"` beside it - red."""
+    `**listener_options(...)`, pass `ws="auto"` beside it, or write
+    `**(listener_options("warning") | {"ws": "auto"})` - red."""
     sites = _uvicorn_config_sites()
     assert len(sites) >= 5, f"uvicorn.Config census shrank unexpectedly: {[s[:2] for s in sites]}"
     offenders = []

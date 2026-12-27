@@ -38,7 +38,7 @@ What to know about the folder ([more](web-ui/WEB_UI.md#serving-your-own-web-inte
 
 `vaf server ui try my-interface` shows your folder on a VAF of its own that answers from a script. It needs
 no running VAF, no key and no Docker, only the package `vaf[server]`, and it keeps nothing. It answers the
-messages and requests on this page and nothing else.
+messages and requests on this page: any other message gets an `error` with `unavailable`, any other request 403.
 
 1. Open the address it prints, `http://127.0.0.1:8010`, and not `localhost`: a browser keeps one sign-in
    per name, so yours at `localhost:8001` stays. (If you use your VAF at `127.0.0.1`, that one ends.)
@@ -155,7 +155,7 @@ before, so do not show its `content`.
 
 The codes a chat page can meet: `access_denied` (not a chat of this account, or no such chat),
 `invalid_command` (a message without text or file), `failed` (VAF tried and could not), `unknown_type`
-and `bad_frame` (a mistake in your page).
+and `bad_frame` (a mistake in your page), `unavailable` (not here, for example on the test server).
 
 One chat row:
 

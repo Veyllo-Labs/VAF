@@ -1,18 +1,22 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Where VAF's accounts live is one place, and the running product never moves it.
+"""Where VAF's accounts live, and whose sign-in page is lent, are one place each, and the running
+product never moves them.
 
-`vaf.auth.database.use_auth_store` replaces the account store of a process. Whoever calls it
-decides who may sign in, so its callers are listed here, and every reader goes through
-`get_auth_db`, which looks the store up at the call.
+`vaf.auth.database.use_auth_store` replaces the account store of a process, and
+`vaf.harness.ui_bundle.lend_sign_in_from` the page a folder without one gets. Whoever calls them
+decides who may sign in and where the password is typed, so their callers are listed here. Every
+reader of the store goes through `get_auth_db`, which looks it up at the call.
 """
 import ast
 import contextlib
 from pathlib import Path
 
+import pytest
+
 VAF = Path(__file__).resolve().parents[1] / "vaf"
-#: The one module of the product that may name it: the test server of interface builders, a
+#: The one module of the product that may name them: the test server of interface builders, a
 #: process of its own with a throwaway home.
 MAY_CALL = {"vaf/harness/ui_try.py"}
 
@@ -28,19 +32,22 @@ def _names(node):
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
-def test_only_the_test_server_replaces_the_account_store():
-    """MUTATION: call `use_auth_store`, or assign `_store`, in any other module of vaf/ - red."""
+@pytest.mark.parametrize("seam, home, hidden", [
+    ("use_auth_store", "vaf/auth/database.py", ("database._store", "auth_db._store")),
+    ("lend_sign_in_from", "vaf/harness/ui_bundle.py", ("ui_bundle._stand_in",)),
+])
+def test_only_the_test_server_uses_the_seams_of_the_sign_in(seam, home, hidden):
+    """MUTATION: call one of the two, or assign what it sets, in any other module of vaf/ - red."""
     found = set()
     for path in sorted(VAF.rglob("*.py")):
         rel = path.relative_to(VAF.parent).as_posix()
-        if rel == "vaf/auth/database.py":
+        if rel == home:
             continue
         source = path.read_text(encoding="utf-8")
-        if "use_auth_store" in source and any(
-                _names(node) == "use_auth_store" for node in ast.walk(ast.parse(source))):
+        if seam in source and any(_names(node) == seam for node in ast.walk(ast.parse(source))):
             found.add(rel)
-        assert "database._store" not in source and "auth_db._store" not in source, rel
-    assert found <= MAY_CALL, found - MAY_CALL
+        assert not [name for name in hidden if name in source], rel
+    assert found == MAY_CALL
 
 
 def test_every_module_that_imported_the_door_gets_the_new_store(monkeypatch):

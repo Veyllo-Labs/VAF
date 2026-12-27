@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import site
@@ -211,6 +212,8 @@ class TryServer:
         self.folder, self.port, self.users = folder, port, dict(USERS)
         self._parent, self._extra_env = parent, extra_env
         self._proc: Optional[subprocess.Popen] = None
+        # Called once, from a thread, with the address of a page that was turned away.
+        self.on_refused_origin = lambda _origin: None
         self.root: Optional[Path] = None
 
     def start(self) -> "TryServer":
@@ -254,8 +257,12 @@ class TryServer:
         return ""
 
     def _drain(self) -> None:
-        for _line in self._proc.stdout:
-            pass
+        for line in self._proc.stdout:
+            if line.startswith('{"refused_origin"'):
+                try:
+                    self.on_refused_origin(str(json.loads(line)["refused_origin"]))
+                except (ValueError, KeyError, TypeError):
+                    pass
 
     def stop(self, wait: float = 5) -> None:
         """End the child, by closing its input and then by force, and remove its folder."""
@@ -307,10 +314,10 @@ _STARTS = frozenset({
 # Event -> which of its arguments name what is written, made, moved or removed.
 _WRITES = {
     "open": (0,), "os.remove": (0,), "os.rmdir": (0,), "os.mkdir": (0,), "os.truncate": (0,),
-    "os.chmod": (0,), "os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (1,),
+    "os.chmod": (0,), "os.chown": (0,), "os.utime": (0,), "os.rename": (0, 1), "os.link": (0, 1), "os.symlink": (1,),
     "sqlite3.connect": (0,)}
-_WITH_DIR_FD = frozenset({"os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.rename", "os.link",
-                          "os.symlink"})
+_WITH_DIR_FD = frozenset({"os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.utime",
+                          "os.rename", "os.link", "os.symlink"})
 _FOR_WRITING = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
@@ -371,7 +378,9 @@ def refuse_the_outside(root: Path) -> None:
                 if (isinstance(path, int) or path in (os.devnull, ":memory:")
                         or event in _WITH_DIR_FD and args[-1] != -1 and not os.path.isabs(path)):
                     continue
-                if not _below(path):
+                # SQLite reads an address ("file:...") as well as a path; nothing here uses one.
+                if (not _below(path) or event == "sqlite3.connect"
+                        and os.fsdecode(path).lower().startswith("file:")):
                     _refuse(f"{event} {path!r}")
         elif event == "exec":
             # Code made in memory names no file ("<string>", which dataclasses write).
@@ -394,10 +403,26 @@ class GuideOnly:
 
     def __init__(self, app):
         self.app = app
+        self._told = False
+
+    def _tell_a_refused_origin(self, scope) -> None:
+        """Tell the terminal, once, that a page from another address was turned away: with a
+        development server the page itself sees only that the connection fails."""
+        from starlette.datastructures import Headers
+
+        from vaf.network.binding import foreign_request_reason
+        if self._told or scope["type"] not in ("http", "websocket"):
+            return
+        headers = Headers(scope=scope)
+        if foreign_request_reason(headers, scheme=scope.get("scheme", "http"),
+                                  method=scope.get("method", "GET")) == "origin":
+            self._told = True
+            print(json.dumps({"refused_origin": headers.get("origin")}), flush=True)
 
     async def __call__(self, scope, receive, send):
         from vaf.auth.middleware import is_ui_path
         from vaf.harness.ws_protocol import HTTP_ROUTES
+        self._tell_a_refused_origin(scope)
         path = scope.get("path") or "/"
         if scope["type"] == "http":
             method = scope["method"]
@@ -416,32 +441,42 @@ class GuideOnly:
 
     @staticmethod
     def _named_only(receive, send):
-        from vaf.harness.ws_protocol import CLIENT_FIELD_TYPES, error_frame, read_command
+        from vaf.harness.ws_protocol import (CLIENT_FIELD_TYPES, error_frame, read_command,
+                                             refusal_frame)
+
+        async def _answer(frame):
+            await send({"type": "websocket.send", "text": json.dumps(frame)})
 
         async def _receive():
             while True:
                 message = await receive()
                 if message["type"] != "websocket.receive":
                     return message
-                # The parser VAF's own handler uses. What it refuses goes on as it is: the handler
-                # answers it and acts on nothing.
+                # What is not read here is answered here and never passed on. The handler uses the
+                # same parser, and on older Pythons it reads deeper nesting than this place can,
+                # because the parser's limit counts the calls around it.
                 command, refused = read_command(message.get("text") or "")
                 if refused is not None:
-                    return {"type": "websocket.receive", "text": message.get("text") or ""}
+                    await _answer(refusal_frame(refused))
+                    continue
                 kind = command["type"]
                 if kind not in CLIENT_FIELD_TYPES:
-                    await send({"type": "websocket.send", "text": json.dumps(
-                        error_frame("unavailable", _NOT_HERE, command=kind))})
+                    await _answer(error_frame("unavailable", _NOT_HERE, command=kind))
                     continue
                 if kind == "chat" and set(command) - _CHAT_FIELDS:
-                    message = {"type": "websocket.receive", "text": json.dumps(
-                        {field: command[field] for field in command if field in _CHAT_FIELDS})}
+                    try:
+                        text = json.dumps({field: command[field] for field in command
+                                           if field in _CHAT_FIELDS})
+                    except RecursionError:
+                        await _answer(refusal_frame("bad_frame"))
+                        continue
+                    message = {"type": "websocket.receive", "text": text}
                 return message
         return _receive
 
 
 _NOT_HERE = ("The test server answers only the messages and requests docs/BUILD_YOUR_OWN_UI.md "
-             "names. Try this one on a VAF of your own.")
+             "names. Try this one on a VAF with a model.")
 
 
 class AsyncSessionShim:
@@ -731,6 +766,26 @@ def _serve(root: Path, port: int) -> None:
 
 
 # ── the command's side ────────────────────────────────────────────────────────────
+
+def about_a_refused_origin(origin: str, base: str) -> str:
+    """What the terminal says about a page that came from ``origin``. The address is a client's
+    text: only one that is written like an address is repeated."""
+    from urllib.parse import urlsplit
+
+    from vaf.network.binding import WEB_UI_DEV_ORIGIN_ENV
+    if not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]-]{1,100}", origin):
+        return f"A page from another address was refused. Open your page at {base}."
+    try:
+        parts = urlsplit(origin)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host, port = None, None
+    if host in ("localhost", ADDRESS, "::1") and port:
+        return (f"A page at {origin} was refused. If that is your development server, open it at "
+                f"http://{ADDRESS}:{port} and start this command with "
+                f"{WEB_UI_DEV_ORIGIN_ENV}=http://{ADDRESS}:{port}")
+    return f"A page at {origin} was refused. Open your page at {base}."
+
 
 def has_a_terminal() -> bool:
     """Whether a person can type into this process."""

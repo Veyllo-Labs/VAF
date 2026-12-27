@@ -6,8 +6,8 @@ vaf/network/https_proxy.py).
 
 `serving(config, loop_factory)` runs a uvicorn server in a thread of its own, on an event loop
 from `loop_factory` (the door's loop, or a plain one for a control), on a socket bound to a
-free port on 127.0.0.1 before the server starts (no port race), and yields the port and the
-server. Nothing here dials 3000, 8001, 8005 or 8443, where a running VAF may listen.
+free port on 127.0.0.1 before the server starts (no port race), never one it served in this process
+before, and yields the port and the server. Nothing here dials 3000, 8001, 8005 or 8443, where a running VAF may listen.
 
 `tls_client()` is a client context that offers what a test asks for: a cipher list (with
 `@SECLEVEL=0`, so OpenSSL lets it offer the old suites a door must refuse) and a version
@@ -24,12 +24,33 @@ import time
 from typing import Callable, Iterator, Optional, Tuple
 
 
+# Every port `serving` handed out in this process. The system may give a port that was just closed
+# to the next caller, and a test that moves a server to another port would then see the same one.
+_SERVED: set = set()
+
+
+def _fresh_socket() -> socket.socket:
+    """A socket on a free port of 127.0.0.1 that `serving` has not handed out before."""
+    passed = []
+    try:
+        while True:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            if port not in _SERVED:
+                _SERVED.add(port)
+                return sock
+            passed.append(sock)         # held, so the system has to name another one
+    finally:
+        for sock in passed:
+            sock.close()
+
+
 @contextlib.contextmanager
 def serving(config, loop_factory: Callable[[], asyncio.AbstractEventLoop] = asyncio.new_event_loop
             ) -> Iterator[Tuple[int, object]]:
     import uvicorn
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1", 0))
+    sock = _fresh_socket()
     port = sock.getsockname()[1]
     server = uvicorn.Server(config)
     loop = loop_factory()

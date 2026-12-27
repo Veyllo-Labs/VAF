@@ -1611,3 +1611,15 @@ def test_the_door_reads_no_client_address():
     attribute uvicorn keeps the peer in)."""
     source = (ROOT / "vaf" / "network" / "door.py").read_bytes().decode("utf-8")
     assert "self.client" not in source and "peername" not in source
+
+
+def test_serving_never_hands_out_a_port_twice():
+    """The system gives a port that was just closed to the next caller now and then (measured: 5 of
+    20,000), and a test that moves a server to another port then saw the same one. MUTATION: bind
+    port 0 and take what comes - red."""
+    from door_harness import _fresh_socket
+    ports = []
+    for _ in range(1000):
+        with _fresh_socket() as sock:
+            ports.append(sock.getsockname()[1])
+    assert len(set(ports)) == len(ports)

@@ -372,29 +372,81 @@ def test_a_message_is_never_a_command(running, client, words):
     assert bool(outcomes) is ("tool_call" in words)
 
 
+def _through(*texts) -> tuple:
+    """What `GuideOnly` passes on of these frames, and the codes it answers itself."""
+    import asyncio
+    waiting, codes = [*texts], []
+
+    async def _receive():
+        return ({"type": "websocket.receive", **waiting.pop(0)} if waiting
+                else {"type": "websocket.disconnect"})
+
+    async def _send(message):
+        codes.append(json.loads(message["text"])["code"])
+
+    async def _go():
+        receive, passed = ui_try.GuideOnly._named_only(_receive, _send), []
+        while (message := await receive())["type"] != "websocket.disconnect":
+            passed.append(message["text"])
+        return passed
+    return asyncio.run(_go()), codes
+
+
+def test_a_frame_that_is_not_read_never_reaches_vaf():
+    """Whatever VAF's own parser could make of it: how deep JSON may nest depends, on older Pythons,
+    on how many calls stand around the parser, and there are more here than in VAF's handler. A deep
+    one is refused at every depth at which this place gives up. MUTATION: pass an unreadable frame
+    on - red."""
+    passed, codes = _through({"text": "no json"}, {"text": "[]"}, {"text": '{"type": 3}'}, {"bytes": b"x"},
+                             {"text": '{"type": "get_sessions"}'})
+    assert passed == ['{"type": "get_sessions"}']
+    assert codes == ["bad_frame", "bad_frame", "unknown_type", "bad_frame"]
+    deep = [{"text": '{"type": "get_workflows", "x": ' + "[" * n + "]" * n + "}"}
+            for n in (*range(900, 1010), 100_000)]
+    passed, codes = _through(*deep)
+    assert passed == [] and len(codes) == len(deep) and set(codes) <= {"bad_frame", "unavailable"}
+    # The fields that are taken out are written again, which has a limit of its own.
+    passed, codes = _through(*({"text": '{"type": "chat", "atFiles": 1, "files": ' + "[" * n + "]" * n + "}"}
+                               for n in range(900, 1010)))
+    assert len(passed) + len(codes) == 110 and set(codes) <= {"bad_frame"}
+
+
 def test_a_chat_message_carries_the_guides_fields_only():
     """A path VAF would open, or the state of one of its windows, never arrives. MUTATIONS: pass
     `atFiles` on; let a message of another type through - red."""
-    import asyncio
-
     from test_build_your_own_ui_doc import _LEFT_OUT
     from vaf.harness.ws_protocol import CLIENT_FIELD_TYPES
     assert ui_try._CHAT_FIELDS == set(CLIENT_FIELD_TYPES["chat"]) - _LEFT_OUT["chat"] | {"type"}
     everything = {"type": "chat", **{field: field for field in CLIENT_FIELD_TYPES["chat"]}}
-    waiting, sent = [json.dumps({"type": "create_skill"}), json.dumps(everything), "no json"], []
-
-    async def _receive():
-        return {"type": "websocket.receive", "text": waiting.pop(0)}
-
-    async def _send(message):
-        sent.append(json.loads(message["text"])["code"])
-
-    async def _go():
-        receive = ui_try.GuideOnly._named_only(_receive, _send)
-        return (await receive())["text"], (await receive())["text"]
-    chat, broken = asyncio.run(_go())
+    (chat,), codes = _through({"text": json.dumps({"type": "create_skill"})},
+                              {"text": json.dumps(everything)})
     assert json.loads(chat) == {field: everything[field] for field in ui_try._CHAT_FIELDS}
-    assert sent == ["unavailable"] and broken == "no json"
+    assert codes == ["unavailable"]
+
+
+@pytest.mark.parametrize("origin, said", [
+    ("http://localhost:5173", "VAF_WEB_UI_DEV_ORIGIN=http://127.0.0.1:5173"),
+    ("http://127.0.0.1:5173", "VAF_WEB_UI_DEV_ORIGIN=http://127.0.0.1:5173"),
+    ("https://portal.example.lan", "Open your page at http://127.0.0.1:8010."),
+    ("null", "A page from another address was refused."),
+    ("http://x\x1b[2J:1", "A page from another address was refused."),
+    ("http://localhost:99999", "Open your page at http://127.0.0.1:8010."),
+])
+def test_what_the_terminal_says_about_a_refused_page(origin, said):
+    """MUTATION: repeat every address as it came - red."""
+    text = ui_try.about_a_refused_origin(origin, "http://127.0.0.1:8010")
+    assert said in text and "\x1b" not in text
+
+
+def test_a_page_from_another_address_is_named_in_the_terminal_once(running):
+    """A development server that was not named: the page sees only that its connection fails.
+    MUTATIONS: say nothing; say it for every request - red."""
+    for _ in range(3):
+        refused = httpx.get(running.base + "/api/auth/me", headers={"Origin": "http://localhost:5173"})
+        assert refused.status_code == 403
+    assert wait_until(lambda: "VAF_WEB_UI_DEV_ORIGIN=http://127.0.0.1:5173" in " ".join(running.text().split()), 30)
+    httpx.get(running.base + "/api/auth/me", headers={"Origin": "http://localhost:5173"})
+    assert running.text().count("was refused") == 1
 
 
 #: What a lane of the engine could try, as code that runs in a process with the wall: the event
@@ -422,6 +474,8 @@ _TRIES = [
     ("os.truncate", "os.truncate(outside + '/there', 0)"),
     ("os.chmod", "os.chmod(outside + '/there', 0)"),
     ("sqlite3.connect", "sqlite3.connect(outside + '/new')"),
+    ("sqlite3.connect", "sqlite3.connect('file:' + outside + '/new', uri=True)"),
+    ("os.utime", "os.utime(outside + '/there')"),
     ("running", "runpy.run_path(root + '/code.py')"),
 ]
 _TRIES_POSIX = [
@@ -430,6 +484,7 @@ _TRIES_POSIX = [
      "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendmsg([b'x'], [], 0, ('192.0.2.1', 53))"),
     ("os.posix_spawn", "os.posix_spawn(sys.executable, [sys.executable, '-c', 'pass'], {})"),
     ("os.fork", "os.fork() or os._exit(0)"),
+    ("os.chown", "os.chown(outside + '/there', -1, -1)"),
     ("os.exec", "os.execv(sys.executable, [sys.executable, '-c', 'print([])'])"),
     # Out of the folder through a link that lies in it.
     ("open", "open(root + '/way-out/new', 'w')"),

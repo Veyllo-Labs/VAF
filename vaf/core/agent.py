@@ -1575,19 +1575,26 @@ def _exit_cleanup() -> None:
     here: the two looks at the process table and the waits before them take 0.5 s and more
     (2.6 s on Windows), and the answer is the same for each of them.
 
-    Only for agents that use the local model server. A process without one ends at once and
-    leaves `server.pid` and the process it names alone: they are another program's, and even
-    making a `ServerManager` kills a server that does not answer healthy yet (it is loading
-    its model). A server a crashed VAF left behind is cleared by the next VAF that makes one,
-    at the tray's start or a local model load. `use_server` decides, not the provider name,
-    which is wrong after a failed API start, and not the manager: a settings change uses the
-    server without holding one."""
+    Only for agents that use the local model server or whose manager started one that still
+    runs. Use alone is not enough: `load_model` sets `use_server` when the start succeeded, so
+    one interrupted while the model loads (a Ctrl+C) leaves a running child of this program
+    without it. And ownership alone is not: a settings change uses the server without holding a
+    manager. The provider name says neither, it is wrong after a failed API start.
+
+    A process with neither ends at once and leaves `server.pid` and the process it names alone:
+    they are another program's. Even making a `ServerManager` kills a server that does not answer
+    healthy yet (it is loading its model), so one is made only where the server was used; a
+    server that was only started is stopped by the manager that started it. What a crashed VAF
+    left behind is cleared by the next VAF that makes one, at the tray's start or a local model
+    load."""
     with _EXIT_AGENTS_LOCK:
         agents = [a for a in _EXIT_AGENTS
-                  if a.use_server and not (a.config or {}).get("persist_server", False)]
+                  if (a.use_server or (a.server and a.server.started_a_server()))
+                  and not (a.config or {}).get("persist_server", False)]
         _EXIT_AGENTS.clear()
     if agents:
-        agents[-1]._stop_unused_servers([a.server for a in agents if a.server])
+        agents[-1]._stop_unused_servers([a.server for a in agents if a.server],
+                                        used=any(a.use_server for a in agents))
 
 
 def refresh_local_identity_all() -> int:
@@ -4912,9 +4919,10 @@ class Agent:
         except Exception:
             pass
     
-    def _stop_unused_servers(self, managers) -> None:
-        """Stop the servers of `managers`, and what a crashed process left behind (a manager of
-        its own clears that when it is made), unless another VAF process runs."""
+    def _stop_unused_servers(self, managers, used=True) -> None:
+        """Stop the servers of `managers` and, where this process `used` the local server, what a
+        crashed process left behind (a manager of its own clears that when it is made), unless
+        another VAF process runs."""
         # WICHTIG: Verwende File-Lock, damit nur ein Prozess den Server stoppt
         # Dies verhindert Race Conditions wenn beide Terminal-Fenster gleichzeitig beendet werden
         # Lock wird auf offenem File Descriptor gehalten (Crash-Safe auf Windows & Unix)
@@ -4936,8 +4944,8 @@ class Agent:
             from vaf.core.narration import Narration as UI
             UI.event("Server", "Stopping the model server: no other VAF uses it.")
             managers = {id(m): m for m in managers}
-            for stop in (lambda: ServerManager().stop_server(),
-                         *(m.stop_server for m in managers.values())):
+            leftovers = (lambda: ServerManager().stop_server(),) if used else ()
+            for stop in (*leftovers, *(m.stop_server for m in managers.values())):
                 try:
                     stop()
                 except Exception:
@@ -15551,7 +15559,11 @@ class Agent:
                 # same way, so what is shown masked is what runs.
                 raw_tool_name, tool_name, tool_args = read_wrapped_call(item)
                 if not tool_name or tool_name == "multi_tool_use.parallel":
-                    results.append({"tool": raw_tool_name or "?", "success": False, "result": "Invalid tool name. Name one of your tools in recipient_name; this wrapper cannot carry itself."})
+                    wrong = ("this wrapper cannot carry itself" if tool_name
+                             else "this entry has none")
+                    results.append({"tool": raw_tool_name or "?", "success": False,
+                                    "result": f"Invalid tool name: {wrong}. Name one of your "
+                                              "tools in recipient_name."})
                     continue
 
                 if isinstance(tool_args, str):

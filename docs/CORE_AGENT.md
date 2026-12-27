@@ -24,7 +24,7 @@ CoreAgent(
                              # there degrades to a warning no-op)
     config_overrides=None,   # dict merged over ~/.vaf/config.json, in memory only;
                              # api_key_<provider> is passed RAW (not Base64-decoded)
-    run_kind=None,           # "chat" | "thinking" | "automation" | None (env-sniffed)
+    run_kind=None,           # "chat" | "thinking" | "automation" | None (see below)
     host_audio=False,        # opt-in host-speaker TTS; interactive CLI only
     system_prompt=None,      # persona override (the facade's system_prompt=)
     *,
@@ -40,7 +40,9 @@ engine (a second one raises ValueError). See docs/EMBEDDING.md, "Running without
 
 Two tools depend on the run kind: `ask_user` is loaded for `"chat"`, `"thinking"` and
 `"automation"`, and `memory_tidy` (merging memories, retagging) for `"chat"` only, because a
-merge needs a person who can say yes. An agent left at `run_kind=None` has neither; an embedded
+merge needs a person who can say yes. An agent left at `run_kind=None` has neither
+(in a process whose environment says `VAF_BACKGROUND_RUN=automation`, as in a command one of VAF's
+automations started, it is built as `"automation"`); an embedded
 chat passes `run_kind="chat"`.
 
 Construction is heavy: it loads config, resolves the model, scans and

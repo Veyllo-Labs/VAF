@@ -1088,8 +1088,9 @@ Four things to know, stated plainly:
   VAF's own terminal app does (`vaf/harness/ws_client.py`). VAF's terminal printer listens only in
   VAF's own lanes: an agent you build prints nothing on your stdout, also when your program ends.
   A program whose agents all use an API provider leaves the local model server of a running VAF
-  alone; one that used the local server stops it at its end unless another VAF runs or
-  `persist_server` is on, and a listener hears that as a `new_log` line of the source `Server`.
+  alone. One that used the local server, or started it and was interrupted while the model was
+  loading, stops it at its end unless another VAF runs or `persist_server` is on, and a listener
+  hears that as a `new_log` line of the source `Server`.
 
 ---
 
@@ -3647,7 +3648,9 @@ A `tool_update` or a `context_checkpoint` that names neither chat nor room (a ba
 without a chat) goes to nobody, also when it names an account: a page takes a frame without a chat
 for the chat on screen, so the step would appear in another conversation. An `outbound_held`
 that names neither carries no text and only says "look again", so it goes to the account's
-screens, and to nobody without an account. If you route events yourself, do the same.
+screens, and to nobody without an account. One held in a room turn goes to the account whose agent
+runs the turn, else to the room's owner; when the event names no account and the owner cannot be
+proven either, it goes to nobody. If you route events yourself, do the same.
 `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt and the history:
 treat both as the person's own content, never log them and never send them to anyone but that person.
 
@@ -4698,7 +4701,9 @@ Stable public surface (safe to build on):
   is waiting for a reply) - unless the agent was constructed with
   `run_kind="automation"` or `"thinking"` (see [CORE_AGENT.md](CORE_AGENT.md)),
   which is how a scheduler of your own keeps its prompts from being filed as the
-  user's answers, or while an allowed set holds (`set_allowed_tools`), which is how
+  user's answers (an agent built without a `run_kind` in a program that a command of VAF's own
+  automation started is one already: `VAF_BACKGROUND_RUN=automation` in that program's
+  environment says so), or while an allowed set holds (`set_allowed_tools`), which is how
   a turn that answers somebody else on the user's behalf is kept from it. A per-call
   origin parameter does not exist yet; that is a named boundary, not an oversight -
   VAF's own runner marks its synthetic turns through its turn binding

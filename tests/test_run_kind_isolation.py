@@ -67,7 +67,7 @@ def test_automation_agent_takes_handoff_without_a_declaration(monkeypatch, tmp_p
     assert calls == ["handoff"]
 
 
-def test_env_fallback_without_instance_kind(monkeypatch, tmp_path):
+def test_an_agent_without_a_run_kind_follows_the_declared_run(monkeypatch, tmp_path):
     # Foreign objects without the attribute (tests, embedders): the context decides.
     calls = _run_ask_user(monkeypatch, tmp_path,
                           SimpleNamespace(history=[]), in_automation=True)

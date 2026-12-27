@@ -15,6 +15,8 @@ the real `AutomationManager.run_task`; only its agent is a stand-in that parks u
 it go on.
 """
 import contextvars
+import json
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +28,7 @@ from vaf import ScriptedBackend
 from vaf.core import automation
 from vaf.core.automation import AutomationManager, AutomationTask
 from vaf.core.bounded_run import run_bounded
+from vaf.core.processes import agent_env, run_foreground
 from vaf.core.session import TurnStatus
 from vaf.core.subagent_ipc import (BackgroundRun, get_current_background_run,
                                    in_automation_run, set_current_background_run)
@@ -64,13 +67,15 @@ def _observe(lab, tag) -> dict:
             "built": _built_kind(),
             "worker": run_bounded(lambda: (in_automation_run(), agent_mod._emit_to_web_ui(),
                                            _resolve()), timeout=20, label="probe"),
-            "child": _spawn_env(lab.iso, tag).get("VAF_BACKGROUND_RUN")}
+            "child": _spawn_env(lab.iso, tag).get("VAF_BACKGROUND_RUN"),
+            "command": agent_env().get("VAF_BACKGROUND_RUN")}
 
 
 AS_A_CHAT = {"emit": True, "model": FLASH, "matches": True, "ask": "tracked", "built": None,
-             "worker": (False, True, FLASH), "child": None}
+             "worker": (False, True, FLASH), "child": None, "command": None}
 AS_THE_RUN = {"emit": False, "model": PRO, "matches": False, "ask": "handoff",
-              "built": "automation", "worker": (True, False, PRO), "child": "automation"}
+              "built": "automation", "worker": (True, False, PRO), "child": "automation",
+              "command": "automation"}
 
 
 class _Slot:
@@ -180,8 +185,8 @@ def test_a_chat_beside_an_automation_stays_a_chat(lab):
 
 def test_the_automation_itself_is_one_everywhere(lab):
     """On its own thread, in its turn (which `run_bounded` runs on a worker), in a worker of
-    that worker and in the environment of a sub-agent it starts. MUTATION: do not declare the
-    run in `run_task` - red."""
+    that worker, and in the environment of a sub-agent and of a command it starts. MUTATIONS: do
+    not declare the run in `run_task`; leave the run out of `processes.agent_env` - red."""
     slot, thread = _start(lab, "0c0e0001")
     _finish(slot, thread)
     assert slot.seen == {"build": AS_THE_RUN, "turn": AS_THE_RUN}
@@ -237,6 +242,48 @@ def test_a_worker_left_behind_at_the_time_limit_stays_quiet(lab, monkeypatch):
     slot.release.set()
     assert seen.wait(30)
     assert real["turn"] == AS_THE_RUN
+
+
+_A_PROGRAM_OF_THE_PERSONS_OWN = """
+import json, vaf
+from vaf.core.agent_events import runs_in_background
+agent = vaf.CoreAgent(backend=vaf.ScriptedBackend(["ok"]), register_signals=False)
+print("SEEN" + json.dumps([agent._run_kind, runs_in_background(agent),
+                           agent._turn_is_from_the_user("yes, do it")]))
+"""
+
+
+@pytest.mark.parametrize("declared, seen", [
+    (BackgroundRun("automation"), ["automation", True, False]),
+    (None, [None, False, True]),
+])
+def test_a_program_an_automation_starts_is_part_of_it(iso, declared, seen):  # noqa: F811
+    """A command of the automation's agent, started as `host_bash` and `python_exec` start one,
+    that builds an agent of its own and names no run kind: nobody is asked, and its prompt never
+    counts as the user's answer to an open question. The same command of a chat is a person's.
+    MUTATION: leave the run out of `processes.agent_env` - red."""
+    def _call():
+        set_current_background_run(declared)
+        return run_foreground([sys.executable, "-c", _A_PROGRAM_OF_THE_PERSONS_OWN],
+                              timeout=120, shell=False, env=agent_env())
+
+    done = contextvars.copy_context().run(_call)
+    lines = [line for line in done.stdout.splitlines() if line.startswith("SEEN")]
+    assert lines, done.stderr[-2000:]
+    assert json.loads(lines[0][4:]) == seen
+
+
+def test_a_command_gets_the_run_but_not_its_provider(iso):  # noqa: F811
+    """The provider and model a thinking run is pinned to are for VAF's own sub-agents. MUTATION:
+    put `child_env` into `processes.agent_env` - red."""
+    def _call():
+        set_current_background_run(BackgroundRun("thinking", "runS0001", provider="openai",
+                                                 model="gpt-4o-mini"))
+        return agent_env()
+
+    env = contextvars.copy_context().run(_call)
+    assert (env["VAF_BACKGROUND_RUN"], env["VAF_BACKGROUND_RUN_ID"]) == ("thinking", "runS0001")
+    assert "VAF_PROVIDER" not in env and "VAF_MODEL_OVERRIDE" not in env
 
 
 def test_no_code_asks_the_process_whether_it_is_an_automation():

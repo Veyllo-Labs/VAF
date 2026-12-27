@@ -75,9 +75,17 @@ class ProcessRefused(Exception):
 
 def agent_env(secret_env: Optional[Dict[str, str]] = None, **extra: str) -> Dict[str, str]:
     """The environment of a command started for the agent: this process's, UTF-8 output,
-    ``extra``, the person's named credentials, and the mark."""
+    ``extra``, the person's named credentials, the background run the command belongs to, and
+    the mark.
+
+    The run (``BackgroundRun.declaration_env``) is declared in the caller's context, which a
+    process cannot inherit. Without it a program built on VAF that an automation starts, and
+    that names no ``run_kind``, would take itself for a person's: its agent would ask, and its
+    prompt would count as the user's answer to a question that is still open."""
+    from vaf.core.subagent_ipc import get_current_background_run
+    run = get_current_background_run()
     return {**os.environ, "PYTHONIOENCODING": "utf-8", **extra, **(secret_env or {}),
-            AGENT_COMMAND_ENV: "1"}
+            **(run.declaration_env() if run is not None else {}), AGENT_COMMAND_ENV: "1"}
 
 
 def started_by_agent(environ: Optional[Dict[str, str]] = None) -> bool:

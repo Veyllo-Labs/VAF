@@ -93,8 +93,13 @@ For everybody who runs VAF:
   test make the settings it needs. A single `.env` was never uploaded and still is not: the answer
   is "Access denied: .env". Files with a longer name, such as `.env.production`, go along as
   before.
-- **`VAF_IN_AUTOMATION` is no longer set.** Affected: a script of your own that an automation runs
-  and that reads this variable. Pass the script an argument in the automation's prompt instead.
+- **`VAF_IN_AUTOMATION` is no longer set and no longer read.** `VAF_BACKGROUND_RUN=automation`
+  takes its place. Affected: a script of your own that an automation runs and that reads the old
+  variable; read the new one. And whoever set the old one to `1` for a `vaf prompt` or a program of
+  their own: set the new one, or build a `vaf.CoreAgent` with `run_kind="automation"`
+  (`docs/EMBEDDING.md`). Without either, your program's agent may ask questions, and its prompt
+  counts as your answer to an open one. A VAF or a program that a command of an automation starts is
+  recognised by itself.
 
 For programs of your own that talk to VAF's server:
 

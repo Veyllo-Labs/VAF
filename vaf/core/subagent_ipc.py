@@ -1427,13 +1427,20 @@ class BackgroundRun:
     provider: Optional[str] = None
     model: Optional[str] = None
 
+    def declaration_env(self) -> Dict[str, str]:
+        """The run as environment entries, without its pins: for a command the run's agent
+        starts (`processes.agent_env`), where a program built on VAF is still part of the run
+        but chooses its own provider and model."""
+        env = {"VAF_BACKGROUND_RUN": self.kind}
+        if self.run_id:
+            env["VAF_BACKGROUND_RUN_ID"] = str(self.run_id)
+        return env
+
     def child_env(self) -> Dict[str, str]:
         """The environment entries a child process of this run starts with. Data for the child's
         env (`Platform.open_new_terminal`), never written into this process's os.environ: the
         child's whole life belongs to the run, which is what a process environment can say."""
-        env = {"VAF_BACKGROUND_RUN": self.kind}
-        if self.run_id:
-            env["VAF_BACKGROUND_RUN_ID"] = str(self.run_id)
+        env = self.declaration_env()
         if self.provider:
             env["VAF_PROVIDER"] = str(self.provider)
         if self.model:
@@ -1458,7 +1465,8 @@ def get_current_background_run() -> Optional[BackgroundRun]:
     """The background run this context serves, or `None`. Context first, process boundary
     second, like `get_current_turn_id`: a context that was never told reads
     `VAF_BACKGROUND_RUN` / `VAF_BACKGROUND_RUN_ID`, the CHILD case (a sub-agent the run spawned
-    carries them in its own env, `BackgroundRun.child_env`). Nothing in VAF writes them into a
+    carries them in its own env, `BackgroundRun.child_env`, and so does a command its agent
+    started, `processes.agent_env`). Nothing in VAF writes them into a
     process's own environment (guarded by tests/test_thinking_run_context_isolation.py).
     Never raises."""
     try:

@@ -1015,7 +1015,8 @@ each use is controlled:
    [TOOL_SUPERVISION.md](../agents/TOOL_SUPERVISION.md), "Background host commands".
 5. **VAF's own terminal commands refuse it.** Every command started for the agent (this
    tool, `python_exec`, a background command) gets its environment from `agent_env` in
-   `vaf/core/processes.py`, which marks it, and the terminal door and `vaf users
+   `vaf/core/processes.py`, which marks it (and names the background run it belongs to,
+   `VAF_BACKGROUND_RUN`), and the terminal door and `vaf users
    reset-password` refuse a marked caller: `vaf session`, `inbox`, `outbox`, `secrets`,
    `ssh`, `ftp` and `env` act as the machine owner, and the agent has its own tools for each
    that know whose turn it is ([ENCRYPTION_AT_REST.md](ENCRYPTION_AT_REST.md), "The

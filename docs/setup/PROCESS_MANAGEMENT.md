@@ -66,11 +66,16 @@ As a final safety net, VAF registers an `atexit` handler that:
 There is one handler per process, however many agents it builds: the check reads the process
 table twice with a short wait, and its answer is the same for all of them.
 
-Only a process with an agent that uses the local model server (`use_server`) checks and stops.
-One whose agents all use an API provider ends at once and leaves `server.pid` and the process it
-names alone. Making a `ServerManager` is part of the stop, and that already kills a recorded
-server that does not answer its health endpoint yet, such as one that is loading its model. A
-server a crashed VAF left behind is cleared by the next VAF that makes a `ServerManager`: at the
+Only a process with an agent that uses the local model server (`use_server`), or whose
+`ServerManager` started one that still runs (`started_a_server`), checks and stops. The second half
+covers a start that was interrupted while the model was loading: `use_server` is set when the start
+succeeded, the process is there from its first second. Such a server is stopped by the manager that
+started it and by nothing else.
+
+A process with neither, such as one whose agents all use an API provider, ends at once and leaves
+`server.pid` and the process it names alone. Where the server was used, making a new
+`ServerManager` is part of the stop, and that already kills a recorded server that does not answer
+its health endpoint yet, such as one that is loading its model. A server a crashed VAF left behind is cleared by the next VAF that makes a `ServerManager`: at the
 start of the tray, or when it loads a local model.
 
 The end prints nothing. The stop is a `new_log` event of the source `Server`, which VAF's terminal

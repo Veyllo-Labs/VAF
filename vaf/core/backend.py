@@ -2264,6 +2264,14 @@ class ServerManager:
         """The llama server only (the handover to vLLM must not stop the server it hands to)."""
         self.stop_server(force_external=force_external, include_vllm=False)
 
+    def started_a_server(self) -> bool:
+        """Whether a server THIS manager started still runs, also one whose start was
+        interrupted while it loaded its model: `start_server` had not answered yet, but the
+        process is its child. A server it only reuses is not its own, and one that died, or that
+        a failed start already ended, no longer runs."""
+        return bool(self._vllm_started
+                    or (self.process is not None and self.process.poll() is None))
+
     def stop_server(self, force_external=False, include_vllm=True):
         """Stop the local model server. ``force_external`` also stops a server another
         process started (its pid file) - for llama.cpp and for the managed vLLM alike, so

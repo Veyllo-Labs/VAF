@@ -31,6 +31,9 @@ _SUBAGENT_ENV_MARKERS = (
     "VAF_ROOM_ID",
     "VAF_CONVERSATION_ID",
     "VAF_TERMINAL_TITLE",
+    # The run a child belongs to: a main app that kept it would be that run for all its chats.
+    "VAF_BACKGROUND_RUN",
+    "VAF_BACKGROUND_RUN_ID",
 )
 
 

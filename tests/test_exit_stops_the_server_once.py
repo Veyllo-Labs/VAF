@@ -7,8 +7,11 @@ Whether another VAF process still uses the server is asked twice, with a wait be
 Every agent asked it for itself: 0.5 s and more per agent, 2.6 s on Windows, one after the other,
 in a process that built many (vaf/core/agent.py `_exit_cleanup`).
 
-A process whose agents never used that server does none of it: the server is another program's.
+A process whose agents neither used that server nor started it does none of it: the server is
+another program's.
 """
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -56,12 +59,12 @@ def ending(monkeypatch, tmp_path):
     return seen
 
 
-def _server(seen, name, fails=False):
+def _server(seen, name, fails=False, started=False):
     def _stop():
         seen.stopped.append(name)
         if fails:
             raise OSError("gone")
-    return SimpleNamespace(stop_server=_stop)
+    return SimpleNamespace(stop_server=_stop, started_a_server=lambda: started)
 
 
 def test_many_agents_cost_one_look(ending):
@@ -114,11 +117,11 @@ def test_a_server_used_without_a_manager_is_stopped(ending):
 
 
 def test_a_process_that_never_used_the_server_ends_at_once(ending):
-    """No look at the process table, no wait, no manager. MUTATION: drop `a.use_server` from the
-    filter in `_exit_cleanup` - red."""
+    """No look at the process table, no wait, no manager. MUTATION: ask nothing but
+    `persist_server` in `_exit_cleanup` - red."""
     for _ in range(2):
         ending.agent(None)
-    # Switched to an API provider: the manager is gone, or still held by a failed teardown.
+    # Switched to an API provider: the manager is gone, or still held with nothing of its own.
     ending.agent(_server(ending, "held"), use_server=False)
     ending.end()
     assert (ending.looks, ending.waited, ending.stopped) == (0, 0.0, [])
@@ -131,8 +134,8 @@ def test_another_programs_server_and_its_record_survive(ending, monkeypatch, tmp
     """The real `ServerManager` over a `server.pid` that names another program's server, which
     is ready (200), still loads its model (503) or does not answer. Making a manager alone kills
     the last two and drops the record. An agent that does use the server is the control: it
-    still clears what a crash left behind. Nothing is started or killed here. MUTATION: drop
-    `a.use_server` from the filter in `_exit_cleanup` - red."""
+    still clears what a crash left behind. Nothing is started or killed here. MUTATION: ask
+    nothing but `persist_server` in `_exit_cleanup` - red."""
     from vaf.core import backend
 
     def _health(url, timeout=None):
@@ -160,3 +163,81 @@ def test_another_programs_server_and_its_record_survive(ending, monkeypatch, tmp
         assert killed == ([] if health == 200 else [4242])
     else:
         assert killed == [] and record.read_text(encoding="utf-8") == "4242"
+
+
+def test_a_server_this_program_only_started_is_stopped_by_its_own_manager(ending):
+    """No manager is made for it: making one would kill another program's server that is still
+    loading. The rest is as for a used one: another VAF and `persist_server` keep it.
+    MUTATIONS: filter by `use_server` alone; leave out `used=` in `_exit_cleanup` - red."""
+    ending.agent(_server(ending, "started", started=True), use_server=False)
+    ending.agent(None)
+    ending.end()
+    assert ending.stopped == ["started"] and ending.looks == 2
+
+    ending.stopped.clear()
+    ending.handlers.clear()
+    ending.agent(_server(ending, "stays", started=True), persist=True, use_server=False)
+    ending.end()
+    assert ending.stopped == [] and ending.looks == 2
+
+    ending.handlers.clear()
+    ending.agent(_server(ending, "in use", started=True), use_server=False)
+    ending.others = 1
+    ending.end()
+    assert ending.stopped == [] and ending.looks == 3
+
+
+@pytest.mark.parametrize("ends_by_itself", [False, True])
+def test_an_interrupted_model_load_leaves_no_server_behind(ending, monkeypatch, tmp_path,
+                                                           ends_by_itself):
+    """The real `load_model`, stopped by a Ctrl+C while the server it started maps the model: the
+    agent never says `use_server`, and the process it started is alive. The end of the program
+    stops that process. The server is a stand-in process of the test (Python, asleep). One that
+    died by itself, a start that failed, is nothing to stop. MUTATION: filter by `use_server`
+    alone in `_exit_cleanup` - red."""
+    from vaf.core import backend, inference_profile
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    (tmp_path / ".vaf").mkdir()
+    children = []
+
+    def _start(self, model_path, **kwargs):
+        code = "" if ends_by_itself else "import time; time.sleep(120)"
+        self.process = subprocess.Popen([sys.executable, "-c", code])
+        children.append(self.process)
+        if ends_by_itself:
+            self.process.wait(30)
+        raise KeyboardInterrupt
+
+    def _nothing_answers(*a, **k):
+        raise OSError("refused")
+
+    agent = ending.agent(None)
+    agent.provider = "local"
+    agent.model_path = __file__
+    agent.config = {"persist_server": False, "force_server": True}
+    monkeypatch.setattr(inference_profile, "local_inference_allowed", lambda: True)
+    monkeypatch.setattr(agent_module.local_engine, "current", lambda: "llama.cpp")
+    monkeypatch.setattr(agent, "ensure_model_exists", lambda: None)
+    monkeypatch.setattr(agent_module.requests, "get", _nothing_answers)
+    monkeypatch.setattr(backend.ServerManager, "start_server", _start)
+    monkeypatch.setattr(backend.ServerManager, "_create_job_object", lambda self: None)
+    try:
+        with monkeypatch.context() as while_loading:
+            while_loading.setattr(agent_module.time, "sleep", only_on_thread(lambda s: None))
+            with pytest.raises(KeyboardInterrupt):
+                agent.load_model()
+        assert agent.use_server is False and agent.server.process is children[0]
+
+        def _no_new_manager():
+            raise AssertionError("a manager was made for a server that was never used")
+
+        # The handle is the child itself, so its end is read from the process, not from a record.
+        ending.end(_no_new_manager)
+        assert children[0].poll() is not None, "the server this program started runs on"
+        assert ending.looks == (0 if ends_by_itself else 2)
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(30)

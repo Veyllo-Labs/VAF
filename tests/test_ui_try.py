@@ -333,6 +333,25 @@ def test_only_what_the_guide_names_is_answered(running, client):
     assert asked > 300
 
 
+def test_a_named_development_server_may_call_the_routes_itself(tmp_path, monkeypatch):
+    """The question a browser sends before such a call (OPTIONS) is answered as VAF answers it, for
+    the routes the guide names and the named address only. MUTATION: refuse every OPTIONS; let it
+    through for every route - red."""
+    named = "http://127.0.0.1:5173"
+    monkeypatch.setenv("VAF_WEB_UI_DEV_ORIGIN", named)
+
+    def _ask(path, method, origin):
+        return httpx.options(world.base + path, timeout=30, headers={
+            "Origin": origin, "Access-Control-Request-Method": method,
+            "Access-Control-Request-Headers": "content-type"})
+    with World(tmp_path) as world:
+        answer = _ask("/api/auth/login", "POST", named)
+        assert answer.status_code == 200 and answer.headers["access-control-allow-origin"] == named
+        assert _ask("/api/auth/login", "POST", "http://127.0.0.1:5174").status_code == 403
+        assert _ask("/api/sessions", "GET", named).status_code == 403
+        assert _ask("/api/auth/login", "DELETE", named).status_code == 403
+
+
 @pytest.mark.parametrize("path", ["/ws/a2a/room", "/api/app-link", "/api/browser-vnc/t/x/websockify"])
 def test_no_other_socket_opens(running, path):
     """MUTATION: let every socket through - red."""

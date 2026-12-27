@@ -1397,13 +1397,13 @@ Vite, `next dev` and the like show your page with live reload and pass `/api` an
 
 In front of the test server, everything at `127.0.0.1`, because the browser takes the sign-in along only under the same name:
 
-1. `VAF_WEB_UI_DEV_ORIGIN=http://127.0.0.1:5173 vaf server ui try <folder>`. The folder is not what you see, the development server shows the page. Any folder with an `index.html` does, such as the root of a Vite project. In PowerShell the variable is set first: `$env:VAF_WEB_UI_DEV_ORIGIN = "http://127.0.0.1:5173"`, then the command.
+1. `VAF_WEB_UI_DEV_ORIGIN=http://127.0.0.1:5173 vaf server ui try <folder>`. The folder is not what you see, the development server shows the page. Any folder with an `index.html` does, such as the root of a Vite project, but no copy of VAF's own interface, whose `login.html` moves the browser to `localhost`. In PowerShell the variable is set first: `$env:VAF_WEB_UI_DEV_ORIGIN = "http://127.0.0.1:5173"`, then the command.
 2. Start the development server at `127.0.0.1`, with `/api` and `/ws` passed on to `http://127.0.0.1:8010`.
 3. Sign in at `http://127.0.0.1:8010/login`, then open `http://127.0.0.1:5173`. The sign-in page lies at VAF's address only: a page that sends the browser to `/login` finds nothing there on the development server.
 
 Without the variable, or with another address in it, the page only sees that its connection fails. The terminal of the test server says so once, with the variable to set.
 
-In front of your own VAF it is the same with `localhost`: `VAF_WEB_UI_DEV_ORIGIN=http://localhost:5173`, passed on to `http://localhost:8001`, signed in at `http://localhost:8001`. VAF's own sign-in page always ends at `localhost`.
+In front of your own VAF it is the same with `localhost`: `VAF_WEB_UI_DEV_ORIGIN=http://localhost:5173`, passed on to `http://localhost:8001`, signed in at `http://localhost:8001`. With TLS on it is port 8005 in both places, because 8001 then speaks HTTPS. VAF's own sign-in page always ends at `localhost`.
 
 **Such a server must listen on this machine only** (`next dev -H 127.0.0.1`; with Vite, never `--host`). To VAF everything it passes on comes from this machine: whoever reaches the server counts as VAF's owner, without signing in. When you are done, start VAF without the variable.
 

@@ -6,8 +6,9 @@
 Shown beside a folder without a ``login.html``, where a real VAF lends its own page. That one moves
 the browser from 127.0.0.1 to localhost, which is right for VAF and wrong here: a browser keeps one
 sign-in per name, so the test server's would take the place of the person's at localhost:8001. This
-one stays where it is, needs no build, and names the accounts. It uses only the requests
-docs/BUILD_YOUR_OWN_UI.md describes.
+one stays where it is, needs no build, names the accounts, and uses only the requests
+docs/BUILD_YOUR_OWN_UI.md describes. Afterwards it opens ``/`` whatever page was asked for, because
+VAF's own does: a page that counted on more would work here and not there.
 
 Named boundary: English only, and its words are here and not in the web interface's catalogues. It is
 a tool for people who write a page, like the command that shows it, and no part of the product's.

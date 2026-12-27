@@ -26,7 +26,8 @@ What keeps it apart from the machine it runs on, in this order:
    names' lookups, process starts, writes outside the folder and running code that lies in it.
    It is the net under the second line and stops VAF's own lanes, which go through Python's
    ``socket``, ``os``, ``open`` and ``subprocess``. It is no sandbox: foreign code in the process
-   could get around it, through ``ctypes`` for one.
+   could get around it, through ``ctypes`` for one, or with a name relative to a directory handle
+   (``dir_fd``), which is not judged: Python does not tell the hook the handle of an opened file.
 
 What the agent does is chosen by the first word of the message (``SCRIPT``).
 
@@ -373,8 +374,8 @@ def refuse_the_outside(root: Path) -> None:
                 return
             for place in _WRITES[event]:
                 path = args[place]
-                # A number is a file that is open already; a name relative to an open folder
-                # (`dir_fd`) belongs to a walk whose folder was judged when it was opened.
+                # A number is a file that is open already. A name relative to a directory handle
+                # is not judged (the module's docstring): removing a folder works with them.
                 if (isinstance(path, int) or path in (os.devnull, ":memory:")
                         or event in _WITH_DIR_FD and args[-1] != -1 and not os.path.isabs(path)):
                     continue
@@ -420,12 +421,18 @@ class GuideOnly:
             print(json.dumps({"refused_origin": headers.get("origin")}), flush=True)
 
     async def __call__(self, scope, receive, send):
+        from starlette.datastructures import Headers
+
         from vaf.auth.middleware import is_ui_path
         from vaf.harness.ws_protocol import HTTP_ROUTES
         self._tell_a_refused_origin(scope)
         path = scope.get("path") or "/"
         if scope["type"] == "http":
             method = scope["method"]
+            if method == "OPTIONS":
+                # A browser asks first before a page of the named development server calls a route
+                # itself. VAF's CORS layer answers, as it would for the request that follows.
+                method = Headers(scope=scope).get("access-control-request-method", "")
             if not (f"{method} {path}" in HTTP_ROUTES or method in ("GET", "HEAD") and is_ui_path(path)):
                 from starlette.responses import JSONResponse
                 await JSONResponse({"detail": _NOT_HERE, "error": _NOT_HERE}, status_code=403)(

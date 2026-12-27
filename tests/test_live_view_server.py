@@ -492,9 +492,9 @@ def test_each_reader_refuses_a_record_kept_for_another_account(monkeypatch, read
     if reader == "history":
         out = server._live_history_update(loaded, sid)
     else:
-        sock = _Sock()
-        asyncio.run(server._send_live_view(sock, sid, loaded, [], []))
-        out = sock.sent
+        stored = server._Stored(loaded, sid)
+        with led.keep_leaving(sid, ALICE) as kept:
+            out = server._live_view_text(stored, server._Look(True, {"events": []}), kept)
     assert "bob's" not in json.dumps(out)
 
 

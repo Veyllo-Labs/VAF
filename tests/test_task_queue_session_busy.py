@@ -163,7 +163,7 @@ def test_web_server_history_update_consumes_the_primitive() -> None:
     # the one function that opens a chat and its _live_history_update, which also names the
     # turns that are over for the transcript it sends.
     assert src.count("**_session_activity(") == 1, "the forget repaint"
-    live = src[src.index("def _live_history_update("):src.index("async def _send_live_view(")]
+    live = src[src.index("def _live_history_update("):src.index("def _live_view_text(")]
     assert "activity = _session_activity(sid, over)" in live and "**activity" in live, (
         "the load/auto-load history_update no longer takes isActive from _session_activity"
     )

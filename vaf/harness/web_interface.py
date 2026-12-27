@@ -8,6 +8,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -41,6 +42,7 @@ from vaf.core.composer_lane import set_local_model_loader
 from vaf.core.parent_relay import address, internal_api_base, post, relay, send
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
+from vaf.harness.live_view import in_replay
 
 import queue
 from datetime import datetime as _dt
@@ -111,6 +113,16 @@ def _resolve_log_dir():
     return get_app_log_dir()
 
 
+class _Opening:
+    """A chat on its way to one connection (`WebInterfaceManager.opening`)."""
+    __slots__ = ("session_id", "waiting", "replayed")
+
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.waiting: List[str] = []    # the frames that go out behind the replay
+        self.replayed = False           # the replay is read: it brings nothing that comes later
+
+
 class WebInterfaceManager:
     """
     Manages WebSocket connections with session-scoped broadcasting.
@@ -179,6 +191,8 @@ class WebInterfaceManager:
         # credential is replaced in it like in every other place the chat is kept.
         from vaf.harness.live_view import LiveViewLedger
         self.live_view = LiveViewLedger(owner_of=self._session_owner_scope)
+        # The connections a chat is being opened on right now (`opening`).
+        self._opening: Dict[WebSocket, "_Opening"] = {}
         try:
             from vaf.core.forget_secrets import add_listener as _add_forget_listener
             _add_forget_listener(self._forget_in_live_view)
@@ -374,6 +388,27 @@ class WebInterfaceManager:
         """Get the session ID a connection is subscribed to."""
         return self.connection_sessions.get(websocket)
 
+    @contextmanager
+    def opening(self, websocket: WebSocket, session_id: str):
+        """While a chat's history and its replay go to this connection: no live frame of that
+        chat between the two. What the live record keeps is in the replay, which is read last
+        (`replayed`); every other frame waits in `waiting` and goes out behind it. A page told a
+        turn's end before it has the turn's text would show the answer twice."""
+        held = self._opening[websocket] = _Opening(session_id)
+        try:
+            yield held
+        finally:
+            if self._opening.get(websocket) is held:
+                del self._opening[websocket]
+
+    async def _deliver(self, connection: WebSocket, message: dict) -> None:
+        """One frame of a chat to one connection, now or behind the replay (`opening`)."""
+        held = self._opening.get(connection)
+        if held is None or held.session_id != message.get("sessionId"):
+            await connection.send_text(json.dumps(message))
+        elif held.replayed or not in_replay(message):
+            held.waiting.append(json.dumps(message))
+
     # ═══════════════════════════════════════════════════════════════════════════
     # BROADCASTING (Session-Scoped)
     # ═══════════════════════════════════════════════════════════════════════════
@@ -417,7 +452,7 @@ class WebInterfaceManager:
             # This ensures privacy and prevents "message leakage" to new connections.
             if conn_session == session_id:
                 try:
-                    await connection.send_text(json.dumps(message))
+                    await self._deliver(connection, message)
                     sent_count += 1
                 except Exception as send_err:
                     disconnected.append(connection)
@@ -471,7 +506,7 @@ class WebInterfaceManager:
             if not (subscribed or is_owner):
                 continue
             try:
-                await connection.send_text(json.dumps(message))
+                await self._deliver(connection, message)
             except Exception as send_err:
                 disconnected.append(connection)
                 _diag_log(f"[SEND_FAIL] broadcast_to_session_and_owner({session_id}) "

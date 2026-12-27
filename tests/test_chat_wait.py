@@ -461,7 +461,7 @@ def test_history_update_keeps_its_bytes(monkeypatch, auto_load, tail):
     import vaf.harness.web_server as server
 
     class _LiveView:
-        def snapshot(self, sid, active, owner):
+        def snapshot(self, sid, active, owner, kept=None):
             return {"prompts": [], "turn": True, "left": [], "words_ended": None, "events": [
                 {"type": "tool_update", "subType": "start", "toolId": "c1", "turnId": "t1"}]}
 
@@ -506,12 +506,12 @@ def test_one_activity_helper():
     src = WEB_SERVER.read_bytes().decode()
     # The forget repaint, and the load/auto-load builder `_live_history_update`.
     assert src.count("**_session_activity(") == 1
-    live = src[src.index("def _live_history_update("):src.index("async def _send_live_view(")]
+    live = src[src.index("def _live_history_update("):src.index("def _live_view_text(")]
     assert "activity = _session_activity(sid, over)" in live and "**activity" in live
     # One function opens a chat, for load_session and for the connect.
     assert src.count("_live_history_update(") == 2                           # its def, and:
     opened = src[src.index("async def _open_chat_view("):]
-    assert "_live_history_update(loaded, sid, auto_load=auto_load, look=look)" in opened
+    assert "_live_history_update(loaded, sid, auto_load=auto_load, stored=stored, look=look)" in opened
     assert src.count("await _open_chat_view(websocket, sid, loaded, seen)") == 1     # load_session
     assert src.count("await _open_chat_view(websocket, ") == 3               # and twice at connect
     helper = src[src.index("def _session_activity("):src.index("def _session_status_label(")]

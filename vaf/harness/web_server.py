@@ -25,7 +25,7 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.harness.live_view import TURN_EVENT_TYPES, scrubbed
+from vaf.harness.live_view import TURN_EVENT_TYPES
 from vaf.harness.web_interface import CHAT_ONLY_EVENTS, _chat_text, get_web_interface
 from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
@@ -1789,7 +1789,8 @@ def _chat_owner(loaded) -> Optional[str]:
 # says that the turn left the queue (its live record goes) and frees the chat. A view is read in
 # two parts, the transcript and the record, so any of those steps can fall between them. What
 # decides is the transcript that is being sent: a turn it holds is over for this view, and a
-# turn it does not hold is replayed, also when the queue is done with it by now.
+# turn it does not hold is replayed, also when the queue is done with it by now. Between the two
+# frames nothing of the chat goes out live (`WebInterfaceManager.opening`).
 
 
 class _NoLongerAllowed(Exception):
@@ -1804,6 +1805,30 @@ class _Look(NamedTuple):
     snap: dict          # the live record of the chat (`LiveViewLedger.snapshot`), turns included
 
 
+class _Stored:
+    """The transcript that is being sent, as far as the live record is judged by it. Read once
+    for all the looks at the record: hiding the credentials in every stored answer costs half a
+    second in a chat that holds many of them."""
+
+    def __init__(self, loaded, sid: str) -> None:
+        self.loaded, self.sid = loaded, sid
+
+    @functools.cached_property
+    def turns(self) -> set:
+        return _stored_turn_ids(self.loaded)
+
+    @functools.cached_property
+    def words(self) -> set:
+        """The answers that carry no turn id, as the live record has them."""
+        out = set()
+        for msg in getattr(self.loaded, "messages", None) or []:
+            read = msg.get if isinstance(msg, dict) else lambda key, _m=msg: getattr(_m, key, None)
+            meta = read("metadata") or {}
+            if read("role") == "assistant" and not (isinstance(meta, dict) and meta.get(TURN_ID_KEY)):
+                out.add(str(_chat_text(read("content"), self.sid) or "").strip())
+        return out
+
+
 class _Unstored(NamedTuple):
     """What the live record has beyond a transcript."""
 
@@ -1812,9 +1837,11 @@ class _Unstored(NamedTuple):
     words_ended: bool   # VAF's own words have ended, and the transcript does not hold them
 
 
-def _look_at_turns(loaded, sid: str) -> _Look:
-    busy = _session_is_active(sid, _stored_turn_ids(loaded))
-    return _Look(busy, manager.live_view.snapshot(sid, active=True, owner=_chat_owner(loaded)))
+def _look_at_turns(stored: _Stored, kept=None) -> _Look:
+    """`kept`: what the turns that left since had shown (`keep_leaving`), read with the record."""
+    busy = _session_is_active(stored.sid, stored.turns)
+    return _Look(busy, manager.live_view.snapshot(
+        stored.sid, active=True, owner=_chat_owner(stored.loaded), kept=kept))
 
 
 def _own_words(event) -> bool:
@@ -1823,53 +1850,42 @@ def _own_words(event) -> bool:
     return event.get("type") in TURN_EVENT_TYPES and not event.get("turnId")
 
 
-def _stored_words_end(events: list, loaded, sid: str) -> int:
+def _stored_words_end(events: list, stored: _Stored) -> int:
     """The index of the last event of VAF's own words that the transcript holds already, -1 when
-    it holds none. They carry no turn id, neither live nor stored, so the text decides: that of
-    their end, or that of an earlier message of them (the record keeps only the newest end).
-    Nothing is compared before an end is on record. Words longer than the record's limit are cut
-    there, match nothing and are replayed."""
-    texts = [i for i, e in enumerate(events) if _own_words(e)
-             and e["type"] in ("message_complete", "agent_message_update")]
-    if not any(events[i]["type"] == "message_complete" for i in texts):
-        return -1
-    stored = set()
-    for msg in getattr(loaded, "messages", None) or []:
-        read = msg.get if isinstance(msg, dict) else lambda key, _m=msg: getattr(_m, key, None)
-        meta = read("metadata") or {}
-        if read("role") == "assistant" and not (isinstance(meta, dict) and meta.get(TURN_ID_KEY)):
-            stored.add(str(_chat_text(read("content"), sid) or "").strip())
-    for i in reversed(texts):
-        said = str(_chat_text(events[i].get("content"), sid) or "").strip()
-        # The newest text without its end is still being written.
-        if said and said in stored and (events[i]["type"] == "message_complete" or i != texts[-1]):
-            return i
+    it holds none. They carry no turn id, neither live nor stored, so the text of their end
+    decides. Words longer than the record's limit are cut there, match nothing and are
+    replayed."""
+    for i in range(len(events) - 1, -1, -1):
+        if events[i].get("type") == "message_complete" and _own_words(events[i]):
+            said = str(_chat_text(events[i].get("content"), stored.sid) or "").strip()
+            if said and said in stored.words:
+                return i
     return -1
 
 
-def _unstored(events: list, loaded, sid: str, left=()) -> _Unstored:
-    """`events` of the live record judged against the transcript `loaded`. `left`: turns the
-    queue is done with, stored or not."""
-    stored = _stored_turn_ids(loaded)
-    cut = _stored_words_end(events, loaded, sid)
+def _unstored(events: list, stored: _Stored, left=()) -> _Unstored:
+    """`events` of the live record judged against the stored transcript. `left`: turns the queue
+    is done with, stored or not."""
+    cut = _stored_words_end(events, stored)
     kept = [e for i, e in enumerate(events) if e.get("type") not in TURN_EVENT_TYPES
-            or (str(e["turnId"]) not in stored if e.get("turnId") else i > cut)]
+            or (str(e["turnId"]) not in stored.turns if e.get("turnId") else i > cut)]
     words = {e["type"] for e in kept if _own_words(e)}
-    over = stored | {str(tid) for tid in left}
+    over = stored.turns | {str(tid) for tid in left}
     if cut >= 0 and not words & {"agent_message_update", "tool_update", "message_complete"}:
         over.add("")
     return _Unstored(kept, frozenset(over), "message_complete" in words)
 
 
-def _stored_meanwhile(look: _Look, unstored: _Unstored, loaded, seen) -> bool:
+def _stored_meanwhile(look: _Look, stored: _Stored, seen) -> bool:
     """Was something stored between the load of the transcript and this look at the record? A
     turn that was on record before the load (`seen`) and is in neither now, or VAF's own words
     that have ended in a chat where nothing runs any more."""
     on_record = {str(e.get("turnId") or "") for e in look.snap["events"]
                  if e.get("type") in TURN_EVENT_TYPES}
     on_record |= {str(p.get("turnId") or "") for p in look.snap["prompts"]}
-    gone = set(seen) - on_record - _stored_turn_ids(loaded)
-    return bool(gone) or (unstored.words_ended and not look.busy)
+    if set(seen) - on_record - stored.turns:
+        return True
+    return not look.busy and _unstored(look.snap["events"], stored).words_ended
 
 
 def _claimed_after(ended: Optional[float], sid: str) -> bool:
@@ -1881,17 +1897,18 @@ def _claimed_after(ended: Optional[float], sid: str) -> bool:
 
 
 def _live_history_update(loaded, sid: str, *, auto_load: bool = False,
-                         look: Optional[_Look] = None) -> dict:
+                         stored: Optional[_Stored] = None, look: Optional[_Look] = None) -> dict:
     """The `history_update` of a chat a connection opens: the stored transcript, the prompts
     of its running turns appended (the runner stores them only with the answer, the
     regenerate repaint's precedent), and `live` when a running turn is on record, whose
     events the `live_replay` sent right after it brings (`_send_live_view`). `isActive` and
     `live` count no turn that this transcript holds already. `auto_load` adds `autoLoad: true`,
-    last: the server picked this chat at connect. `look`: the one the caller judged the
-    transcript by."""
-    look = look or _look_at_turns(loaded, sid)
+    last: the server picked this chat at connect. `stored` and `look`: the ones the caller
+    judged the transcript by."""
+    stored = stored or _Stored(loaded, sid)
+    look = look or _look_at_turns(stored)
     prompts = look.snap["prompts"] if look.busy else []
-    events, over, _ended = _unstored(look.snap["events"], loaded, sid, look.snap["left"])
+    events, over, _ended = _unstored(look.snap["events"], stored, look.snap["left"])
     if "" in over and _claimed_after(look.snap["words_ended"], sid):
         over -= {""}
     activity = _session_activity(sid, over)
@@ -1905,49 +1922,45 @@ def _live_history_update(loaded, sid: str, *, auto_load: bool = False,
     return frame
 
 
-def _words_to_replay(words: list, since: list, sid: str) -> list:
-    """VAF's own words for the replay: `words`, what was on record of them when the history was
-    built. Not what the record says now (`since`): what came in between reached the subscribed
-    connection live, and without a turn id nobody can tell a repeated message from a second one.
-    So the texts of a message that was still being written go too, when more of it or its end
-    came. A tool has an id: one that ended in between is replayed with its end, or its card
-    would run for ever (the live end found no card)."""
-    words = scrubbed(sid, words)
-    if any(e not in words for e in since if _own_words(e)
-           and e["type"] in ("agent_message_update", "message_complete")):
-        done = max((i for i, e in enumerate(words) if e["type"] == "message_complete"), default=-1)
-        words = [e for i, e in enumerate(words) if i <= done or e["type"] != "agent_message_update"]
-    started = {e.get("toolId") for e in words if e["type"] == "tool_update"}
-    return words + [e for e in since if _own_words(e) and e["type"] == "tool_update"
-                    and e.get("subType") != "start" and e.get("toolId") in started
-                    and e not in words]
-
-
-def _replay_events(loaded, sid: str, words: list, left: list) -> list:
-    """The events of the `live_replay` that belongs to the transcript `loaded`: the worker views
+def _replay_events(stored: _Stored, before: _Look, kept) -> list:
+    """The events of the `live_replay` that belongs to the transcript `stored`: the worker views
     and the preview place as they are, and the events of every turn the transcript does not
-    hold. `left` are those of the turns that left the queue since the history was built
-    (`keep_leaving`); they go first, because those turns ran first. `words`: VAF's own words as
-    the history found them (`_words_to_replay`). A turn on record that no queue knows is not
-    replayed: nothing would ever end it."""
-    look = _look_at_turns(loaded, sid)
-    now = [e for e in look.snap["events"]
-           if look.busy or e.get("type") not in TURN_EVENT_TYPES]
-    # Read after the record: a turn that left in between is in both.
-    gone = [e for e in left if e not in now]
-    words = _words_to_replay(words, [*left, *look.snap["events"]], sid)
-    # At their place in the record, or in front when the record has lost one of them.
-    placed = all(e in gone or e in now for e in words)
-    others = {id(e) for e in _unstored(
-        [e for e in gone + now if not _own_words(e)], loaded, sid).events}
-    kept = [e for e in gone + now
-            if id(e) in others or (placed and _own_words(e) and e in words)]
-    return kept if placed else words + kept
+    hold, those of the turns that left the queue since the history was built (`kept`) first,
+    because they ran first. `before`: the look the history was built on. A turn that was on
+    record then and that no queue knows, then or now, is not replayed: nothing would ever end
+    it."""
+    look = _look_at_turns(stored, kept)
+    ran = look.busy or before.busy
+    events = look.snap["gone"] + [
+        e for e in look.snap["events"] if ran or e.get("type") not in TURN_EVENT_TYPES
+        or e not in before.snap["events"]]
+    return _unstored(events, stored).events
 
 
 def _why(exc: BaseException) -> str:
     """The class and the text of an exception, for the log."""
     return f"{type(exc).__name__}: {exc}"
+
+
+# What a chat that cannot be opened is answered with, to a load and to a message for it.
+CHAT_UNREADABLE = ("This chat's file is there, but VAF cannot read it. VAF's log usually names the "
+                   "reason.")
+
+
+def _why_unreadable(loaded, sid) -> Optional[str]:
+    """Why this chat cannot be opened, for the log; None when it can, or when it has no file yet
+    (the first message creates it). `loaded`: the chat as the ownership gate read it. The
+    history is built and thrown away, as a load builds it: an answer could not be stored in a
+    file nobody can read, and the agent would fail on a message the history fails on."""
+    try:
+        if loaded is None:
+            if not _chat_file_exists(sid):
+                return None
+            loaded = session_mgr.load(sid, repoint=False)
+        _history_projection(loaded, None)       # no id: nothing is taken out of its store
+    except Exception as exc:
+        return _why(exc)
+    return None
 
 
 def _chat_file_exists(sid) -> bool:
@@ -1968,34 +1981,30 @@ def _frame_text(payload: dict) -> str:
     pair (a stored chat file or a tool's output can), which no text frame can carry: such a
     frame goes out with escapes, which every JSON reader takes."""
     text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        text = json.dumps(payload, separators=(",", ":"))
+    if not text.isascii():
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            text = json.dumps(payload, separators=(",", ":"))
     return text
 
 
-async def _send_live_view(websocket, sid: str, loaded, words: list, left: list) -> None:
-    """Send the chat's live record as one `live_replay` frame, after its `history_update`:
-    always exactly one, empty when nothing is on record or when it cannot be built, so the page
-    can draw a running chat's transcript and its live events together instead of guessing
-    whether more is coming.
+def _live_view_text(stored: _Stored, before: _Look, kept) -> str:
+    """The chat's live record as the one `live_replay` frame behind its `history_update`: always
+    exactly one, empty when nothing is on record or when it cannot be built, so the page can
+    draw a running chat's transcript and its live events together instead of guessing whether
+    more is coming.
 
-    Only ever called for a connection that already passed the chat's ownership gate (or opens
-    its own newest chat) and is subscribed to it, and with the chat's current owner, so a
-    record kept for another account is never sent. The record is read right before the send,
-    with no await in between: an event recorded earlier is in the frame, and an event recorded
-    later goes to this subscribed connection by its own send, so no event is lost. Its own send
-    can still reach the connection before this frame (another coroutine's send interleaves), so
-    the page may see a live event and then an older value of the same entry; the next event of
-    that entry corrects it. `words` and `left`: `_replay_events`."""
+    Only ever for a connection that already passed the chat's ownership gate and is subscribed
+    to it, and with the chat's current owner, so a record kept for another account is never
+    sent. The arguments: `_replay_events`."""
+    sid = stored.sid
     try:
-        text = _frame_text({"type": "live_replay", "sessionId": sid,
-                            "events": _replay_events(loaded, sid, words, left)})
+        return _frame_text({"type": "live_replay", "sessionId": sid,
+                            "events": _replay_events(stored, before, kept)})
     except Exception as exc:
         append_domain_log("webui", f"live record of {sid} not replayed: {_why(exc)}")
-        text = _frame_text({"type": "live_replay", "sessionId": sid, "events": []})
-    await websocket.send_text(text)
+        return _frame_text({"type": "live_replay", "sessionId": sid, "events": []})
 
 
 def _open_question(loaded, sid: str) -> Optional[dict]:
@@ -2031,24 +2040,31 @@ async def _open_chat_view(websocket, sid: str, loaded, seen, *, auto_load: bool 
     What fails before the first frame leaves the connection on the chat it had and is raised for
     the caller to answer. Once the connection is subscribed nothing raises: the chat is on
     screen, and a part that fails costs only itself."""
-    with manager.live_view.keep_leaving(sid, _chat_owner(loaded)) as left:
-        look = _look_at_turns(loaded, sid)
-        if _stored_meanwhile(look, _unstored(look.snap["events"], loaded, sid), loaded, seen):
+    with manager.live_view.keep_leaving(sid, _chat_owner(loaded)) as kept:
+        stored = _Stored(loaded, sid)
+        look = _look_at_turns(stored)
+        if _stored_meanwhile(look, stored, seen):
             # Read once more, and never in a loop: every turn of this look was on record before
             # this read, so it is in the one or in the other.
             loaded = session_mgr.load(sid)
             if not _ws_session_owner_ok(websocket, sid, loaded=loaded)[0]:
                 raise _NoLongerAllowed(f"chat {sid} changed its owner while it was opened")
-        frame = _live_history_update(loaded, sid, auto_load=auto_load, look=look)
+            stored = _Stored(loaded, sid)
+        frame = _live_history_update(loaded, sid, auto_load=auto_load, stored=stored, look=look)
         text = _frame_text(frame)
-        words = [e for e in _unstored(look.snap["events"], loaded, sid).events
-                 if look.busy and _own_words(e)]
         # Subscribed once the frame stands, with no await in between: an event of this chat
-        # reaches the connection behind its history.
+        # reaches the connection behind its history. And behind its replay (`opening`), which is
+        # read right before its own send: an event recorded by then is in it, and a later one
+        # goes out after it, so none is lost and none comes before what it belongs to.
         manager.subscribe_to_session(websocket, sid)
         try:
-            await websocket.send_text(text)
-            await _send_live_view(websocket, sid, loaded, words, left)
+            with manager.opening(websocket, sid) as held:
+                await websocket.send_text(text)
+                text = _live_view_text(stored, look, kept)
+                held.replayed = True
+                await websocket.send_text(text)
+                while held.waiting:
+                    await websocket.send_text(held.waiting.pop(0))
         except Exception as exc:
             append_domain_log("webui", f"chat {sid} not sent: {_why(exc)}")
             return loaded, frame
@@ -6354,6 +6370,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                 seen = manager.live_view.turn_ids(sid)
                 # A chat gone since the list was read is shown empty and not saved here.
                 loaded = session_mgr.load_or_new(sid, user_scope_id=user_scope_id, name="New Chat")
+                # Another account can own the id by now: the list was read some awaits ago.
+                if not _ws_session_owner_ok(websocket, sid, loaded=loaded, allow_missing=True)[0]:
+                    raise _NoLongerAllowed(f"chat {sid} is not this account's")
                 await _open_chat_view(websocket, sid, loaded, seen, auto_load=True)
                 break
             except Exception as e:
@@ -6375,7 +6394,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                 "type": "session_list",
                 "sessions": session_list_payload(web_sessions)
             })
-            await _open_chat_view(websocket, new_sess.id, new_sess, (), auto_load=True)
+            try:
+                await _open_chat_view(websocket, new_sess.id, new_sess, (), auto_load=True)
+            except Exception as e:
+                # The connection stays: the list is there, and any chat of it can be asked for.
+                append_domain_log("webui", f"new chat {new_sess.id} not shown: {_why(e)}")
 
         # Frames a waiting voice turn read ahead come first, in arrival order (_ReadAhead).
         _rx = _ReadAhead(websocket)
@@ -7062,9 +7085,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json(error_frame(
                                 "not_found", "This chat does not exist any more.", command=type))
                         else:
-                            await websocket.send_json(error_frame(
-                                "failed", "This chat's file is there, but VAF cannot read it. "
-                                          "VAF's log names the reason.", command=type))
+                            await websocket.send_json(error_frame("failed", CHAT_UNREADABLE, command=type))
 
                 elif type == "delete_session":
                     sid = cmd.get("id")
@@ -7920,10 +7941,17 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Ownership gate: never subscribe to / enqueue into a session owned by another user
                         # (subscribe itself leaks the live stream). allow_missing lets the first message into
                         # a brand-new session through.
-                        _chat_allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
+                        _chat_allowed, _chat_now = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                         if not _chat_allowed:
                             log("API", f"Access denied: chat into {session_id} not owned by {user_scope_id}")
                             await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
+                            continue
+                        # A chat that cannot be opened takes no message either: the same answer
+                        # as to a load of it, before anything is stored or queued.
+                        _unreadable = _why_unreadable(_chat_now, session_id)
+                        if _unreadable:
+                            append_domain_log("webui", f"message into {session_id} refused: {_unreadable}")
+                            await websocket.send_json(error_frame("failed", CHAT_UNREADABLE, command=type))
                             continue
 
                         # Ensure this connection is subscribed to the session we're queueing for,

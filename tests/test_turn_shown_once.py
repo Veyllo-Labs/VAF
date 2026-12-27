@@ -38,7 +38,7 @@ from vaf.core import agent_events
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Message,
                               SessionManager)
 from vaf.core.task_queue import TaskQueue
-from vaf.harness.live_view import LiveViewLedger
+from vaf.harness.live_view import MAX_STRING, LiveViewLedger
 
 SID = "green123456"
 BOB = "ab12cd34-0000-4000-8000-000000000001"
@@ -93,7 +93,9 @@ class Turn:
     `ends`: "stored", "dropped" (taken out of the line before it ran) or "failed" (its end is
     published and nothing is stored)."""
 
-    def __init__(self, name, tools=0, files=0, rounds=True, answer=True, ends="stored"):
+    def __init__(self, name, tools=0, files=0, rounds=True, answer=True, ends="stored",
+                 split=False):
+        self.split = split              # its last text went out before its end, on its own
         self.closing = 3 if ends == "stored" else 2     # the steps behind its end
         self.name, self.tools, self.files, self.rounds = name, tools, files, rounds
         self.answer, self.ends = (f"answer {name}" if answer else ""), ends
@@ -130,10 +132,11 @@ class Turn:
                 {"type": "tool_update", "subType": "end", "toolId": t, "name": "read_file",
                  "data": f"result {t}", "timestamp": t + "."}, self.id)
         if self.answer:
-            yield True, lambda: self._said(world, self.tools + 1, self.answer[:4])
+            yield True, lambda: self._said(
+                world, self.tools + 1, self.answer if self.split else self.answer[:4])
 
         def end():
-            if self.answer:
+            if self.answer and not self.split:
                 self._said(world, self.tools + 1, self.answer)
             world.publish({"type": "message_complete", "content": self.answer}, self.id)
         yield False, end
@@ -148,23 +151,26 @@ class Words:
 
     closing = 2
 
-    def __init__(self, name, tools=0):
+    def __init__(self, name, tools=0, split=False):
         self.name, self.tools, self.answer = name, tools, f"summary {name}"
+        self.split = split
 
     def steps(self, world):
         yield True, lambda: world.queue.try_claim_session(SID)
         if self.tools:
             yield True, lambda: world.publish(
-                {"type": "agent_message_update", "content": self.answer[:5]})
+                {"type": "agent_message_update", "content": self.answer[:3]})
             for sub in ("start", "end"):
                 yield True, lambda s=sub: world.publish(
                     {"type": "tool_update", "subType": s, "toolId": f"own-{self.name}",
                      "name": "read_file"})
         yield True, lambda: world.publish(
-            {"type": "agent_message_update", "content": self.answer[:9]})
+            {"type": "agent_message_update",
+             "content": self.answer if self.split else self.answer[:5]})
 
         def end():
-            world.publish({"type": "agent_message_update", "content": self.answer})
+            if not self.split:
+                world.publish({"type": "agent_message_update", "content": self.answer})
             world.publish({"type": "message_complete", "content": self.answer})
         # Named boundary: words without an id that the loop delivers after the chat was stored
         # AND read cannot be told from new ones, so their end is not held back here.
@@ -464,6 +470,8 @@ def wrong(world, plan, second=None):
     bad = []
     if len(replays) != 1:
         bad.append(f"{len(replays)} replays")
+    if connection.frames[connection.frames.index(history) + 1]["type"] != "live_replay":
+        bad.append("a live frame between the history and its replay")
     if view["twice"]:
         bad.append(f"twice: {dict(view['twice'])}")
     failed = {j.id for j in world.program if isinstance(j, Turn) and j.ends == "failed"}
@@ -536,12 +544,13 @@ def _draw(rng, make):
     for _ in range(rng.choice((1, 1, 2, 2, 3))):
         name = next(names)
         if rng.random() < 0.35:
-            program.append(Words(name, tools=rng.randint(0, 1)))
+            program.append(Words(name, tools=rng.randint(0, 1), split=rng.random() < 0.3))
         else:
             tools = rng.randint(0, 3)
             program.append(Turn(name, tools=tools, files=min(tools, rng.randint(0, 2)),
                                 rounds=rng.random() < 0.7, answer=rng.random() < 0.9,
-                                ends=rng.choice(("stored",) * 8 + ("failed",))))
+                                ends=rng.choice(("stored",) * 8 + ("failed",)),
+                                split=rng.random() < 0.3))
     if rng.random() < 0.15:
         program = [job for job in program if not isinstance(job, Words)]
         program.append(Turn("d", ends="dropped"))
@@ -573,9 +582,15 @@ def _none_wrong(result):
         f"{plan}: {found}" for plan, found in bad[:5])
 
 
-def test_every_order_of_a_turn_that_ends(make):
-    """Its end, the store, the leaving and the freeing against every stop of a load."""
-    _none_wrong(_orders(make, lambda: [Turn("a", tools=1, files=1)], 4, free=True))
+@pytest.mark.parametrize("turn", [dict(tools=1, files=1), dict(split=True)],
+                         ids=["text-and-end", "end-alone"])
+def test_every_order_of_a_turn_that_ends(make, turn):
+    """Its end, the store, the leaving and the freeing against every stop of a load. The end can
+    come alone, its text long since on record: a page that is told the end before the text shows
+    the end's words, and then the text once more. MUTATIONS: send the live frames of a chat that
+    is being opened at once; drop the frames that wait instead of sending them behind the
+    replay - red."""
+    _none_wrong(_orders(make, lambda: [Turn("a", **turn)], 4, free=True))
 
 
 def test_a_turn_without_rounds_and_a_message_behind_it(make):
@@ -600,9 +615,10 @@ def test_a_turn_without_rounds_and_a_message_behind_it(make):
     _none_wrong((orders, bad))
 
 
-def test_every_order_of_vafs_own_words(make):
+@pytest.mark.parametrize("split", [False, True], ids=["text-and-end", "end-alone"])
+def test_every_order_of_vafs_own_words(make, split):
     """A helper's summary: its end, the store and the freeing against every stop of a load."""
-    _none_wrong(_orders(make, lambda: [Words("w", tools=1)], 3))
+    _none_wrong(_orders(make, lambda: [Words("w", tools=1, split=split)], 3))
 
 
 def test_stored_words_are_not_repeated_while_the_next_message_waits_or_runs(make):
@@ -624,9 +640,23 @@ def test_stored_words_are_not_repeated_while_the_next_message_waits_or_runs(make
 
 
 def test_two_summaries_in_a_row(make):
-    """The record keeps the end of the newest summary only. The older one, stored, is recognised
-    by its text and not replayed with the new one."""
+    """The older one, stored, is not replayed with the newer one, and two that end while the
+    history is being sent stay two messages."""
     _none_wrong(_orders(make, lambda: [Words("v"), Words("w")], 3))
+
+
+def test_the_end_of_vafs_own_words_is_not_said_twice(make):
+    """The first summary ends while the history is being sent and the second one has begun: sent
+    again behind the replay, that end would close the second one's message, and the record keeps
+    an end for each of the two. MUTATIONS: let it wait like the end of a turn; one end for all
+    of VAF's own words - red."""
+    program = [Words("v", tools=1), Words("w", tools=1)]
+    history = 7                                     # the stop at which the history is sent
+    for before in range(1, _steps(program[0])):
+        for steps in range(1, _steps(*program)):
+            world = make(program)
+            _run_to(world, _steps(*program) - before)
+            assert wrong(world, {history: steps}) is None, (before, steps)
 
 
 def test_a_second_summary_that_has_said_nothing_yet_keeps_the_chat_active(make):
@@ -643,7 +673,6 @@ def test_a_second_summary_that_has_said_nothing_yet_keeps_the_chat_active(make):
 def test_words_the_store_never_got_are_replayed_while_something_runs(make):
     """As before: a summary cut at the record's limit matches nothing, and nothing is hidden
     that the transcript does not hold."""
-    from vaf.harness.live_view import MAX_STRING
     long = Words("w")
     long.answer = "long " * MAX_STRING
     world = make([long, Turn("b")])
@@ -652,6 +681,31 @@ def test_words_the_store_never_got_are_replayed_while_something_runs(make):
     replayed = [f for f in frames if f["type"] == "live_replay"][0]["events"]
     assert [e["type"] for e in replayed] == [
         "agent_message_update", "message_complete", "agent_message_update"]
+
+
+def test_a_value_forgotten_while_the_chat_is_sent_does_not_come_back(make, monkeypatch):
+    """The replay is read from the record behind the history, so it has what the forget left
+    there, also of a text that the size limit had cut in the middle of the value. MUTATION:
+    build the replay before the history is sent - red."""
+    from vaf.core import forget_secrets
+    words = Words("w")
+    words.answer = "x" * (MAX_STRING - 6) + "s3cretvalue"
+    world = make([words])
+    _run_to(world, 2)                       # it has ended, nothing is stored
+    forgotten = {}
+    monkeypatch.setattr(forget_secrets, "session_env", lambda sid: dict(forgotten))
+
+    class _Forgets(_Connection):
+        async def send_text(self, text):
+            await super().send_text(text)
+            if self.frames[-1]["type"] == "history_update":
+                forgotten["KEY"] = "s3cretvalue"
+                world.record.scrub(SID, forgotten)
+    connection = _Forgets(world)
+    _now(world.server._open_chat_view(connection, SID, world.store.load(SID), set()))
+    replay = connection.frames[1]
+    assert [e["type"] for e in replay["events"]] == ["agent_message_update", "message_complete"]
+    assert "[KEY]" in json.dumps(replay) and "s3cret" not in json.dumps(replay)
 
 
 def test_a_turn_that_is_not_stored_is_replayed_with_its_end(make):
@@ -687,18 +741,25 @@ def test_what_a_view_keeps_of_a_leaving_turn(make):
     with record.keep_leaving(SID, BOB) as mine, record.keep_leaving(SID, "somebody") as other:
         record.record(SID, dict(said))
         record.turn_left_queue(SID, "t1")
-        assert [e["content"] for e in mine] == [said["content"]] and other == []
+        assert [e["content"] for e in mine.events] == [said["content"]] and other.events == []
+        # A value that the 64 KB limit cut in the middle is found by its start.
+        cut = "x" * (MAX_STRING - 6) + "s3cretvalue"
+        record.record(SID, dict(said, content=cut, turnId="t0"))
+        record.turn_left_queue(SID, "t0")
+        assert "s3cret" in mine.events[-1]["content"]
         record.scrub(SID, {"KEY": "s3cretvalue"})
-        assert "s3cretvalue" not in json.dumps(mine)
+        assert "s3cret" not in json.dumps(mine.events)
+        del mine.events[1:]
         record.record(SID, {"type": "message_complete", "content": "late", "turnId": "t1"})
-        assert [e["type"] for e in mine] == ["agent_message_update", "message_complete"]
+        assert [e["type"] for e in mine.events] == ["agent_message_update", "message_complete"]
         record.forget(SID)
-        assert mine == []
+        assert mine.events == []
         # A connection that takes its history slowly cannot make it grow without end.
         for number in range(40):
             record.record(SID, dict(said, content=f"{number:02} " + "x" * 60_000, turnId="t2"))
             record.turn_left_queue(SID, "t2")
-        assert mine[-1]["content"].startswith("39") and len(json.dumps(mine)) < 2_200_000
+        assert mine.events[-1]["content"].startswith("39")
+        assert len(json.dumps(mine.events)) < 2_200_000
     assert record._keeping == {}
 
 

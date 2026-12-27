@@ -395,6 +395,8 @@
     "roomInviteDecline": "Decline",
     "roomInviteGateExpires": "The invitation expires in {time}.",
     "roomInviteComposer": "Accept first, then write",
+    "composerPlaceholder": "Ask anything...",
+    "composerSend": "Send",
     "roomInvitedFrom": "invitation from {who}",
     "roomInviteTimeMinutes": "{count} min",
     "roomInviteTimeHours": "{count} h",

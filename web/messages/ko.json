@@ -395,6 +395,8 @@
     "roomInviteDecline": "거절",
     "roomInviteGateExpires": "초대는 {time} 후 만료돼요.",
     "roomInviteComposer": "먼저 수락한 뒤에 쓸 수 있어요",
+    "composerPlaceholder": "무엇이든 물어보세요…",
+    "composerSend": "보내기",
     "roomInvitedFrom": "{who} 님의 초대",
     "roomInviteTimeMinutes": "{count}분",
     "roomInviteTimeHours": "{count}시간",

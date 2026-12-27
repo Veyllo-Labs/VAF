@@ -395,6 +395,8 @@
     "roomInviteDecline": "拒绝",
     "roomInviteGateExpires": "邀请将在 {time} 后失效。",
     "roomInviteComposer": "先接受，再发言",
+    "composerPlaceholder": "想问什么都可以…",
+    "composerSend": "发送",
     "roomInvitedFrom": "来自 {who} 的邀请",
     "roomInviteTimeMinutes": "{count} 分钟",
     "roomInviteTimeHours": "{count} 小时",

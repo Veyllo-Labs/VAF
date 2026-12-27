@@ -395,6 +395,8 @@
     "roomInviteDecline": "ปฏิเสธ",
     "roomInviteGateExpires": "คำเชิญจะหมดอายุใน {time}",
     "roomInviteComposer": "ตอบรับก่อน แล้วค่อยเขียน",
+    "composerPlaceholder": "ถามอะไรก็ได้…",
+    "composerSend": "ส่ง",
     "roomInvitedFrom": "คำเชิญจาก {who}",
     "roomInviteTimeMinutes": "{count} นาที",
     "roomInviteTimeHours": "{count} ชั่วโมง",

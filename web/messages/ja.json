@@ -395,6 +395,8 @@
     "roomInviteDecline": "辞退",
     "roomInviteGateExpires": "この招待は{time}後に期限切れになります。",
     "roomInviteComposer": "先に承諾してから書き込めます",
+    "composerPlaceholder": "何でも聞いてください…",
+    "composerSend": "送信",
     "roomInvitedFrom": "{who}さんからの招待",
     "roomInviteTimeMinutes": "{count}分",
     "roomInviteTimeHours": "{count}時間",

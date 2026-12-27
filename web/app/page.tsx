@@ -8393,7 +8393,7 @@ function VAFDashboardContent() {
                             pendingSttSendRef.current = setTimeout(() => {
                                 pendingSttSendRef.current = null;
                                 if (!sameView(origin, openView())) return;
-                                sendMessageRef.current(undefined, newValue);
+                                sendLatest(undefined, newValue);
                             }, 500);
                         }
                     }
@@ -9320,9 +9320,8 @@ function VAFDashboardContent() {
         setInput('');
     };
     // The socket frame handler is built once per connect; dictation auto-send must
-    // call this render's sendMessage, which sees the live socket, images and room.
-    const sendMessageRef = useRef(sendMessage);
-    useEffect(() => { sendMessageRef.current = sendMessage; }, [sendMessage]);
+    // call the newest sendMessage, which sees the live socket, images and room. So does a row.
+    const sendLatest = useLatestCallback(sendMessage);
 
     const fileToBase64 = (file: File): Promise<string> => {
         return new Promise((resolve, reject) => {
@@ -10297,14 +10296,14 @@ function VAFDashboardContent() {
     // The drawn conversation (the rows of the last turns), built again only when something it shows
     // has changed. The page draws itself for much else - a token count, a heartbeat, a panel, the
     // microphone's level - and none of that may rebuild hundreds of rows. Its list of dependencies
-    // is every name it reads (react-hooks/exhaustive-deps checks it); a new name goes in there.
+    // is every name it reads; a new name goes in there, or the rows go on showing the old value
+    // (tests/test_hook_dependencies_web.py runs react-hooks/exhaustive-deps).
     // The page's own handlers are new functions on every render, so the rows get lasting ones.
     const speakRow = useLatestCallback(handleSpeak);
     const stopRowSpeech = useLatestCallback(handleStopSpeech);
     const openRowWindow = useLatestCallback(openSubAgentWindow);
     const closeRowWindow = useLatestCallback(closeSubAgentWindow);
     const keepRowScroll = useLatestCallback(preserveChatScroll);
-    const sendFromRow = useLatestCallback(sendMessage);
     const transcript = useMemo(() => {
         // Index of the most recent assistant message - only that one gets the avatar
         const lastBotTrueIndex = (() => {
@@ -11115,7 +11114,7 @@ function VAFDashboardContent() {
                                                     return (
                                                         <AskChoices asks={turnAsks} reply={replyMsg ? String(replyMsg.content ?? '') : null}
                                                             canPick={!isGenerating && !loading}
-                                                            onPick={opt => { void sendFromRow(undefined, opt); }} />
+                                                            onPick={opt => { void sendLatest(undefined, opt); }} />
                                                     );
                                                 })()}
                                             </TurnActionsTimeline>
@@ -11149,7 +11148,7 @@ function VAFDashboardContent() {
         documentViewerState.isOpen, draftTime, draftsOfTools, expandedBotMsgs, expandedMsgs, gateRequest,
         isGenerating, isSubAgentRunning, isWorkflowRunning, keepRowScroll, loading, loadingMessageId,
         messages, openImageInViewer, openRowWindow, openSpreadsheetViewer, playingMessageId, regenArmed,
-        regenNotice, safeDownloadFile, sendFromRow, speakRow, statusMessage, stopHovered, stopRowSpeech,
+        regenNotice, safeDownloadFile, sendLatest, speakRow, statusMessage, stopHovered, stopRowSpeech,
         tMain, tSheet, timelineExpand, userTimeFormat, visibleMessages, ws,
     ]);
 
@@ -12744,7 +12743,7 @@ function VAFDashboardContent() {
                                             )}
                                             <ComposerField
                                                 inputRef={inputRef}
-                                                placeholder={isIndexing ? tMain('indexingAttachments', { count: activeAttachmentIndexCount || 1 }) : roomView?.room.invited ? tMain('roomInviteComposer') : appRoomWords ? tMain(placeholderKey(!!roomView?.room.appRoom?.canWrite), { handle: hintHandle(appRoomHandle) }) : "Ask anything..."}
+                                                placeholder={isIndexing ? tMain('indexingAttachments', { count: activeAttachmentIndexCount || 1 }) : roomView?.room.invited ? tMain('roomInviteComposer') : appRoomWords ? tMain(placeholderKey(!!roomView?.room.appRoom?.canWrite), { handle: hintHandle(appRoomHandle) }) : tMain('composerPlaceholder')}
                                                 // Chat-while-subagent-runs: never lock typing while a sub-agent is
                                                 // active, a lingering isGenerating (delegation turn / late events)
                                                 // must not freeze the input for the whole run.
@@ -12808,7 +12807,7 @@ function VAFDashboardContent() {
                                                 <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.2-1.2a2 2 0 0 1 2.1-.5c.9.3 1.9.6 2.9.7a2 2 0 0 1 1.7 2z" />
                                             </svg>
                                         </button>
-                                        <ComposerSendButton disabled={(isGenerating && !isSubAgentRunning) || isIndexing} />
+                                        <ComposerSendButton label={tMain('composerSend')} disabled={(isGenerating && !isSubAgentRunning) || isIndexing} />
                                     </form>
                                 </div>
                             </div>

@@ -45,6 +45,12 @@ const RAIL_DOT_CENTER = 13 + 11 / 2;
 // months. It is only against a narrow column that the lean has nowhere to go and drags the agent off
 // its rail. So the timeline measures instead of deciding once, and the compact in-place fallback is
 // what a genuinely cramped row gets.
+//
+// It is measured when the row changes size. The free space can change without that (from a column
+// of 1201 px on, the sidebar moves the row and does not resize it), but it is more than 110 px
+// there, measured from 768 to 2600 px. It crosses this number at one width only, 1072 px, where
+// the rows stop taking the left edge (`.vaf-msg-row` in globals.css), and there the row still
+// grows with the column.
 const SCENE_ROOM_PX = 80;
 
 export function TurnActionsTimeline({ actions, avatarMode, avatarDim, isLive, expanded, onToggle, children }: Props) {

@@ -104,8 +104,8 @@ def test_the_composer_posts_the_line_without_a_chooser():
     # chat's hint - red.
     hint = _between(PAGE, "placeholder={isIndexing ?", "\n")
     assert ("appRoomWords ? tMain(placeholderKey(!!roomView?.room.appRoom?.canWrite),"
-            " { handle: hintHandle(appRoomHandle) }) : \"Ask anything...\"}" in hint)
-    assert hint.rstrip().endswith(': "Ask anything..."}')
+            " { handle: hintHandle(appRoomHandle) }) : tMain('composerPlaceholder')}" in hint)
+    assert hint.rstrip().endswith(": tMain('composerPlaceholder')}")
 
 
 def test_the_refusal_and_the_older_app_notice_sit_in_the_dock():

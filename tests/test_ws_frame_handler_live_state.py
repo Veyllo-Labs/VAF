@@ -127,7 +127,7 @@ def test_frame_handler_sends_through_the_socket_ref():
            for m in re.finditer(r"(?<![\w$.])(?:ws\??\.send\b|sendMessage\s*\()", code)]
     assert not bad, "\n".join(bad)
     assert "wsSocketRef.current?.send(" in code
-    assert "sendMessageRef.current(undefined, newValue)" in code
+    assert "sendLatest(undefined, newValue)" in code
 
 
 def test_auto_read_uses_live_config_and_socket():
@@ -149,10 +149,13 @@ def test_auto_read_uses_live_config_and_socket():
 def test_the_refs_follow_their_state():
     """MUTATION: delete the configRef sync effect (auto-read would see `{}` forever) - red."""
     component = blank_js_literals(_component(_page()))
-    for name in ("config", "playingMessageId", "loadingMessageId", "sendMessage"):
+    for name in ("config", "playingMessageId", "loadingMessageId"):
         effect = (f"useEffect(() => {{ {name}Ref.current = {name}; }}, [{name}]);")
         assert component.count(effect) == 1, effect
         assert re.search(rf"\bconst {name}Ref = useRef\b", component), name
+    # sendMessage reads state itself; the handler calls the one function that follows it
+    # (hooks/useLatestCallback.ts, run in tests/test_typing_render_cost_web.py).
+    assert component.count("const sendLatest = useLatestCallback(sendMessage);") == 1
 
 
 def test_the_socket_effect_deps_are_unchanged():
@@ -177,7 +180,7 @@ def test_dictation_is_sent_only_into_the_view_it_was_spoken_in():
     timer = timer[:timer.index("}, 500);")]
     assert "pendingSttSendRef.current = setTimeout(" in timer
     check = timer.index("if (!sameView(origin, openView())) return;")
-    assert check < timer.index("sendMessageRef.current(undefined, newValue);")
+    assert check < timer.index("sendLatest(undefined, newValue);")
     assert branch.count("setTimeout(") == 1
     # every answer takes its place in the queue, the error too
     assert "sttViewsRef.current.shift();" in _branch(handler, "stt_error")

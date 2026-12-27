@@ -395,6 +395,8 @@
     "roomInviteDecline": "Reddet",
     "roomInviteGateExpires": "Davet {time} içinde sona erer.",
     "roomInviteComposer": "Önce kabul et, sonra yaz",
+    "composerPlaceholder": "Ne istersen sor…",
+    "composerSend": "Gönder",
     "roomInvitedFrom": "davet eden: {who}",
     "roomInviteTimeMinutes": "{count} dk",
     "roomInviteTimeHours": "{count} sa",

@@ -258,7 +258,9 @@ def _key_params(char: str) -> list[dict]:
     return [{"type": "keyDown", "text": char, "unmodifiedText": char, **base}, {"type": "keyUp", **base}]
 
 
-def _spread(values: list[float]) -> dict[str, float]:
+def _spread(values: list[float]) -> dict[str, float] | None:
+    if not values:  # one key has no gap to a next one
+        return None
     ordered = sorted(values)
     return {"median": round(statistics.median(ordered), 1),
             "p95": round(ordered[min(len(ordered) - 1, math.ceil(len(ordered) * 0.95) - 1)], 1),
@@ -305,7 +307,7 @@ async def type_one_by_one(page, cdp, text: str) -> dict:
 async def type_at_rate(page, cdp, rate: float, seconds: float) -> dict:
     """Keys on a clock. How long after its key each letter is on screen, second by second."""
     await page.evaluate("window.__typing.keys.length = 0; window.__typing.shown = 0")
-    count = int(rate * seconds)
+    count = max(1, int(rate * seconds))
     text = (_prose(random.Random(3), count) + " " * count)[:count]
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -361,13 +363,11 @@ async def run(args: argparse.Namespace) -> int:
                     "throttle": args.throttle, "noise": args.noise and f"{args.noise}@{args.noise_hz}",
                     "suggest_delay": args.suggest_delay}
             for length in args.lengths:
-                await _fill(page, length)
                 for n in range(args.runs):
+                    await _fill(page, length)
                     result = (await type_at_rate(page, cdp, args.rate, args.seconds) if args.rate
                               else await type_one_by_one(page, cdp, args.text))
                     print(json.dumps({**head, "length": length, "run": n + 1, **result}), flush=True)
-                    if not args.rate and n + 1 < args.runs:
-                        await _fill(page, length)
             await browser.close()
     finally:
         if noise is not None:
@@ -425,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--dump-composer", type=Path, help="write the box's markup and pictures here, then stop")
     args = parser.parse_args(argv)
+    if not args.text or args.rate < 0 or args.seconds <= 0 or args.runs < 1:
+        parser.error("--text needs a character, --seconds and --runs a number above 0, --rate no negative one")
     if not (args.out / "index.html").is_file():
         print(f"No exported web interface in {args.out}. Build it: (cd web && npm run build)", file=sys.stderr)
         return 2

@@ -45,7 +45,7 @@ def test_a_keystroke_renders_only_the_composer():
     `s.text`) - red, one page render per key."""
     out = run_dom(_FIELD + r"""
 let pages = 0;
-const Page = () => { pages += 1; return h('form', null, field(), h(ComposerSendButton, {disabled: false})); };
+const Page = () => { pages += 1; return h('form', null, field(), h(ComposerSendButton, {label: 'Send', disabled: false})); };
 const view = await mount(h(Page));
 const box = find(view.host, 'textarea'), button = find(view.host, 'button');
 const off = 'disabled' in button.attributes;
@@ -182,7 +182,9 @@ const turn = (n, extra) => h(TurnActionsTimeline, {actions: steps(n), avatarMode
 
 def test_the_timeline_reads_the_layout_only_when_its_steps_change():
     """MUTATION: `useLayoutEffect(reflow)` without its list - red. MUTATION: drop
-    `actions.length` from it - red (a finished turn's rail would not grow)."""
+    `actions.length` from it - red (a finished turn's rail would not grow). MUTATION: empty the
+    list of `reflow` itself - red (an opened rail keeps the height of the closed one, the avatar
+    stays at the step that is done)."""
     out = run_dom(_TIMELINE + r"""
 const view = await mount(turn(3));
 const mounted = counters.rects;
@@ -192,9 +194,28 @@ await view.render(turn(4));
 const grown = counters.rects;
 await view.render(turn(4, {isLive: false})); const ended = counters.rects;
 await view.render(turn(5, {isLive: false}));
-return {mounted: mounted > 0, idle: same - mounted, grown: grown - same > 0, more: counters.rects - ended > 0};
+const more = counters.rects - ended > 0;
+// The rail and the avatar, on a layout where every step lies 40 px below the one before it.
+const lay = (node) => { node.childNodes.forEach(lay);
+  if ((node.attributes || {}).class !== 'relative') return;
+  const top = node.parentNode.childNodes.indexOf(node) * 40;
+  node.offsetTop = top; node.getBoundingClientRect = () => ({left: 0, top, width: 100, height: 30}); };
+const live = (pending, extra) => turn(3, {actions: steps(3).map((s, i) => (i === pending ? {...s, state: 'pending'} : s)), ...extra});
+const walk = await mount(live(0, {expanded: false}));
+lay(walk.host);
+const row = walk.host.childNodes[0].childNodes[0], avatar = row.childNodes[0];
+const rails = (node) => [node, ...node.childNodes.flatMap(rails)];
+const rail = rails(walk.host).find((n) => ((n.attributes || {}).class || '').includes('w-[2px]'));
+const at = () => [rail.style.height, avatar.style.transform];
+const closed = at();
+await walk.render(live(0)); const opened = at();
+await walk.render(live(2)); const moved = at();
+await walk.render(live(2, {expanded: false})); const folded = at();
+return {mounted: mounted > 0, idle: same - mounted, grown: grown - same > 0, more, closed, opened, moved, folded};
 """)
-    assert out == {"mounted": True, "idle": 0, "grown": True, "more": True}
+    assert out.pop("idle") == 0 and out.pop("mounted") and out.pop("grown") and out.pop("more")
+    assert out == {"closed": ["0px", "translateY(0)"], "opened": ["80px", "translateY(1px)"],
+                   "moved": ["80px", "translateY(81px)"], "folded": ["0px", "translateY(0)"]}
 
 
 def test_chat_image_is_not_remounted():
@@ -208,6 +229,25 @@ for (let i = 1; i <= 5; i += 1) await view.render(page(i));
 return {same: find(view.host, 'img') === img, src: img.attributes.src};
 """)
     assert out == {"same": True, "src": "/api/file?path=a.png"}
+
+
+def test_chat_image_shows_a_new_picture_that_cannot_be_converted():
+    """The blob address of the picture before is gone by then. MUTATION: set the address only
+    after the conversion - red."""
+    out = run_dom(r"""
+const {ChatImage} = load('components/chat/ChatImage');
+const gone = [];
+URL.createObjectURL = () => 'blob:first'; URL.revokeObjectURL = (u) => gone.push(u);
+global.fetch = async (u) => { if (u.endsWith('BAD')) throw new Error('no picture'); return {blob: async () => ({})}; };
+const settle = () => act(() => new Promise((r) => setTimeout(r, 5)));
+const view = await mount(h(ChatImage, {src: 'data:image/png,ONE', alt: 'a'}));
+await settle();
+const img = find(view.host, 'img'), first = img.attributes.src;
+await view.render(h(ChatImage, {src: 'data:image/png,BAD', alt: 'a'}));
+await settle();
+return {first, gone, now: img.attributes.src};
+""")
+    assert out == {"first": "blob:first", "gone": ["blob:first"], "now": "data:image/png,BAD"}
 
 
 def test_the_page_defines_no_component_in_its_body():

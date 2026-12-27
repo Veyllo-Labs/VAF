@@ -395,6 +395,8 @@
     "roomInviteDecline": "Ablehnen",
     "roomInviteGateExpires": "Die Einladung läuft in {time} ab.",
     "roomInviteComposer": "Erst annehmen, dann schreiben",
+    "composerPlaceholder": "Frag einfach los …",
+    "composerSend": "Senden",
     "roomInvitedFrom": "Einladung von {who}",
     "roomInviteTimeMinutes": "{count} Min",
     "roomInviteTimeHours": "{count} Std",

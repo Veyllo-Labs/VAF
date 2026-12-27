@@ -84,13 +84,13 @@ export function ComposerField({ inputRef, placeholder, disabled, askSuggestion, 
 }
 
 /** Mobile-only Send button (40px square, primary): desktop submits via Enter. */
-export function ComposerSendButton({ disabled }: { disabled: boolean }) {
+export function ComposerSendButton({ label, disabled }: { label: string; disabled: boolean }) {
     const empty = useComposerStore(s => s.text.trim() === '');
     return (
         <button
             type="submit"
             disabled={disabled || empty}
-            aria-label="Send"
+            aria-label={label}
             className="shrink-0 mb-1.5 mr-2 h-10 w-10 hidden max-md:flex items-center justify-center rounded-xl bg-gray-900 text-white hover:bg-black disabled:bg-gray-200 disabled:text-gray-400 transition-colors dark:bg-[#e6e6e6] dark:text-[#181818] dark:hover:bg-[#f5f5f5] dark:shadow-none"
         >
             <Send size={18} />

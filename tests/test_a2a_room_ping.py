@@ -263,7 +263,7 @@ def test_the_browser_can_see_and_cast_a_vote():
     # behind it.
     composer = page.index('"absolute left-0 right-0 w-full z-40')
     dock_at = page.index("<RoomVoteDock", composer)
-    input_at = page.index('"Ask anything..."', composer)
+    input_at = page.index("tMain('composerPlaceholder')", composer)
     assert composer < dock_at < input_at, (
         "the vote panel left the composer block and can scroll away again")
     # What it hangs on, exactly: "renders somewhere in this block" stays true for a
@@ -367,7 +367,7 @@ def test_running_work_is_visible_without_scrolling():
     assert "<RoomWorkDock" in page, "nothing shows running work outside the transcript"
     composer = page.index('"absolute left-0 right-0 w-full z-40')
     dock_at = page.index("<RoomWorkDock", composer)
-    input_at = page.index('"Ask anything..."', composer)
+    input_at = page.index("tMain('composerPlaceholder')", composer)
     assert composer < dock_at < input_at, (
         "the work strip is not docked to the composer and can scroll away")
     # And what it hangs on, because "renders somewhere in this block" stays true for

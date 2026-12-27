@@ -542,6 +542,14 @@ For applications built on VAF's library:
   steps took longer than the pause between two keys: the letters fell further behind the longer
   you wrote. Word suggestions never hold up typing or anything else, and never show a word for
   text you have already changed.
+- Typing in a long conversation is instant again. Before, the web interface drew the whole
+  conversation again for every key and for every update from the agent. In a conversation with many
+  tool steps that took longer than the pause between two keys, so the letters fell further behind
+  the longer you wrote.
+- Word suggestions never hold up typing or anything else, and never show a word for text you have
+  already changed.
+- The hint in the empty message box and the name of the send button appear in the language of the
+  interface.
 - The linter works with current versions of ruff again, uses the project's own ruff settings also
   for a single file or a subfolder, and leaves no cache or class files in the project. A correct
   JavaScript file no longer counts as faulty, which kept the coding agent from finishing a task.

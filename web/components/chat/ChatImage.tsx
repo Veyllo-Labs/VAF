@@ -25,7 +25,10 @@ import { useEffect, useState } from 'react';
 export function ChatImage({ src, alt }: { src: string; alt: string }) {
     const [shown, setShown] = useState(src);
     useEffect(() => {
-        if (!src.startsWith('data:')) { setShown(src); return; }
+        // First: the picture before this one is gone, so its blob address must not stay when the
+        // conversion below fails.
+        setShown(src);
+        if (!src.startsWith('data:')) return;
         let url = '';
         let cancelled = false;
         (async () => {

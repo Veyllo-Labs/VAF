@@ -11,6 +11,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
@@ -47,6 +49,15 @@ def test_the_large_fixture_is_a_large_chat(monkeypatch):
     assert _turns(large)[-8:] == [7, 25, 141, 41, 70, 11, 8, 2]
     assert len(json.dumps(large)) > 5_900_000
     assert sum(len(m.get("images", [])) for m in large) == 2
+
+
+def test_a_run_without_samples_still_reports(monkeypatch, tmp_path):
+    """One key has no gap to a next one. MUTATION: take the median of an empty list - red."""
+    probe = _probe(monkeypatch)
+    assert probe._spread([]) is None and probe._spread([3.0])["median"] == 3.0
+    for wrong in (["--runs", "0"], ["--seconds", "0"], ["--text", ""]):
+        with pytest.raises(SystemExit):
+            probe.main(["--out", str(tmp_path), *wrong])
 
 
 def test_no_built_web_interface_is_said_and_not_measured(monkeypatch, tmp_path, capsys):

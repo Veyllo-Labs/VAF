@@ -733,7 +733,7 @@ _PAGE_KNOWN = """(() => {
     // A dictation spoken in the open view: its text is sent on its own after the pause.
     sttViewsRef: {current: {shift: () => ({})}}, openView: () => ({}), dictationLanding: () => "send",
     sameView: () => true, pendingSttSendRef: {current: null},
-    sendMessageRef: {current: (_e, text) => { state.autoSent.push(text); }},
+    sendLatest: (_e, text) => { state.autoSent.push(text); },
     composerText: () => box.current, restoredTextRef: {current: null}, insertedSelectionsRef: {current: []},
     setInput: (t) => { box.current = state.box = t; },
     setDroppedNotice: (n) => { state.notices.push(n); },
@@ -1079,7 +1079,7 @@ def test_a_sent_message_ends_the_returned_state():
     person's own, and a dictation behind it is sent on its own again. Before both ways out of
     `sendMessage` for a chat message, the one that first asks for a chat included. MUTATION:
     remove the reset, or put it behind the first way out - red."""
-    send = _between(_page(), "const sendMessage = async (", "const sendMessageRef = useRef(")
+    send = _between(_page(), "const sendMessage = async (", "const sendLatest = useLatestCallback(")
     reset = send.index("restoredTextRef.current = null;")
     assert send.index("if (isIndexing) return;") < reset < send.index("if (!currentSessionId) {")
     assert send.count("restoredTextRef") == 1

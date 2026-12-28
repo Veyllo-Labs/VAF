@@ -384,30 +384,33 @@ def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, 
         _target_pyproject(root, target, fetch=git_checkout and not dry_run))
     if not needed:
         return
-    reason = (f"VAF {target_version} needs Python {needed}, but this installation runs on "
+    reason = (f"VAF {target_version} needs Python {update_check.python_range_in_words(needed)}, but this installation runs on "
               f"Python {platform.python_version()}.")
     unchanged = "Nothing was changed and VAF was not stopped."
     how = "To update, type these commands one after the other in a terminal, in the VAF folder"
     commands = update_check.replace_python_commands(target, git_checkout=git_checkout,
                                                     restore=churn_paths)
     if dry_run:
-        UI.warning(f"{reason} A real update would stop here and change nothing.")
+        UI.warning(f"{reason} A real update would refuse before the first step and change nothing.")
     else:
         UI.error(f"{reason} {unchanged}")
+    if not git_checkout:
+        UI.print("The commands below need git (https://git-scm.com). They make this folder a git "
+                 "checkout and reset VAF's own files in it to the release: changes you made to "
+                 "those files are lost.")
     UI.print(f"{how} ({root}):")
     for command in commands:
-        UI.print(f"  {command}")
-    UI.print("The installer replaces the Python environment. Then start VAF again.")
-    if not git_checkout:
-        UI.print("This makes the folder a git checkout and resets VAF's own files in it to the "
-                 "release.")
+        # Never broken at the console width: a command that is copied has to stay one line.
+        UI.console.print(f"  {command}", soft_wrap=True, markup=False, highlight=False)
+    UI.print("The installer replaces the Python environment; the last command starts VAF again.")
     if dry_run:
         return
-    # The path comes last: the stored text has a length limit, and no command may be cut off.
-    typed = ", ".join(f"`{command}`" for command in commands)
+    # One command a line, so each can be copied. The path comes last: the stored text has a
+    # length limit, and no command may be cut off.
+    typed = "\n".join(commands)
     update_check.write_update_result(
         "failed", __version__, target_version,
-        error=f"{reason} {unchanged} {how}: {typed}. Then start VAF again. VAF folder: {root}")
+        error=f"{reason} {unchanged} {how}:\n{typed}\nVAF folder: {root}")
     raise typer.Exit(1)
 
 

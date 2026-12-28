@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import requests
 
 from vaf import __version__
+from vaf.core.git_runner import resolve_git
 from vaf.core.platform import Platform
 from vaf.core.python_start import child_env, vaf_command
 
@@ -213,9 +214,9 @@ def required_python(pyproject: str) -> str:
     Read as text: tomllib exists only from Python 3.11 on, and 3.10 is the next version a
     release will stop supporting, so it has to be able to ask.
     """
-    table = re.search(r"^\[project\][^\n]*\n(.*?)(?=^\[|\Z)", pyproject or "",
+    table = re.search(r"^[ \t]*\[project\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)", pyproject or "",
                       re.MULTILINE | re.DOTALL)
-    found = table and re.search(r"""^requires-python\s*=\s*(["'])([^"'\n]+)\1""", table.group(1),
+    found = table and re.search(r"""^[ \t]*requires-python\s*=\s*(["'])([^"'\n]+)\1""", table.group(1),
                                 re.MULTILINE)
     return found.group(2).strip() if found else ""
 
@@ -237,9 +238,31 @@ def unsupported_python_range(pyproject: str) -> str:
         return ""
 
 
+def python_range_in_words(needed: str) -> str:
+    """">=3.10,<3.14" as "3.10 or newer, below 3.14"; any other form as it is written."""
+    simple = re.fullmatch(r">=\s*([\d.]+)\s*(?:,\s*<\s*([\d.]+))?", needed)
+    if not simple:
+        return needed
+    lowest, below = simple.groups()
+    return f"{lowest} or newer" + (f", below {below}" if below else "")
+
+
+def _typed_git() -> str:
+    """How a person types git: the path of the git VAF itself uses where it is not on PATH
+    (the portable one of the Windows installer)."""
+    git = "git" if Platform.which("git") else resolve_git()
+    if re.fullmatch(r"[\w:\\/.-]+", git):
+        return git
+    # A quoted program needs a leading & in PowerShell and must not have one in cmd, so the
+    # call goes through `powershell -c "..."`, which both run; the caller closes the quote.
+    quoted = git.replace("'", "''")
+    return f"powershell -c \"& '{quoted}'"
+
+
 def replace_python_commands(tag: str, *, git_checkout: bool = True,
                             restore: Sequence[str] = ()) -> List[str]:
-    """What a person types, in the VAF folder, to get release `tag` with a Python it supports.
+    """What a person types, in the VAF folder, to get release `tag` with a Python it supports:
+    from stopping VAF to starting it again.
 
     The installer of the NEW version has to run, so its files come first. Each installer
     replaces a venv outside ITS OWN range, and the installed version's range holds the Python
@@ -247,18 +270,20 @@ def replace_python_commands(tag: str, *, git_checkout: bool = True,
     there keeps the venv. `restore` are the files the updater itself changed; they would stop
     the checkout.
     """
-    windows = os.name == "nt"
     if git_checkout:
-        get_files = [*(f"git checkout -- {path}" for path in restore),
-                     "git fetch origin --tags --force", f"git checkout {tag}"]
+        get_files = [*([f"checkout -- {' '.join(restore)}"] if restore else []),
+                     "fetch origin --tags --force", f"checkout {tag}"]
     else:
-        get_files = ["git init", f"git remote add origin {REPO_URL}",
-                     f"git fetch --depth 1 --force origin tag {tag}", f"git reset --hard {tag}"]
-    if windows:
-        installer = r".\install.bat"
-    else:
-        installer = "./install.sh --server" if _server_mode() else "./install.sh"
-    return [r".\run_vaf.bat stop" if windows else "vaf stop", *get_files, installer]
+        get_files = ["init", f"remote add origin {REPO_URL}",
+                     f"fetch --depth 1 --force origin tag {tag}", f"reset --hard {tag}"]
+    git = _typed_git()
+    closing = '"' if '"' in git else ""
+    get_files = [f"{git} {step}{closing}" for step in get_files]
+    if os.name == "nt":     # run_vaf.bat without a command starts the desktop app
+        return [r".\run_vaf.bat stop", *get_files, r".\install.bat", r".\run_vaf.bat"]
+    if _server_mode():
+        return ["vaf stop", *get_files, "./install.sh --server", "vaf start"]
+    return ["vaf stop", *get_files, "./install.sh", "vaf tray"]
 
 
 # ── the on-disk answer: what was found, and when ─────────────────────────────
@@ -406,8 +431,8 @@ def write_update_result(outcome: str, from_version: str, target_version: str,
             "target_version": target_version,
             "finished_at": datetime.now(timezone.utc).isoformat(),
             # Cap the stored text: the updater's real log is update_web.log,
-            # this is the one-line reason a UI can show.
-            "error": (str(error)[:500] if error else None),
+            # this is the reason a UI can show, with the commands to type.
+            "error": (str(error)[:1000] if error else None),
         }, indent=2))
     except Exception:
         pass    # the outcome file is best-effort; the update itself must not fail on it

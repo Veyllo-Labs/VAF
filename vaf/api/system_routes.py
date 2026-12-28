@@ -122,6 +122,8 @@ def _settle_refused_update() -> None:
     update, repair and backup until its next restart.
     """
     global _update_started_at
+    if read_last_update():      # an update is at work: a `failed` now is another run's
+        return
     result = read_update_result()
     if not result or result["outcome"] != "failed":
         return
@@ -512,7 +514,7 @@ def update_apply(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
         with _update_lock:
             if _update_started_at is not None:
                 raise already
-            _update_started_at = _now()
+            _update_started_at = started_at = _now()
 
         try:
             spawned = spawn_update_process()
@@ -532,7 +534,7 @@ def update_apply(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
     # same clock, so the client can accept only results from THIS run without
     # comparing across machines.
     return {"started": True, "poll": "/api/version", "current": __version__,
-            "started_at": _update_started_at, **spawned}
+            "started_at": started_at, **spawned}
 
 
 def _restart_blocker() -> Optional[str]:

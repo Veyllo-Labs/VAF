@@ -49,6 +49,10 @@ def test_the_range_of_this_very_checkout_is_read():
     ("[tool.other]\nrequires-python = \">=3.99\"\n[project]\nname = \"vaf\"\n", ""),
     ("[project]\nname = \"vaf\"\n[tool.other]\nrequires-python = \">=3.99\"\n", ""),
     ("[project]\n# requires-python = \">=3.99\"\n", ""),
+    # TOML allows indentation, of the key and of the header that ends the table.
+    ("  [project]\n\trequires-python = \">=3.10\"\n  [tool.x]\nrequires-python = \">=3.99\"\n",
+     ">=3.10"),
+    ("[project]\nname = \"vaf\"\n  [tool.x]\nrequires-python = \">=3.99\"\n", ""),
     ("", ""),
 ])
 def test_only_the_project_table_counts(text, expected):
@@ -67,6 +71,13 @@ def test_only_the_project_table_counts(text, expected):
 def test_the_running_python_is_compared_with_the_range(monkeypatch, numbers, level, needed, refused):
     _python(monkeypatch, *numbers, level=level)
     assert uc.unsupported_python_range(_pyproject(needed)) == (needed if refused else "")
+
+
+@pytest.mark.parametrize("needed, words", [
+    (">=3.10,<3.14", "3.10 or newer, below 3.14"), (">= 3.11", "3.11 or newer"),
+    ("~=3.11", "~=3.11"), (">=3.10,!=3.12.1,<3.14", ">=3.10,!=3.12.1,<3.14")])
+def test_the_range_is_said_in_words_where_it_is_simple(needed, words):
+    assert uc.python_range_in_words(needed) == words
 
 
 def test_a_release_file_that_cannot_be_read_is_empty(monkeypatch):
@@ -94,23 +105,40 @@ def test_a_release_file_that_cannot_be_read_is_empty(monkeypatch):
 
 # ── what the person is told to type ──────────────────────────────────────────
 
-@pytest.mark.parametrize("os_name, server, first, last", [
-    ("posix", False, "vaf stop", "./install.sh"),
-    ("posix", True, "vaf stop", "./install.sh --server"),
-    ("nt", False, r".\run_vaf.bat stop", r".\install.bat"),
+@pytest.fixture(autouse=True)
+def git_on_path(monkeypatch):
+    monkeypatch.setattr(uc, "Platform", types.SimpleNamespace(which=lambda name: "/bin/" + name))
+
+
+@pytest.mark.parametrize("os_name, server, first, installer, start", [
+    ("posix", False, "vaf stop", "./install.sh", "vaf tray"),
+    ("posix", True, "vaf stop", "./install.sh --server", "vaf start"),
+    ("nt", False, r".\run_vaf.bat stop", r".\install.bat", r".\run_vaf.bat"),
 ])
 def test_the_commands_put_the_new_installer_in_place_and_run_it(monkeypatch, os_name, server,
-                                                                first, last):
+                                                                first, installer, start):
     monkeypatch.setattr(uc, "os", types.SimpleNamespace(name=os_name))
     monkeypatch.setattr(uc, "_server_mode", lambda: server)
-    commands = uc.replace_python_commands("v9.9.9", restore=["web/next-env.d.ts"])
-    assert commands == [first, "git checkout -- web/next-env.d.ts",
-                        "git fetch origin --tags --force", "git checkout v9.9.9", last]
-    assert (ROOT / last.split()[0].lstrip(".\\/")).is_file()
+    commands = uc.replace_python_commands("v9.9.9", restore=["web/a", "web/b"])
+    assert commands == [first, "git checkout -- web/a web/b", "git fetch origin --tags --force",
+                        "git checkout v9.9.9", installer, start]
+    assert (ROOT / installer.split()[0].lstrip(".\\/")).is_file()
     zip_install = uc.replace_python_commands("v9.9.9", git_checkout=False)
     assert zip_install == [first, "git init", f"git remote add origin {uc.REPO_URL}",
                            "git fetch --depth 1 --force origin tag v9.9.9",
-                           "git reset --hard v9.9.9", last]
+                           "git reset --hard v9.9.9", installer, start]
+
+
+@pytest.mark.parametrize("git, typed", [
+    (r"C:\Users\alice\git\cmd\git.exe", r"C:\Users\alice\git\cmd\git.exe checkout v9.9.9"),
+    (r"C:\Users\Alice B\git.exe", r"""powershell -c "& 'C:\Users\Alice B\git.exe' checkout v9.9.9""" + '"'),
+])
+def test_a_git_that_is_not_on_path_is_named_in_full(monkeypatch, git, typed):
+    """MUTATION: always print `git` - red: after stopping VAF the person is told that git is
+    not a known command."""
+    monkeypatch.setattr(uc, "Platform", types.SimpleNamespace(which=lambda name: None))
+    monkeypatch.setattr(uc, "resolve_git", lambda: git)
+    assert typed in uc.replace_python_commands("v9.9.9")
 
 
 # ── the whole run ─────────────────────────────────────────────────────────────
@@ -162,6 +190,8 @@ def installation(tmp_path, monkeypatch):
     said = []
     for name in ("print", "error", "warning", "info"):
         monkeypatch.setattr(upd.UI, name, lambda m="", *a, **k: said.append(str(m)))
+    monkeypatch.setattr(upd.UI, "console", types.SimpleNamespace(
+        print=lambda m="", **k: said.append(str(m))))
     monkeypatch.setattr(upd.UI, "event", lambda title, m="", *a, **k: said.append(str(m)))
     monkeypatch.setattr(upd.UI, "prompt", lambda *a, **k: pytest.fail("asked before the check"))
 
@@ -205,9 +235,11 @@ def test_an_unsupported_python_is_refused_before_anything_changes(installation, 
     assert result["outcome"] == "failed" and result["target_version"] == "9.9.9"
     commands = uc.replace_python_commands("v9.9.9", restore=["web/package-lock.json"])
     for told in (result["error"], "\n".join(installation.said)):
-        assert "Python >=3.10,<3.14" in told and "Python 3.14.0" in told
+        assert "Python 3.10 or newer, below 3.14" in told and "Python 3.14.0" in told
         assert "Nothing was changed and VAF was not stopped." in told
-        assert all(command in told for command in commands), told
+        # One command a line, so each can be copied.
+        lines = [line.strip() for line in told.splitlines()]
+        assert [line for line in lines if line in commands] == commands, told
 
 
 def test_the_check_reads_the_tag_the_remote_has_now(installation, monkeypatch):
@@ -222,19 +254,36 @@ def test_the_check_reads_the_tag_the_remote_has_now(installation, monkeypatch):
 
 
 def test_the_stored_reason_keeps_every_command(installation, monkeypatch):
-    """The outcome file caps the text. The longest list (a server, both files of the updater's
-    own) must survive it, whatever the folder is called. MUTATION: put the folder first - red."""
-    monkeypatch.setattr(uc, "_server_mode", lambda: True)
+    """The outcome file caps the text. The longest list (a git outside PATH in a folder with a
+    space, both files of the updater's own) must survive it, whatever the folder is called.
+    MUTATION: put the folder first - red."""
+    monkeypatch.setattr(uc, "Platform", types.SimpleNamespace(which=lambda name: None))
+    monkeypatch.setattr(uc, "resolve_git", lambda: r"C:\Users\alice Longlastname\AppData\Local"
+                                                  r"\Veyllo\git\cmd\git.exe")
     _python(monkeypatch, 3, 14, 10)
     monkeypatch.setattr(upd, "_target_pyproject", lambda *a, **k: _pyproject(">=3.10,<3.14"))
     with pytest.raises(typer.Exit):
-        upd._refuse_unsupported_python(Path("/" + "f" * 400), "v0.1.0a100", "0.1.0a100",
+        upd._refuse_unsupported_python(Path("/" + "f" * 900), "v0.1.0a100", "0.1.0a100",
                                        dry_run=False, git_checkout=True,
                                        churn_paths=list(upd._SELF_CHURN_PATHS))
     error = uc.read_update_result()["error"]
-    installer = uc.replace_python_commands("v0.1.0a100")[-1]
-    assert f"`{installer}`" in error
-    assert "Then start VAF again." in error
+    commands = uc.replace_python_commands("v0.1.0a100", restore=upd._SELF_CHURN_PATHS)
+    assert "\n".join(commands) + "\nVAF folder: " in error
+
+
+def test_a_long_command_stays_one_line_in_a_narrow_terminal(monkeypatch):
+    """MUTATION: print the commands with `UI.print` - red: Rich breaks them at the width."""
+    import io
+
+    from rich.console import Console
+    screen = io.StringIO()
+    long = "git fetch origin --tags --force " + "x" * 120
+    monkeypatch.setattr(upd.UI, "console", Console(file=screen, width=40))
+    monkeypatch.setattr(uc, "replace_python_commands", lambda *a, **k: [long])
+    monkeypatch.setattr(upd, "_target_pyproject", lambda *a, **k: _pyproject(">=3.99"))
+    upd._refuse_unsupported_python(Path("vaf"), "v9.9.9", "9.9.9", dry_run=True,
+                                   git_checkout=True, churn_paths=[])
+    assert f"  {long}" in screen.getvalue().splitlines()
 
 
 @pytest.mark.parametrize("pyproject", [
@@ -267,7 +316,8 @@ def test_a_dry_run_warns_and_shows_the_way(installation, monkeypatch):
     before = _snapshot(installation.root)
     _apply(0, dry_run=True)
     said = "\n".join(installation.said)
-    assert "Python >=3.10,<3.14" in said and "A real update would stop here" in said
+    assert "Python 3.10 or newer, below 3.14" in said
+    assert "A real update would refuse before the first step" in said
     assert "git checkout v9.9.9" in said
     assert installation.events == [] and _snapshot(installation.root) == before
     assert not (installation.root / ".git" / "FETCH_HEAD").exists()
@@ -292,7 +342,9 @@ def test_a_zip_install_is_refused_before_it_becomes_a_checkout(installation, mon
     _apply(1)
     assert installation.events == [] and not (folder / ".git").exists()
     said = "\n".join(installation.said)
-    assert "git reset --hard v9.9.9" in said and "resets VAF's own files" in said
+    # The warning and the need for git stand before the first command.
+    assert said.index("need git") < said.index("reset VAF's own files") \
+        < said.index("one after the other") < said.index("git reset --hard v9.9.9")
 
 
 def test_the_updater_installs_with_the_python_that_was_checked():

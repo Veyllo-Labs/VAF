@@ -936,7 +936,7 @@ if [[ "$NODE_INSTALLED" == "true" ]]; then
         cd web
         print_info "Installing/updating npm packages (Web UI dependencies from web/package.json)..."
         npm install --silent 2>/dev/null || npm install
-        # VAF builds the interface only when web/out is missing (vaf/harness/ui_bundle.py): a
+        # VAF builds the interface only when web/out holds none (vaf/harness/ui_bundle.py): a
         # build of the version that was here before would be served with the new server.
         rm -rf out
         print_success "Web UI dependencies installed"

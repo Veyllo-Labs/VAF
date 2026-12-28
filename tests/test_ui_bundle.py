@@ -1310,6 +1310,18 @@ def test_build_once_per_process(unbuilt):
     assert client.get("/login").status_code == 200
 
 
+def test_what_a_failed_export_left_behind_is_built_again(unbuilt):
+    """`next build` that stops while it copies files leaves a web/out with its assets and no
+    index.html (measured: 169 files). The next start builds, as the installer says it will.
+    MUTATION: call a folder built because it exists - red."""
+    out = ui_bundle.own_bundle_dir()
+    (out / "_next" / "static").mkdir(parents=True)
+    (out / "_next" / "static" / "a.js").write_text("1", encoding="utf-8")
+    unbuilt["release"].set()
+    assert ui_bundle._real_start_build_if_missing() is True
+    assert _wait_for("done")["state"] == "done"
+
+
 def test_npm_ci_runs_first_when_the_packages_are_missing(unbuilt, tmp_path):
     import shutil
     shutil.rmtree(ui_bundle.web_dir() / "node_modules")

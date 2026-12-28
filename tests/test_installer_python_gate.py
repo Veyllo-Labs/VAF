@@ -487,10 +487,14 @@ def test_install_sh_drops_the_web_build_of_the_version_before(tmp_path):
 
 def test_install_ps1_drops_the_web_build_and_a_venv_outside_the_range():
     """The Windows half of the two above, read in the script. MUTATION: move the removal below
-    the build, or drop the one of the venv - red."""
+    the build, drop the link branch, or drop the removal of the venv - red."""
     ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
-    assert ps1.index('Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "out"') \
-        < ps1.index("& npm run build")
+    drop = ps1[ps1.index('$oldBuild = Get-Item "out"'):ps1.index("& npm run build")]
+    # A link (a folder of the person's own) loses the link, never what it points at.
+    link, folder = drop.split("} elseif ($oldBuild) {")
+    assert "if ($oldBuild -and $oldBuild.LinkType) {" in link and "$oldBuild.Delete()" in link
+    assert "Remove-Item" not in link
+    assert 'Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "out"' in folder
     gate = ps1[ps1.index("$venvVersion = Get-VenvPythonVersion"):ps1.index("if ($useUv) {\n    # uv creates")]
     assert "$venvMajorMinor -gt $MAX_PYTHON_VERSION" in gate
     assert "$venvMajorMinor -lt $MIN_PYTHON_VERSION" in gate

@@ -1224,7 +1224,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                                     : tM('failedNotStarted')}
                                         </p>
                                         {phase.error && (
-                                            <p className="text-xs text-gray-500 font-mono max-w-md break-words">{phase.error}</p>
+                                            <p className="text-xs text-gray-500 font-mono max-w-md break-words whitespace-pre-line">{phase.error}</p>
                                         )}
                                         <p className="text-xs text-gray-400">{tM('failedLogHint')}</p>
                                         <button

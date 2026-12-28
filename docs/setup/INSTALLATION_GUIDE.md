@@ -110,7 +110,7 @@ Then start VAF - two ways:
 - **`vaf: command not found`** - open a new terminal (the installer adds `vaf` to your shell's startup file, and a fresh terminal loads it). Or run `./run_vaf.sh` from inside the VAF folder.
 - **Tray icon doesn't appear** - non-fatal (the window and web UI still work). Install the WebKitGTK typelib if you want it: `gir1.2-webkit2-4.1` on Ubuntu 24.04 (the `-4.0` variant on 22.04).
 - **You ran `./install.sh` with `sudo` by mistake** - fix ownership with `sudo chown -R $USER:$USER ~/VAF ~/.vaf` and re-run `./install.sh` as your normal user.
-- **"Python 3.11.2 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with a Python too old to unpack the local AI engine safely (Debian 12 and Raspberry Pi OS ship 3.11.2). Run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
+- **"Python 3.11.2 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with a Python too old to unpack the local AI engine safely (Debian 12 and Raspberry Pi OS ship 3.11.2). Stop VAF (`vaf stop`) and run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
 
 ---
 
@@ -167,7 +167,7 @@ Start VAF - two ways:
 - **You ran it with `sudo`** - don't; run `./install.sh` as your normal user (re-run without sudo to fix).
 - **`vaf: command not found`** - run `source ~/.zshrc` or reopen Terminal; or run `./run_vaf.sh` from the folder.
 - **"Container engine not ready" / Docker features unavailable** - Colima's VM may still be starting. Run `colima start` (or open Docker Desktop), then `vaf start` again. Check with `docker ps`.
-- **"Python 3.10.11 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with python.org's Python 3.10, too old to unpack the local AI engine safely. Run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
+- **"Python 3.10.11 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with python.org's Python 3.10, too old to unpack the local AI engine safely. Stop VAF (`vaf stop`) and run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
 - **Microphone / voice doesn't work in the desktop window** - a known limitation of the desktop window. Allow the app under System Settings -> Privacy & Security -> Microphone, or open `http://localhost:8001` in a normal browser.
 
 ---
@@ -300,6 +300,11 @@ command exists inside the terminal app as `/repair`, and in the Web UI under
 
 On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn't found yet. On Windows, use the **VAF Agent** shortcut or `run_vaf.bat <command>` (for example `run_vaf.bat status`); the bare `vaf` command needs the virtual environment active first. In Server mode these same commands wrap the background service.
 
+> **Running the installer again?** Stop VAF first (`vaf stop`, on Windows `.\run_vaf.bat stop`)
+> and start it afterwards. The installer removes the web interface that was built before; on Linux
+> and macOS VAF builds it anew at its next start, which needs a minute and the network when
+> packages are missing.
+
 > **Stuck on an old version (0.1.0a7 - 0.1.0a13)?** Those updaters could
 > deadlock on a lockfile their own npm step had rewritten: `vaf update`
 > aborts with "local changes to tracked files: web/package-lock.json".
@@ -315,7 +320,7 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 > **The update says that the new version needs another Python?** VAF was not stopped and nothing
 > was changed. Type the commands from the message one after the other in a terminal, in the VAF
 > folder. They run the new version's installer, which replaces the Python environment (`venv`);
-> your settings, chats and memory stay. Then start VAF again.
+> your settings, chats and memory stay. The last command starts VAF again.
 >
 > **0.1.0a38 or older on Python 3.14** does not check this: the update fails with
 > "pip install -e . failed" and goes back to the old version. Run the installer you have once,

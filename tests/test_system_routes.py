@@ -28,6 +28,14 @@ def client(monkeypatch):
         "profile": None, "result": None, "error": None,
     })
     monkeypatch.setattr(sr, "_update_started_at", None, raising=False)
+
+    # No test here may reach this machine's containers or start an updater; one that wants
+    # the step puts its own fake in.
+    def refuse(*a, **k):
+        raise AssertionError("a test reached the real thing")
+
+    monkeypatch.setattr(sr, "repair_service_stack", refuse)
+    monkeypatch.setattr(sr, "spawn_update_process", refuse)
     from vaf.core import container_jobs
     monkeypatch.setattr(container_jobs, "_running", None)
     app = FastAPI()
@@ -261,6 +269,13 @@ def test_an_update_that_ended_before_the_stop_frees_the_lane(client, appliable, 
     result = {"outcome": "failed", "from_version": "1", "target_version": "2",
               "finished_at": sr._now(), "error": "needs Python >=3.12"}
 
+    # The breadcrumb says this update is at work: the refusal is another run's (a terminal).
+    monkeypatch.setattr(sr, "read_update_result", lambda: result)
+    monkeypatch.setattr(sr, "read_last_update", lambda: {"target_tag": "v2"})
+    client.get("/api/system/update")
+    assert container_jobs.running() == container_jobs.UPDATE
+    monkeypatch.setattr(sr, "read_last_update", lambda: None)
+
     # An older run's refusal, and an outcome that belongs to a restart, free nothing.
     for other in ({**result, "finished_at": "2020-01-01T00:00:00+00:00"},
                   {**result, "outcome": "rolled_back"}, {**result, "finished_at": "?"}, None):
@@ -280,6 +295,17 @@ def test_an_update_that_ended_before_the_stop_frees_the_lane(client, appliable, 
     else:
         assert client.post("/api/system/update/apply").status_code == 200
         assert len(appliable) == 2
+
+
+def test_the_answer_names_its_run_even_when_the_refusal_is_faster(client, appliable, monkeypatch):
+    """A status request can free the lane before the start has answered; the page needs the
+    start's own time to know the result. MUTATION: answer with `_update_started_at` - red."""
+    def spawn(*a, **k):
+        sr._update_started_at = None
+        return {"pid": 7, "log": "l", "via": "popen", "command": "c"}
+
+    monkeypatch.setattr(sr, "spawn_update_process", spawn)
+    assert client.post("/api/system/update/apply").json()["started_at"]
 
 
 @pytest.mark.parametrize("failure", ["blocker", "spawn"])

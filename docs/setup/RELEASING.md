@@ -73,14 +73,18 @@ Python it found, the range the new version needs and the commands to type. The s
 stands in `~/.vaf/update_result.json` (outcome `failed`), so the window in the Web UI shows it.
 `--tag` is checked the same way, and `--dry-run` shows it as a warning.
 
-The commands stop VAF, put the new version's files in place and run its installer:
+The commands stop VAF, put the new version's files in place, run its installer and start VAF:
 
 ```bash
 vaf stop                              # Windows: .\run_vaf.bat stop
 git fetch origin --tags --force
 git checkout v<version>
 ./install.sh                          # Windows: .\install.bat, server: ./install.sh --server
+vaf tray                              # Windows: .\run_vaf.bat, server: vaf start
 ```
+
+Where `git` is not on `PATH` (the portable one of the Windows installer), the commands name its
+full path.
 
 It has to be the new version's installer. An installer replaces a `venv` outside its own Python
 range, and the range of the version that is already installed holds the Python it runs on. The

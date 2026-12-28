@@ -152,8 +152,9 @@ Authentication (Baileys session) is stored per user under `~/.vaf/users/<usernam
 | `whitelist` | array | Registered main-user numbers (E.164) with `phone_number`, `user_scope_id`, `vaf_username`, full chat as the owner, filed under the account's own scope. Registering a number updates that scope's entry; an older install can hold several entries for one scope, and every one of them is that account's. The linked account's own number is refused here |
 | `reply_window_hours` | number | DISPLAY ONLY: how long a conversation the agent itself started counts as live in the WhatsApp window. Default `72`; `0` hides the line. It admits nobody, and the reply lane does not read it: who is answered is the person's own state in the contact book plus the channel switch. Until this round the same number was a door, and one message from the agent handed its recipient three days of access on a channel the owner had closed. The value is measured from the newest outbound message the AGENT sent in the per-user message store (a message the person sent from the dashboard opens nothing), and a reply inside it extends it |
 | `chat_sync_interval_sec` | number | Interval in seconds for periodic full chat list sync (default: 600 = 10 min). The bridge requests `getChats` from the Node so the bot and dashboard have the latest chat list (names, last_ts). Set to `0` to disable. |
-| `lid_to_e164` | object | The shared LID map, `{"<lid>@lid": "+<number>"}`, read by every account's bridge. Written by an admin's **Assign number** and by the bridge when WhatsApp itself supplies a LID's number; never by a settings save. See [Who may bind a LID chat](#who-may-bind-a-lid-chat) |
+| `lid_to_e164` | object | The shared LID map, `{"<lid>@lid": "+<number>"}`, read by every account's bridge. Written by an admin's **Assign number** and by an admin's own bridge when WhatsApp supplies a LID's number; never by a settings save. See [Who may bind a LID chat](#who-may-bind-a-lid-chat) |
 | `lid_to_e164_by_scope` | object | `{"<user_scope_id>": {"<lid>@lid": "+<number>"}}`: the **Assign number** of every account that is not an admin, read only by that account's own lane (at most 1000 per account). Route-written, never by a settings save |
+| `lid_learned_by_scope` | object | The same shape: what WhatsApp told the bridge of an account that is not an admin, read only by that account's own lane (at most 1000 per account, the oldest goes first). Written by the bridge (`contacts_store.learn_whatsapp_lid`), never by a settings save |
 
 ### Who may write in
 
@@ -181,13 +182,12 @@ main-user number) turns a number into its JID through ONE function,
 `contacts_store.whatsapp_send_jid`: `phone_digits`, then the contact book's canonicaliser
 (`phone_digits_canonical`, so `0176 1234567` and `0049 176 1234567` are dialled as
 `491761234567`; a national number is read as German, the one national convention the book
-knows), then 7 to 15 digits, then a LID from the shared `lid_to_e164` map by the EXACT number (the
+knows), then 7 to 15 digits, then a LID from the account's own map (`contacts_store.whatsapp_lid_map`) by the EXACT number (the
 copies it replaced matched by suffix, so `+34917612345` reached the LID of `+4917612345`). The
-sender loop's voice and text LID preference reads the sending account's own map
-(`contacts_store.whatsapp_lid_map`) through the same exact match. A number with several LIDs is
+sender loop's voice and text LID preference reads the same map through the same exact match. A number with several LIDs is
 sent to the NEWEST one (`contacts_store.newest_lid_for_digits`): a binding that is written, or
-learned again from a message, moves to the end of its map (`bind_whatsapp_lid`), and an account's
-own assignment counts as newer than the shared map.
+learned again from a message, moves to the end of its map (`bind_whatsapp_lid`). What an account's
+own bridge learned counts as newer than the shared map, and its own assignment as newer than both.
 The cards show the number as the lane dials it, anything else marked (`⟨U+0667⟩`), and a
 number the lane reads in another form gets that form in brackets
 (`01761234567 [+491761234567]`). A
@@ -224,8 +224,8 @@ Office. So who may write one is a security question, and the answer depends on w
   contact lookup, the inbox and every send to that number (`whatsapp_send_jid`).
 - **Everybody else's binding is their own.** From any other account the same route writes
   `whatsapp_config.lid_to_e164_by_scope[<their scope>]`, which only their own lane reads
-  (`contacts_store.whatsapp_lid_map(<scope>)`: the shared map overlaid with that account's
-  own). It never touches the shared map or another account's. At most 1000 per account (409
+  (`contacts_store.whatsapp_lid_map(<scope>)`: the shared map, then the pairs that account's
+  bridge learned, then its own assignments, the later one winning). It never touches the shared map or another account's. At most 1000 per account (409
   beyond that; changing one of them is always allowed).
 - **Why not "only to your own whitelist number or contact".** Both are the caller's own
   word: any account may register any number as its own main-user number or contact. Measured
@@ -239,9 +239,15 @@ Office. So who may write one is a security question, and the answer depends on w
 - **Nothing is guessed.** The dashboard used to bind a LID chat on its own when an account had
   one allowed contact without messages and one LID chat with messages, on a GET and into the
   shared map. That guess is gone: the dashboard reads bindings, it never writes one.
-- **The bridge** still learns a binding into the shared map when WhatsApp itself sends the
-  LID's number (`fromE164` with a genuine LID): that is WhatsApp's answer, not anybody's word.
-- **Bindings made before this rule** stay in the shared map and keep applying to every
+- **What the bridge learns follows the same line.** When WhatsApp sends a LID's number
+  (`fromE164` with a genuine LID), an admin's bridge writes it to the shared map and everybody
+  else's to `whatsapp_config.lid_learned_by_scope[<their scope>]`, which only their own lane
+  reads. WhatsApp also passes on what the account's phone has in its address book, so such a
+  pair is that account's word like an assignment: in the shared map it would decide where the
+  other accounts' sends go and whose chat a message is shown in. At most 1000 per account; the
+  oldest learned pair goes first, an assignment never.
+- **Bindings made before this rule, and pairs a bridge learned before it,** stay in the shared
+  map and keep applying to every
   account: nothing recorded who wrote an entry, so a migration could only guess. The security
   log has a `channel_paired` event for each one made through the route (`path` is the LID,
   `username` who made it); an admin removes an unwanted one by hand (see the troubleshooting

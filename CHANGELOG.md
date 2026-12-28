@@ -296,6 +296,9 @@ For applications built on VAF's library:
   Contacts whose number WhatsApp hides behind an ID are recognized more reliably. Before the first
   start VAF keeps a copy of the login and deletes it once WhatsApp is connected. To return to an
   older VAF after that, link the number again.
+- With several accounts, what WhatsApp tells one account about the number behind a chat's ID stays
+  with that account. Only what an admin's own WhatsApp learns, and an admin's **Assign number**,
+  counts for everybody.
 - **`vaf tray` now opens the window of a VAF that is already running without one**, for example after
   `vaf start` or `vaf run --web`. Nothing restarts, and a reply being written goes on. If VAF has a
   window, it comes to the front. When no window can open, `vaf tray` says why and names the address

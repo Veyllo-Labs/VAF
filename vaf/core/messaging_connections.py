@@ -589,7 +589,7 @@ def get_whatsapp_chat_jid_from_whitelist(
         else:
             matches = entry.get("vaf_username") == vaf_username
         if matches:
-            return whatsapp_send_jid(str(entry["phone_number"])) or None
+            return whatsapp_send_jid(str(entry["phone_number"]), scope_str or None) or None
     return None
 
 

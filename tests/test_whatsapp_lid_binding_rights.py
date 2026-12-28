@@ -539,3 +539,112 @@ def test_contact_history_reads_the_callers_own_bindings_once(cfg):
     assert bodies("bob") == ["by number"]
     assert contacts_store.contact_activity_stats(dana["alice"], "alice", ALICE_SCOPE)["messages"] == 2
     assert contacts_store.contact_activity_stats(dana["bob"], "bob", BOB_SCOPE)["messages"] == 1
+
+
+# -- what WhatsApp tells one account's bridge ---------------------------------------------------
+
+CONTACT, CONTACT_LID, OTHER_LID = "+491700000055", "555000111222333@lid", "777000111222333@lid"
+
+
+def _learned_by(username, scope, lid, number, mid="L1"):
+    """`username`'s bridge gets a message from `lid`, and its Node knows the number."""
+    wa._dispatch_bridge_event(username, scope, "message", {
+        "from": lid, "senderJid": lid, "fromE164": number, "body": f"from {lid}", "chatType": "dm",
+        "messageId": mid, "selfChat": False})
+    for rec in list(wa._wa_pending.values()):
+        if rec.get("timer") is not None:
+            rec["timer"].cancel()
+
+
+@pytest.fixture
+def two_accounts(cfg, monkeypatch):
+    """The admin's agent and Bob's: CONTACT is an allowed contact of both, and the admin's bridge
+    knows CONTACT's real LID."""
+    from vaf.core import contacts_store as cs
+    monkeypatch.setattr(wa, "save_whatsapp_chat_jid", lambda *a: None)
+    monkeypatch.setattr(wa, "_get_allowed_phones_for_user", lambda u, s: ([], [CONTACT]))
+    cs.create_contact("Carol", "admin", user_scope_id=ADMIN_SCOPE, whatsapp_phone=CONTACT, assistant_access="allowed")
+    cs.create_contact("Carol", "bob", user_scope_id=BOB_SCOPE, whatsapp_phone=CONTACT, assistant_access="allowed")
+    _learned_by("admin", ADMIN_SCOPE, CONTACT_LID, CONTACT)
+    return cfg
+
+
+def test_a_pair_one_accounts_bridge_learned_acts_on_that_account_only(two_accounts, monkeypatch):
+    """Bob's phone says OTHER_LID is CONTACT. Bob's agent goes by it; the admin's send target,
+    the admin's chat with CONTACT and the admission of OTHER_LID there do not change.
+    MUTATION: a non-admin's pair goes into the shared map - red on all three."""
+    from vaf.core import channel_message_store as store, contacts_store as cs
+    _learned_by("bob", BOB_SCOPE, OTHER_LID, CONTACT)
+    shared = two_accounts["whatsapp_config"]["lid_to_e164"]
+    assert shared == {CONTACT_LID: CONTACT}
+    admin, bob = cs.whatsapp_lid_map(ADMIN_SCOPE), cs.whatsapp_lid_map(BOB_SCOPE)
+    assert cs.whatsapp_send_jid(CONTACT, lid_map=admin) == CONTACT_LID
+    assert cs.whatsapp_send_jid(CONTACT, lid_map=bob) == OTHER_LID
+    store.append_message("admin", OTHER_LID, "not Carol", direction="in", message_id="X", user_scope_id=ADMIN_SCOPE)
+    assert [r["body"] for r in store.get_chat_messages("admin", CONTACT, user_scope_id=ADMIN_SCOPE)] == [f"from {CONTACT_LID}"]
+    # The admin's Node knows no number for it, so it is a stranger there and Carol at Bob's.
+    assert _inbound(monkeypatch, "admin", ADMIN_SCOPE, OTHER_LID)["explicit"] == []
+    assert cs.find_contact_by_channel("whatsapp", OTHER_LID, "admin", ADMIN_SCOPE) is None
+    assert cs.find_contact_by_channel("whatsapp", OTHER_LID, "bob", BOB_SCOPE)["name"] == "Carol"
+    # The tool dials what the sending account's own map says.
+    from vaf.core import whatsapp_send
+    from vaf.tools.send_whatsapp import SendWhatsAppTool
+    dialled = []
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
+                        lambda user, jid, *a, **k: dialled.append((user, jid)) or "Message sent.")
+    for user, scope in (("admin", ADMIN_SCOPE), ("bob", BOB_SCOPE)):
+        SendWhatsAppTool().run(message="hi", to_phone=CONTACT, username=user, user_scope_id=scope)
+    assert dialled == [("admin", CONTACT_LID), ("bob", OTHER_LID)]
+
+
+def test_the_oldest_learned_pair_goes_at_the_limit_and_an_assignment_never(cfg, monkeypatch):
+    """MUTATION: no limit; or drop the newest - red."""
+    monkeypatch.setattr(contacts_store, "LEARNED_LIDS_PER_ACCOUNT", 3)
+    _assign(ALICE, phone=CONTACT)
+    lids = [f"55500011122200{i}@lid" for i in range(5)]
+    for i, lid in enumerate(lids):
+        assert contacts_store.learn_whatsapp_lid(lid, f"+49170000010{i}", ALICE_SCOPE)
+    wc = cfg["whatsapp_config"]
+    assert list(wc["lid_learned_by_scope"][ALICE_SCOPE]) == lids[2:]
+    assert wc["lid_to_e164_by_scope"] == {ALICE_SCOPE: {LID: CONTACT}} and "lid_to_e164" not in wc
+    # The assignment outranks what the bridge learns about the same LID.
+    learned = [contacts_store.learn_whatsapp_lid(LID, "+491700000066", ALICE_SCOPE) for _ in range(2)]
+    assert learned == [True, False], "the second message writes nothing, though the assignment says otherwise"
+    assert contacts_store.whatsapp_lid_map(ALICE_SCOPE)[LID] == CONTACT
+
+
+def test_a_pair_that_is_known_writes_nothing(cfg, monkeypatch):
+    """One message from a LID after the other: the config is written once. MUTATION: no `known`
+    check before the write - red."""
+    saves = []
+    real = Config.save
+    monkeypatch.setattr(Config, "save", classmethod(lambda cls, c: (saves.append(1), real(c))[1]))
+    for scope in (ADMIN_SCOPE, ALICE_SCOPE):
+        saves.clear()
+        learn = lambda lid: contacts_store.learn_whatsapp_lid(lid, CONTACT if scope == ALICE_SCOPE else ADMIN_PHONE, scope)
+        assert [learn(CONTACT_LID), learn(CONTACT_LID), learn(OTHER_LID), learn(CONTACT_LID)] == [True, False, True, True]
+        assert len(saves) == 3
+    # Nor does a pair the shared map already says, for an account that is not an admin.
+    assert contacts_store.learn_whatsapp_lid(OTHER_LID, ADMIN_PHONE, BOB_SCOPE) is True
+    assert contacts_store.learn_whatsapp_lid(CONTACT_LID, ADMIN_PHONE, ALICE_SCOPE) is True
+    cfg["whatsapp_config"].pop("lid_learned_by_scope")
+    assert contacts_store.learn_whatsapp_lid(CONTACT_LID, ADMIN_PHONE, BOB_SCOPE) is False
+    assert "lid_learned_by_scope" not in cfg["whatsapp_config"]
+    assert contacts_store.learn_whatsapp_lid("491700000055@lid", CONTACT, ALICE_SCOPE) is False
+    assert contacts_store.learn_whatsapp_lid(OTHER_LID, "+491700000099", None) is False
+
+
+def test_the_newest_lid_is_still_the_newest_after_a_restart(monkeypatch, tmp_path):
+    """Through the real config file: the order of a map is what a send picks from. MUTATION:
+    `sort_keys=True` in Config.save - red."""
+    monkeypatch.setattr(Config, "CONFIG_FILE", tmp_path / "config.json")
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path)
+    monkeypatch.setattr(Config, "_filelock", None)
+    monkeypatch.setattr("vaf.core.config.is_admin_account", lambda scope: scope == ADMIN_SCOPE)
+    for scope, number in ((ADMIN_SCOPE, CONTACT), (BOB_SCOPE, "+491700000056")):
+        for lid in ("111000111222333@lid", "222000111222333@lid", "111000111222333@lid"):
+            assert contacts_store.learn_whatsapp_lid(lid, number, scope)
+        on_disk = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))["whatsapp_config"]
+        stored = on_disk["lid_to_e164"] if scope == ADMIN_SCOPE else on_disk["lid_learned_by_scope"][scope]
+        assert list(stored) == ["222000111222333@lid", "111000111222333@lid"]
+        assert contacts_store.whatsapp_send_jid(number, scope) == "111000111222333@lid"

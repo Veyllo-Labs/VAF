@@ -336,6 +336,7 @@ def test_white_space_makes_no_number(jid):
     Python alone, U+FEFF by JavaScript alone), so neither side trims."""
     assert contacts_store.whatsapp_jid_digits(jid) == "" and contacts_store.whatsapp_lid_key(
         jid.replace("s.whatsapp.net", "lid")) == ""
+    assert contacts_store.phone_digits_canonical(jid) == "" and wa._jid_to_e164(jid) == ""
 
 
 def lid_map_mismatches(node, tmp_path, seed: int, events: int) -> tuple:

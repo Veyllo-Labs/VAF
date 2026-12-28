@@ -1299,7 +1299,7 @@ async def get_whatsapp_avatar(request: Request, chat_id: str):
         raise HTTPException(status_code=400, detail="chat_id required")
     user_info = get_current_vaf_user(request)
     username = user_info["username"]
-    chat_jid = cid if "@" in cid else whatsapp_send_jid(cid)
+    chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise HTTPException(status_code=404, detail="no picture")
     # A cached answer needs no bridge; only a first lookup does.
@@ -1354,7 +1354,7 @@ async def load_older_whatsapp_messages(request: Request, body: OlderMessagesRequ
     if not is_bridge_running():
         raise HTTPException(status_code=503, detail="WhatsApp bridge not running.")
     user_info = get_current_vaf_user(request)
-    chat_jid = cid if "@" in cid else whatsapp_send_jid(cid)
+    chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
     result = await asyncio.to_thread(
@@ -1826,10 +1826,10 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
         raise HTTPException(status_code=413, detail="message too long")
     if not is_bridge_running():
         raise HTTPException(status_code=503, detail="WhatsApp bridge not running.")
-    chat_jid = cid if "@" in cid else whatsapp_send_jid(cid)
+    user_info = get_current_vaf_user(request)
+    chat_jid = cid if "@" in cid else whatsapp_send_jid(cid, user_info.get("user_scope_id"))
     if not chat_jid:
         raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
-    user_info = get_current_vaf_user(request)
     result = await asyncio.to_thread(
         send_with_confirmation, user_info["username"], chat_jid, text,
         allow_contact_send=True, origin="owner", user_scope_id=user_info["user_scope_id"])

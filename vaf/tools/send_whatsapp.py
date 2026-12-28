@@ -112,7 +112,7 @@ class SendWhatsAppTool(BaseTool):
                     "scripts are refused. Use E.164 format (e.g. +491761234567). Get the contact's "
                     "whatsapp_phone from get_contact(name='...') when the user asks to send to a contact."
                 )
-            chat_jid = whatsapp_send_jid(to_phone)
+            chat_jid = whatsapp_send_jid(to_phone, user_scope_id)
             if not chat_jid:
                 return (
                     "Invalid phone number for to_phone. Use E.164 format (e.g. +491761234567). "

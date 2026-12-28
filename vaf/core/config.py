@@ -833,7 +833,7 @@ class Config:
         # account), never the linked number itself. `reply_window_hours`: a number the agent
         # wrote to may answer for this long without being a contact (0 = off).
         "inbox_waits_threshold": 0.6,                                # Inbox: an inbound message waits for the person when its reply-expectation score (0..1, from the text, no model: question marks and request cues raise it, a thank-you or goodbye lowers it) reaches this. Lower = more chats wait, higher = fewer.
-        "whatsapp_config": None,                                   # { enabled, inbound_to_agent, reply_window_hours (72), chat_sync_interval_sec (600), whitelist: [{ phone_number, user_scope_id, vaf_username }], lid_to_e164: {}, lid_to_e164_by_scope: { <scope>: {} }, owner_control: {}, chat_activity: [] }
+        "whatsapp_config": None,                                   # { enabled, inbound_to_agent, reply_window_hours (72), chat_sync_interval_sec (600), whitelist: [{ phone_number, user_scope_id, vaf_username }], lid_to_e164: {}, lid_to_e164_by_scope: { <scope>: {} }, lid_learned_by_scope: { <scope>: {} }, owner_control: {}, chat_activity: [] }
         # Per-user connection toggles (sliders). Only non-admins use this; admin uses global telegram/whatsapp/discord_config.enabled.
         "connection_enabled_by_scope": None,                       # { "<user_scope_id>": { "telegram": bool, "whatsapp": bool, "discord": bool } }
         # Channel ingress policy (default-deny / explicit pairing). `mode` has one value,
@@ -1723,10 +1723,12 @@ class Config:
             "whitelist": "channel_pairing.pair_whatsapp_number (the add route), "
                          "channel_pairing.refile_whatsapp_owner_numbers (the bridge start), the whatsapp "
                          "whitelist-remove route and whatsapp_bridge._drop_self_number_from_whitelist",
-            # The shared map applies to every account: an admin's assignment and the bridge.
-            "lid_to_e164": "whatsapp lid-assign route (admin) and bridge",
-            # Everybody else's assignment, keyed by scope, read by their own lane only.
+            # The shared map applies to every account: an admin's assignment and an admin's bridge.
+            "lid_to_e164": "whatsapp lid-assign route (admin) and contacts_store.learn_whatsapp_lid",
+            # Everybody else's assignment and what their own bridge learned, keyed by scope,
+            # read by their own lane only.
             "lid_to_e164_by_scope": "whatsapp lid-assign route",
+            "lid_learned_by_scope": "contacts_store.learn_whatsapp_lid",
             "owner_control": "whatsapp_bridge._dispatch_bridge_event",
             "chat_activity": "messaging_connections.append_channel_activity",
         },

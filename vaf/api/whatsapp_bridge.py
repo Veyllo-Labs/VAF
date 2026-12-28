@@ -75,7 +75,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, messenger_lane_identity
-from vaf.core.contacts_store import whatsapp_send_jid, whatsapp_jid_digits, whatsapp_lid_key
+from vaf.core.contacts_store import whatsapp_send_jid, learn_whatsapp_lid, whatsapp_jid_digits, whatsapp_lid_key
 from vaf.core.channel_ingress_policy import evaluate_ingress, should_log_unauthorized
 from vaf.core.messaging_connections import front_office_open
 from vaf.core.messaging_connections import (
@@ -866,8 +866,7 @@ def _jid_to_e164(jid: str) -> str:
     already and comes back as it is."""
     if not jid or not isinstance(jid, str):
         return ""
-    jid = jid.strip()
-    return whatsapp_jid_digits(jid) if "@" in jid else jid
+    return whatsapp_jid_digits(jid) if "@" in jid else jid.strip()
 
 
 def _normalize_phone(phone: str) -> str:
@@ -1887,7 +1886,7 @@ def _lid_map_e164(jid: str, user_scope_id: Optional[str]) -> str:
 def _chat_number(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
     """The number a WhatsApp chat stands for: what the Node resolved for this event, else this
     account's LID map, else the JID's own digits; "" for a LID nobody has resolved."""
-    jid = str(jid or "").strip()
+    jid = str(jid or "")
     return str(from_e164 or "").strip() or _lid_map_e164(jid, user_scope_id) or _jid_to_e164(jid)
 
 
@@ -2328,25 +2327,13 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
             resolved_digits = (from_jid or "").split("@")[0].strip() or "lid"
         else:
             resolved_digits = ""
-        # Persist LID→E.164 so dashboard can show this chat under the contact's phone (Web UI session/history).
-        # GUARD: only store genuine LIDs - a real LID has different digits than the phone number.
-        # If lid_digits == e164_digits it means Node sent phone@lid (not a real privacy LID) → skip.
-        # It becomes the newest entry (`bind_whatsapp_lid`), which is what a send picks.
-        _lid = whatsapp_lid_key(from_jid)
-        if from_e164 and _lid:
+        # Kept so the dashboard shows this chat under the contact's number and a send finds the
+        # LID, also while no Node runs; for this account, unless it is an admin's.
+        if from_e164:
             try:
-                _e164_digits = "".join(c for c in (from_e164 or "") if c.isdigit())
-                if _e164_digits and _lid != f"{_e164_digits}@lid":
-                    from vaf.core.contacts_store import bind_whatsapp_lid
-                    cfg = Config.load()
-                    wc = cfg.get("whatsapp_config") or {}
-                    if isinstance(wc, dict):
-                        wc = dict(wc)
-                        wc["lid_to_e164"] = bind_whatsapp_lid(wc.get("lid_to_e164"), _lid, _to_e164_display(from_e164))
-                        cfg["whatsapp_config"] = wc
-                        Config.save(cfg)
+                learn_whatsapp_lid(from_jid, from_e164, user_scope_id)
             except Exception:
-                pass
+                logger.warning("WhatsApp: the number of a LID could not be stored", exc_info=True)
         _append_chat_activity(chat_id, user_scope_id, "in")
         try:
             from vaf.core.channel_message_store import append_message
@@ -3987,7 +3974,7 @@ def _fetch_names_per_chat(username: str, user_scope_id: Optional[str]) -> int:
         chat_id = str(row.get("chat_id") or "").strip()
         if not chat_id:
             continue
-        jid = chat_id if "@" in chat_id else whatsapp_send_jid(chat_id)
+        jid = chat_id if "@" in chat_id else whatsapp_send_jid(chat_id, user_scope_id)
         if not jid or not (jid.endswith("@s.whatsapp.net") or jid.endswith("@lid")):
             continue
         try:

@@ -274,11 +274,9 @@ def phone_digits_canonical(value: str) -> str:
     This is the ONE canonicaliser: the WhatsApp bridge, the dashboard routes and the
     contact book all match numbers through it, so a contact typed as 0176... and a chat
     stored as +49176... are the same person everywhere."""
-    raw = (value or "").strip()
-    if not raw:
-        return ""
-    if "@" in raw:
-        raw = whatsapp_jid_digits(raw)
+    raw = value or ""
+    # A JID is judged as it came: white space in it makes it none (`whatsapp_jid_digits`).
+    raw = whatsapp_jid_digits(raw) if "@" in raw else raw.strip()
     raw = raw.split(":", 1)[0].strip()
     digits = "".join(c for c in raw if c.isdigit())
     if not digits:
@@ -1339,15 +1337,18 @@ def get_contacts_denied_assistant(username: Optional[str] = None, user_scope_id:
 
 def whatsapp_lid_map(user_scope_id: Optional[str] = None) -> Dict[str, Any]:
     """The LID -> number map one account's WhatsApp lane reads: the installation's shared map
-    (`whatsapp_config.lid_to_e164`) overlaid with that account's own bindings
-    (`whatsapp_config.lid_to_e164_by_scope[user_scope_id]`). Without a scope it is the shared
+    (`whatsapp_config.lid_to_e164`), overlaid with what WhatsApp told that account's own bridge
+    (`lid_learned_by_scope[user_scope_id]`, `learn_whatsapp_lid`), overlaid with the account's
+    own assignments (`lid_to_e164_by_scope[user_scope_id]`). Without a scope it is the shared
     map alone. A shape that is not a dict counts as empty; values come back as stored.
 
     The ONE reader of both maps: the bridge's inbound and send paths, the store's LID lookup,
     the contact lookup, the inbox and the dashboard all ask here, so the scope rule holds in
     every one of them at once. The shared map applies to every account, which is why only an
-    admin's assignment and a mapping WhatsApp itself supplied are written there; anybody
-    else's assignment lands in their own map and acts on their own lane only. Measured on the
+    admin's assignment and what an admin's own bridge learned are written there; anybody
+    else's assignment or learned pair lands in their own maps and acts on their own lane only.
+    A learned pair is no less the account's word than an assignment: WhatsApp also passes on
+    what that account's phone has in its address book. Measured on the
     single map this replaced: a non-admin bound a LID to the admin's own number, the admin's
     bridge answered that sender as the admin, and every send to the admin's number went to it.
 
@@ -1364,13 +1365,68 @@ def whatsapp_lid_map(user_scope_id: Optional[str] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = dict(shared) if isinstance(shared, dict) else {}
     scope = str(user_scope_id or "").strip()
     if scope:
-        by_scope = wc.get("lid_to_e164_by_scope")
-        own = by_scope.get(scope) if isinstance(by_scope, dict) else None
-        if isinstance(own, dict):
+        for key in ("lid_learned_by_scope", "lid_to_e164_by_scope"):
+            own = _lid_map_of(wc, key, scope)
             for lid in own:
                 out.pop(lid, None)
             out.update(own)
     return out
+
+
+def _lid_map_of(whatsapp_config: Dict[str, Any], key: str, scope: str) -> Dict[str, Any]:
+    """One account's own map under a per-scope key of `whatsapp_config`; {} for another shape."""
+    by_scope = whatsapp_config.get(key)
+    own = by_scope.get(scope) if isinstance(by_scope, dict) else None
+    return own if isinstance(own, dict) else {}
+
+
+# How many pairs one account's bridge may have learned; past it the oldest goes. The account's
+# own assignments are a map of their own (capped where they are made) and are never dropped.
+LEARNED_LIDS_PER_ACCOUNT = 1000
+
+
+def learn_whatsapp_lid(lid: str, phone: str, user_scope_id: Optional[str]) -> bool:
+    """Remember the pair WhatsApp told this account's bridge, as the newest LID of its number;
+    whether anything was written. An admin's goes into the shared map, anybody else's (and that
+    of an account whose role cannot be read) into their own (`whatsapp_lid_map` says why).
+
+    A pair that already is the newest of its number there writes nothing: this runs for every
+    message from a LID."""
+    from vaf.core.config import Config, is_admin_account
+    lid, number = whatsapp_lid_key(lid), whatsapp_store_key(phone)
+    if not lid or not number or lid == f"{number[1:]}@lid":
+        return False
+
+    def known(lid_map: Dict[str, Any]) -> bool:
+        return lid_map.get(lid) == number and newest_lid_for_digits(number[1:], lid_map) == lid
+    scope = str(user_scope_id or "").strip()
+    if known(whatsapp_lid_map(scope)):
+        return False
+    shared = is_admin_account(scope)
+    if not shared and not scope:
+        return False
+    with Config._locked():
+        config = Config.load()
+        wc = config.get("whatsapp_config") or {}
+        wc = dict(wc) if isinstance(wc, dict) else {}
+        if shared:
+            stored = wc.get("lid_to_e164")
+            stored = stored if isinstance(stored, dict) else {}
+        else:
+            stored = _lid_map_of(wc, "lid_learned_by_scope", scope)
+        if known(stored):
+            return False
+        bound = bind_whatsapp_lid(stored, lid, number)
+        if shared:
+            wc["lid_to_e164"] = bound
+        else:
+            for oldest in list(bound)[:max(0, len(bound) - LEARNED_LIDS_PER_ACCOUNT)]:
+                del bound[oldest]
+            by_scope = wc.get("lid_learned_by_scope")
+            wc["lid_learned_by_scope"] = {**(by_scope if isinstance(by_scope, dict) else {}), scope: bound}
+        config["whatsapp_config"] = wc
+        Config.save(config)
+    return True
 
 
 def bind_whatsapp_lid(lid_map: Any, lid: str, phone: str) -> Dict[str, Any]:
@@ -1403,8 +1459,8 @@ def _lid_keys_for_digits(digit_keys: List[str], lid_map: Optional[Dict[str, Any]
     a merged map: about 15 ms at 10,000 entries and 150 ms at 100,000 (the dict copy in
     `whatsapp_lid_map` is 0.08 ms and 1.6 ms of that). It runs once per send in the serial,
     network-bound sender thread; the suffix matcher it replaced did the same digit work per
-    entry. Real maps hold tens to low thousands of entries and an account's own map is capped
-    at 1000, so no index is kept; one keyed by canonical digits is the fix if a map ever
+    entry. Real maps hold tens to low thousands of entries and an account's own two maps are
+    capped at 1000 each, so no index is kept; one keyed by canonical digits is the fix if a map ever
     grows past that."""
     if lid_map is None:
         lid_map = whatsapp_lid_map(None)
@@ -1437,7 +1493,8 @@ def whatsapp_chat_keys(chat_id: str, user_scope_id: Optional[str] = None) -> Lis
     return keys if cid in keys else [*keys, chat_id]
 
 
-def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -> str:
+def whatsapp_send_jid(value: str, user_scope_id: Optional[str] = None, *,
+                      lid_map: Optional[Dict[str, Any]] = None) -> str:
     """The JID a WhatsApp send to this number goes to, or "" when the number is unusable.
     The ONE number path of every outbound WhatsApp lane: the agent's `send_whatsapp`, the
     dashboard routes, the bridge's name pass and the registered main-user number.
@@ -1445,7 +1502,8 @@ def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -
     `shown_text.phone_digits` first (only ASCII digits, a leading ``+`` and the separators
     the cards drop), then `phone_digits_canonical` (the contact book's reading: ``0176 ...``
     and ``0049 176 ...`` become ``49176...``), then 7 to 15 digits, then the newest LID of the
-    persisted ``lid_to_e164`` map by EXACT canonical number (`newest_lid_for_digits`), else
+    account's map (`whatsapp_lid_map(user_scope_id)`, or `lid_map` when the caller has it) by
+    EXACT canonical number (`newest_lid_for_digits`), else
     ``<digits>@s.whatsapp.net``. Measured on the copies this replaced: they kept every
     character whose ``isdigit()`` is true (an Arabic-Indic seven landed in the JID), joined
     the digits around text (``+491761234567 ext 99`` dialled ``49176123456799``), sent
@@ -1464,6 +1522,8 @@ def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -
     digits = phone_digits_canonical(plain)
     if not digits or len(digits) < 7 or len(digits) > 15:
         return ""
+    if lid_map is None:
+        lid_map = whatsapp_lid_map(user_scope_id)
     return newest_lid_for_digits(digits, lid_map) or f"{digits}@s.whatsapp.net"
 
 
@@ -1527,9 +1587,7 @@ def find_contact_by_channel(
     if chan == "whatsapp":
         if raw.endswith("@lid"):
             # A LID is an opaque id, not a number: its digits must never be read as a phone.
-            # The persisted map of this account's lane (`whatsapp_lid_map`: the shared map an
-            # admin's assignment or the bridge writes, overlaid with this account's own
-            # assignments) says which number it stands for; without an entry there is no key,
+            # The persisted map of this account's lane (`whatsapp_lid_map`) says which number it stands for; without an entry there is no key,
             # so the lookup finds nobody rather than a wrong somebody. The bridge's live Node
             # mappings are its own and are resolved there before it asks here; the headless
             # runner and the admission ask with the raw JID and land here.

@@ -29,7 +29,8 @@ PROFILE_SWITCH = "profile switch"
 BACKUP = "backup"
 ENGINE_SWITCH = "engine switch"
 # An update started from the web stops this process: claimed before the updater is spawned
-# and never given back once it is, so nothing that touches the containers starts meanwhile.
+# and given back only when the updater ends without stopping it (it refused the new version),
+# so nothing that touches the containers starts meanwhile.
 UPDATE = "update"
 
 _lock = threading.Lock()

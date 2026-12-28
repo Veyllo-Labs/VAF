@@ -251,6 +251,37 @@ def test_a_started_update_keeps_every_container_job_out(client, appliable):
     assert container_jobs.claim(container_jobs.BACKUP) == container_jobs.UPDATE
 
 
+@pytest.mark.parametrize("ask", ["update", "repair", "apply"])
+def test_an_update_that_ended_before_the_stop_frees_the_lane(client, appliable, monkeypatch, ask):
+    """The updater refused the new version (a Python it does not support, local changes) and this
+    server goes on running: the next update, repair or backup must be possible without a restart.
+    MUTATION: drop `_settle_refused_update()` from the route asked here - red."""
+    from vaf.core import container_jobs
+    started = client.post("/api/system/update/apply").json()["started_at"]
+    result = {"outcome": "failed", "from_version": "1", "target_version": "2",
+              "finished_at": sr._now(), "error": "needs Python >=3.12"}
+
+    # An older run's refusal, and an outcome that belongs to a restart, free nothing.
+    for other in ({**result, "finished_at": "2020-01-01T00:00:00+00:00"},
+                  {**result, "outcome": "rolled_back"}, {**result, "finished_at": "?"}, None):
+        monkeypatch.setattr(sr, "read_update_result", lambda other=other: other)
+        client.get("/api/system/update")
+        assert sr._update_started_at == started
+        assert container_jobs.running() == container_jobs.UPDATE
+
+    monkeypatch.setattr(sr, "read_update_result", lambda: result)
+    if ask == "update":
+        assert client.get("/api/system/update").json()["last_result"] == result
+        assert container_jobs.running() is None and sr._update_started_at is None
+    elif ask == "repair":
+        monkeypatch.setattr(sr, "_start_job", lambda *a, **k: None)
+        assert client.post("/api/system/services/repair").status_code == 202
+        assert container_jobs.running() == container_jobs.REPAIR
+    else:
+        assert client.post("/api/system/update/apply").status_code == 200
+        assert len(appliable) == 2
+
+
 @pytest.mark.parametrize("failure", ["blocker", "spawn"])
 def test_a_refused_update_gives_the_containers_back(client, appliable, monkeypatch, failure):
     """MUTATION: keep the claim after a refusal - red: nothing could repair or back up until

@@ -164,7 +164,7 @@ vaf update           # Stop, fetch the latest release, reinstall, migrate, resta
 vaf update check     # Check whether a newer version is available
 ```
 
-`vaf update` only proceeds from a clean checkout, records a rollback point, and reverts automatically if any step fails. A one-line "update available" hint appears at startup (disable via `update_check_on_start` in `config.json`). Maintainers cutting releases: see [docs/setup/RELEASING.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/setup/RELEASING.md).
+`vaf update` only proceeds from a clean checkout and when the new version supports your Python, records a rollback point, and reverts automatically if any step fails. A one-line "update available" hint appears at startup (disable via `update_check_on_start` in `config.json`). Maintainers cutting releases: see [docs/setup/RELEASING.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/setup/RELEASING.md).
 
 ---
 

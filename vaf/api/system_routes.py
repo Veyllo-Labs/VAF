@@ -103,9 +103,9 @@ _backup_state: Dict[str, Any] = {
 
 # An update is spawned and never awaited, so nothing downstream would notice a
 # second one: two detached `vaf update` processes would fetch, stop and reset
-# the same checkout against each other. The marker is never cleared, because
-# there is no "after" to clear it in - this process is about to be stopped by
-# the update it just started.
+# the same checkout against each other. An update that goes ahead stops this
+# process, and the marker with it. One the updater refused before it stopped
+# anything leaves this process running: `_settle_refused_update` clears it then.
 _update_lock = threading.Lock()
 _update_started_at: Optional[str] = None
 
@@ -114,8 +114,33 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _settle_refused_update() -> None:
+    """Free the update lane when the updater started from here ended without stopping VAF.
+
+    `failed` is the outcome of a run that changed nothing (a Python the new version does not
+    support, local changes in the checkout). Without this the server would refuse every later
+    update, repair and backup until its next restart.
+    """
+    global _update_started_at
+    result = read_update_result()
+    if not result or result["outcome"] != "failed":
+        return
+    with _update_lock:
+        if _update_started_at is None:
+            return
+        try:
+            of_this_run = (datetime.fromisoformat(result["finished_at"])
+                           >= datetime.fromisoformat(_update_started_at))
+        except (TypeError, ValueError):
+            return
+        if of_this_run:
+            _update_started_at = None
+            container_jobs.release(container_jobs.UPDATE)
+
+
 def _claim_or_409(kind: str) -> None:
     """Claim the container job slot for ``kind``, or answer 409 naming what runs."""
+    _settle_refused_update()
     other = container_jobs.claim(kind)
     if other is not None:
         raise HTTPException(status_code=409, detail=container_jobs.busy_message(kind, other))
@@ -412,6 +437,7 @@ def repair_progress(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any
 def update_state(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
     """What is installed, what the last check found, and whether this install
     can update itself. Reads disk only - the network is the button's job."""
+    _settle_refused_update()    # the waiting dialog asks here until the run has ended
     can_apply, reason = describe_update_ability()
     return {
         "current": __version__,
@@ -449,6 +475,7 @@ def update_apply(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
     """
     global _update_started_at
 
+    _settle_refused_update()
     can_apply, reason = describe_update_ability()
     if not can_apply:
         raise HTTPException(status_code=409, detail=reason)

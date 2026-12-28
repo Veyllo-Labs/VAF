@@ -89,6 +89,8 @@ def patched(monkeypatch, tmp_path):
     monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
         "tag": "v9.9.9", "version": "9.9.9", "html_url": "u", "body": "", "prerelease": False
     }, None))
+    # What a dry run and a ZIP install ask GitHub for; "" is "could not be read".
+    monkeypatch.setattr(uc, "released_pyproject", lambda tag: "")
     return types.SimpleNamespace(git=fg, events=events, state=state, breadcrumb=bc, result=rp)
 
 
@@ -228,8 +230,9 @@ def test_a_real_update_restores_the_churn_before_the_checkout(patched):
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     calls = patched.git.calls
     restore = calls.index(["checkout", "--", "web/package-lock.json"])
-    first_fetch = next(i for i, c in enumerate(calls) if c[0] == "fetch")
-    assert restore < first_fetch < calls.index(["checkout", "v9.9.9"])
+    # The fetch of the update itself; the one before it only looks at the target version.
+    fetch = calls.index(["fetch", "origin", "--tags", "--force"])
+    assert restore < fetch < calls.index(["checkout", "v9.9.9"])
     assert _result(patched)["outcome"] == "succeeded"
 
 

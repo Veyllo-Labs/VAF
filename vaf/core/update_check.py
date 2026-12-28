@@ -34,10 +34,12 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import requests
 
@@ -51,6 +53,7 @@ REPO_URL = f"https://github.com/{GITHUB_REPO}.git"
 # build (e.g. 0.1.0aN, published as a GitHub prerelease) is visible to the updater. Eligibility is
 # then decided in code (eligible_prereleases) rather than by the endpoint.
 RELEASES_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases"
+CONTENTS_URL = f"https://api.github.com/repos/{GITHUB_REPO}/contents"
 
 CACHE_TTL_SECONDS = 86400
 
@@ -169,8 +172,6 @@ def version_on_disk() -> str:
     """The version in the program's files now, read without importing anything: another one than
     `__version__` once an update replaced the files under a running process. "" when it cannot be
     read."""
-    import re
-
     import vaf
     try:
         text = (Path(vaf.__file__).parent / "version.py").read_text(encoding="utf-8")
@@ -188,6 +189,76 @@ def compare_versions(current: str, latest: str) -> int:
     except Exception:
         c, lt = current, latest
     return (c > lt) - (c < lt)
+
+
+# ── does the new version run on this Python? ──────────────────────────────────
+
+def released_pyproject(tag: str) -> str:
+    """The pyproject.toml of a published release, asked of GitHub. "" when it cannot be read.
+
+    For the runs that may not fetch into the checkout: a dry run, and a ZIP install, which has
+    no repository yet. An update of a git checkout reads the file from what git fetched.
+    """
+    try:
+        resp = requests.get(f"{CONTENTS_URL}/pyproject.toml", timeout=5, params={"ref": tag},
+                            headers={"Accept": "application/vnd.github.raw+json"})
+        return resp.text if resp.status_code == 200 else ""
+    except requests.RequestException:
+        return ""
+
+
+def required_python(pyproject: str) -> str:
+    """`requires-python` of the [project] table, or "".
+
+    Read as text: tomllib exists only from Python 3.11 on, and 3.10 is the next version a
+    release will stop supporting, so it has to be able to ask.
+    """
+    table = re.search(r"^\[project\][^\n]*\n(.*?)(?=^\[|\Z)", pyproject or "",
+                      re.MULTILINE | re.DOTALL)
+    found = table and re.search(r"""^requires-python\s*=\s*(["'])([^"'\n]+)\1""", table.group(1),
+                                re.MULTILINE)
+    return found.group(2).strip() if found else ""
+
+
+def unsupported_python_range(pyproject: str) -> str:
+    """The Python range the version with this pyproject.toml needs when the running Python is
+    outside it, else "". An unreadable or missing range is "" too: it never blocks an update.
+
+    The running Python is the installation's own: the updater installs with `sys.executable`,
+    and pip compares the same three numbers.
+    """
+    needed = required_python(pyproject)
+    try:
+        from packaging.specifiers import SpecifierSet
+        running = ".".join(str(n) for n in sys.version_info[:3])
+        return "" if not needed or SpecifierSet(needed).contains(running, prereleases=True) \
+            else needed
+    except Exception:
+        return ""
+
+
+def replace_python_commands(tag: str, *, git_checkout: bool = True,
+                            restore: Sequence[str] = ()) -> List[str]:
+    """What a person types, in the VAF folder, to get release `tag` with a Python it supports.
+
+    The installer of the NEW version has to run, so its files come first. Each installer
+    replaces a venv outside ITS OWN range, and the installed version's range holds the Python
+    it runs on, or pip would not have installed it: running the installer that is already
+    there keeps the venv. `restore` are the files the updater itself changed; they would stop
+    the checkout.
+    """
+    windows = os.name == "nt"
+    if git_checkout:
+        get_files = [*(f"git checkout -- {path}" for path in restore),
+                     "git fetch origin --tags --force", f"git checkout {tag}"]
+    else:
+        get_files = ["git init", f"git remote add origin {REPO_URL}",
+                     f"git fetch --depth 1 --force origin tag {tag}", f"git reset --hard {tag}"]
+    if windows:
+        installer = r".\install.bat"
+    else:
+        installer = "./install.sh --server" if _server_mode() else "./install.sh"
+    return [r".\run_vaf.bat stop" if windows else "vaf stop", *get_files, installer]
 
 
 # ── the on-disk answer: what was found, and when ─────────────────────────────

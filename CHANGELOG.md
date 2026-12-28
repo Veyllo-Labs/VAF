@@ -298,6 +298,18 @@ For applications built on VAF's library:
 
 ### Changed
 
+- **`vaf update` checks your Python first.** When the new version does not support the Python your
+  VAF runs on, the update is refused before anything happens: VAF keeps running, and the message,
+  also in the web interface, names your Python, the versions that work and the commands to type.
+  Until now VAF was stopped, the update failed and went back without saying what to do.
+  `vaf update --dry-run` shows it too. This works for updates that start from this version on. If you
+  run 0.1.0a38 or older on Python 3.14, do this once in the VAF folder: `vaf stop`, then
+  `./install.sh` (it replaces the Python environment; `./install.sh --server` on a server), then
+  `vaf update`. On Windows: `.\run_vaf.bat stop`, `.\install.bat`, `.\run_vaf.bat update`.
+- After an update that the updater refused, the web interface lets you start another update, a repair
+  or a backup without restarting VAF.
+- Running `install.sh` again after getting newer files no longer leaves the web interface of the
+  version before in place. VAF builds it anew at the next start.
 - WhatsApp runs on Baileys 7. Your linked number stays linked: restart VAF and it reconnects.
   Contacts whose number WhatsApp hides behind an ID are recognized more reliably. Before the first
   start VAF keeps a copy of the login and deletes it once WhatsApp is connected. To return to an

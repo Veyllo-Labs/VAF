@@ -312,6 +312,21 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 >
 > From 0.1.0a14 on the updater restores such files itself.
 
+> **The update says that the new version needs another Python?** VAF was not stopped and nothing
+> was changed. Type the commands from the message one after the other in a terminal, in the VAF
+> folder. They run the new version's installer, which replaces the Python environment (`venv`);
+> your settings, chats and memory stay. Then start VAF again.
+>
+> **0.1.0a38 or older on Python 3.14** does not check this: the update fails with
+> "pip install -e . failed" and goes back to the old version. Run the installer you have once,
+> it replaces the Python environment, then update:
+>
+> ```bash
+> vaf stop           # Windows: .\run_vaf.bat stop
+> ./install.sh       # Windows: .\install.bat, server: ./install.sh --server
+> vaf update         # Windows: .\run_vaf.bat update
+> ```
+
 ---
 
 ## Alternative: install without git

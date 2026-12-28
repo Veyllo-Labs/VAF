@@ -122,6 +122,7 @@ def test_a_dry_run_through_the_real_git_leaves_the_churn(tmp_path, monkeypatch):
     monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
         "tag": "v9.9.9", "version": "9.9.9", "html_url": "", "body": "", "prerelease": False
     }, None))
+    monkeypatch.setattr(uc, "released_pyproject", lambda tag: "")
     monkeypatch.setattr(uc, "last_update_breadcrumb_path", lambda: tmp_path / "last_update.json")
     monkeypatch.setattr(uc, "update_result_path", lambda: tmp_path / "update_result.json")
 

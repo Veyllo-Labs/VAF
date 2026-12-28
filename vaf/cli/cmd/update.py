@@ -5,7 +5,8 @@
 VAF self-update.
 
 `vaf update` targets the latest published GitHub Release (a git tag `v<version>`)
-and updates the in-place git checkout: stop service -> fetch + checkout tag ->
+and updates the in-place git checkout: check that the new version supports this
+Python -> stop service -> fetch + checkout tag ->
 reinstall deps -> invalidate web build -> run migrations -> restart -> verify,
 with rollback to the previous commit on any failure. See docs/setup/RELEASING.md.
 
@@ -15,6 +16,7 @@ only swaps tracked source and rollback is another checkout.
 """
 import json
 import os
+import platform
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -353,6 +355,62 @@ def _rollback(root: Path, anchor: str, previous=None) -> bool:
     return True
 
 
+# ── does the new version run on this Python? ──────────────────────────────────
+
+def _target_pyproject(root: Path, target: str, *, fetch: bool) -> str:
+    """The target version's pyproject.toml, or "" when it cannot be read.
+
+    `fetch` is a real update of a git checkout: the tag comes from the same remote the update
+    checks out, into FETCH_HEAD, so no branch, tag or file of the checkout changes, and a
+    failure here is one the update itself would meet. Any other run asks GitHub.
+    """
+    if not fetch:
+        return update_check.released_pyproject(target)
+    code, _, _ = _git(root, "fetch", "--no-tags", "origin", f"refs/tags/{target}")
+    if code != 0:
+        return ""
+    code, text, _ = _git(root, "show", "FETCH_HEAD:pyproject.toml")
+    return text if code == 0 else ""
+
+
+def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, dry_run: bool,
+                               git_checkout: bool, churn_paths: "list[str]") -> None:
+    """End the run when the target version does not support this Python; a dry run only warns.
+
+    Asked before anything is stopped or changed: pip would refuse the new version after VAF
+    was stopped and its files were swapped, and the rollback would not say what to do.
+    """
+    needed = update_check.unsupported_python_range(
+        _target_pyproject(root, target, fetch=git_checkout and not dry_run))
+    if not needed:
+        return
+    reason = (f"VAF {target_version} needs Python {needed}, but this installation runs on "
+              f"Python {platform.python_version()}.")
+    unchanged = "Nothing was changed and VAF was not stopped."
+    how = "To update, type these commands one after the other in a terminal, in the VAF folder"
+    commands = update_check.replace_python_commands(target, git_checkout=git_checkout,
+                                                    restore=churn_paths)
+    if dry_run:
+        UI.warning(f"{reason} A real update would stop here and change nothing.")
+    else:
+        UI.error(f"{reason} {unchanged}")
+    UI.print(f"{how} ({root}):")
+    for command in commands:
+        UI.print(f"  {command}")
+    UI.print("The installer replaces the Python environment. Then start VAF again.")
+    if not git_checkout:
+        UI.print("This makes the folder a git checkout and resets VAF's own files in it to the "
+                 "release.")
+    if dry_run:
+        return
+    # The path comes last: the stored text has a length limit, and no command may be cut off.
+    typed = ", ".join(f"`{command}`" for command in commands)
+    update_check.write_update_result(
+        "failed", __version__, target_version,
+        error=f"{reason} {unchanged} {how}: {typed}. Then start VAF again. VAF folder: {root}")
+    raise typer.Exit(1)
+
+
 # ── apply ─────────────────────────────────────────────────────────────────────
 
 def _convert_to_git_checkout(root: Path, assume_yes: bool) -> bool:
@@ -508,6 +566,8 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             UI.print(f"Rollback anchor: {cur_sha[:12]} ({cur_branch}).")
         if tree_dirty:
             UI.warning("Your checkout has local changes to tracked files; a real update would abort until they are committed/stashed.")
+        _refuse_unsupported_python(root, target, target_version, dry_run=True,
+                                   git_checkout=not non_git, churn_paths=churn_paths)
         raise typer.Exit(0)
 
     if tree_dirty:
@@ -520,6 +580,9 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             error="The VAF checkout has local changes to tracked files; commit or stash them, "
                   "then run `vaf update` again.")
         raise typer.Exit(1)
+
+    _refuse_unsupported_python(root, target, target_version, dry_run=False,
+                               git_checkout=not non_git, churn_paths=churn_paths)
 
     if non_git:
         # The conversion prompt (with its own explanation) stands in for the normal confirm.

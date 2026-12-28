@@ -63,6 +63,38 @@ always, `false` = stable-only) or per command with `vaf update --pre` / `--stabl
 alpha, clients running `0.1.0aN` see and install newer `aN` releases automatically - without
 waiting for a stable `X.Y.Z`.
 
+### When the new version does not support the installed Python
+
+Before it stops VAF or changes anything, `vaf update` compares the Python of the installation
+(`venv`) with `requires-python` in the target version's `pyproject.toml`
+(`unsupported_python_range` in `vaf/core/update_check.py`). Outside that range it refuses: VAF
+goes on running, no file, branch or tag of the checkout changes, and the message names the
+Python it found, the range the new version needs and the commands to type. The same reason
+stands in `~/.vaf/update_result.json` (outcome `failed`), so the window in the Web UI shows it.
+`--tag` is checked the same way, and `--dry-run` shows it as a warning.
+
+The commands stop VAF, put the new version's files in place and run its installer:
+
+```bash
+vaf stop                              # Windows: .\run_vaf.bat stop
+git fetch origin --tags --force
+git checkout v<version>
+./install.sh                          # Windows: .\install.bat, server: ./install.sh --server
+```
+
+It has to be the new version's installer. An installer replaces a `venv` outside its own Python
+range, and the range of the version that is already installed holds the Python it runs on. The
+installer also drops the web interface built for the version before; settings, chats and memory
+stay. So a release that narrows `requires-python` has to narrow the range in `install.sh`,
+`install.ps1` and `scripts/setup_mac.sh` in the same change
+(`tests/test_installer_python_gate.py`).
+
+A git checkout reads the file from what git fetched; a dry run and a ZIP install, which may not
+fetch into the folder, ask GitHub. A range that is missing or cannot be read never blocks an
+update. The check belongs to the version that is installed when the update starts, so
+0.1.0a38 and older do not have it (see the
+[installation guide](INSTALLATION_GUIDE.md#everyday-commands)).
+
 ### Recovering or pinning a version
 
 - **Resume an interrupted update.** Each update writes a breadcrumb before it

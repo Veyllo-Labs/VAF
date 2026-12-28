@@ -817,7 +817,7 @@ The speech-to-text lane (the provider, or Whisper on the Full profile) returns t
 WhatsApp supports the same bidirectional voice flow as Telegram:
 
 1. **Incoming:** User sends voice message → Node bridge downloads via Baileys → Python transcribes through the speech client (provider first, Whisper on the Full profile) → Agent processes text
-2. **Outgoing:** Agent response → the speech client synthesizes → Sent as voice via Node bridge (`sendAudioAsVoice`)
+2. **Outgoing:** Agent response → the speech client synthesizes → Sent as a voice note via Node bridge (`ptt`, for an `.ogg`)
 3. **Proactive voice:** The agent can explicitly send voice via `send_whatsapp(voice_lang="de")` or `send_telegram(voice_lang="de")` when the user requests it (e.g. "send as voice via WhatsApp")
 
 Both directions wait in the speech queues under the account's scope, like Telegram. A voice note the STT queue turned away reaches the agent as the `<media:audio>` marker, as an untranscribable one always did, and the log says `busy`; a reply whose voice got no TTS slot goes out as text.

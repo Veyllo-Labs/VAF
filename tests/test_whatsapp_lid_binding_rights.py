@@ -331,6 +331,18 @@ def test_the_text_of_a_document_is_sent_whole(cfg, monkeypatch, tmp_path, length
     assert [c.get("req_id") for c in cmds] == [None] * (len(cmds) - 1) + ["r1"]
 
 
+def test_the_long_text_of_a_document_goes_where_a_text_goes(cfg, monkeypatch, tmp_path):
+    """MUTATION: the text to the number although its LID is known - red."""
+    cfg["whatsapp_config"]["lid_to_e164"] = {"111111111111111@lid": f"+{UNRELATED[0]}"}
+    path = tmp_path / "offer.pdf"
+    path.write_bytes(b"%PDF")
+    jid = f"{UNRELATED[0]}@s.whatsapp.net"
+    text, document = "word " * 300, ("admin", jid, "word " * 300, None, "r1", str(path))
+    cmds = _run_sender(monkeypatch, tmp_path, [("admin", jid, text), document])
+    assert [(c["cmd"], c["to"]) for c in cmds] == [
+        ("send", "111111111111111@lid"), ("send", "111111111111111@lid"), ("send_document", jid)]
+
+
 @pytest.mark.parametrize("kind", ["text", "voice"])
 def test_a_lid_is_used_for_exactly_its_number(cfg, monkeypatch, tmp_path, kind):
     cfg["whatsapp_config"]["lid_to_e164"] = {

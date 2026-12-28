@@ -687,7 +687,7 @@ When the agent sends a reply and the user had previously sent a voice message, t
 1. **TTS**: `_synthesize_voice_for_reply(text, lang)` calls `speech_client.synthesize(text, lang, want_format="ogg")`: the text-to-speech provider set in Settings first, the TTS container (`/synthesize`) only on the Full profile. The OGG (or WAV) bytes go to a temp file; the file size is logged on success, the reason on failure.
 2. **Queue**: The reply is put on `_outgoing_queue` as `(username, chat_jid, text, voice_path, None, None)` (no req_id for this path).
 3. **Sender**: `_sender_loop()` sends a JSON command to Node: `{ "cmd": "send_voice", "to": "<jid>", "path": "<absolute path>" }`.
-4. **Node**: Reads the file, calls `sendMessage(to, { audio: buf, mimetype: "audio/ogg; codecs=opus" }, { sendAudioAsVoice: true })`, and emits `send_result` with success/failure.
+4. **Node**: Reads the file, calls `sendMessage(to, { audio: buf, mimetype: "audio/ogg; codecs=opus", ptt: true })` (`ptt` marks a voice note and is set for an `.ogg` only; Baileys reads it from the message content, never from the send options), and emits `send_result` with success/failure.
 
 ### Outgoing Voice (Tool)
 
@@ -733,7 +733,7 @@ WhatsApp can address the same person by number today and by LID tomorrow. One fu
 Outgoing items are tuples: `(username, chat_jid, text, voice_path, req_id, document_path)`. The sender loop in `whatsapp_bridge.py`:
 
 - If `voice_path` is set: sends `{ "cmd": "send_voice", "to": chat_jid, "path": "<abs path>", "req_id": "<uuid>" }` to Node stdin.
-- Else if `document_path` is set: sends `{ "cmd": "send_document", "to": chat_jid, "path": "<path>", "caption": "<text>", "req_id": "..." }`. A text of more than 1024 characters is not cut: it goes out first as text (`send`, in chunks), and the document follows without a caption.
+- Else if `document_path` is set: sends `{ "cmd": "send_document", "to": chat_jid, "path": "<path>", "caption": "<text>", "req_id": "..." }`. A text of more than 1024 characters is not cut: it goes out first as text (`send`, in chunks), and the document follows without a caption. `req_id` and with it the confirmation belong to the document, as they belong to the last chunk of a long text.
 - Else: chunks text and sends one or more `{ "cmd": "send", "to": chat_jid, "text": "<chunk>" }`; only the last chunk includes `req_id` for delivery confirmation.
 
 Node responds with `{ "type": "send_result", "req_id": "...", "success": true|false, "error": "..." }`. Python delivers this to the waiting caller (e.g. the `send_whatsapp` tool) via a per-request queue.

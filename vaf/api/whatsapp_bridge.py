@@ -89,7 +89,7 @@ from vaf.core.whatsapp_auth import (
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
 from vaf.core import whatsapp_send
 from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
-from vaf.core.whatsapp_send import chunk_whatsapp_text
+from vaf.core.whatsapp_send import WHATSAPP_CAPTION_LIMIT, chunk_whatsapp_text
 
 logger = logging.getLogger("vaf.api.whatsapp_bridge")
 
@@ -1440,7 +1440,14 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                     from pathlib import Path
                     p = Path(document_path)
                     if p.is_file():
-                        cmd = {"cmd": "send_document", "to": chat_jid, "path": str(p.resolve()), "caption": (text or "")[:1024]}
+                        caption = text or ""
+                        if len(caption) > WHATSAPP_CAPTION_LIMIT:
+                            # Too long to stand under the file: sent whole, as text before it.
+                            text_jid = _preferred_lid_jid(username, chat_jid, "text")
+                            for chunk in chunk_whatsapp_text(caption):
+                                proc.stdin.write(json.dumps({"cmd": "send", "to": text_jid, "text": chunk}) + "\n")
+                            caption = ""
+                        cmd = {"cmd": "send_document", "to": chat_jid, "path": str(p.resolve()), "caption": caption}
                         if req_id:
                             cmd["req_id"] = req_id
                         proc.stdin.write(json.dumps(cmd) + "\n")

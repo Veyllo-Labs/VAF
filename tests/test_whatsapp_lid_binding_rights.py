@@ -316,6 +316,21 @@ def test_voice_sends_keep_their_number_whatever_a_map_entry_ends_with(cfg, monke
     assert [(c["cmd"], c["to"]) for c in cmds] == [("send_voice", f"{n}@s.whatsapp.net") for n in UNRELATED]
 
 
+@pytest.mark.parametrize("length, commands", [(0, ["send_document"]), (1024, ["send_document"]),
+                                              (1025, ["send", "send_document"]), (4500, ["send", "send", "send_document"])])
+def test_the_text_of_a_document_is_sent_whole(cfg, monkeypatch, tmp_path, length, commands):
+    """Under the file while WhatsApp shows it there, before it otherwise; the answer is the
+    document's. MUTATION: the caption cut at the limit - red."""
+    path = tmp_path / "offer.pdf"
+    path.write_bytes(b"%PDF")
+    text = ("word " * 1000)[:length]
+    cmds = _run_sender(monkeypatch, tmp_path, [("admin", f"{UNRELATED[0]}@s.whatsapp.net", text, None, "r1", str(path))])
+    assert [c["cmd"] for c in cmds] == commands
+    sent = " ".join([c["text"] for c in cmds[:-1]] + [cmds[-1]["caption"]])
+    assert sent.split() == text.split()
+    assert [c.get("req_id") for c in cmds] == [None] * (len(cmds) - 1) + ["r1"]
+
+
 @pytest.mark.parametrize("kind", ["text", "voice"])
 def test_a_lid_is_used_for_exactly_its_number(cfg, monkeypatch, tmp_path, kind):
     cfg["whatsapp_config"]["lid_to_e164"] = {

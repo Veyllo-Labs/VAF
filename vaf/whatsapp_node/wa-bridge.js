@@ -974,8 +974,10 @@ async function main() {
           const p = obj.path;
           const buf = fs.readFileSync(p);
           try { fs.unlinkSync(p); } catch (_) {}
-          const mimetype = p.toLowerCase().endsWith(".ogg") ? "audio/ogg; codecs=opus" : "audio/mpeg";
-          const sendPromise = currentSock.sendMessage(obj.to, { audio: buf, mimetype }, { sendAudioAsVoice: true });
+          // Only Opus in Ogg plays as a voice note; anything else goes out as an audio file.
+          const ptt = p.toLowerCase().endsWith(".ogg");
+          const mimetype = ptt ? "audio/ogg; codecs=opus" : "audio/mpeg";
+          const sendPromise = currentSock.sendMessage(obj.to, { audio: buf, mimetype, ptt });
           // The id is remembered whenever the send lands, even after the caller's timeout gave up on it.
           sendPromise.then((res) => rememberSentId(res?.key?.id)).catch(() => {});
           const timeoutMs = 12000;
@@ -1008,9 +1010,10 @@ async function main() {
           const ext = path.extname(obj.path).toLowerCase();
           const mimeMap = { ".pdf": "application/pdf", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".txt": "text/plain", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png" };
           const mimetype = mimeMap[ext] || "application/octet-stream";
-          const opts = obj.caption ? { caption: String(obj.caption) } : {};
+          // Baileys reads a caption from the content only; as a send option it is dropped without a word.
+          const caption = obj.caption ? { caption: String(obj.caption) } : {};
           if (obj.caption) rememberSentToJid(obj.to, String(obj.caption)); else rememberSentVoiceToJid(obj.to);
-          const sendPromise = currentSock.sendMessage(obj.to, { document: buf, mimetype, fileName: obj.fileName || base }, opts);
+          const sendPromise = currentSock.sendMessage(obj.to, { document: buf, mimetype, fileName: obj.fileName || base, ...caption });
           // The id is remembered whenever the send lands, even after the caller's timeout gave up on it.
           sendPromise.then((res) => rememberSentId(res?.key?.id)).catch(() => {});
           const timeoutMs = 30000;

@@ -733,7 +733,7 @@ WhatsApp can address the same person by number today and by LID tomorrow. One fu
 Outgoing items are tuples: `(username, chat_jid, text, voice_path, req_id, document_path)`. The sender loop in `whatsapp_bridge.py`:
 
 - If `voice_path` is set: sends `{ "cmd": "send_voice", "to": chat_jid, "path": "<abs path>", "req_id": "<uuid>" }` to Node stdin.
-- Else if `document_path` is set: sends `{ "cmd": "send_document", "to": chat_jid, "path": "<path>", "caption": "<text>", "req_id": "..." }`.
+- Else if `document_path` is set: sends `{ "cmd": "send_document", "to": chat_jid, "path": "<path>", "caption": "<text>", "req_id": "..." }`. A text of more than 1024 characters is not cut: it goes out first as text (`send`, in chunks), and the document follows without a caption.
 - Else: chunks text and sends one or more `{ "cmd": "send", "to": chat_jid, "text": "<chunk>" }`; only the last chunk includes `req_id` for delivery confirmation.
 
 Node responds with `{ "type": "send_result", "req_id": "...", "success": true|false, "error": "..." }`. Python delivers this to the waiting caller (e.g. the `send_whatsapp` tool) via a per-request queue.
@@ -745,7 +745,7 @@ Every sender goes through one entry, `vaf.core.whatsapp_send.send_with_confirmat
 | Python outbound tuple | Node command | Description |
 |------------------------|--------------|-------------|
 | (username, chat_jid, text, None, req_id, None) | `send` | Text message; req_id on last chunk only |
-| (username, chat_jid, text, voice_path, req_id, None) | `send_voice` | Voice message; Node reads file, sends with sendAudioAsVoice |
+| (username, chat_jid, text, voice_path, req_id, None) | `send_voice` | Voice message; Node reads file, sends an `.ogg` as a voice note (`ptt: true`), anything else as an audio file |
 | (username, chat_jid, caption, None, req_id, document_path) | `send_document` | Document with optional caption |
 | (getChats from API) | `getChats` | Node responds with `type: "chats", chats: [...]` |
 | (get_avatar from the dashboard) | `getAvatar` (`jid`, `req_id`) | Baileys `profilePictureUrl(jid, "preview")`, downloaded by the Node; answers `type: "avatar"` with `found` and, when found, `mime` + `b64`. A hidden picture (privacy setting, 401/404) is `found: false`, not an error. Python caches the bytes and the "none" answer for 24 h under `users/<username>/whatsapp_avatars/` and runs one query at a time. `GET /api/whatsapp/avatar` serves a picture only as a raster type from `vaf/core/safe_media.py` (canonical type, `nosniff`); anything else, SVG or a joined type, is a 404 |
@@ -895,7 +895,7 @@ Best practice: if the bot does not reply, check that you see `[Python] got type=
 2. **Synthesis logs:** Look for `WhatsApp TTS: synthesizing lang=<lang> text_len=<n> url=<url>` to confirm the TTS request was sent. On failure: `WhatsApp TTS failed: <status> - <body>` (HTTP error), `WhatsApp TTS: empty response body` (no audio returned), or `WhatsApp TTS: unknown audio format (magic: ...)` (unexpected format).
 3. **Success:** `WhatsApp TTS: wrote <bytes> bytes to <path>` confirms the OGG file was created.
 4. **Node send:** The sender passes an absolute path to the OGG file to Node. Node must run on the same machine and be able to read that path. Check Node stderr for `Voice file not found: <path>` or `Voice send failed: <error>`.
-5. **Mimetype:** Outgoing voice uses `audio/ogg; codecs=opus` for correct playback on recipients' devices. If the TTS service returns WAV instead of OGG, the file is saved with `.wav` extension and sent with `audio/mpeg` mimetype (may not play as voice note).
+5. **Mimetype:** Outgoing voice uses `audio/ogg; codecs=opus` for correct playback on recipients' devices. If the TTS service returns WAV instead of OGG, the file is saved with `.wav` extension and sent with `audio/mpeg` mimetype, as an audio file and not as a voice note.
 
 ### send_whatsapp Reports Success but No Message on Phone
 

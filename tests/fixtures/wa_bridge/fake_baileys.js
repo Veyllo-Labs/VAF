@@ -8,7 +8,8 @@
 // With "real" (the path of the installed package's index.js) the key files, their cache and the
 // Signal repository are the real package's; only the socket is still this one. With "buffer" (the
 // same path) the history sync is read and the events are sent by the real package's code.
-// With "socket" (the same path again) the socket is the real one too, connected to a server on
+// With "built" (the same path) a sent message is built by the real package, and only its upload is
+// not one. With "socket" (the same path again) the socket is the real one too, connected to a server on
 // this machine that answers its first frame with an empty handshake.
 //
 // It delivers no field the real 7.3.1 does not: FIELDS holds what its code puts into each event
@@ -25,6 +26,7 @@ const scenario = JSON.parse(fs.readFileSync(path.join(here, "scenario.json"), "u
 const real = scenario.real ? await import(pathToFileURL(scenario.real)) : null;
 const buffer = scenario.buffer ? await import(pathToFileURL(scenario.buffer)) : null;
 const socket = scenario.socket ? await import(pathToFileURL(scenario.socket)) : null;
+const built = scenario.built ? await import(pathToFileURL(scenario.built)) : null;
 const report = (what) => fs.writeSync(1, JSON.stringify({ type: "fake", ...what }) + "\n");
 
 // One JSON file per key, as the real one names them.
@@ -191,8 +193,14 @@ export function makeWASocket(config) {
     user: scenario.user,
     authState: config.auth,
     signalRepository: real ? repositoryOf(config.auth, config.logger) : { lidMapping: { getPNForLID: async (jid) => lidStore[userOf(jid)] ?? null } },
+    // The message is what the content alone makes, as in lib/Socket/messages-send.js: a send option
+    // the library does not read changes nothing here either.
     sendMessage: async (jid, content) => {
-      report({ sent: jid, text: content.text });
+      if (!built) report({ sent: jid, text: content.text });
+      else {
+        const upload = async () => ({ mediaUrl: "https://example.com/file", directPath: "/file" });
+        report({ sent: jid, message: await built.generateWAMessageContent(content, { upload, logger: quiet }) });
+      }
       return { key: { id: "3EB0FAKE" } };
     },
   };

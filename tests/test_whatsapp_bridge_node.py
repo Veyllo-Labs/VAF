@@ -688,6 +688,26 @@ def test_the_real_socket_reads_the_first_answer(node, tmp_path, real_package):
     assert "closed without a status code" not in "".join(log)
 
 
+@pytest.mark.parametrize("name, command, kind, expected", [
+    ("offer.pdf", {"cmd": "send_document", "caption": "Here is the offer"}, "documentMessage",
+     {"caption": "Here is the offer", "fileName": "offer.pdf"}),
+    ("offer.pdf", {"cmd": "send_document", "caption": ""}, "documentMessage", {"caption": None}),
+    ("reply.ogg", {"cmd": "send_voice"}, "audioMessage", {"ptt": True, "mimetype": "audio/ogg; codecs=opus"}),
+    ("reply.wav", {"cmd": "send_voice"}, "audioMessage", {"ptt": None, "mimetype": "audio/mpeg"}),
+])
+def test_what_goes_with_a_file_is_in_the_message(node, tmp_path, real_package, name, command, kind, expected):
+    """The message the real package builds. MUTATION: `caption` or the voice mark as a send
+    option - neither is in the message, red; the voice mark on every audio file - red."""
+    path = tmp_path / name
+    path.write_bytes(b"OggS" + bytes(60))
+    lines = _run(node, tmp_path, [{"emit": "connection.update", "data": {"connection": "open"}}], built=real_package,
+                 ask=[({"to": NUMBER_JID, "path": str(path), "req_id": "r1", **command}, "send_result")])
+    assert _of(lines, "send_result")[0]["success"], lines
+    [message] = [line["message"][kind] for line in lines if "sent" in line]
+    # An empty field is left out, "" or false, depending on the library's version.
+    assert {key: message.get(key) or None for key in expected} == expected
+
+
 def test_the_stand_in_offers_what_the_real_package_offers(node, real_package):
     """The names the bridge imports exist in the installed package. MUTATION: import a name
     7.x does not have - red."""

@@ -286,6 +286,8 @@ def send_with_confirmation(
     )
 
 WHATSAPP_CHUNK_LIMIT = 4000
+#: The most characters WhatsApp shows under a file.
+WHATSAPP_CAPTION_LIMIT = 1024
 
 
 def chunk_whatsapp_text(text: str, max_chars: int = WHATSAPP_CHUNK_LIMIT) -> List[str]:

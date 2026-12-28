@@ -1092,9 +1092,7 @@ For applications built on VAF's library:
   your own editor and terminal are not affected. `vaf.is_vaf_state` answers for the folder too,
   so a tool of your own that asks it needs no change.
 - For developers of the web interface: its development server (`npm run dev` in `web/`) now listens
-  on 127.0.0.1 only. It listened on every address, and VAF takes what it passes on for this
-  machine's own, so while it ran, any device that could reach it read VAF's accounts and settings
-  without signing in. An installation that only runs VAF never starts it. The agent is told not to
+  on 127.0.0.1 only. An installation that only runs VAF never starts it. The agent is told not to
   start a server of that kind for the whole network either.
 - A letter you were typing when a confirmation opened in the terminal app could answer it. A key
   now counts only once the question has been on the screen for about a second without one; until
@@ -1166,10 +1164,7 @@ For applications built on VAF's library:
   semver 6.3.2 and 7.8.6 (a denial of service through crafted patterns and version ranges).
   `vaf update` installs the web packages and rebuilds the interface at the next start; the
   bridge installs its new packages by itself at its next start. Nothing changes in what you
-  see or in how WhatsApp behaves. The code editor and the PDF export each ship their own
-  older copies of DOMPurify (3.4.8 and 3.3.1), and the PDF export ships jsPDF 4.0.0, none of
-  which a VAF package update touches. Reading the code shows that none of their published
-  advisories can be triggered by how VAF uses them.
+  see or in how WhatsApp behaves.
 - **The web build uses postcss-selector-parser 6.1.6, and the WhatsApp bridge no longer contains
   axios.** postcss-selector-parser up to 6.1.5 needs a long time for a crafted stylesheet
   selector; VAF parses only its own stylesheets with it, while it builds the interface. The new

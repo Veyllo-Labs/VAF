@@ -80,7 +80,7 @@ vaf stop                              # Windows: .\run_vaf.bat stop
 git fetch origin --tags --force
 git checkout v<version>
 ./install.sh                          # Windows: .\install.bat, server: ./install.sh --server
-vaf tray                              # Windows: .\run_vaf.bat, server: vaf start
+vaf tray                              # Windows: .\run_vaf.bat; server or no screen: vaf start
 ```
 
 Where `git` is not on `PATH` (the portable one of the Windows installer), the commands name its

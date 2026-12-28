@@ -31,6 +31,39 @@ export interface ChangelogEntry {
 // the full technical record lives in /CHANGELOG.md.
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.1.0a39',
+    date: '2026-12-29',
+    sections: [
+      {
+        kind: 'new',
+        items: [
+          'VAF can carry a web interface you built yourself: vaf server ui set <folder> serves it behind VAF\'s sign-in. The guide is docs/BUILD_YOUR_OWN_UI.md.',
+          'vaf run opens the chats of the VAF that is already running. You can stop a reply there, and a reply goes on after you quit.',
+          'vaf tray opens the window of a VAF that is already running without one.',
+        ],
+      },
+      {
+        kind: 'improved',
+        items: [
+          'VAF needs about 230 MB less memory: no separate Node.js server runs for the web interface. Its address is now http://localhost:8001 (with HTTPS on: http://localhost:8005); port 3000 is gone.',
+          'WhatsApp runs on a new version of its library and needs Node.js 20 or newer. Your number stays linked.',
+          'What the agent says before it uses a tool is shown in full before the tool starts.',
+          'vaf update checks first whether the new version supports your Python, and says what to type if it does not.',
+        ],
+      },
+      {
+        kind: 'fixed',
+        items: [
+          'Typing in a long conversation is instant again.',
+          'Text sent with a document on WhatsApp arrives under the file, and voice replies arrive as voice messages.',
+          'Automatic read-aloud works in the web interface.',
+          'The coder survives a dropped connection to the model provider and goes on.',
+          'On Windows, stored data and changed automations are no longer lost when two parts of VAF use the same file.',
+        ],
+      },
+    ],
+  },
+  {
     version: '0.1.0a38',
     date: '2026-12-03',
     sections: [

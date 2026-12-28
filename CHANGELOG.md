@@ -11,6 +11,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+## [0.1.0a39] - 2026-12-29
+
 **Milestone: the framework and its web interface are separate parts.** VAF's web interface is now a
 folder of plain files that reaches the agent only through VAF's HTTP API and one WebSocket. In the
 code the web server and the desktop window are a package of their own, `vaf.harness`, which the

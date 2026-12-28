@@ -573,8 +573,9 @@ For applications built on VAF's library:
   Before, only the error came back, and the agent could tell you that nothing had been built.
 - A refused certificate, a wrong address, a proxy that blocks the request and a provider that stays
   silent for five minutes are named as what they are. The coder does not try those again.
-- `pip install "vaf[server]"` now brings the packages the accounts need (`sqlalchemy`, `asyncpg`,
-  `pgvector`). Without them VAF started and showed its interface, and signing in could not work.
+- `pip install "vaf[server]"` now brings the packages the accounts and the memory need (`sqlalchemy`,
+  `asyncpg`, `pgvector`, `numpy`). Without them VAF started and showed its interface, but signing in
+  could not work or the Memory page stayed empty.
   Install it again with `pip install -U --pre "vaf[server]"`. Signing in also needs a database, which a
   pip install does not bring: docs/EMBEDDING.md, "Install", has the two ways to get one.
 - A chat that cannot be opened is reported at once. The web interface says why, where it showed an

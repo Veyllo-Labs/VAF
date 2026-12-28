@@ -343,9 +343,9 @@ def test_all_extra_references_every_other_extra():
 
 # Runs in a child whose importer refuses every installed package that `pip install "vaf[server]"`
 # would not have brought, worked out from the installed packages' own metadata, so a
-# distribution's requirements count too (pgvector's numpy) and no list here can go stale.
+# distribution's requirements count too and no list here can go stale.
 _SERVER_EXTRA_ONLY = """\
-import importlib.util, re, sys, tomllib
+import builtins, importlib.util, re, sys, tomllib
 from importlib import metadata
 from packaging.requirements import Requirement
 from pathlib import Path
@@ -390,6 +390,25 @@ class _Blocker:
         return None
 
 sys.meta_path.insert(0, _Blocker())
+
+# A package VAF's own code imports has to be named by VAF. One that is only there because another
+# package asks for it goes the day that package stops asking, and nothing here would notice.
+named = {_norm(Requirement(line).name) for line in
+         project["dependencies"] + project["optional-dependencies"]["server"]}
+_WITH_ANOTHER = {"vaf", "pip", "setuptools", "pkg_resources",
+                 "starlette"}  # what fastapi is built on: its own classes are starlette's
+unnamed = {top for top, owners in metadata.packages_distributions().items()
+           if top not in _WITH_ANOTHER
+           and not any(_norm(owner) in named for owner in owners)}
+_plain_import = builtins.__import__
+
+def _import(name, globals=None, locals=None, fromlist=(), level=0):
+    top = name.split(".")[0]
+    if level == 0 and top in unnamed and str((globals or {}).get("__name__")).split(".")[0] == "vaf":
+        raise ModuleNotFoundError("No module named %r (VAF imports it and does not name it)" % name, name=name)
+    return _plain_import(name, globals, locals, fromlist, level)
+
+builtins.__import__ = _import
 """
 
 
@@ -398,7 +417,8 @@ def test_the_server_extra_mounts_every_route_group(tmp_path):
     """`pip install "vaf[server]"` promises VAF's web interface, so with only what that extra
     brings every route group mounts, the sign-in's among them, and the driver the account store
     is reached with can be loaded. A server that starts without them shows a sign-in page nobody
-    can get past. MUTATION: take sqlalchemy, asyncpg or pgvector out of the `server` extra - red."""
+    can get past. MUTATION: take sqlalchemy, asyncpg, pgvector or numpy out of the `server`
+    extra - red, numpy also while the installed pgvector still brings it along."""
     code = (
         "import os\n"
         f"os.chdir({str(tmp_path)!r})\n"

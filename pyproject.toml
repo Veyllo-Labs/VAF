@@ -106,6 +106,9 @@ server = [
     "sqlalchemy[asyncio]>=2.0.0",
     "asyncpg>=0.29.0",
     "pgvector>=0.2.0",
+    # The memory's routes import it themselves (vaf/memory/embeddings.py); pgvector brings it
+    # only up to 0.4.
+    "numpy>=1.24.0",
 ]
 discord = ["discord.py>=2.3.2"]
 telegram = ["python-telegram-bot>=21.0"]

@@ -103,6 +103,7 @@ Source: `pyproject.toml` `[project.optional-dependencies]` and `requirements.txt
 | sqlalchemy[asyncio] | >=2.0.0 | MIT |
 | asyncpg | >=0.29.0 | Apache-2.0 |
 | pgvector | >=0.2.0 | MIT |
+| numpy | >=1.24.0 | BSD-3-Clause (AND 0BSD, MIT, Zlib, CC0-1.0 for bundled components) |
 
 ### mail (mail client engine, see docs/integrations/EMAIL_CLIENT.md)
 | Package | Min version | License |

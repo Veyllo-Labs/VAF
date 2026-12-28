@@ -201,11 +201,12 @@ def _message_stored(bridge, text, answer):
     store.save(chat)
 
 
-def test_over_the_real_handler(real):
+def test_over_the_real_handler(real, monkeypatch):
     """The service stops and starts again on another port: the same chat, the same token, no
     word about the chat, and a message goes through. MUTATION: end the reader at the first close;
     ask for a new chat instead of the one on screen - red."""
     from vaf.core.task_queue import TaskQueue
+    monkeypatch.setattr(sb, "SAY_LOST_S", 0.0)      # ten seconds, as long as the wait below
     token = real.mint()
     with real.serve() as first:
         bridge, events = real.terminal(token)

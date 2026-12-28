@@ -1173,7 +1173,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
 
                         {/* ── the update overlay: the server is away on purpose ── */}
                         {overlayActive && (
-                            <div className="absolute inset-0 z-20 bg-white/95 backdrop-blur-sm flex flex-col items-center justify-center gap-3 p-8 text-center">
+                            <div className="absolute inset-0 z-20 bg-white/95 backdrop-blur-sm flex flex-col items-center gap-3 p-8 text-center overflow-y-auto before:content-[''] before:mt-auto after:content-[''] after:mb-auto">
                                 {phase.kind === 'applying' && (
                                     <>
                                         <Loader2 size={28} className="animate-spin text-gray-400" />

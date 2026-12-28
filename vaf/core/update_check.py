@@ -260,7 +260,7 @@ def _typed_git() -> str:
 
 
 def replace_python_commands(tag: str, *, git_checkout: bool = True,
-                            restore: Sequence[str] = ()) -> List[str]:
+                            restore: Sequence[str] = (), window: bool = True) -> List[str]:
     """What a person types, in the VAF folder, to get release `tag` with a Python it supports:
     from stopping VAF to starting it again.
 
@@ -268,7 +268,8 @@ def replace_python_commands(tag: str, *, git_checkout: bool = True,
     replaces a venv outside ITS OWN range, and the installed version's range holds the Python
     it runs on, or pip would not have installed it: running the installer that is already
     there keeps the venv. `restore` are the files the updater itself changed; they would stop
-    the checkout.
+    the checkout. `window` False starts VAF without its window: where there is no screen, a
+    start with one ends at once.
     """
     if git_checkout:
         get_files = [*([f"checkout -- {' '.join(restore)}"] if restore else []),
@@ -280,10 +281,11 @@ def replace_python_commands(tag: str, *, git_checkout: bool = True,
     closing = '"' if '"' in git else ""
     get_files = [f"{git} {step}{closing}" for step in get_files]
     if os.name == "nt":     # run_vaf.bat without a command starts the desktop app
-        return [r".\run_vaf.bat stop", *get_files, r".\install.bat", r".\run_vaf.bat"]
+        return [r".\run_vaf.bat stop", *get_files, r".\install.bat",
+                r".\run_vaf.bat" if window else r".\run_vaf.bat start"]
     if _server_mode():
         return ["vaf stop", *get_files, "./install.sh --server", "vaf start"]
-    return ["vaf stop", *get_files, "./install.sh", "vaf tray"]
+    return ["vaf stop", *get_files, "./install.sh", "vaf tray" if window else "vaf start"]
 
 
 # ── the on-disk answer: what was found, and when ─────────────────────────────

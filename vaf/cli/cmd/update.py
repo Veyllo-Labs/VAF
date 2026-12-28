@@ -389,7 +389,8 @@ def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, 
     unchanged = "Nothing was changed and VAF was not stopped."
     how = "To update, type these commands one after the other in a terminal, in the VAF folder"
     commands = update_check.replace_python_commands(target, git_checkout=git_checkout,
-                                                    restore=churn_paths)
+                                                    restore=churn_paths,
+                                                    window=service.next_start_has_a_window())
     if dry_run:
         UI.warning(f"{reason} A real update would refuse before the first step and change nothing.")
     else:

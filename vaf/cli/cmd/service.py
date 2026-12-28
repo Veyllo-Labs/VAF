@@ -242,6 +242,13 @@ def _relaunch_mode(previous: Optional[Instance]) -> str:
     return instance.MODE_TRAY
 
 
+def next_start_has_a_window() -> bool:
+    """Whether the command a person is told to start VAF with next may open the window: as the
+    running VAF was started, and with nothing running wherever there is a screen."""
+    running = instance.find_running() or Instance(pid=0, mode=instance.MODE_TRAY)
+    return _relaunch_mode(running) == instance.MODE_TRAY
+
+
 def relaunch(previous: Optional[Instance]) -> Optional[int]:
     """Start VAF again the way `previous` ran: its mode, interpreter and working
     directory. Returns the new pid.

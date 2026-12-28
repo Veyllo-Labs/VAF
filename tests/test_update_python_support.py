@@ -19,7 +19,10 @@ import typer
 
 import vaf.cli.cmd.update as upd
 import vaf.core.update_check as uc
+from vaf.cli.cmd import service
+from vaf.harness import display_platform
 
+_next_start_has_a_window = service.next_start_has_a_window
 ROOT = Path(__file__).resolve().parents[1]
 _Version = namedtuple("version_info", "major minor micro releaselevel serial")
 
@@ -110,6 +113,12 @@ def git_on_path(monkeypatch):
     monkeypatch.setattr(uc, "Platform", types.SimpleNamespace(which=lambda name: "/bin/" + name))
 
 
+@pytest.fixture(autouse=True)
+def a_start_with_a_window(monkeypatch):
+    """Not the running VAF or the screen of the machine the tests run on."""
+    monkeypatch.setattr(service, "next_start_has_a_window", lambda: True)
+
+
 @pytest.mark.parametrize("os_name, server, first, installer, start", [
     ("posix", False, "vaf stop", "./install.sh", "vaf tray"),
     ("posix", True, "vaf stop", "./install.sh --server", "vaf start"),
@@ -127,6 +136,31 @@ def test_the_commands_put_the_new_installer_in_place_and_run_it(monkeypatch, os_
     assert zip_install == [first, "git init", f"git remote add origin {uc.REPO_URL}",
                            "git fetch --depth 1 --force origin tag v9.9.9",
                            "git reset --hard v9.9.9", installer, start]
+    windowless = uc.replace_python_commands("v9.9.9", window=False)
+    assert windowless[-1] == (r".\run_vaf.bat start" if os_name == "nt" else "vaf start")
+
+
+@pytest.mark.parametrize("mode, screen, window", [
+    ("tray", True, True), ("tray", False, False), ("headless", True, False),
+    (None, True, True), (None, False, False)])
+def test_without_a_screen_the_last_command_starts_vaf_without_a_window(monkeypatch, mode, screen,
+                                                                       window):
+    """A start with the window ends at once on a machine without a screen, and VAF stayed down
+    after the last command. MUTATION: return True from next_start_has_a_window - red."""
+    monkeypatch.setattr(service, "next_start_has_a_window", _next_start_has_a_window)
+    modes = {"tray": service.instance.MODE_TRAY, "headless": service.instance.MODE_HEADLESS}
+    running = service.Instance(pid=1, mode=modes[mode]) if mode else None
+    monkeypatch.setattr(service.instance, "find_running", lambda: running)
+    monkeypatch.setattr(service.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(display_platform, "no_display_reason", lambda: "" if screen else "none")
+    assert service.next_start_has_a_window() is window
+    typed = []
+    monkeypatch.setattr(uc, "replace_python_commands",
+                        lambda *a, window, **k: typed.append(window) or [])
+    monkeypatch.setattr(upd, "_target_pyproject", lambda *a, **k: _pyproject(">=3.99"))
+    upd._refuse_unsupported_python(Path("vaf"), "v9.9.9", "9.9.9", dry_run=True,
+                                   git_checkout=True, churn_paths=[])
+    assert typed == [window]
 
 
 @pytest.mark.parametrize("git, typed", [

@@ -540,6 +540,8 @@ For applications built on VAF's library:
   file came, and the agent was told that everything had been sent. A text of more than 1024
   characters comes as a message of its own before the file.
 - Voice replies on WhatsApp arrive as voice messages, not as audio files.
+- `vaf server ui try` always ends on Ctrl+C. Pressed at the wrong moment, it could hang and had to be
+  killed.
 - A WhatsApp chat stays one chat when WhatsApp switches from a person's number to an ID that hides
   it: opening it shows the messages of both, and your ten minute pause after answering from the
   agent's phone holds for both.

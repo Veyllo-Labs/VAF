@@ -607,6 +607,54 @@ def test_no_variable_of_vaf_reaches_the_server_but_the_development_servers(tmp_p
 
 # ── it ends ───────────────────────────────────────────────────────────────────────
 
+_INTERRUPTED_ANYWHERE = """
+import faulthandler, signal, sys, threading
+from vaf.harness import ui_try
+
+ui_try.time.sleep = lambda seconds: None
+
+class Server:
+    asked = 0
+    def ended(self):
+        self.asked += 1
+        return self.asked > 50
+    def drop(self):
+        pass
+
+faulthandler.dump_traceback_later(20, exit=True)
+interrupted = 0
+for at in range(200):
+    lines = 0
+    def trace(frame, event, arg):
+        global lines
+        if event == "line" and server.asked:
+            lines += 1
+            if lines == at + 1:
+                signal.raise_signal(signal.SIGINT)
+        return trace
+    server = Server()
+    sys.settrace(trace)
+    try:
+        ended = ui_try.wait_for_the_end(server)
+    finally:
+        sys.settrace(None)
+    if lines > at:
+        interrupted += 1
+        assert ended or server.asked > 50, at
+print("interrupted", interrupted)
+"""
+
+
+def test_a_ctrl_c_at_any_moment_of_the_wait_ends_it():
+    """The signal arrives at one line after another of the wait, the standard library's lines
+    included. MUTATION: `threading.Event` set by the handler - the wait never returns, red."""
+    done = subprocess.run([sys.executable, "-c", _INTERRUPTED_ANYWHERE], cwd=ROOT, text=True, encoding="utf-8",
+                          capture_output=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                          stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert int(done.stdout.split()[-1]) >= 50
+
+
 _ENDS = ["terminate"] if os.name == "nt" else ["SIGINT", "SIGTERM", "SIGKILL"]
 
 

@@ -825,10 +825,12 @@ def wait_for_the_end(server: TryServer, say=print) -> bool:
     process has a terminal, the word `drop` and Enter there breaks every connection, and ``say``
     answers what is typed; an input that is closed or empty ends nothing, so it can run in a job
     of a build server."""
-    stop = threading.Event()
+    # A list, no `threading.Event`: a handler runs inside whatever the main thread is doing, and
+    # `Event.set` inside `Event.wait` waits for a lock its own thread holds, forever.
+    pressed: list = []
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
-            signal.signal(getattr(signal, name), lambda *_a: stop.set())
+            signal.signal(getattr(signal, name), lambda *_a: pressed.append(True))
     if hasattr(signal, "SIGTTIN"):
         # In the background of a shell a read from the terminal would stop this process.
         signal.signal(signal.SIGTTIN, signal.SIG_IGN)
@@ -847,7 +849,8 @@ def wait_for_the_end(server: TryServer, say=print) -> bool:
 
     if has_a_terminal():
         threading.Thread(target=_listen_to_the_person, daemon=True).start()
-    while not stop.wait(0.25):
+    while not pressed:
         if server.ended():
             return False
+        time.sleep(0.1)
     return True

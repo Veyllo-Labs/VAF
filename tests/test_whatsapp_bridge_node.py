@@ -69,9 +69,11 @@ def _package(tmp_path: Path, scenario: dict, version: str = "7.3.1") -> Path:
     return folder
 
 
-def _run(node, tmp_path, steps=(), *, ask=(), auth=None, version="7.3.1", **scenario) -> list:
+def _run(node, tmp_path, steps=(), *, ask=(), auth=None, version="7.3.1", refuses=False, log=None, **scenario) -> list:
     """Every line the bridge wrote while the steps were replayed and until it answered each
-    command of ``ask`` ({command: answer's type}); the process is ended after that."""
+    command of ``ask`` ({command: answer's type}); the process is ended after that. A bridge that
+    ends before that is a failure, unless it ``refuses``: then it has to end on its own, with 1.
+    What it wrote to stderr goes into the list ``log``."""
     folder = _package(tmp_path, {"user": USER, "steps": list(steps), **scenario}, version)
     auth = auth or tmp_path / "login"
     proc = subprocess.Popen([node, str(folder / "wa-bridge.js"), "--auth-dir", str(auth)], cwd=str(folder),
@@ -84,6 +86,7 @@ def _run(node, tmp_path, steps=(), *, ask=(), auth=None, version="7.3.1", **scen
     reader = threading.Thread(target=lambda: errors.extend(proc.stderr), daemon=True)
     reader.start()
     lines, wanted = [], ["the end of the steps"]
+    ended = None
     try:
         for raw in proc.stdout:
             line = json.loads(raw)
@@ -99,6 +102,8 @@ def _run(node, tmp_path, steps=(), *, ask=(), auth=None, version="7.3.1", **scen
                 wanted.remove(line["type"])
             if not wanted:
                 break
+        else:
+            ended = proc.wait(10)
     finally:
         watchdog.cancel()
         proc.kill()
@@ -109,7 +114,12 @@ def _run(node, tmp_path, steps=(), *, ask=(), auth=None, version="7.3.1", **scen
                 pipe.close()
             except OSError:
                 pass
-    assert not wanted or proc.returncode == 1, f"the bridge ended early: {''.join(errors)[-1500:]}"
+    if log is not None:
+        log.extend(errors)
+    if refuses:
+        assert ended == 1, "the bridge went on"
+    else:
+        assert not wanted, f"the bridge ended early ({ended}): {''.join(errors)[-1500:]}"
     return lines
 
 
@@ -164,7 +174,7 @@ def test_it_connects_and_sends(node, tmp_path):
 @pytest.mark.parametrize("version", ["6.7.24", "8.0.0", ""])
 def test_another_major_ends_before_the_login_is_touched(node, tmp_path, version):
     """MUTATION: drop the version check in `main` - the folder is made, red."""
-    lines = _run(node, tmp_path, version=version)
+    lines = _run(node, tmp_path, version=version, refuses=True)
     assert [line["type"] for line in lines] == ["error"]
     assert (version or "unknown version") in lines[0]["message"] and "needs version 7" in lines[0]["message"]
     assert not (tmp_path / "login").exists()
@@ -184,13 +194,14 @@ _SOURCES = {
         _message(NUMBER_JID, "first", "M0", remoteJidAlt=LID), _message(LID)],
     "lid-mapping.update": [{"emit": "lid-mapping.update", "data": {"lid": LID, "pn": "491700000001:0@s.whatsapp.net"}},
                            _message(LID)],
-    "the history's pairs": [{"emit": "messaging-history.set", "data": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}]}},
+    "the history's pairs": [{"sync": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}], "chats": [{"id": LID}]}},
                             _message(LID)],
     "a contact under its LID": [{"emit": "contacts.upsert", "data": [{"id": LID, "phoneNumber": NUMBER_JID, "name": "Bob"}]},
                                 _message(LID)],
-    "a contact under its number": [{"emit": "contacts.update", "data": [{"id": NUMBER_JID, "lid": LID, "notify": "Bob"}]},
+    "a contact under its number": [{"emit": "contacts.upsert", "data": [
+        {"id": NUMBER_JID, "lid": LID, "phoneNumber": NUMBER_JID, "name": "Bob"}]},
                                    _message(LID)],
-    "a contact in the history": [{"emit": "messaging-history.set", "data": {"contacts": [{"id": LID, "phoneNumber": NUMBER_JID}]}},
+    "a contact in the history": [{"sync": {"contacts": [{"id": LID, "phoneNumber": NUMBER_JID}]}},
                                  _message(LID)],
     "a hosted LID": [_message("123456789012345@hosted.lid", remoteJidAlt="491700000001@hosted")],
 }
@@ -199,7 +210,7 @@ _SOURCES = {
 @pytest.mark.parametrize("source", _SOURCES)
 def test_a_known_contact_is_recognized_behind_a_lid(node, tmp_path, python_side, source):
     """Each way Baileys 7 tells a LID's number, then the message from the LID. MUTATION: read
-    `senderPn`, ask for an array in `lid-mapping.update`, skip `lidPnMappings`, or read `jid`
+    `senderPn`, ask for an array in `lid-mapping.update`, never ask the library's store, or read `jid`
     of a contact - the case of that source is red."""
     lines = _run(node, tmp_path, _SOURCES[source])
     last = _of(lines, "message")[-1]
@@ -229,11 +240,11 @@ def test_the_newest_answer_of_the_server_wins_and_the_older_sources_do_not_undo_
     """MUTATION: `replace` ignored (either way) - red."""
     other = "491700000002@s.whatsapp.net"
     lines = _run(node, tmp_path, [
-        {"emit": "messaging-history.set", "data": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}]}},
+        {"sync": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}], "chats": [{"id": LID}]}},
         _message(LID, mid="A"),
         _message(LID, mid="B", remoteJidAlt=other),
         {"emit": "contacts.upsert", "data": [{"id": LID, "phoneNumber": NUMBER_JID}]},
-        {"emit": "messaging-history.set", "data": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}]}},
+        {"sync": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}], "chats": [{"id": LID}]}},
         _message(LID, mid="C"),
         {"emit": "lid-mapping.update", "data": {"lid": LID, "pn": NUMBER_JID}},
         _message(LID, mid="D"),
@@ -272,7 +283,7 @@ def test_a_bot_is_nobody(node, tmp_path):
     live handler, or in the history - red."""
     bot = "867051314767696@bot"
     lines = _run(node, tmp_path, [_message(bot), _message(bot, fromMe=True, mid="O"), {
-        "emit": "messaging-history.set", "data": {"messages": [{
+        "sync": {"messages": [{
             "key": {"remoteJid": bot, "id": "H"}, "message": {"conversation": "x"}, "messageTimestamp": 1}]}}])
     assert not [line for line in lines if line["type"] in ("message", "owner_sent", "history_messages")]
 
@@ -306,7 +317,7 @@ def jid_mismatches(node, tmp_path, seed: int, draws: int) -> list:
     jids = [_random_jid(rng) for _ in range(draws)]
     rows = [{"key": {"remoteJid": jid, "id": str(n)}, "message": {"conversation": "x"}, "messageTimestamp": 1}
             for n, jid in enumerate(jids)]
-    lines = _run(node, tmp_path, [{"emit": "messaging-history.set", "data": {"messages": rows}}])
+    lines = _run(node, tmp_path, [{"sync": {"messages": rows}}])
     # The key the script files a message under: the number, else the JID as it came.
     keys = {int(m["message_id"]): m["chat_id"] for line in _of(lines, "history_messages") for m in line["messages"]}
     assert len(keys) > draws // 2
@@ -351,9 +362,11 @@ def lid_map_mismatches(node, tmp_path, seed: int, events: int) -> tuple:
         key, digits = contacts_store.whatsapp_lid_key(lid), contacts_store.whatsapp_jid_digits(pn)
         if not key or not digits or key == f"{digits}@lid" or (f"+{digits}" == OWN_NUMBER and key != OWN_LID):
             return
+        number = f"+{digits}"
         if replace or key not in model:
-            model.pop(key, None)
-            model[key] = f"+{digits}"
+            if model.get(key) != number or [k for k, n in model.items() if n == number][-1] != key:
+                model.pop(key, None)
+                model[key] = number
     for _ in range(events):
         a, b = rng.choice(any_jid), rng.choice(any_jid + [None])
         kind = rng.choice(["update", "history", "contact", "message", "mine"])
@@ -361,8 +374,12 @@ def lid_map_mismatches(node, tmp_path, seed: int, events: int) -> tuple:
             steps.append({"emit": "lid-mapping.update", "data": {"lid": a, "pn": b}})
             learn(a, b, True)
         elif kind == "history":
-            steps.append({"emit": "messaging-history.set", "data": {"lidPnMappings": [{"lid": a, "pn": b}]}})
-            learn(a, b, False)
+            # A chat of the sync and the pair the library stored for it.
+            if b is None or not contacts_store.whatsapp_lid_key(a):
+                continue
+            steps.append({"sync": {"lidPnMappings": [{"lid": a, "pn": b}], "messages": [
+                {"key": {"remoteJid": a, "id": "H"}, "message": {"conversation": "x"}, "messageTimestamp": 1}]}})
+            learn(a, OWN_JID if contacts_store.whatsapp_lid_key(a) == OWN_LID else b, False)
         elif kind == "contact":
             steps.append({"emit": "contacts.upsert", "data": [{"id": a, "phoneNumber": b}]})
             learn(*((a, b) if contacts_store.whatsapp_lid_key(a) else (b, a)), False)
@@ -396,7 +413,7 @@ def test_a_contact_wrongly_paired_with_our_own_number_is_not_dropped(node, tmp_p
     if where == "library store":
         extra["lidStore"] = {LID: OWN_JID}
     elif where == "history":
-        steps.insert(0, {"emit": "messaging-history.set", "data": {"lidPnMappings": [{"lid": LID, "pn": OWN_JID}]}})
+        steps.insert(0, {"sync": {"lidPnMappings": [{"lid": LID, "pn": OWN_JID}], "chats": [{"id": LID}]}})
     elif where == "update":
         steps.insert(0, {"emit": "lid-mapping.update", "data": {"lid": LID, "pn": OWN_JID}})
     else:
@@ -418,11 +435,11 @@ def test_our_own_lid_is_still_the_note_to_self(node, tmp_path):
 # -- one history --------------------------------------------------------------------------------
 
 def test_the_history_is_filed_under_the_number(node, tmp_path, python_side):
-    """The pairs of the same batch count, wherever the event lists them. MUTATION: learn the
-    pairs after the messages, or key by the raw JID - red."""
+    """The pairs of the same sync count, though the event does not carry them. MUTATION: do not
+    ask the library's store before the messages go out, or key by the raw JID - red."""
     def row(jid, mid, me=False):
         return {"key": {"remoteJid": jid, "id": mid, "fromMe": me}, "message": {"conversation": mid}, "messageTimestamp": 100}
-    lines = _run(node, tmp_path, [{"emit": "messaging-history.set", "data": {
+    lines = _run(node, tmp_path, [{"sync": {
         "messages": [row(LID, "H1"), row(NUMBER_JID, "H2"), row("123456789012345:3@lid", "H3", True), row(STRANGER_LID, "H4")],
         "chats": [{"id": LID}], "lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}]}}])
     assert [m["chat_id"] for m in _of(lines, "history_messages")[0]["messages"]] == [NUMBER, NUMBER, NUMBER, STRANGER_LID]
@@ -430,6 +447,90 @@ def test_the_history_is_filed_under_the_number(node, tmp_path, python_side):
     for key in (NUMBER, LID):
         python_side.config["whatsapp_config"]["lid_to_e164"] = {LID: NUMBER}
         assert {r["body"] for r in store.get_chat_messages("alice", key, user_scope_id=SCOPE)} == {"H1", "H2", "H3"}
+
+
+def _phone_history(source) -> dict:
+    """A decoded history sync of the phone with one LID chat, whose number only ``source`` tells."""
+    def row(mid, me=False, **more):
+        return {"message": {"key": {"remoteJid": LID, "id": mid, "fromMe": me}, "message": {"conversation": mid},
+                            "messageTimestamp": 100, **more}}
+    chat = {"id": LID, "messages": [row("H1"), row("H2", True)]}
+    sync = {"syncType": 2, "conversations": [chat]}
+    if source == "the list of pairs":
+        sync["phoneNumberToLidMappings"] = [{"lidJid": LID, "pnJid": NUMBER_JID}]
+    elif source == "the chat":
+        chat["pnJid"] = NUMBER_JID
+    elif source == "a receipt":
+        chat["messages"][1] = row("H2", True, userReceipt=[{"userJid": NUMBER_JID}])
+    return sync
+
+
+@pytest.mark.parametrize("source", ["the list of pairs", "the chat", "a receipt", "nothing"])
+def test_the_history_as_the_real_package_reads_and_sends_it(node, tmp_path, python_side, real_package, source):
+    """What the phone sent goes through the real `processHistoryMessage` and the real event
+    buffer, which passes on fewer fields than it was given. MUTATION: do not ask the library's
+    store in the history handler - the first and the third source are red."""
+    lines = _run(node, tmp_path, [{"sync": _phone_history(source)}, _message(LID, mid="live")], buffer=real_package)
+    event, = [line for line in lines if line.get("event") == "messaging-history.set"]
+    stand_in = re.search(r"^const HISTORY = (\[.+\]);", (FIXTURES / "fake_baileys.js").read_text(encoding="utf-8"), re.M)[1]
+    assert sorted(event["fields"]) == sorted(json.loads(stand_in)), "the stand-in offers what the real one does"
+    key = LID if source == "nothing" else NUMBER
+    assert {m["chat_id"] for m in _of(lines, "history_messages")[0]["messages"]} == {key}
+    assert _of(lines, "message")[0].get("fromE164") == (None if source == "nothing" else NUMBER)
+    python_side(lines)
+    assert {r["body"] for r in store.get_chat_messages("alice", key, user_scope_id=SCOPE)} == {"H1", "H2", "hello"}
+
+
+@pytest.mark.parametrize("source", [s for s in _SOURCES if s != "the history's pairs" and s != "a contact in the history"])
+def test_the_real_event_buffer_carries_every_other_source(node, tmp_path, real_package, source):
+    """The same steps as above, sent by the real package's event code."""
+    lines = _run(node, tmp_path, _SOURCES[source], buffer=real_package)
+    assert _of(lines, "message")[-1]["fromE164"] == NUMBER
+
+
+def test_a_chat_named_under_its_number_keeps_the_name_under_its_lid(node, tmp_path):
+    """MUTATION: no second look at the names once the store told the numbers - red."""
+    lines = _run(node, tmp_path, [
+        {"emit": "contacts.upsert", "data": [{"id": NUMBER_JID, "phoneNumber": NUMBER_JID, "name": "Bob"}]},
+        {"sync": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}], "chats": [{"id": LID}]}},
+    ], ask=[({"cmd": "getChats"}, "chats")])
+    assert [(c["jid"], c["name"]) for c in _of(lines, "chats")[-1]["chats"]] == [(LID, "Bob")]
+
+
+def test_a_confirmed_lid_is_still_the_newest_after_a_restart(node, tmp_path):
+    """The server confirms the older of two LIDs of one number: the order is saved as well.
+    MUTATION: `learnLid` reports and saves a changed number only; it does not save, which a
+    message without a name shows - red."""
+    login = _login(tmp_path)
+    confirmed = _message(LID, remoteJidAlt=NUMBER_JID)
+    del confirmed["data"]["messages"][0]["pushName"]
+    _run(node, tmp_path, [
+        {"emit": "lid-mapping.update", "data": {"lid": LID, "pn": NUMBER_JID}},
+        {"emit": "lid-mapping.update", "data": {"lid": STRANGER_LID, "pn": NUMBER_JID}},
+        {"wait": 2500},
+        confirmed,
+        {"wait": 2500}], auth=login)
+    saved = json.loads((login / "contacts-cache.json").read_text(encoding="utf-8"))["lids"]
+    assert list(saved.items()) == [(STRANGER_LID, NUMBER), (LID, NUMBER)]
+
+
+def test_the_log_gets_the_line_and_never_what_was_synced(node, tmp_path):
+    """Baileys logs the synced object beside some lines. MUTATION: the object as JSON again, or
+    any field - red."""
+    log = []
+    secret = {"syncAction": {"value": {"noteEditAction": {"note": "my note"}}}, "name": "Carol Example",
+              "version": "2.my note", "err": {"message": "my note"}}
+    _run(node, tmp_path, [
+        {"log": ["debug", secret, "unprocessable update of app state sync"]},
+        {"log": ["warn", {"name": "critical_unblock_low", "version": 7, "attempts": 2, "err": secret}, "app-state page failed"]},
+        {"log": ["info", "Doing app state sync"]},
+        {"log": ["info", secret]},
+        {"log": ["debug", {"syncAction": secret}, "nothing of interest"]}], log=log)
+    said = [line.split("baileys.", 1)[1].strip() for line in log if "baileys." in line]
+    assert said == ["debug: unprocessable update of app state sync",
+                    "warn: app-state page failed name=critical_unblock_low version=7 attempts=2",
+                    "info: Doing app state sync"]
+    assert "my note" not in "".join(log) and "Carol" not in "".join(log)
 
 
 def test_a_reply_from_the_phone_names_the_contact_of_a_lid_chat(node, tmp_path):
@@ -522,6 +623,29 @@ def test_an_old_login_goes_on_under_the_real_package(node, tmp_path, old_login, 
     assert said == [*expected, {"type": "fake", "done": True}]
     sessions = sorted(p.name for p in folders["agent"].glob("session-*.json"))
     assert sessions == ["session-123456789012345_1.0.json", "session-491700000001.0.json"]
+
+
+@pytest.mark.parametrize("newer", ["number", "LID"])
+def test_the_session_a_chat_used_last_goes_on_under_the_lid(node, tmp_path, old_login, real_package, newer):
+    """Baileys 6 left a session under the number and one under the LID of the same contact, and
+    the contact writes from the LID now, with the session used last. MUTATION: offer the older
+    LID row whatever the number's says - the newer number is red (BadMac); never offer it
+    beside a number's - the newer LID is red."""
+    folders, messages, _ = old_login
+    agent, (by_number, by_lid) = folders["agent"], messages
+    mine, other = (by_number, by_lid) if newer == "number" else (by_lid, by_number)
+    row = {m["jid"]: json.loads((agent / f"session-{m['jid'].split('@')[0]}.0.json").read_text(encoding="utf-8")) for m in messages}
+    for path in agent.glob("session-*.json"):
+        path.unlink()
+    for m, name, used in ((mine, "555444333222111" if newer == "LID" else "491700000001", 2000),
+                          (other, "491700000001" if newer == "LID" else "555444333222111", 1000)):
+        for session in row[m["jid"]]["_sessions"].values():
+            session["indexInfo"]["used"] = used
+        (agent / f"session-{name}.0.json").write_text(json.dumps(row[m["jid"]]), encoding="utf-8")
+    lines = _run(node, tmp_path, [{"pair": {"lid": STRANGER_LID, "pn": NUMBER_JID}}, {"decrypt": {**mine, "jid": STRANGER_LID}}],
+                 auth=agent, real=real_package)
+    assert {"type": "fake", "from": STRANGER_LID, "text": mine["text"]} in lines
+    assert (agent / "session-555444333222111_1.0.json").is_file() and not (agent / "session-555444333222111.0.json").exists()
 
 
 def test_the_stand_in_offers_what_the_real_package_offers(node, real_package):

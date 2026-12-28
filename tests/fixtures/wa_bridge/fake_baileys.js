@@ -6,7 +6,12 @@
 // wa-bridge.js runs beside it unchanged. The socket never opens a connection. It replays the
 // steps of scenario.json, waits for every listener, and reports on stdout as {"type":"fake"}.
 // With "real" (the path of the installed package's index.js) the key files, their cache and the
-// Signal repository are the real package's; only the socket is still this one.
+// Signal repository are the real package's; only the socket is still this one. With "buffer" (the
+// same path) the history sync is read and the events are sent by the real package's code.
+//
+// It delivers no field the real 7.3.1 does not: FIELDS holds what its code puts into each event
+// (lib/Utils/event-buffer.js, history.js, sync-action-utils.js, lib/Socket/chats.js), and a step
+// with another field ends the run.
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -15,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const scenario = JSON.parse(fs.readFileSync(path.join(here, "scenario.json"), "utf-8"));
 const real = scenario.real ? await import(pathToFileURL(scenario.real)) : null;
+const buffer = scenario.buffer ? await import(pathToFileURL(scenario.buffer)) : null;
 const report = (what) => fs.writeSync(1, JSON.stringify({ type: "fake", ...what }) + "\n");
 
 // One JSON file per key, as the real one names them.
@@ -58,9 +64,62 @@ function repositoryOf(auth) {
   return real.DEFAULT_CONNECTION_CONFIG.makeSignalRepository({ creds: auth.creds, keys }, quiet, async () => undefined);
 }
 
+const HISTORY = ["chats", "messages", "contacts", "pastParticipants", "syncType", "progress", "isLatest", "chunkOrder", "peerDataRequestSessionId"];
+const FIELDS = {
+  "messaging-history.set": HISTORY,
+  "contacts.upsert": ["id", "name", "username", "lid", "phoneNumber", "notify"],
+  "contacts.update": ["id", "name", "username", "notify", "verifiedName", "imgUrl"],
+  "lid-mapping.update": ["lid", "pn"],
+};
+
+function check(name, data) {
+  const unknown = [data].flat().flatMap((row) => Object.keys(row)).filter((field) => FIELDS[name] && !FIELDS[name].includes(field));
+  if (unknown.length) throw new Error(`Baileys 7.3.1 sends no ${unknown} in ${name}`);
+}
+
+async function deliver(sock, name, data) {
+  if (!buffer) {
+    for (const listener of sock.ev.listeners(name)) await listener(data);
+    return;
+  }
+  sock.ev.buffer();
+  sock.ev.emit(name, data);
+  sock.ev.flush();
+  await Promise.all(sock.running.splice(0));
+}
+
+/** The real event buffer; what its listeners return is kept, so a step can wait for them. */
+function realEvents(sock) {
+  const ev = buffer.makeEventBuffer(quiet);
+  const on = ev.on;
+  ev.on = (name, listener) => on(name, (data) => {
+    report({ event: name, fields: Object.keys(data) });
+    sock.running.push(listener(data));
+  });
+  return ev;
+}
+
 async function play(step, sock, config) {
   if (step.emit) {
-    for (const listener of sock.ev.listeners(step.emit)) await listener(step.data);
+    check(step.emit, step.data);
+    await deliver(sock, step.emit, step.data);
+  } else if (step.sync) {
+    // A history sync as process-message.js handles it: its pairs go into the library's store, then
+    // the event goes out, and the event buffer passes on only the fields it knows. With "buffer"
+    // the step is the decoded message from the phone, else what the library reads out of one.
+    const read = buffer ? buffer.processHistoryMessage(step.sync, quiet)
+      : { chats: [], contacts: [], messages: [], lidPnMappings: [], ...step.sync };
+    for (const { lid, pn } of read.lidPnMappings) lidStore[userOf(lid)] = pn;
+    if (!buffer) delete read.lidPnMappings;
+    await deliver(sock, "messaging-history.set", read);
+  } else if (step.pair) {
+    // What messages-recv.js does with the two addresses of an incoming message.
+    await sock.signalRepository.lidMapping.storeLIDPNMappings([step.pair]);
+    await sock.signalRepository.migrateSession(step.pair.pn, step.pair.lid);
+  } else if (step.wait) {
+    await new Promise((done) => setTimeout(done, step.wait));
+  } else if (step.log) {
+    config.logger[step.log[0]](...step.log.slice(1));
   } else if (step.user) {
     sock.user = step.user;
   } else if (step.set) {
@@ -93,18 +152,21 @@ async function play(step, sock, config) {
   }
 }
 
+const userOf = (jid) => String(jid).split("@")[0].split(":")[0];
+const lidStore = Object.fromEntries(Object.entries(scenario.lidStore || {}).map(([lid, pn]) => [userOf(lid), pn]));
+
 export function makeWASocket(config) {
-  const lidStore = scenario.lidStore || {};
   const sock = {
-    ev: new EventEmitter(),
+    running: [],
     user: scenario.user,
     authState: config.auth,
-    signalRepository: real ? repositoryOf(config.auth) : { lidMapping: { getPNForLID: async (jid) => lidStore[jid] ?? null } },
+    signalRepository: real ? repositoryOf(config.auth) : { lidMapping: { getPNForLID: async (jid) => lidStore[userOf(jid)] ?? null } },
     sendMessage: async (jid, content) => {
       report({ sent: jid, text: content.text });
       return { key: { id: "3EB0FAKE" } };
     },
   };
+  sock.ev = buffer ? realEvents(sock) : new EventEmitter();
   setImmediate(async () => {
     try {
       for (const step of scenario.steps || []) await play(step, sock, config);

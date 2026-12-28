@@ -598,8 +598,8 @@ The mapping only tells the bridge which number that @lid represents; who is answ
 `wa-bridge.js` keeps one map, LID to number, that only `learnLid` writes. It learns from:
 
 1. **Each incoming message:** the envelope names the sender's other address (`key.remoteJidAlt`), the number in a LID chat and the LID in a number chat. A message this account sent teaches nothing, because there the field can hold the account's own number.
-2. **`lid-mapping.update`:** WhatsApp's answer when Baileys asks about an address, one pair per event.
-3. **The history sync:** its `lidPnMappings` and the contacts in it, read before its messages are filed.
+2. **`lid-mapping.update`:** a pair WhatsApp sends of its own accord (a contact the phone syncs, a number shared for a LID), one per event.
+3. **The history sync:** the contacts in it, and its pairs. Baileys writes those into its own store and leaves them out of the event, so the store is asked for every LID of the sync that has no number yet, before its messages are filed.
 4. **Contacts** (`id`, `phoneNumber`, `lid`), and `contacts-cache.json` from the last run.
 
 The newest answer wins: 1 and 2 replace a pair and make it the newest one, 3 and 4 only fill gaps. When the map has nothing, Baileys' own store is asked (`lidMapping.getPNForLID`), and after that Python looks in the account's LID map (**Assign number**).

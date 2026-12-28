@@ -147,7 +147,7 @@ let connectionState = null;
 const chatStore = new Map();
 
 /** LID (always "<digits>@lid") → E.164. Written by learnLid alone, asked before Baileys' own
- *  mapping. The order is the order of learning: a pair the server just confirmed moves to the end. */
+ *  mapping. Of several LIDs of one number the last one is the newest. */
 const lidToE164Map = new Map();
 
 /**
@@ -375,9 +375,9 @@ function isOwnLid(jid) {
  * The one writer of lidToE164Map. Refuses a pair that says nothing (the LID's digits are the
  * number's) and a pair that binds somebody else's LID to this account's own number: every
  * message of that contact would then count as a note to self and be dropped. `replace` is for
- * a pair the server just sent, which wins over an older one and becomes the newest entry;
- * without it (history, contacts, the cache file) a known LID keeps its number.
- * Returns whether the map changed.
+ * a pair the server just sent, which wins over an older one and becomes the newest LID of its
+ * number; without it (history, contacts, the cache file) a known LID keeps its number.
+ * Returns whether the map changed, its order included; a change is saved.
  */
 function learnLid(lid, pn, { replace }) {
   const key = lidKey(lid);
@@ -386,9 +386,15 @@ function learnLid(lid, pn, { replace }) {
   if (isOwnNumber(e164) && !isOwnLid(key)) return false;
   const known = lidToE164Map.get(key);
   if (known && !replace) return false;
+  if (known === e164) {
+    let newest = "";
+    for (const [lidOfNumber, number] of lidToE164Map) if (number === e164) newest = lidOfNumber;
+    if (newest === key) return false;
+  }
   lidToE164Map.delete(key);
   lidToE164Map.set(key, e164);
-  return known !== e164;
+  scheduleSaveContacts();
+  return true;
 }
 
 /** Baileys' own answer for a LID, or null. The library stores a pair for the contact's LID from
@@ -400,13 +406,14 @@ async function askLidStore(sock, jid) {
   return e164 && !isOwnNumber(e164) ? e164 : null;
 }
 
-/** Resolve a LID JID to E.164: our own, then the learned pairs, then Baileys' mapping. */
-async function resolveLidToE164(sock, jid) {
+/** Resolve a LID JID to E.164: our own, then the learned pairs, then Baileys' mapping, which is
+ *  asked again after each wait in `waits`. */
+async function resolveLidToE164(sock, jid, waits = [0, 400]) {
   if (!isLid(jid)) return null;
   if (isOwnLid(jid)) return ownIds().map((me) => phoneOf(me.id)).find(Boolean) || null;
   const known = lidToE164Map.get(lidKey(jid));
   if (known) return known;
-  for (const waitMs of [0, 400]) {
+  for (const waitMs of waits) {
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
     try {
       const e164 = await askLidStore(sock, jid);
@@ -431,7 +438,9 @@ function isBotChat(jid) {
  *   Baileys moves phone-number sessions itself, but does not look under the older name of a LID
  *   session, so that chat could not decrypt until the contact's phone re-sent. A missing row is
  *   answered from the older one, and every write of the new row (a deletion included) removes
- *   the older one, so a deleted session does not come back.
+ *   the older one, so a deleted session does not come back. Baileys keeps a LID session it
+ *   finds instead of moving the number's there, so the older one is not offered when the chat
+ *   has gone on under the number since: the next message could not be read.
  * - "message-secret" records (one file per message, kept without a limit) serve polls, encrypted
  *   reactions and edits. The bridge reads none of those, so they are accepted and not stored.
  */
@@ -439,6 +448,21 @@ function carryOverKeys(keys) {
   const olderName = (id) => {
     const m = /^([0-9]+)_1\.([0-9]+)$/.exec(id);
     return m ? `${m[1]}.${m[2]}` : null;
+  };
+  // When the open session in a row was last used. A row Baileys 7 has written is newer than any
+  // Baileys 6 left.
+  const lastUsed = (row) => {
+    if (!row) return 0;
+    if (!row._sessions) return Infinity;
+    return Math.max(0, ...Object.values(row._sessions).map((s) => (s?.indexInfo?.closed === -1 ? s.indexInfo.used || 0 : 0)));
+  };
+  const numberIsNewer = async (name, row) => {
+    const [lid, device] = name.split(".");
+    const reverse = `${lid}_reverse`;
+    const number = (await keys.get("lid-mapping", [reverse]))[reverse];
+    if (!number) return false;
+    const id = `${number}.${device}`;
+    return lastUsed((await keys.get("session", [id]))[id]) > lastUsed(row);
   };
   return {
     ...keys,
@@ -453,7 +477,9 @@ function carryOverKeys(keys) {
       if (older.size === 0) return found;
       const rows = await keys.get(type, [...older.values()]);
       const out = { ...found };
-      for (const [id, name] of older) if (rows[name]) out[id] = rows[name];
+      for (const [id, name] of older) {
+        if (rows[name] && !(await numberIsNewer(name, rows[name]))) out[id] = rows[name];
+      }
       return out;
     },
     set: async (data) => {
@@ -526,10 +552,20 @@ async function connect(authDir) {
   // whatsapp_qr.log); everything else stays silent. Those lines are the only way to see
   // whether a contact resync fetched a snapshot, how many mutations it carried, or why
   // it gave up, and that question came up live.
-  const forward = (level) => (...args) => {
+  // Only the line's text and the plain values of LOG_FIELDS: the object beside the text can hold
+  // whatever the phone synced (notes, quick replies, names, keys), and the log gets shared.
+  const LOG_FIELDS = ["name", "version", "count", "attempts", "mutations"];
+  const forward = (level) => (first, second) => {
     try {
-      const text = args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ");
-      if (/sync|mutation|snapshot|contact|app.?state/i.test(text)) fs.writeSync(2, `${LOG_PREFIX} baileys.${level}: ${text.slice(0, 600)}\n`);
+      const text = typeof first === "string" ? first : typeof second === "string" ? second : "";
+      if (!/sync|mutation|snapshot|contact|app.?state/i.test(text)) return;
+      const facts = LOG_FIELDS.flatMap((field) => {
+        const value = typeof first === "object" ? first?.[field] : undefined;
+        // The only text among them is an app-state collection's name.
+        const plain = typeof value === "number" || (field === "name" && /^(critical|regular)(_[a-z]+)*$/.test(value));
+        return plain ? [` ${field}=${value}`] : [];
+      });
+      fs.writeSync(2, `${LOG_PREFIX} baileys.${level}: ${text.slice(0, 300)}${facts.join("")}\n`);
     } catch (_) {}
   };
   const logger = { fatal: forward("fatal"), error: forward("error"), warn: forward("warn"), info: forward("info"), debug: forward("debug"), trace: () => {}, child: () => logger };
@@ -626,13 +662,11 @@ async function connect(authDir) {
     }
   });
 
-  sock.ev.on("messaging-history.set", (evt) => {
+  sock.ev.on("messaging-history.set", async (evt) => {
     // The sync carries the people too: address-book names (or push names) plus the
     // LID/phone pair of every conversation. That, not the app-state contact
     // collection, is where WhatsApp hands over names (live: the app-state records
     // carry only timestamps).
-    // The pairs first: the messages below are filed under the number a LID stands for.
-    for (const m of Array.isArray(evt?.lidPnMappings) ? evt.lidPnMappings : []) learnLid(m?.lid, m?.pn, { replace: false });
     const syncContacts = evt?.contacts;
     if (Array.isArray(syncContacts)) {
       for (const c of syncContacts) rememberContact(c);
@@ -653,8 +687,25 @@ async function connect(authDir) {
       } catch (_) {}
       emitChats();
     }
-    // Emit history messages so Python can store them (chat history download)
     const historyMessages = evt?.messages;
+    // The pairs the sync brought are not in the event (Baileys' event buffer drops the field);
+    // Baileys stored them before it sent the event, so its store is asked for every LID still
+    // without a number. Before the messages go out: they are filed under that number.
+    const nameless = new Set();
+    for (const jid of [...(newChats || []).map((c) => c?.id), ...(historyMessages || []).map((m) => m?.key?.remoteJid)]) {
+      if (isLid(jid) && !lidToE164Map.has(lidKey(jid))) nameless.add(lidKey(jid));
+    }
+    let learned = false;
+    for (const lid of nameless) learned = learnLid(lid, await resolveLidToE164(sock, lid, [0]), { replace: false }) || learned;
+    if (learned) {
+      // A name kept under the number is the LID chat's name too.
+      for (const [jid, chat] of chatStore) {
+        const name = nameless.has(lidKey(jid)) && displayNameFor(jid);
+        if (name) chatStore.set(jid, { ...chat, name });
+      }
+      emitChats();
+    }
+    // Emit history messages so Python can store them (chat history download)
     if (Array.isArray(historyMessages) && historyMessages.length > 0) {
       const BATCH = 200;
       for (let i = 0; i < historyMessages.length; i += BATCH) {

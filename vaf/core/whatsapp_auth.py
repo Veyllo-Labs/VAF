@@ -31,7 +31,7 @@ one named ".." removed `APP_DIR/whatsapp`.
 Baileys 7 rewrites a login of Baileys 6 the first time it connects with it, and Baileys 6
 cannot read the result. Until that first connection there is a way back to an older VAF, so
 `keep_login_copy` copies the folder to `whatsapp.before-7` beside it before the first start,
-and `drop_login_copy` removes the copy once WhatsApp is connected: from then on the other
+and `note_connected` removes the copy once WhatsApp is connected: from then on the other
 side's keys have moved on, and the old state cannot read the next message.
 """
 import json
@@ -71,10 +71,32 @@ def _login_copy_paths(auth_dir: Path) -> Tuple[Path, Path]:
     return copy, copy.with_name(copy.name + ".partial")
 
 
+# In the login folder: the ``me.id`` of the login Baileys 7 has connected with.
+_CONNECTED_MARK = "vaf-connected-7"
+
+
 def _used_by_baileys_7(auth_dir: Path) -> bool:
-    """Whether Baileys 7 has connected with this login: it then stores the account's own number
-    and LID as `lid-mapping-*.json`, which Baileys 6 never writes."""
-    return any(auth_dir.glob("lid-mapping-*.json"))
+    """Whether Baileys 7 has connected with this login (`note_connected`). Its own files do not
+    say so: it stores `lid-mapping-*.json` while it still logs in."""
+    try:
+        marked = (auth_dir / _CONNECTED_MARK).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    return bool(marked) and marked == _linked_id(auth_dir)
+
+
+def note_connected(auth_dir: Path) -> None:
+    """WhatsApp is connected with this login: record it in the folder, then remove the copy
+    (`drop_login_copy`). A record that cannot be written is logged and stops nothing: the next
+    start copies the login once more, and its connection removes that copy again."""
+    linked = _linked_id(auth_dir)
+    if linked and not _used_by_baileys_7(auth_dir):
+        from vaf.core.secure_store import atomic_write_bytes
+        try:
+            atomic_write_bytes(auth_dir / _CONNECTED_MARK, linked.encode("utf-8"))
+        except OSError as e:
+            logger.warning("WhatsApp: could not record that %s has connected: %s", auth_dir, e)
+    drop_login_copy(auth_dir)
 
 
 def keep_login_copy(auth_dir: Path) -> bool:
@@ -83,25 +105,38 @@ def keep_login_copy(auth_dir: Path) -> bool:
 
     The copy is as protected as the login (the folder 0700 before anything is in it, the files
     0600; on Windows the profile's permissions), and links in the folder are copied as links. It
-    is built under another name and renamed, so `whatsapp.before-7` is always whole, and a copy
-    that is there is never overwritten: it may be the only state from before.
+    is built under another name and renamed, so `whatsapp.before-7` is always whole. A copy of
+    this login that is there stays: it may be the only state from before. One of another login
+    (its ``me.id`` differs: the account was linked anew under an older VAF) is replaced.
 
     Raises `LoginCopyFailed`: the first connection cannot be undone, so WhatsApp must not start
     without the copy."""
     copy, partial = _login_copy_paths(auth_dir)
-    if os.path.lexists(copy) or _linked_id(auth_dir) is None or _used_by_baileys_7(auth_dir):
+    linked = _linked_id(auth_dir)
+    if linked is None or _used_by_baileys_7(auth_dir):
+        return False
+    if os.path.lexists(copy) and _linked_id(copy) in (linked, None):
         return False
     from vaf.core.secure_store import _retry_sharing_violation
     from vaf.core.verified_download import remove_tree_or_link
+    failed: List[OSError] = []
+
+    def copy_file(src, dst):
+        try:
+            return shutil.copy2(src, dst, follow_symlinks=False)
+        except OSError as e:
+            failed.append(e)        # copytree collects the errors as text only
+            raise
     try:
         remove_tree_or_link(os.fspath(partial))
         partial.mkdir(mode=0o700)
-        shutil.copytree(auth_dir, partial, symlinks=True, dirs_exist_ok=True)
+        shutil.copytree(auth_dir, partial, symlinks=True, dirs_exist_ok=True, copy_function=copy_file)
         harden_auth_dir(partial)
+        remove_tree_or_link(os.fspath(copy))
         _retry_sharing_violation(lambda: os.rename(partial, copy))
     except OSError as e:
         from vaf.core.path_jail import describe_error
-        reason = describe_error(e)
+        reason = describe_error(failed[0] if failed else e)
         try:
             remove_tree_or_link(os.fspath(partial))
         except OSError:
@@ -256,11 +291,12 @@ def harden_linked_auth_dirs() -> int:
     that is switched off still holds a working login on disk and would otherwise keep the
     files an older release wrote readable by every account on the machine indefinitely.
 
-    It also removes the copy of every login Baileys 7 has used (`drop_login_copy`), for a VAF
-    that ended between the first connection and the removal."""
+    It also removes a copy (`drop_login_copy`) that is no way back any more: the one of a login
+    Baileys 7 has connected with, for a VAF that ended before the removal, and one with no login
+    beside it, which an older VAF's reset left and no screen shows."""
     for copy in (Config.APP_DIR / "users").glob("*/whatsapp.before-7*"):
         login = copy.with_name("whatsapp")
-        if _used_by_baileys_7(login):
+        if _used_by_baileys_7(login) or not os.path.lexists(login):
             drop_login_copy(login)
     return sum(harden_auth_dir(get_whatsapp_auth_dir(name)) for name in linked_usernames())
 

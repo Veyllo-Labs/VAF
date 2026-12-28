@@ -84,7 +84,7 @@ from vaf.core.messaging_connections import (
 from vaf import describe_error
 from vaf.core.task_queue import TaskQueue
 from vaf.core.whatsapp_auth import (
-    LoginCopyFailed, drop_login_copy, get_linked_phone, get_whatsapp_auth_dir, keep_login_copy, linked_usernames,
+    LoginCopyFailed, get_linked_phone, get_whatsapp_auth_dir, keep_login_copy, linked_usernames, note_connected,
 )
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
 from vaf.core import whatsapp_send
@@ -2003,7 +2003,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
     elif typ == "connected":
         with _connection_lock:
             _connection_status[username] = True
-        drop_login_copy(get_whatsapp_auth_dir(username))
+        note_connected(get_whatsapp_auth_dir(username))
         self_phone = _to_e164_display(_jid_to_e164(str(obj.get("selfJid") or ""))) or (get_linked_phone(username) or "")
         if self_phone:
             _self_phone[username] = self_phone

@@ -36,7 +36,8 @@ For everybody who runs VAF:
   they fall back to the defaults once, because the page moved to a new address, and in the
   desktop window once more when you first switch Local Network on or off.
 - **WhatsApp needs Node.js 20 or newer.** Affected: whoever installed Node.js 18 themselves.
-  Install a current Node.js and start WhatsApp again; until then WhatsApp stays off and says so.
+  Until then WhatsApp stays off, and **Start WhatsApp** says why. Install a current Node.js and
+  start WhatsApp again; you do not need to link your number again.
   The Node.js that VAF's installer brings is new enough.
 - **`vaf run` chats with the VAF that is already running** instead of starting a second agent: esc
   stops a reply, a reply goes on after you quit, and the browser shows the chat at once. Affected:
@@ -295,7 +296,8 @@ For applications built on VAF's library:
 - WhatsApp runs on Baileys 7. Your linked number stays linked: restart VAF and it reconnects.
   Contacts whose number WhatsApp hides behind an ID are recognized more reliably. Before the first
   start VAF keeps a copy of the login and deletes it once WhatsApp is connected. To return to an
-  older VAF after that, link the number again.
+  older VAF after that, link the number again. If WhatsApp asks for a new code after the update,
+  use **Re-link (new QR code)** in the WhatsApp settings; your contacts and chats stay.
 - With several accounts, what WhatsApp tells one account about the number behind a chat's ID stays
   with that account. Only what an admin's own WhatsApp learns, and an admin's **Assign number**,
   counts for everybody.
@@ -1022,8 +1024,9 @@ For applications built on VAF's library:
 
 ### Security
 
-- The WhatsApp library is updated to 7.3.1, which contains the vendor's current security fixes. If
-  you share an older `whatsapp_qr_<date>.log`, remove its lines about history sync first.
+- The WhatsApp library is updated to 7.3.1, which contains the vendor's current security fixes. Do
+  not share older `whatsapp_qr_<date>.log` files: they can contain private data. Delete them if you
+  no longer need them.
 - A connection of the web interface belongs to its account until it has ended, and nothing is
   carried out for it once it is being closed: after a sign-out, when an account is deactivated
   or when the line breaks. This matters for a VAF with more than one account. Restart a running

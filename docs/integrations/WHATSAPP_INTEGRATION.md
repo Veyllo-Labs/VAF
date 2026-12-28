@@ -112,11 +112,15 @@ Key components:
 
 ### Update to Baileys 7
 
-An account linked under Baileys 6 stays linked: after the update and a VAF restart WhatsApp reconnects with the same login, no new QR code. Its first connection changes the login for good, so VAF keeps the state from before until then:
+An account linked under Baileys 6 stays linked: after the update and a VAF restart WhatsApp reconnects with the same login, no new QR code. If WhatsApp asks for a new code all the same, use **Re-link (new QR code)** in the WhatsApp settings and link the number again; contacts and chats stay in VAF.
 
-- **The copy:** before Node starts for the first time on such a login, VAF copies the folder to `~/.vaf/users/<name>/whatsapp.before-7`, owner-only like the login itself (`whatsapp_auth.keep_login_copy`). A copy that is there is never overwritten, and no VAF backup contains it. When it cannot be made (disk full, permissions), WhatsApp does not start and says so.
-- **When it goes:** once WhatsApp is connected, with **Reset & get new QR code**, with the account, or at the next VAF start when VAF ended in between.
-- **Going back to an older VAF:** while `whatsapp.before-7` exists, WhatsApp has not connected with the new version yet: stop VAF, install the older version, and put the copy in place of the folder `whatsapp`. Afterwards the older version cannot read the login: use **Reset & get new QR code** there and link the number again.
+The first connection changes the login for good, so VAF keeps the state from before until then:
+
+- **The copy:** before Node starts for the first time on such a login, VAF copies the folder to `~/.vaf/users/<name>/whatsapp.before-7`, owner-only like the login itself (`whatsapp_auth.keep_login_copy`). A copy of this login that is there is never overwritten; one of another login (another `me.id`: the number was linked anew under an older VAF) is replaced. No VAF backup contains it. When it cannot be made (disk full, permissions), WhatsApp does not start and says so.
+- **When it goes:** once WhatsApp is connected (`note_connected`, which also records the connected login in the folder's `vaf-connected-7`), with **Re-link**, or with the account. The next VAF start removes a copy whose login has connected or is gone.
+- **Going back to an older VAF:** look whether `whatsapp.before-7` is still there.
+  - *It is there:* WhatsApp has not connected with the new version yet, and the link can be kept. Do not press **Re-link** or **Reset and get a new QR code** first: that deletes the login and the copy. Stop VAF, install the older version, delete the folder `whatsapp`, rename `whatsapp.before-7` to `whatsapp`, and start VAF. No new QR code is needed. Rename it rather than copying it: a copy left behind would be kept at the next update although it is out of date by then.
+  - *It is gone:* WhatsApp has connected with the new version, and an older one cannot read the login any more. Install the older version, use **Re-link** there and link the number again.
 
 ### Config File
 

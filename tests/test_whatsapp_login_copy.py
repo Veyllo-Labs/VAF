@@ -32,6 +32,8 @@ _FILES = {
     "session-491700000001.0.json": '{"n": 1}',
     "pre-key-7.json": '{"n": 2}',
 }
+_ME = "491700000099:7@s.whatsapp.net"
+_MARK = {"vaf-connected-7": _ME}
 posix_only = pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
 
 
@@ -96,6 +98,11 @@ def _partial(login: Path) -> Path:
     return login.with_name("whatsapp.before-7.partial")
 
 
+def _write(folder: Path, files: dict) -> None:
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+
+
 def _spawn(login: Path):
     return wa.spawn_node_bridge("node", Path("wa-bridge.js"), login)
 
@@ -148,22 +155,47 @@ def test_the_copy_is_as_protected_as_the_login(login, monkeypatch):
     assert outside.stat().st_mode & 0o777 == 0o644
 
 
-@pytest.mark.parametrize("case", ["not linked", "no creds", "used by Baileys 7", "copy exists"])
+@pytest.mark.parametrize("case", ["not linked", "no creds", "used by Baileys 7", "copy exists",
+                                  "a copy nobody can place"])
 def test_when_no_copy_is_made(login, case):
-    """MUTATION: drop one of the three conditions - its row is red."""
+    """A copy of this login stays as it is, also when the login has changed since. MUTATION: drop
+    one of the conditions - its row is red."""
     earlier = None
     if case == "not linked":
         (login / "creds.json").write_text("{}", encoding="utf-8")
     elif case == "no creds":
         (login / "creds.json").unlink()
     elif case == "used by Baileys 7":
-        (login / "lid-mapping-491700000099.json").write_text('"123456789012345"', encoding="utf-8")
+        _write(login, _MARK)
     else:
-        earlier = {"creds.json": "the state from before"}
+        earlier = {"creds.json": _FILES["creds.json"] if case == "copy exists" else "{", "old.json": "1"}
         _copy(login).mkdir()
-        (_copy(login) / "creds.json").write_text(earlier["creds.json"], encoding="utf-8")
+        _write(_copy(login), earlier)
     _spawn(login)
     assert FakeNode.started == [earlier] and _read(_copy(login)) == earlier
+
+
+def test_the_copy_of_another_login_is_replaced(login, monkeypatch):
+    """The account was linked anew under an older VAF: going back to the earlier login helps
+    nobody. MUTATION: any copy that is there stays - red; remove it before the new one is whole
+    - the refused copy leaves none, red."""
+    other = {"creds.json": json.dumps({"me": {"id": "491700000088:3@s.whatsapp.net"}}), "old.json": "1"}
+    _copy(login).mkdir()
+    _write(_copy(login), other)
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "copy2", _full_disk)
+        with pytest.raises(whatsapp_auth.LoginCopyFailed):
+            _spawn(login)
+    assert _read(_copy(login)) == other
+    _spawn(login)
+    assert FakeNode.started == [_FILES] and _read(_copy(login)) == _FILES
+
+
+def test_a_login_linked_anew_is_not_taken_for_the_connected_one(login):
+    """MUTATION: the record alone counts, whatever login it names - no copy, red."""
+    _write(login, {"vaf-connected-7": "491700000088:3@s.whatsapp.net"})
+    _spawn(login)
+    assert _copy(login).is_dir()
 
 
 def test_what_an_interrupted_copy_left_does_not_end_up_in_the_next(login):
@@ -183,12 +215,15 @@ def test_a_folder_in_use_is_not_copied(login):
     assert not _copy(login).exists() and running.poll() is None
 
 
-@pytest.mark.parametrize("at", ["copytree", "rename"])
+def _full_disk(src, dst, **k):
+    raise OSError(errno.ENOSPC, "No space left on device", str(dst))
+
+
+@pytest.mark.parametrize("at", ["copy2", "rename"])
 def test_without_the_copy_whatsapp_does_not_start_and_says_why(login, monkeypatch, at):
-    """MUTATION: log the failure and go on - Node starts, red; keep the unfinished copy - red."""
-    def refuse(*a, **k):
-        raise OSError(errno.ENOSPC, "No space left on device", str(login / "creds.json"))
-    monkeypatch.setattr(shutil if at == "copytree" else os, at, refuse)
+    """MUTATION: log the failure and go on - Node starts, red; keep the unfinished copy - red;
+    describe what `copytree` raises (a list of texts) instead of the file's error - "copy2" red."""
+    monkeypatch.setattr(shutil if at == "copy2" else os, at, _full_disk)
     assert wa._run_user_process("alice", login) is None
     reason = wa.start_refusal()
     assert "could not make a copy of the login" in reason and os.strerror(errno.ENOSPC) in reason
@@ -225,19 +260,31 @@ def _both(login: Path) -> list:
 
 
 def test_it_goes_when_whatsapp_is_connected(login):
-    """MUTATION: no `drop_login_copy` in the dispatcher - red."""
+    """The login is marked first. MUTATION: no `note_connected` in the dispatcher - red."""
     paths = _both(login)
     wa._dispatch_bridge_event("alice", ALICE_SCOPE, "connected", {"selfJid": "491700000099:7@s.whatsapp.net"})
-    assert not any(p.exists() for p in paths) and _read(login) == _FILES
+    assert not any(p.exists() for p in paths) and _read(login) == {**_FILES, **_MARK}
     assert wa._connection_status["alice"] is True
 
 
 def test_it_goes_when_the_link_flow_connected(login, monkeypatch):
-    """MUTATION: no `drop_login_copy` in the QR flow - red."""
+    """MUTATION: no `note_connected` in the QR flow - red."""
     monkeypatch.setattr(FakeNode, "lines", [{"type": "connected", "selfJid": "491700000099:7@s.whatsapp.net"}])
     assert _link_flow(monkeypatch)["connected"] is True
     assert FakeNode.started == [_FILES], "it was there while the link Node started"
-    assert not _copy(login).exists()
+    assert not _copy(login).exists() and _read(login) == {**_FILES, **_MARK}
+
+
+def test_a_login_that_cannot_be_marked_is_connected_all_the_same(login, monkeypatch, caplog):
+    """MUTATION: let the OSError out of `note_connected` - red."""
+    paths = _both(login)
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(secure_store, "atomic_write_bytes", refuse)
+    wa._dispatch_bridge_event("alice", ALICE_SCOPE, "connected", {"selfJid": _ME})
+    assert wa._connection_status["alice"] is True and "could not record" in caplog.text
+    assert not any(p.exists() for p in paths)
 
 
 def test_it_goes_with_the_login(login):
@@ -258,15 +305,20 @@ def test_a_new_account_of_that_name_inherits_no_copy(login, left):
     assert not any(p.exists() for p in paths)
 
 
-@pytest.mark.parametrize("used", [True, False])
-def test_the_next_start_removes_it_after_a_crash(login, used):
-    """VAF ended between the first connection and the removal. A login Baileys 7 has not used
-    keeps its copy. MUTATION: no removal in `harden_linked_auth_dirs`; without its condition - red."""
+@pytest.mark.parametrize("state, stays", [("connected", False), ("not connected", True), ("login gone", False)])
+def test_the_next_start_removes_it_when_it_is_no_way_back(login, state, stays):
+    """VAF ended before the removal, or an older VAF's reset removed the login only. Baileys 7
+    stores its LID pairs while it still logs in, so they are no sign of a connection. MUTATION:
+    drop one of the two conditions - its row is red; none - "not connected" is red; go by the
+    `lid-mapping` files again - "not connected" is red."""
     paths = _both(login)
-    if used:
-        (login / "lid-mapping-491700000099.json").write_text('"123456789012345"', encoding="utf-8")
+    _write(login, {"lid-mapping-491700000099.json": '"123456789012345"'})
+    if state == "connected":
+        _write(login, _MARK)
+    elif state == "login gone":
+        shutil.rmtree(login)
     whatsapp_auth.harden_linked_auth_dirs()
-    assert [p.exists() for p in paths] == [not used] * 2
+    assert [p.exists() for p in paths] == [stays] * 2
 
 
 def test_a_copy_that_cannot_be_removed_stops_nothing_but_is_told(login, monkeypatch, caplog):

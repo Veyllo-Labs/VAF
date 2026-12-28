@@ -79,6 +79,7 @@ SHELL_USES = {
     "vaf/core/platform.py::Platform.open_new_terminal": "macOS: fixed, the line it types names a launch file",
     "vaf/core/platform.py::Platform.info": "the shell's name in a list of facts; starts nothing",
     "vaf/core/service_health.py::enable_host_forwarding": "fixed",
+    "vaf/core/update_check.py::_typed_git": "a line shown to the person, who types it; starts nothing",
     "vaf/core/speech.py::SpeechManager._play_audio": "fixed, the path travels as a variable",
     "vaf/network/firewall.py::_setup_firewall_linux_firewalld": "zones and rules through shlex.quote",
     "vaf/tools/librarian.py::LibrarianTool._detect_windows_drive_type": "one drive letter the system named",

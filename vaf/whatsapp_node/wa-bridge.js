@@ -13,15 +13,27 @@
  *
  * DMs only for Phase 1; groups ignored.
  */
-// v6 stable import. When Baileys v7 ships stable, rename package to "baileys" and run:
-//   npm install baileys@^7.0.0 && npm uninstall @whiskeysockets/baileys
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, DisconnectReason, isJidGroup, Browsers, downloadContentFromMessage, toBuffer } from "@whiskeysockets/baileys";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import { createRequire } from "node:module";
 
 const LOG_PREFIX = "[wa-bridge]";
+
+/** The library major this script is written for. Another major reads and writes the login
+ *  folder in another form, so nothing starts on it (see main). */
+const BAILEYS_MAJOR = 7;
+
+/** Version of the Baileys that was imported, "" when it cannot be read. */
+function installedBaileysVersion() {
+  try {
+    return String(createRequire(import.meta.url)("@whiskeysockets/baileys/package.json").version || "");
+  } catch (_) {
+    return "";
+  }
+}
 
 /**
  * Emit JSON line to stdout. Uses sync write to avoid pipe buffering (Python must receive
@@ -134,7 +146,8 @@ let connectionState = null;
 /** Chat store: jid -> { jid, name, phone, is_group, last_ts } for all WhatsApp chats. */
 const chatStore = new Map();
 
-/** LID → E.164 from events (senderPn, chats.phoneNumberShare). Used when Baileys lidMapping has no entry. */
+/** LID (always "<digits>@lid") → E.164. Written by learnLid alone, asked before Baileys' own
+ *  mapping. The order is the order of learning: a pair the server just confirmed moves to the end. */
 const lidToE164Map = new Map();
 
 /**
@@ -160,7 +173,7 @@ function loadContactCache() {
   try {
     const data = JSON.parse(fs.readFileSync(p, "utf-8"));
     for (const [jid, c] of Object.entries(data?.contacts || {})) contactStore.set(jid, c);
-    for (const [lid, e164] of Object.entries(data?.lids || {})) if (!lidToE164Map.has(lid)) lidToE164Map.set(lid, e164);
+    for (const [lid, e164] of Object.entries(data?.lids || {})) learnLid(lid, e164, { replace: false });
     // Chats (with their names and last activity) come only with a full history sync,
     // which WhatsApp sends once per link; without the cache a restart shows none.
     for (const [jid, c] of Object.entries(data?.chats || {})) if (!chatStore.has(jid) && c && c.jid) chatStore.set(jid, c);
@@ -186,21 +199,17 @@ function scheduleSaveContacts() {
 
 function rememberContact(c) {
   if (!c) return;
-  const ids = [c.id, c.jid, c.lid].filter((v) => typeof v === "string" && v.includes("@"));
+  const ids = [c.id, c.phoneNumber, c.lid].filter((v) => typeof v === "string" && v.includes("@"));
   if (ids.length === 0) return;
   const patch = {};
   if (c.name) patch.name = c.name;
   if (c.notify) patch.notify = c.notify;
   if (c.verifiedName) patch.verifiedName = c.verifiedName;
   for (const id of ids) {
-    const key = id.split(":")[0].includes("@") ? id.replace(/:\d+@/, "@") : id;
+    const key = id.replace(/:\d+@/, "@");
     contactStore.set(key, { ...(contactStore.get(key) || {}), ...patch });
   }
-  if (c.lid && c.jid) {
-    const lidJid = toLidJid(c.lid);
-    const e164 = toE164(c.jid);
-    if (lidJid && e164 && !lidToE164Map.has(lidJid)) lidToE164Map.set(lidJid, e164);
-  }
+  learnLid(ids.find(isLid), ids.find(phoneOf), { replace: false });
   scheduleSaveContacts();
 }
 
@@ -208,8 +217,8 @@ function rememberContact(c) {
 function displayNameFor(jid) {
   if (!jid || typeof jid !== "string") return "";
   const candidates = [jid];
-  if (jid.endsWith("@lid")) {
-    const e164 = lidToE164Map.get(jid);
+  if (isLid(jid)) {
+    const e164 = lidToE164Map.get(lidKey(jid));
     if (e164) candidates.push(`${digitsOnly(e164)}@s.whatsapp.net`);
   }
   for (const key of candidates) {
@@ -320,49 +329,146 @@ function isOurEchoToJid(remoteJid, body, contentType, messageId) {
   return false;
 }
 
-function jidToPhone(jid) {
-  if (!jid || typeof jid !== "string") return "";
-  if (jid.endsWith("@lid") || jid.endsWith("@broadcast") || jid.endsWith("@status")) return "";
-  const part = jid.split("@")[0].split(":")[0].trim();
-  if (!part || !/^\d+$/.test(part)) return "";
-  if (part.length < 7 || part.length > 15) return ""; // E.164 reasonable range
-  return "+" + part;
+/** The servers whose JIDs carry a phone number. Everything else ("@lid", "@hosted.lid", "@bot",
+ *  groups, broadcasts and whatever comes next) is an opaque id whose digits are no number.
+ *  Same rule in Python: contacts_store.whatsapp_jid_digits. */
+const PHONE_SERVERS = new Set(["s.whatsapp.net", "c.us", "hosted"]);
+
+/** "+<digits>" of a phone JID, "" for every other value. */
+function phoneOf(jid) {
+  if (typeof jid !== "string") return "";
+  const at = jid.indexOf("@");
+  if (at < 0 || !PHONE_SERVERS.has(jid.slice(at + 1).toLowerCase())) return "";
+  const user = jid.slice(0, at).split(":")[0];
+  return /^[0-9]{7,15}$/.test(user) ? "+" + user : "";
 }
 
-/** Normalize sender_pn / JID to E.164 string. */
+/** The key of a LID in lidToE164Map: "<digits>@lid", without a device. "@hosted.lid" is the same
+ *  person's id on a hosted account. "" when the value is no LID. */
+function lidKey(jid) {
+  const m = typeof jid === "string" ? /^([0-9]+)(?::[^@]*)?@(?:hosted\.)?lid$/i.exec(jid) : null;
+  return m ? `${m[1]}@lid` : "";
+}
+
+function isLid(jid) {
+  return lidKey(jid) !== "";
+}
+
+/** Normalize a phone JID or a "+<digits>" string to E.164. */
 function toE164(value) {
-  if (!value || typeof value !== "string") return "";
-  const s = value.trim();
-  if (s.startsWith("+") && /^\+?\d{7,15}$/.test(s.replace(/\s/g, ""))) return s.replace(/\s/g, "");
-  return jidToPhone(s);
+  return typeof value === "string" && /^\+[0-9]{7,15}$/.test(value) ? value : phoneOf(value);
 }
 
-/** Ensure LID is full JID (e.g. 123456@lid). */
-function toLidJid(lid) {
-  if (!lid || typeof lid !== "string") return "";
-  const s = lid.trim();
-  if (s.endsWith("@lid") || s.endsWith("@hosted.lid")) return s;
-  const digits = s.replace(/\D/g, "");
-  return digits ? `${digits}@lid` : "";
+/** The linked account itself: its JIDs from the socket and from the stored login. */
+function ownIds() {
+  return [currentSock?.user, currentAuth?.creds?.me].filter(Boolean);
+}
+function isOwnNumber(e164) {
+  return !!e164 && ownIds().some((me) => phoneOf(me.id) === e164);
+}
+function isOwnLid(jid) {
+  const key = lidKey(jid);
+  return !!key && ownIds().some((me) => lidKey(me.lid) === key);
 }
 
-/** Resolve @lid JID to E.164: first from event-built map (senderPn, phoneNumberShare), then Baileys lidMapping. */
-async function resolveLidToE164(sock, jid) {
-  if (!jid || !/(@lid|@hosted\.lid)$/.test(jid)) return null;
-  const fromMap = lidToE164Map.get(jid);
-  if (fromMap) return fromMap;
+/**
+ * The one writer of lidToE164Map. Refuses a pair that says nothing (the LID's digits are the
+ * number's) and a pair that binds somebody else's LID to this account's own number: every
+ * message of that contact would then count as a note to self and be dropped. `replace` is for
+ * a pair the server just sent, which wins over an older one and becomes the newest entry;
+ * without it (history, contacts, the cache file) a known LID keeps its number.
+ * Returns whether the map changed.
+ */
+function learnLid(lid, pn, { replace }) {
+  const key = lidKey(lid);
+  const e164 = toE164(pn);
+  if (!key || !e164 || key === `${digitsOnly(e164)}@lid`) return false;
+  if (isOwnNumber(e164) && !isOwnLid(key)) return false;
+  const known = lidToE164Map.get(key);
+  if (known && !replace) return false;
+  lidToE164Map.delete(key);
+  lidToE164Map.set(key, e164);
+  return known !== e164;
+}
+
+/** Baileys' own answer for a LID, or null. The library stores a pair for the contact's LID from
+ *  messages this account sent, where the number can be ours: such an answer is no answer. */
+async function askLidStore(sock, jid) {
   const mapping = sock?.signalRepository?.lidMapping;
-  if (!mapping?.getPNForLID || typeof mapping.getPNForLID !== "function") return null;
+  if (typeof mapping?.getPNForLID !== "function") return null;
+  const e164 = phoneOf(await mapping.getPNForLID(jid));
+  return e164 && !isOwnNumber(e164) ? e164 : null;
+}
+
+/** Resolve a LID JID to E.164: our own, then the learned pairs, then Baileys' mapping. */
+async function resolveLidToE164(sock, jid) {
+  if (!isLid(jid)) return null;
+  if (isOwnLid(jid)) return ownIds().map((me) => phoneOf(me.id)).find(Boolean) || null;
+  const known = lidToE164Map.get(lidKey(jid));
+  if (known) return known;
   for (const waitMs of [0, 400]) {
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
     try {
-      const pnJid = await mapping.getPNForLID(jid);
-      if (pnJid) return jidToPhone(pnJid);
+      const e164 = await askLidStore(sock, jid);
+      if (e164) return e164;
     } catch (_) {
       /* ignore */
     }
   }
   return null;
+}
+
+/** Meta AI and other bots answer from a "@bot" JID; that is not a person writing to the agent. */
+function isBotChat(jid) {
+  return typeof jid === "string" && jid.endsWith("@bot");
+}
+
+/**
+ * The files of a login under Baileys 7, on top of a folder Baileys 6 may have written. All
+ * methods of the store pass through; two of them differ:
+ *
+ * - A session with a LID device was stored as "<lid>.<device>" and is now "<lid>_1.<device>".
+ *   Baileys moves phone-number sessions itself, but does not look under the older name of a LID
+ *   session, so that chat could not decrypt until the contact's phone re-sent. A missing row is
+ *   answered from the older one, and every write of the new row (a deletion included) removes
+ *   the older one, so a deleted session does not come back.
+ * - "message-secret" records (one file per message, kept without a limit) serve polls, encrypted
+ *   reactions and edits. The bridge reads none of those, so they are accepted and not stored.
+ */
+function carryOverKeys(keys) {
+  const olderName = (id) => {
+    const m = /^([0-9]+)_1\.([0-9]+)$/.exec(id);
+    return m ? `${m[1]}.${m[2]}` : null;
+  };
+  return {
+    ...keys,
+    get: async (type, ids) => {
+      const found = await keys.get(type, ids);
+      if (type !== "session") return found;
+      const older = new Map();
+      for (const id of ids) {
+        const name = found[id] ? null : olderName(id);
+        if (name) older.set(id, name);
+      }
+      if (older.size === 0) return found;
+      const rows = await keys.get(type, [...older.values()]);
+      const out = { ...found };
+      for (const [id, name] of older) if (rows[name]) out[id] = rows[name];
+      return out;
+    },
+    set: async (data) => {
+      const { "message-secret": _secrets, ...rest } = data;
+      if (rest.session) {
+        const dropped = {};
+        for (const id of Object.keys(rest.session)) {
+          const name = olderName(id);
+          if (name) dropped[name] = null;
+        }
+        rest.session = { ...dropped, ...rest.session };
+      }
+      if (Object.keys(rest).length > 0) await keys.set(rest);
+    },
+  };
 }
 
 /** Digits only for phone comparison (E.164 / JID). */
@@ -391,7 +497,7 @@ function normalizeChat(chat) {
   const id = chat?.id || chat?.jid || "";
   if (!id) return null;
   const isGroup = id.includes("@g.us");
-  const phone = isGroup ? "" : jidToPhone(id);
+  const phone = isGroup ? "" : phoneOf(id);
   const name = displayNameFor(id) || chat?.name || chat?.pushName || chat?.notify || (phone || id);
   const rawTs = chat?.conversationTimestamp ?? chat?.lastMessageRecvTimestamp;
   const ts = rawTs ? (Number(rawTs) > 1e12 ? Math.floor(Number(rawTs) / 1000) : Number(rawTs)) : 0;
@@ -429,12 +535,13 @@ async function connect(authDir) {
   const logger = { fatal: forward("fatal"), error: forward("error"), warn: forward("warn"), info: forward("info"), debug: forward("debug"), trace: () => {}, child: () => logger };
 
   const sock = makeWASocket({
-    auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, logger) },
+    auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(carryOverKeys(state.keys), logger) },
     version,
     logger,
-    printQRInTerminal: false,
     browser: Browsers.ubuntu("Desktop"), // Desktop client for reliable messaging-history.set
     syncFullHistory: true, // must be true or messaging-history.set never fires – only way to get full chat list
+    // The library's default leaves the FULL part of the history out.
+    shouldSyncHistoryMessage: () => true,
     markOnlineOnConnect: false,
     connectTimeoutMs: 90000,
     defaultQueryTimeoutMs: 60000,
@@ -524,6 +631,8 @@ async function connect(authDir) {
     // LID/phone pair of every conversation. That, not the app-state contact
     // collection, is where WhatsApp hands over names (live: the app-state records
     // carry only timestamps).
+    // The pairs first: the messages below are filed under the number a LID stands for.
+    for (const m of Array.isArray(evt?.lidPnMappings) ? evt.lidPnMappings : []) learnLid(m?.lid, m?.pn, { replace: false });
     const syncContacts = evt?.contacts;
     if (Array.isArray(syncContacts)) {
       for (const c of syncContacts) rememberContact(c);
@@ -552,8 +661,8 @@ async function connect(authDir) {
         const batch = historyMessages.slice(i, i + BATCH).map((msg) => {
           if (!msg?.key?.remoteJid) return null;
           const remoteJid = msg.key.remoteJid;
-          if (isJidGroup(remoteJid)) return null; // Phase 1: DMs only
-          const chatId = jidToPhone(remoteJid) || remoteJid;
+          if (isJidGroup(remoteJid) || isBotChat(remoteJid)) return null; // Phase 1: DMs only
+          const chatId = phoneOf(remoteJid) || lidToE164Map.get(lidKey(remoteJid)) || remoteJid;
           const body = extractText(msg) || (getContentType(msg) !== "text" ? `<media:${getContentType(msg)}>` : "");
           const direction = msg.key.fromMe ? "out" : "in";
           const ts = msg.messageTimestamp ? (Number(msg.messageTimestamp) > 1e12 ? Math.floor(Number(msg.messageTimestamp) / 1000) : Number(msg.messageTimestamp)) : 0;
@@ -605,31 +714,11 @@ async function connect(authDir) {
     }
   });
 
-  sock.ev.on("chats.phoneNumberShare", ({ lid, jid }) => {
-    const lidJid = toLidJid(lid);
-    const e164 = jid ? toE164(jid) : "";
-    if (lidJid && e164) {
-      lidToE164Map.set(lidJid, e164);
-      try { fs.writeSync(2, `${LOG_PREFIX} LID→E.164 from phoneNumberShare: ${lidJid} → ${e164}\n`); } catch (_) {}
-      emitChats();
-    }
-  });
-
-  // Baileys v7: new event fires whenever LID↔PN mappings are discovered (replaces / supplements phoneNumberShare)
-  sock.ev.on("lid-mapping.update", (mappings) => {
-    if (!Array.isArray(mappings)) return;
-    let changed = false;
-    for (const entry of mappings) {
-      // entry shape: { lid: string, pn: string } (PN is the phone-number JID like 491234567890@s.whatsapp.net)
-      const lidJid = entry?.lid ? toLidJid(entry.lid) : "";
-      const e164 = entry?.pn ? toE164(entry.pn) : "";
-      if (lidJid && e164 && !lidToE164Map.has(lidJid)) {
-        lidToE164Map.set(lidJid, e164);
-        changed = true;
-        try { fs.writeSync(2, `${LOG_PREFIX} LID→E.164 from lid-mapping.update: ${lidJid} → ${e164}\n`); } catch (_) {}
-      }
-    }
-    if (changed) emitChats();
+  // One pair per event: { lid, pn }, both JIDs.
+  sock.ev.on("lid-mapping.update", (pair) => {
+    if (!learnLid(pair?.lid, pair?.pn, { replace: true })) return;
+    try { fs.writeSync(2, `${LOG_PREFIX} LID→E.164 from lid-mapping.update: ${lidKey(pair.lid)}\n`); } catch (_) {}
+    emitChats();
   });
 
   sock.ev.on("messages.upsert", async ({ messages }) => {
@@ -650,7 +739,15 @@ async function connect(authDir) {
       // Status updates, newsletter posts and broadcast lists are not people writing to the
       // agent (nor a person's chat when this number posts to them); handed to Python they
       // would only be refused and logged as rejected senders.
-      if (remoteJid === "status@broadcast" || remoteJid.endsWith("@newsletter") || remoteJid.endsWith("@broadcast")) continue;
+      if (remoteJid === "status@broadcast" || remoteJid.endsWith("@newsletter") || remoteJid.endsWith("@broadcast") || isBotChat(remoteJid)) continue;
+      // The envelope of an incoming message names the sender's other address: the number of a
+      // LID chat, the LID of a number chat. Not on a message this account sent: there it can
+      // be this account's own number.
+      if (!msg.key.fromMe && !isGroup) {
+        const alt = msg.key.remoteJidAlt;
+        if (isLid(remoteJid)) learnLid(remoteJid, alt, { replace: true });
+        else learnLid(alt, remoteJid, { replace: true });
+      }
       let selfChat = isSelfChat(remoteJid, selfJid, !!msg.key?.fromMe);
       if (msg.key?.fromMe && !selfChat) {
         const bodyForEcho = extractText(msg);
@@ -661,13 +758,11 @@ async function connect(authDir) {
           // person's row, so the inbox shows the reply and never credits it to the agent.
           // The LID is resolved as the inbound path resolves it, so the row lands in the
           // contact's chat; a message to this number's own LID chat is a note to self.
-          // No map write here: on a message this account sent, senderPn names this account,
-          // not the contact, so it would tie the contact's LID to our own number.
-          let ownE164 = jidToPhone(remoteJid);
+          let ownE164 = phoneOf(remoteJid);
           let ownSelfChat = false;
           try {
-            if (!ownE164 && remoteJid.endsWith("@lid")) ownE164 = (await resolveLidToE164(sock, remoteJid)) || "";
-            const selfPhone = jidToPhone(selfJid);
+            if (!ownE164 && isLid(remoteJid)) ownE164 = (await resolveLidToE164(sock, remoteJid)) || "";
+            const selfPhone = phoneOf(selfJid);
             ownSelfChat = !!(ownE164 && selfPhone && digitsOnly(ownE164) === digitsOnly(selfPhone));
           } catch (_) {}
           // A reaction, a delete or another protocol message is not a reply the person wrote.
@@ -713,19 +808,15 @@ async function connect(authDir) {
       if (!body) continue;
       let fromE164 = null;
       try {
-        if (remoteJid.endsWith("@lid") && msg.key?.senderPn) {
-          const e164 = toE164(msg.key.senderPn);
-          if (e164) lidToE164Map.set(remoteJid, e164);
-        }
-        fromE164 = jidToPhone(remoteJid);
-        if (!fromE164 && remoteJid.endsWith("@lid")) {
+        fromE164 = phoneOf(remoteJid);
+        if (!fromE164 && isLid(remoteJid)) {
           fromE164 = (await resolveLidToE164(sock, remoteJid)) || null;
           if (!fromE164) {
             try { fs.writeSync(2, `${LOG_PREFIX} LID unresolved (no fromE164): ${remoteJid} – add number to whitelist or ask contact to send again after sync\n`); } catch (_) {}
           }
         }
-        if (remoteJid.endsWith("@lid")) {
-          const selfPhone = jidToPhone(selfJid);
+        if (isLid(remoteJid)) {
+          const selfPhone = phoneOf(selfJid);
           selfChat = !!(fromE164 && selfPhone && digitsOnly(fromE164) === digitsOnly(selfPhone));
         }
       } catch (err) {
@@ -761,6 +852,13 @@ async function connect(authDir) {
 
 async function main() {
   const { authDir } = parseArgs();
+  // Before the login folder is touched: the other major would leave it in a form this one, or
+  // the VAF that installed it, cannot use.
+  const version = installedBaileysVersion();
+  if (Number.parseInt(version, 10) !== BAILEYS_MAJOR) {
+    emit({ type: "error", message: `WhatsApp library ${version || "of unknown version"} is installed, but this VAF needs version ${BAILEYS_MAJOR}. Restart VAF or run "vaf update", which install the right one.` });
+    process.exit(1);
+  }
   if (!fs.existsSync(authDir)) {
     fs.mkdirSync(authDir, { recursive: true });
   }
@@ -885,17 +983,13 @@ async function main() {
           for (const [lid, e164] of lidToE164Map) {
             if (e164) { out.push({ lid, e164 }); seenLid.add(lid); }
           }
-          const mapping = currentSock?.signalRepository?.lidMapping;
-          if (mapping?.getPNForLID) {
-            for (const chat of chatStore.values()) {
-              const jid = chat?.jid || chat?.id || "";
-              if (!jid || !jid.endsWith("@lid") || seenLid.has(jid)) continue;
-              try {
-                const pnJid = await mapping.getPNForLID(jid);
-                const e164 = pnJid ? jidToPhone(pnJid) : null;
-                if (e164) { out.push({ lid: jid, e164 }); seenLid.add(jid); }
-              } catch (_) {}
-            }
+          for (const chat of chatStore.values()) {
+            const lid = lidKey(chat?.jid || chat?.id || "");
+            if (!lid || seenLid.has(lid)) continue;
+            try {
+              const e164 = await askLidStore(currentSock, lid);
+              if (e164) { out.push({ lid, e164 }); seenLid.add(lid); }
+            } catch (_) {}
           }
           try { fs.writeSync(2, `${LOG_PREFIX} getLidMappings: ${out.length} resolved (${lidToE164Map.size} from events)\n`); } catch (_) {}
           emit({ type: "lid_mappings", mappings: out });
@@ -971,8 +1065,8 @@ async function main() {
         for (const [jid, c] of contactStore) {
           const name = (c?.name || c?.verifiedName || c?.notify || "").toString().trim();
           if (!name) continue;
-          let e164 = jidToPhone(jid);
-          if (!e164 && jid.endsWith("@lid")) e164 = lidToE164Map.get(jid) || "";
+          let e164 = phoneOf(jid);
+          if (!e164) e164 = lidToE164Map.get(lidKey(jid)) || "";
           if (!e164 || seen.has(e164)) continue;
           seen.add(e164);
           out.push({ jid, e164, name, source: c?.name ? "addressbook" : c?.verifiedName ? "business" : "push" });

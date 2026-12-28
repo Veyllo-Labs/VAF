@@ -57,7 +57,9 @@ For anything beyond a small fix, please open an issue first to discuss the chang
       The tests find the browser in your account's cache even though the suite runs in a home
       folder of its own; a run that sets its own `XDG_CACHE_HOME` has to set
       `PLAYWRIGHT_BROWSERS_PATH` as well. On GitHub the job `own-interface` installs both and runs
-      every browser test; the other jobs skip them. `pytest -rs` lists the skipped tests grouped
+      every browser test; the other jobs skip them. The tests of the WhatsApp bridge's script need
+      Node.js 20, and one group of them its packages (`npm ci` in `vaf/whatsapp_node`); the job
+      `whatsapp-bridge` has both. `pytest -rs` lists the skipped tests grouped
       by location and reason, with a count.
     - **Without a Chromium** the browser tests skip in a plain `pytest` run and fail where
       `VAF_REQUIRE_CHROMIUM=1` is set: in that job and in `scripts/ci_check.sh`. The failure names

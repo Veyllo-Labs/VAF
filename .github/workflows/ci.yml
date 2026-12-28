@@ -162,6 +162,50 @@ jobs:
             exit 1
           fi
 
+  whatsapp-bridge:
+    # The one place the WhatsApp bridge runs under the library it ships with: `npm ci` installs
+    # its committed lock on the oldest Node.js VAF supports for it (npm 10 comes with that one),
+    # then the shipped script runs beside a stand-in socket, and the real package reads a
+    # synthetic login of the major version before. In the test matrix these skip, because
+    # nothing there installs the packages; VAF_REQUIRE_BRIDGE_NODE turns such a skip into a
+    # failure. No WhatsApp account and no connection to WhatsApp.
+    #
+    # NOT in the branch ruleset's required checks, like own-interface.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # A fresh venv, never the runner's own Python (_test.yml says why).
+      - name: Create a clean venv
+        shell: bash
+        run: python scripts/ci_venv.py "$RUNNER_TEMP/ci-venv"
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y python3-dev
+      # The lock, the same way as the test matrix (_test.yml explains each line).
+      - name: Install dependencies (requirements.lock)
+        run: |
+          bash scripts/install_lock.sh
+          python -m pip install --no-deps --no-build-isolation -e .
+          python scripts/check_requirements_lock.py --drift
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: vaf/whatsapp_node/package-lock.json
+      # The command ensure_bridge_deps runs on a user's machine.
+      - name: Install the bridge's packages from the committed lock
+        working-directory: vaf/whatsapp_node
+        run: npm ci --omit=dev --no-audit --no-fund
+      - name: Run the bridge's tests
+        env:
+          VAF_REQUIRE_BRIDGE_NODE: "1"
+        run: pytest -rs tests/test_whatsapp_bridge_node.py tests/test_whatsapp_login_copy.py
+
   lock-sync:
     # Supply-chain gate: requirements.lock is the hash-pinned resolution of requirements.txt,
     # and every push, the nightly matrix, the release gate and scripts/ci_check.sh install

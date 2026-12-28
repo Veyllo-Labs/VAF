@@ -230,7 +230,7 @@ def test_push_and_tag_lanes_install_only_the_lock():
             _assert_lock_install(text, f"{name}:{job_id}")
             checked.append(f"{name}:{job_id}")
     assert sorted(checked) == ["ci-nightly.yml:test", "ci.yml:narrow-console", "ci.yml:own-interface",
-                               "ci.yml:test", "release.yml:gate-and-release"], checked
+                               "ci.yml:test", "ci.yml:whatsapp-bridge", "release.yml:gate-and-release"], checked
     for job_id, name in (("lock-sync", "ci.yml"), ("publish-pypi", "release.yml")):
         assert "-r requirements.txt" not in _runs(_wf(name)["jobs"][job_id]), job_id
 
@@ -1782,7 +1782,7 @@ def test_every_drift_lane_runs_in_a_fresh_venv():
             installs = [i for i, s in enumerate(steps) if "install" in s.get("run", "")]
             assert installs and venv_steps[0] < min(installs), f"{where}: the venv comes after an install"
     assert sorted(found) == ["_test.yml:build-and-test", "ci.yml:narrow-console", "ci.yml:own-interface",
-                             "release.yml:gate-and-release"], found
+                             "ci.yml:whatsapp-bridge", "release.yml:gate-and-release"], found
 
 
 # ---------------------------------------------------------------------------------------------

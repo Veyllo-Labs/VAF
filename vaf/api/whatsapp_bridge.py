@@ -591,6 +591,15 @@ def _drift_summary(drift) -> str:
     return f"{count} package{'s' if count != 1 else ''} differ{'s' if count == 1 else ''} from the lockfile: {head}{more}"
 
 
+def _locked_baileys_version(node_dir: Path) -> str:
+    """The Baileys version the lockfile pins, "" when it does not say."""
+    try:
+        lock = json.loads((node_dir / "package-lock.json").read_text(encoding="utf-8"))
+        return str(lock["packages"]["node_modules/@whiskeysockets/baileys"]["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 def _lock_digest(node_dir: Path) -> str:
     try:
         return hashlib.sha256((node_dir / "package-lock.json").read_bytes()).hexdigest()
@@ -726,6 +735,10 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
     a bridge Node of this process runs from it, and once a reinstall for these lockfile bytes
     has already failed in this process.
 
+    A tree whose Baileys has another MAJOR version than the lockfile's is never kept: the
+    script speaks the lockfile's API, and the two store a login in different forms. In each of
+    those cases the call fails with the reason, and no bridge starts.
+
     The lock below serialises callers inside one process only. The other process that calls
     this is `vaf update`, which stops the service before its dependency steps; a caller that
     could overlap from another process would need vaf.core.lock_manager. Returns (ok, message);
@@ -743,24 +756,32 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
         summary = _drift_summary(drift) if drift else "Baileys is not installed"
         behind = f"WhatsApp bridge dependencies differ from the lockfile ({summary})"
         digest = _lock_digest(node_dir)
-        if have and _bridge_node_running():
+        wanted = _locked_baileys_version(node_dir)
+        unusable = ""
+        if have and wanted and have.partition(".")[0] != wanted.partition(".")[0]:
+            unusable = f"WhatsApp stays off: Baileys {have} is installed, and this VAF needs Baileys {wanted}. "
+            _log_deps(unusable)
+        usable = have if not unusable else ""
+        if unusable and _bridge_node_running():
+            return False, f"{unusable}It is installed once the running WhatsApp process has ended; restart VAF."
+        if usable and _bridge_node_running():
             return _kept("running", digest, (
                 f"{behind}. Baileys {have} stays in use while the bridge runs; the "
                 "lockfile's packages are installed at the next bridge start."))
         from vaf.core import node_runtime
         npm = node_runtime.find("npm", min_major=BRIDGE_NODE_MAJOR)
         if not npm:
-            if have:
+            if usable:
                 return _kept("no-npm", digest, (
                     f"{behind}, so Baileys {have} stays in use. {node_problem('npm')}"))
-            return False, node_problem("npm")
+            return False, unusable + node_problem("npm")
         if not os.access(node_dir, os.W_OK):
-            if have:
+            if usable:
                 return _kept("read-only", digest, (
                     f"{behind}; {node_dir} is not writable, so Baileys {have} stays in use. "
                     f"Run `npm ci --omit=dev` in {node_dir} with VAF stopped."))
-            return False, f"{node_dir} is not writable; run `npm install` there with the right permissions."
-        if have and digest and digest == _failed_reinstall_lock:
+            return False, f"{unusable}{node_dir} is not writable; run `npm install` there with the right permissions."
+        if usable and digest and digest == _failed_reinstall_lock:
             return _kept("failed-before", digest, (
                 f"{behind}; the reinstall for this lockfile already failed, so Baileys {have} "
                 "stays in use until the next VAF start or `vaf update`."))
@@ -831,12 +852,12 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
         logger.error("WhatsApp bridge dependency install failed: %s", detail or last_err)
         _log_deps(f"FAILED {detail or last_err}")
         kept = _installed_baileys_version(node_dir)
-        if kept:
+        if kept and not unusable:
             _failed_reinstall_lock = digest
             return True, (f"{behind}; reinstall failed: {last_err}. The installed packages stay in use "
                           f"(Baileys {kept}); the next VAF start or `vaf update` tries again, or run "
                           f"`npm ci --omit=dev` in {node_dir} with VAF stopped.")
-        return False, f"WhatsApp bridge dependency install failed: {last_err}. Run `npm install` in {node_dir} by hand."
+        return False, f"{unusable}WhatsApp bridge dependency install failed: {last_err}. Run `npm install` in {node_dir} by hand."
 
 
 def _jid_to_e164(jid: str) -> str:

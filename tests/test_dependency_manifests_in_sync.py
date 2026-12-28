@@ -1063,28 +1063,28 @@ def test_the_floor_docstring_names_the_table_not_the_versions():
 
 _BRIDGE_LOCK = "vaf/whatsapp_node/package-lock.json"
 _BRIDGE_FLOORS = {
-    "axios": (1, 22, 0),  # GHSA-6746-99mh-37fc, GHSA-26pv-57r2-4g6r
+    "@whiskeysockets/baileys": (7, 3, 1),
     "ws": (8, 23, 0),  # GHSA-37g9-w4hg-h9qr
     "protobufjs": (7, 6, 6),  # GHSA-vr58-973w-rrxh, GHSA-85hq-9rm8-3w8q
 }
 
 
 def test_whatsapp_bridge_packages_are_at_or_past_the_advisory_floor():
-    """ws 8.23.0 fixes GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic
-    pong replies); protobufjs 7.6.6 fixes GHSA-vr58-973w-rrxh (unbounded recursion in
+    """Baileys 7.3.1 is the first release past every advisory its vendor has published, and `npm
+    audit` does not know most of them, so a clean audit is no reason to go below it. ws 8.23.0
+    fixes GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong replies);
+    protobufjs 7.6.6 fixes GHSA-vr58-973w-rrxh (unbounded recursion in
     Any.fromObject) and GHSA-85hq-9rm8-3w8q (malformed input decoded across field and message
-    boundaries); axios 1.21.0 fixes GHSA-6746-99mh-37fc (an uncaught exception while the fetch
-    adapter cleans up an abort signal) and 1.22.0 GHSA-26pv-57r2-4g6r (allowAbsoluteUrls
-    ignored with a base URL of slashes only). All three are transitive under Baileys, whose ranges still admit the old
-    releases, and the bridge lock has no CI stage of its own, so this is the only check that
-    sees a lock conflict resolved towards the older side. Each name must have at least one
-    copy: a lock without ws means the path or the parser broke, not that the floor holds.
+    boundaries). The last two are transitive under Baileys, whose ranges still admit the old
+    releases. The CI job that installs this lock would install an older one as well, so this is
+    the only check that sees a lock conflict resolved towards the older side.
+    Each name must have at least one copy: a lock without ws means the path or the parser broke, not that the floor holds.
     Named boundary: minimatch and semver get no floor here. Each sits in several major lines
     in one lock (minimatch 3.1.5, unaffected, beside an 11.x copy; semver 6.x and 7.x), where
     one floor is wrong, and both are lint or build tooling only; the advisory feed stays
     their alarm.
-    MUTATION: the bridge lock's ws back to 8.21.0, protobufjs back to 7.6.5, or axios back to
-    1.20.0 - red;
+    MUTATION: the bridge lock's Baileys back to 7.3.0, ws back to 8.21.0, or protobufjs back to
+    7.6.5 - red;
     _lock_packages pointed at the web lock, where ws is absent - red."""
     packages = _lock_packages(_BRIDGE_LOCK)
     for name, floor in _BRIDGE_FLOORS.items():

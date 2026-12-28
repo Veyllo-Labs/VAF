@@ -292,6 +292,10 @@ For applications built on VAF's library:
 
 ### Changed
 
+- WhatsApp runs on Baileys 7. Your linked number stays linked: restart VAF and it reconnects.
+  Contacts whose number WhatsApp hides behind an ID are recognized more reliably. Before the first
+  start VAF keeps a copy of the login and deletes it once WhatsApp is connected. To return to an
+  older VAF after that, link the number again.
 - **`vaf tray` now opens the window of a VAF that is already running without one**, for example after
   `vaf start` or `vaf run --web`. Nothing restarts, and a reply being written goes on. If VAF has a
   window, it comes to the front. When no window can open, `vaf tray` says why and names the address
@@ -1015,6 +1019,8 @@ For applications built on VAF's library:
 
 ### Security
 
+- The WhatsApp library is updated to 7.3.1, which contains the vendor's current security fixes. If
+  you share an older `whatsapp_qr_<date>.log`, remove its lines about history sync first.
 - A connection of the web interface belongs to its account until it has ended, and nothing is
   carried out for it once it is being closed: after a sign-out, when an account is deactivated
   or when the line breaks. This matters for a VAF with more than one account. Restart a running
@@ -1113,7 +1119,7 @@ For applications built on VAF's library:
 - A Telegram message that fails to go out because of a network error no longer puts your bot
   token into the agent's answer or into VAF's logs. The same holds for a voice note or a file
   VAF could not download from Telegram.
-- **VAF's sanitizer runs on DOMPurify 3.5.1, the WhatsApp bridge on ws 8.23.2 and
+- **VAF's sanitizer runs on DOMPurify 3.5.1, the WhatsApp bridge on ws 8.23.4 and
   protobufjs 7.6.6.** DOMPurify up to 3.4.17 has two advisories in its `SAFE_FOR_TEMPLATES`
   mode, ws up to 8.22.2 lets a server exhaust memory with pings, and protobufjs up to 7.6.5
   can recurse without bound in `Any` conversion and decode malformed input across field
@@ -1128,13 +1134,10 @@ For applications built on VAF's library:
   older copies of DOMPurify (3.4.8 and 3.3.1), and the PDF export ships jsPDF 4.0.0, none of
   which a VAF package update touches. Reading the code shows that none of their published
   advisories can be triggered by how VAF uses them.
-- **The WhatsApp bridge runs on axios 1.22.0, and the web build uses postcss-selector-parser
-  6.1.6.** axios up to 1.21.1 has two advisories: one in its `fetch` adapter, which could end
-  the program with an uncaught error, and one that lets a request leave a base address made of
-  slashes only. Neither could be reached: the bridge uses axios with Node's own HTTP client and
-  sets no base address. postcss-selector-parser up to 6.1.5 needs a long time for a crafted
-  stylesheet selector; VAF parses only its own stylesheets with it, while it builds the
-  interface. The bridge installs its new package by itself at its next start.
+- **The web build uses postcss-selector-parser 6.1.6, and the WhatsApp bridge no longer contains
+  axios.** postcss-selector-parser up to 6.1.5 needs a long time for a crafted stylesheet
+  selector; VAF parses only its own stylesheets with it, while it builds the interface. The new
+  WhatsApp library does without axios.
 - **On a Mac the protection of folders also recognises them under their other names,** in the file
   tools, for project folders and in the check of commands that delete folders. Blocked file names
   are recognised in any letter case on macOS and Windows.

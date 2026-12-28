@@ -336,7 +336,7 @@ def test_security_finding_is_about_the_link_not_the_whitelist(isolated):
 # runs in a fresh .deps-staging-* and replaces the tree only once it is complete.
 
 _LOCK = {
-    "node_modules/@whiskeysockets/baileys": {"version": "6.7.24"},
+    "node_modules/@whiskeysockets/baileys": {"version": "7.3.1"},
     "node_modules/follow-redirects": {"version": "1.16.2"},
     "node_modules/protobufjs": {"version": "7.5.4"},
     "node_modules/protobufjs/node_modules/long": {"version": "5.3.2"},
@@ -431,7 +431,7 @@ def test_bridge_deps_in_sync_runs_no_npm(bridge, monkeypatch):
     node_dir = bridge.make(_IN_SYNC)
     _no_npm(monkeypatch)
     ok, msg = wa.ensure_bridge_deps()
-    assert (ok, msg) == (True, "WhatsApp bridge dependencies present (Baileys 6.7.24)")
+    assert (ok, msg) == (True, "WhatsApp bridge dependencies present (Baileys 7.3.1)")
     assert _leftovers(node_dir) == []
 
 
@@ -441,7 +441,7 @@ def test_bridge_deps_reinstall_when_a_transitive_package_is_behind(bridge, monke
     node_dir = bridge.make(_BEHIND)
     calls = _npm(monkeypatch)
     ok, msg = wa.ensure_bridge_deps()
-    assert (ok, msg) == (True, "WhatsApp bridge dependencies installed (Baileys 6.7.24)")
+    assert (ok, msg) == (True, "WhatsApp bridge dependencies installed (Baileys 7.3.1)")
     assert [c[0] for c in calls] == [_NPM_CI]                     # the lockfile, never rewritten
     assert _staged(node_dir, calls[0][1])
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.2"
@@ -449,15 +449,15 @@ def test_bridge_deps_reinstall_when_a_transitive_package_is_behind(bridge, monke
     assert any("follow-redirects 1.16.0 -> 1.16.2" in line for line in bridge.logged)
 
 
-@pytest.mark.parametrize("installed", [None, {**_IN_SYNC, "node_modules/@whiskeysockets/baileys": "6.7.23"}],
+@pytest.mark.parametrize("installed", [None, {**_IN_SYNC, "node_modules/@whiskeysockets/baileys": "7.3.0"}],
                          ids=["missing", "baileys-behind"])
 def test_bridge_deps_are_installed_from_the_lockfile_when_missing_or_behind(bridge, monkeypatch, installed):
     node_dir = bridge.make(installed)
     calls = _npm(monkeypatch)
     ok, msg = wa.ensure_bridge_deps()
-    assert ok and "6.7.24" in msg
+    assert ok and "7.3.1" in msg
     assert [c[0] for c in calls] == [_NPM_CI] and _staged(node_dir, calls[0][1])
-    assert _disk(node_dir, "node_modules/@whiskeysockets/baileys") == "6.7.24"
+    assert _disk(node_dir, "node_modules/@whiskeysockets/baileys") == "7.3.1"
     assert _leftovers(node_dir) == []
 
 
@@ -562,7 +562,7 @@ def test_a_staging_leftover_that_cannot_be_removed_does_not_block_the_install(br
     monkeypatch.setattr(wa, "_remove_tree", lambda p: None if p.name.startswith(".deps-staging") else real_remove(p))
     calls = _npm(monkeypatch)
     ok, msg = wa.ensure_bridge_deps()
-    assert (ok, msg) == (True, "WhatsApp bridge dependencies installed (Baileys 6.7.24)")
+    assert (ok, msg) == (True, "WhatsApp bridge dependencies installed (Baileys 7.3.1)")
     assert len(calls) == 1 and _staged(node_dir, calls[0][1])
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.2"
 
@@ -730,7 +730,7 @@ def test_interrupted_swap_is_recovered_without_npm(bridge, monkeypatch):
     (node_dir / ".deps-staging-k3j9x1" / "node_modules").mkdir(parents=True)
     _no_npm(monkeypatch)
     ok, msg = wa.ensure_bridge_deps()
-    assert (ok, msg) == (True, "WhatsApp bridge dependencies present (Baileys 6.7.24)")
+    assert (ok, msg) == (True, "WhatsApp bridge dependencies present (Baileys 7.3.1)")
     assert _leftovers(node_dir) == []
     assert {k: _disk(node_dir, k) for k in _IN_SYNC} == _IN_SYNC
 
@@ -789,6 +789,52 @@ def test_bridge_deps_without_npm_say_so(bridge, monkeypatch, case):
                       else ("not writable", "npm ci --omit=dev"))
     assert reason in msg and remedy in msg
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
+
+
+_OTHER_MAJOR = {**_IN_SYNC, "node_modules/@whiskeysockets/baileys": "6.7.24"}
+
+
+@pytest.mark.parametrize("case", ["running", "no-npm", "not-writable", "install-fails"])
+def test_a_tree_of_another_major_is_never_kept(bridge, monkeypatch, case):
+    """The script speaks the lockfile's Baileys and stores a login in its form, so in every case
+    that keeps a tree of the same major the call fails here and says why. MUTATION: drop the
+    major comparison - every row is red."""
+    node_dir = bridge.make(_OTHER_MAJOR)
+    calls = _npm(monkeypatch, rc=1)
+    if case == "running":
+        monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda: True))
+    elif case == "no-npm":
+        monkeypatch.setattr(node_runtime, "find", lambda name, **k: None)
+    elif case == "not-writable":
+        monkeypatch.setattr(wa.os, "access", lambda *a, **k: False)
+    ok, msg = wa.ensure_bridge_deps()
+    assert not ok and msg.startswith("WhatsApp stays off: Baileys 6.7.24 is installed, and this VAF needs Baileys 7.3.1. ")
+    assert msg.isascii() and {"running": "restart VAF", "no-npm": "npm not found", "not-writable": "is not writable",
+                              "install-fails": "ENOTFOUND"}[case] in msg
+    assert any("6.7.24 is installed" in line for line in bridge.logged)
+    assert len(calls) == (2 if case == "install-fails" else 0)
+    assert _disk(node_dir, "node_modules/@whiskeysockets/baileys") == "6.7.24"
+    if case == "install-fails":
+        # No working bridge is spared by waiting: the next start tries again, and says the same.
+        assert wa.ensure_bridge_deps() == (False, msg) and len(calls) == 4
+
+
+def test_a_tree_of_another_major_is_replaced(bridge, monkeypatch):
+    node_dir = bridge.make(_OTHER_MAJOR)
+    calls = _npm(monkeypatch)
+    assert wa.ensure_bridge_deps() == (True, "WhatsApp bridge dependencies installed (Baileys 7.3.1)")
+    assert len(calls) == 1 and _disk(node_dir, "node_modules/@whiskeysockets/baileys") == "7.3.1"
+
+
+@pytest.mark.parametrize("lock", ["{", "{}", '{"packages": {"node_modules/@whiskeysockets/baileys": null}}'])
+def test_a_lockfile_that_names_no_baileys_judges_no_tree(bridge, monkeypatch, lock):
+    """The script itself still refuses another major (tests/test_whatsapp_bridge_node.py).
+    MUTATION: an unknown wanted version counts as another major - red."""
+    node_dir = bridge.make(_OTHER_MAJOR)
+    _npm(monkeypatch, rc=1)
+    (node_dir / "package-lock.json").write_text(lock, encoding="utf-8")
+    ok, msg = wa.ensure_bridge_deps()
+    assert ok and "stays off" not in msg
 
 
 def test_drift_summary_names_three_and_counts_the_rest():

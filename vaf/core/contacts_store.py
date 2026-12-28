@@ -239,19 +239,20 @@ _PHONE_JID_SERVERS = frozenset({"s.whatsapp.net", "c.us", "hosted"})
 def whatsapp_jid_digits(jid: Any) -> str:
     """The digits of the phone number in a WhatsApp JID ("491761234567:3@s.whatsapp.net" is
     "491761234567"), or "" for everything else: a LID, a bot, a group, a broadcast, a value
-    without "@", fewer than 7 or more than 15 digits, digits that are not ASCII. The one rule
-    for which JID is a number; `phoneOf` in whatsapp_node/wa-bridge.js is its twin."""
-    user, at, server = (jid.strip() if isinstance(jid, str) else "").partition("@")
+    without "@", fewer than 7 or more than 15 digits, digits that are not ASCII, white space (a
+    JID has none, and Python and JavaScript trim different characters). The one rule for which
+    JID is a number; `phoneOf` in whatsapp_node/wa-bridge.js is its twin."""
+    user, at, server = (jid if isinstance(jid, str) else "").partition("@")
     if not at or server.lower() not in _PHONE_JID_SERVERS:
         return ""
-    digits = user.split(":", 1)[0].strip()
+    digits = user.split(":", 1)[0]
     return digits if digits.isascii() and digits.isdigit() and 7 <= len(digits) <= 15 else ""
 
 
 def whatsapp_lid_key(jid: Any) -> str:
     """"<digits>@lid" for a LID JID, the key of the LID maps, or "" when the value is no LID. The
     device goes, and "@hosted.lid" (the id of the same person on a hosted account) counts too."""
-    user, _, server = (jid.strip() if isinstance(jid, str) else "").partition("@")
+    user, _, server = (jid if isinstance(jid, str) else "").partition("@")
     digits = user.split(":", 1)[0]
     if server.lower() not in ("lid", "hosted.lid") or not digits.isascii() or not digits.isdigit():
         return ""

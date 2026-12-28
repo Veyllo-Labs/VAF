@@ -262,7 +262,7 @@ Standalone Baileys-based bridge invoked over stdin/stdout JSON IPC.
 ### Runtime dependencies
 | Package | Range | License |
 |---|---|---|
-| @whiskeysockets/baileys | ^6.7.24 | MIT (well-known; node_modules not installed) |
+| @whiskeysockets/baileys | ^7.3.1 | MIT |
 
 ---
 

@@ -475,10 +475,19 @@ def test_the_history_as_the_real_package_reads_and_sends_it(node, tmp_path, pyth
     stand_in = re.search(r"^const HISTORY = (\[.+\]);", (FIXTURES / "fake_baileys.js").read_text(encoding="utf-8"), re.M)[1]
     assert sorted(event["fields"]) == sorted(json.loads(stand_in)), "the stand-in offers what the real one does"
     key = LID if source == "nothing" else NUMBER
-    assert {m["chat_id"] for m in _of(lines, "history_messages")[0]["messages"]} == {key}
+    assert {(m["chat_id"], m["jid"]) for m in _of(lines, "history_messages")[0]["messages"]} == {(key, LID)}
     assert _of(lines, "message")[0].get("fromE164") == (None if source == "nothing" else NUMBER)
     python_side(lines)
-    assert {r["body"] for r in store.get_chat_messages("alice", key, user_scope_id=SCOPE)} == {"H1", "H2", "hello"}
+    rows = {r["body"]: r["sender_jid"] for r in store.get_chat_messages("alice", key, user_scope_id=SCOPE)}
+    assert rows == {"H1": LID, "H2": store.OWNER_SENDER, "hello": LID}, "the address survives the filing"
+
+
+def test_the_historys_pairs_reach_the_real_store(node, tmp_path, real_package):
+    """The library's own mapping, under the installed package. MUTATION: do not ask it - red."""
+    lines = _run(node, tmp_path, [{"sync": {"lidPnMappings": [{"lid": LID, "pn": NUMBER_JID}], "messages": [
+        {"key": {"remoteJid": LID, "id": "H1"}, "message": {"conversation": "H1"}, "messageTimestamp": 100}]}}],
+        auth=_login(tmp_path), real=real_package)
+    assert [m["chat_id"] for m in _of(lines, "history_messages")[0]["messages"]] == [NUMBER]
 
 
 @pytest.mark.parametrize("source", [s for s in _SOURCES if s != "the history's pairs" and s != "a contact in the history"])
@@ -625,20 +634,31 @@ def test_an_old_login_goes_on_under_the_real_package(node, tmp_path, old_login, 
     assert sessions == ["session-123456789012345_1.0.json", "session-491700000001.0.json"]
 
 
-@pytest.mark.parametrize("newer", ["number", "LID"])
+def test_what_baileys_7_writes_says_no_time(node, tmp_path, old_login, real_package):
+    """What `carryOverKeys` tells the two majors apart by: `used` is a time in milliseconds in a
+    row of Baileys 6 and none after one message under the installed package."""
+    folders, messages, _ = old_login
+    path = folders["agent"] / "session-491700000001.0.json"
+    used = lambda: [s["indexInfo"]["used"] for s in json.loads(path.read_text(encoding="utf-8"))["_sessions"].values()]
+    before = used()
+    _run(node, tmp_path, [{"decrypt": messages[0]}], auth=folders["agent"], real=real_package)
+    assert min(before) > 1e12 and max(used()) < 1e6
+
+
+@pytest.mark.parametrize("newer", ["number", "number under Baileys 7", "LID"])
 def test_the_session_a_chat_used_last_goes_on_under_the_lid(node, tmp_path, old_login, real_package, newer):
     """Baileys 6 left a session under the number and one under the LID of the same contact, and
     the contact writes from the LID now, with the session used last. MUTATION: offer the older
     LID row whatever the number's says - the newer number is red (BadMac); never offer it
-    beside a number's - the newer LID is red."""
+    beside a number's - the newer LID is red; compare what Baileys 7 wrote as a time - red."""
     folders, messages, _ = old_login
     agent, (by_number, by_lid) = folders["agent"], messages
-    mine, other = (by_number, by_lid) if newer == "number" else (by_lid, by_number)
+    mine, other = (by_number, by_lid) if newer != "LID" else (by_lid, by_number)
     row = {m["jid"]: json.loads((agent / f"session-{m['jid'].split('@')[0]}.0.json").read_text(encoding="utf-8")) for m in messages}
     for path in agent.glob("session-*.json"):
         path.unlink()
-    for m, name, used in ((mine, "555444333222111" if newer == "LID" else "491700000001", 2000),
-                          (other, "491700000001" if newer == "LID" else "555444333222111", 1000)):
+    for m, name, used in ((mine, "555444333222111" if newer == "LID" else "491700000001", 1 if "7" in newer else 1_798_000_002_000),
+                          (other, "491700000001" if newer == "LID" else "555444333222111", 1_798_000_001_000)):
         for session in row[m["jid"]]["_sessions"].values():
             session["indexInfo"]["used"] = used
         (agent / f"session-{name}.0.json").write_text(json.dumps(row[m["jid"]]), encoding="utf-8")

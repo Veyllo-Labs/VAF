@@ -24,6 +24,7 @@ import json
 import os
 import queue
 import random
+import re
 import subprocess
 import threading
 import time
@@ -1785,7 +1786,7 @@ def test_an_admins_start_where_the_only_account_is_refused_is_no_success(world, 
         assert wa.is_bridge_running()
         refused["alice"] = "still full"
     res = client.post(f"/api/whatsapp/{path.split()[0]}")
-    assert (res.status_code, res.json()["detail"]) == (500, refused["alice"])
+    assert (res.status_code, res.json()["detail"]) == (500, f"WhatsApp did not start for alice: {refused['alice']}")
     refused.clear()
     res = client.post("/api/whatsapp/start")
     assert res.json() == {"status": "started", "message": "WhatsApp started for 1 more account(s)."}
@@ -1807,6 +1808,7 @@ def test_an_admins_start_names_the_account_that_was_refused(world, monkeypatch, 
     res = client.post(f"/api/whatsapp/{path.split()[0]}")
     assert res.status_code == 200 and world.live("alice") and not world.live("bob")
     assert res.json()["message"].endswith("WhatsApp did not start for bob: the disk is full")
+    assert len(res.json()["message"].splitlines()) == (1 if path == "restart" else 2), "a line of its own"
     if path == "restart":
         assert res.json()["refused"] == ["bob"] and res.json()["not_started"] == []
         # The window shows that text, until the account runs again.
@@ -1815,9 +1817,50 @@ def test_an_admins_start_names_the_account_that_was_refused(world, monkeypatch, 
         handler = src[src.index("const handleRestartBridge"):src.index("const handleRelink")]
         assert "if (refusedNames.length) {\n                setRestartNotice(String(json.message));" in handler
         assert "setRestartNoticeNames([...notStarted, ...refusedNames]);" in handler
+        # A line per account, and never taller than a third of a phone's screen.
+        look = re.search(r"const START_REPORT = '([^']+)'", src)[1].split()
+        assert {"max-h-[30vh]", "overflow-y-auto", "whitespace-pre-line"} <= set(look)
+        assert len(re.findall(r"START_REPORT\}`\}>\{restart(?:Error|Notice)\}", src)) == 4
     # An account that is switched off is not one that did not start.
     world.own_switch(BOB_SCOPE, False)
     assert client.post("/api/whatsapp/start").json()["message"] == "WhatsApp bridge already running."
+
+
+@pytest.mark.parametrize("path", ["start", "restart"])
+def test_every_refused_account_has_a_line_of_its_own(world, monkeypatch, path):
+    """MUTATION: `start_report` joins the accounts with a space - red."""
+    refused = _refusing(world, monkeypatch)
+    refused.update(alice="the disk is full", bob="the folder is read-only")
+    for name, scope in (("alice", ALICE_SCOPE), ("bob", BOB_SCOPE)):
+        world.link(name)
+        world.own_switch(scope, True)
+    res = _client(ADMIN).post(f"/api/whatsapp/{path}")
+    assert res.status_code == 500 and res.json()["detail"].splitlines() == [
+        "WhatsApp did not start for alice: the disk is full",
+        "WhatsApp did not start for bob: the folder is read-only"]
+
+
+def test_a_restart_names_the_skipped_and_the_refused_account(world, monkeypatch):
+    """Alice's old process survived, Bob's new one could not be started, the admin runs. MUTATION:
+    the message is the refusal alone; or the skipped text alone - red."""
+    refused = _refusing(world, monkeypatch)
+    for name, scope in (("admin", ADMIN_SCOPE), ("alice", ALICE_SCOPE), ("bob", BOB_SCOPE)):
+        world.link(name)
+        world.own_switch(scope, True)
+    client = _client(ADMIN)
+    assert client.post("/api/whatsapp/start").status_code == 200
+    survivor = Unkillable("alice")
+    wa._processes["alice"] = survivor
+    refused["bob"] = "the disk is full"
+    try:
+        res = client.post("/api/whatsapp/restart")
+        assert res.status_code == 200 and world.live("admin")
+        assert res.json()["not_started"] == ["alice"] and res.json()["refused"] == ["bob"]
+        skipped, bob = res.json()["message"].splitlines()
+        assert "not for alice" in skipped and "Press Restart WhatsApp again" in skipped
+        assert bob == "WhatsApp did not start for bob: the disk is full"
+    finally:
+        survivor.returncode = -9
 
 
 def test_one_accounts_start_leaves_the_others_reason(world, monkeypatch):

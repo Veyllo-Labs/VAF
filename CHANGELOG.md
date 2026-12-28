@@ -129,6 +129,11 @@ For programs of your own that talk to VAF's server:
   ignored. Affected: a client that sends types VAF does not know, or that takes every `error` for
   the end of a reply. Send only the types in `docs/web-ui/WEBUI_WEBSOCKET_FLOW.md` and decide by
   the `code` of the error.
+- **`POST /api/whatsapp/start` answers an admin with 500 when no account could be started,** with
+  the reasons in `detail`, one line per account; it answered 200 before. Affected: an interface
+  that takes every answer for a start. Check the status code. `POST /api/whatsapp/restart` answers
+  the same way. When other accounts run, both answer 200 with the reasons in `message`, and
+  `/restart` also lists the names in the new field `refused`.
 
 For applications built on VAF's library:
 
@@ -301,7 +306,10 @@ For applications built on VAF's library:
 - With several accounts, what WhatsApp tells one account about the number behind a chat's ID stays
   with that account. Only what an admin's own WhatsApp learns, and an admin's **Assign number**,
   counts for everybody.
-- **Start WhatsApp** and **Restart WhatsApp** tell an admin which account did not start, and why.
+- When you answer a WhatsApp chat from the agent's phone, only your own account's agent pauses there
+  for ten minutes, not the agent of another account with the same contact.
+- **Restart WhatsApp** tells an admin which accounts did not start, and why. **Start WhatsApp**
+  tells an admin why their own did not. What the two routes answer is under "Breaking changes".
 - **`vaf tray` now opens the window of a VAF that is already running without one**, for example after
   `vaf start` or `vaf run --web`. Nothing restarts, and a reply being written goes on. If VAF has a
   window, it comes to the front. When no window can open, `vaf tray` says why and names the address

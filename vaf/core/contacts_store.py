@@ -1390,6 +1390,10 @@ def learn_whatsapp_lid(lid: str, phone: str, user_scope_id: Optional[str]) -> bo
     whether anything was written. An admin's goes into the shared map, anybody else's (and that
     of an account whose role cannot be read) into their own (`whatsapp_lid_map` says why).
 
+    An admin can have learned pairs in its own map as well, from before it became one or from a
+    moment its role could not be read, and for that account they win over the shared map: the same
+    write takes out this LID and any other of this number, so the new pair is the one its sends use.
+
     A pair that already is the newest of its number there writes nothing: this runs for every
     message from a LID."""
     from vaf.core.config import Config, is_admin_account
@@ -1400,7 +1404,8 @@ def learn_whatsapp_lid(lid: str, phone: str, user_scope_id: Optional[str]) -> bo
     def known(lid_map: Dict[str, Any]) -> bool:
         return lid_map.get(lid) == number and newest_lid_for_digits(number[1:], lid_map) == lid
     scope = str(user_scope_id or "").strip()
-    if known(whatsapp_lid_map(scope)):
+    if known(whatsapp_lid_map(scope)) and lid not in _lid_map_of(
+            Config.get("whatsapp_config") or {}, "lid_learned_by_scope", scope):
         return False
     shared = is_admin_account(scope)
     if not shared and not scope:
@@ -1409,12 +1414,14 @@ def learn_whatsapp_lid(lid: str, phone: str, user_scope_id: Optional[str]) -> bo
         config = Config.load()
         wc = config.get("whatsapp_config") or {}
         wc = dict(wc) if isinstance(wc, dict) else {}
+        learned = _lid_map_of(wc, "lid_learned_by_scope", scope)
+        kept = {k: v for k, v in learned.items() if k != lid and v != number}
         if shared:
             stored = wc.get("lid_to_e164")
             stored = stored if isinstance(stored, dict) else {}
         else:
-            stored = _lid_map_of(wc, "lid_learned_by_scope", scope)
-        if known(stored):
+            stored, kept = learned, learned
+        if known(stored) and kept == learned:
             return False
         bound = bind_whatsapp_lid(stored, lid, number)
         if shared:
@@ -1422,8 +1429,10 @@ def learn_whatsapp_lid(lid: str, phone: str, user_scope_id: Optional[str]) -> bo
         else:
             for oldest in list(bound)[:max(0, len(bound) - LEARNED_LIDS_PER_ACCOUNT)]:
                 del bound[oldest]
+            kept = bound
+        if not shared or kept != learned:      # a new order is equal to `!=`
             by_scope = wc.get("lid_learned_by_scope")
-            wc["lid_learned_by_scope"] = {**(by_scope if isinstance(by_scope, dict) else {}), scope: bound}
+            wc["lid_learned_by_scope"] = {**(by_scope if isinstance(by_scope, dict) else {}), scope: kept}
         config["whatsapp_config"] = wc
         Config.save(config)
     return True

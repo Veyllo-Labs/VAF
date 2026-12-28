@@ -109,7 +109,8 @@ async function play(step, sock, config) {
     // the step is the decoded message from the phone, else what the library reads out of one.
     const read = buffer ? buffer.processHistoryMessage(step.sync, quiet)
       : { chats: [], contacts: [], messages: [], lidPnMappings: [], ...step.sync };
-    for (const { lid, pn } of read.lidPnMappings) lidStore[userOf(lid)] = pn;
+    if (real) await sock.signalRepository.lidMapping.storeLIDPNMappings(read.lidPnMappings);
+    else for (const { lid, pn } of read.lidPnMappings) lidStore[userOf(lid)] = pn;
     if (!buffer) delete read.lidPnMappings;
     await deliver(sock, "messaging-history.set", read);
   } else if (step.pair) {

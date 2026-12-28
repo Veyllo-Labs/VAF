@@ -33,7 +33,8 @@ _FILES = {
     "pre-key-7.json": '{"n": 2}',
 }
 _ME = "491700000099:7@s.whatsapp.net"
-_MARK = {"vaf-connected-7": _ME}
+_MARK_FILE = "vaf-connected-7.json"
+_MARK = {_MARK_FILE: json.dumps({"format": "waconnected-1-5b33ae", "me": _ME})}
 posix_only = pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
 
 
@@ -192,9 +193,13 @@ def test_the_copy_of_another_login_is_replaced(login, monkeypatch):
     assert FakeNode.started == [_FILES] and _read(_copy(login)) == _FILES
 
 
-def test_a_login_linked_anew_is_not_taken_for_the_connected_one(login):
-    """MUTATION: the record alone counts, whatever login it names - no copy, red."""
-    _write(login, {"vaf-connected-7": "491700000088:3@s.whatsapp.net"})
+@pytest.mark.parametrize("record", [
+    {"format": "waconnected-1-5b33ae", "me": "491700000088:3@s.whatsapp.net"},
+    {"me": _ME}, {"format": "waconnected-2-000000", "me": _ME}, _ME, [_ME], None],
+    ids=["another login", "no format tag", "another format tag", "a bare id", "a list", "null"])
+def test_a_record_that_does_not_name_this_login_in_its_format_does_not_count(login, record):
+    """MUTATION: take any record; ignore the login it names; ignore the format tag - red."""
+    _write(login, {_MARK_FILE: json.dumps(record)})
     _spawn(login)
     assert _copy(login).is_dir()
 
@@ -276,16 +281,26 @@ def test_it_goes_when_the_link_flow_connected(login, monkeypatch):
     assert not _copy(login).exists() and _read(login) == {**_FILES, **_MARK}
 
 
-def test_a_login_that_cannot_be_marked_is_connected_all_the_same(login, monkeypatch, caplog):
-    """MUTATION: let the OSError out of `note_connected` - red."""
-    paths = _both(login)
-
+@pytest.mark.parametrize("lane", ["the bridge", "the link flow"])
+@pytest.mark.parametrize("code", [errno.EACCES, errno.ENOSPC])
+def test_a_login_that_cannot_be_marked_is_connected_all_the_same(login, monkeypatch, caplog, lane, code):
+    """The bridge handles the whole event, the link flow ends its Node and says connected.
+    MUTATION: let the OSError out of `note_connected` - red."""
     def refuse(*a, **k):
-        raise PermissionError(13, "Permission denied")
+        raise OSError(code, os.strerror(code))
     monkeypatch.setattr(secure_store, "atomic_write_bytes", refuse)
-    wa._dispatch_bridge_event("alice", ALICE_SCOPE, "connected", {"selfJid": _ME})
-    assert wa._connection_status["alice"] is True and "could not record" in caplog.text
-    assert not any(p.exists() for p in paths)
+    if lane == "the bridge":
+        paths = _both(login)
+        wa._dispatch_bridge_event("alice", ALICE_SCOPE, "connected", {"selfJid": _ME})
+        assert wa._connection_status["alice"] is True and wa._self_phone["alice"] == "+491700000099"
+        assert not any(p.exists() for p in paths)
+    else:
+        monkeypatch.setattr(FakeNode, "lines", [{"type": "connected", "selfJid": _ME}])
+        state = _link_flow(monkeypatch)
+        assert state["connected"] is True and not state.get("error")
+        assert [p.returncode for p in wa._spawned_nodes] == [-15] and not wa.login_in_use(login)
+        assert not _copy(login).exists()
+    assert "could not record" in caplog.text and _read(login) == _FILES
 
 
 def test_it_goes_with_the_login(login):

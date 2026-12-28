@@ -924,6 +924,30 @@ def test_the_cursor_is_found_under_every_address_of_the_chat(isolated, monkeypat
                                              else ("L", lid))
 
 
+@pytest.mark.parametrize("sent_under, direction, asked", [
+    ("123456789012345@lid", "in", "123456789012345@lid"),
+    ("123456789012345:3@hosted.lid", "in", "123456789012345@lid"),
+    ("491700000042@s.whatsapp.net", "in", "491700000042@s.whatsapp.net"),
+    ("", "in", "newest"), ("owner", "out", "newest"), ("123456789012345@lid", "out", "newest")])
+def test_the_phone_is_asked_under_the_address_the_message_was_sent_under(isolated, monkeypatch, sent_under, direction, asked):
+    """All rows sit under the number; an inbound one says which address it came from. Both
+    requests that name a message by its id: older messages, and the names pass. MUTATION: always
+    the address a send goes to - red; believe an outbound row's label - red."""
+    import io
+    number = "+491700000042"
+    isolated["whatsapp_config"]["lid_to_e164"] = {"999456789012345@lid": number}
+    newest = "999456789012345@lid"
+    store.append_message("alice", number, "a", direction=direction, sender_jid=sent_under,
+                         user_scope_id=SCOPE, ts=100.0, message_id="A")
+    written = io.StringIO()
+    monkeypatch.setattr(wa, "_processes", {"alice": SimpleNamespace(stdin=written, poll=lambda: None)})
+    monkeypatch.setattr(wa, "NAMES_PASS_INTERVAL", 0)
+    wa.fetch_older_messages("alice", newest, number, SCOPE, wait_timeout=0.05)
+    assert wa._fetch_names_per_chat("alice", SCOPE) == 1
+    commands = [json.loads(line) for line in written.getvalue().splitlines()]
+    assert [(c["oldestId"], c["jid"]) for c in commands] == [("A", newest if asked == "newest" else asked)] * 2
+
+
 def test_fetch_older_messages_asks_the_node_and_waits_for_the_store_to_grow(isolated, monkeypatch):
     """The command carries the oldest stored key; success is measured on the store, because the
     phone answers through the ordinary history batch, not through the command's result."""

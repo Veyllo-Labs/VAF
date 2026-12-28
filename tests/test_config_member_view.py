@@ -81,7 +81,7 @@ def _rich() -> dict:
             "chat_sync_interval_sec": 600,
             "whitelist": [WA_ADMIN, WA_ALICE, WA_BOB],
             "lid_to_e164": {"111111111@lid": ADMIN_PHONE, "333333333@lid": BOB_PHONE},
-            "owner_control": {ADMIN_PHONE: {"paused": True}, BOB_PHONE: {"paused": False}},
+            "owner_control_by_scope": {ADMIN_SCOPE: {ADMIN_PHONE: 1800000000}, BOB_SCOPE: {BOB_PHONE: 1800000000}},
             "chat_activity": [
                 {"ts": "2026-11-02T10:00:00", "chat_id": ADMIN_PHONE, "user_scope_id": ADMIN_SCOPE},
                 {"ts": "2026-11-02T10:01:00", "chat_id": BOB_PHONE, "user_scope_id": BOB_SCOPE},
@@ -284,7 +284,7 @@ def test_admin_views_are_unchanged(state):
     for admin in (LOCAL_ADMIN, SECOND_ADMIN):
         for view in (_view(state, admin), _get(admin)):
             wa = view["whatsapp_config"]
-            for sub in ("whitelist", "lid_to_e164", "owner_control", "chat_activity",
+            for sub in ("whitelist", "lid_to_e164", "owner_control_by_scope", "chat_activity",
                         "reply_window_hours", "inbound_to_agent", "zz_planted_sub_key"):
                 assert wa[sub] == stored["whatsapp_config"][sub], (admin["username"], sub)
             assert {k: v for k, v in view["slack_config"].items() if k != "enabled"} == {
@@ -666,7 +666,7 @@ def test_no_route_owned_messenger_sub_key_reaches_a_non_admin(block, sub):
 FOREIGN_MARK = "zzforeignzz"
 EXTRA_CHANNEL = "signal"
 SUB_KEYS = ("enabled", "verified", "bot_username", "whitelist", "relay_whitelist", "chat_activity",
-            "lid_to_e164", "owner_control", "admin_user_id", "admin_username", "relay_instance_id",
+            "lid_to_e164", "owner_control_by_scope", "admin_user_id", "admin_username", "relay_instance_id",
             "relay_api_base", "relay_enabled", "configured", "inbound_to_agent",
             "reply_window_hours", "user_scope_id")
 # Fields a view copies as stored: the fuzz gives them values that name nobody.

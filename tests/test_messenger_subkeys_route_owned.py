@@ -41,7 +41,7 @@ NON_ADMIN = {"role": "user", "user_scope_id": TENANT_SCOPE, "username": "alice"}
 # The table, written out here so the test does not follow a change of the constant.
 GUARDED = {
     "telegram_config": ("whitelist", "relay_whitelist", "bot_username", "chat_activity"),
-    "whatsapp_config": ("whitelist", "lid_to_e164", "lid_to_e164_by_scope", "lid_learned_by_scope", "owner_control", "chat_activity"),
+    "whatsapp_config": ("whitelist", "lid_to_e164", "lid_to_e164_by_scope", "lid_learned_by_scope", "owner_control_by_scope", "chat_activity"),
     "discord_config": ("chat_activity",),
     "veyllo_app_config": ("relay_enabled", "relay_instance_id"),
 }
@@ -73,7 +73,7 @@ STORED = {
         "lid_to_e164": {"111111111@lid": "+49123456789"},
         "lid_to_e164_by_scope": {TENANT_SCOPE: {"333333333@lid": "+49987654321"}},
         "lid_learned_by_scope": {TENANT_SCOPE: {"666666666@lid": "+49987654321"}},
-        "owner_control": {"+49123456789": {"paused": True}},
+        "owner_control_by_scope": {TENANT_SCOPE: {"+49123456789": 1800000000}},
         "chat_activity": [{"ts": "2026-11-02T10:00:00", "chat_id": "+49123456789"}],
     },
     "discord_config": {
@@ -105,7 +105,7 @@ PAGE = {
         "lid_to_e164_by_scope": {TENANT_SCOPE: {"333333333@lid": "+49987654321", "444444444@lid": "+49123456789"},
                                  LOCAL_ADMIN_SCOPE: {"555555555@lid": "+49123456789"}},
         "lid_learned_by_scope": {TENANT_SCOPE: {"777777777@lid": "+49123456789"}},
-        "owner_control": {"+49123456789": {"paused": False}},
+        "owner_control_by_scope": {TENANT_SCOPE: {"+49123456789": 1700000000}},
         "chat_activity": [{"ts": "2026-11-01T09:00:00", "chat_id": "+49123456789"}],
     },
     "discord_config": {
@@ -204,7 +204,7 @@ def _canon(value) -> str:
 
 
 def test_the_table_holds_the_measured_sub_keys():
-    """MUTATION: drop `owner_control` from the table."""
+    """MUTATION: drop `owner_control_by_scope` from the table."""
     table = Config.ROUTE_OWNED_SUBKEYS
     assert {(b, s) for b, subs in table.items() for s in subs} == set(PAIRS)
     for block, subs in table.items():

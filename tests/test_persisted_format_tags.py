@@ -134,6 +134,8 @@ def test_format_identities_are_pinned_literals():
     assert LEDGER_FORMAT == "modelhealth-1-d52e8a"
     from vaf.core.app_link.devices import DEVICES_FORMAT
     assert DEVICES_FORMAT == "applink-devices-1-06c31c"
+    from vaf.core.whatsapp_auth import CONNECTED_FORMAT
+    assert CONNECTED_FORMAT == "waconnected-1-5b33ae"
 
 
 def test_chain_with_versioned_seed_verifies():

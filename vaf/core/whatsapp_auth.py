@@ -71,8 +71,10 @@ def _login_copy_paths(auth_dir: Path) -> Tuple[Path, Path]:
     return copy, copy.with_name(copy.name + ".partial")
 
 
-# In the login folder: the ``me.id`` of the login Baileys 7 has connected with.
-_CONNECTED_MARK = "vaf-connected-7"
+# In the login folder: {"format": CONNECTED_FORMAT, "me": the ``me.id`` of the login Baileys 7 has
+# connected with}. Without that format tag, or with another one, it says nothing.
+_CONNECTED_MARK = "vaf-connected-7.json"
+CONNECTED_FORMAT = "waconnected-1-5b33ae"
 
 
 def _used_by_baileys_7(auth_dir: Path) -> bool:
@@ -80,10 +82,11 @@ def _used_by_baileys_7(auth_dir: Path) -> bool:
     say so: it stores `lid-mapping-*.json` while it still logs in."""
     from vaf.core.secure_store import read_past_a_writer
     try:
-        marked = read_past_a_writer(auth_dir / _CONNECTED_MARK).decode("utf-8")
+        mark = json.loads(read_past_a_writer(auth_dir / _CONNECTED_MARK).decode("utf-8"))
     except (OSError, ValueError):
         return False
-    return bool(marked) and marked == _linked_id(auth_dir)
+    linked = _linked_id(auth_dir)
+    return linked is not None and mark == {"format": CONNECTED_FORMAT, "me": linked}
 
 
 def note_connected(auth_dir: Path) -> None:
@@ -94,7 +97,8 @@ def note_connected(auth_dir: Path) -> None:
     if linked and not _used_by_baileys_7(auth_dir):
         from vaf.core.secure_store import atomic_write_bytes
         try:
-            atomic_write_bytes(auth_dir / _CONNECTED_MARK, linked.encode("utf-8"))
+            atomic_write_bytes(auth_dir / _CONNECTED_MARK,
+                               json.dumps({"format": CONNECTED_FORMAT, "me": linked}).encode("utf-8"))
         except OSError as e:
             logger.warning("WhatsApp: could not record that %s has connected: %s", auth_dir, e)
     drop_login_copy(auth_dir)

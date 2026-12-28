@@ -449,12 +449,14 @@ function carryOverKeys(keys) {
     const m = /^([0-9]+)_1\.([0-9]+)$/.exec(id);
     return m ? `${m[1]}.${m[2]}` : null;
   };
-  // When the open session in a row was last used. A row Baileys 7 has written is newer than any
-  // Baileys 6 left.
+  // When the open session in a row was last used. One Baileys 7 has written is newer than any
+  // Baileys 6 left, and its row does not say when: `used` is a small counter there (1 after the
+  // first message), a time in milliseconds under Baileys 6.
+  const usedAt = (info) => (info?.closed !== -1 ? 0 : info.used >= 1e12 ? info.used : Infinity);
   const lastUsed = (row) => {
     if (!row) return 0;
     if (!row._sessions) return Infinity;
-    return Math.max(0, ...Object.values(row._sessions).map((s) => (s?.indexInfo?.closed === -1 ? s.indexInfo.used || 0 : 0)));
+    return Math.max(0, ...Object.values(row._sessions).map((s) => usedAt(s?.indexInfo)));
   };
   const numberIsNewer = async (name, row) => {
     const [lid, device] = name.split(".");
@@ -719,7 +721,7 @@ async function connect(authDir) {
           const ts = msg.messageTimestamp ? (Number(msg.messageTimestamp) > 1e12 ? Math.floor(Number(msg.messageTimestamp) / 1000) : Number(msg.messageTimestamp)) : 0;
           const messageId = msg.key.id || "";
           const contentType = getContentType(msg) || "text";
-          return { chat_id: chatId, body, direction, ts, message_id: messageId, content_type: contentType };
+          return { chat_id: chatId, jid: remoteJid, body, direction, ts, message_id: messageId, content_type: contentType };
         }).filter(Boolean);
         if (batch.length > 0) emit({ type: "history_messages", messages: batch });
       }

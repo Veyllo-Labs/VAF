@@ -833,7 +833,7 @@ async def start_whatsapp_bridge(request: Request):
             runs, refusal = await asyncio.to_thread(start_report)
             if not runs:
                 raise HTTPException(status_code=500, detail=refusal)
-            return {"status": "started", "message": f"{message} {refusal}".strip()}
+            return {"status": "started", "message": f"{message}\n{refusal}".strip()}
         await asyncio.to_thread(_nobody_or_failed, "Failed to start WhatsApp bridge. Ensure Node.js is installed "
                                                    "and npm install was run in vaf/whatsapp_node.")
 

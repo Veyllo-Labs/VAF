@@ -1902,7 +1902,7 @@ def _chat_number(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
 
 
 def _store_key(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
-    """The key of a chat in the message store and in `owner_control`, whichever address
+    """The key of a chat in the message store and in `owner_control_by_scope`, whichever address
     WhatsApp used for it: "+<number>" (`_chat_number`), else the LID, else the JID itself. Every
     lane that files a row asks here, so one person's messages do not split over two chats when
     WhatsApp changes the address from the number to a LID."""
@@ -1910,14 +1910,44 @@ def _store_key(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
             or whatsapp_lid_key(jid) or str(jid or "").strip())
 
 
-def _owner_answered_at(owner_control: Dict[str, Any], chat_id: str,
-                       user_scope_id: Optional[str]) -> Optional[float]:
-    """When the person last answered this chat from the agent's phone, or None: the latest mark
-    under any key of the chat. A reply to a LID nobody had resolved yet is marked under that LID,
+# How long a mark of `owner_control_by_scope` is kept, and how many per account.
+_OWNER_CONTROL_MAX_AGE = 24 * 3600
+_OWNER_CONTROL_PER_ACCOUNT = 50
+
+
+def _owner_marks(whatsapp_config: Any) -> Dict[str, Dict[str, float]]:
+    """`whatsapp_config.owner_control_by_scope`: scope -> {chat key: when the person last answered
+    there from that account's agent phone}. Anything else in it is left out."""
+    by_scope = whatsapp_config.get("owner_control_by_scope") if isinstance(whatsapp_config, dict) else None
+    return {scope: {k: v for k, v in marks.items() if isinstance(v, (int, float))}
+            for scope, marks in (by_scope if isinstance(by_scope, dict) else {}).items() if isinstance(marks, dict)}
+
+
+def _note_owner_answered(chat_id: str, ts: float, user_scope_id: Optional[str]) -> None:
+    """The person answered this chat from the account's agent phone: a mark under the account's
+    scope, because two accounts' agents can have the same person as a contact."""
+    now, scope = int(time.time()), _scope_key(user_scope_id)
+    with Config._locked():
+        cfg = Config.load()
+        wc = cfg.get("whatsapp_config") or {}
+        wc = dict(wc) if isinstance(wc, dict) else {}
+        marks = _owner_marks(wc)
+        marks[scope] = {**marks.get(scope, {}), chat_id: int(ts)}
+        kept = {s: dict(sorted(((k, v) for k, v in own.items() if now - v <= _OWNER_CONTROL_MAX_AGE),
+                               key=lambda kv: -kv[1])[:_OWNER_CONTROL_PER_ACCOUNT]) for s, own in marks.items()}
+        wc["owner_control_by_scope"] = {s: own for s, own in kept.items() if own}
+        wc.pop("owner_control", None)       # one map for all accounts, before
+        cfg["whatsapp_config"] = wc
+        Config.save(cfg)
+
+
+def _owner_answered_at(whatsapp_config: Any, chat_id: str, user_scope_id: Optional[str]) -> Optional[float]:
+    """When the person last answered this chat from the account's agent phone, or None: the latest
+    of the account's own marks under any key of the chat. A reply to a LID nobody had resolved yet is marked under that LID,
     and the contact's next message can bring the number (learned before this is asked)."""
     from vaf.core.contacts_store import whatsapp_chat_keys
-    marks = [owner_control.get(key) for key in {chat_id, *whatsapp_chat_keys(chat_id, user_scope_id)}]
-    return max((m for m in marks if isinstance(m, (int, float))), default=None)
+    own = _owner_marks(whatsapp_config).get(_scope_key(user_scope_id), {})
+    return max((own[key] for key in {chat_id, *whatsapp_chat_keys(chat_id, user_scope_id)} if key in own), default=None)
 
 
 _MEDIA_FAMILY = {"voice": "audio", "audio": "audio", "document": "document", "image": "image", "video": "video", "sticker": "sticker"}
@@ -2063,7 +2093,9 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
                 # left, the compose box under the person's label) is neither added again nor
                 # relabelled: the import keeps what a row already says.
                 ours = direction == "out" and _sent_by_this_bridge(m.get("message_id"))
-                sender = None if direction == "in" or ours else OWNER_SENDER
+                # An inbound row keeps the address the message was sent under, as a live one does:
+                # `chat_id` can be the number of a LID chat.
+                sender = (str(m.get("jid") or "") or None) if direction == "in" else None if ours else OWNER_SENDER
                 if ours and _already_stored_outbound(username, chat_id, body, ts_float, user_scope_id,
                                                      content_type=str(m.get("content_type") or "text")):
                     continue
@@ -2093,23 +2125,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         ts = obj.get("ts")
         if from_jid and isinstance(ts, (int, float)) and ts > 0:
             try:
-                cfg = Config.load()
-                wc = cfg.get("whatsapp_config") or {}
-                if not isinstance(wc, dict):
-                    wc = {}
-                else:
-                    wc = dict(wc)
-                owner_control = dict(wc.get("owner_control") or {})
-                owner_control[_store_key(from_jid, obj.get("fromE164"), user_scope_id)] = int(ts)
-                now = int(time.time())
-                max_age = 24 * 3600
-                owner_control = {k: v for k, v in owner_control.items() if (now - v) <= max_age}
-                if len(owner_control) > 50:
-                    by_ts = sorted(owner_control.items(), key=lambda x: -x[1])
-                    owner_control = dict(by_ts[:50])
-                wc["owner_control"] = owner_control
-                cfg["whatsapp_config"] = wc
-                Config.save(cfg)
+                _note_owner_answered(_store_key(from_jid, obj.get("fromE164"), user_scope_id), ts, user_scope_id)
                 try:
                     from vaf.core.log_helper import log_whatsapp_inbound, log_whatsapp_qr
                     log_whatsapp_inbound(f"owner_sent chat={from_jid} → owner has control")
@@ -2117,7 +2133,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
                 except Exception:
                     pass
             except Exception as e:
-                logger.warning("WhatsApp: failed to save owner_control: %s", e)
+                logger.warning("WhatsApp: failed to save the pause of a chat: %s", e)
         # The person's own words, sent from the agent number's phone: stored as their row
         # (OWNER_SENDER), so the inbox shows the reply and reads the chat as answered by the
         # person, not by the agent. The echo of the bridge's own send never reaches here.
@@ -2382,8 +2398,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         from vaf.core.messaging_connections import whatsapp_inbound_to_agent
         inbound_to_agent = whatsapp_inbound_to_agent()
         if inbound_to_agent:
-            owner_control = (whatsapp_config.get("owner_control") or {}) if isinstance(whatsapp_config, dict) else {}
-            last_owner_ts = _owner_answered_at(owner_control, chat_id, user_scope_id)
+            last_owner_ts = _owner_answered_at(whatsapp_config, chat_id, user_scope_id)
             if last_owner_ts is not None and (time.time() - last_owner_ts) < 600:
                 try:
                     from vaf.core.log_helper import log_whatsapp_inbound, log_whatsapp_qr
@@ -3070,7 +3085,7 @@ def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:
     # wait, nothing is named rather than a guess (a process that ended meanwhile is started).
     not_started = sorted(set(outcome.skipped)) if outcome.settled.wait(RESTART_REPORT_WAIT) else []
     runs, refusal = start_report()
-    return runs, " ".join(filter(None, (_restarted_text(not_started), refusal))), not_started
+    return runs, "\n".join(filter(None, (_restarted_text(not_started), refusal))), not_started
 
 
 def refused_accounts() -> Dict[str, str]:
@@ -3081,7 +3096,8 @@ def refused_accounts() -> Dict[str, str]:
 
 def start_report() -> Tuple[bool, str]:
     """What an admin's start of the whole bridge came to, once the run's spawn phase is over:
-    (whether anybody runs or nobody was refused, the refused accounts with their reasons or "")."""
+    (whether anybody runs or nobody was refused, the refused accounts with their reasons,
+    one line each, or "")."""
     if is_bridge_running():
         _run_outcome.settled.wait(RESTART_REPORT_WAIT)
     refused = refused_accounts()
@@ -3089,9 +3105,7 @@ def start_report() -> Tuple[bool, str]:
         return True, ""
     with _process_lock:
         runs = any(p.poll() is None and not _is_retired(p) for p in _processes.values())
-    if not runs and len(refused) == 1:
-        return False, next(iter(refused.values()))
-    return runs, " ".join(f"WhatsApp did not start for {name}: {why}" for name, why in sorted(refused.items()))
+    return runs, "\n".join(f"WhatsApp did not start for {name}: {why}" for name, why in sorted(refused.items()))
 
 
 def restart_bridge() -> bool:
@@ -3793,6 +3807,22 @@ def sync_whatsapp_chats(username: str, wait_timeout: float = 25.0, *,
         return list(_owned(_chat_lists, _chat_lists_owner, used_username, user_scope_id, []))
 
 
+def _message_jid(row: Dict[str, Any], otherwise: str) -> str:
+    """The chat address a stored message was sent under, for a request to the phone that names the
+    message by its id. An inbound row carries it as its sender, a row filed under a LID by its key.
+
+    NAMED BOUNDARY: an outbound row under a number does not say whether it went to the number or
+    to a LID; then it is `otherwise`, where a send goes now. Baileys passes the address on as it
+    is (`historySyncOnDemandRequest.chatJid`), and whether the phone finds the message under
+    either one is the phone's behaviour."""
+    sender = str(row.get("sender_jid") or "") if row.get("direction") == "in" else ""
+    if whatsapp_lid_key(sender):
+        return whatsapp_lid_key(sender)
+    if whatsapp_jid_digits(sender):
+        return f"{whatsapp_jid_digits(sender)}@s.whatsapp.net"
+    return whatsapp_lid_key(row.get("chat_id")) or otherwise
+
+
 def fetch_older_messages(
     username: str,
     chat_jid: str,
@@ -3839,8 +3869,7 @@ def fetch_older_messages(
         _pending_sends[req_id] = result_queue
     cmd = {
         "cmd": "fetchHistory",
-        # A message filed under a LID was sent in that chat; the phone knows its id there.
-        "jid": whatsapp_lid_key(oldest.get("chat_id")) or chat_jid,
+        "jid": _message_jid(oldest, chat_jid),
         "count": int(count or 50),
         "oldestId": oldest.get("message_id") or "",
         "oldestFromMe": (oldest.get("direction") == "out"),
@@ -4035,7 +4064,7 @@ def _fetch_names_per_chat(username: str, user_scope_id: Optional[str]) -> int:
         if not proc or proc.poll() is not None or not proc.stdin:
             break
         cmd = {
-            "cmd": "fetchHistory", "jid": jid, "count": 1,
+            "cmd": "fetchHistory", "jid": _message_jid(newest[0], jid), "count": 1,
             "oldestId": newest[0]["message_id"], "oldestFromMe": newest[0].get("direction") == "out",
             "oldestTs": float(newest[0].get("ts") or time.time()),
         }

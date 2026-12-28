@@ -11,6 +11,7 @@ MUTATION: drop the sender label from the history import and the person's reply r
 agent's; drop the body from the owner_sent handler and the reply is not stored at all.
 """
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from vaf.api import whatsapp_bridge as wa
 from vaf.core import channel_message_store as store
 from vaf.core import inbox
 from vaf.core.config import Config
+from vaf.core.contacts_store import whatsapp_lid_map
 from vaf.core.platform import Platform
 
 SCOPE = "11111111-2222-3333-4444-555555555555"
@@ -65,7 +67,7 @@ def test_a_live_reply_from_the_phone_is_stored_as_the_persons_row(isolated):
     rows = store.get_chat_messages("alice", "+491700000042", user_scope_id=SCOPE)
     mine = [r for r in rows if r["direction"] == "out"]
     assert len(mine) == 1 and mine[0]["body"] == "mach ich" and mine[0]["sender_jid"] == store.OWNER_SENDER
-    assert isolated["whatsapp_config"].get("owner_control", {}).get("+491700000042"), "the takeover mark is written as before"
+    assert isolated["whatsapp_config"]["owner_control_by_scope"][SCOPE]["+491700000042"], "the takeover mark is written as before"
     state = _state("+491700000042")
     assert state["done"] and not state["answered_by_agent"] and not state["waits"]
     # Without a body (an older bridge) nothing is stored, and nothing breaks.
@@ -207,7 +209,7 @@ def test_every_lane_files_a_known_lid_under_its_number(isolated):
 def test_the_agent_keeps_quiet_when_the_address_changes_after_your_reply(isolated, monkeypatch, reply, then, known):
     """The person answered from the agent's phone; the contact's next message comes from the other
     address of the same chat, whose number was known at the reply, comes with that message (then
-    from the LID itself), or was learned in between. MUTATION: owner_control keyed by the raw JID
+    from the LID itself), or was learned in between. MUTATION: the marks keyed by the raw JID
     on either side - red; look under the number alone - red."""
     now = int(time.time())
     isolated["channel_ingress_policy"] = {}
@@ -227,11 +229,44 @@ def test_the_agent_keeps_quiet_when_the_address_changes_after_your_reply(isolate
     for record in wa._wa_pending.values():
         record["timer"].cancel()
     wa._wa_pending.clear()
+    if known != "before":       # that message named the number: forgotten again
+        for key in ("lid_to_e164", "lid_learned_by_scope"):
+            isolated["whatsapp_config"].pop(key, None)
+        assert whatsapp_lid_map(SCOPE) == {}
     wa._dispatch_bridge_event("alice", SCOPE, "owner_sent", {"from": reply, "ts": now, "body": "me", "message_id": "O2"})
+    written = LID if known != "before" and reply == LID else NUMBER
+    assert list(isolated["whatsapp_config"]["owner_control_by_scope"][SCOPE]) == [written]
     if known == "learned from another chat":
         isolated["whatsapp_config"]["lid_to_e164"] = {LID: NUMBER}
     wa._dispatch_bridge_event("alice", SCOPE, "message", dict(inbound, messageId="M2"))
     assert not wa._wa_pending
+
+
+def test_a_reply_pauses_the_agent_of_that_account_only(isolated, monkeypatch):
+    """Alice answers a LID nobody has resolved; Bob has assigned that LID to his own contact.
+    MUTATION: one map for all accounts - red; the limit over all of them - red."""
+    bob, now = "22222222-2222-3333-4444-555555555555", int(time.time())
+    isolated["whatsapp_config"] = {"lid_to_e164_by_scope": {bob: {LID: NUMBER}}, "owner_control": {NUMBER: now}}
+    wa._dispatch_bridge_event("alice", SCOPE, "owner_sent", {"from": LID, "ts": now, "body": "me", "message_id": "O1"})
+    config = isolated["whatsapp_config"]
+    assert wa._owner_answered_at(config, LID, SCOPE) == now and "owner_control" not in config
+    assert wa._owner_answered_at(config, NUMBER, bob) is None and wa._owner_answered_at(config, LID, None) is None
+    # Fifty chats per account: Bob's many leave Alice's alone, and his own oldest goes.
+    for i in range(51):
+        wa._note_owner_answered(f"+4917000001{i:02d}", now - 100 + i, bob)
+    marks = isolated["whatsapp_config"]["owner_control_by_scope"]
+    assert marks[SCOPE] == {LID: now} and len(marks[bob]) == 50 and "+491700000100" not in marks[bob]
+    wa._note_owner_answered(NUMBER, now, bob)
+    # A day later a mark is gone, and an account without one takes no room.
+    monkeypatch.setattr(wa, "time", SimpleNamespace(time=lambda: now + 24 * 3600 + 1))
+    wa._note_owner_answered(NUMBER, now + 24 * 3600, bob)
+    assert isolated["whatsapp_config"]["owner_control_by_scope"] == {bob: {NUMBER: now + 24 * 3600}}
+
+
+@pytest.mark.parametrize("odd", [None, [], "x", {SCOPE: []}, {SCOPE: {NUMBER: "x"}}, {SCOPE: {NUMBER: {"a": 1}}}])
+def test_marks_of_another_shape_pause_nothing(isolated, odd):
+    assert wa._owner_answered_at({"owner_control_by_scope": odd}, NUMBER, SCOPE) is None
+    assert wa._owner_answered_at(odd, NUMBER, SCOPE) is None
 
 
 @pytest.mark.parametrize("jid", ["867051314767696@bot", "status@broadcast", "1@newsletter", "2@g.us"])

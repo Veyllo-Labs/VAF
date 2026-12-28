@@ -41,6 +41,8 @@ function growField(el: HTMLTextAreaElement | null, maxRows: number) {
     el.style.height = `${Math.min(el.scrollHeight + border, line * maxRows + padding + border)}px`;
 }
 
+// The bridge's answer to a start: one line per account, scrolling when there are many.
+const START_REPORT = 'max-h-[30vh] overflow-y-auto whitespace-pre-line break-words [overflow-wrap:anywhere] text-red-600';
 const QUIET_BTN = 'text-xs text-gray-500 hover:text-gray-900 disabled:opacity-40 disabled:hover:text-gray-500';
 
 export interface WhatsAppDashboardProps {
@@ -833,7 +835,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                 switch is on gets the neutral sentence that names both ways out. */}
             {/* A floor for the text, so the buttons wrap below it instead of squeezing it. */}
             <span className="flex-1 min-w-[14rem]">{!data.linked ? t('bridgeNotStartedDesc') : !data.enabled ? t('switchedOffDesc') : t('connectionNotRunningDesc')}</span>
-            {restartError && <span className="flex-1 min-w-[14rem] break-words text-red-600">{restartError}</span>}
+            {restartError && <span className={`flex-1 min-w-[14rem] ${START_REPORT}`}>{restartError}</span>}
             <button type="button" onClick={handleStartOwn} disabled={restarting}
                 className="px-2 py-1 rounded-md border border-amber-200 hover:bg-amber-100 disabled:opacity-50">{restarting ? t('starting') : t('startBridge')}</button>
             {data.linked && <button type="button" onClick={handleRelink} className="px-2 py-1 rounded-md hover:bg-amber-100">{t('relinkOpensSetup')}</button>}
@@ -853,7 +855,7 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             {restartNotice && (
                 <div className="px-5 py-2 bg-amber-50 border-b border-amber-200 text-[13px] flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600" />
-                    <span className="flex-1 min-w-0 break-words text-red-600">{restartNotice}</span>
+                    <span className={`flex-1 min-w-0 ${START_REPORT}`}>{restartNotice}</span>
                 </div>
             )}
         </>
@@ -1043,9 +1045,9 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
                     <button type="button" onClick={handleRelink} className={BTN}>{t('relink')}</button>
                     <button type="button" onClick={handleReloadNames} disabled={namesBusy || !data?.connected} className={BTN}>{namesBusy ? t('reloadingNames') : t('reloadNames')}</button>
                 </div>
-                {restartError && <p className="mt-2 text-xs text-red-600 break-words">{restartError}</p>}
+                {restartError && <p className={`mt-2 text-xs ${START_REPORT}`}>{restartError}</p>}
                 {/* The settings overlay covers the banner, so this is the one copy in sight there. */}
-                {restartNotice && <p className="mt-2 text-xs text-red-600 break-words">{restartNotice}</p>}
+                {restartNotice && <p className={`mt-2 text-xs ${START_REPORT}`}>{restartNotice}</p>}
                 {namesMsg && <p className="mt-2 text-xs text-gray-500">{namesMsg}</p>}
             </SettingsCard>
 

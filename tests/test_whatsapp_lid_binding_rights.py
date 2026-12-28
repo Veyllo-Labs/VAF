@@ -613,6 +613,36 @@ def test_the_oldest_learned_pair_goes_at_the_limit_and_an_assignment_never(cfg, 
     assert contacts_store.whatsapp_lid_map(ALICE_SCOPE)[LID] == CONTACT
 
 
+def test_what_an_admin_hears_now_wins_over_what_it_learned_before(cfg, monkeypatch):
+    """Bob's own map holds pairs from before he was an admin, or from while his role could not be
+    read. What WhatsApp tells him now goes to the shared map, and his sends use it. MUTATION:
+    leave his own map alone; take out the LID only; stop at a pair the shared map or his own
+    already says - red."""
+    cs, role = contacts_store, {"admin": False}
+    monkeypatch.setattr("vaf.core.config.is_admin_account", lambda scope: scope == ADMIN_SCOPE or role["admin"])
+    third, other = "888000111222333@lid", "+491700000077"
+    for lid, number in ((OTHER_LID, ADMIN_PHONE), (third, CONTACT), (LID, other)):
+        assert cs.learn_whatsapp_lid(lid, number, BOB_SCOPE)
+    own = lambda: cfg["whatsapp_config"]["lid_learned_by_scope"][BOB_SCOPE]
+    role["admin"] = True
+    # OTHER_LID is somebody else now, and the number's newest LID is no longer `third`.
+    assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE)
+    assert own() == {LID: other} and cfg["whatsapp_config"]["lid_to_e164"] == {OTHER_LID: CONTACT}
+    assert cs.whatsapp_lid_map(BOB_SCOPE)[OTHER_LID] == CONTACT and cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == OTHER_LID
+    assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE) is False
+    # The shared map already says it (another admin's WhatsApp), his own map still says otherwise.
+    cfg["whatsapp_config"]["lid_learned_by_scope"][BOB_SCOPE] = {third: CONTACT, LID: other}
+    assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE) is True
+    assert own() == {LID: other} and cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == OTHER_LID
+    # The same pair again: his own map knows it, the shared one does not yet.
+    assert cs.learn_whatsapp_lid(LID, other, BOB_SCOPE) is True
+    assert own() == {} and cs.whatsapp_lid_map(ALICE_SCOPE)[LID] == other
+    # His own assignment stays first.
+    cfg["whatsapp_config"]["lid_to_e164_by_scope"] = {BOB_SCOPE: {third: CONTACT}}
+    assert cs.learn_whatsapp_lid(OTHER_LID, CONTACT, BOB_SCOPE) is False
+    assert cs.whatsapp_send_jid(CONTACT, BOB_SCOPE) == third
+
+
 def test_a_pair_that_is_known_writes_nothing(cfg, monkeypatch):
     """One message from a LID after the other: the config is written once. MUTATION: no `known`
     check before the write - red."""

@@ -1068,8 +1068,8 @@ def oldest_message(
     user_scope_id: Optional[str] = None,
     channel: Optional[str] = "whatsapp",
 ) -> Optional[Dict[str, Any]]:
-    """The oldest stored message of a chat as {chat_id, message_id, direction, ts}, or None;
-    a WhatsApp person's rows are looked up under every key (`_chat_ids`), and `chat_id` is the
+    """The oldest stored message of a chat as {chat_id, message_id, direction, ts,
+    sender_jid}, or None; a WhatsApp person's rows are looked up under every key (`_chat_ids`), and `chat_id` is the
     one this row sits under.
 
     This is the cursor an on-demand history fetch starts from: a channel that can ask
@@ -1087,7 +1087,7 @@ def oldest_message(
             clauses.append("channel = ?")
             params.append(channel)
         cur = conn.execute(
-            f"SELECT chat_id, message_id, direction, ts FROM channel_messages WHERE {' AND '.join(clauses)} ORDER BY ts ASC LIMIT 1",
+            f"SELECT chat_id, message_id, direction, ts, sender_jid FROM channel_messages WHERE {' AND '.join(clauses)} ORDER BY ts ASC LIMIT 1",
             tuple(params),
         )
         row = cur.fetchone()

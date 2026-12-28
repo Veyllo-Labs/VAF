@@ -1028,6 +1028,9 @@ if ($nodeInstalled) {
             Write-Host ""
             $buildStart = Get-Date
             Push-Location $webPath
+            # VAF retries a failed build at its start only when web\out is missing: a build of the
+            # version that was here before would be served with the new server.
+            if (Test-Path "out") { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "out" }
             $prevEAP2 = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             & npm run build

@@ -443,6 +443,61 @@ def test_install_sh_recreates_a_venv_without_the_filter(tmp_path):
 
 
 @_needs_bash
+def test_install_sh_recreates_a_venv_outside_the_range(tmp_path):
+    """What `vaf update` sends a person to when the new version does not support their Python:
+    the installer has to replace that venv. MUTATION: drop the `rm -rf venv` of the range
+    check - red."""
+    src = (ROOT / "install.sh").read_text(encoding="utf-8")
+    start = src.index('if [[ -d "venv/bin" ]]; then\n    venv_py=')
+    block = src[start:src.index('if [[ -d "venv/bin" ]]; then\n    print_success', start)]
+    script = "\n".join([
+        'MIN_PYTHON_VERSION="3.10"', 'MAX_PYTHON_VERSION="3.13"',
+        "print_warning() { echo \"WARN $*\"; }", "python_unpacks_safely() { return 0; }",
+        _shell_function(ROOT / "install.sh", "python_version_supported"),
+        block, '[ -d venv ] && echo KEPT || echo GONE'])
+    for version, kept in (("3.13.2", True), ("3.14.0", False), ("3.9.1", False)):
+        venv_bin = tmp_path / version / "venv" / "bin"
+        venv_bin.mkdir(parents=True)
+        (venv_bin / "python3").write_text(f"#!/bin/sh\necho Python {version}\n", encoding="utf-8")
+        (venv_bin / "python3").chmod(0o755)
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                             env=_clean_env(), cwd=tmp_path / version).stdout
+        assert out.rstrip().endswith("KEPT" if kept else "GONE"), (version, out)
+
+
+@_needs_bash
+def test_install_sh_drops_the_web_build_of_the_version_before(tmp_path):
+    """VAF builds its interface only when web/out is missing, so an installer run on newer files
+    has to remove the old build. MUTATION: drop the `rm -rf out` - red."""
+    src = (ROOT / "install.sh").read_text(encoding="utf-8")
+    start = src.index('if [[ "$NODE_INSTALLED" == "true" ]]; then\n    print_step "Setting up Web UI')
+    block = src[start:src.index("\nfi\n", start) + 4]
+    (tmp_path / "web" / "out").mkdir(parents=True)
+    (tmp_path / "web" / "out" / "index.html").write_text("old", encoding="utf-8")
+    (tmp_path / "web" / "package.json").write_text("{}", encoding="utf-8")
+    script = "\n".join(["set -e", "NODE_INSTALLED=true", 'PROJECT_ROOT="$PWD"',
+                        "print_step() { :; }", "print_info() { :; }", "print_success() { :; }",
+                        "npm() { :; }", block, "pwd"])
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          env=_clean_env(), cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert not (tmp_path / "web" / "out").exists()
+    assert (tmp_path / "web" / "package.json").exists()
+
+
+def test_install_ps1_drops_the_web_build_and_a_venv_outside_the_range():
+    """The Windows half of the two above, read in the script. MUTATION: move the removal below
+    the build, or drop the one of the venv - red."""
+    ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert ps1.index('Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "out"') \
+        < ps1.index("& npm run build")
+    gate = ps1[ps1.index("$venvVersion = Get-VenvPythonVersion"):ps1.index("if ($useUv) {\n    # uv creates")]
+    assert "$venvMajorMinor -gt $MAX_PYTHON_VERSION" in gate
+    assert "$venvMajorMinor -lt $MIN_PYTHON_VERSION" in gate
+    assert "Remove-Item -Recurse -Force $venvPath" in gate
+
+
+@_needs_bash
 def test_setup_mac_names_the_reason_and_takes_no_interpreter_without_the_filter(tmp_path):
     """setup_mac.sh's venv check and candidate search run as they are, with PATH holding only
     a python3 stub: a good venv is kept; a venv without the filter is replaced by a candidate

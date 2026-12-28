@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from fake_clock import only_on_thread
 from vaf.api import whatsapp_bridge as wa
 from vaf.api import whatsapp_routes as routes
 from vaf.core import node_runtime, secure_store, whatsapp_auth
@@ -202,7 +203,7 @@ def test_the_rename_waits_out_a_scanner_on_windows(login, monkeypatch):
     """Windows refuses to rename a folder while a scanner reads a file in it. MUTATION: a bare
     os.rename - red."""
     monkeypatch.setattr(secure_store, "_on_windows", lambda: True)
-    monkeypatch.setattr(secure_store.time, "sleep", lambda s: None)
+    monkeypatch.setattr(secure_store.time, "sleep", only_on_thread(lambda s: None))
     real, tries = os.rename, []
 
     def rename(src, dst):

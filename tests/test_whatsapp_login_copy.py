@@ -1,0 +1,295 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The copy of a WhatsApp login from before Baileys 7 (`whatsapp_auth.keep_login_copy`).
+
+The first connection of Baileys 7 moves the login on, and Baileys 6 cannot read the result
+(measured with the real packages on synthetic keys). So the folder is copied before the first
+Node starts on it, WhatsApp does not start when that fails, and the copy goes as soon as it is
+no way back any more, or when the login itself goes.
+
+Fake processes, a scratch APP_DIR, a synthetic login. No Node, no keyring, no real store.
+"""
+import errno
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from vaf.api import whatsapp_bridge as wa
+from vaf.api import whatsapp_routes as routes
+from vaf.core import node_runtime, secure_store, whatsapp_auth
+from vaf.core.config import Config
+from vaf.core.platform import Platform
+
+ALICE_SCOPE = "ab12cd34-0000-4000-8000-000000000001"
+_FILES = {
+    "creds.json": json.dumps({"me": {"id": "491700000099:7@s.whatsapp.net"}}),
+    "session-491700000001.0.json": '{"n": 1}',
+    "pre-key-7.json": '{"n": 2}',
+}
+posix_only = pytest.mark.skipif(os.name == "nt", reason="file modes are POSIX")
+
+
+class FakeNode:
+    """A Node double; `Popen` notes what lay beside the login when it was started."""
+    started: list = []
+    lines: list = []
+
+    def __init__(self, cmd, **kwargs):
+        login = Path(cmd[cmd.index("--auth-dir") + 1])
+        FakeNode.started.append(_read(login.with_name("whatsapp.before-7")))
+        self.stdout = [json.dumps(line) + "\n" for line in FakeNode.lines]
+        self.stderr, self.pid, self.returncode = [], 4711, None
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.returncode = -15
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+
+def _read(folder: Path):
+    """{name: text} of a folder, or None when it is not there."""
+    return {p.name: p.read_text(encoding="utf-8") for p in folder.iterdir()} if folder.is_dir() else None
+
+
+@pytest.fixture
+def login(monkeypatch, tmp_path):
+    """Alice's linked login as Baileys 6 left it."""
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: default))
+    for name in ("_processes", "_scope_by_user", "_connection_status", "_self_phone"):
+        monkeypatch.setattr(wa, name, {})
+    monkeypatch.setattr(wa, "_spawned_nodes", [])
+    monkeypatch.setattr(wa, "_start_refusal", "")
+    monkeypatch.setattr(wa, "_node_path", lambda: "node")
+    for name in ("_qr_state", "_qr_procs", "_qr_flows"):
+        monkeypatch.setattr(routes, name, {})
+    monkeypatch.setattr(node_runtime, "child_env", lambda node, **k: {})
+    monkeypatch.setattr(subprocess, "Popen", FakeNode)
+    monkeypatch.setattr(FakeNode, "started", [])
+    monkeypatch.setattr(FakeNode, "lines", [])
+    return _make_login(tmp_path / "app" / "users" / "alice" / "whatsapp")
+
+
+def _make_login(folder: Path) -> Path:
+    folder.mkdir(parents=True)
+    for name, text in _FILES.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
+def _copy(login: Path) -> Path:
+    return login.with_name("whatsapp.before-7")
+
+
+def _partial(login: Path) -> Path:
+    return login.with_name("whatsapp.before-7.partial")
+
+
+def _spawn(login: Path):
+    return wa.spawn_node_bridge("node", Path("wa-bridge.js"), login)
+
+
+def _link_flow(monkeypatch):
+    monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: (True, ""))
+    from vaf.core import revocation
+    monkeypatch.setattr(revocation, "account_stands", lambda scope: True)
+    flow = object()
+    key = wa._scope_key(ALICE_SCOPE)
+    routes._qr_flows[key] = flow
+    routes._run_qr_login("alice", ALICE_SCOPE, flow)
+    return routes._qr_state[key]
+
+
+def test_the_copy_is_whole_before_node_starts(login):
+    """MUTATION: copy after `Popen` - Node started without a copy, red."""
+    _spawn(login)
+    assert FakeNode.started == [_FILES]
+    assert _read(_copy(login)) == _read(login) == _FILES
+    assert not _partial(login).exists()
+
+
+@posix_only
+def test_the_copy_is_as_protected_as_the_login(login, monkeypatch):
+    """The folder is closed before the first key is in it, whatever the umask and the files'
+    old modes. MUTATION: make the folder without a mode, or skip `harden_auth_dir` - red."""
+    os.chmod(login, 0o755)
+    (login / "pre-key-7.json").chmod(0o644)
+    outside = login.parent / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    outside.chmod(0o644)
+    (login / "linked.json").symlink_to(outside)
+    seen = []
+    real = shutil.copytree
+
+    def copytree(src, dst, **kwargs):
+        seen.append(os.stat(dst).st_mode & 0o777)
+        return real(src, dst, **kwargs)
+    monkeypatch.setattr(shutil, "copytree", copytree)
+    old = os.umask(0o000)
+    try:
+        assert whatsapp_auth.keep_login_copy(login)
+    finally:
+        os.umask(old)
+    copy = _copy(login)
+    assert seen == [0o700] and copy.stat().st_mode & 0o777 == 0o700
+    assert {(copy / n).stat().st_mode & 0o777 for n in _FILES} == {0o600}
+    assert (copy / "linked.json").is_symlink(), "a link is copied as a link, never its target"
+    assert outside.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("case", ["not linked", "no creds", "used by Baileys 7", "copy exists"])
+def test_when_no_copy_is_made(login, case):
+    """MUTATION: drop one of the three conditions - its row is red."""
+    earlier = None
+    if case == "not linked":
+        (login / "creds.json").write_text("{}", encoding="utf-8")
+    elif case == "no creds":
+        (login / "creds.json").unlink()
+    elif case == "used by Baileys 7":
+        (login / "lid-mapping-491700000099.json").write_text('"123456789012345"', encoding="utf-8")
+    else:
+        earlier = {"creds.json": "the state from before"}
+        _copy(login).mkdir()
+        (_copy(login) / "creds.json").write_text(earlier["creds.json"], encoding="utf-8")
+    _spawn(login)
+    assert FakeNode.started == [earlier] and _read(_copy(login)) == earlier
+
+
+def test_what_an_interrupted_copy_left_does_not_end_up_in_the_next(login):
+    """MUTATION: copy into the leftover - its file is in the copy, red."""
+    _partial(login).mkdir()
+    (_partial(login) / "half.json").write_text("{", encoding="utf-8")
+    _spawn(login)
+    assert _read(_copy(login)) == _FILES and not _partial(login).exists()
+
+
+def test_a_folder_in_use_is_not_copied(login):
+    """A running Node writes to it. MUTATION: copy before `_login_taken` - red."""
+    running = _spawn(login)
+    shutil.rmtree(_copy(login))
+    with pytest.raises(wa.LoginInUse):
+        _spawn(login)
+    assert not _copy(login).exists() and running.poll() is None
+
+
+@pytest.mark.parametrize("at", ["copytree", "rename"])
+def test_without_the_copy_whatsapp_does_not_start_and_says_why(login, monkeypatch, at):
+    """MUTATION: log the failure and go on - Node starts, red; keep the unfinished copy - red."""
+    def refuse(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device", str(login / "creds.json"))
+    monkeypatch.setattr(shutil if at == "copytree" else os, at, refuse)
+    assert wa._run_user_process("alice", login) is None
+    reason = wa.start_refusal()
+    assert "could not make a copy of the login" in reason and os.strerror(errno.ENOSPC) in reason
+    assert str(login) not in reason
+    assert FakeNode.started == [] and _read(login) == _FILES
+    assert not _copy(login).exists() and not _partial(login).exists()
+    # The QR screen shows the same sentence.
+    assert _link_flow(monkeypatch)["error"] == reason and FakeNode.started == []
+
+
+def test_the_rename_waits_out_a_scanner_on_windows(login, monkeypatch):
+    """Windows refuses to rename a folder while a scanner reads a file in it. MUTATION: a bare
+    os.rename - red."""
+    monkeypatch.setattr(secure_store, "_on_windows", lambda: True)
+    monkeypatch.setattr(secure_store.time, "sleep", lambda s: None)
+    real, tries = os.rename, []
+
+    def rename(src, dst):
+        tries.append(1)
+        if len(tries) < 3:
+            raise PermissionError(13, "The process cannot access the file", str(src))
+        return real(src, dst)
+    monkeypatch.setattr(os, "rename", rename)
+    assert whatsapp_auth.keep_login_copy(login)
+    assert len(tries) == 3 and _read(_copy(login)) == _FILES
+
+
+# -- the copy goes ------------------------------------------------------------------------------
+
+def _both(login: Path) -> list:
+    assert whatsapp_auth.keep_login_copy(login)
+    _partial(login).mkdir()
+    return [_copy(login), _partial(login)]
+
+
+def test_it_goes_when_whatsapp_is_connected(login):
+    """MUTATION: no `drop_login_copy` in the dispatcher - red."""
+    paths = _both(login)
+    wa._dispatch_bridge_event("alice", ALICE_SCOPE, "connected", {"selfJid": "491700000099:7@s.whatsapp.net"})
+    assert not any(p.exists() for p in paths) and _read(login) == _FILES
+    assert wa._connection_status["alice"] is True
+
+
+def test_it_goes_when_the_link_flow_connected(login, monkeypatch):
+    """MUTATION: no `drop_login_copy` in the QR flow - red."""
+    monkeypatch.setattr(FakeNode, "lines", [{"type": "connected", "selfJid": "491700000099:7@s.whatsapp.net"}])
+    assert _link_flow(monkeypatch)["connected"] is True
+    assert FakeNode.started == [_FILES], "it was there while the link Node started"
+    assert not _copy(login).exists()
+
+
+def test_it_goes_with_the_login(login):
+    """Reset and account deletion. MUTATION: no `drop_login_copy` in `remove_login` - red."""
+    paths = _both(login)
+    assert whatsapp_auth.remove_login("alice") is True
+    assert not any(p.exists() for p in [login, *paths])
+
+
+@pytest.mark.parametrize("left", ["login and copy", "copy only"])
+def test_a_new_account_of_that_name_inherits_no_copy(login, left):
+    """MUTATION: remove the copies beside a login only - "copy only" is red; none - both red."""
+    paths = _both(login)
+    if left == "copy only":
+        shutil.rmtree(login)
+    moved = whatsapp_auth.set_aside_login("Alice")
+    assert len(moved) == (left == "login and copy")
+    assert not any(p.exists() for p in paths)
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_the_next_start_removes_it_after_a_crash(login, used):
+    """VAF ended between the first connection and the removal. A login Baileys 7 has not used
+    keeps its copy. MUTATION: no removal in `harden_linked_auth_dirs`; without its condition - red."""
+    paths = _both(login)
+    if used:
+        (login / "lid-mapping-491700000099.json").write_text('"123456789012345"', encoding="utf-8")
+    whatsapp_auth.harden_linked_auth_dirs()
+    assert [p.exists() for p in paths] == [not used] * 2
+
+
+def test_a_copy_that_cannot_be_removed_stops_nothing_but_is_told(login, monkeypatch, caplog):
+    """The connection stands; a deletion of the login is not reported as done. MUTATION: let
+    the OSError out of `drop_login_copy` - red; ignore its answer in `remove_login` - red."""
+    from vaf.core import verified_download
+    copy = _both(login)[0]
+    real = verified_download.remove_tree_or_link
+
+    def remove(path):
+        if path == os.fspath(copy):
+            raise PermissionError(13, "Permission denied", path)
+        real(path)
+    monkeypatch.setattr(verified_download, "remove_tree_or_link", remove)
+    wa._dispatch_bridge_event("alice", ALICE_SCOPE, "connected", {})
+    assert wa._connection_status["alice"] is True and "could not be removed" in caplog.text
+    assert whatsapp_auth.remove_login("alice") is False and not login.exists()
+
+
+@posix_only
+def test_a_link_in_its_place_is_unlinked_never_followed(login):
+    elsewhere = _make_login(login.parent.parent / "bob" / "whatsapp")
+    _copy(login).symlink_to(elsewhere, target_is_directory=True)
+    _spawn(login)
+    assert _copy(login).is_symlink(), "something is there: not overwritten"
+    assert whatsapp_auth.drop_login_copy(login)
+    assert not os.path.lexists(_copy(login)) and _read(elsewhere) == _FILES

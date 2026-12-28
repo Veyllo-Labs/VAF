@@ -1098,7 +1098,7 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
     # directory this process cannot create or list is an answer for the setup screen, not
     # an exception: this runs in a thread, so an uncaught one would leave nothing in
     # _qr_state and the screen would wait for a QR code that never comes.
-    from vaf.core.whatsapp_auth import harden_auth_dir
+    from vaf.core.whatsapp_auth import LoginCopyFailed, drop_login_copy, harden_auth_dir
     try:
         auth_dir.mkdir(parents=True, exist_ok=True)
         harden_auth_dir(auth_dir)
@@ -1152,6 +1152,10 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
                 _qr_state[key] = {"error": LOGIN_IN_USE, "ts": time.time()}
                 log_whatsapp_qr("[VAF] QR flow refused: a WhatsApp process runs on this login")
                 return
+            except LoginCopyFailed as e:
+                _qr_state[key] = {"error": str(e), "ts": time.time()}
+                log_whatsapp_qr(f"[VAF] {e}")
+                return
             _qr_procs[key] = proc
         log_whatsapp_qr(f"[VAF] Node process spawned pid={proc.pid}")
 
@@ -1203,6 +1207,7 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
                     self_jid = obj.get("selfJid") or ""
                     phone = _jid_to_phone(self_jid)
                     log_whatsapp_qr(f"[VAF] Received: connected selfJid={self_jid} phone={phone}")
+                    drop_login_copy(auth_dir)
                     # Ended BEFORE the state says connected: the wizard's next step starts the
                     # account's process on this login, which must not find the link Node still
                     # on it (two sockets on one login evict each other). One that does not end

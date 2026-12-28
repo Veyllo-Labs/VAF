@@ -83,7 +83,9 @@ from vaf.core.messaging_connections import (
 )
 from vaf import describe_error
 from vaf.core.task_queue import TaskQueue
-from vaf.core.whatsapp_auth import get_linked_phone, get_whatsapp_auth_dir, linked_usernames
+from vaf.core.whatsapp_auth import (
+    LoginCopyFailed, drop_login_copy, get_linked_phone, get_whatsapp_auth_dir, keep_login_copy, linked_usernames,
+)
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
 from vaf.core import whatsapp_send
 from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
@@ -119,7 +121,7 @@ BRIDGE_STOPPING = "WhatsApp is stopping; try again in a few seconds."
 START_FAILED = ("Failed to start WhatsApp. Ensure Node.js is installed and npm install was run "
                 "in vaf/whatsapp_node.")
 # The reason behind the last START_FAILED when VAF knows it (an old Node.js, packages that do not
-# install), else "". An admin is told it in place of the general text.
+# install, a login that could not be copied), else "". An admin is told it in place of the general text.
 _start_refusal = ""
 
 
@@ -1092,6 +1094,15 @@ def _run_user_process(username: str, auth_dir: Path) -> Optional[subprocess.Pope
     except LoginInUse:
         logger.error("WhatsApp: %s not started, another process runs on its login", username)
         return None
+    except LoginCopyFailed as e:
+        _start_refusal = str(e)
+        logger.error("WhatsApp (%s): %s", username, e)
+        try:
+            from vaf.core.log_helper import log_whatsapp_qr
+            log_whatsapp_qr(f"[Python] {username}: {e}")
+        except Exception:
+            pass
+        return None
     except Exception as e:
         logger.exception("Failed to start WhatsApp bridge for %s: %s", username, e)
         return None
@@ -1109,7 +1120,9 @@ def spawn_node_bridge(node: str, wa_js: Path, auth_dir: Path) -> subprocess.Pope
 
     Raises `LoginInUse` and spawns nothing while a Node it started still runs on the same
     folder (`login_in_use`): the check, the spawn and the record happen under one lock, so two
-    threads cannot both pass it.
+    threads cannot both pass it. The copy of the login is made under it too, when no Node can
+    write to the folder (`whatsapp_auth.keep_login_copy`); when it cannot be made, no Node starts
+    and its `LoginCopyFailed` says why.
     """
     from vaf.core import node_runtime
     from vaf.core.whatsapp_auth import harden_auth_dir
@@ -1133,6 +1146,7 @@ def spawn_node_bridge(node: str, wa_js: Path, auth_dir: Path) -> subprocess.Pope
     with _spawned_nodes_lock:
         if _login_taken(login):
             raise LoginInUse(f"a WhatsApp process already runs on {auth_dir}")
+        keep_login_copy(auth_dir)
         proc = subprocess.Popen([node, str(wa_js), "--auth-dir", str(auth_dir.resolve())], **kwargs)
         try:
             proc._vaf_login = login
@@ -1969,6 +1983,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
     elif typ == "connected":
         with _connection_lock:
             _connection_status[username] = True
+        drop_login_copy(get_whatsapp_auth_dir(username))
         self_phone = _to_e164_display(_jid_to_e164(str(obj.get("selfJid") or ""))) or (get_linked_phone(username) or "")
         if self_phone:
             _self_phone[username] = self_phone

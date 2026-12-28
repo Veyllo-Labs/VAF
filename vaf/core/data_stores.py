@@ -126,6 +126,8 @@ STORES: Tuple[Store, ...] = (
     _s("app", "users/*/whatsapp", RECREATABLE, "vaf/core/whatsapp_auth.py"),
     _s("app", "users/*/whatsapp.previous-*", RECREATABLE, "vaf/core/whatsapp_auth.py",
        "a login found under a reused account name, moved aside and never run"),
+    _s("app", "users/*/whatsapp.before-7*", NEVER, "vaf/core/whatsapp_auth.py",
+       "the login before Baileys 7 first connects with it, removed once it has"),
     _s("app", "users/*/whatsapp_avatars", DERIVED, "vaf/core/whatsapp_auth.py"),
     _s("app", "user_profile_cache", DERIVED, "vaf/memory/rag.py", harden=True),
     _s("app", "tag_links.json", DATA, "vaf/memory/tag_links.py"),

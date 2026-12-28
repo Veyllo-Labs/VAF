@@ -109,6 +109,14 @@ Key components:
 - **Without a usable tree:** no bridge starts, and the wizard shows the reason: no npm, one that runs on a Node.js older than 20, a folder that is not writable, or npm's own error. The start buttons tell an admin the same reason. A manual `npm install` in `vaf/whatsapp_node/` remains the fallback when VAF cannot write the folder.
 - **Concurrency:** the install serialises callers within one process only; `vaf update`, the one caller in another process, stops VAF before its dependency steps.
 
+### Update to Baileys 7
+
+An account linked under Baileys 6 stays linked: after the update and a VAF restart WhatsApp reconnects with the same login, no new QR code. Its first connection changes the login for good, so VAF keeps the state from before until then:
+
+- **The copy:** before Node starts for the first time on such a login, VAF copies the folder to `~/.vaf/users/<name>/whatsapp.before-7`, owner-only like the login itself (`whatsapp_auth.keep_login_copy`). A copy that is there is never overwritten, and no VAF backup contains it. When it cannot be made (disk full, permissions), WhatsApp does not start and says so.
+- **When it goes:** once WhatsApp is connected, with **Reset & get new QR code**, with the account, or at the next VAF start when VAF ended in between.
+- **Going back to an older VAF:** while `whatsapp.before-7` exists, WhatsApp has not connected with the new version yet: stop VAF, install the older version, and put the copy in place of the folder `whatsapp`. Afterwards the older version cannot read the login: use **Reset & get new QR code** there and link the number again.
+
 ### Config File
 
 WhatsApp configuration is stored in `~/.vaf/config.json` (or your platform config path) under `whatsapp_config`:

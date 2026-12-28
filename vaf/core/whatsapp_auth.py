@@ -27,12 +27,19 @@ another account's folder or one outside `users/`. Everything that REMOVES a logi
 first asks whether the name is one folder name (`is_one_folder_name`) and removes nothing
 otherwise: measured before, deleting an account named "admin/" removed the owner's login and
 one named ".." removed `APP_DIR/whatsapp`.
+
+Baileys 7 rewrites a login of Baileys 6 the first time it connects with it, and Baileys 6
+cannot read the result. Until that first connection there is a way back to an older VAF, so
+`keep_login_copy` copies the folder to `whatsapp.before-7` beside it before the first start,
+and `drop_login_copy` removes the copy once WhatsApp is connected: from then on the other
+side's keys have moved on, and the old state cannot read the next message.
 """
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from vaf.core.config import Config
 
@@ -51,6 +58,77 @@ def get_whatsapp_auth_dir(username: str) -> Path:
         Path to user's WhatsApp auth directory
     """
     return Config.APP_DIR / "users" / username / "whatsapp"
+
+
+class LoginCopyFailed(RuntimeError):
+    """The login could not be copied before Baileys 7 changes it. Its text is the sentence for
+    the person."""
+
+
+def _login_copy_paths(auth_dir: Path) -> Tuple[Path, Path]:
+    """(the copy, the unfinished copy) of the login folder ``auth_dir``."""
+    copy = auth_dir.with_name(auth_dir.name + ".before-7")
+    return copy, copy.with_name(copy.name + ".partial")
+
+
+def _used_by_baileys_7(auth_dir: Path) -> bool:
+    """Whether Baileys 7 has connected with this login: it then stores the account's own number
+    and LID as `lid-mapping-*.json`, which Baileys 6 never writes."""
+    return any(auth_dir.glob("lid-mapping-*.json"))
+
+
+def keep_login_copy(auth_dir: Path) -> bool:
+    """Copy a linked login that Baileys 7 has not used yet to `whatsapp.before-7` beside it;
+    whether a copy was made. The caller makes sure no Node runs on the folder.
+
+    The copy is as protected as the login (the folder 0700 before anything is in it, the files
+    0600; on Windows the profile's permissions), and links in the folder are copied as links. It
+    is built under another name and renamed, so `whatsapp.before-7` is always whole, and a copy
+    that is there is never overwritten: it may be the only state from before.
+
+    Raises `LoginCopyFailed`: the first connection cannot be undone, so WhatsApp must not start
+    without the copy."""
+    copy, partial = _login_copy_paths(auth_dir)
+    if os.path.lexists(copy) or _linked_id(auth_dir) is None or _used_by_baileys_7(auth_dir):
+        return False
+    from vaf.core.secure_store import _retry_sharing_violation
+    from vaf.core.verified_download import remove_tree_or_link
+    try:
+        remove_tree_or_link(os.fspath(partial))
+        partial.mkdir(mode=0o700)
+        shutil.copytree(auth_dir, partial, symlinks=True, dirs_exist_ok=True)
+        harden_auth_dir(partial)
+        _retry_sharing_violation(lambda: os.rename(partial, copy))
+    except OSError as e:
+        from vaf.core.path_jail import describe_error
+        reason = describe_error(e)
+        try:
+            remove_tree_or_link(os.fspath(partial))
+        except OSError:
+            logger.warning("WhatsApp: the unfinished copy %s could not be removed", partial, exc_info=True)
+        raise LoginCopyFailed("WhatsApp was not started: VAF could not make a copy of the login before "
+                              f"updating it ({reason}). Free some disk space or check the permissions of "
+                              "the .vaf folder, then start WhatsApp again.") from e
+    logger.info("WhatsApp: the login is copied to %s until WhatsApp is connected", copy)
+    return True
+
+
+def _remove_login_copy(auth_dir: Path) -> None:
+    from vaf.core.verified_download import remove_tree_or_link
+    for path in _login_copy_paths(auth_dir):
+        remove_tree_or_link(os.fspath(path))
+
+
+def drop_login_copy(auth_dir: Path) -> bool:
+    """Remove the copy `keep_login_copy` made and what an interrupted one left; True when neither
+    is there afterwards, False (logged) otherwise. The next VAF start tries again
+    (`harden_linked_auth_dirs`)."""
+    try:
+        _remove_login_copy(auth_dir)
+        return True
+    except OSError as e:
+        logger.warning("WhatsApp: the copy of the login %s could not be removed: %s", auth_dir, e)
+        return False
 
 
 def get_whatsapp_avatar_dir(username: str) -> Path:
@@ -72,7 +150,8 @@ def is_one_folder_name(username: str) -> bool:
 
 
 def remove_login(username: str, *, avatars: bool = False) -> bool:
-    """Remove this account's WhatsApp login folder and, with `avatars`, its picture cache.
+    """Remove this account's WhatsApp login folder, its copy (`drop_login_copy`) and, with
+    `avatars`, its picture cache.
     A link in their place is unlinked, never followed (`verified_download.remove_tree_or_link`).
     True when neither is there afterwards; False (logged) when something of them is left, and
     when the name is not one folder name (`is_one_folder_name`), in which case nothing is
@@ -93,16 +172,16 @@ def remove_login(username: str, *, avatars: bool = False) -> bool:
         except OSError as e:
             logger.warning("WhatsApp: %s could not be removed: %s", target, e)
             ok = False
-    return ok
+    return drop_login_copy(get_whatsapp_auth_dir(username)) and ok
 
 
-def logins_named_like(username: str) -> List[Path]:
-    """Every login folder (`users/<entry>/whatsapp`, a link in its place included) whose
-    account folder name has the same `path_jail.portable_name_key` as `username`: the
-    folders Windows or macOS may open as this name's, and the ones the bridge resolves to it
-    by a casefolded match (`config.account_for_username`). Sorted; empty when there is no
-    `users` folder. Any other error listing it (no permission) propagates: an empty answer
-    would let an account be created next to a login nobody looked at."""
+def _login_paths_named_like(username: str) -> List[Path]:
+    """`users/<entry>/whatsapp`, there or not, of every account folder whose name has the same
+    `path_jail.portable_name_key` as `username`: the folders Windows or macOS may open as this
+    name's, and the ones the bridge resolves to it by a casefolded match
+    (`config.account_for_username`). Sorted; empty when there is no `users` folder. Any other
+    error listing it (no permission) propagates: an empty answer would let an account be
+    created next to a login nobody looked at."""
     from vaf.core.path_jail import portable_name_key
     key = portable_name_key(str(username or "").strip())
     if not key:
@@ -111,19 +190,20 @@ def logins_named_like(username: str) -> List[Path]:
         entries = sorted((Config.APP_DIR / "users").iterdir())
     except FileNotFoundError:
         return []
-    out = []
-    for entry in entries:
-        login = entry / "whatsapp"
-        if portable_name_key(entry.name) == key and (login.is_symlink() or login.exists()):
-            out.append(login)
-    return out
+    return [entry / "whatsapp" for entry in entries if portable_name_key(entry.name) == key]
+
+
+def logins_named_like(username: str) -> List[Path]:
+    """Every login folder among `_login_paths_named_like`, a link in its place included."""
+    return [login for login in _login_paths_named_like(username) if os.path.lexists(login)]
 
 
 def set_aside_login(username: str) -> List[Path]:
     """Move every login an earlier account left under this name aside, before an account of
     that name exists: `users/<entry>/whatsapp` becomes `whatsapp.previous-<UTC
     %Y%m%dT%H%M%SZ>` (`-2`, `-3` when taken; no colon, which Windows refuses), and the picture
-    cache beside it is removed. A link in place of the folder is moved itself, never followed.
+    cache beside it is removed. A copy of a login (`keep_login_copy`) is removed as well, also
+    where the login itself is gone. A link in place of the folder is moved itself, never followed.
     Returns the new paths. An OSError propagates: the account must not be created while the
     old login is still under its name.
 
@@ -138,6 +218,8 @@ def set_aside_login(username: str) -> List[Path]:
         target = set_aside(login, "previous")
         remove_tree_or_link(os.fspath(login.with_name("whatsapp_avatars")))
         moved.append(target)
+    for login in _login_paths_named_like(username):
+        _remove_login_copy(login)
     return moved
 
 
@@ -172,7 +254,14 @@ def harden_linked_auth_dirs() -> int:
     Run at startup whatever the bridge's switch says. The bridge corrects a directory each
     time it starts Node, but it only starts when WhatsApp is switched on: a linked account
     that is switched off still holds a working login on disk and would otherwise keep the
-    files an older release wrote readable by every account on the machine indefinitely."""
+    files an older release wrote readable by every account on the machine indefinitely.
+
+    It also removes the copy of every login Baileys 7 has used (`drop_login_copy`), for a VAF
+    that ended between the first connection and the removal."""
+    for copy in (Config.APP_DIR / "users").glob("*/whatsapp.before-7*"):
+        login = copy.with_name("whatsapp")
+        if _used_by_baileys_7(login):
+            drop_login_copy(login)
     return sum(harden_auth_dir(get_whatsapp_auth_dir(name)) for name in linked_usernames())
 
 
@@ -183,17 +272,21 @@ def whatsapp_auth_exists(username: str) -> bool:
     return creds_path.exists() and creds_path.is_file()
 
 
+def _linked_id(auth_dir: Path) -> Optional[str]:
+    """``me.id`` of the login in ``auth_dir``, or None when it is not linked to a number."""
+    try:
+        data = json.loads((auth_dir / "creds.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    me = data.get("me") if isinstance(data, dict) else None
+    return (str(me.get("id") or "") or None) if isinstance(me, dict) else None
+
+
 def get_linked_phone(username: str) -> Optional[str]:
     """E.164 number of the WhatsApp account this user linked (the agent's own number), or
     None when nothing is linked. Baileys records the paired account as ``me.id``
     (``<digits>[:<device>]@s.whatsapp.net``) in creds.json at pairing time."""
-    creds_path = get_whatsapp_auth_dir(username) / "creds.json"
-    try:
-        data = json.loads(creds_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    me = data.get("me") if isinstance(data, dict) else None
-    jid = str((me or {}).get("id") or "") if isinstance(me, dict) else ""
+    jid = _linked_id(get_whatsapp_auth_dir(username)) or ""
     digits = jid.split("@", 1)[0].split(":", 1)[0].strip()
     if not digits.isdigit() or not (7 <= len(digits) <= 15):
         return None

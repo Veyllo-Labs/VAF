@@ -698,11 +698,11 @@ try {
     $nodeVersion = & node --version 2>&1
     if ($nodeVersion -match "v(\d+)") {
         $majorVersion = [int]$Matches[1]
-        if ($majorVersion -ge 18) {
+        if ($majorVersion -ge 20) {
             Write-Success "Node.js $nodeVersion installed"
             $nodeInstalled = $true
         } else {
-            Write-Warn "Node.js $nodeVersion is outdated (need v18+)"
+            Write-Warn "Node.js $nodeVersion is outdated (need v20+)"
         }
     }
 } catch {
@@ -710,7 +710,7 @@ try {
 }
 
 if (-not $nodeInstalled) {
-    Write-Info "Node.js not found - downloading a portable Node (user-scoped, no admin)..."
+    Write-Info "Downloading a portable Node.js (user-scoped, no admin)..."
     try {
         $arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
         # Resolve the latest v22 LTS filename from the official dist index (not bundled - fetched).
@@ -729,7 +729,7 @@ if (-not $nodeInstalled) {
         if ($nodeVersion -match "v\d+") { $nodeInstalled = $true; Write-Success "Portable Node.js $nodeVersion installed (user-scoped)" }
     } catch {
         Write-Warn "Portable Node download failed: $_"
-        Write-Info "Install Node.js 18+ from https://nodejs.org/ (or: winget install OpenJS.NodeJS.LTS) for the Web UI"
+        Write-Info "Install Node.js 20+ from https://nodejs.org/ (or: winget install OpenJS.NodeJS.LTS) for the Web UI"
     }
 }
 
@@ -1380,7 +1380,7 @@ if ($dockerInfo.Running) {
 
 if (-not $nodeInstalled) {
     Write-Host "  Web UI: NOT installed - Node.js could not be set up." -ForegroundColor Yellow
-    Write-Host "    Install Node.js 18+ (winget install OpenJS.NodeJS.LTS), then re-run install.ps1." -ForegroundColor White
+    Write-Host "    Install Node.js 20+ (winget install OpenJS.NodeJS.LTS), then re-run install.ps1." -ForegroundColor White
     Write-Host ""
 }
 

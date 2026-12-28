@@ -82,7 +82,7 @@ def world(monkeypatch, tmp_path):
     for name in ("_qr_state", "_qr_procs", "_qr_flows"):
         monkeypatch.setattr(routes, name, {})
     from vaf.core import node_runtime
-    monkeypatch.setattr(node_runtime, "child_env", lambda node: {})
+    monkeypatch.setattr(node_runtime, "child_env", lambda node, **k: {})
     monkeypatch.setattr(subprocess, "Popen", FakeNode)
     import vaf.api.auth_routes as auth_routes
     monkeypatch.setattr(auth_routes, "qr_png_base64", lambda value: "PNG:" + value)
@@ -178,7 +178,7 @@ def _run_flow(monkeypatch, name, scope, lines):
     monkeypatch.setattr(wa, "spawn_node_bridge", lambda *a, **k: node)
     monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: (True, ""))
     from vaf.core import node_runtime
-    monkeypatch.setattr(node_runtime, "find", lambda name: "node")
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "node")
     flow = object()
     routes._qr_flows[wa._scope_key(scope)] = flow
     routes._run_qr_login(name, scope, flow)
@@ -201,7 +201,7 @@ def test_a_replaced_flow_spawns_nothing(world, monkeypatch):
     it; released, it spawns nothing and writes nothing. MUTATION: drop the currency check before
     the spawn - red."""
     from vaf.core import node_runtime
-    monkeypatch.setattr(node_runtime, "find", lambda name: "node")
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "node")
     gate, entered = threading.Event(), threading.Event()
     installs = []
 
@@ -420,7 +420,7 @@ def test_two_starts_at_once_leave_no_orphan(world, monkeypatch):
     in use and leave it running flowless. MUTATION: drop the account's `_flow_lock` from
     `_begin_link_flow` - red."""
     import vaf.core.node_runtime as node_runtime
-    monkeypatch.setattr(node_runtime, "find", lambda name: "node")
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "node")
     monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: (True, ""))
     _folder("alice")
     spawned = []
@@ -482,7 +482,7 @@ def test_a_link_of_a_revoked_account_spawns_nothing(world, monkeypatch):
         monkeypatch.setattr(wa, "spawn_node_bridge", lambda *a, **k: spawned.append(a) or QRNode([]))
         monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: (True, ""))
         from vaf.core import node_runtime
-        monkeypatch.setattr(node_runtime, "find", lambda name: "node")
+        monkeypatch.setattr(node_runtime, "find", lambda name, **k: "node")
         flow = object()
         routes._qr_flows[ALICE_SCOPE] = flow
         routes._run_qr_login("alice", ALICE_SCOPE, flow)
@@ -516,7 +516,7 @@ def test_the_lane_wrappers_require_a_scope(lane):
 
 def _link_world(monkeypatch, rows):
     from vaf.core import node_runtime, tool_dispatch
-    monkeypatch.setattr(node_runtime, "find", lambda name: "node")
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "node")
     monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: (True, ""))
     monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", rows)
     spawned = []

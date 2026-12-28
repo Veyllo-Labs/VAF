@@ -466,7 +466,7 @@ If you want WhatsApp only as a place **where the bot can send you things** (audi
 
 ### Setup
 
-1. Install Node.js (>= 18, with npm); the installers do this. The bridge installs its own dependencies on first start.
+1. Install Node.js (20 or newer, with npm); the installers do this. The bridge installs its own dependencies on first start.
 2. Go to **Settings → Connections**
 3. Click **Connect** on WhatsApp
 4. Scan the QR code with WhatsApp on your phone (Linked Devices)
@@ -507,9 +507,9 @@ The WhatsApp window (Settings → Connections → WhatsApp) is laid out like the
 ### Troubleshooting
 
 - **QR/Link debugging**: Wa-bridge stderr (including all `connection.update` events) is logged to `whatsapp_qr_<date>.log`. After QR scan: WhatsApp disconnects with 515/516 → wa-bridge creates a new socket with stored credentials → `open`. If "logging in" stays stuck on the phone, it's often the computer (network/firewall).
-- **"Node.js not found"**: Install Node.js 18+ and ensure it is in your PATH.
+- **"Node.js not found"** or **"WhatsApp needs Node.js 20 or newer; this machine runs ..."**: Install a current Node.js and start WhatsApp again.
 - **"WhatsApp bridge dependency install failed"**: npm is missing, offline, or `vaf/whatsapp_node/` is not writable; `whatsapp_qr_<date>.log` (`[deps] ...`) has the npm output. Fallback: run `npm install` there by hand.
-- **Black terminal / no QR code**: Install Node.js 18+ (with npm) and restart VAF; the bridge installs its dependencies itself.
+- **Black terminal / no QR code**: Install Node.js 20+ (with npm) and restart VAF; the bridge installs its dependencies itself.
 - **No reply**: Ensure the bridge is running (Settings → Connections, WhatsApp toggle on) and that you are writing from your registered number, not from the agent's phone (its own chat is dropped: `SELF_CHAT dropped` in `whatsapp_inbound_<date>.log`).
 - **Running, not connected to WhatsApp** (amber): Node is running but Baileys socket is not `open`. **Causes:** (1) Still connecting – wait 10–30 s and Refresh. (2) Session invalid (401/device_removed) – **Reset & get new QR**, scan again. (3) 515/516 – wait or **Restart WhatsApp**. (4) Network/firewall – test [web.whatsapp.com](https://web.whatsapp.com), disable VPN. **Diagnosis:** Open `whatsapp_qr_<date>.log`. If you see **`Bad MAC`** or **`Failed to decrypt message with any known session`**, the session keys are broken → **Reset & new QR**. Otherwise search for `connection=close status=<code>`: 401 → Reset; 515/516 → wait or restart. VAF also reconnects each account whose connection stays down, at most three times in a row.
 - **Auto-disconnect on session expiry**: When an account's process needs a new QR (session invalid) but cannot display it, VAF stops that account's process and nobody else's and changes no switch: the WhatsApp window then says the connection is switched on but not running, and to link again if the session expired. OpenClaw has the same constraint (Baileys session can expire); they use `clawdbot channels login` to re-pair. We use Reset in the UI.

@@ -5,7 +5,7 @@
   "main": "wa-bridge.js",
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.24"

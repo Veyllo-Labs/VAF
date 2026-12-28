@@ -793,21 +793,22 @@ def _account_start_answer(ok: bool, message: str, *, admin: bool = False) -> Non
     old process did not end, 400 when the account cannot start (not linked, switched off,
     the bridge stopping, stopped again before it started). An admin is told the bridge's own
     text about the installation, anybody else to ask an admin."""
-    from vaf.api.whatsapp_bridge import PREVIOUS_NOT_ENDED, START_FAILED, STOP_FAILED
+    from vaf.api.whatsapp_bridge import PREVIOUS_NOT_ENDED, START_FAILED, STOP_FAILED, start_refusal
     if ok:
         return
     if message == START_FAILED:
-        raise HTTPException(status_code=500, detail=START_FAILED if admin else START_FAILED_FOR_ACCOUNT)
+        raise HTTPException(status_code=500, detail=(start_refusal() or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
     raise HTTPException(status_code=500 if message in (STOP_FAILED, PREVIOUS_NOT_ENDED) else 400, detail=message)
 
 
 def _nobody_or_failed(message: str) -> None:
     """An admin's start of the whole bridge that did not start it: 400 when no account is
-    linked and switched on (nothing to run is no failure), else 500 with `message`."""
-    from vaf.api.whatsapp_bridge import NOBODY_TO_RUN, anyone_to_run
+    linked and switched on (nothing to run is no failure), else 500 with the reason the bridge
+    knows, or `message`."""
+    from vaf.api.whatsapp_bridge import NOBODY_TO_RUN, anyone_to_run, start_refusal
     if not anyone_to_run():
         raise HTTPException(status_code=400, detail=NOBODY_TO_RUN)
-    raise HTTPException(status_code=500, detail=message)
+    raise HTTPException(status_code=500, detail=start_refusal() or message)
 
 
 @router.post("/start")
@@ -864,7 +865,9 @@ async def restart_whatsapp_bridge(request: Request):
     """Restart WhatsApp (stop, wait for shutdown, start). Use when 'Restart bridge' doesn't
     reconnect. An admin restarts the whole bridge; anybody else restarts their own account's
     process only."""
-    from vaf.api.whatsapp_bridge import NOBODY_TO_RUN, SHUTDOWN_OVERRAN, restart_account, restart_bridge_result
+    from vaf.api.whatsapp_bridge import (
+        NOBODY_TO_RUN, SHUTDOWN_OVERRAN, restart_account, restart_bridge_result, start_refusal,
+    )
 
     if caller_is_admin(request):
         ok, message, not_started = await asyncio.to_thread(restart_bridge_result)
@@ -877,7 +880,7 @@ async def restart_whatsapp_bridge(request: Request):
         if message == NOBODY_TO_RUN:
             raise HTTPException(status_code=400, detail=NOBODY_TO_RUN)
         # An overrun is the old process not ending, not the installation: say which.
-        raise HTTPException(status_code=500, detail=message if message == SHUTDOWN_OVERRAN else
+        raise HTTPException(status_code=500, detail=message if message == SHUTDOWN_OVERRAN else start_refusal() or
                             "Failed to restart bridge. Check Node.js and npm install in vaf/whatsapp_node.")
 
     account = request_account(request)
@@ -1103,11 +1106,13 @@ def _run_qr_login(username: str, user_scope_id: str, flow: object) -> None:
         log_whatsapp_qr(f"[VAF] Session directory not usable: {e}")
         _set_flow_state(key, flow, {"error": f"The WhatsApp session folder could not be prepared: {describe_error(e)}", "ts": 0})
         return
-    from vaf.core import node_runtime
-    node = node_runtime.find("node")
+    from vaf.api.whatsapp_bridge import _node_path, node_problem
+    node = _node_path()
     wa_js = Path(__file__).resolve().parents[1] / "whatsapp_node" / "wa-bridge.js"
     if not node or not wa_js.exists():
-        _set_flow_state(key, flow, {"error": "Node.js not found. Install Node.js 18+ (with npm) and open WhatsApp setup again.", "ts": 0})
+        problem = node_problem() if not node else "The WhatsApp bridge is missing from this VAF installation."
+        log_whatsapp_qr(f"[VAF] {problem}")
+        _set_flow_state(key, flow, {"error": problem, "ts": 0})
         return
     # The bridge's node_modules are installed here, not by hand: first link on a fresh
     # install, or a lockfile bump after `vaf update`, both land on this path.

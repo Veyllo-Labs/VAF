@@ -18,6 +18,11 @@ PATH" and every page of the web UI answered 502, after a reboot as well.
 `child_env(tool)` is that child's environment. This process's own PATH is left alone,
 deliberately: everything else it starts would see the portable Node too.
 
+A caller whose program needs a certain Node says so: `find(name, min_major=20)` passes over a
+Node that is too old, so an old one on PATH does not hide the portable one, and
+`child_env(tool, min_major=20)` makes sure the child runs the Node that was chosen.
+`node_version(tool)` is for the message when there is none.
+
 `lock_drift(project_dir)` answers whether an npm tree on disk is the one its
 ``package-lock.json`` pins, for every package and not one sample: a patched package deep in
 the tree is the usual security bump, and a check of only the top-level dependency let three
@@ -34,8 +39,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
-from typing import Dict, List, Mapping, NamedTuple, Optional
+from typing import Dict, Iterator, List, Mapping, NamedTuple, Optional
 
 from vaf.core.platform import Platform, env_folder
 
@@ -60,26 +66,64 @@ def _version(folder: Path) -> tuple:
     return tuple(int(n) for n in match.groups()) if match else (0, 0, 0)
 
 
-def find(name: str) -> Optional[str]:
-    """The path of ``name`` (``node``, ``npm``, ``npx``), or None when there is none."""
+def _candidates(name: str) -> Iterator[str]:
     found = Platform.which(name)
     if found:
-        return found
+        yield found
     for folder in portable_dirs():
         hit = Platform.which(name, path=str(folder))
         if hit:
-            return hit
+            yield hit
+
+
+def find(name: str, min_major: Optional[int] = None) -> Optional[str]:
+    """The path of ``name`` (``node``, ``npm``, ``npx``), or None when there is none. With
+    ``min_major``, the first one that runs on a Node.js of that major version or a newer one."""
+    for tool in _candidates(name):
+        if min_major is None or int(node_version(tool).partition(".")[0] or 0) >= min_major:
+            return tool
     return None
 
 
-def child_env(tool: str, base: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
+def node_version(tool: str) -> str:
+    """The version of the Node.js that ``tool`` (a path `find` returned) runs on, "18.20.8", or
+    "" when it does not say. npm and npx run on the node in their own folder, or, where that
+    has none (an npm installed below the home folder), on the one PATH names. Asked every time:
+    a version manager's node is one unchanged file whatever version it stands for."""
+    if Path(tool).stem.lower() != "node":
+        tool = Platform.which("node", path=str(Path(tool).parent)) or Platform.which("node") or ""
+    if not tool:
+        return ""
+    kwargs: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if Platform.is_windows() else {}
+    try:
+        answer = subprocess.run([tool, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=20, **kwargs)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    match = re.match(r"v(\d+\.\d+\.\d+)", answer.stdout) if answer.returncode == 0 else None
+    return match[1] if match else ""
+
+
+def _hides_the_node_of(folder: str, path: str) -> bool:
+    """Whether a child with this PATH, starting node by name, gets another one than the folder's."""
+    own, named = Platform.which("node", path=folder), Platform.which("node", path=path)
+    try:
+        return bool(own and named) and not os.path.samefile(own, named)
+    except OSError:
+        return True
+
+
+def child_env(tool: str, base: Optional[Mapping[str, str]] = None,
+              min_major: Optional[int] = None) -> Dict[str, str]:
     """The environment for a child that runs ``tool`` (a path `find` returned): ``base``, this
     process's environment by default, with the tool's folder first on PATH when it is not on
-    it yet. A tool found on PATH leaves PATH exactly as it was."""
+    it yet. A tool found on PATH leaves PATH exactly as it was; only for one that was looked up
+    with ``min_major`` its folder also goes first when an earlier folder holds another node,
+    which the child would otherwise run on."""
     env = dict(os.environ if base is None else base)
     folder = str(Path(tool).parent)
     path = env.get("PATH", "")
-    if folder not in path.split(os.pathsep):
+    if folder not in path.split(os.pathsep) or (min_major is not None and _hides_the_node_of(folder, path)):
         # The rest stays byte for byte: an empty entry means the working directory on POSIX,
         # so dropping one (or adding one to an empty PATH) would change what the child finds.
         env["PATH"] = folder + os.pathsep + path if path else folder

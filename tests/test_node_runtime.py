@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -96,8 +97,8 @@ def test_every_child_of_a_found_tool_gets_its_folder():
         assert (ROOT / rel).read_text(encoding="utf-8").count("node_runtime.child_env(") == count, rel
     finders = {path.relative_to(ROOT).as_posix() for path in (ROOT / "vaf").rglob("*.py")
                if "node_runtime.find(" in path.read_text(encoding="utf-8")}
-    # The QR login hands the node it found to the bridge's spawn helper.
-    assert finders - set(_SPAWNS) == {"vaf/api/whatsapp_routes.py"}
+    # The QR login asks the bridge for its node, so it has no lookup of its own.
+    assert finders == set(_SPAWNS)
 
 
 def test_path_wins_over_the_portable_node(tmp_path, monkeypatch):
@@ -117,6 +118,175 @@ def test_no_node_anywhere_is_none(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(empty))
     monkeypatch.setattr(node_runtime, "portable_dirs", lambda: [tmp_path / "missing"])
     assert node_runtime.find("node") is None
+
+
+# -- a Node.js that is new enough ---------------------------------------------------------------
+
+def _fake_node(folder: Path, version: str, *, node: bool = True) -> Path:
+    """A folder with an npm and, unless ``node`` is off, a node whose file holds its version."""
+    folder.mkdir(parents=True)
+    for name, text in (("npm.cmd" if os.name == "nt" else "npm", ""),
+                       ("node.exe" if os.name == "nt" else "node", version if node else None)):
+        if text is not None:
+            (folder / name).write_text(text, encoding="utf-8")
+            (folder / name).chmod(0o755)
+    return folder
+
+
+def _system_and_portable(tmp_path, monkeypatch, system: str, portable: str = "") -> tuple:
+    """An installation with one Node on PATH and, when ``portable`` is a version, the
+    installer's. Asking a node for its version reads its file instead of starting it."""
+    ours = tmp_path / "portable"
+    if portable:
+        _fake_node(ours, portable)
+    theirs = _fake_node(tmp_path / "system", system)
+    monkeypatch.setenv("PATH", str(theirs))
+    monkeypatch.setattr(node_runtime, "portable_dirs", lambda: [ours])
+
+    def run(cmd, **kwargs):
+        assert cmd[1:] == ["--version"]
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"v{Path(cmd[0]).read_text(encoding='utf-8')}\n", stderr="")
+
+    monkeypatch.setattr(node_runtime.subprocess, "run", run)
+    return theirs, ours
+
+
+def _node_a_child_starts(env: dict) -> Path:
+    """npm starts node by name (`#!/usr/bin/env node`), so its child runs the first on PATH."""
+    from vaf.core.platform import Platform
+    return Path(Platform.which("node", path=env["PATH"])).parent
+
+
+@pytest.mark.parametrize("tool", ["node", "npm"])
+def test_an_old_node_on_path_does_not_hide_the_new_portable_one(tmp_path, monkeypatch, tool):
+    """And the child runs the Node that was chosen, also when its folder is on PATH behind the
+    old one. MUTATION: answer from PATH first whatever its version - red; drop the
+    `_hides_the_node_of` half of child_env - the npm row red."""
+    theirs, ours = _system_and_portable(tmp_path, monkeypatch, "18.20.8", "22.24.0")
+    monkeypatch.setenv("PATH", os.pathsep.join([os.environ["PATH"], str(ours)]))
+    found = node_runtime.find(tool, min_major=20)
+    assert found and Path(found).parent == ours
+    assert _node_a_child_starts(node_runtime.child_env(found, min_major=20)) == ours
+    # Whoever names no version gets what PATH says, as before.
+    assert Path(node_runtime.find(tool)).parent == theirs
+    assert node_runtime.child_env(str(ours / tool))["PATH"] == os.environ["PATH"]
+
+
+def test_a_new_enough_node_on_path_is_taken(tmp_path, monkeypatch):
+    """MUTATION: prefer the portable one whenever a version is asked for - red."""
+    theirs, _ = _system_and_portable(tmp_path, monkeypatch, "20.0.0", "22.24.0")
+    found = node_runtime.find("node", min_major=20)
+    assert Path(found).parent == theirs
+    assert node_runtime.child_env(found, min_major=20)["PATH"] == os.environ["PATH"]
+
+
+def test_an_npm_without_a_node_beside_it_is_judged_by_the_node_on_path(tmp_path, monkeypatch):
+    """An npm below the home folder (`npm install -g npm` with a prefix of one's own) has no node
+    in its folder. MUTATION: judge the folder alone - none is found, red."""
+    own = _fake_node(tmp_path / "own", "", node=False)
+    theirs, _ = _system_and_portable(tmp_path, monkeypatch, "22.24.0")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(own), os.environ["PATH"]]))
+    found = node_runtime.find("npm", min_major=20)
+    assert found and Path(found).parent == own
+    assert _node_a_child_starts(node_runtime.child_env(found, min_major=20)) == theirs
+
+
+@pytest.mark.parametrize("answer", ["cannot start", "hangs", "fails", "something else"])
+def test_a_node_that_does_not_say_its_version_is_none(tmp_path, monkeypatch, answer):
+    """MUTATION: let the OSError or the timeout out of `node_version` - red."""
+    theirs, _ = _system_and_portable(tmp_path, monkeypatch, "22.24.0")
+
+    def run(cmd, **kwargs):
+        if answer == "cannot start":
+            raise OSError(8, "Exec format error", cmd[0])
+        if answer == "hangs":
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 1 if answer == "fails" else 0,
+                                           stdout="v22.24.0" if answer == "fails" else "hello", stderr="")
+
+    monkeypatch.setattr(node_runtime.subprocess, "run", run)
+    assert node_runtime.find("node", min_major=20) is None
+    assert node_runtime.node_version(node_runtime.find("node")) == ""
+
+
+def test_the_node_of_this_machine_says_its_version():
+    """The one place the question is really asked."""
+    node = node_runtime.find("node")
+    if not node:
+        pytest.skip("no Node.js on this machine")
+    assert re.fullmatch(r"\d+\.\d+\.\d+", node_runtime.node_version(node))
+
+
+@pytest.mark.parametrize("tool", ["node", "npm"])
+def test_too_old_and_missing_are_two_messages(tmp_path, monkeypatch, tool):
+    """MUTATION: one text for both - red."""
+    from vaf.api import whatsapp_bridge as wa
+    _system_and_portable(tmp_path, monkeypatch, "18.20.8")
+    assert wa.node_problem(tool) == (
+        "WhatsApp needs Node.js 20 or newer; this machine runs 18.20.8. Install a current Node.js, "
+        "then start WhatsApp again.")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    missing = wa.node_problem(tool)
+    assert missing.startswith("npm not found." if tool == "npm" else "Node.js not found.") and "18.20.8" not in missing
+
+
+def test_a_too_old_node_starts_no_whatsapp_and_the_reason_is_told(tmp_path, monkeypatch):
+    """The start answers with the reason to an admin, and without it to anybody else (the
+    installation is the admin's). MUTATION: ask `find("node")` without the version - the start
+    goes on, red; answer the general text - red."""
+    from fastapi import HTTPException
+    from vaf.api import whatsapp_bridge as wa, whatsapp_routes as routes
+    _system_and_portable(tmp_path, monkeypatch, "18.20.8")
+    monkeypatch.setattr(wa, "_get_users_to_run", lambda: [("s", "alice", tmp_path)])
+    monkeypatch.setattr(wa, "_bridge_thread", None)
+    monkeypatch.setattr(wa, "_start_refusal", "")
+    monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: pytest.fail("the start went on"))
+    monkeypatch.setattr(wa, "anyone_to_run", lambda: True)
+    assert wa.start_bridge() is False
+    reason = wa.node_problem()
+    assert "18.20.8" in reason and wa.start_refusal() == reason
+    with pytest.raises(HTTPException) as told:
+        routes._nobody_or_failed("general")
+    assert told.value.detail == reason
+    for admin, detail in ((True, reason), (False, routes.START_FAILED_FOR_ACCOUNT)):
+        with pytest.raises(HTTPException) as told:
+            routes._account_start_answer(False, wa.START_FAILED, admin=admin)
+        assert told.value.detail == detail
+    assert wa._run_user_process("alice", tmp_path) is None and wa.start_refusal() == reason
+
+
+def test_the_packages_are_not_installed_with_a_too_old_node(tmp_path, monkeypatch):
+    """npm 10 on Node 18 refuses the lockfile's packages after a minute of downloading; the
+    message names the version at once. MUTATION: ask `find("npm")` without the version - red."""
+    from vaf.api import whatsapp_bridge as wa
+    _system_and_portable(tmp_path, monkeypatch, "18.20.8")
+    project = tmp_path / "bridge"
+    project.mkdir()
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(wa, "_wa_bridge_path", lambda: project / "wa-bridge.js")
+    monkeypatch.setattr(wa.subprocess, "Popen", lambda *a, **k: pytest.fail("npm was started"))
+    ok, msg = wa.ensure_bridge_deps()
+    assert not ok and msg == wa.node_problem("npm") and "18.20.8" in msg
+
+
+def test_every_child_of_the_bridge_runs_the_node_that_was_chosen():
+    """MUTATION: one of the two `child_env` calls without the version - red."""
+    text = (ROOT / "vaf" / "api" / "whatsapp_bridge.py").read_text(encoding="utf-8")
+    assert len(re.findall(r"node_runtime\.child_env\(\w+, min_major=BRIDGE_NODE_MAJOR\)", text)) == \
+        _SPAWNS["vaf/api/whatsapp_bridge.py"]
+
+
+def test_the_installers_and_the_bridge_ask_for_the_same_node():
+    """MUTATION: one of the four back to 18 - red."""
+    from vaf.api.whatsapp_bridge import BRIDGE_NODE_MAJOR
+    engines = json.loads((ROOT / "vaf" / "whatsapp_node" / "package.json").read_text(encoding="utf-8"))["engines"]
+    assert engines == {"node": f">={BRIDGE_NODE_MAJOR}"}
+    assert f'MIN_NODE_VERSION="{BRIDGE_NODE_MAJOR}"' in (ROOT / "install.sh").read_text(encoding="utf-8")
+    ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    assert f"$majorVersion -ge {BRIDGE_NODE_MAJOR}" in ps1
+    assert not re.findall(r"(?i)node\.js 18\+|v18\+", ps1)
 
 
 def test_the_folders_are_the_ones_the_installers_write():

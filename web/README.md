@@ -43,6 +43,6 @@ npm run dev
 
 ## Dependencies
 
-- Node.js 18+
+- Node.js 20.9+
 - npm or yarn
 - See `package.json` for the full list of dependencies.

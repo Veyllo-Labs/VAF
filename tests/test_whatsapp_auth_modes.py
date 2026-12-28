@@ -112,7 +112,7 @@ def test_the_qr_flow_protects_the_directory_even_when_it_ends_early(tmp_path, mo
     _loose_session(auth)
     monkeypatch.setattr(wa, "get_whatsapp_auth_dir", lambda username: auth)
     from vaf.core import node_runtime
-    monkeypatch.setattr(node_runtime, "find", lambda name: None)  # no Node: the flow returns early
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: None)  # no Node: the flow returns early
     flow = object()
     monkeypatch.setattr(routes, "_qr_flows", {ALICE_SCOPE: flow})
     routes._run_qr_login("alice", ALICE_SCOPE, flow)

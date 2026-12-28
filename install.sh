@@ -26,7 +26,8 @@ MIN_PYTHON_VERSION="3.10"
 # for key packages (pip then tries source builds and fails), so the installer
 # provisions a supported interpreter via uv instead.
 MAX_PYTHON_VERSION="3.13"
-MIN_NODE_VERSION="18"
+# What the web UI build (Next.js) and the WhatsApp bridge (vaf/whatsapp_node/package.json) need.
+MIN_NODE_VERSION="20"
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Returns 0 when the major.minor version "$1" lies within
@@ -761,7 +762,7 @@ else
 fi
 
 if [[ "$NODE_INSTALLED" == "false" ]]; then
-    print_info "Node.js not found - downloading a portable Node (user-scoped, no sudo)..."
+    print_info "Downloading a portable Node.js (user-scoped, no sudo)..."
     # Fetched from the official nodejs.org dist (NOT bundled in the repo). Node core is MIT.
     NARCH=$(uname -m)
     case "$NARCH" in x86_64|amd64) NARCH=x64;; aarch64|arm64) NARCH=arm64;; esac

@@ -118,6 +118,15 @@ NOT_STARTABLE = ("WhatsApp is not linked or not switched on for your account. "
 BRIDGE_STOPPING = "WhatsApp is stopping; try again in a few seconds."
 START_FAILED = ("Failed to start WhatsApp. Ensure Node.js is installed and npm install was run "
                 "in vaf/whatsapp_node.")
+# The reason behind the last START_FAILED when VAF knows it (an old Node.js, packages that do not
+# install), else "". An admin is told it in place of the general text.
+_start_refusal = ""
+
+
+def start_refusal() -> str:
+    return _start_refusal
+
+
 START_CANCELLED = "WhatsApp was stopped for this account before it had started."
 STOP_FAILED = "WhatsApp did not stop for this account; try again."
 PREVIOUS_NOT_ENDED = "The previous WhatsApp connection of this account has not ended yet. Try again shortly."
@@ -492,10 +501,28 @@ def _wa_bridge_path() -> Path:
     return Path(__file__).resolve().parents[1] / "whatsapp_node" / "wa-bridge.js"
 
 
+# The Node.js major the bridge's packages need (`engines` in vaf/whatsapp_node/package.json;
+# tests/test_node_runtime.py keeps the two equal).
+BRIDGE_NODE_MAJOR = 20
+
+
+def node_problem(tool: str = "node") -> str:
+    """Why `node_runtime.find(tool, BRIDGE_NODE_MAJOR)` found nothing, and what to do: none at
+    all and one that is too old are two different things to fix."""
+    from vaf.core import node_runtime
+    found = node_runtime.find(tool)
+    version = node_runtime.node_version(found) if found else ""
+    if version:
+        return (f"WhatsApp needs Node.js {BRIDGE_NODE_MAJOR} or newer; this machine runs {version}. "
+                "Install a current Node.js, then start WhatsApp again.")
+    return (f"{'npm' if tool == 'npm' else 'Node.js'} not found. WhatsApp needs Node.js {BRIDGE_NODE_MAJOR} or newer "
+            "with npm; install a current Node.js, then start WhatsApp again.")
+
+
 def _node_path() -> Optional[str]:
     """Resolve Node executable: PATH, else the installer's portable Node."""
     from vaf.core import node_runtime
-    return node_runtime.find("node")
+    return node_runtime.find("node", min_major=BRIDGE_NODE_MAJOR)
 
 
 _deps_lock = threading.Lock()
@@ -719,16 +746,12 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                 f"{behind}. Baileys {have} stays in use while the bridge runs; the "
                 "lockfile's packages are installed at the next bridge start."))
         from vaf.core import node_runtime
-        npm = node_runtime.find("npm")
+        npm = node_runtime.find("npm", min_major=BRIDGE_NODE_MAJOR)
         if not npm:
             if have:
                 return _kept("no-npm", digest, (
-                    f"{behind}; npm not found, so Baileys {have} stays in use. Install "
-                    f"Node.js 18+ (with npm), or run `npm ci --omit=dev` in {node_dir} with VAF stopped."))
-            return False, (
-                "npm not found. Install Node.js 18+ (with npm), then start WhatsApp again; "
-                f"or run `npm install` in {node_dir} by hand."
-            )
+                    f"{behind}, so Baileys {have} stays in use. {node_problem('npm')}"))
+            return False, node_problem("npm")
         if not os.access(node_dir, os.W_OK):
             if have:
                 return _kept("read-only", digest, (
@@ -761,7 +784,7 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             # (Windows) would raise past this function and leave the staging folder behind.
             kwargs: dict = {"cwd": str(staging), "capture_output": True, "text": True,
                             "encoding": "utf-8", "errors": "replace", "timeout": timeout,
-                            "env": node_runtime.child_env(npm)}
+                            "env": node_runtime.child_env(npm, min_major=BRIDGE_NODE_MAJOR)}
             if sys.platform == "win32":
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             use_ci = (staging / "package-lock.json").is_file()
@@ -775,7 +798,7 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                     last_err, detail = f"npm did not finish within {timeout:g} seconds", str(e)
                     continue
                 except FileNotFoundError as e:
-                    last_err, detail = "npm was not found; install Node.js 18+ with npm", str(e)
+                    last_err, detail = f"npm was not found; install Node.js {BRIDGE_NODE_MAJOR} or newer with npm", str(e)
                     continue
                 except OSError as e:
                     last_err, detail = f"npm could not be run: {describe_error(e, log=False)}", str(e)
@@ -1053,9 +1076,12 @@ def _get_users_to_run() -> List[Tuple[str, str, Path]]:
 
 def _run_user_process(username: str, auth_dir: Path) -> Optional[subprocess.Popen]:
     """Spawn Node wa-bridge for one user. Returns process or None on failure."""
+    global _start_refusal
+    _start_refusal = ""
     node = _node_path()
     if not node:
-        logger.error("Node.js not found. Install Node >= 18 for WhatsApp support.")
+        _start_refusal = node_problem()
+        logger.error("WhatsApp: %s not started. %s", username, _start_refusal)
         return None
     wa_js = _wa_bridge_path()
     if not wa_js.exists():
@@ -1091,7 +1117,7 @@ def spawn_node_bridge(node: str, wa_js: Path, auth_dir: Path) -> subprocess.Pope
     harden_auth_dir(auth_dir)
     login = _login_identity(auth_dir)
     kwargs: dict = {
-        "env": node_runtime.child_env(node),
+        "env": node_runtime.child_env(node, min_major=BRIDGE_NODE_MAJOR),
         "stdin": subprocess.PIPE,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
@@ -2795,7 +2821,7 @@ def _start_bridge(only: Optional[str] = None, *, recover: Optional["_RunOutcome"
     failed meanwhile: it was no try. Measured before, with a copy of the members handed over: a
     Stop between the copy and the start was undone."""
     global _bridge_thread, _sender_thread, _chat_sync_thread, _outgoing_queue, _bridge_stop, _spawns_open
-    global _run_outcome
+    global _run_outcome, _start_refusal
 
     with _lifecycle_lock:
         # `_run_outcome` is replaced only here, under this lock: a recovery of a run that is no
@@ -2815,23 +2841,27 @@ def _start_bridge(only: Optional[str] = None, *, recover: Optional["_RunOutcome"
         whatsapp_config = Config.get("whatsapp_config") or {}
         if not isinstance(whatsapp_config, dict):
             whatsapp_config = {}
-        def failed(*log_args) -> str:
+        _start_refusal = ""
+
+        def failed(why: str) -> str:
             # A recovery that a Stop or the end of every member's WhatsApp overtook during its
             # preflight was no try, whatever the preflight found.
             overtaken = _recovery_overtaken(recover) if recover is not None else None
             if overtaken is not None:
                 return overtaken
-            logger.error(*log_args)
+            global _start_refusal
+            _start_refusal = why
+            logger.error("WhatsApp bridge not started: %s", why)
             return "failed"
 
         if not _node_path():
-            return failed("Node.js not found. Install Node >= 18 for WhatsApp.")
+            return failed(node_problem())
         if not _wa_bridge_path().exists():
-            return failed("wa-bridge.js not found at %s", _wa_bridge_path())
+            return failed(f"wa-bridge.js not found at {_wa_bridge_path()}")
 
         deps_ok, deps_msg = ensure_bridge_deps()
         if not deps_ok:
-            return failed("WhatsApp bridge not started: %s", deps_msg)
+            return failed(deps_msg)
 
         # A new stop per run, never a cleared one: every thread of this run watches its own,
         # so a thread of an earlier run that missed its stop cannot wake into this one.

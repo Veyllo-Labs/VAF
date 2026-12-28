@@ -110,7 +110,7 @@ chmod +x install.sh
 
 2. **Dependency Checks**
    - Python 3.10-3.13 (required)
-   - Node.js 18+ (for Web UI)
+   - Node.js 20+ (for Web UI and WhatsApp)
    - Git (for version control features)
    - Docker (for Memory System)
 
@@ -153,7 +153,7 @@ chmod +x install.sh
 |-------------|--------|-------|
 | Python 3.10-3.13 | Required | Core runtime |
 | pip | Required | Package manager |
-| Node.js 18+ | Optional | For Web UI |
+| Node.js 20+ | Optional | For Web UI and WhatsApp |
 | Docker | Optional | For Memory System |
 | Git | Optional | For coding features |
 | NVIDIA CUDA | Optional | GPU acceleration |

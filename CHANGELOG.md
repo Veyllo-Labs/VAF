@@ -35,6 +35,9 @@ For everybody who runs VAF:
   address for other devices (`https://<LAN-IP>:8443`) stays. Set your theme and language again:
   they fall back to the defaults once, because the page moved to a new address, and in the
   desktop window once more when you first switch Local Network on or off.
+- **WhatsApp needs Node.js 20 or newer.** Affected: whoever installed Node.js 18 themselves.
+  Install a current Node.js and start WhatsApp again; until then WhatsApp stays off and says so.
+  The Node.js that VAF's installer brings is new enough.
 - **`vaf run` chats with the VAF that is already running** instead of starting a second agent: esc
   stops a reply, a reply goes on after you quit, and the browser shows the chat at once. Affected:
   whoever wants the agent in the terminal itself, and whoever switches the engine or the local

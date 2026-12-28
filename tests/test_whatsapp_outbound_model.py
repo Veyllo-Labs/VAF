@@ -399,7 +399,7 @@ def bridge(tmp_path, monkeypatch):
 def _npm(monkeypatch, *, rc: int = 0, writes: dict | None = None):
     """A fake npm that installs the lockfile into its cwd's node_modules, or, failing, empties it
     the way the measured `npm ci` does. Returns the (cmd, cwd) of every call."""
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/usr/bin/npm" if name == "npm" else None)
     calls = []
 
     def run(cmd, **kwargs):
@@ -575,7 +575,7 @@ def test_a_staging_folder_that_cannot_be_made_is_named_honestly(bridge, monkeypa
     name the fixed legacy path - red; format the error with {e} - the filename shows, red;
     log the reason alone (describe_error) - red."""
     node_dir = bridge.make(_BEHIND)
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/usr/bin/npm" if name == "npm" else None)
     _no_npm(monkeypatch)
     tried = str(node_dir / ".deps-staging-ab12cd34")
     err = OSError(28, "No space left on device", tried)
@@ -593,7 +593,7 @@ def test_npm_output_is_not_quoted_back(bridge, monkeypatch, caplog):
     signed-in account through the QR flow. Only npm's error code goes back; the output goes to
     the server log and whatsapp_qr.log. MUTATION: return the stderr tail as before - red."""
     node_dir = bridge.make(_BEHIND)
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/usr/bin/npm" if name == "npm" else None)
     cache_log = "/home/user/.npm/_logs/2026-01-02T03_04_05_678Z-debug-0.log"
 
     def run(cmd, **kwargs):
@@ -636,7 +636,7 @@ def test_npm_output_that_is_not_utf8_still_returns_a_message(bridge, monkeypatch
     decoding raised UnicodeDecodeError out of ensure_bridge_deps, ended the QR worker and left
     the staging folder. MUTATION: drop encoding/errors from the run kwargs - red."""
     node_dir = bridge.make(_BEHIND)
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/usr/bin/npm" if name == "npm" else None)
     real_run = wa.subprocess.run
 
     def run(cmd, **kwargs):
@@ -654,14 +654,14 @@ def test_missing_npm_binary_says_to_install_node(bridge, monkeypatch):
     program, not "No such file or directory". MUTATION: drop the FileNotFoundError branch -
     the generic OSError text, red."""
     bridge.make(_BEHIND)
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node-x/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/opt/node-x/bin/npm" if name == "npm" else None)
 
     def run(cmd, **kwargs):
         raise FileNotFoundError(2, "No such file or directory", "/opt/node-x/bin/npm")
 
     monkeypatch.setattr(wa.subprocess, "run", run)
     ok, msg = wa.ensure_bridge_deps()
-    assert ok and "reinstall failed: npm was not found; install Node.js 18+ with npm." in msg
+    assert ok and "reinstall failed: npm was not found; install Node.js 20 or newer with npm." in msg
     assert "/opt/node-x" not in msg
     assert any("/opt/node-x/bin/npm" in line for line in bridge.logged)
 
@@ -678,7 +678,7 @@ def test_npm_that_finishes_without_baileys_says_so(bridge, monkeypatch):
 def test_npm_that_cannot_be_started_is_told_by_its_reason(bridge, monkeypatch):
     """An OSError from starting npm quotes the binary's path. MUTATION: str(e) - red."""
     node_dir = bridge.make(_BEHIND)
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node-x/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/opt/node-x/bin/npm" if name == "npm" else None)
 
     def run(cmd, **kwargs):
         raise PermissionError(13, "Permission denied", "/opt/node-x/bin/npm")
@@ -694,7 +694,7 @@ def test_npm_that_cannot_be_started_is_told_by_its_reason(bridge, monkeypatch):
 def test_npm_that_times_out_names_the_seconds(bridge, monkeypatch):
     """TimeoutExpired's text is the command line, npm's path in it. MUTATION: str(e) - red."""
     bridge.make(_BEHIND)
-    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node-x/bin/npm" if name == "npm" else None)
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "/opt/node-x/bin/npm" if name == "npm" else None)
 
     def run(cmd, **kwargs):
         raise wa.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
@@ -778,14 +778,16 @@ def test_bridge_deps_without_npm_say_so(bridge, monkeypatch, case):
         _npm(monkeypatch)
         monkeypatch.setattr(wa.os, "access", lambda *a, **k: False)
     else:
-        monkeypatch.setattr(node_runtime, "find", lambda name: None)
+        monkeypatch.setattr(node_runtime, "find", lambda name, **k: None)
     ok, msg = wa.ensure_bridge_deps()
     assert msg.isascii()
     if case == "no-tree":
         assert not ok and "npm not found" in msg
         return
-    assert ok and "npm ci --omit=dev" in msg and "follow-redirects 1.16.0 -> 1.16.2" in msg
-    assert ("npm not found" if case == "usable-tree" else "not writable") in msg
+    assert ok and "follow-redirects 1.16.0 -> 1.16.2" in msg
+    reason, remedy = (("npm not found", "install a current Node.js") if case == "usable-tree"
+                      else ("not writable", "npm ci --omit=dev"))
+    assert reason in msg and remedy in msg
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
 
 

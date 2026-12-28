@@ -266,7 +266,7 @@ def flow(tmp_path, monkeypatch):
     procs = []
     monkeypatch.setattr(log_helper, "log_whatsapp_qr", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(wa, "get_whatsapp_auth_dir", lambda username: tmp_path / "wa")
-    monkeypatch.setattr(node_runtime, "find", lambda name: "node")
+    monkeypatch.setattr(node_runtime, "find", lambda name, **k: "node")
     monkeypatch.setattr(bridge, "ensure_bridge_deps", lambda *a, **k: (True, ""))
     monkeypatch.setattr(routes, "_qr_state", {})
     monkeypatch.setattr(routes, "_qr_procs", {})

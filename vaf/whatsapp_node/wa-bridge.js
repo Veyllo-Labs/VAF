@@ -570,7 +570,9 @@ async function connect(authDir) {
       fs.writeSync(2, `${LOG_PREFIX} baileys.${level}: ${text.slice(0, 300)}${facts.join("")}\n`);
     } catch (_) {}
   };
-  const logger = { fatal: forward("fatal"), error: forward("error"), warn: forward("warn"), info: forward("info"), debug: forward("debug"), trace: () => {}, child: () => logger };
+  // `level` is read by the library's compiled core on every frame: without one the first answer
+  // from WhatsApp ends the connection. "info" keeps the core's debug lines out of the log.
+  const logger = { level: "info", fatal: forward("fatal"), error: forward("error"), warn: forward("warn"), info: forward("info"), debug: forward("debug"), trace: () => {}, child: () => logger };
 
   const sock = makeWASocket({
     auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(carryOverKeys(state.keys), logger) },
@@ -614,6 +616,12 @@ async function connect(authDir) {
       try {
         fs.writeSync(2, `${LOG_PREFIX} connection=close statusCode=${statusCode ?? "null"} – see WHATSAPP_INTEGRATION.md for 401/515/516\n`);
       } catch (_) {}
+      // Without a code the error's own text is the only thing that names the cause. Digit runs are
+      // masked: the text can hold an address, and the log gets shared.
+      if (statusCode == null) {
+        const reason = String(lastDisconnect?.error?.message ?? "no error given").replace(/\d{5,}/g, "#").slice(0, 200);
+        try { fs.writeSync(2, `${LOG_PREFIX} closed without a status code: ${reason}\n`); } catch (_) {}
+      }
       emit({ type: "connection_closed", statusCode: statusCode ?? null });
       const conflict = lastDisconnect?.error?.output?.content?.[0];
       const conflictType = conflict?.attrs?.type;

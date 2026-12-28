@@ -8,12 +8,15 @@
 // With "real" (the path of the installed package's index.js) the key files, their cache and the
 // Signal repository are the real package's; only the socket is still this one. With "buffer" (the
 // same path) the history sync is read and the events are sent by the real package's code.
+// With "socket" (the same path again) the socket is the real one too, connected to a server on
+// this machine that answers its first frame with an empty handshake.
 //
 // It delivers no field the real 7.3.1 does not: FIELDS holds what its code puts into each event
 // (lib/Utils/event-buffer.js, history.js, sync-action-utils.js, lib/Socket/chats.js), and a step
 // with another field ends the run.
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -21,6 +24,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const scenario = JSON.parse(fs.readFileSync(path.join(here, "scenario.json"), "utf-8"));
 const real = scenario.real ? await import(pathToFileURL(scenario.real)) : null;
 const buffer = scenario.buffer ? await import(pathToFileURL(scenario.buffer)) : null;
+const socket = scenario.socket ? await import(pathToFileURL(scenario.socket)) : null;
 const report = (what) => fs.writeSync(1, JSON.stringify({ type: "fake", ...what }) + "\n");
 
 // One JSON file per key, as the real one names them.
@@ -48,8 +52,8 @@ async function plainKeyFiles(folder) {
   };
 }
 
-export const useMultiFileAuthState = real ? real.useMultiFileAuthState : plainKeyFiles;
-export const makeCacheableSignalKeyStore = real ? real.makeCacheableSignalKeyStore : (keys) => keys;
+export const useMultiFileAuthState = (real ?? socket)?.useMultiFileAuthState ?? plainKeyFiles;
+export const makeCacheableSignalKeyStore = (real ?? socket)?.makeCacheableSignalKeyStore ?? ((keys) => keys);
 export const fetchLatestBaileysVersion = async () => ({ version: [2, 3000, 0] });
 export const DisconnectReason = { loggedOut: 401 };
 export const Browsers = { ubuntu: (name) => ["Ubuntu", name, "0"] };
@@ -59,9 +63,26 @@ export const toBuffer = async () => Buffer.alloc(0);
 
 const quiet = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => quiet, level: "silent" };
 
-function repositoryOf(auth) {
-  const keys = real.addTransactionCapability(auth.keys, quiet, { maxCommitRetries: 1, delayBetweenTriesMs: 1 });
-  return real.DEFAULT_CONNECTION_CONFIG.makeSignalRepository({ creds: auth.creds, keys }, quiet, async () => undefined);
+function repositoryOf(auth, logger = quiet) {
+  const keys = real.addTransactionCapability(auth.keys, logger, { maxCommitRetries: 1, delayBetweenTriesMs: 1 });
+  return real.DEFAULT_CONNECTION_CONFIG.makeSignalRepository({ creds: auth.creds, keys }, logger, async () => undefined);
+}
+
+/** What lib/Utils/logger.d.ts asks for. */
+function checkLogger(logger) {
+  if (typeof logger?.level !== "string") throw new Error("Baileys 7.3.1 needs a logger with a level");
+  for (const name of ["child", "trace", "debug", "info", "warn", "error"]) {
+    if (typeof logger[name] !== "function") throw new Error(`Baileys 7.3.1 needs a logger with ${name}()`);
+  }
+}
+
+// The server the real socket talks to: listening before the bridge asks for a socket.
+let answering = null;
+if (socket) {
+  const { WebSocketServer } = createRequire(scenario.socket)("ws");
+  answering = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  answering.on("connection", (client) => client.once("message", () => client.send(Buffer.from([0, 0, 0]))));
+  await new Promise((done) => answering.once("listening", done));
 }
 
 const HISTORY = ["chats", "messages", "contacts", "pastParticipants", "syncType", "progress", "isLatest", "chunkOrder", "peerDataRequestSessionId"];
@@ -121,6 +142,8 @@ async function play(step, sock, config) {
     await new Promise((done) => setTimeout(done, step.wait));
   } else if (step.log) {
     config.logger[step.log[0]](...step.log.slice(1));
+  } else if (step.closed) {
+    await deliver(sock, "connection.update", { connection: "close", lastDisconnect: { error: new Error(step.closed) } });
   } else if (step.user) {
     sock.user = step.user;
   } else if (step.set) {
@@ -157,11 +180,17 @@ const userOf = (jid) => String(jid).split("@")[0].split(":")[0];
 const lidStore = Object.fromEntries(Object.entries(scenario.lidStore || {}).map(([lid, pn]) => [userOf(lid), pn]));
 
 export function makeWASocket(config) {
+  checkLogger(config.logger);
+  if (socket) {
+    const sock = socket.makeWASocket({ ...config, waWebSocketUrl: `ws://127.0.0.1:${answering.address().port}` });
+    sock.ev.on("connection.update", ({ connection }) => connection === "close" && setImmediate(() => report({ done: true })));
+    return sock;
+  }
   const sock = {
     running: [],
     user: scenario.user,
     authState: config.auth,
-    signalRepository: real ? repositoryOf(config.auth) : { lidMapping: { getPNForLID: async (jid) => lidStore[userOf(jid)] ?? null } },
+    signalRepository: real ? repositoryOf(config.auth, config.logger) : { lidMapping: { getPNForLID: async (jid) => lidStore[userOf(jid)] ?? null } },
     sendMessage: async (jid, content) => {
       report({ sent: jid, text: content.text });
       return { key: { id: "3EB0FAKE" } };

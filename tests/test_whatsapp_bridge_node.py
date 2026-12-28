@@ -542,6 +542,16 @@ def test_the_log_gets_the_line_and_never_what_was_synced(node, tmp_path):
     assert "my note" not in "".join(log) and "Carol" not in "".join(log)
 
 
+def test_a_close_without_a_code_names_its_reason(node, tmp_path):
+    """An error of the library's own has no status code, and its text is then all there is to go
+    by; a number in it stays out. MUTATION: no such line, or the text as it is - red."""
+    log = []
+    lines = _run(node, tmp_path, [{"closed": "no answer for 491700000001"}], log=log)
+    assert [line["statusCode"] for line in _of(lines, "connection_closed")] == [None]
+    assert "closed without a status code: no answer for #" in "".join(log)
+    assert "491700000001" not in "".join(log)
+
+
 def test_a_reply_from_the_phone_names_the_contact_of_a_lid_chat(node, tmp_path):
     lines = _run(node, tmp_path, [_message(LID, remoteJidAlt=NUMBER_JID),
                                   _message(LID, "from my phone", "O1", fromMe=True, remoteJidAlt=OWN_JID),
@@ -666,6 +676,16 @@ def test_the_session_a_chat_used_last_goes_on_under_the_lid(node, tmp_path, old_
                  auth=agent, real=real_package)
     assert {"type": "fake", "from": STRANGER_LID, "text": mine["text"]} in lines
     assert (agent / "session-555444333222111_1.0.json").is_file() and not (agent / "session-555444333222111.0.json").exists()
+
+
+def test_the_real_socket_reads_the_first_answer(node, tmp_path, real_package):
+    """The library's own socket and compiled core under the bridge's settings, against a server on
+    this machine: its empty handshake is read and refused as one (400). MUTATION: a logger without
+    `level` - the core fails on the first frame and the connection closes without a code, red."""
+    log = []
+    lines = _run(node, tmp_path, socket=real_package, log=log)
+    assert [line["statusCode"] for line in _of(lines, "connection_closed")] == [400], "".join(log)
+    assert "closed without a status code" not in "".join(log)
 
 
 def test_the_stand_in_offers_what_the_real_package_offers(node, real_package):

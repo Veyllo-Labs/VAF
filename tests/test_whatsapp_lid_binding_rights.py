@@ -416,15 +416,15 @@ def _fuzz_key(rng, numbers):
 
 
 def _reference_choice(merged, recipient):
-    """The oracle, written from the rule: the first genuine LID in map order whose value is a
-    number with exactly the recipient's canonical digits, else the recipient itself."""
+    """The oracle, written from the rule: the last genuine LID in map order (the newest) whose
+    value is a number with exactly the recipient's canonical digits, else the recipient itself."""
     from vaf.core.contacts_store import phone_digits_canonical
     if recipient.endswith("@lid"):
         return recipient
     want = phone_digits_canonical(recipient)
     if not want:
         return recipient
-    for key, value in merged.items():
+    for key, value in reversed(list(merged.items())):
         k = str(key).strip()
         user, _, server = k.partition("@")
         if server != "lid" or not user or not all(c in "0123456789" for c in user):
@@ -451,7 +451,7 @@ def test_fuzz_the_send_path_picks_only_an_exact_genuine_lid(cfg, monkeypatch):
         n = rng.choice(numbers + [_digits(rng, 7, 15)])
         recipient = rng.choice([f"{n}@s.whatsapp.net", f"{n}:3@s.whatsapp.net", f"{n}@lid", f"{n}@g.us"])
         got = wa._preferred_lid_jid("admin", recipient, "text")
-        want = _reference_choice({**shared, **own}, recipient)
+        want = _reference_choice({**{k: v for k, v in shared.items() if k not in own}, **own}, recipient)
         if got != want:
             mismatches.append((draw, recipient, got, want))
     assert mismatches == []

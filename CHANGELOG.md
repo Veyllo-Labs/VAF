@@ -515,6 +515,9 @@ For applications built on VAF's library:
 
 ### Fixed
 
+- A WhatsApp chat stays one chat when WhatsApp switches from a person's number to an ID that hides
+  it: opening it shows the messages of both, and your ten minute pause after answering from the
+  agent's phone holds for both.
 - A reply no longer runs out of its bubble and under the panel beside the chat. One long line in a
   text box, a wide table or a long path made the whole bubble as wide as itself. Text in a box now
   wraps; code and wide tables scroll inside the bubble.

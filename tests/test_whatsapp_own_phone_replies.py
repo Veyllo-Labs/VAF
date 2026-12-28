@@ -65,7 +65,7 @@ def test_a_live_reply_from_the_phone_is_stored_as_the_persons_row(isolated):
     rows = store.get_chat_messages("alice", "+491700000042", user_scope_id=SCOPE)
     mine = [r for r in rows if r["direction"] == "out"]
     assert len(mine) == 1 and mine[0]["body"] == "mach ich" and mine[0]["sender_jid"] == store.OWNER_SENDER
-    assert isolated["whatsapp_config"].get("owner_control", {}).get("491700000042@s.whatsapp.net"), "the takeover mark is written as before"
+    assert isolated["whatsapp_config"].get("owner_control", {}).get("+491700000042"), "the takeover mark is written as before"
     state = _state("+491700000042")
     assert state["done"] and not state["answered_by_agent"] and not state["waits"]
     # Without a body (an older bridge) nothing is stored, and nothing breaks.
@@ -143,3 +143,98 @@ def test_the_history_import_keeps_what_the_send_path_stored(isolated):
     store.append_message("alice", "+491700000043", "vom Telefon", direction="out", sender_jid=None, message_id="PHONE1",
                          user_scope_id=SCOPE, ts=now - 30, keep_existing=True)
     assert [r["sender_jid"] for r in store.get_chat_messages("alice", "+491700000043", user_scope_id=SCOPE)] == [store.OWNER_SENDER]
+
+
+LID = "123456789012345@lid"
+NUMBER = "+491700000042"
+
+
+def _bodies(chat_id):
+    rows = store.get_chat_messages("alice", chat_id, user_scope_id=SCOPE)
+    return sorted((r["direction"], r["body"]) for r in rows)
+
+
+def test_one_chat_is_read_whole_under_the_number_and_under_the_lid(isolated):
+    """Rows filed before the LID was resolved stay under the LID; both keys read all of them, in
+    this account's own lane only. MUTATION: whatsapp_chat_keys returns the number alone for a
+    number - red."""
+    isolated["whatsapp_config"] = {"lid_to_e164_by_scope": {SCOPE: {LID: NUMBER}}}
+    store.append_message("alice", LID, "before", direction="in", message_id="A", user_scope_id=SCOPE, ts=100.0)
+    store.append_message("alice", NUMBER, "after", direction="in", message_id="B", user_scope_id=SCOPE, ts=200.0)
+    assert _bodies(NUMBER) == _bodies(LID) == [("in", "after"), ("in", "before")]
+    isolated["whatsapp_config"] = {}
+    assert _bodies(NUMBER) == [("in", "after")]
+
+
+def test_a_message_stored_under_both_keys_is_shown_once(isolated):
+    """MUTATION: keep every row in get_chat_messages - red. MUTATION: compare the id alone, also
+    for the store's own time ids - the two texts of one moment become one, red."""
+    isolated["whatsapp_config"] = {"lid_to_e164": {LID: NUMBER}}
+    for key in (LID, NUMBER):
+        store.append_message("alice", key, "hi", direction="in", message_id="A", user_scope_id=SCOPE, ts=100.0)
+    store.append_message("alice", LID, "one", direction="out", user_scope_id=SCOPE, ts=300.0)
+    store.append_message("alice", NUMBER, "two", direction="out", user_scope_id=SCOPE, ts=300.0)
+    assert _bodies(NUMBER) == _bodies(LID) == [("in", "hi"), ("out", "one"), ("out", "two")]
+
+
+def test_every_lane_files_a_known_lid_under_its_number(isolated):
+    """History and the person's own phone, with the Node knowing nothing about the LID.
+    MUTATION: the history import keeps the chat id the Node sent - red."""
+    isolated["whatsapp_config"] = {"lid_to_e164": {LID: NUMBER}}
+    now = int(time.time())
+    wa._dispatch_bridge_event("alice", SCOPE, "history_messages", {"messages": [
+        {"chat_id": LID, "body": "old", "direction": "in", "ts": now - 900, "message_id": "H1"}]})
+    wa._dispatch_bridge_event("alice", SCOPE, "owner_sent", {
+        "from": LID, "ts": now, "msg_ts": now, "body": "mine", "message_id": "O1", "content_type": "text"})
+    assert {r["chat_id"] for r in store.chat_overview("alice", user_scope_id=SCOPE, channel="whatsapp")} == {NUMBER}
+
+
+@pytest.mark.parametrize("reply, then", [
+    ("491700000042@s.whatsapp.net", LID), (LID, "491700000042@s.whatsapp.net")])
+def test_the_agent_keeps_quiet_when_the_address_changes_after_your_reply(isolated, monkeypatch, reply, then):
+    """The person answered from the agent's phone; the contact's next message comes from the other
+    address of the same chat. MUTATION: owner_control keyed by the raw JID on either side - red."""
+    now = int(time.time())
+    isolated["channel_ingress_policy"] = {}
+    isolated["whatsapp_config"] = {"inbound_to_agent": True, "lid_to_e164": {LID: NUMBER},
+                                   "whitelist": [{"phone_number": NUMBER, "vaf_username": "alice", "user_scope_id": SCOPE}]}
+    monkeypatch.setattr(wa, "_wa_pending", {})
+    monkeypatch.setattr(wa, "_wa_flush", lambda key: None)
+    monkeypatch.setattr(wa, "save_whatsapp_chat_jid", lambda *a, **k: None)
+    inbound = {"from": then, "body": "hello", "messageId": "M1", "ts": now}
+    wa._dispatch_bridge_event("alice", SCOPE, "message", dict(inbound))
+    assert wa._wa_pending, "without a reply of the person the agent answers"
+    for record in wa._wa_pending.values():
+        record["timer"].cancel()
+    wa._wa_pending.clear()
+    wa._dispatch_bridge_event("alice", SCOPE, "owner_sent", {"from": reply, "ts": now, "body": "me", "message_id": "O2"})
+    wa._dispatch_bridge_event("alice", SCOPE, "message", dict(inbound, messageId="M2"))
+    assert not wa._wa_pending
+
+
+@pytest.mark.parametrize("jid", ["867051314767696@bot", "status@broadcast", "1@newsletter", "2@g.us"])
+def test_what_is_no_persons_chat_reaches_nothing(isolated, jid):
+    """MUTATION: "@bot" out of _not_a_persons_chat - red."""
+    wa._dispatch_bridge_event("alice", SCOPE, "message", {"from": jid, "body": "hello", "messageId": "M1"})
+    assert store.chat_overview("alice", user_scope_id=SCOPE, channel="whatsapp") == []
+
+
+def test_the_agents_reply_to_a_lid_is_filed_in_the_contacts_chat(isolated, monkeypatch):
+    """The reply lane answers the address the message came from, a LID; its row belongs to the
+    number the inbound row was filed under. MUTATION: the sender loop files the raw JID - red."""
+    import queue
+    import threading
+    from types import SimpleNamespace
+    isolated["whatsapp_config"] = {"lid_to_e164": {LID: NUMBER}}
+    written = []
+    proc = SimpleNamespace(poll=lambda: None,
+                           stdin=SimpleNamespace(write=written.append, flush=lambda: None))
+    monkeypatch.setattr(wa, "_processes", {"alice": proc})
+    monkeypatch.setattr(wa, "_scope_by_user", {"alice": SCOPE})
+    q = queue.Queue()
+    q.put(("alice", LID, "good morning", None, None, None, None, None, SCOPE))
+    q.put(None)
+    wa._sender_loop(q, threading.Event())
+    assert len(written) == 1 and LID in written[0]
+    rows = store.get_chat_messages("alice", NUMBER, user_scope_id=SCOPE)
+    assert [(r["chat_id"], r["body"]) for r in rows] == [(NUMBER, "good morning")]

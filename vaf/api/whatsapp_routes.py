@@ -87,15 +87,13 @@ def _take_flow_lock(user_scope_id: Any) -> Optional[threading.Lock]:
 
 
 def _jid_to_phone(jid: str) -> str:
-    """Extract E.164 phone from WhatsApp JID. Skips @lid, validates length 7-15."""
+    """"+<digits>" of a phone JID, "" for a JID that is no number (a LID, a bot, a group). Plain
+    digits without "@" count as a number here: the chat list hands those in too."""
+    from vaf.core.contacts_store import whatsapp_jid_digits
     if not jid or not isinstance(jid, str):
         return ""
-    if "@lid" in jid or jid.endswith("@broadcast") or jid.endswith("@status"):
-        return ""
-    part = jid.split("@")[0].split(":")[0].strip()
-    if not part or not part.isdigit() or len(part) < 7 or len(part) > 15:
-        return ""
-    return f"+{part}"
+    digits = whatsapp_jid_digits(jid if "@" in jid else f"{jid}@s.whatsapp.net")
+    return f"+{digits}" if digits else ""
 
 
 def _normalize_chat_id(chat_id: str) -> str:
@@ -282,6 +280,7 @@ async def get_whatsapp_dashboard(request: Request):
         return _normalize_chat_id(s) or s
 
     sessions_by_chat: Dict[str, Dict[str, Any]] = {}
+    from vaf.core.contacts_store import whatsapp_lid_key
     raw_chats = get_whatsapp_chats(username, wait_timeout=3.0, user_scope_id=user_scope_id)
     for c in raw_chats:
         jid = c.get("jid") or c.get("phone") or ""
@@ -294,8 +293,8 @@ async def get_whatsapp_dashboard(request: Request):
         else:
             phone = c.get("phone") or _jid_to_phone(jid)
             chat_id = phone if phone and phone.startswith("+") else _jid_to_phone(jid) if jid else ""
-            if not chat_id and str(jid).endswith("@lid"):
-                chat_id = str(jid)
+            if not chat_id and whatsapp_lid_key(jid):
+                chat_id = whatsapp_lid_key(jid)
                 phone = chat_id
         if not chat_id:
             continue
@@ -1611,7 +1610,7 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
     The LID must be digits and ``@lid``, the number 7 to 15 digits in the form every send
     uses (`whatsapp_store_key`), and the two must differ: a LID whose digits are the number's
     is not a LID (the bridge refuses to learn one too)."""
-    from vaf.core.contacts_store import whatsapp_store_key
+    from vaf.core.contacts_store import bind_whatsapp_lid, whatsapp_store_key
     from vaf.core.shown_text import phone_digits
 
     lid_jid = (body.lid_jid or "").strip()
@@ -1633,10 +1632,9 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
     wc = config.get("whatsapp_config") or {}
     wc = dict(wc) if isinstance(wc, dict) else {}
     if scope is None:
-        lid_map = dict(wc.get("lid_to_e164") or {}) if isinstance(wc.get("lid_to_e164"), dict) else {}
-        previous = str(lid_map.get(lid_jid) or "").strip()
-        lid_map[lid_jid] = phone
-        wc["lid_to_e164"] = lid_map
+        shared = wc.get("lid_to_e164") if isinstance(wc.get("lid_to_e164"), dict) else {}
+        previous = str(shared.get(lid_jid) or "").strip()
+        wc["lid_to_e164"] = bind_whatsapp_lid(shared, lid_jid, phone)
     else:
         by_scope = dict(wc.get("lid_to_e164_by_scope") or {}) if isinstance(wc.get("lid_to_e164_by_scope"), dict) else {}
         own = dict(by_scope.get(scope) or {}) if isinstance(by_scope.get(scope), dict) else {}
@@ -1646,8 +1644,7 @@ async def assign_lid_to_number(request: Request, body: LidAssignRequest):
                 detail=f"This account already has {LID_BINDINGS_PER_ACCOUNT} assigned chats. Ask an admin to assign this one.",
             )
         previous = str(own.get(lid_jid) or "").strip()
-        own[lid_jid] = phone
-        by_scope[scope] = own
+        by_scope[scope] = bind_whatsapp_lid(own, lid_jid, phone)
         wc["lid_to_e164_by_scope"] = by_scope
     config["whatsapp_config"] = wc
     Config.save(config)

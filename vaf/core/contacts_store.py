@@ -230,9 +230,32 @@ def get_contacts_by_name(name: str, username: Optional[str] = None, user_scope_i
         return [dict(c) for c in _load_all(username, user_scope_id) if (c.get("name") or "").strip().lower() == name_clean.lower()]
 
 
-# JIDs that carry no phone number: a LID is an opaque id, a group or a broadcast list is not
-# a person. None of them may ever be read as digits of a phone.
-_NON_PHONE_JID_SUFFIXES = ("@lid", "@g.us", "@broadcast", "@status", "@newsletter")
+# The servers whose JIDs carry a phone number. A list of what is allowed, not of what is not: a
+# LID (also "@hosted.lid"), a bot, a group and any address WhatsApp introduces next are opaque
+# ids, and their digits read as a number would name somebody else.
+_PHONE_JID_SERVERS = frozenset({"s.whatsapp.net", "c.us", "hosted"})
+
+
+def whatsapp_jid_digits(jid: Any) -> str:
+    """The digits of the phone number in a WhatsApp JID ("491761234567:3@s.whatsapp.net" is
+    "491761234567"), or "" for everything else: a LID, a bot, a group, a broadcast, a value
+    without "@", fewer than 7 or more than 15 digits, digits that are not ASCII. The one rule
+    for which JID is a number; `phoneOf` in whatsapp_node/wa-bridge.js is its twin."""
+    user, at, server = (jid.strip() if isinstance(jid, str) else "").partition("@")
+    if not at or server.lower() not in _PHONE_JID_SERVERS:
+        return ""
+    digits = user.split(":", 1)[0].strip()
+    return digits if digits.isascii() and digits.isdigit() and 7 <= len(digits) <= 15 else ""
+
+
+def whatsapp_lid_key(jid: Any) -> str:
+    """"<digits>@lid" for a LID JID, the key of the LID maps, or "" when the value is no LID. The
+    device goes, and "@hosted.lid" (the id of the same person on a hosted account) counts too."""
+    user, _, server = (jid.strip() if isinstance(jid, str) else "").partition("@")
+    digits = user.split(":", 1)[0]
+    if server.lower() not in ("lid", "hosted.lid") or not digits.isascii() or not digits.isdigit():
+        return ""
+    return f"{digits}@lid"
 
 
 def phone_digits_canonical(value: str) -> str:
@@ -241,8 +264,8 @@ def phone_digits_canonical(value: str) -> str:
     "491761234567:3@s.whatsapp.net" all become "491761234567".
 
     Rules, in order: a JID contributes only its user part (before "@", without the
-    ":device" suffix), and a JID that is not a phone (LID, group, broadcast) contributes
-    nothing; digits only; a leading "00" is the international prefix and is dropped; a
+    ":device" suffix), and a JID that is not a phone contributes nothing
+    (`whatsapp_jid_digits`); digits only; a leading "00" is the international prefix and is dropped; a
     trunk zero followed by 10 to 12 digits in total is read as a German national number
     (the one national convention this store knows: 089 1234567, 0151 1234567 and
     0176 12345678 are all valid there) and becomes 49..., but only when the raw value said
@@ -254,10 +277,7 @@ def phone_digits_canonical(value: str) -> str:
     if not raw:
         return ""
     if "@" in raw:
-        low = raw.lower()
-        if any(low.endswith(suffix) for suffix in _NON_PHONE_JID_SUFFIXES):
-            return ""
-        raw = raw.split("@", 1)[0]
+        raw = whatsapp_jid_digits(raw)
     raw = raw.split(":", 1)[0].strip()
     digits = "".join(c for c in raw if c.isdigit())
     if not digits:
@@ -1328,7 +1348,10 @@ def whatsapp_lid_map(user_scope_id: Optional[str] = None) -> Dict[str, Any]:
     admin's assignment and a mapping WhatsApp itself supplied are written there; anybody
     else's assignment lands in their own map and acts on their own lane only. Measured on the
     single map this replaced: a non-admin bound a LID to the admin's own number, the admin's
-    bridge answered that sender as the admin, and every send to the admin's number went to it."""
+    bridge answered that sender as the admin, and every send to the admin's number went to it.
+
+    The order is oldest to newest (`bind_whatsapp_lid`), the account's own bindings last, so
+    the account's own assignment is the one a send picks (`newest_lid_for_digits`)."""
     try:
         from vaf.core.config import Config
         wc = Config.get("whatsapp_config") or {}
@@ -1343,8 +1366,30 @@ def whatsapp_lid_map(user_scope_id: Optional[str] = None) -> Dict[str, Any]:
         by_scope = wc.get("lid_to_e164_by_scope")
         own = by_scope.get(scope) if isinstance(by_scope, dict) else None
         if isinstance(own, dict):
+            for lid in own:
+                out.pop(lid, None)
             out.update(own)
     return out
+
+
+def bind_whatsapp_lid(lid_map: Any, lid: str, phone: str) -> Dict[str, Any]:
+    """A copy of a stored LID map with `lid` bound to `phone` as its LAST entry. The place is
+    the meaning: a number can collect several LIDs, and the last one is the one it uses now
+    (`newest_lid_for_digits`)."""
+    out = dict(lid_map) if isinstance(lid_map, dict) else {}
+    out.pop(lid, None)
+    out[lid] = phone
+    return out
+
+
+def newest_lid_for_digits(digits: str, lid_map: Optional[Dict[str, Any]]) -> str:
+    """The LID a send to this canonical number goes to: the newest of the ones the map binds to
+    it (`bind_whatsapp_lid`), or "". WhatsApp sends "<number>@lid" at times; an id whose digits
+    are the number's is no LID, nor is one that is not digits, and neither is answered."""
+    for lid in reversed(_lid_keys_for_digits([digits], lid_map)):
+        if whatsapp_lid_key(lid) == lid and lid != f"{digits}@lid":
+            return lid
+    return ""
 
 
 def _lid_keys_for_digits(digit_keys: List[str], lid_map: Optional[Dict[str, Any]]) -> List[str]:
@@ -1377,6 +1422,20 @@ def _lid_keys_for_digits(digit_keys: List[str], lid_map: Optional[Dict[str, Any]
     return out
 
 
+def whatsapp_chat_keys(chat_id: str, user_scope_id: Optional[str] = None) -> List[str]:
+    """Every key one WhatsApp person's messages can sit under in this account's store: the number
+    first, then the LIDs its LID map (`whatsapp_lid_map`) binds to it, from either side. A
+    value that is neither a number nor a mapped LID is its own only key."""
+    cid = str(chat_id or "").strip()
+    lid_map = whatsapp_lid_map(user_scope_id)
+    number = whatsapp_store_key(str(lid_map.get(whatsapp_lid_key(cid)) or "") if whatsapp_lid_key(cid)
+                                else cid if cid.startswith("+") else "")
+    if not number:
+        return [chat_id]
+    keys = [number, *_lid_keys_for_digits([number[1:]], lid_map)]
+    return keys if cid in keys else [*keys, chat_id]
+
+
 def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -> str:
     """The JID a WhatsApp send to this number goes to, or "" when the number is unusable.
     The ONE number path of every outbound WhatsApp lane: the agent's `send_whatsapp`, the
@@ -1384,8 +1443,8 @@ def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -
 
     `shown_text.phone_digits` first (only ASCII digits, a leading ``+`` and the separators
     the cards drop), then `phone_digits_canonical` (the contact book's reading: ``0176 ...``
-    and ``0049 176 ...`` become ``49176...``), then 7 to 15 digits, then a LID from the
-    persisted ``lid_to_e164`` map by EXACT canonical number (`_lid_keys_for_digits`), else
+    and ``0049 176 ...`` become ``49176...``), then 7 to 15 digits, then the newest LID of the
+    persisted ``lid_to_e164`` map by EXACT canonical number (`newest_lid_for_digits`), else
     ``<digits>@s.whatsapp.net``. Measured on the copies this replaced: they kept every
     character whose ``isdigit()`` is true (an Arabic-Indic seven landed in the JID), joined
     the digits around text (``+491761234567 ext 99`` dialled ``49176123456799``), sent
@@ -1394,9 +1453,9 @@ def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -
     ``+34917612345`` reached the LID of ``+4917612345``.
 
     NAMED BOUNDARY: the inbound readers (`whatsapp_bridge._jid_to_e164`,
-    `whatsapp_routes._jid_to_phone`, and the session key from `whatsapp_bridge._normalize_phone`)
-    stay as they are. They read JIDs WhatsApp sends, which are ASCII digits by protocol, and
-    rewriting the session key would split every existing chat session in two."""
+    `whatsapp_routes._jid_to_phone`) ask `whatsapp_jid_digits`, not this function: they read
+    JIDs WhatsApp sends, never typed text. The session key (`whatsapp_bridge._normalize_phone`)
+    stays as it is; rewriting it would split every existing chat session in two."""
     from vaf.core.shown_text import phone_digits
     plain = phone_digits(value)
     if plain is None:
@@ -1404,10 +1463,7 @@ def whatsapp_send_jid(value: str, *, lid_map: Optional[Dict[str, Any]] = None) -
     digits = phone_digits_canonical(plain)
     if not digits or len(digits) < 7 or len(digits) > 15:
         return ""
-    lids = _lid_keys_for_digits([digits], lid_map)
-    if lids:
-        return lids[0]
-    return f"{digits}@s.whatsapp.net"
+    return newest_lid_for_digits(digits, lid_map) or f"{digits}@s.whatsapp.net"
 
 
 def contact_endpoints(

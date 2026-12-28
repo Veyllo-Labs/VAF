@@ -75,7 +75,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, messenger_lane_identity
-from vaf.core.contacts_store import whatsapp_send_jid
+from vaf.core.contacts_store import whatsapp_send_jid, whatsapp_jid_digits, whatsapp_lid_key
 from vaf.core.channel_ingress_policy import evaluate_ingress, should_log_unauthorized
 from vaf.core.messaging_connections import front_office_open
 from vaf.core.messaging_connections import (
@@ -815,19 +815,13 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
 
 
 def _jid_to_e164(jid: str) -> str:
-    """Convert WhatsApp JID to E.164-like string (e.g. 491234567890@s.whatsapp.net -> 491234567890).
-    Strips :device suffix, skips @lid/@broadcast/@status."""
+    """The digits of a phone JID (491234567890@s.whatsapp.net -> 491234567890), "" for a JID
+    that is no number (`contacts_store.whatsapp_jid_digits`). A value without "@" is a number
+    already and comes back as it is."""
     if not jid or not isinstance(jid, str):
         return ""
     jid = jid.strip()
-    if "@lid" in jid or jid.endswith("@broadcast") or jid.endswith("@status"):
-        return ""
-    if "@" not in jid:
-        return jid
-    part = jid.split("@")[0].split(":")[0].strip()
-    if not part or not part.isdigit() or len(part) < 7 or len(part) > 15:
-        return ""
-    return part
+    return whatsapp_jid_digits(jid) if "@" in jid else jid
 
 
 def _normalize_phone(phone: str) -> str:
@@ -1223,37 +1217,27 @@ def _preferred_lid_jid(username: str, chat_jid: str, kind: str) -> str:
     EXACTLY the recipient's number (some LID-migrated accounts receive voice, and some text,
     only on their LID), else `chat_jid` itself.
 
-    The match is `_lid_keys_for_digits`, the exact canonical number. The copies this replaced
-    matched by suffix in both directions, so a LID mapped to "+1" took every send to a number
-    ending in 1 (measured: ten bindings to +0 ... +9 caught three unrelated recipients). A
-    LID whose digits equal the number's is not a LID (WhatsApp sends `<number>@lid` at times)
-    and is skipped, as is a key that is not digits."""
-    jid = (chat_jid or "").strip()
-    if not jid or jid.endswith("@lid"):
-        return chat_jid
-    digits = _phone_digits_canonical(jid)
+    The choice is `newest_lid_for_digits`: the exact canonical number, and the newest of its
+    LIDs. The copies this replaced matched by suffix in both directions, so a LID mapped to
+    "+1" took every send to a number ending in 1 (measured: ten bindings to +0 ... +9 caught
+    three unrelated recipients)."""
+    digits = _phone_digits_canonical(chat_jid)
     if not digits:
         return chat_jid
     try:
-        from vaf.core.contacts_store import _lid_keys_for_digits, whatsapp_lid_map
-        candidates = _lid_keys_for_digits([digits], whatsapp_lid_map(_account_scope(username) or None))
+        from vaf.core.contacts_store import newest_lid_for_digits, whatsapp_lid_map
+        lid = newest_lid_for_digits(digits, whatsapp_lid_map(_account_scope(username) or None))
     except Exception:
         return chat_jid
-    for lid in candidates:
-        lid_digits = lid.split("@", 1)[0]
-        if not lid_digits.isascii() or not lid_digits.isdigit():
-            continue
-        if lid_digits == digits:
-            logger.info("WhatsApp %s: skipping fake LID %s (lid digits == phone digits)", kind, lid)
-            continue
-        logger.info("WhatsApp %s: resolved %s → %s via the LID map", kind, chat_jid, lid)
-        try:
-            from vaf.core.log_helper import log_whatsapp_reply
-            log_whatsapp_reply(f"{kind.upper()}_LID_RESOLVE {chat_jid} → {lid}")
-        except Exception:
-            pass
-        return lid
-    return chat_jid
+    if not lid:
+        return chat_jid
+    logger.info("WhatsApp %s: resolved %s → %s via the LID map", kind, chat_jid, lid)
+    try:
+        from vaf.core.log_helper import log_whatsapp_reply
+        log_whatsapp_reply(f"{kind.upper()}_LID_RESOLVE {chat_jid} → {lid}")
+    except Exception:
+        pass
+    return lid
 
 
 def _refuse_after_stop(req_id: Optional[str], response_path: Optional[Path], username: str) -> None:
@@ -1422,7 +1406,6 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
             except Exception:
                 pass
             try:
-                chat_id = f"+{_jid_to_e164(chat_jid)}" if _jid_to_e164(chat_jid) else str(chat_jid or "")
                 from vaf.core.channel_message_store import OWNER_SENDER, append_message
                 if voice_path:
                     body = "[Voice message]"
@@ -1436,6 +1419,7 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                 # Same per-scope store as the inbound lane, so the reply window and the
                 # read tools see both directions of one conversation.
                 _scope = _scope_by_user.get(username)
+                chat_id = _store_key(chat_jid, None, _scope)
                 append_message(username, chat_id or chat_jid, body, direction="out", content_type=ctype,
                                sender_jid=(OWNER_SENDER if origin == "owner" else None), user_scope_id=_scope)
                 if chat_id:
@@ -1453,18 +1437,18 @@ def _jid_to_chat_id(username: str, chat_jid: str, user_scope_id: Optional[str] =
     jid = (chat_jid or "").strip()
     if not jid:
         return ""
-    if jid.endswith("@lid"):
+    lid = whatsapp_lid_key(jid)
+    if lid:
         scope = str(user_scope_id or "").strip()
         try:
-            from vaf.core.contacts_store import whatsapp_lid_map
             scope = scope or _account_scope(username)
-            mapped = str(whatsapp_lid_map(scope or None).get(jid) or "").strip()
         except Exception:
-            mapped = ""
+            pass
+        mapped = _lid_map_e164(lid, scope or None)
         if not mapped:
             with _lid_mappings_lock:
                 for m in _owned(_lid_mappings, _lid_mappings_owner, (username or "").strip() or "admin", scope, []):
-                    if m.get("lid") == jid and (m.get("e164") or "").strip():
+                    if m.get("lid") == lid and (m.get("e164") or "").strip():
                         mapped = m["e164"].strip()
                         break
         return _to_e164_display(mapped) if mapped else ""
@@ -1821,21 +1805,38 @@ def _payload_ts(obj: Dict[str, Any]) -> Optional[float]:
 
 
 def _not_a_persons_chat(jid: str) -> bool:
-    """A status post, a channel post, a broadcast list or a group is not a person's chat:
-    nothing the person sends there is stored as a reply to anybody."""
+    """A status post, a channel post, a broadcast list, a bot (Meta AI) or a group is not a
+    person's chat: nothing from there is a sender that could ever be paired, and nothing the
+    person sends there is stored as a reply to anybody."""
     j = str(jid or "").strip().lower()
     return (not j or j == "status@broadcast" or j.endswith("@newsletter") or j.endswith("@broadcast")
-            or j.endswith("@g.us"))
+            or j.endswith("@bot") or j.endswith("@g.us"))
 
 
 def _lid_map_e164(jid: str, user_scope_id: Optional[str]) -> str:
     """The number this account's LID map (`whatsapp_lid_map`) binds a JID to, or ""."""
     try:
         from vaf.core.contacts_store import whatsapp_lid_map
-        e164 = str(whatsapp_lid_map(user_scope_id).get(str(jid)) or "").strip()
+        e164 = str(whatsapp_lid_map(user_scope_id).get(whatsapp_lid_key(jid)) or "").strip()
         return ("+" + e164) if e164 and not e164.startswith("+") else e164
     except Exception:
         return ""
+
+
+def _chat_number(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
+    """The number a WhatsApp chat stands for: what the Node resolved for this event, else this
+    account's LID map, else the JID's own digits; "" for a LID nobody has resolved."""
+    jid = str(jid or "").strip()
+    return str(from_e164 or "").strip() or _lid_map_e164(jid, user_scope_id) or _jid_to_e164(jid)
+
+
+def _store_key(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
+    """The key of a chat in the message store and in `owner_control`, whichever address
+    WhatsApp used for it: "+<number>" (`_chat_number`), else the LID, else the JID itself. Every
+    lane that files a row asks here, so one person's messages do not split over two chats when
+    WhatsApp changes the address from the number to a LID."""
+    return (_to_e164_display(_chat_number(jid, from_e164, user_scope_id))
+            or whatsapp_lid_key(jid) or str(jid or "").strip())
 
 
 _MEDIA_FAMILY = {"voice": "audio", "audio": "audio", "document": "document", "image": "image", "video": "video", "sticker": "sticker"}
@@ -1967,7 +1968,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
             from vaf.core.channel_message_store import OWNER_SENDER, append_message
             stored = 0
             for m in obj.get("messages") or []:
-                chat_id = (m.get("chat_id") or "").strip()
+                chat_id = _store_key(m.get("chat_id"), None, user_scope_id)
                 if not chat_id:
                     continue
                 body = (m.get("body") or "").strip() or "<message>"
@@ -2017,7 +2018,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
                 else:
                     wc = dict(wc)
                 owner_control = dict(wc.get("owner_control") or {})
-                owner_control[from_jid] = int(ts)
+                owner_control[_store_key(from_jid, obj.get("fromE164"), user_scope_id)] = int(ts)
                 now = int(time.time())
                 max_age = 24 * 3600
                 owner_control = {k: v for k, v in owner_control.items() if (now - v) <= max_age}
@@ -2044,10 +2045,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
             try:
                 from vaf.core.channel_message_store import OWNER_SENDER, append_message
                 msg_ts = _payload_ts({"ts": obj.get("msg_ts")}) or _payload_ts(obj)
-                # The same key the inbound path derives: the resolved number first, then the
-                # configured LID map, then the JID's own digits; an unresolved @lid keeps the JID.
-                raw = str(obj.get("fromE164") or "").strip() or _lid_map_e164(from_jid, user_scope_id) or _jid_to_e164(from_jid) or ""
-                chat_id = (_to_e164_display(raw) if raw else "") or str(from_jid)
+                chat_id = _store_key(from_jid, obj.get("fromE164"), user_scope_id)
                 append_message(username, chat_id, body, direction="out",
                                sender_jid=OWNER_SENDER, message_id=str(obj.get("message_id") or "") or None,
                                content_type=ctype, user_scope_id=user_scope_id, ts=msg_ts)
@@ -2070,14 +2068,12 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
             except Exception:
                 pass
             return
-        # A status update, a newsletter post or a broadcast list is not a sender that could
-        # ever be paired; dropping it here keeps it out of the store, the activity and the
-        # inbound log (live: a REJECT for status@broadcast every few minutes).
-        _fj = str(from_jid or "")
-        if _fj == "status@broadcast" or _fj.endswith("@newsletter") or _fj.endswith("@broadcast") or _fj.endswith("@g.us"):
+        # Dropping these here keeps them out of the store, the activity and the inbound log
+        # (live: a REJECT for status@broadcast every few minutes).
+        if _not_a_persons_chat(from_jid):
             try:
                 from vaf.core.log_helper import log_whatsapp_inbound
-                log_whatsapp_inbound(f"SKIP not_a_person from={_fj}")
+                log_whatsapp_inbound(f"SKIP not_a_person from={from_jid}")
             except Exception:
                 pass
             return
@@ -2126,27 +2122,15 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
             except Exception:
                 pass
             return
-        # Resolve an unresolved @lid through this account's LID map (the shared one plus its
-        # own assignments, never another account's), so a known contact is still accepted
-        # when the Node sends no fromE164.
-        resolved_e164_from_config: Optional[str] = None
-        if (from_jid or "").endswith("@lid") and not from_e164:
-            resolved_e164_from_config = _lid_map_e164(str(from_jid), user_scope_id) or None
-        # Store key: fromE164 when available (resolved @lid from Node); else the LID map;
-        # else derived from the JID. An unresolved @lid keeps the JID as chat_id.
-        raw = from_e164 or resolved_e164_from_config or _jid_to_e164(from_jid) or ""
-        chat_id = _to_e164_display(raw) if raw else str(from_jid or "")
-        if not chat_id:
-            chat_id = str(from_jid or "")
+        # The number, also for a LID the Node could not resolve but this account's map knows (the
+        # shared one plus its own assignments, never another account's); "" for any other LID.
+        raw = _chat_number(from_jid, from_e164, user_scope_id)
+        chat_id = _store_key(from_jid, from_e164, user_scope_id)
         # The owner's own number, by JID, by fromE164, or through a manually mapped @lid. The
         # contact side is no longer a phone-set membership test: a set built from the flag
         # could say "allowed" while the record said "denied", and the set was read first, so
         # the denial never got a look. One record lookup below answers that half.
-        explicit_allow = bool(config_phones) and (
-            _allow_from_match(from_jid or "", config_phones)
-            or (from_e164 and _allow_from_match(from_e164, config_phones))
-            or (resolved_e164_from_config and _allow_from_match(resolved_e164_from_config, config_phones))
-        )
+        explicit_allow = bool(raw) and _allow_from_match(raw, config_phones)
         ingress_policy = Config.get("channel_ingress_policy")
         # ONE record lookup answers both halves: who this is, and what the owner decided about
         # them (allowed on every channel, denied on every channel, or nothing decided). The
@@ -2179,7 +2163,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         # An unresolved @lid is not a phone number, so no whitelist or contact can match it;
         # the note rides on the one REJECT line below instead of being a second line.
         lid_note = ""
-        if (from_jid or "").endswith("@lid") and not from_e164 and not resolved_e164_from_config and not policy_allowed:
+        if whatsapp_lid_key(from_jid) and not raw and not policy_allowed:
             lid_note = " unresolved @lid (not in whitelist/contacts; assign the LID to a number in the dashboard)"
             try:
                 from vaf.core.log_helper import log_whatsapp_qr
@@ -2285,19 +2269,18 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         # Persist LID→E.164 so dashboard can show this chat under the contact's phone (Web UI session/history).
         # GUARD: only store genuine LIDs - a real LID has different digits than the phone number.
         # If lid_digits == e164_digits it means Node sent phone@lid (not a real privacy LID) → skip.
-        if from_e164 and (from_jid or "").endswith("@lid"):
+        # It becomes the newest entry (`bind_whatsapp_lid`), which is what a send picks.
+        _lid = whatsapp_lid_key(from_jid)
+        if from_e164 and _lid:
             try:
-                _lid_digits = "".join(c for c in (from_jid or "").split("@")[0] if c.isdigit())
                 _e164_digits = "".join(c for c in (from_e164 or "") if c.isdigit())
-                _is_genuine_lid = bool(_lid_digits and _e164_digits and _lid_digits != _e164_digits)
-                if _is_genuine_lid:
+                if _e164_digits and _lid != f"{_e164_digits}@lid":
+                    from vaf.core.contacts_store import bind_whatsapp_lid
                     cfg = Config.load()
                     wc = cfg.get("whatsapp_config") or {}
                     if isinstance(wc, dict):
                         wc = dict(wc)
-                        lid_map = dict(wc.get("lid_to_e164") or {})
-                        lid_map[str(from_jid)] = _to_e164_display(from_e164)
-                        wc["lid_to_e164"] = lid_map
+                        wc["lid_to_e164"] = bind_whatsapp_lid(wc.get("lid_to_e164"), _lid, _to_e164_display(from_e164))
                         cfg["whatsapp_config"] = wc
                         Config.save(cfg)
             except Exception:
@@ -2330,7 +2313,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         inbound_to_agent = whatsapp_inbound_to_agent()
         if inbound_to_agent:
             owner_control = (whatsapp_config.get("owner_control") or {}) if isinstance(whatsapp_config, dict) else {}
-            last_owner_ts = owner_control.get(from_jid) if from_jid else None
+            last_owner_ts = owner_control.get(chat_id)
             if last_owner_ts is not None and (time.time() - last_owner_ts) < 600:
                 try:
                     from vaf.core.log_helper import log_whatsapp_inbound, log_whatsapp_qr

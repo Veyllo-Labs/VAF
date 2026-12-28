@@ -1032,7 +1032,7 @@ _READS_PAST_IT = {
                              "it, an error removes nothing; /proc"),
     # Not files VAF replaces while others read them.
     "vaf/api/whatsapp_bridge.py": ("_dequeue_external_send_request _installed_baileys_version "
-                                   "_lock_digest get_avatar", "a request it has claimed, the "
+                                   "_lock_digest _locked_baileys_version get_avatar", "a request it has claimed, the "
                                    "node packages, a cached picture"),
     "vaf/core/a2a/session.py": ("session_pid _acquire_lock _release_lock mirror_frames",
                                 "the lock is created exclusively, the inbox is appended to"),

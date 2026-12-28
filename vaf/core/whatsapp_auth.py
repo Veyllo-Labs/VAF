@@ -78,8 +78,9 @@ _CONNECTED_MARK = "vaf-connected-7"
 def _used_by_baileys_7(auth_dir: Path) -> bool:
     """Whether Baileys 7 has connected with this login (`note_connected`). Its own files do not
     say so: it stores `lid-mapping-*.json` while it still logs in."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        marked = (auth_dir / _CONNECTED_MARK).read_text(encoding="utf-8")
+        marked = read_past_a_writer(auth_dir / _CONNECTED_MARK).decode("utf-8")
     except (OSError, ValueError):
         return False
     return bool(marked) and marked == _linked_id(auth_dir)
@@ -141,8 +142,8 @@ def keep_login_copy(auth_dir: Path) -> bool:
             remove_tree_or_link(os.fspath(partial))
         except OSError:
             logger.warning("WhatsApp: the unfinished copy %s could not be removed", partial, exc_info=True)
-        raise LoginCopyFailed("WhatsApp was not started: VAF could not make a copy of the login before "
-                              f"updating it ({reason}). Free some disk space or check the permissions of "
+        raise LoginCopyFailed("VAF could not make a copy of the login before updating WhatsApp "
+                              f"({reason}). Free some disk space or check the permissions of "
                               "the .vaf folder, then start WhatsApp again.") from e
     logger.info("WhatsApp: the login is copied to %s until WhatsApp is connected", copy)
     return True
@@ -310,8 +311,9 @@ def whatsapp_auth_exists(username: str) -> bool:
 
 def _linked_id(auth_dir: Path) -> Optional[str]:
     """``me.id`` of the login in ``auth_dir``, or None when it is not linked to a number."""
+    from vaf.core.secure_store import read_past_a_writer
     try:
-        data = json.loads((auth_dir / "creds.json").read_text(encoding="utf-8"))
+        data = json.loads(read_past_a_writer(auth_dir / "creds.json").decode("utf-8"))
     except (OSError, ValueError):
         return None
     me = data.get("me") if isinstance(data, dict) else None

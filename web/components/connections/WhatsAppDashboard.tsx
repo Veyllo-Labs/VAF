@@ -383,7 +383,12 @@ export default function WhatsAppDashboard({ isOpen, onClose, config, onConfigCha
             await fetchDashboard();
             // An admin's restart that skipped an account whose previous process has not ended.
             const notStarted: string[] = Array.isArray(json?.not_started) ? json.not_started : [];
-            if (notStarted.length) {
+            // One whose process could not be started at all: the answer carries the reason.
+            const refusedNames: string[] = Array.isArray(json?.refused) ? json.refused : [];
+            if (refusedNames.length) {
+                setRestartNotice(String(json.message));
+                setRestartNoticeNames([...notStarted, ...refusedNames]);
+            } else if (notStarted.length) {
                 setRestartNotice(t('restartNotForAccounts', { names: notStarted.join(', ') }));
                 setRestartNoticeNames(notStarted);
             }

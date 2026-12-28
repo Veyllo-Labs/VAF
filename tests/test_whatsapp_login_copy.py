@@ -73,6 +73,7 @@ def login(monkeypatch, tmp_path):
         monkeypatch.setattr(wa, name, {})
     monkeypatch.setattr(wa, "_spawned_nodes", [])
     monkeypatch.setattr(wa, "_start_refusal", "")
+    monkeypatch.setattr(wa, "_account_refusals", {})
     monkeypatch.setattr(wa, "_node_path", lambda: "node")
     for name in ("_qr_state", "_qr_procs", "_qr_flows"):
         monkeypatch.setattr(routes, name, {})
@@ -225,7 +226,7 @@ def test_without_the_copy_whatsapp_does_not_start_and_says_why(login, monkeypatc
     describe what `copytree` raises (a list of texts) instead of the file's error - "copy2" red."""
     monkeypatch.setattr(shutil if at == "copy2" else os, at, _full_disk)
     assert wa._run_user_process("alice", login) is None
-    reason = wa.start_refusal()
+    reason = wa.start_refusal("alice")
     assert "could not make a copy of the login" in reason and os.strerror(errno.ENOSPC) in reason
     assert str(login) not in reason
     assert FakeNode.started == [] and _read(login) == _FILES

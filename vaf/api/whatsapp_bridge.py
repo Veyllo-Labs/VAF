@@ -120,13 +120,19 @@ NOT_STARTABLE = ("WhatsApp is not linked or not switched on for your account. "
 BRIDGE_STOPPING = "WhatsApp is stopping; try again in a few seconds."
 START_FAILED = ("Failed to start WhatsApp. Ensure Node.js is installed and npm install was run "
                 "in vaf/whatsapp_node.")
-# The reason behind the last START_FAILED when VAF knows it (an old Node.js, packages that do not
-# install, a login that could not be copied), else "". An admin is told it in place of the general text.
+# The reason behind the last START_FAILED of the whole bridge when VAF knows it (an old Node.js,
+# packages that do not install), else "". An admin is told it in place of the general text.
 _start_refusal = ""
+# username -> why that account's own process could not be started at its last try (a login that
+# could not be copied); dropped by its next try, so one account's start says nothing about
+# another's.
+_account_refusals: Dict[str, str] = {}
 
 
-def start_refusal() -> str:
-    return _start_refusal
+def start_refusal(username: Optional[str] = None) -> str:
+    """The reason behind the last START_FAILED, or "": of the whole bridge (while it stands no
+    account's process is tried), else of this account's own process."""
+    return _start_refusal or _account_refusals.get(username or "", "")
 
 
 START_CANCELLED = "WhatsApp was stopped for this account before it had started."
@@ -857,7 +863,9 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             return True, (f"{behind}; reinstall failed: {last_err}. The installed packages stay in use "
                           f"(Baileys {kept}); the next VAF start or `vaf update` tries again, or run "
                           f"`npm ci --omit=dev` in {node_dir} with VAF stopped.")
-        return False, f"{unusable}WhatsApp bridge dependency install failed: {last_err}. Run `npm install` in {node_dir} by hand."
+        return False, (f"{unusable}WhatsApp bridge dependency install failed: {last_err}. "
+                       "Check the network connection, then start WhatsApp again. If that does not help, "
+                       f"run `npm install` in {node_dir} by hand.")
 
 
 def _jid_to_e164(jid: str) -> str:
@@ -1097,25 +1105,28 @@ def _get_users_to_run() -> List[Tuple[str, str, Path]]:
 
 
 def _run_user_process(username: str, auth_dir: Path) -> Optional[subprocess.Popen]:
-    """Spawn Node wa-bridge for one user. Returns process or None on failure."""
-    global _start_refusal
-    _start_refusal = ""
+    """Spawn Node wa-bridge for one user. Returns process or None on failure, whose reason is
+    then `_account_refusals[username]`."""
+    _account_refusals[username] = START_FAILED
     node = _node_path()
     if not node:
-        _start_refusal = node_problem()
-        logger.error("WhatsApp: %s not started. %s", username, _start_refusal)
+        _account_refusals[username] = node_problem()
+        logger.error("WhatsApp: %s not started. %s", username, _account_refusals[username])
         return None
     wa_js = _wa_bridge_path()
     if not wa_js.exists():
         logger.error("wa-bridge.js not found at %s", wa_js)
         return None
     try:
-        return spawn_node_bridge(node, wa_js, auth_dir)
+        proc = spawn_node_bridge(node, wa_js, auth_dir)
+        _account_refusals.pop(username, None)
+        return proc
     except LoginInUse:
+        _account_refusals[username] = PREVIOUS_NOT_ENDED
         logger.error("WhatsApp: %s not started, another process runs on its login", username)
         return None
     except LoginCopyFailed as e:
-        _start_refusal = str(e)
+        _account_refusals[username] = str(e)
         logger.error("WhatsApp (%s): %s", username, e)
         try:
             from vaf.core.log_helper import log_whatsapp_qr
@@ -1899,6 +1910,16 @@ def _store_key(jid: Any, from_e164: Any, user_scope_id: Optional[str]) -> str:
             or whatsapp_lid_key(jid) or str(jid or "").strip())
 
 
+def _owner_answered_at(owner_control: Dict[str, Any], chat_id: str,
+                       user_scope_id: Optional[str]) -> Optional[float]:
+    """When the person last answered this chat from the agent's phone, or None: the latest mark
+    under any key of the chat. A reply to a LID nobody had resolved yet is marked under that LID,
+    and the contact's next message can bring the number (learned before this is asked)."""
+    from vaf.core.contacts_store import whatsapp_chat_keys
+    marks = [owner_control.get(key) for key in {chat_id, *whatsapp_chat_keys(chat_id, user_scope_id)}]
+    return max((m for m in marks if isinstance(m, (int, float))), default=None)
+
+
 _MEDIA_FAMILY = {"voice": "audio", "audio": "audio", "document": "document", "image": "image", "video": "video", "sticker": "sticker"}
 
 
@@ -2362,7 +2383,7 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
         inbound_to_agent = whatsapp_inbound_to_agent()
         if inbound_to_agent:
             owner_control = (whatsapp_config.get("owner_control") or {}) if isinstance(whatsapp_config, dict) else {}
-            last_owner_ts = owner_control.get(chat_id)
+            last_owner_ts = _owner_answered_at(owner_control, chat_id, user_scope_id)
             if last_owner_ts is not None and (time.time() - last_owner_ts) < 600:
                 try:
                     from vaf.core.log_helper import log_whatsapp_inbound, log_whatsapp_qr
@@ -2865,6 +2886,8 @@ def _start_bridge(only: Optional[str] = None, *, recover: Optional["_RunOutcome"
         if not isinstance(whatsapp_config, dict):
             whatsapp_config = {}
         _start_refusal = ""
+        for name, _ in intended:
+            _account_refusals.pop(name, None)
 
         def failed(why: str) -> str:
             # A recovery that a Stop or the end of every member's WhatsApp overtook during its
@@ -3020,7 +3043,9 @@ def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:
     start next to its still running thread would answer "already running" and start nothing,
     or when the new start failed (START_FAILED). `not_started` names the accounts the new run's
     spawn phase skipped because their previous process has not ended, and the message then
-    says so: a restart that left one out answered a plain success before. `report=False`
+    says so: a restart that left one out answered a plain success before. An account whose
+    process could not be started is reported as well (`start_report`): in the message, or as a
+    failed restart when nobody runs. `report=False`
     answers at once and names nobody (`restart_bridge`, whose callers read only `ok`)."""
     global _bridge_thread
     with _lifecycle_lock:
@@ -3044,7 +3069,29 @@ def restart_bridge_result(report: bool = True) -> Tuple[bool, str, List[str]]:
     # The new run's own spawn decisions, once its spawn phase is over; still pending after the
     # wait, nothing is named rather than a guess (a process that ended meanwhile is started).
     not_started = sorted(set(outcome.skipped)) if outcome.settled.wait(RESTART_REPORT_WAIT) else []
-    return True, _restarted_text(not_started), not_started
+    runs, refusal = start_report()
+    return runs, " ".join(filter(None, (_restarted_text(not_started), refusal))), not_started
+
+
+def refused_accounts() -> Dict[str, str]:
+    """Name -> reason of every linked, switched-on account whose own process could not be
+    started at its last try."""
+    return {name: _account_refusals[name] for _, name, _ in _get_users_to_run() if name in _account_refusals}
+
+
+def start_report() -> Tuple[bool, str]:
+    """What an admin's start of the whole bridge came to, once the run's spawn phase is over:
+    (whether anybody runs or nobody was refused, the refused accounts with their reasons or "")."""
+    if is_bridge_running():
+        _run_outcome.settled.wait(RESTART_REPORT_WAIT)
+    refused = refused_accounts()
+    if not refused:
+        return True, ""
+    with _process_lock:
+        runs = any(p.poll() is None and not _is_retired(p) for p in _processes.values())
+    if not runs and len(refused) == 1:
+        return False, next(iter(refused.values()))
+    return runs, " ".join(f"WhatsApp did not start for {name}: {why}" for name, why in sorted(refused.items()))
 
 
 def restart_bridge() -> bool:
@@ -3792,11 +3839,12 @@ def fetch_older_messages(
         _pending_sends[req_id] = result_queue
     cmd = {
         "cmd": "fetchHistory",
-        "jid": chat_jid,
+        # A message filed under a LID was sent in that chat; the phone knows its id there.
+        "jid": whatsapp_lid_key(oldest.get("chat_id")) or chat_jid,
         "count": int(count or 50),
-        "oldestId": (oldest or {}).get("message_id") or "",
-        "oldestFromMe": ((oldest or {}).get("direction") == "out"),
-        "oldestTs": float((oldest or {}).get("ts") or time.time()),
+        "oldestId": oldest.get("message_id") or "",
+        "oldestFromMe": (oldest.get("direction") == "out"),
+        "oldestTs": float(oldest.get("ts") or time.time()),
         "req_id": req_id,
     }
     try:

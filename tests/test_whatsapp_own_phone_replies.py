@@ -177,6 +177,18 @@ def test_a_message_stored_under_both_keys_is_shown_once(isolated):
     assert _bodies(NUMBER) == _bodies(LID) == [("in", "hi"), ("out", "one"), ("out", "two")]
 
 
+def test_messages_without_an_id_are_one_only_when_they_are_the_same(isolated):
+    """The agent's "ok" and the person's own "ok" of one second are two; one message under both
+    keys is one, also when each row names the sender by the key's own address. MUTATION: time and
+    text alone - red; compare the whole sender - red."""
+    isolated["whatsapp_config"] = {"lid_to_e164": {LID: NUMBER}}
+    store.append_message("alice", NUMBER, "ok", direction="out", user_scope_id=SCOPE, ts=300.0)
+    store.append_message("alice", LID, "ok", direction="out", sender_jid=store.OWNER_SENDER, user_scope_id=SCOPE, ts=300.0)
+    for key, sender in ((NUMBER, "491700000042@s.whatsapp.net"), (LID, LID)):
+        store.append_message("alice", key, "hi", direction="in", sender_jid=sender, user_scope_id=SCOPE, ts=100.0)
+    assert _bodies(NUMBER) == _bodies(LID) == [("in", "hi"), ("out", "ok"), ("out", "ok")]
+
+
 def test_every_lane_files_a_known_lid_under_its_number(isolated):
     """History and the person's own phone, with the Node knowing nothing about the LID.
     MUTATION: the history import keeps the chat id the Node sent - red."""
@@ -189,25 +201,35 @@ def test_every_lane_files_a_known_lid_under_its_number(isolated):
     assert {r["chat_id"] for r in store.chat_overview("alice", user_scope_id=SCOPE, channel="whatsapp")} == {NUMBER}
 
 
+@pytest.mark.parametrize("known", ["before", "the message names the number", "learned from another chat"])
 @pytest.mark.parametrize("reply, then", [
     ("491700000042@s.whatsapp.net", LID), (LID, "491700000042@s.whatsapp.net")])
-def test_the_agent_keeps_quiet_when_the_address_changes_after_your_reply(isolated, monkeypatch, reply, then):
+def test_the_agent_keeps_quiet_when_the_address_changes_after_your_reply(isolated, monkeypatch, reply, then, known):
     """The person answered from the agent's phone; the contact's next message comes from the other
-    address of the same chat. MUTATION: owner_control keyed by the raw JID on either side - red."""
+    address of the same chat, whose number was known at the reply, comes with that message (then
+    from the LID itself), or was learned in between. MUTATION: owner_control keyed by the raw JID
+    on either side - red; look under the number alone - red."""
     now = int(time.time())
     isolated["channel_ingress_policy"] = {}
-    isolated["whatsapp_config"] = {"inbound_to_agent": True, "lid_to_e164": {LID: NUMBER},
+    pairs = {LID: NUMBER} if known == "before" else {}
+    isolated["whatsapp_config"] = {"inbound_to_agent": True, "lid_to_e164": pairs,
                                    "whitelist": [{"phone_number": NUMBER, "vaf_username": "alice", "user_scope_id": SCOPE}]}
     monkeypatch.setattr(wa, "_wa_pending", {})
     monkeypatch.setattr(wa, "_wa_flush", lambda key: None)
     monkeypatch.setattr(wa, "save_whatsapp_chat_jid", lambda *a, **k: None)
+    if known == "the message names the number":
+        then = LID
     inbound = {"from": then, "body": "hello", "messageId": "M1", "ts": now}
+    if known != "before":
+        inbound["fromE164"] = NUMBER
     wa._dispatch_bridge_event("alice", SCOPE, "message", dict(inbound))
     assert wa._wa_pending, "without a reply of the person the agent answers"
     for record in wa._wa_pending.values():
         record["timer"].cancel()
     wa._wa_pending.clear()
     wa._dispatch_bridge_event("alice", SCOPE, "owner_sent", {"from": reply, "ts": now, "body": "me", "message_id": "O2"})
+    if known == "learned from another chat":
+        isolated["whatsapp_config"]["lid_to_e164"] = {LID: NUMBER}
     wa._dispatch_bridge_event("alice", SCOPE, "message", dict(inbound, messageId="M2"))
     assert not wa._wa_pending
 

@@ -673,6 +673,8 @@ def test_npm_that_finishes_without_baileys_says_so(bridge, monkeypatch):
     _npm(monkeypatch, writes={})
     ok, msg = wa.ensure_bridge_deps()
     assert not ok and "install failed: npm finished, but Baileys is not among the installed packages." in msg
+    # Without a network an install by hand fails as well, so that is not the first advice.
+    assert msg.index("Check the network connection, then start WhatsApp again.") < msg.index("`npm install`")
 
 
 def test_npm_that_cannot_be_started_is_told_by_its_reason(bridge, monkeypatch):
@@ -900,6 +902,26 @@ def test_oldest_message_is_the_cursor_for_an_on_demand_history_fetch(isolated):
     row = store.oldest_message("alice", "+491700000042", user_scope_id=SCOPE)
     assert (row["message_id"], row["direction"], row["ts"]) == ("A", "out", 100.0)   # the id-less row is skipped
     assert store.oldest_message("alice", "+491700000099", user_scope_id=SCOPE) is None
+
+
+@pytest.mark.parametrize("oldest_under", ["the LID", "the number", "the LID alone"])
+def test_the_cursor_is_found_under_every_address_of_the_chat(isolated, monkeypatch, oldest_under):
+    """A person's rows sit under the number and under the LID. The request names the chat the
+    oldest one was sent in. MUTATION: look under the asked key alone - red; ask in the number's
+    chat for the LID's message - red."""
+    import io
+    lid, number = "123456789012345@lid", "+491700000042"
+    isolated["whatsapp_config"]["lid_to_e164"] = {lid: number}
+    lid_ts = 200.0 if oldest_under == "the number" else 100.0
+    store.append_message("alice", lid, "a", direction="in", user_scope_id=SCOPE, ts=lid_ts, message_id="L")
+    if oldest_under != "the LID alone":
+        store.append_message("alice", number, "b", direction="in", user_scope_id=SCOPE, ts=150.0, message_id="N")
+    written = io.StringIO()
+    monkeypatch.setattr(wa, "_processes", {"alice": SimpleNamespace(stdin=written, poll=lambda: None)})
+    wa.fetch_older_messages("alice", "491700000042@s.whatsapp.net", number, SCOPE, wait_timeout=0.05)
+    cmd = json.loads(written.getvalue())
+    assert (cmd["oldestId"], cmd["jid"]) == (("N", "491700000042@s.whatsapp.net") if oldest_under == "the number"
+                                             else ("L", lid))
 
 
 def test_fetch_older_messages_asks_the_node_and_waits_for_the_store_to_grow(isolated, monkeypatch):

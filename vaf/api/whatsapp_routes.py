@@ -788,16 +788,16 @@ START_FAILED_FOR_ACCOUNT = "Failed to start WhatsApp. Ask an admin to check the 
 OWN_SWITCH_OFF = "WhatsApp switched off for this account."
 
 
-def _account_start_answer(ok: bool, message: str, *, admin: bool = False) -> None:
+def _account_start_answer(ok: bool, message: str, *, admin: bool = False, username: str = "") -> None:
     """Raise what a failed account start answers: 500 when Node could not be started or the
     old process did not end, 400 when the account cannot start (not linked, switched off,
     the bridge stopping, stopped again before it started). An admin is told the bridge's own
-    text about the installation, anybody else to ask an admin."""
+    reason for this account (`start_refusal`), anybody else to ask an admin."""
     from vaf.api.whatsapp_bridge import PREVIOUS_NOT_ENDED, START_FAILED, STOP_FAILED, start_refusal
     if ok:
         return
     if message == START_FAILED:
-        raise HTTPException(status_code=500, detail=(start_refusal() or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
+        raise HTTPException(status_code=500, detail=(start_refusal(username) or START_FAILED) if admin else START_FAILED_FOR_ACCOUNT)
     raise HTTPException(status_code=500 if message in (STOP_FAILED, PREVIOUS_NOT_ENDED) else 400, detail=message)
 
 
@@ -817,17 +817,23 @@ async def start_whatsapp_bridge(request: Request):
     account that has no process yet. Anybody else starts their own account's process only, as
     their sign-in names it; no body or query parameter is read."""
     from vaf.api.whatsapp_bridge import (
-        is_bridge_running, start_account, start_bridge, start_missing_accounts,
+        is_bridge_running, start_account, start_bridge, start_missing_accounts, start_report,
     )
 
     if caller_is_admin(request):
         if is_bridge_running():
             started = await asyncio.to_thread(start_missing_accounts)
-            if started:
-                return {"status": "started", "message": f"WhatsApp started for {len(started)} more account(s)."}
-            return {"status": "started", "message": "WhatsApp bridge already running."}
-        if await asyncio.to_thread(start_bridge):
-            return {"status": "started", "message": "WhatsApp bridge started."}
+            message = (f"WhatsApp started for {len(started)} more account(s)." if started
+                       else "WhatsApp bridge already running.")
+        elif await asyncio.to_thread(start_bridge):
+            message = "WhatsApp bridge started."
+        else:
+            message = ""
+        if message:
+            runs, refusal = await asyncio.to_thread(start_report)
+            if not runs:
+                raise HTTPException(status_code=500, detail=refusal)
+            return {"status": "started", "message": f"{message} {refusal}".strip()}
         await asyncio.to_thread(_nobody_or_failed, "Failed to start WhatsApp bridge. Ensure Node.js is installed "
                                                    "and npm install was run in vaf/whatsapp_node.")
 
@@ -866,21 +872,23 @@ async def restart_whatsapp_bridge(request: Request):
     reconnect. An admin restarts the whole bridge; anybody else restarts their own account's
     process only."""
     from vaf.api.whatsapp_bridge import (
-        NOBODY_TO_RUN, SHUTDOWN_OVERRAN, restart_account, restart_bridge_result, start_refusal,
+        NOBODY_TO_RUN, START_FAILED, refused_accounts, restart_account, restart_bridge_result, start_refusal,
     )
 
     if caller_is_admin(request):
         ok, message, not_started = await asyncio.to_thread(restart_bridge_result)
         if ok:
             # `not_started`: the accounts whose previous process has not ended, so the new run
-            # skipped them; the window names them instead of a plain success.
+            # skipped them; `refused`: those whose process could not be started, `message` has the
+            # reasons. The window names them instead of a plain success.
             return {"status": "restarted",
-                    "message": message if not_started else "WhatsApp bridge restarted. Wait 20-30 s, then refresh.",
-                    "not_started": list(not_started)}
+                    "message": message or "WhatsApp bridge restarted. Wait 20-30 s, then refresh.",
+                    "not_started": list(not_started),
+                    "refused": sorted(await asyncio.to_thread(refused_accounts))}
         if message == NOBODY_TO_RUN:
             raise HTTPException(status_code=400, detail=NOBODY_TO_RUN)
-        # An overrun is the old process not ending, not the installation: say which.
-        raise HTTPException(status_code=500, detail=message if message == SHUTDOWN_OVERRAN else start_refusal() or
+        # An overrun (the old process did not end) and an account's own refusal say so themselves.
+        raise HTTPException(status_code=500, detail=message if message != START_FAILED else start_refusal() or
                             "Failed to restart bridge. Check Node.js and npm install in vaf/whatsapp_node.")
 
     account = request_account(request)
@@ -931,7 +939,7 @@ def _switch_own_whatsapp(username: str, user_scope_id: str, enabled: bool, admin
             raise HTTPException(status_code=500, detail=STOP_FAILED)
         return {"enabled": False, "running": False, "message": OWN_SWITCH_OFF}
     ok, message = start_account(username, user_scope_id)
-    _account_start_answer(ok, message, admin=admin)
+    _account_start_answer(ok, message, admin=admin, username=username)
     return {"enabled": True, "running": True, "message": message}
 
 

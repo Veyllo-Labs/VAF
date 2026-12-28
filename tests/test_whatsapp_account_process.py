@@ -216,6 +216,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(wa, "_pending_starts", {})
     monkeypatch.setattr(wa, "_terminating", 0)
     monkeypatch.setattr(wa, "COLD_START_TIMEOUT", 3.0)
+    monkeypatch.setattr(wa, "_start_refusal", "")
+    monkeypatch.setattr(wa, "_account_refusals", {})
+    w.run_user_process = wa._run_user_process
 
     def spawn(username, auth_dir):
         if w.on_spawn:
@@ -1261,7 +1264,7 @@ def test_an_admin_restart_names_the_accounts_it_could_not_start(world):
     assert (ok, message, not_started) == (True, "", [])
     res = _client(ADMIN).post("/api/whatsapp/restart")
     assert res.status_code == 200, res.text
-    assert res.json() == {"status": "restarted", "not_started": [],
+    assert res.json() == {"status": "restarted", "not_started": [], "refused": [],
                           "message": "WhatsApp bridge restarted. Wait 20-30 s, then refresh."}
     assert procs["admin"].returncode is not None
 
@@ -1750,6 +1753,104 @@ def test_an_expiry_line_of_a_survivor_changes_nothing(world, monkeypatch):
         assert world.cfg()["whatsapp_config"]["enabled"] is True
     finally:
         survivor.returncode = -9
+
+
+def _refusing(world, monkeypatch):
+    """The bridge's own `_run_user_process` over a fake Node start. Returns {name: reason}: whose
+    login cannot be copied."""
+    from vaf.core.whatsapp_auth import LoginCopyFailed
+    refused = {}
+
+    def spawn_node(node, wa_js, auth_dir):
+        name = auth_dir.parent.name
+        if name in refused:
+            raise LoginCopyFailed(refused[name])
+        world.spawned.append(FakeProc(name))
+        return world.spawned[-1]
+    monkeypatch.setattr(wa, "spawn_node_bridge", spawn_node)
+    monkeypatch.setattr(wa, "_run_user_process", world.run_user_process)
+    return refused
+
+
+@pytest.mark.parametrize("path", ["start", "restart", "start again"])
+def test_an_admins_start_where_the_only_account_is_refused_is_no_success(world, monkeypatch, path):
+    """MUTATION: `/start` answers without `start_report`; the restart ignores what it says - red."""
+    refused = _refusing(world, monkeypatch)
+    refused["alice"] = "the disk is full"
+    world.link("alice")
+    world.own_switch(ALICE_SCOPE, True)
+    client = _client(ADMIN)
+    if path == "start again":
+        client.post("/api/whatsapp/start")
+        assert wa.is_bridge_running()
+        refused["alice"] = "still full"
+    res = client.post(f"/api/whatsapp/{path.split()[0]}")
+    assert (res.status_code, res.json()["detail"]) == (500, refused["alice"])
+    refused.clear()
+    res = client.post("/api/whatsapp/start")
+    assert res.json() == {"status": "started", "message": "WhatsApp started for 1 more account(s)."}
+    assert world.live("alice")
+
+
+@pytest.mark.parametrize("path", ["start", "restart", "start again"])
+def test_an_admins_start_names_the_account_that_was_refused(world, monkeypatch, path):
+    """Alice runs, Bob's process could not be started. MUTATION: leave `refused` out of the
+    answer; report only when nobody runs - red."""
+    refused = _refusing(world, monkeypatch)
+    refused["bob"] = "the disk is full"
+    for name, scope in (("alice", ALICE_SCOPE), ("bob", BOB_SCOPE)):
+        world.link(name)
+        world.own_switch(scope, True)
+    client = _client(ADMIN)
+    if path == "start again":
+        assert client.post("/api/whatsapp/start").status_code == 200
+    res = client.post(f"/api/whatsapp/{path.split()[0]}")
+    assert res.status_code == 200 and world.live("alice") and not world.live("bob")
+    assert res.json()["message"].endswith("WhatsApp did not start for bob: the disk is full")
+    if path == "restart":
+        assert res.json()["refused"] == ["bob"] and res.json()["not_started"] == []
+        # The window shows that text, until the account runs again.
+        src = (Path(__file__).resolve().parent.parent / "web" / "components" / "connections"
+               / "WhatsAppDashboard.tsx").read_text(encoding="utf-8")
+        handler = src[src.index("const handleRestartBridge"):src.index("const handleRelink")]
+        assert "if (refusedNames.length) {\n                setRestartNotice(String(json.message));" in handler
+        assert "setRestartNoticeNames([...notStarted, ...refusedNames]);" in handler
+    # An account that is switched off is not one that did not start.
+    world.own_switch(BOB_SCOPE, False)
+    assert client.post("/api/whatsapp/start").json()["message"] == "WhatsApp bridge already running."
+
+
+def test_one_accounts_start_leaves_the_others_reason(world, monkeypatch):
+    """MUTATION: one reason for all accounts, cleared by every start - red."""
+    refused = _refusing(world, monkeypatch)
+    refused.update(alice="the disk is full", bob="no permission")
+    for name, scope in (("alice", ALICE_SCOPE), ("bob", BOB_SCOPE), ("admin", ADMIN_SCOPE)):
+        world.link(name)
+        world.own_switch(scope, True)
+    assert wa.start_account("alice", ALICE_SCOPE) == (False, wa.START_FAILED)
+    assert wa.start_account("bob", BOB_SCOPE) == (False, wa.START_FAILED)
+    res = _client(ADMIN).put("/api/whatsapp/switch", json={"enabled": True})
+    assert res.status_code == 200 and world.live("admin")
+    assert (wa.start_refusal("alice"), wa.start_refusal("bob"), wa.start_refusal("admin"), wa.start_refusal()) == (
+        "the disk is full", "no permission", "", "")
+    # An account's own start forgets its own reason, and a refusal of the whole bridge goes first.
+    refused.pop("alice")
+    assert wa.start_account("alice", ALICE_SCOPE)[0] and wa.start_refusal("alice") == ""
+    monkeypatch.setattr(wa, "_start_refusal", "no Node")
+    assert wa.start_refusal("bob") == "no Node"
+
+
+def test_an_admin_hears_why_their_own_account_did_not_start(world, monkeypatch):
+    """The switch tells an admin their own account's reason, not another's. MUTATION: the route
+    asks without the name - red."""
+    refused = _refusing(world, monkeypatch)
+    refused.update(alice="the disk is full", admin="no permission")
+    for name, scope in (("alice", ALICE_SCOPE), ("admin", ADMIN_SCOPE)):
+        world.link(name)
+        world.own_switch(scope, True)
+    assert wa.start_account("alice", ALICE_SCOPE)[0] is False
+    res = _client(ADMIN).put("/api/whatsapp/switch", json={"enabled": True})
+    assert (res.status_code, res.json()["detail"]) == (500, "no permission")
 
 
 def test_the_reconnect_restart_does_not_wait_for_the_spawn_report(world, monkeypatch):

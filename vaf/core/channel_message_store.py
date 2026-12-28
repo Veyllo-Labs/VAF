@@ -966,6 +966,18 @@ def store_exists(username: Optional[str] = None, user_scope_id: Optional[str] = 
     return _db_path(username, user_scope_id).exists()
 
 
+def _chat_ids(chat_id: str, user_scope_id: Optional[str], channel: Optional[str]) -> List[str]:
+    """Every chat_id one chat's rows can sit under (`contacts_store.whatsapp_chat_keys` for a
+    WhatsApp chat, else the id alone), each once."""
+    if channel in (None, "", "whatsapp"):
+        try:
+            from vaf.core.contacts_store import whatsapp_chat_keys
+            return [k for k in dict.fromkeys(whatsapp_chat_keys(chat_id or "", user_scope_id)) if k]
+        except Exception:
+            pass
+    return [chat_id] if chat_id else []
+
+
 def get_chat_messages(
     username: str,
     chat_id: str,
@@ -986,21 +998,10 @@ def get_chat_messages(
     passes so page two starts where page one ended instead of at the newest row again."""
     import sqlite3
     init_store(username, user_scope_id)
-    chat_ids_to_try = [chat_id or ""]
-    if channel in (None, "", "whatsapp"):
-        try:
-            from vaf.core.contacts_store import whatsapp_chat_keys
-            chat_ids_to_try = whatsapp_chat_keys(chat_id or "", user_scope_id)
-        except Exception:
-            pass
     conn = _get_conn(username, user_scope_id)
     try:
         all_rows = []
-        seen = set()
-        for cid in chat_ids_to_try:
-            if not cid or cid in seen:
-                continue
-            seen.add(cid)
+        for cid in _chat_ids(chat_id, user_scope_id, channel):
             chan_clause = " AND channel = ?" if channel else ""
             chan_param = [channel] if channel else []
             ts_clause = " AND ts <= ?" if before_ts is not None else ""
@@ -1020,8 +1021,11 @@ def get_chat_messages(
         for row in all_rows:
             mid = str(row.get("message_id") or "")
             # The store's own `_<ts>_<dir>` id is a time and no WhatsApp id: two different
-            # messages of one moment must both stay, so time and text decide instead.
-            real = mid if mid and not mid.startswith("_") else (row.get("ts"), row.get("body"))
+            # messages of one moment must both stay, so time, text and whether the person wrote
+            # it themselves decide instead. Not the sender's address: one incoming message can
+            # carry the number under one key and the LID under the other.
+            real = mid if mid and not mid.startswith("_") else (
+                row.get("ts"), row.get("body"), row.get("sender_jid") == OWNER_SENDER)
             same = (row.get("channel"), row.get("direction"), real)
             kept.setdefault(same, row)
         return sorted(kept.values(), key=lambda r: -(r.get("ts") or 0))[: min(max(limit, 1), 200)]
@@ -1064,7 +1068,9 @@ def oldest_message(
     user_scope_id: Optional[str] = None,
     channel: Optional[str] = "whatsapp",
 ) -> Optional[Dict[str, Any]]:
-    """The oldest stored message of a chat as {message_id, direction, ts}, or None.
+    """The oldest stored message of a chat as {chat_id, message_id, direction, ts}, or None;
+    a WhatsApp person's rows are looked up under every key (`_chat_ids`), and `chat_id` is the
+    one this row sits under.
 
     This is the cursor an on-demand history fetch starts from: a channel that can ask
     the network for "messages before X" (WhatsApp's per-chat history sync) needs the
@@ -1074,13 +1080,14 @@ def oldest_message(
     init_store(username, user_scope_id)
     conn = _get_conn(username, user_scope_id)
     try:
-        clauses = ["username = ?", "chat_id = ?", "message_id IS NOT NULL", "message_id NOT LIKE '\\_%' ESCAPE '\\'"]
-        params: List[Any] = [(username or "").strip() or "", chat_id or ""]
+        ids = _chat_ids(chat_id, user_scope_id, channel) or [""]
+        clauses = ["username = ?", f"chat_id IN ({','.join('?' * len(ids))})", "message_id IS NOT NULL", "message_id NOT LIKE '\\_%' ESCAPE '\\'"]
+        params: List[Any] = [(username or "").strip() or "", *ids]
         if channel:
             clauses.append("channel = ?")
             params.append(channel)
         cur = conn.execute(
-            f"SELECT message_id, direction, ts FROM channel_messages WHERE {' AND '.join(clauses)} ORDER BY ts ASC LIMIT 1",
+            f"SELECT chat_id, message_id, direction, ts FROM channel_messages WHERE {' AND '.join(clauses)} ORDER BY ts ASC LIMIT 1",
             tuple(params),
         )
         row = cur.fetchone()

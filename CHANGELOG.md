@@ -301,6 +301,7 @@ For applications built on VAF's library:
 - With several accounts, what WhatsApp tells one account about the number behind a chat's ID stays
   with that account. Only what an admin's own WhatsApp learns, and an admin's **Assign number**,
   counts for everybody.
+- **Start WhatsApp** and **Restart WhatsApp** tell an admin which account did not start, and why.
 - **`vaf tray` now opens the window of a VAF that is already running without one**, for example after
   `vaf start` or `vaf run --web`. Nothing restarts, and a reply being written goes on. If VAF has a
   window, it comes to the front. When no window can open, `vaf tray` says why and names the address

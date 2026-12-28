@@ -242,6 +242,7 @@ def test_a_too_old_node_starts_no_whatsapp_and_the_reason_is_told(tmp_path, monk
     monkeypatch.setattr(wa, "_get_users_to_run", lambda: [("s", "alice", tmp_path)])
     monkeypatch.setattr(wa, "_bridge_thread", None)
     monkeypatch.setattr(wa, "_start_refusal", "")
+    monkeypatch.setattr(wa, "_account_refusals", {})
     monkeypatch.setattr(wa, "ensure_bridge_deps", lambda *a, **k: pytest.fail("the start went on"))
     monkeypatch.setattr(wa, "anyone_to_run", lambda: True)
     assert wa.start_bridge() is False
@@ -254,7 +255,8 @@ def test_a_too_old_node_starts_no_whatsapp_and_the_reason_is_told(tmp_path, monk
         with pytest.raises(HTTPException) as told:
             routes._account_start_answer(False, wa.START_FAILED, admin=admin)
         assert told.value.detail == detail
-    assert wa._run_user_process("alice", tmp_path) is None and wa.start_refusal() == reason
+    monkeypatch.setattr(wa, "_start_refusal", "")
+    assert wa._run_user_process("alice", tmp_path) is None and wa.start_refusal("alice") == reason
 
 
 def test_the_packages_are_not_installed_with_a_too_old_node(tmp_path, monkeypatch):

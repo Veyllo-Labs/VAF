@@ -582,7 +582,9 @@ class _Orders:
             self.world.app.gate_decided("cancel", gate.question[1])
             chat = gate.question[0]
             if self.world.service.asked.get(chat, {}).get("gate_id") == gate.question[1]:
-                self.world.service.asked.pop(chat)
+                # The service says so too, after every copy of the question it has sent: one can
+                # still be on its way here from a chat that was just opened again.
+                self.world.service.decide(chat)
             await self.pilot.pause()
             assert len(self.world.answers()) == before, "answered though decided elsewhere"
 

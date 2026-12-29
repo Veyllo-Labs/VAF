@@ -23,6 +23,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- An account's own folder and a room's shared folder below `VAF_Projects` count only where they
+  really lie: a link in the place of such a folder gives access to nothing. Affected is only who
+  keeps the folder of one account or room on another disk through a link: move `VAF_Projects` or
+  the Documents folder as a whole instead, those may be links. Administrators reach their files
+  as before; for a room's shared folder the rule holds for them too.
 - The file tools open exactly the file they checked, even if something in its folder changes at
   that moment. This covers `read_file`, the librarian, the document viewer, mail attachments and
   single-file uploads over SSH and FTP.

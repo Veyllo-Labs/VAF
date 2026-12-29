@@ -194,14 +194,15 @@ def _file_target_relpath(target: str, scope: str) -> Optional[str]:
     """A host file under the caller's own project root, as its path inside the mirror.
 
     The jail is the point: only files under get_user_projects_root(scope) may
-    be rendered - the same boundary every file tool enforces. Returns None when
-    the path is outside the jail, is not a file, or the root is unknown. No
+    be rendered - the same boundary every file tool enforces (`jail_allows`).
+    Returns None when the path is outside the jail, is not a file, or the root is unknown. No
     browser work here: the target is refused before the browser is held or
     wiped, and render_page syncs the mirror only after the jar handover, which
     purges the Workspace on a change of hands."""
     from vaf.core.session import get_user_projects_root
+    from vaf.tools.filesystem import jail_allows
     root = get_user_projects_root(scope)
-    if root is None:
+    if root is None or not jail_allows(root, user_scope_id=scope):
         return None
     try:
         real_root = os.path.realpath(os.fspath(root))

@@ -112,6 +112,23 @@ def test_a_resumed_runs_own_folder_is_kept(home):
     assert shell.workspaces == [str(own), str(own)]
 
 
+def test_a_run_has_no_folder_where_the_accounts_folder_leads_elsewhere(home):
+    """MUTATION: no question about the account's folder in `execute`."""
+    elsewhere = home / "elsewhere"
+    (elsewhere / "Probe").mkdir(parents=True)
+    own = home / "Documents" / "VAF_Projects" / OWN_SCOPE[:8]
+    own.parent.mkdir(parents=True)
+    try:
+        own.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    for variables in ({}, {"workflow_project_path": str(elsewhere / "Probe")}):
+        shell, result = _run(variables)
+        assert result.project_path is None
+        assert not any(shell.workspaces)
+    assert [p.name for p in elsewhere.iterdir()] == ["Probe"]
+
+
 def test_run_temp_cannot_choose_the_folder(home):
     from vaf.tools.agent_workflow_builder import AgentWorkflowBuilderTool
     shell = _Shell()

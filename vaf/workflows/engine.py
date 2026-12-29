@@ -467,10 +467,12 @@ def remove_temp_intermediates(project_path: str, *, keep_files=(), final_output=
     if not project_path or not os.path.isdir(project_path):
         return 0
     try:
+        from vaf.tools.filesystem import jail_allows
         root = _projects_root()
         if user_scope_id:
             root = os.path.join(root, str(user_scope_id)[:8])
-        if not _strictly_inside(root, project_path):
+        if not (jail_allows(root, user_scope_id=user_scope_id, mode="write")
+                and _strictly_inside(root, project_path)):
             return 0
         base = os.path.realpath(project_path)
         entries = _scratch_entries(base)
@@ -1028,12 +1030,13 @@ class WorkflowEngine:
         # folder of the run it continues, but the variables of a model-built workflow are
         # written by the model, and the folder becomes bash's workspace and the place the
         # temporary-file cleanup walks. Anything else is replaced by a fresh folder; if no
-        # folder can be made, there is none (bash then refuses rather than run elsewhere).
+        # folder can be made, or the account may not write there, there is none (bash then refuses rather than run elsewhere).
         _workflow_project_path: Optional[str] = None
         _supplied_refused = False
         _supplied_path = outputs.pop("workflow_project_path", None)
         try:
             import re as _re
+            from vaf.tools.filesystem import jail_allows
             _docs = os.path.dirname(_projects_root())
 
             # User-scope prefix + per-chat folder, the same logic as
@@ -1056,6 +1059,9 @@ class WorkflowEngine:
                 _user_prefix = self.user_scope_id[:8]
 
             _user_root = os.path.join(_docs, "VAF_Projects", *(p for p in (_user_prefix,) if p))
+            if not jail_allows(_user_root, user_scope_id=self.user_scope_id,
+                               user_role=self.user_role, mode="write"):
+                raise PermissionError("the account's project folder is not one it may write")
             if (isinstance(_supplied_path, str) and _supplied_path.strip()
                     and _strictly_inside(_user_root, _supplied_path)):
                 _workflow_project_path = str(Path(os.path.expanduser(_supplied_path)).resolve())

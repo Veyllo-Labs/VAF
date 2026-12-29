@@ -65,11 +65,11 @@ def test_every_messenger_sender_declares_the_write_jail(cls):
 # ── Through run(): a tenant cannot send files outside their own tree ─────────
 
 def _telegram_seams(monkeypatch, calls):
-    # Captured BEFORE vaf.core.session is faked below: compute_user_jail imports
-    # get_user_projects_root from there, and swallowing it would fail the jail
-    # CLOSED - the deny test would pass for the wrong reason. The real helper
-    # reads the patched Platform.documents_dir at call time.
-    from vaf.core.session import get_user_projects_root
+    # Captured BEFORE vaf.core.session is faked below: the file jail imports
+    # both from there, and swallowing one would fail the jail CLOSED - the deny
+    # test would pass for the wrong reason. The real helpers read the patched
+    # Platform.documents_dir at call time.
+    from vaf.core.session import folder_where_it_lies, get_user_projects_root
 
     def fake_direct(chat_id, text, *, voice_lang=None, file_path=None):
         calls["chat_id"] = chat_id
@@ -103,7 +103,8 @@ def _telegram_seams(monkeypatch, calls):
 
     _install_fake_module(monkeypatch, "vaf.core.session",
                          SessionManager=FakeSessionManager, Session=FakeSession,
-                         get_user_projects_root=get_user_projects_root)
+                         get_user_projects_root=get_user_projects_root,
+                         folder_where_it_lies=folder_where_it_lies)
     _install_fake_module(monkeypatch, "vaf.core.user_notifications",
                          append_notification=lambda *args, **kwargs: None)
 

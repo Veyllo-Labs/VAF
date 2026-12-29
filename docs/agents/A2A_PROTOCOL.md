@@ -662,7 +662,8 @@ version must recognise carries a tag of that shape.
 A room on its host machine has a shared folder for files, next to the chat workspaces
 of the account that owns it: `Documents/VAF_Projects/<uid8>/<room_id>/`. The host's
 briefing names it, the host agent's room turns name it, and the host's browser opens
-it from the room header - it is where a file goes when the room should see it.
+it from the room header - it is where a file goes when the room should see it. It counts
+only where it really lies: with a link in its place the room has no shared folder.
 
 It is NOT part of the protocol. No frame refers to it, a remote peer never sees it,
 and nothing syncs it: a peer on another machine shares files the way it shares

@@ -2426,16 +2426,20 @@ class Room:
         this folder and nothing else (`Agent._room_file_scope`).
 
         Returns None when the room has no owner tenant to anchor the path under
-        (a manifest without an owner is a legacy shape the loader tolerates).
+        (a manifest without an owner is a legacy shape the loader tolerates), and when the
+        folder is not where its name says (`vaf.core.session.folder_where_it_lies`): what a
+        link leads to is not the room's, for nobody who asks.
         """
         owner = owner_tenant(self.manifest.get("owner_scope"))
         if not owner:
             return None
-        from vaf.core.session import get_user_projects_root
+        from vaf.core.session import folder_where_it_lies, get_user_projects_root
         root = get_user_projects_root(owner)
         if root is None:
             return None
         path = root / self.room_id
+        if folder_where_it_lies(path) is None:
+            return None
         if create and not path.is_dir():
             path.mkdir(parents=True, exist_ok=True)
             topic = str(self.manifest.get("topic") or "").strip()

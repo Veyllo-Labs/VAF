@@ -394,10 +394,15 @@ def _librarian_jail_ok(abs_path) -> bool:
 def _jail_info_allows(info, abs_path) -> bool:
     """The jail's decision for one path, given what compute_user_jail answered. Shared by the
     jail of a running tool (`_librarian_jail_ok`) and the question asked from outside one
-    (`jail_allows`), so the two cannot drift. Fail-closed."""
+    (`jail_allows`), so the two cannot drift. An allowed or shared root counts only where it
+    really lies (`vaf.core.session.folder_where_it_lies`). Fail-closed."""
     try:
         import re as _re_j
         from vaf.core.platform import Platform
+        from vaf.core.session import folder_where_it_lies
+        def _inside(root) -> bool:
+            real = folder_where_it_lies(root)
+            return real is not None and (target == real or target.is_relative_to(real))
         target = Path(abs_path).resolve()
         if info.get("is_admin"):
             return True  # local admin / machine owner: full access (still bounded by VAF/BLOCKED checks)
@@ -419,15 +424,12 @@ def _jail_info_allows(info, abs_path) -> bool:
                 # agree today and no test can tell them apart. It is written the tight
                 # way regardless, because the day something else is added to
                 # `allowed_roots` is the day the loose form stops being equivalent.
-                if not any(target == Path(r).resolve()
-                           or target.is_relative_to(Path(r).resolve())
-                           for r in (info.get("shared_roots") or [])):
+                if not any(_inside(r) for r in (info.get("shared_roots") or [])):
                     return False
         # Positive allow-list: a remote (non-admin) user may only read inside their own allowed roots.
         for r in (info.get("allowed_roots") or []):
             try:
-                rp = Path(r).resolve()
-                if target == rp or target.is_relative_to(rp):
+                if _inside(r):
                     return True
             except Exception:
                 continue

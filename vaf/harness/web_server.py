@@ -4069,14 +4069,11 @@ async def get_session_workspace(
         # Orphan drill-in (central explorer): the session JSON is gone but the workspace folder may still
         # exist under the caller's OWN uid8 root. Strictly scoped to the requester's own VAF_Projects/<uid8>.
         try:
-            from vaf.api.config_routes import get_current_user_or_local_admin
-            from vaf.core.session import get_user_projects_root
             import re as _re_orph
-            _scope = str((get_current_user_or_local_admin(request) or {}).get("user_scope_id") or "")
-            _uroot = get_user_projects_root(_scope)
             _sid = _re_orph.sub(r'[^a-zA-Z0-9_-]', '', str(sessionId))[:32]
-            if _uroot and _sid and (_uroot / _sid).is_dir():
-                root = str(_uroot / _sid)
+            _own = _own_workspace_path(request, _sid)[1] if _sid else None
+            if _own and _own.is_dir():
+                root = str(_own)
         except Exception:
             root = ""
     if not root:
@@ -4364,17 +4361,31 @@ async def speaker_recognition_feedback(request: Request):
             "owner_claim": owner_claim}
 
 
+def _own_workspace_path(request: Request, name: str = "") -> tuple:
+    """``(scope, path)``: the caller's own workspace root, or the folder ``name`` in it. The path
+    is None without a scope and where the caller's own file tools may not go (`vaf.jail_allows`),
+    so the root counts only where it really lies."""
+    from vaf import jail_allows
+    from vaf.api.config_routes import get_current_user_or_local_admin
+    from vaf.core.session import get_user_projects_root
+    user = get_current_user_or_local_admin(request) or {}
+    scope = str(user.get("user_scope_id") or "")
+    root = get_user_projects_root(scope)
+    path = root / name if root else None
+    if path is not None and not jail_allows(path, user_scope_id=scope, user_role=user.get("role"),
+                                            mode="write"):
+        path = None
+    return scope, path
+
+
 @router.get("/api/workspaces")
 async def list_my_workspaces(request: Request):
     """List ALL of the requesting user's chat workspaces (live + orphaned) for the central Data Explorer."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
     from vaf.core.config import get_local_admin_scope_id
-    from vaf.core.session import get_user_projects_root, read_workspace_label, resolve_workspace_display_name
+    from vaf.core.session import read_workspace_label, resolve_workspace_display_name
     from datetime import datetime as _dt
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or "")
+    scope, root = _own_workspace_path(request)
     is_admin = scope == str(get_local_admin_scope_id())
-    root = get_user_projects_root(scope)
     if not root or not root.is_dir():
         return {"workspaces": [], "isAdmin": is_admin}
     try:
@@ -4559,14 +4570,10 @@ async def search_my_workspaces(request: Request, q: str = ""):
     contents (workspace display names are filtered client-side, which already has
     them). Scoped to the caller's own VAF_Projects/<uid[:8]>/ root exactly like
     /api/workspaces; the query is the only client input - never a path."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    from vaf.core.session import get_user_projects_root
     q = str(q or "").strip()
     if len(q) < 2:
         return {"results": {}, "query": q}
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or "")
-    root = get_user_projects_root(scope)
+    root = _own_workspace_path(request)[1]
     if not root or not root.is_dir():
         return {"results": {}, "query": q}
 
@@ -4605,12 +4612,9 @@ class WorkspaceLabelRequest(BaseModel):
 @router.post("/api/workspaces/rename")
 async def rename_my_workspace(req: WorkspaceLabelRequest, request: Request):
     """Set a workspace's DISPLAY label (rename = display label only; the on-disk folder stays == session_id)."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    from vaf.core.session import get_user_projects_root, write_workspace_label
+    from vaf.core.session import write_workspace_label
     import re as _re_wl
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or "")
-    root = get_user_projects_root(scope)
+    root = _own_workspace_path(request)[1]
     if not root:
         raise HTTPException(status_code=404, detail="No workspace store for this user")
     sid = _re_wl.sub(r'[^a-zA-Z0-9_-]', '', str(req.sessionId))[:32]
@@ -4629,12 +4633,8 @@ class WorkspaceFolderDeleteRequest(BaseModel):
 @router.post("/api/workspaces/delete")
 async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Request):
     """Delete a WHOLE workspace folder (orphans + manual cleanup). Boundary-guarded to the caller's own root."""
-    from vaf.api.config_routes import get_current_user_or_local_admin
-    from vaf.core.session import get_user_projects_root
     import re as _re_wd, shutil as _sh
-    user = get_current_user_or_local_admin(request) or {}
-    scope = str(user.get("user_scope_id") or "")
-    root = get_user_projects_root(scope)
+    root = _own_workspace_path(request)[1]
     if not root:
         raise HTTPException(status_code=404, detail="No workspace store for this user")
     sid = _re_wd.sub(r'[^a-zA-Z0-9_-]', '', str(req.sessionId))[:32]

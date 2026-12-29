@@ -2692,6 +2692,41 @@ def get_user_projects_root(user_scope_id: Optional[str]) -> Optional[Path]:
     return Platform.documents_dir() / "VAF_Projects" / uid[:8]
 
 
+def folder_where_it_lies(folder) -> Optional[Path]:
+    """The real path of a folder an account may use, or None when the folder is not where its
+    name says: a folder below ``VAF_Projects`` counts only where it really lies, so a link at
+    any level below it (an account's folder, a chat's, a room's) is no folder of that account.
+    Whoever works in those folders can replace them, and what a link there leads to was never
+    given to them.
+
+    The one rule for every such folder: the file jail asks it for each allowed root
+    (`vaf.tools.filesystem._jail_info_allows`, so everything that asks `jail_allows` or runs in
+    `user_jail` has it), a room for its shared folder, `get_user_downloads_dir` for its own.
+
+    ``VAF_Projects`` itself, and a Documents or home folder above it, may be reached through a
+    link: they are the person's own. A folder named outside it (a skill's folder) is taken as it
+    resolves. A folder that does not exist yet has an answer too. None as well when the path
+    cannot be resolved.
+
+    NAMED BOUNDARY: "below" is decided by the name, as `Platform.documents_dir` or its real path
+    spells it. Every folder VAF hands to the jail is built from the first."""
+    import os
+    from vaf.core.platform import Platform
+    try:
+        named = Path(os.path.abspath(folder))
+        real = named.resolve()
+        if real == named:                          # no link on the way, the usual case
+            return real
+        projects = Platform.documents_dir() / "VAF_Projects"
+        real_projects = projects.resolve()
+    except (OSError, RuntimeError, ValueError):    # RuntimeError: a link loop, before Python 3.13
+        return None
+    for base in (Path(os.path.abspath(projects)), real_projects):
+        if named.is_relative_to(base):
+            return real if real == real_projects / named.relative_to(base) else None
+    return real
+
+
 def get_user_downloads_dir(user_scope_id: Optional[str]) -> Optional[Path]:
     """The account's own download folder, VAF_Projects/<uid8>/Downloads, created if missing.
     None without a scope. The one decision for every lane that delivers a download into it
@@ -2705,9 +2740,9 @@ def get_user_downloads_dir(user_scope_id: Optional[str]) -> Optional[Path]:
     account's root, to VAF_Projects itself or to the owner's chat folders beside them stays
     inside every enclosing folder and still writes into someone else's files. So the folder
     must resolve to exactly the folder named, as seen from the resolved VAF_Projects: a link
-    at either step changes the resolved path, wherever it points. The one link that
-    resolves to its own name is a loop, and `mkdir` refuses it like a plain file of that
-    name.
+    at either step changes the resolved path, wherever it points (`folder_where_it_lies`).
+    The one link that resolves to its own name is a loop, and `mkdir` refuses it like a plain
+    file of that name.
 
     Returns that REAL path (VAF_Projects resolved, the two names as they are), which is what a
     writer passes to `open_for_write(..., expect_folder=)`: a check made here is old by the
@@ -2718,13 +2753,8 @@ def get_user_downloads_dir(user_scope_id: Optional[str]) -> Optional[Path]:
     root = get_user_projects_root(user_scope_id)
     if root is None:
         return None
-    dest = root / "Downloads"
-    real = root.parent.resolve() / root.name / "Downloads"
-    try:
-        exact = dest.resolve() == real
-    except (OSError, RuntimeError):  # a link loop, before Python 3.13
-        exact = False
-    if not exact:
+    real = folder_where_it_lies(root / "Downloads")
+    if real is None:
         raise PathEscape("the Downloads folder or its account folder is a link")
     try:
         real.mkdir(parents=True, exist_ok=True)

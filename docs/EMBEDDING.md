@@ -4888,7 +4888,8 @@ Stable public surface (safe to build on):
   same boundary asked from outside a tool run, for a route or a UI that serves or stores
   a file on an account's behalf. It answers exactly what `user_jail` enforces for that
   identity and mode, fail-closed, on the RESOLVED path, so a link is judged by its
-  target; it neither reads nor changes the jail of the run it is called from. It is only
+  target; an account's or a room's folder itself counts only where it really lies, so a link
+  in its place allows nothing. It neither reads nor changes the jail of the run it is called from. It is only
   the per-account half: it does not screen system folders or VAF's own data directory,
   and it does not refuse a scope-less caller (see the multi-tenant section). For VAF's own
   data ask `vaf.is_vaf_state` (with `mode="read"` before serving), and before storing also

@@ -619,7 +619,8 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
     text of codes without a locale tag and the locale-dependent built-in formats; None
     means en. A locale outside that list, and a tag in a code naming one, fall back to it
     (or to en) with an ``unknown_locale`` warning. ``queue_key`` is the person the load
-    waits for in the ``workbook`` queue.
+    waits for in the ``workbook`` queue. ``path`` may be an open binary file instead:
+    seekable, read from its start, left open.
 
     ``calculate``: ``"off"`` (the default) shows what the file holds, a formula without a
     saved value empty. ``"on"``: when the window holds such a formula, LibreOffice
@@ -1638,6 +1639,7 @@ def workbook_text(path, *, sheet=None, first_row: int = 1, last_row: Optional[in
     """The workbook at ``path`` as text for a model: framed as data, every cell as Excel
     shows it with its formula and the ISO value of a date, at most ``max_chars`` long (clamped
     to 2,000..200,000), with a line naming the rows left out and how to ask for them.
+    ``path`` may be an open binary file, as for `read_workbook`.
 
     With no ``sheet``, ``first_row`` 1 and no ``last_row`` it is the overview: every visible
     worksheet (at most 20) from its first row, sharing the budget so small sheets come out

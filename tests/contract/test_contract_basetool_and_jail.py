@@ -373,6 +373,64 @@ def test_the_entries_of_walk_allowed(tmp_path):
     assert [f.path for f in files] == [entry.path]
 
 
+class _ReadWorkbook(vaf.BaseTool):
+    """The example of docs/EMBEDDING.md, "A tool that reads one file"."""
+    name = "read_workbook_file"
+    description = "Shows an Excel workbook."
+    identity_kwargs = ("user_scope_id", "user_role")
+    file_access = "read"
+    parameters = {"type": "object", "properties": {"path": {"type": "string"}},
+                  "required": ["path"]}
+
+    def run(self, path, **who):
+        try:
+            entry = vaf.walk_allowed(path).start()
+            if not entry.is_file:
+                return "Error: there is no such file."
+            with entry.open() as fh:
+                return vaf.workbook_text(fh, queue_key=who.get("user_scope_id"))
+        except (vaf.PathEscape, OSError, vaf.OfficeFileUnreadable) as e:
+            return f"Error: {vaf.describe_error(e)}"
+
+
+def test_a_judged_entry_goes_into_a_document_reader(_scratch_documents, monkeypatch):
+    """One file for a caller, judged once and read as the file that was judged: the readers
+    accept what `entry.open()` gives."""
+    openpyxl = pytest.importorskip("openpyxl")
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    projects = _scratch_documents / "VAF_Projects"
+    for name in ("deadbeef", "ffff0000"):
+        (projects / name).mkdir(parents=True)
+        book = openpyxl.Workbook()
+        book.active["A1"] = f"text of {name}"
+        book.save(projects / name / "book.xlsx")
+    caller = vaf.ToolCaller({"read_workbook_file": _ReadWorkbook()},
+                            user_scope_id=SYNTHETIC_SCOPE, user_role="user")
+
+    def read(path):
+        return caller.execute("read_workbook_file", {"path": str(path)})
+
+    assert "text of deadbeef" in read(projects / "deadbeef" / "book.xlsx")
+    assert read(projects / "ffff0000" / "book.xlsx").startswith("Error: Access denied")
+    assert read(projects / "deadbeef" / "none.xlsx") == "Error: there is no such file."
+
+
+def test_an_open_file_is_a_source_like_a_path(tmp_path, monkeypatch):
+    """Read from its start whatever its position, and left open for whoever opened it."""
+    openpyxl = pytest.importorskip("openpyxl")
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    book = openpyxl.Workbook()
+    book.active["A1"] = "a cell"
+    path = tmp_path / "book.xlsx"
+    book.save(path)
+    with open(path, "rb") as fh:
+        fh.seek(9)
+        assert vaf.workbook_text(fh) == vaf.workbook_text(path)
+        assert vaf.read_workbook(fh).to_dict() == vaf.read_workbook(path).to_dict()
+        assert vaf.open_workbook(fh).active["A1"].value == "a cell"
+        assert not fh.closed
+
+
 # -- 7. is_vaf_state -----------------------------------------------------------
 
 

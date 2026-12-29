@@ -262,7 +262,14 @@ def _file_too_large(max_bytes: int) -> OfficeFileUnreadable:
         f"too large to open here (over {max_bytes // (1024 * 1024)} MB)", "too_large")
 
 
+def _is_open_file(source) -> bool:
+    """Whether a caller handed over an open binary file rather than a path."""
+    return hasattr(source, "read")
+
+
 def _package_bytes(path, max_bytes: int) -> io.BytesIO:
+    if _is_open_file(path):
+        return io.BytesIO(_PackageFile(path, max_bytes).data())
     # Read once, up to one byte past the bound: a size asked before the read could change
     # before it. An OSError (missing, no permission) is the caller's to answer, through
     # describe_error, which keeps only its reason.
@@ -290,20 +297,31 @@ class _PackageFile:
     since the file can grow). Each call reads from the start of the same handle, so a second
     read (the streamed fallback) reads the same file. Use it in a ``with`` block: the handle
     is closed on every way out. A ``PathEscape`` carries the path, so it becomes an
-    `OfficeFileUnreadable` that names none."""
+    `OfficeFileUnreadable` that names none.
+
+    An open binary file instead of a path is used as it is: whoever opened it decided which
+    file it is, so nothing is opened by name again. It must be seekable, is read from its start
+    whatever its position, is held to ``max_bytes`` the same way and stays open, since closing
+    it is up to whoever opened it."""
 
     def __init__(self, path, max_bytes: int):
         import os
+        self.max_bytes = max_bytes
+        # The bytes' SHA-256 and their count, once `revision` has read them.
+        self._revision: Optional[str] = None
+        self.size = 0
+        self._given = _is_open_file(path)
+        if self._given:
+            self._fh = path
+            if path.seek(0, os.SEEK_END) > max_bytes:
+                raise _file_too_large(max_bytes)
+            return
         from vaf.core.path_jail import PathEscape, open_for_read
         raw = os.path.abspath(os.fspath(path))
         try:
             self._fh = open_for_read(raw, expect_folder=os.path.realpath(os.path.dirname(raw)))
         except PathEscape:
             raise OfficeFileUnreadable(_NOT_A_REGULAR_FILE, "invalid") from None
-        self.max_bytes = max_bytes
-        # The bytes' SHA-256 and their count, once `revision` has read them.
-        self._revision: Optional[str] = None
-        self.size = 0
         try:
             if os.fstat(self._fh.fileno()).st_size > max_bytes:
                 raise _file_too_large(max_bytes)
@@ -311,11 +329,15 @@ class _PackageFile:
             self._fh.close()
             raise
 
-    def __call__(self) -> bytes:
+    def data(self) -> bytes:
         self._fh.seek(0)
         data = read_at_most(self._fh, self.max_bytes)
         if len(data) > self.max_bytes:
             raise _file_too_large(self.max_bytes)
+        return data
+
+    def __call__(self) -> bytes:
+        data = self.data()
         _refuse_ole2(data)
         return data
 
@@ -333,7 +355,8 @@ class _PackageFile:
         return self._revision
 
     def close(self) -> None:
-        self._fh.close()
+        if not self._given:
+            self._fh.close()
 
     def __enter__(self) -> "_PackageFile":
         return self
@@ -365,7 +388,8 @@ def _sheet_meta(workbook) -> dict:
 
 
 def _package_reader(path, max_bytes: int) -> _PackageFile:
-    """The workbook at ``path`` opened now and read inside the lease (`_PackageFile`)."""
+    """The workbook at ``path``, or the open file, held now and read inside the lease
+    (`_PackageFile`)."""
     return _PackageFile(path, max_bytes)
 
 
@@ -378,14 +402,16 @@ def _open(path, max_bytes: int, label: str, opener, not_found):
 
 
 def open_word(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES):
-    """The python-docx ``Document`` of the file at ``path``, opened from its bytes."""
+    """The python-docx ``Document`` of the file at ``path``, opened from its bytes. ``path``
+    may be an open binary file: read from its start and left open."""
     from docx import Document
     from docx.opc.exceptions import PackageNotFoundError
     return _open(path, max_bytes, "Word", Document, PackageNotFoundError)
 
 
 def open_powerpoint(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES):
-    """The python-pptx ``Presentation`` of the file at ``path``, opened from its bytes."""
+    """The python-pptx ``Presentation`` of the file at ``path``, opened from its bytes.
+    ``path`` may be an open binary file: read from its start and left open."""
     from pptx import Presentation
     from pptx.exc import PackageNotFoundError
     return _open(path, max_bytes, "PowerPoint", Presentation, PackageNotFoundError)
@@ -1052,7 +1078,8 @@ def open_workbook(path, *, mode: str = "read", max_bytes: int = OFFICE_OPEN_MAX_
     full openpyxl ``Workbook``, formulas and styles, external links dropped) or ``"edit"``
     (full, ready to save back, macros kept). For ``read`` and ``edit`` the worker loads the
     file under its memory and time limit first, and only then is the same load made here.
-    ``queue_key`` is the person the load waits for in the ``workbook`` queue.
+    ``queue_key`` is the person the load waits for in the ``workbook`` queue. ``path`` may be
+    an open binary file instead: seekable, read from its start, left open.
 
     Raises ValueError for another mode and ImportError naming ``vaf[docs]`` without openpyxl,
     both before the file is touched; OfficeFileUnreadable for a file over a cap, over the

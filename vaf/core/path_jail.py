@@ -1175,6 +1175,9 @@ def open_for_read(path, *, expect_folder=None):
         raise
 
 
+_ENTRY_CHANGED = "the file or its folder changed while it was being opened"
+
+
 class JudgedEntry:
     """One entry of a `JudgedWalk`: judged, and reached by what was judged.
 
@@ -1192,13 +1195,26 @@ class JudgedEntry:
         self.is_link, self.is_dir, self.is_file, self._stat = is_link, is_dir, is_file, stat
 
     def open(self):
-        """The file to read, binary (`open_for_read`): `PathEscape` or ``OSError`` otherwise."""
-        return open_for_read(self.real, expect_folder=os.path.dirname(self.real))
+        """The file to read, binary (`open_for_read`): `PathEscape` or ``OSError`` otherwise.
+        Either can be shown to whoever asked for the file: `open_for_read` says which folder it
+        found in the judged one's place, and that may be somebody else's, so its `PathEscape`
+        gets words without a path here, and an ``OSError`` names `path` as it was spelled."""
+        try:
+            return open_for_read(self.real, expect_folder=os.path.dirname(self.real))
+        except PathEscape as e:
+            raise type(e)(_ENTRY_CHANGED if self.is_file
+                          else f"{self.path} is not a file") from None
+        except OSError as e:
+            e.filename = self.path
+            raise
 
     def stat(self) -> os.stat_result:
         """What `real` is, never through a link."""
         if self._stat is None:
-            self._stat = _stat_judged(self.real)
+            try:
+                self._stat = _stat_judged(self.real)
+            except PathEscape as e:
+                raise type(e)(_ENTRY_CHANGED) from None
         return self._stat
 
     def add_to_tar(self, tar, arcname: str) -> int:
@@ -1317,7 +1333,7 @@ class JudgedWalk:
                 return real, os.fstat(fd)
             finally:
                 os.close(fd)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):     # or below something that is a file
             return real, None
 
     def _is_clear(self, real: str) -> bool:
@@ -1344,6 +1360,8 @@ class JudgedWalk:
             raise PathEscape(refusal)
         try:
             real, st = self._follow(path)
+        except PermissionError as e:
+            raise PathEscape(f"{path} cannot be read: no permission to open its folder") from e
         except (OSError, ValueError) as e:
             raise PathEscape(f"{path} cannot be resolved") from e
         refusal = self._judge_target(real) if real != path else ""

@@ -2170,6 +2170,7 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
     """``operations`` applied to the workbook at ``path`` (None: a new workbook with one
     sheet, ``Sheet1``), saved once, all or nothing, in the workbook worker; the result's
     ``data`` is the saved workbook, which the caller writes (this function writes no file).
+    ``path`` may be an open binary file instead: seekable, read from its start, left open.
 
     ``readback_chars`` (0 for none, otherwise clamped to 2,000..200,000) bounds the
     readback: the `workbook_text` rendering, in en, of the rows the last row-touching

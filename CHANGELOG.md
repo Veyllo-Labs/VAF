@@ -11,6 +11,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Added
+
+- For applications built on VAF: the workbook functions and `vaf.extract_pdf_markdown` also take a
+  file that is already open, for example one from `vaf.walk_allowed` (`docs/EMBEDDING.md`).
+
 ### Fixed
 
 - PowerPoint files can be read again: `read_file` and the librarian show the text of a `.pptx`

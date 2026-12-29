@@ -55,7 +55,9 @@ namespace); only a process boundary bounds the classes nobody has found yet.
 | openpyxl's load, the model, the cached-value pass, the streamed rows | only the final `read` / `edit` load, see below | yes |
 | deadline, watchdog, kill, refusal mapping | yes | |
 
-**The file is opened before the wait and read inside the lease.** A request opens the file
+**The file is opened before the wait and read inside the lease.** Handed an open binary file
+instead of a path, every function uses that file as it is: read from its start, held to
+`max_bytes` and left open, never opened by name again. For a path, a request opens the file
 first, takes its admission, and reads the bytes from that handle only once it holds it
 (`office_package._PackageFile`, which the pool calls inside the lease), for every way in:
 `read_workbook`, `workbook_text`, `open_workbook` in every mode and `edit_workbook`. Read

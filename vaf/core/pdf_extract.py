@@ -47,6 +47,7 @@ feature (vision-model figure descriptions / page-image OCR).
 """
 from __future__ import annotations
 
+import contextlib
 import re
 import statistics
 from collections import Counter
@@ -74,6 +75,18 @@ OCR_UNAVAILABLE_PREFIX = "OCR unavailable: "
 # protection, NOT an extraction limit - the cap and what it cut are named in the
 # output instead of a bare "(truncated)".
 _PDF_RESULT_CHAR_CAP = 15000
+
+
+@contextlib.contextmanager
+def _pdf_file(source):
+    """The PDF as an open binary file: a given one from its start, which stays open (closing it
+    is up to whoever opened it), or the file at a path, closed afterwards."""
+    if hasattr(source, "read"):
+        source.seek(0)
+        yield source
+        return
+    with open(source, "rb") as fh:
+        yield fh
 
 
 def _content_chars(markdown: str) -> int:
@@ -152,7 +165,8 @@ def _extract_pdfplumber(
 
     out: List[str] = []
     start = max(0, first_page - 1)
-    with pdfplumber.open(str(file_path)) as pdf:
+    # pdfplumber opens a path itself, and leaves a file it was handed open.
+    with pdfplumber.open(file_path if hasattr(file_path, "read") else str(file_path)) as pdf:
         total_pages = len(pdf.pages)
         stop = None if max_pages is None else start + max_pages
         pages = pdf.pages[start:stop]
@@ -243,7 +257,7 @@ def _extract_pypdf2(
 
     out: List[str] = []
     start = max(0, first_page - 1)
-    with open(file_path, "rb") as f:
+    with _pdf_file(file_path) as f:
         reader = PyPDF2.PdfReader(f)
         total_pages = len(reader.pages)
         end = total_pages if max_pages is None else min(total_pages, start + max_pages)
@@ -345,7 +359,7 @@ def _page_images(
 
     import PyPDF2
 
-    with open(file_path, "rb") as f:
+    with _pdf_file(file_path) as f:
         reader = PyPDF2.PdfReader(f)
         total = len(reader.pages)
         last_page = min(last_page, total)
@@ -369,7 +383,7 @@ def _page_images(
                 # Render fallback (also the path when PyPDF2 cannot decode the stream).
                 if pdfium_doc is None:
                     import pypdfium2 as pdfium
-                    pdfium_doc = pdfium.PdfDocument(str(file_path))
+                    pdfium_doc = pdfium.PdfDocument(f)      # shared in turn with PyPDF2
                 page = pdfium_doc[i]
                 try:
                     bitmap = page.render(scale=200 / 72)  # ~200 dpi
@@ -519,7 +533,8 @@ def extract_pdf_markdown(
     cancel: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """
-    Extract a PDF as Markdown (headings + tables).
+    Extract a PDF as Markdown (headings + tables). `file_path` is a path or an open
+    binary file: seekable, read from its start, left open.
 
     `max_pages=None` reads ALL pages (every in-repo caller passes an explicit
     budget; the library default is the whole document). `first_page` is 1-based
@@ -541,7 +556,8 @@ def extract_pdf_markdown(
     Raises ImportError (with the `vaf[pdf]` remedy named) only when BOTH
     extraction engines are missing.
     """
-    file_path = Path(file_path)
+    if not hasattr(file_path, "read"):
+        file_path = Path(file_path)
     first_page = max(1, int(first_page or 1))
     if cancel is None:
         try:

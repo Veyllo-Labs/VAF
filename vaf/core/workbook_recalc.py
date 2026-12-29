@@ -2441,7 +2441,8 @@ def recalculate_workbook(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
     """The workbook at ``path`` with a value for every formula that has none, computed by
     LibreOffice in the workbook worker (one request of the ``workbook`` queue, as an edit),
     written into the file's own bytes; a value the file holds is never overwritten. It writes
-    no file: the caller writes ``data``.
+    no file: the caller writes ``data``. ``path`` may be an open binary file instead:
+    seekable, read from its start, left open.
 
     The calculator is the setting ``workbook_recalc`` (``auto``: LibreOffice in a throwaway
     container of the document service's image, else a LibreOffice installed here;

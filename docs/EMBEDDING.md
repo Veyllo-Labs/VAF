@@ -2480,6 +2480,35 @@ Hard limits you must respect (they are architecture, not fine print):
   own: a file name is somebody's text, and a program may read it as an option. And do not pass
   on a configuration file that can name other files. The reference is in the list of public
   names below.
+
+  **A tool that reads one file** asks the same question about it with `start()`, and VAF's
+  document readers take the file the entry opens, so there is no way back to the path:
+
+  ```python
+  class ReadWorkbook(vaf.BaseTool):
+      name = "read_workbook_file"
+      description = "Shows an Excel workbook."
+      identity_kwargs = ("user_scope_id", "user_role")
+      file_access = "read"
+      parameters = {"type": "object", "properties": {"path": {"type": "string"}},
+                    "required": ["path"]}
+
+      def run(self, path, **who):
+          try:
+              entry = vaf.walk_allowed(path).start()  # judged here, once
+              if not entry.is_file:
+                  return "Error: there is no such file."
+              with entry.open() as fh:                # the file that was judged
+                  return vaf.workbook_text(fh, queue_key=who.get("user_scope_id"))
+          except (vaf.PathEscape, OSError, vaf.OfficeFileUnreadable) as e:
+              return f"Error: {vaf.describe_error(e)}"
+  ```
+
+  `vaf.read_workbook`, `vaf.workbook_text`, `vaf.open_workbook`, `vaf.edit_workbook`,
+  `vaf.recalculate_workbook` and `vaf.extract_pdf_markdown` accept an open binary file wherever
+  they accept a path. It must be seekable, is read from its start whatever its position, and
+  stays open: you opened it, you close it. The limits (`max_bytes`, the package caps) hold the
+  same way.
 - **A surface of your own that serves or stores a file for an account asks the same
   boundary.** A download link, a preview or an editor's save button reaches whatever
   files you let it, unless it asks the rule the account's tools obey. First, while the path is
@@ -4846,9 +4875,10 @@ Stable public surface (safe to build on):
   entry like any other, and a link to nothing or without an end is left out. Taking entries out
   of `dirs` steers the walk; `skip(name)` leaves a
   folder out and `wanted(name)` everything else, before anything is asked about them and
-  uncounted. A file as `root` yields that one file. `vaf.PathEscape` with the refusal when
+  uncounted. A file as `root` yields that one file. `start()` judges `root` alone and returns
+  its entry, neither a file nor a folder when there is nothing. `vaf.PathEscape` with the refusal when
   `root` itself may not be read, and from `open()` when the entry is no longer the file that
-  was judged. `stats=True` keeps every entry's stat from the listing, `onerror(exc)` gets the
+  was judged, in words that name no other place. `stats=True` keeps every entry's stat from the listing, `onerror(exc)` gets the
   `OSError` of a folder that cannot be listed. On Windows a folder is listed by its path after
   that path was compared again, so a swap between those two calls is not seen. What the
   protected names are may grow.
@@ -5126,7 +5156,8 @@ Stable public surface (safe to build on):
   empty = nothing, exemptions framework-side, raising = refusal, and the
   `VAF_ALLOWED_TOOLS` child-process transport).
 - `vaf.extract_pdf_markdown(path, max_pages=None, ocr_fallback=True, *,
-  first_page=1, cancel=None)` - PDF to Markdown with honest coverage facts.
+  first_page=1, cancel=None)` - PDF to Markdown with honest coverage facts, from a path or
+  an open binary file (read from its start, left open).
   The result dict is the contract: `markdown`, `total_pages`, `pages_read`,
   `first_page`, `truncated`, `used_ocr`, `method` (one of `pdfplumber`,
   `pypdf2`, `ocr`), `ocr_unavailable_reason`
@@ -5145,6 +5176,8 @@ Stable public surface (safe to build on):
   `vaf.open_workbook(path, *, mode="read", max_bytes=, max_unpacked_bytes=, max_cells=,
   queue_key=None)` / `vaf.WorkbookStream` / `vaf.ReaderUnavailable` /
   `vaf.OfficeFileUnreadable` - a workbook through the package caps, in a worker process.
+  `path` is a path or, here and in the three functions below, an open binary file (seekable,
+  read from its start, left open).
   Also promised: every load isolated by default, `queue_key` as the person in the `workbook`
   queue, `vaf.QueueBusy` at capacity, the `WorkbookStream` subset named in "Reading and
   editing a workbook", the three worker refusals with reason `too_large`, and the four

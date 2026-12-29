@@ -1846,7 +1846,7 @@ Remove duplicates and ensure smooth flow.
                     content.append(f"**Slides:** {len(prs.slides)}\n")
                     
                     # Read first 20 slides
-                    for i, slide in enumerate(prs.slides[:20], 1):
+                    for i, slide in enumerate(list(prs.slides)[:20], 1):
                         content.append(f"\n--- Slide {i} ---")
                         
                         # Extract text from shapes

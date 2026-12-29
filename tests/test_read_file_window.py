@@ -146,3 +146,19 @@ def test_no_branch_can_exceed_the_budget(tool, tmp_path):
     r = tool.run(path=p, start_line=1, end_line=2000)
     assert len(r) <= BUDGET + 200
     assert "capped at" in r
+
+
+def test_a_deck_is_read_up_to_its_twentieth_slide(tool, tmp_path):
+    """MUTATION: slice ``prs.slides`` itself in read_file or the librarian - red: python-pptx's
+    slides take an index, not a slice."""
+    pptx = pytest.importorskip("pptx")
+    from vaf.tools.librarian import LibrarianTool
+    deck = pptx.Presentation()
+    for number in range(1, 22):
+        deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = f"Topic {number}."
+    path = tmp_path / "deck.pptx"
+    deck.save(path)
+    for answer in (tool.run(path=str(path)), LibrarianTool()._read_file(path)):
+        assert "**Slides:** 21" in answer and "--- Slide 1 ---\nTopic 1." in answer, answer
+        assert "Topic 20." in answer and "Topic 21." not in answer
+        assert "(1 more slides not shown)" in answer

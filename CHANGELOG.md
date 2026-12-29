@@ -11,6 +11,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Fixed
+
+- PowerPoint files can be read again: `read_file` and the librarian show the text of a `.pptx`
+  instead of an error.
+
 ## [0.1.0a39] - 2026-12-29
 
 **Milestone: the framework and its web interface are separate parts.** VAF's web interface is now a

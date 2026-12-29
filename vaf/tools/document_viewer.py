@@ -95,38 +95,35 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
         # carried the real thing. That defeated the STATIC blocks too (`.ssh`, `.env`,
         # `id_rsa`, `~/.vaf`), so it applied to the machine owner and not only to tenants.
         #
-        # `is_safe_path` is the single authority: it answers the static blocks AND the
-        # per-user jail (`_librarian_jail_ok`), so entering the jail here and asking once
-        # covers both. Its RESOLVED path is what everything below uses, the same way
-        # `_read_file` does - checking one string and reading another is the other half of
-        # how this class of bug happens.
+        # `walk_allowed` asks `is_safe_path`, the single authority: it answers the static
+        # blocks AND the per-user jail (`_librarian_jail_ok`), so entering the jail here and
+        # asking once covers both. What it judged is an ENTRY, and the raw bytes below are
+        # opened from that entry - checking one string and reading another is the other half
+        # of how this class of bug happens.
         #
         # Read mode, and no `user_role`: this tool declares only `user_scope_id`, so a second
         # administrator is jailed to their own tree here. That is restrictive, never
         # permissive, and widening access is not something to bundle into a fix for a leak.
-        from vaf.tools.filesystem import is_safe_path
+        from vaf.core.path_jail import PathEscape
+        from vaf.tools.filesystem import is_missing, walk_allowed
 
         # The jail is already installed - declared as file_access above, applied around run()
-        # by BaseTool on every lane. What stays here is the DECISION: is_safe_path answers the
-        # static blocks and the jail in one question, and its RESOLVED path is what everything
-        # below uses.
-        safe, resolved = is_safe_path(str(path), read_only=True)
-        if not safe:
-            return f"[ERROR] {resolved}"
-        path = Path(resolved)
+        # by BaseTool on every lane. What stays here is the DECISION. Existence is told only
+        # AFTER the path is allowed: answering "not found" for a blocked path still tells the
+        # caller whether it exists.
+        try:
+            entry = walk_allowed(str(path)).start()
+            if not entry.is_file:
+                return (f"Error: {'File not found' if is_missing(entry) else 'Not a file'}: "
+                        f"{entry.path}")
+        except PathEscape as e:
+            return f"[ERROR] {e}"
 
-        # Existence is probed only AFTER the path is allowed: answering "not found" for a
-        # blocked path still tells the caller whether it exists.
-        if not path.exists():
-            return f"Error: File not found: {path}"
-        if not path.is_file():
-            return f"Error: Not a file: {path}"
+        return self._open_in_viewer(entry, user_scope_id=kwargs.get("user_scope_id"))
 
-        return self._open_in_viewer(path, user_scope_id=kwargs.get("user_scope_id"))
-
-    def _open_in_viewer(self, path: Path, *, user_scope_id: str | None = None) -> str:
-        """Everything after the access decision. Split out so the guard above cannot be
-        stepped past by a later edit that adds a branch.
+    def _open_in_viewer(self, entry, *, user_scope_id: str | None = None) -> str:
+        """Everything after the access decision, about the judged ``entry`` it was made on.
+        Split out so the guard above cannot be stepped past by a later edit that adds a branch.
 
         The scope travels as a PARAMETER. Reading it from a `kwargs` that no longer exists
         in this scope was the mistake the split introduced, and the call below sits inside
@@ -147,7 +144,9 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
             return "Error: No active session (Document Viewer is only available in the Web UI with an active chat session)."
 
         try:
+            path = Path(entry.path)
             librarian = LibrarianTool()
+            # Judges the path again for itself; the raw bytes below come from this entry.
             content = librarian._read_file(path, enable_chunking=True, queue_key=user_scope_id)
         except Exception as e:
             return f"Error: Could not read file: {e}"
@@ -155,7 +154,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
         name = path.name
         new_doc = {"name": name, "content": content, "path": str(path)}
         try:
-            with open(path, "rb") as f:
+            with entry.open() as f:
                 raw = f.read()
             new_doc["data"] = base64.b64encode(raw).decode("ascii")
             mime_type, _ = mimetypes.guess_type(str(path))

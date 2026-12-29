@@ -15,8 +15,10 @@ from vaf.core.config import Config, get_local_admin_scope_id
 from vaf.core.email_accounts import SHARED_MAIL_DOMAINS
 from vaf.core.email_transport import get_account
 from vaf.mail.service import MailService, deliver_queued_sends
+from vaf.core.path_jail import PathEscape
 from vaf.core.text_match import contains_any_word
 from vaf.tools.base import BaseTool
+from vaf.tools.filesystem import walk_allowed
 from vaf.tools.mail_utils import (
     _EXEC_IMPERSONATION_WORDS,
     cred_scope_from_kwargs,
@@ -192,11 +194,9 @@ class SendMailTool(BaseTool):
         if not subject:
             subject = "(No subject)"
 
-        # The delegate tail passes PATHS, and its transport reads them after the
-        # jail is released; v2 serves attachments from the per-user store, which
-        # closes that remaining swap window. The native path reads bytes below,
-        # inside the jail.
-        attachments = []      # {path, filename} - for the high-risk gate + delegate tail
+        # The message is built from the bytes read below, inside the jail; the outbox keeps
+        # the names beside it and never opens a path again.
+        attachments = []      # {path, filename} - for the high-risk gate + the outbox's list
         att_bytes = []        # {filename, content_type, payload} - read INSIDE the jail
         if attachment_paths:
             # The jail is already installed: declared as file_access above and applied around
@@ -209,12 +209,19 @@ class SendMailTool(BaseTool):
                 resolved, path_error = _resolve_path(str(p))
                 if path_error:
                     return path_error
-                if resolved and resolved.is_file():
-                    # Read the bytes NOW, while the jail is active, so the file
-                    # cannot be swapped between the safety check and the send
-                    # (closes the documented check-vs-read race).
+                if not resolved:
+                    continue
+                # Judged and opened as one file (`walk_allowed`), and its bytes read NOW, while
+                # the jail is active: neither a link swapped in after the check nor a change
+                # before the send puts another file into the mail.
+                try:
+                    entry = walk_allowed(str(resolved)).start()
+                except PathEscape as e:
+                    return str(e)
+                if entry.is_file:
                     try:
-                        payload = resolved.read_bytes()
+                        with entry.open() as fh:
+                            payload = fh.read()
                     except Exception as e:
                         return f"Could not read attachment {resolved.name}: {e}"
                     attachments.append({"path": str(resolved), "filename": resolved.name})

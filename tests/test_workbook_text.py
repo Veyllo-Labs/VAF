@@ -50,7 +50,7 @@ def _read_file(target, **kwargs) -> str:
     from vaf.tools import filesystem
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(filesystem, "is_safe_path",
-                      lambda path, read_only=True: (True, str(target)))
+                      lambda path, read_only=True: (True, str(path)))
         return filesystem.ReadFileTool().run(path=str(target), **kwargs)
 
 

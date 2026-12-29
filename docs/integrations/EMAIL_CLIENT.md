@@ -1062,11 +1062,12 @@ through only split-horizon names the local resolver does not know.
   jail (`compute_user_jail` in `vaf/tools/filesystem.py`, same mechanism as
   LibrarianTool/WriteFileTool): a non-admin user cannot attach files outside
   their own data. Symlinks are resolved at check time and the real path is
-  re-checked. The native sender reads the attachment BYTES
-  inside the jail window and embeds them in the MIME, so the check-vs-read swap
-  race is closed for every account (the non-imap_ready delegate that used to read
-  paths in the transport is gone). Guarded by
-  `tests/test_mail_config_and_jail_guards.py`.
+  re-checked. The attachment is opened as the file that was checked (`walk_allowed`,
+  `JudgedEntry.open`), and its BYTES are read inside the jail window and embedded in the
+  MIME, for every account: something put in its place after the check, or before the send,
+  is not what goes out (the non-imap_ready delegate that used to read paths in the
+  transport is gone). Guarded by `tests/test_mail_config_and_jail_guards.py` and
+  `tests/test_checked_file_is_opened.py`.
 - Rate limiting: failed IMAP credential tests feed the per-IP login limiter.
 
 ## Registry copies checklist (CLAUDE.md Rule 2)

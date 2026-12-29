@@ -21,6 +21,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - PowerPoint files can be read again: `read_file` and the librarian show the text of a `.pptx`
   instead of an error.
 
+### Security
+
+- The file tools open exactly the file they checked, even if something in its folder changes at
+  that moment. This covers `read_file`, the librarian, the document viewer, mail attachments and
+  single-file uploads over SSH and FTP.
+
 ## [0.1.0a39] - 2026-12-29
 
 **Milestone: the framework and its web interface are separate parts.** VAF's web interface is now a

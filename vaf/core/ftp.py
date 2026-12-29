@@ -500,13 +500,15 @@ def upload(session: Session, local: Path, remote: str, *,
            limit: int = MAX_TRANSFER_BYTES) -> Dict[str, int]:
     """A file to `remote` (its full path there), or a folder INTO `remote`. Folders: links,
     .git, .vaf and whatever the file tools would not read (`walk_allowed`) left out, the whole
-    size checked against `limit` before the first byte. Returns {"files": n, "bytes": n}, for a
-    folder with "left_out", the number of entries the file tools do not read."""
+    size checked against `limit` before the first byte. Either way what is sent is the file
+    that was judged; one that changed meanwhile is an `FtpError`. Returns
+    {"files": n, "bytes": n}, for a folder with "left_out", the number of entries the file
+    tools do not read."""
     stop = _stop_check(check_stop)
     ftp = session.ftp
+    from vaf.core.path_jail import PathEscape
+    from vaf.tools.filesystem import walk_allowed
     if local.is_dir():
-        from vaf.core.path_jail import PathEscape
-        from vaf.tools.filesystem import walk_allowed
         files = []
         total = 0
         try:
@@ -540,17 +542,23 @@ def upload(session: Session, local: Path, remote: str, *,
                 raise FtpError(f"{rel} changed while the folder was uploaded") from None
             sent += seen["bytes"]
         return {"files": len(files), "bytes": sent, "left_out": walk.left_out}
-    if not local.is_file():
+    try:
+        entry = walk_allowed(str(local)).start()
+    except PathEscape as e:
+        raise FtpError(str(e)) from None
+    if not entry.is_file:
         raise FtpError(f"{local} is not a file or a folder")
-    if local.stat().st_size > limit:
+    if entry.stat().st_size > limit:
         raise FtpError(f"the file is larger than {limit // (1024 * 1024)} MB")
     _ensure_dirs(ftp, posixpath.dirname(remote))
     block, seen = _guard(limit, stop)
     try:
-        with open(local, "rb") as fh:
+        with entry.open() as fh:
             ftp.storbinary(f"STOR {remote}", fh, callback=block)
     except _Stopped:
         raise FtpError("stopped: the user asked to stop") from None
+    except PathEscape as e:
+        raise FtpError(str(e)) from None
     return {"files": 1, "bytes": seen["bytes"]}
 
 

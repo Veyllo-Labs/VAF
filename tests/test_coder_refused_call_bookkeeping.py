@@ -504,18 +504,19 @@ def test_the_duplicate_write_shortcut_asks_the_dispatch_first(world):
 def test_every_failed_read_opens_with_an_opener(world, monkeypatch):
     p = world.proj
     target = str(p / "index.html")
-    real_open = builtins.open
+    from vaf.core import path_jail
+    real_open = path_jail.open_for_read
 
-    def refusing_open(file, *a, **k):
-        if os.path.abspath(str(file)) == target:
-            raise PermissionError(13, "Permission denied", target)
-        return real_open(file, *a, **k)
+    def refusing_open(file, **k):
+        if os.path.samefile(file, target):
+            raise PermissionError(13, "Permission denied", str(file))
+        return real_open(file, **k)
 
     # A read the operating system refuses after every screen passed (a mode-000 file in the
     # account's own project): the tool's answer must open like its other failures.
-    monkeypatch.setattr(builtins, "open", refusing_open)
+    monkeypatch.setattr(path_jail, "open_for_read", refusing_open)
     out = world.run("read_file", {"path": target})
-    monkeypatch.setattr(builtins, "open", real_open)
+    monkeypatch.setattr(path_jail, "open_for_read", real_open)
     assert "Permission denied" in out, out
     assert _failed(world, "read_file", out), out
 

@@ -96,6 +96,7 @@ def _editor_text(monkeypatch, tmp_path):
 
 def _viewer(monkeypatch, tmp_path):
     from vaf.tools.document_viewer import DocumentViewerTool
+    from vaf.tools.filesystem import walk_allowed
     doc = tmp_path / "notes.txt"
     doc.write_bytes(b"hallo")
     _sessions(monkeypatch, {})
@@ -106,7 +107,7 @@ def _viewer(monkeypatch, tmp_path):
     entry = {"name": "notes.txt", "content": "hallo als Text", "path": str(doc),
              "data": base64.b64encode(b"hallo").decode("ascii"),
              "mimeType": mimetypes.guess_type(str(doc))[0]}
-    return (lambda: DocumentViewerTool()._open_in_viewer(doc),
+    return (lambda: DocumentViewerTool()._open_in_viewer(walk_allowed(str(doc)).start()),
             lambda _: [_frame("sidebar_documents_set", contents=[entry], sessionId=CHAT_A)])
 
 

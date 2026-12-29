@@ -897,7 +897,7 @@ def test_a_spreadsheet_or_pdf_that_cannot_be_read_is_named_without_its_path(tmp_
                                                                             name, reader):
     """The same for the Excel reader, which opens the workbook from its bytes through
     `open_workbook` (so the OSError of reading is answered in the operating system's words),
-    and the PDF reader, which opens the file by its path. MUTATION: answer `{e}` in the
+    and the PDF reader, whose file cannot be opened. MUTATION: answer `{e}` in the
     Excel or PDF reader of either tool - red."""
     from vaf.tools import filesystem
     from vaf.tools.librarian import LibrarianTool  # before the patch below, as above

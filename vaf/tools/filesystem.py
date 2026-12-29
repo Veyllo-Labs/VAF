@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import errno
+import io
 import os
 import shutil
 import tempfile
@@ -860,12 +861,25 @@ def open_allowed(path):
     opened as the file that was judged. `PathEscape` with the refusal, or because it is no
     file; ``OSError`` when it cannot be read.
 
+    NAMED BOUNDARY: a folder the caller may enter but not list (mode 0711) is refused, for a
+    file directly in it too, because the folder is opened to prove where it is.
+
     NAMED BOUNDARY, the facade: not there. Its callers are the linter and the coder's own
     looks at a project; ``vaf.walk_allowed`` on a file gives an application the same entry."""
     entry = walk_allowed(path).start()
     if not entry.is_file:
         raise PathEscape(f"{path} is not a file")
     return entry.open()
+
+
+def is_missing(entry) -> bool:
+    """Whether there is nothing at a judged path (`walk_allowed`'s ``start``), as opposed to a
+    folder, a pipe or a device."""
+    try:
+        entry.stat()
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return True
 
 
 def list_allowed(folder, *, wanted=None, stats=False):
@@ -1176,15 +1190,19 @@ For semantic analysis across many files, consider librarian_agent instead."""
         path = kwargs.get('path', '')
         start_line = kwargs.get('start_line')
         end_line = kwargs.get('end_line')
-        safe, res = is_safe_path(path, read_only=True)
-        if not safe: return res
+        # Judged once; every branch below opens this entry, never the path again, so what is
+        # read is the file that was judged, whatever stands at its name by then.
         try:
-            if not os.path.exists(res): return "Error: File not found."
-            if not os.path.isfile(res): return "Error: Not a file."
-            
+            entry = walk_allowed(path).start()
+        except PathEscape as e:
+            refusal = str(e)
+            return refusal if refusal.startswith(self.failure_openers) else f"Error: {refusal}"
+        try:
+            if not entry.is_file:
+                return "Error: File not found." if is_missing(entry) else "Error: Not a file."
+
             # Get file extension
-            from pathlib import Path
-            file_path = Path(res)
+            file_path = Path(entry.path)
             ext = file_path.suffix.lower()
 
             # An image is not text: its bytes read as noise and fill the context. The model
@@ -1195,12 +1213,12 @@ For semantic analysis across many files, consider librarian_agent instead."""
                 size = ""
                 try:
                     from PIL import Image
-                    with Image.open(res) as _im:
+                    with entry.open() as fh, Image.open(fh) as _im:
                         size = f", {_im.width}x{_im.height} px"
                 except Exception:
                     pass
                 return (f"{file_path.name} is an image ({ext[1:].upper()}{size}). You do not see "
-                        f"images directly: call analyze_image(image_path=\"{res}\", "
+                        f"images directly: call analyze_image(image_path=\"{entry.path}\", "
                         "prompt=\"<what you need to know>\") to look at it.")
             
             # ═══════════════════════════════════════════════════════════
@@ -1218,8 +1236,9 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     last = kwargs.get('last_page')
                     window = (max(0, int(last) - first + 1) if last
                               else self._PDF_READ_DEFAULT_PAGES)
-                    res_md = extract_pdf_markdown(
-                        file_path, max_pages=window, ocr_fallback=True, first_page=first)
+                    with entry.open() as fh:
+                        res_md = extract_pdf_markdown(
+                            fh, max_pages=window, ocr_fallback=True, first_page=first)
                     return format_pdf_read_result(res_md, file_name=file_path.name)
 
                 except ImportError:
@@ -1235,7 +1254,8 @@ For semantic analysis across many files, consider librarian_agent instead."""
             elif ext == '.docx':
                 try:
                     from vaf.core.office_package import open_word
-                    doc = open_word(res)
+                    with entry.open() as fh:
+                        doc = open_word(fh)
                     
                     content = []
                     
@@ -1280,21 +1300,18 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     # the separators, every date carries its ISO value, the person still sees
                     # their language in the viewer and in the reply, and the only language
                     # lookup a tool has creates a workspace folder for a nameless tenant.
-                    # The checked target (is_safe_path resolved it): the workbook is opened
-                    # without following a link, so one reached through a link in the jail
-                    # reads as a text file does.
                     # calculate="on": a workbook a script wrote holds its formulas without
                     # values, and an empty total read as "nothing" is a wrong answer. The
                     # framework calculates them once per file and account with LibreOffice,
                     # never writes the file, and the text says the values are VAF's.
-                    text = workbook_text(
-                        os.path.realpath(res),
-                        sheet=str(sheet) if sheet not in (None, "") else None,
-                        first_row=int(start_line or 1),
-                        last_row=int(end_line) if end_line is not None else None,
-                        max_chars=self._TEXT_WINDOW_CHARS, locale="en",
-                        more_hint="Continue with sheet={sheet}, start_line={row}.",
-                        queue_key=kwargs.get("user_scope_id"), calculate="on")
+                    with entry.open() as fh:
+                        text = workbook_text(
+                            fh, sheet=str(sheet) if sheet not in (None, "") else None,
+                            first_row=int(start_line or 1),
+                            last_row=int(end_line) if end_line is not None else None,
+                            max_chars=self._TEXT_WINDOW_CHARS, locale="en",
+                            more_hint="Continue with sheet={sheet}, start_line={row}.",
+                            queue_key=kwargs.get("user_scope_id"), calculate="on")
                     return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "Error: Excel support not installed. Run: pip install \"vaf[docs]\""
@@ -1310,7 +1327,8 @@ For semantic analysis across many files, consider librarian_agent instead."""
             elif ext == '.pptx':
                 try:
                     from vaf.core.office_package import open_powerpoint
-                    prs = open_powerpoint(res)
+                    with entry.open() as fh:
+                        prs = open_powerpoint(fh)
                     
                     content = []
                     content.append(f"**Slides:** {len(prs.slides)}\n")
@@ -1340,7 +1358,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
             # Text Files (default)
             # ═══════════════════════════════════════════════════════════
             else:
-                with open(res, 'r', encoding='utf-8', errors='ignore') as f:
+                with io.TextIOWrapper(entry.open(), encoding='utf-8', errors='ignore') as f:
                     lines = f.readlines()
                 total_lines = len(lines)
                 if start_line is not None or end_line is not None:

@@ -166,7 +166,7 @@ def test_the_raw_read_happens_after_the_decision():
     import inspect
 
     src = inspect.getsource(DocumentViewerTool.run)
-    assert "is_safe_path" in src, "the access decision left run()"
+    assert "walk_allowed(" in src, "the access decision left run()"
     assert 'open(' not in src, "run() reads a file again; the decision must come first"
     assert "_open_in_viewer" in src
 

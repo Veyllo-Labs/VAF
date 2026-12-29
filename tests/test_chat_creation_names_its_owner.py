@@ -351,10 +351,12 @@ def _current_chat(monkeypatch, sid=FRESH):
 def test_document_viewer_creates_the_chat_for_its_account(store, monkeypatch, tmp_path):
     """MUTATION: pass user_scope_id=None to load_or_new in document_viewer - red."""
     from vaf.tools.document_viewer import DocumentViewerTool
+    from vaf.tools.filesystem import walk_allowed
     _current_chat(monkeypatch)
     doc = tmp_path / "notes.txt"
     doc.write_bytes(b"hello")
-    out = DocumentViewerTool()._open_in_viewer(doc, user_scope_id=ALICE)
+    out = DocumentViewerTool()._open_in_viewer(walk_allowed(str(doc)).start(),
+                                               user_scope_id=ALICE)
     assert "Error" not in out, out
     stored = store.load(FRESH, restore_state=False, repoint=False)
     assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["notes.txt"]

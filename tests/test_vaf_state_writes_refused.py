@@ -293,13 +293,11 @@ READ_ONLY_CALLERS = {
     ("vaf/tools/codesearch.py", "CodeSearchTool.run", "True"): "searches",
     ("vaf/tools/coder.py", "_live_view_target", "True"):
         "the live editor shows a file the read tool just read",
-    ("vaf/tools/document_viewer.py", "DocumentViewerTool.run", "True"): "shows a file",
     ("vaf/tools/environments.py", "SandboxTransferTool.run", "action == 'copy_in'"):
         "copy_in reads host_path, copy_out writes it",
     ("vaf/tools/filesystem.py", "FinderTool.run", "True"): "finds files",
     ("vaf/tools/filesystem.py", "FolderSizeTool.run", "True"): "measures",
     ("vaf/tools/filesystem.py", "ListFilesTool.run", "True"): "lists",
-    ("vaf/tools/filesystem.py", "ReadFileTool._read", "True"): "reads",
     ("vaf/tools/filesystem.py", "TreeTool.run", "True"): "lists",
     ("vaf/tools/filesystem.py", "_read_refusal", "True"): "judges each entry of a walk",
     ("vaf/tools/filesystem.py", "walk_allowed", "True"): "judges the folder a walk starts in",
@@ -310,7 +308,6 @@ READ_ONLY_CALLERS = {
     ("vaf/tools/librarian.py", "LibrarianTool._count_files", "True"): "counts",
     ("vaf/tools/librarian.py", "LibrarianTool._find_files", "True"): "finds",
     ("vaf/tools/librarian.py", "LibrarianTool._list_files", "True"): "lists",
-    ("vaf/tools/librarian.py", "LibrarianTool._read_file", "True"): "reads",
     ("vaf/tools/librarian.py", "LibrarianTool._show_tree", "True"): "lists",
     ("vaf/tools/linter.py", "LinterTool.run", "True"): "lints, never fixes",
     ("vaf/tools/render_check.py", "RenderCheckTool.run", "True"): "renders a page",

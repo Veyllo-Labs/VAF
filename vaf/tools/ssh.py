@@ -239,12 +239,17 @@ class SshTool(BaseTool):
                     return f"Error: {e}"
                 command = f"mkdir -p {shlex.quote(remote)} && tar -xf - -C {shlex.quote(remote)}"
             elif action == "upload":
-                if not local.is_file():
-                    return f"Error: {local} is not a file or a folder."
-                if local.stat().st_size > ssh.MAX_TRANSFER_BYTES:
-                    return "Error: the file is larger than 500 MB."
+                from vaf.tools.filesystem import walk_allowed
+                try:
+                    entry = walk_allowed(str(local)).start()
+                    if not entry.is_file:
+                        return f"Error: {local} is not a file or a folder."
+                    if entry.stat().st_size > ssh.MAX_TRANSFER_BYTES:
+                        return "Error: the file is larger than 500 MB."
+                    stdin = entry.open()            # the file that was judged
+                except (ValueError, OSError) as e:
+                    return f"Error: {e}"
                 command = "cat > " + shlex.quote(remote)
-                stdin = open(local, "rb")
             else:
                 command = "cat " + shlex.quote(remote)
                 stdout_path = local.with_name(local.name + ".part")

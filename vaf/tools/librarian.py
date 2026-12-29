@@ -6,13 +6,14 @@ VAF Librarian - Smart File & Information Retrieval Agent
 Optimized for fast direct execution of simple tasks
 Falls back to LLM only for complex queries
 """
+import io
 import os
 import re
 import json
 import time
 import requests
 
-from vaf.core.path_jail import describe_error
+from vaf.core.path_jail import PathEscape, describe_error
 from vaf.core.progress import StatePublisher, resolve_ui_session_id
 from vaf.core.text_match import compile_de
 import sys
@@ -33,6 +34,7 @@ from vaf.tools.filesystem import (
     WriteFileTool,
     MoveFileTool,
     FolderSizeTool,
+    is_missing,
     is_safe_path,
     left_out_note,
     list_allowed,
@@ -1635,14 +1637,18 @@ Remove duplicates and ensure smooth flow.
             sheet/start_line/end_line: Excel only - one sheet and its rows, as
                 read_file takes them; without them the overview of every sheet.
         """
-        safe, res = is_safe_path(str(file_path), read_only=True)
-        if not safe:
-            return f"[ERROR] {res}"
-        file_path = Path(res)
+        # Judged once; every branch below opens this entry, never the path again, so what is
+        # read is the file that was judged, whatever stands at its name by then.
+        try:
+            entry = walk_allowed(str(file_path)).start()
+            missing = not entry.is_file and is_missing(entry)
+        except PathEscape as e:
+            return f"[ERROR] {e}"
+        file_path = Path(entry.path)
 
         UI.event("Librarian", f"Reading {file_path}...", style="dim")
 
-        if not file_path.exists():
+        if missing:
             parent = file_path.parent
             nearby = ""
             try:
@@ -1664,7 +1670,7 @@ Remove duplicates and ensure smooth flow.
                 f"- On Windows paths use backslash: C:\\Users\\...\\file.txt"
             )
 
-        if not file_path.is_file():
+        if not entry.is_file:
             return (
                 f"[LIBRARIAN_ERROR type=not_a_file]\n"
                 f"Path: {file_path}\n"
@@ -1678,7 +1684,7 @@ Remove duplicates and ensure smooth flow.
             ext = file_path.suffix.lower()
             
             # Check file size with enhanced limits and chunking support
-            size = file_path.stat().st_size
+            size = entry.stat().st_size
             size_kb = size // 1024
             size_mb = size / (1024 * 1024)
             
@@ -1709,7 +1715,7 @@ Remove duplicates and ensure smooth flow.
                     return (
                         f"[INFO] File is large ({size_mb:.1f} MB, max {max_mb:.0f} MB direct read)\n\n"
                         f"**Auto-Chunking Enabled:** Reading file in manageable sections...\n\n"
-                        f"{self._read_file_chunked(file_path, ext)}\n\n"
+                        f"{self._read_file_chunked(entry, ext)}\n\n"
                         f"**Configuration:**\n"
                         f"- To change size limits, edit `~/.vaf/config.json`\n"
                         f"- Current limit for {ext} files: {max_mb:.0f} MB\n"
@@ -1750,8 +1756,9 @@ Remove duplicates and ensure smooth flow.
                     else:
                         window = config.get('librarian_pdf_max_pages_preview', 50)
 
-                    res = extract_pdf_markdown(
-                        file_path, max_pages=window, ocr_fallback=use_ocr, first_page=first)
+                    with entry.open() as fh:
+                        res = extract_pdf_markdown(
+                            fh, max_pages=window, ocr_fallback=use_ocr, first_page=first)
                     return format_pdf_read_result(res, file_name=file_path.name)
 
                 except ImportError:
@@ -1767,7 +1774,8 @@ Remove duplicates and ensure smooth flow.
             elif ext == '.docx':
                 try:
                     from vaf.core.office_package import open_word
-                    doc = open_word(file_path)
+                    with entry.open() as fh:
+                        doc = open_word(fh)
                     
                     content = []
                     
@@ -1812,19 +1820,18 @@ Remove duplicates and ensure smooth flow.
                     # Its own budget, so no cut here. Deliberate: locale "en", for the
                     # reasons at read_file's Excel branch (the reader is the model; the
                     # header states the separators and every date carries its ISO value).
-                    # The checked target (is_safe_path resolved it): opened without
-                    # following a link, a workbook reached through one in the jail reads as
-                    # a text file does. calculate="on", for the reason at read_file's
-                    # Excel branch: formulas a script left without values are calculated
-                    # for the read, never written into the file.
-                    text = workbook_text(
-                        os.path.realpath(file_path), sheet=sheet or None,
-                        first_row=int(start_line or 1),
-                        last_row=int(end_line) if end_line is not None else None,
-                        max_chars=12_000, locale="en",
-                        more_hint="Continue with read_file on this file: sheet={sheet}, "
-                                  "start_line={row}.",
-                        queue_key=queue_key, calculate="on")
+                    # calculate="on", for the reason at read_file's Excel branch: formulas a
+                    # script left without values are calculated for the read, never written
+                    # into the file.
+                    with entry.open() as fh:
+                        text = workbook_text(
+                            fh, sheet=sheet or None,
+                            first_row=int(start_line or 1),
+                            last_row=int(end_line) if end_line is not None else None,
+                            max_chars=12_000, locale="en",
+                            more_hint="Continue with read_file on this file: sheet={sheet}, "
+                                      "start_line={row}.",
+                            queue_key=queue_key, calculate="on")
                     return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "[ERROR] Excel support not installed. Run: pip install \"vaf[docs]\""
@@ -1840,7 +1847,8 @@ Remove duplicates and ensure smooth flow.
             elif ext == '.pptx':
                 try:
                     from vaf.core.office_package import open_powerpoint
-                    prs = open_powerpoint(file_path)
+                    with entry.open() as fh:
+                        prs = open_powerpoint(fh)
                     
                     content = []
                     content.append(f"**Slides:** {len(prs.slides)}\n")
@@ -1874,7 +1882,8 @@ Remove duplicates and ensure smooth flow.
             # Text Files (default)
             # ═══════════════════════════════════════════════════════════
             else:
-                content = file_path.read_text(encoding='utf-8', errors='replace')
+                with io.TextIOWrapper(entry.open(), encoding='utf-8', errors='replace') as f:
+                    content = f.read()
             
             # Truncate if needed. HTML files need higher limit for Document Viewer rendering.
             truncate_limit = 100_000 if ext in ('.html', '.htm') else 5000
@@ -1904,21 +1913,23 @@ Remove duplicates and ensure smooth flow.
                 f"- Try: librarian_agent(task='list files in {file_path.parent}') to verify the file exists"
             )
 
-    def _read_file_chunked(self, file_path: Path, ext: str) -> str:
-        """Read large files in chunks and provide summary.
+    def _read_file_chunked(self, entry, ext: str) -> str:
+        """Read large files in chunks and provide summary. ``entry`` is the judged file
+        (`walk_allowed`), opened as the file that was judged.
         
         This method implements a Map-Reduce strategy for large files:
         1. Split file into manageable chunks
         2. Process each chunk separately
         3. Provide navigation links for detailed sections
         """
+        file_path = Path(entry.path)
         UI.event("Librarian", f"Reading file in chunks: {file_path.name}...", style="dim")
         
         try:
             # PDF chunking
             if ext == '.pdf':
                 import PyPDF2
-                with open(file_path, 'rb') as f:
+                with entry.open() as f:
                     pdf_reader = PyPDF2.PdfReader(f)
                     num_pages = len(pdf_reader.pages)
                     
@@ -1945,7 +1956,7 @@ Remove duplicates and ensure smooth flow.
             
             # Text file chunking
             elif ext in ['.txt', '.md', '.json', '.xml', '.csv', '.log']:
-                with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                with io.TextIOWrapper(entry.open(), encoding='utf-8', errors='replace') as f:
                     # Read first 10,000 characters
                     content = f.read(10000)
                     

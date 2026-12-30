@@ -2295,7 +2295,6 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         report_stalls(tq)
                     except Exception:
                         pass
-            agent._end_local_turn()     # the last task is over, whichever way it ended
             # check for tasks
             task = tq.get()
             taken = task
@@ -4818,6 +4817,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                 _app_confirmations.unbind_turn_device()
             except Exception:
                 pass
+            # Here and not at the top of the loop: `load_model` can end this thread
+            # (SystemExit), and a file still held would keep every other worker on it.
+            agent._end_local_turn()
             end_turn(agent)
 
 def _handle_command(cmd_str, agent, session_mgr):

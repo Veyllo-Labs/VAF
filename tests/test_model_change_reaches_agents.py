@@ -13,6 +13,7 @@ the server itself is a stand-in (`_Server`). Nothing here may start a process, d
 or open a connection: `_refuse` answers every such call with a failure.
 """
 import asyncio
+import threading
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
@@ -340,6 +341,88 @@ def test_a_turn_broken_off_before_it_was_counted_is_made_good(server, tmp_path):
     assert inside == [True] and not agent_mod._in_a_turn(agent)
 
 
+def test_a_reload_that_found_the_agent_idle_does_not_cross_the_start_of_a_turn(server, monkeypatch,
+                                                                              tmp_path):
+    """The reload of a settings save has seen no turn and is about to change the file when the
+    turn starts: either the turn waits those few steps and runs on the new file, or it runs on
+    the old one, never on both. MUTATION: count the turn outside `_LOCAL_FILE_LOCK` - the file
+    changes inside it, red. MUTATION: run the turn under that lock - red."""
+    agent = _agent(tmp_path)
+    found_idle, turn_starts, seen = threading.Event(), threading.Event(), []
+
+    class Lock:
+        real = agent_mod._LOCAL_FILE_LOCK
+
+        def __enter__(self):
+            if threading.current_thread() is not reload:
+                turn_starts.set()
+            self.real.acquire()
+
+        def __exit__(self, *exc):
+            self.real.release()
+    take = agent._take_local_file
+
+    def slow_take(*args):
+        found_idle.set()
+        assert turn_starts.wait(20)
+        take(*args)
+    monkeypatch.setattr(agent_mod, "_LOCAL_FILE_LOCK", Lock())
+    monkeypatch.setattr(agent, "_take_local_file", slow_take)
+    reload = threading.Thread(target=agent.reload_api_backend, kwargs={"force": True}, daemon=True)
+
+    def body(self, user_input, stream_callback=None):
+        turn_starts.set()
+        seen.append((agent.filename, agent.model_mode))
+        reload.join(20)
+        seen.append((agent.filename, agent.model_mode))
+        other = threading.Thread(target=lambda: seen.append(Lock.real.acquire(blocking=False)
+                                                            and not Lock.real.release()))
+        other.start()
+        other.join(20)
+    _save(model=NEW)
+    reload.start()
+    assert found_idle.wait(20)
+    _as_a_turn(body)(agent, "Hi")
+    assert seen == [(NEW, "gemma4"), (NEW, "gemma4"), True]
+
+
+def test_a_save_during_a_turn_does_not_touch_the_identity(server, monkeypatch, tmp_path):
+    """Naming the identity again empties it for a moment, in which the running reply would treat
+    a Gemma model as any other. MUTATION: apply it after every reload - red."""
+    _save(model=NEW)
+    agent, applied = _agent(tmp_path), []
+    monkeypatch.setattr(agent, "_apply_local_model_identity", lambda: applied.append(1))
+
+    def body(self, user_input, stream_callback=None):
+        _save(language="de")
+        assert reload_all_api_backends(force=True) == 1
+    _as_a_turn(body)(agent, "Hi")
+    assert applied == [] and agent.model_mode == "gemma4"
+
+
+@pytest.mark.parametrize("step", ["load_model", "_local_model_in"])
+def test_a_worker_that_ends_lets_its_file_go(world, server, monkeypatch, tmp_path, step):  # noqa: F811
+    """`load_model` ends the thread when nothing can run the model, and an interrupt can end it
+    while the file is being named. The agent stays among the living ones (the end of the process
+    looks at it), so a hold it kept would leave every other worker on its file for good.
+    MUTATION: let the file go at the top of the loop only - red."""
+    first, second = _agent(tmp_path), _agent(tmp_path)
+    first.use_server = False
+    _save(model="another.gguf")
+    reached = []
+
+    def ends(*args, **kwargs):
+        reached.append(step)
+        raise SystemExit(1)
+    monkeypatch.setattr(first, step, ends)
+    with pytest.raises(SystemExit):
+        _run_loop(monkeypatch, first, [_task(BOB_SESSION, BOB, "Hallo?")], None, None)
+    assert reached == [step] and first in agent_mod.live_agents()
+    _save(model=NEW)
+    second._begin_local_turn(Config.load())
+    assert second.filename == NEW
+
+
 def test_the_file_is_held_also_when_following_failed(server, monkeypatch, tmp_path):
     """The runner goes on with the turn after such an error. MUTATION: drop the `finally` of
     `_begin_local_turn` - red."""
@@ -486,7 +569,8 @@ def test_an_unrelated_save_keeps_the_file_that_replaced_a_missing_one(server, tm
 
 @pytest.mark.parametrize("setting", ["qwen3.5-4b", "auto", "", "mmproj-F16.gguf",
                                      "owner/name", "owner/repo/x.gguf", 5, True, " ", "\t",
-                                     "..\\..\\x.gguf", "C:\\x\\y.gguf"])
+                                     "..\\..\\x.gguf", "C:\\x\\y.gguf", "C:\\x.gguf", "C:\\",
+                                     "/x.gguf", "owner/repo/"])
 def test_the_agent_and_the_server_start_mean_the_same_file(server, monkeypatch, tmp_path, setting):
     """The tray starts the server with what `ensure_model_available` answers. An agent that
     reads the same setting differently finds a foreign model on the server before every turn.

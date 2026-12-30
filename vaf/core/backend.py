@@ -40,6 +40,7 @@ def _resolve_model_ref(name: str):
         "owner/repo/file.gguf" (>= 2 slashes) -> ("owner/repo", "file.gguf")
         "owner/repo"           (1 slash)      -> ("owner/repo", "<repo>.gguf")
         "file.gguf"            (bare)         -> (known repo by prefix or None, "file.gguf")
+        "C:\\x\\file.gguf", "/x/file.gguf"      -> like the bare file name, a path names no repo
 
     repo_id is None for a bare filename whose repo is unknown -- it cannot be downloaded, and the
     caller should fall back to the VRAM-adaptive default.
@@ -47,6 +48,8 @@ def _resolve_model_ref(name: str):
     `filename` is one name inside the models folder on every system: a backslash separates like
     a slash, and a drive letter is dropped (joined on Windows, either would lead out of it)."""
     name = (name or "").strip().replace("\\", "/")
+    if re.match(r"/|[A-Za-z]:", name):
+        name = name.rsplit("/", 1)[-1]
     repo_id = None
     if name.count("/") >= 2:
         repo_id, filename = name.rsplit("/", 1)

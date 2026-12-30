@@ -3402,3 +3402,9 @@ def test_a_model_name_never_leads_out_of_the_models_folder_under_windows_semanti
         assert ntpath.dirname(joined) == "M:\\models", f"{name!r} -> {joined}"
         assert filename.endswith(".gguf")
     assert _resolve_model_ref("owner\\repo\\x.gguf") == ("owner/repo", "x.gguf")
+    # A path of this machine names a file and no repository, however short it is. MUTATION: read
+    # it like `owner/repo` - "x.gguf.gguf" of the repository "C:/x.gguf", red.
+    for path in ("C:\\x.gguf", "C:/x.gguf", "C:\\models\\x.gguf", "C:x.gguf", "\\x.gguf",
+                 "/home/user/x.gguf", "\\\\host\\share\\x.gguf"):
+        assert _resolve_model_ref(path) == (None, "x.gguf"), path
+    assert _resolve_model_ref("owner/repo") == ("owner/repo", "repo.gguf")

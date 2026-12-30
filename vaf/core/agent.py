@@ -1956,10 +1956,13 @@ def _host_stream_guarded(method):
         self._host_stream = host
         # Counted first inside the `try` and uncounted first in the `finally`: a Ctrl+C beside
         # the call must not leave the agent counted as replying. One that lands before the
-        # count leaves -1, which counts as no turn and is made good here.
+        # count leaves -1, which counts as no turn and is made good here. Counted under the
+        # lock, and only that: a reload on another thread that found the agent idle finishes
+        # its change of the model file before the turn starts, not inside it.
         depth = max(0, getattr(self, "_chat_step_depth", 0)) + 1
         try:
-            self._chat_step_depth = depth
+            with _LOCAL_FILE_LOCK:
+                self._chat_step_depth = depth
             result = method(self, user_input, host, *args, **kwargs)
         finally:
             self._chat_step_depth -= 1
@@ -2135,7 +2138,10 @@ class Agent:
                 # turn and would load the previous model back.
                 self._follow_local_model(fresh)
                 self._tokenizer_instance = None
-                self._apply_local_model_identity()
+                # Only where the API model's name was shown until now: naming the identity
+                # again empties it for a moment, which a running local reply would read.
+                if old_provider != "local":
+                    self._apply_local_model_identity()
 
             return True
 
@@ -2184,7 +2190,7 @@ class Agent:
 
     def _move_to_local_model(self, config: dict, named: tuple | None) -> bool:
         """Under `_LOCAL_FILE_LOCK`: take what `_changed_local_model` answered. Not YET while
-        the file is missing (the server still holds the old model), inside a turn of this
+        the file is missing (the old one is what can answer), inside a turn of this
         agent, and while another agent of the process is in a turn on a different file: the
         runner makes the one server hold `model_path` before a turn, which would cut that
         reply off. The runner asks again before every turn."""

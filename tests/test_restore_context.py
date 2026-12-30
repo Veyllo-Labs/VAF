@@ -549,6 +549,21 @@ def test_an_older_service_and_a_reply_being_written(boot):  # noqa: F811
     assert _until(lambda: (TOO_OLD,) in events.of("system_note"))
 
 
+def test_a_reply_asked_for_in_the_browser_can_be_stopped_here_too(boot):  # noqa: F811
+    """A reply this terminal only saw running: esc stops it, so the refusal names it. MUTATION: ask
+    only for the turns this terminal sent - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("restore_context")
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "role": "assistant",
+                       "round": 1, "content": "Found", "turnId": "t-browser"})
+    assert _until(lambda: bridge.turn_running)
+    bridge.restore_context()
+    boot.service.push({"type": "context_restore", "sessionId": CHAT, "status": "refused",
+                       "reason": "busy"})
+    assert _until(lambda: events.of("system_note") == [(BUSY,)])
+
+
 def test_no_answer_and_the_end_of_the_wait(boot, monkeypatch):  # noqa: F811
     """A service that says nothing: the wait ends with a sentence, once. MUTATION: wait without a
     limit - red."""

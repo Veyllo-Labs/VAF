@@ -48,6 +48,7 @@ import time
 from typing import Any, Callable, Dict, Iterator, Optional
 from urllib.parse import urlsplit
 
+from vaf.core.office_package import read_at_most
 from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
 
 __all__ = ["NO_GREETING", "OTHER_VERSION", "SIGNED_OUT", "ServiceRefused", "ServiceSocket",
@@ -352,7 +353,7 @@ def service_request(token: str, method: str, path: str, body: Optional[Dict[str,
                                body=None if body is None else json.dumps(body).encode("utf-8"))
             with connection.getresponse() as response:
                 status = response.status
-                raw = response.read(MAX_ANSWER_BYTES + 1)
+                raw = read_at_most(response, MAX_ANSWER_BYTES)
         except TimeoutError:
             raise ServiceRefused(LATE_ANSWER) from None
         except (OSError, http.client.HTTPException, ValueError):

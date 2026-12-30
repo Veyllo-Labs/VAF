@@ -148,4 +148,4 @@ def test_send_telegram_uses_the_bridge_callback_when_one_is_registered(monkeypat
     result = SendTelegramTool().run(message="Hallo", user_scope_id="scope-1", username="admin")
 
     assert result == "Message sent to the user via Telegram."
-    assert replies == [("12345", "Hallo", {"voice_lang": None, "file_path": None})]
+    assert replies == [("12345", "Hallo", {"voice_lang": None})]

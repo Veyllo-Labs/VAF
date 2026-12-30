@@ -49,6 +49,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from vaf.core.channels import CHANNEL_FILE_LIMITS
 from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.path_jail import PathEscape, describe_error
 
@@ -84,10 +85,14 @@ SERVER_WITHOUT_REPLY_RULE = (
 )
 _DELIVERY_FAILED = "WhatsApp could not deliver the message: "
 
-# The largest document that is sent. The Node holds the whole file in memory and gives one
-# upload 30 seconds.
-DOCUMENT_LIMIT = 100 * 1024 * 1024
+# The largest document that is sent (the channel's row). The Node holds the whole file in
+# memory and gives one upload 30 seconds.
+DOCUMENT_LIMIT = CHANNEL_FILE_LIMITS["whatsapp"]
 DOCUMENT_COPY_SECONDS = 3600
+# The most the private copies take together, those of unconfirmed sends included.
+COPIES_LIMIT = 500 * 1024 * 1024
+COPIES_FULL = ("too many documents are still waiting for a confirmation. "
+               "Try again in an hour.")
 
 # The key in `bridge_state.json` by which a bridge says its sender loop asks the reply rule for
 # a request file whose `allow_contact_send` is not exactly true. The bridge writes it as JSON
@@ -137,6 +142,17 @@ def sweep_document_copies(now: Optional[float] = None) -> None:
                 shutil.rmtree(copy, ignore_errors=True)
         except OSError:                             # gone since it was listed
             continue
+
+
+def _document_copies_size() -> int:
+    """What the private copies take on the disk now, in bytes."""
+    total = 0
+    for copy in ipc_files_dir().glob("*/*"):
+        try:
+            total += copy.stat().st_size
+        except OSError:                             # gone since it was listed
+            continue
+    return total
 
 
 def ipc_state_path() -> Path:
@@ -224,14 +240,6 @@ def wait_for_external_send_result(
     return SEND_UNCONFIRMED
 
 
-def document_refusal(file: OutgoingFile) -> str:
-    """Why ``file`` cannot go out over WhatsApp and what to do, "" when it can."""
-    if file.size <= DOCUMENT_LIMIT:
-        return ""
-    return (f"The document is larger than {DOCUMENT_LIMIT // 1024 // 1024} MiB, the most VAF "
-            "sends over WhatsApp. Send a smaller file or a link to it.")
-
-
 def send_with_confirmation(
     username: str,
     chat_jid: str,
@@ -256,7 +264,11 @@ def send_with_confirmation(
     (`config.messenger_lane_identity`). On the file lane a send without allow_contact_send is
     refused with SERVER_WITHOUT_REPLY_RULE while the running bridge is of an older version
     (its state lacks STATE_REPLY_RULE), because its sender loop would not ask the reply rule.
-    document_path is a path or an `OutgoingFile`; over DOCUMENT_LIMIT nothing is sent.
+    document_path is a path or an `OutgoingFile`; over DOCUMENT_LIMIT nothing is sent, nor when
+    its private copy would take all of them over COPIES_LIMIT. NAMED BOUNDARIES of that total:
+    the folder has no owner, so it is one for the installation, and one account's unconfirmed
+    documents can make another account wait; two sends at the same moment each count the
+    folder without the other's copy and may pass it by one file each.
     """
     from vaf.core.config import messenger_lane_identity
     ident = messenger_lane_identity(user_scope_id, username)
@@ -276,10 +288,12 @@ def send_with_confirmation(
         with OutgoingFile.of(document_path) or nullcontext() as file:
             if not file:
                 return f"{_DELIVERY_FAILED}Document file not found"
-            refusal = document_refusal(file)
+            refusal = file.refusal_for("whatsapp")
             if refusal:
                 return f"{_DELIVERY_FAILED}{refusal}"
             sweep_document_copies()
+            if _document_copies_size() + file.size > COPIES_LIMIT:
+                return f"{_DELIVERY_FAILED}{COPIES_FULL}"
             copy = file.private_copy(ipc_files_dir(), DOCUMENT_LIMIT)
     except (PathEscape, OSError, ValueError) as e:
         return f"{_DELIVERY_FAILED}{describe_error(e)}"

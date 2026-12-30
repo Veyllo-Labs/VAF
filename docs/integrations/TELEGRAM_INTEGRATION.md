@@ -127,7 +127,7 @@ In addition, any Telegram user whose ID is stored in a VAF user's **Contacts** a
 
 The agent can send you messages via Telegram (e.g. "send me the result via Telegram") using the `send_telegram` tool. Resolution (`messaging_connections.telegram_chat_id_of`) uses: (1) the stored chat (the one you last wrote from), only while it is one of your own paired Telegram ids, or (2) your first paired id. Your paired ids are the whitelist entries of your account, matched by scope alone; an entry or a lane without a scope is the local admin's, as the bot's lane switch reads it, and a username never decides. The relay whitelist and your contacts are never among them. The bridge offers the chat of every sender it admits, and the store keeps it only when it is one of your paired ids, so a contact, a relay contact, somebody the open Inbound answered or a group chat never becomes the place VAF reaches you. A stored chat that is not one of your paired ids (released versions stored every admitted sender's) is removed before anything is sent and recorded once as the security event `owner_endpoint_reset`.
 
-Proactive delivery now works in both the main VAF process and in background/subprocess runs such as scheduled automations. When the current process has the live Telegram bridge callback, `send_telegram` uses the normal in-process queue. When it does not, the tool falls back to a direct Telegram Bot API send using the configured bot token (`vaf.core.telegram_send.send_telegram_message`). The Bot API calls live in the engine, not in the bridge: the bridge's sender thread posts through the same module (`post_text`, `post_document`, `send_voice`), so a process without the bridge, and an application built on VAF, sends with nothing from `vaf.api` loaded. The two senders differ on purpose in one point: the bridge sends the text when a document or a voice reply fails, because a person is waiting for the answer; `send_telegram_message` returns the failure, because the tool reports to the agent what happened. This avoids false "sent" reports from background runs and makes delivery errors visible to the caller.
+Proactive delivery now works in both the main VAF process and in background/subprocess runs such as scheduled automations. When the current process has the live Telegram bridge callback, `send_telegram` hands a text or a voice message to the normal in-process queue. When it does not, and for a document in every process, the tool uses to a direct Telegram Bot API send using the configured bot token (`vaf.core.telegram_send.send_telegram_message`). The Bot API calls live in the engine, not in the bridge: the bridge's sender thread posts through the same module (`post_text`, `send_voice`), so a process without the bridge, and an application built on VAF, sends with nothing from `vaf.api` loaded. The two senders differ on purpose in one point: the bridge sends the text when a voice reply fails, because a person is waiting for the answer; `send_telegram_message` returns the failure, because the tool reports to the agent what happened. This avoids false "sent" reports from background runs and makes delivery errors visible to the caller.
 
 ---
 
@@ -266,8 +266,9 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 ## Response Queue
 
 VAF uses a response queue and one sender thread to handle message sending. The thread posts
-through the engine's sender, `vaf.core.telegram_send`, and falls back to text when a document
-or a voice reply fails. A chat whose person sent a voice note is answered aloud: the pending
+through the engine's sender, `vaf.core.telegram_send`, and falls back to text when a
+voice reply fails. Documents do not wait here (see below), so the queue holds no open file; it has
+no upper bound, and an entry is one short text. A chat whose person sent a voice note is answered aloud: the pending
 voice reply is the shared table in `vaf.core.channel_reply` (key: the chat id), which the
 runner clears when a failed turn answers in text.
 
@@ -275,12 +276,7 @@ runner clears when a failed turn answers in text.
 # Simplified from vaf/api/telegram_bridge.py
 def _sender_loop(bot_token: str):
     while True:
-        chat_id, text, voice_lang, file = _outgoing_queue.get()   # file: an OutgoingFile or None
-        if file:
-            with file:
-                ok, _error = telegram_send.post_document(bot_token, chat_id, text, file)
-            if ok:
-                continue
+        chat_id, text, voice_lang = _outgoing_queue.get()   # voice_lang may be missing
         voice_lang = voice_lang or take_voice_reply("telegram", chat_id)
         if voice_lang and telegram_send.send_voice_blocking(
                 bot_token, chat_id, text, voice_lang, user_key=_voice_reply_scope.get(chat_id)):
@@ -293,9 +289,8 @@ def _sender_loop(bot_token: str):
 | Field | Type | Description |
 |-------|------|-------------|
 | `chat_id` | string | Telegram chat ID |
-| `text` | string | Response text (or caption for documents) |
+| `text` | string | Response text |
 | `voice_lang` | string | Language code for TTS (optional). Set when user sent voice (auto-reply) or when agent calls `send_telegram` with `voice_lang` (proactive voice). |
-| `file` | `OutgoingFile` | The open file with the name the receiver sees, for send_document (optional); closed after its attempt. The tool's `file_path` takes a full path or a folder alias (e.g. `Downloads\file.pdf`) |
 | `user_scope_id` | string | VAF user scope UUID |
 
 ### Proactive Document Delivery
@@ -306,7 +301,9 @@ When the user asks for a document (e.g. "Send me the contract") via Telegram, th
 send_telegram(message="Here is your contract", file_path="/path/to/invoice.pdf")
 ```
 
-The Telegram bridge sends the file via `sendDocument` API with the message as caption (`telegram_send.post_document`). Supports PDF, DOCX, and other document types. In background/subprocess runs, the same result is achieved through the direct Bot API fallback.
+The tool sends the file itself via the `sendDocument` API with the message as caption (`telegram_send.send_telegram_message`), in VAF's own process as in background runs, and its answer says whether Telegram took it. Supports PDF, DOCX, and other document types.
+
+A document may have up to 50 MB, Telegram's limit for a bot (`Channel.file_limit` in `vaf/core/channels.py`). A larger one is refused before it is read, and the answer names the limit. When Telegram is the main messenger, `send_to_user` and an automation's result send the text first and the document after it, both directly.
 
 ### Proactive Voice Delivery
 

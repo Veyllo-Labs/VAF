@@ -38,7 +38,6 @@ from vaf.core.channel_ingress_policy import evaluate_ingress, should_log_unautho
 from vaf.core import telegram_send
 from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
 from vaf.core.task_queue import TaskQueue
-from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.telegram_reply import set_telegram_reply_callback
 from vaf.core.tray_context import TrayContext
 
@@ -541,10 +540,12 @@ def _ensure_sender_thread(bot_token: str) -> bool:
 
 
 def _sender_loop(bot_token: str):
-    """Run in a thread: read (chat_id, text, voice_lang?, file?) from _outgoing_queue and
-    POST to Telegram through the engine's sender (`vaf.core.telegram_send`). A document or a
-    voice reply that fails is sent as text instead: the person gets the answer either way.
-    ``file`` is an `OutgoingFile` the queue holds; it is closed after its one attempt."""
+    """Run in a thread: read (chat_id, text, voice_lang?) from _outgoing_queue and POST to
+    Telegram through the engine's sender (`vaf.core.telegram_send`). A voice reply that fails
+    is sent as text instead: the person gets the answer either way. Documents do not come this
+    way (`telegram_send.send_telegram_message`).
+    NAMED BOUNDARY: the queue has no upper bound. An entry is one short text (Telegram takes
+    4,096 characters of it) and holds no open file."""
     global _outgoing_queue
     while True:
         try:
@@ -552,34 +553,13 @@ def _sender_loop(bot_token: str):
             if item is None:
                 break
 
-            # Item: (chat_id, text) | (chat_id, text, voice_lang) | (chat_id, text, voice_lang, file)
-            if len(item) == 4:
-                chat_id, text, voice_lang, file = item
-            elif len(item) == 3:
-                chat_id, text, voice_lang = item
-                file = None
-            else:
-                chat_id, text = item
-                voice_lang = None
-                file = None
-
-            # 1. Document: send file with caption (a file takes precedence)
-            if file:
-                with file:
-                    ok, error = telegram_send.post_document(bot_token, chat_id, text, file)
-                if ok:
-                    try:
-                        from vaf.core.log_helper import log_telegram_reply
-                        log_telegram_reply(f"SENDER document ok chat_id={chat_id} file={file.name}")
-                    except Exception:
-                        pass
-                    continue
-                logger.warning("Telegram sendDocument failed, falling back to text: %s", error)
+            # Item: (chat_id, text) | (chat_id, text, voice_lang)
+            chat_id, text, voice_lang = item if len(item) == 3 else (*item, None)
 
             if not chat_id or not text:
                 continue
 
-            # 2. Voice: send as voice message (if user sent voice)
+            # 1. Voice: send as voice message (if user sent voice)
             send_voice = bool(voice_lang)
             if not send_voice:
                 pending_lang = take_voice_reply("telegram", str(chat_id))
@@ -603,7 +583,7 @@ def _sender_loop(bot_token: str):
                 except Exception as e:
                     logger.warning("Voice reply failed, falling back to text: %s", e)
 
-            # 3. Text: send as plain message
+            # 2. Text: send as plain message
             ok, error = telegram_send.post_text(bot_token, chat_id, text)
             if not ok:
                 logger.warning("Telegram sendMessage failed: %s", error)
@@ -629,11 +609,8 @@ def _sender_loop(bot_token: str):
                 pass
 
 
-def _enqueue_reply(chat_id: str, text: str, voice_lang: Optional[str] = None, *, file_path=None) -> None:
-    """Enqueue a reply. If voice_lang is set, reply as voice. If file_path (a path or an
-    `OutgoingFile`) is set, send as document with caption: the queue holds the open file until
-    the sender thread had its turn with it."""
-    file = OutgoingFile.of(file_path)
+def _enqueue_reply(chat_id: str, text: str, voice_lang: Optional[str] = None) -> None:
+    """Enqueue a reply. If voice_lang is set, reply as voice."""
     # Self-heal: sender thread may die while bot thread remains alive.
     # If that happens, replies get enqueued but never delivered.
     if _sender_thread is None or not _sender_thread.is_alive() or _outgoing_queue is None:
@@ -644,17 +621,12 @@ def _enqueue_reply(chat_id: str, text: str, voice_lang: Optional[str] = None, *,
 
     try:
         from vaf.core.log_helper import log_telegram_reply
-        log_telegram_reply(f"BRIDGE enqueue chat_id={chat_id} len={len(text)} voice={voice_lang} file={bool(file_path)} queue={_outgoing_queue is not None}")
+        log_telegram_reply(f"BRIDGE enqueue chat_id={chat_id} len={len(text)} voice={voice_lang} queue={_outgoing_queue is not None}")
     except Exception:
         pass
-    if _outgoing_queue is None:
-        if file:
-            file.close()
-    else:
+    if _outgoing_queue is not None:
         try:
-            if file:
-                _outgoing_queue.put((chat_id, text, None, file))
-            elif voice_lang:
+            if voice_lang:
                 _outgoing_queue.put((chat_id, text, voice_lang))
             else:
                 _outgoing_queue.put((chat_id, text))

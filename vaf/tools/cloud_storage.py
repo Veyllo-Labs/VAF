@@ -293,7 +293,13 @@ def _action_save(username: str, account_id: str, provider: str, file_path: Optio
         return f"Failed to save file: {describe_error(e)}"
     if source is None:
         return f"{'File not found' if is_missing(entry) else 'Not a file'}: {file_path}"
+    from vaf.cloud.sync_engine import sync_settings
+    limit = sync_settings()[0]
     with source:
+        # The sync skips a larger file, so it would lie in the folder and never be uploaded.
+        if source.size > limit:
+            return (f"Nothing was saved: {source.name} is larger than {limit // 1024 // 1024} MB, "
+                    "the most the cloud sync uploads.")
         return _save_into_sync_folder(source, Path(entry.real).name, remote_path,
                                       _get_sync_dir(username, account_id))
 

@@ -29,7 +29,9 @@ parks it and never re-sends.
 Every SMTP answer is read, the way `smtplib.SMTP.sendmail` reads them: `mail()`, `rcpt()`
 and `data()` RETURN their code and never raise on a refusal, so ignoring the return value
 reports a refused mail as sent. A refused MAIL FROM is transient for 4xx and permanent for
-5xx. Any refused recipient stops the whole mail before DATA (RSET, nothing sent): the result
+5xx. Where the server offers SIZE (RFC 1870), MAIL FROM names the size of the message, as
+smtplib's own `sendmail` does, so a mail over the server's limit is refused (552) before it is
+uploaded. Any refused recipient stops the whole mail before DATA (RSET, nothing sent): the result
 has no "partly delivered" state the outbox or a card could show, so the mail fails until the
 address is fixed, permanent when any refusal is 5xx, transient when all are 4xx. A refusal of
 the DATA command itself (no 354) and a final answer other than 250 after the dot are a
@@ -260,12 +262,13 @@ def _smtp_conversation(msg: OutgoingMessage, provider: str, host: str, port: int
             ir = _xoauth2_string(mail_from, token)
             conn.auth("XOAUTH2", lambda challenge=None: ir if challenge is None else "", initial_response_ok=True)
 
+        size = [f"size={len(wire)}"] if conn.has_extn("size") else []
         if international:
             # The pair the standard library's own send_message passes for such a mail; with
             # SMTPUTF8 smtplib writes the commands in UTF-8 instead of ASCII.
-            code, resp = conn.mail(mail_from, ["SMTPUTF8", "BODY=8BITMIME"])
+            code, resp = conn.mail(mail_from, size + ["SMTPUTF8", "BODY=8BITMIME"])
         else:
-            code, resp = conn.mail(mail_from)
+            code, resp = conn.mail(mail_from, size)
         if code != 250:
             raise smtplib.SMTPSenderRefused(code, resp, mail_from)
         refused = []

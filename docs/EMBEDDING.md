@@ -4284,8 +4284,10 @@ need only their bot token, from any process: `vaf.core.telegram_send.send_telegr
 `file_path`, and WhatsApp's `document_path`, take a path, which is your decision and is not
 judged there, or the file a judged entry opened:
 `vaf.core.outgoing_file.OutgoingFile(entry.open(), entry.name)`, which you close when the call
-returns. A WhatsApp document may have up to 100 MiB; for a larger one `send_with_confirmation`
-sends nothing and returns the reason.
+returns. A file may have up to 50 MB over Telegram, 20 MiB over Discord and 100 MiB over WhatsApp
+(`vaf.core.channels.CHANNEL_FILE_LIMITS`); a larger one is not sent. `send_telegram_message` and
+`send_with_confirmation` return the reason, `send_discord_dm` returns only `False`, so ask
+`OutgoingFile.refusal_for("discord")` first when you want to say why.
 `vaf.core.whatsapp_send.send_with_confirmation` is different: a WhatsApp message leaves
 through the Node process of the account, which only VAF's WhatsApp bridge runs, and that
 bridge is hosted by VAF's server. With the bridge running, the call works from the server's

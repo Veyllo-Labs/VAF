@@ -117,16 +117,25 @@ def _read(kw):
     return {**kw, "file_path": sent_file(kw["file_path"])} if "file_path" in kw else kw
 
 
-def test_send_to_main_messenger_forwards_file_telegram(monkeypatch, tmp_path):
+def _telegram_direct(monkeypatch):
+    """Telegram as the main messenger with a running bridge: what the direct sender is given."""
     import vaf.core.messaging_connections as mc
     import vaf.core.telegram_reply as tr
-    f = tmp_path / "report.html"
-    f.write_text("<html></html>")
+    import vaf.core.telegram_send as ts
     monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "telegram"})
     monkeypatch.setattr(mc, "get_telegram_chat_id", lambda *a, **k: "12345")
+    monkeypatch.setattr(tr, "_send_callback", lambda *a, **k: calls.append("queued"))
     calls = []
-    monkeypatch.setattr(tr, "send_telegram_reply",
-                        lambda chat_id, text, **kw: (calls.append((chat_id, text, _read(kw))), True)[1])
+    monkeypatch.setattr(ts, "send_telegram_message",
+                        lambda chat_id, text, **kw: (calls.append((chat_id, text, _read(kw))), (True, ""))[1])
+    return calls
+
+
+def test_send_to_main_messenger_forwards_file_telegram(monkeypatch, tmp_path):
+    import vaf.core.messaging_connections as mc
+    f = tmp_path / "report.html"
+    f.write_text("<html></html>")
+    calls = _telegram_direct(monkeypatch)
     ok, ch = mc.send_to_main_messenger("scope", "user", "Body text", file_path=str(f))
     assert ok is True and ch == "telegram"
     assert len(calls) == 2                                   # text message, then the attachment
@@ -253,19 +262,14 @@ def test_resolve_username_admin_scope_returns_admin(monkeypatch):
 
 def test_send_to_main_messenger_attachment_only_telegram(monkeypatch, tmp_path):
     import vaf.core.messaging_connections as mc
-    import vaf.core.telegram_reply as tr
     f = tmp_path / "report.html"
     f.write_text("<html></html>")
-    monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "telegram"})
-    monkeypatch.setattr(mc, "get_telegram_chat_id", lambda *a, **k: "12345")
-    calls = []
-    monkeypatch.setattr(tr, "send_telegram_reply",
-                        lambda chat_id, text, **kw: (calls.append((text, _read(kw))), True)[1])
+    calls = _telegram_direct(monkeypatch)
     ok, ch = mc.send_to_main_messenger("scope", "user", "", file_path=str(f))
     assert ok is True and ch == "telegram"
     assert len(calls) == 1                                   # ONE message: the document itself
-    assert calls[0][1].get("file_path") == (f.name, f.read_bytes())
-    assert "report.html" in calls[0][0]                      # caption names the file
+    assert calls[0][2].get("file_path") == (f.name, f.read_bytes())
+    assert "report.html" in calls[0][1]                      # caption names the file
 
 
 def test_send_to_main_messenger_refuses_empty_text_without_file(monkeypatch):

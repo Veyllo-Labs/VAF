@@ -1129,17 +1129,20 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
         if main == "telegram":
             chat_id = get_telegram_chat_id(user_scope_id, username)
             if chat_id:
-                from vaf.core.telegram_reply import send_telegram_reply
-                if text:
+                from vaf.core.telegram_reply import has_telegram_reply_callback, send_telegram_reply
+                if not attach:
                     delivered = bool(send_telegram_reply(chat_id, text))
-                    if delivered and attach:
-                        try:
-                            send_telegram_reply(chat_id, caption, file_path=attach)
-                        except Exception:
-                            pass
+                elif not has_telegram_reply_callback():
+                    delivered = False       # the bridge is switched off, as for a text
                 else:
-                    # Attachment-only: the document IS the message, so its send decides success.
-                    delivered = bool(send_telegram_reply(chat_id, caption, file_path=attach))
+                    # Both directly and in this order, never through the bridge's queue: no
+                    # open file waits there, and its text cannot arrive after the document.
+                    from vaf.core.telegram_send import send_telegram_message
+                    delivered = not text or send_telegram_message(chat_id, text)[0]
+                    if delivered:
+                        file_sent, _error = send_telegram_message(chat_id, caption, file_path=attach)
+                        # Attachment-only: the document IS the message, so its send decides.
+                        delivered = bool(text) or file_sent
                 if delivered:
                     if record:
                         _record_outbound("telegram", str(chat_id), text or caption, uname, user_scope_id, attach, kind=kind)
@@ -1148,8 +1151,7 @@ def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], te
             jid = get_whatsapp_chat_jid(user_scope_id, uname)
             if jid:
                 from vaf.core.whatsapp_reply import send_whatsapp_reply
-                from vaf.core.whatsapp_send import document_refusal
-                refusal = document_refusal(attach) if attach else ""
+                refusal = attach.refusal_for("whatsapp") if attach else ""
                 if refusal:
                     from vaf.core.log_helper import append_domain_log
                     append_domain_log("backend", f"[MESSENGER] {attach.name!r} does not go out over "

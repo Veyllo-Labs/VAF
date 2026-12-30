@@ -110,7 +110,8 @@ def send_discord_message(
     When ``file_path`` (a path or an `OutgoingFile`) is given and the file exists, it is uploaded
     as an attachment via a single multipart request (content truncated to the 2000-char limit),
     used to deliver an automation's output document to the user's main channel. A path without a
-    file sends the text alone; one that cannot be read sends nothing and returns False.
+    file sends the text alone; one that cannot be read or is over Discord's limit sends nothing
+    and returns False (the caller asks `OutgoingFile.refusal_for` for the reason).
     Returns True on success.
     """
     if not bot_token or not channel_id:
@@ -128,6 +129,10 @@ def send_discord_message(
         payload = {"content": (text or "")[:DISCORD_MAX_CHARS]}
         try:
             with file:
+                refusal = file.refusal_for("discord")
+                if refusal:
+                    logger.warning("Discord file send refused: %s", refusal)
+                    return False
                 resp = requests.post(
                     url,
                     headers=headers,

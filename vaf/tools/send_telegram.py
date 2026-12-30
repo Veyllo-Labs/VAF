@@ -99,7 +99,9 @@ class SendTelegramTool(BaseTool):
             return "Message was blocked (contained internal system content). Send a clean user-facing message without any internal context markers."
 
         voice_lang = (kwargs.get("voice_lang") or "").strip()
-        if not has_telegram_reply_callback():
+        # A document goes out directly in every process: the result names what became of it, and
+        # no open file waits in the bridge's queue.
+        if file or not has_telegram_reply_callback():
             ok, error = send_telegram_message(
                 chat_id,
                 out[:4096],
@@ -116,7 +118,6 @@ class SendTelegramTool(BaseTool):
                     chat_id,
                     text_to_send,
                     voice_lang=voice_lang[:2].lower() if voice_lang else None,
-                    file_path=file,
                 )
                 if not sent:
                     return (

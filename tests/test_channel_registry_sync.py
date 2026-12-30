@@ -89,6 +89,21 @@ def test_inbox_channels_are_pinned():
     assert reg.Channel("x", "X", bridge=True, send_tool="send_x").inbox is False
 
 
+def test_every_channel_that_delivers_has_a_file_limit():
+    """The size a sender asks before it reads a file (`OutgoingFile.refusal_for`); 0 would refuse
+    every file there. The Veyllo App's is its protocol's own number, copied because the
+    registry imports nothing. MUTATION: change either number of the app, or leave
+    ``file_limit`` out of one row with a bridge - red."""
+    from vaf.core.app_link import protocol
+    from vaf.core import whatsapp_send
+    limits = reg.CHANNEL_FILE_LIMITS
+    assert limits == {"whatsapp": 100 * 1024 * 1024, "telegram": 50_000_000,
+                      "discord": 20 * 1024 * 1024, "veyllo_app": protocol.MAX_FILE_BYTES,
+                      "slack": 0}
+    assert all(limits[c] > 0 for c in CHAT_CHANNELS)
+    assert whatsapp_send.DOCUMENT_LIMIT == limits["whatsapp"]
+
+
 def test_the_registry_imports_nothing_from_vaf():
     """Tool classes read it at class-definition time and the dependency-free ingress policy
     reads it too; one VAF import here and the first import cycle is a matter of time."""

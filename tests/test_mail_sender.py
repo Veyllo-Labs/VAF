@@ -20,7 +20,10 @@ class FakeSMTP:
     """Records the SMTP conversation; hooks let a test inject a failure at a step."""
     last = None
 
+    extensions = ()
+
     def __init__(self, *a, **k):
+        self.options = None
         self.calls, self.rcpts, self.data_sent = [], [], None
         self.fail_at, self.exc = None, None
         FakeSMTP.last = self
@@ -37,9 +40,12 @@ class FakeSMTP:
         self.calls.append(("auth", mech, authobject()))
         if self.fail_at == "auth" and self.exc:
             raise self.exc
-    def has_extn(self, name): return False
+    def has_extn(self, name): return name in self.extensions
     # smtplib returns (code, text) from these three and never raises on a refusal.
-    def mail(self, sender, options=()): self._maybe(("mail", sender)); return (250, b"ok")
+    def mail(self, sender, options=()):
+        self.options = list(options)
+        self._maybe(("mail", sender))
+        return (250, b"ok")
     def rcpt(self, r): self.rcpts.append(r); self._maybe("rcpt"); return (250, b"ok")
     def data(self, msg): self.data_sent = msg; self._maybe("data"); return (250, b"ok")
     def rset(self): self.calls.append("rset")
@@ -113,6 +119,28 @@ def test_bcc_stripped_from_wire_but_in_envelope(patched):
     assert FakeSMTP.last.rcpts == ["a@x.com", "c@x.com", "secret@x.com"]
     assert b"Bcc" not in wire and b"secret@x.com" not in wire
     assert b"<keep-me@example.com>" in wire  # Message-ID preserved byte-exact
+
+
+@pytest.mark.parametrize("extensions,to", [((), "a@x.com"), (("size",), "a@x.com"),
+                                           (("size", "smtputf8"), "\u0438\u0432\u0430\u043d@example.org")])
+def test_the_size_goes_only_to_a_server_that_offers_it(patched, monkeypatch, extensions, to):
+    """The number is the one of the bytes DATA gets. MUTATION: never pass it - red; pass it
+    always - red; leave it out of the branch for international addresses - red."""
+    monkeypatch.setattr(FakeSMTP, "extensions", extensions)
+    message = _msg()
+    message.to = to
+    assert sender.send(message).ok
+    said = [o for o in FakeSMTP.last.options if o.lower().startswith("size=")]
+    assert said == ([f"size={len(FakeSMTP.last.data_sent)}"] if "size" in extensions else [])
+
+
+def test_a_mail_over_the_servers_limit_is_refused_before_the_upload(patched, monkeypatch):
+    """MUTATION: ignore the answer to MAIL FROM - red."""
+    monkeypatch.setattr(FakeSMTP, "extensions", ("size",))
+    monkeypatch.setattr(FakeSMTP, "mail", lambda self, _s, options=(): (552, b"message too large"))
+    r = sender.send(_msg())
+    assert (r.ok, r.classification, r.handed_off) == (False, "permanent", False)
+    assert "too large" in r.error and FakeSMTP.last.data_sent is None
 
 
 def test_ambiguous_when_failure_after_handoff(patched):

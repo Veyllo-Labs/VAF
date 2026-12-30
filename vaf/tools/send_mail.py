@@ -14,7 +14,9 @@ from vaf.mail.addressing import parseaddr
 from vaf.core.config import Config, get_local_admin_scope_id
 from vaf.core.email_accounts import SHARED_MAIL_DOMAINS
 from vaf.core.email_transport import get_account
+from vaf.mail import service as mail_service
 from vaf.mail.service import MailService, deliver_queued_sends
+from vaf.core.office_package import read_at_most
 from vaf.core.text_match import contains_any_word
 from vaf.tools.base import BaseTool
 from vaf.tools.filesystem import outgoing_allowed
@@ -196,6 +198,7 @@ class SendMailTool(BaseTool):
         # the names beside it and never opens a path again.
         attachments = []      # {path, filename} - for the high-risk gate + the outbox's list
         att_bytes = []        # {filename, content_type, payload} - read INSIDE the jail
+        left = mail_service.ATTACHMENTS_LIMIT       # for all attachments together
         if attachment_paths:
             # The jail is already installed: declared as file_access above and applied around
             # run() by BaseTool. Measured before widening it from this block to the whole
@@ -211,9 +214,12 @@ class SendMailTool(BaseTool):
                     continue
                 try:
                     with file:
-                        payload = file.from_start().read()
+                        payload = read_at_most(file.from_start(), left)
                 except OSError as e:
                     return f"Email not sent: could not read attachment {file.name}: {e}"
+                left -= len(payload)
+                if left < 0:
+                    return mail_service.attachments_refusal()
                 attachments.append({"path": path, "filename": file.name})
                 att_bytes.append({
                     "filename": file.name,

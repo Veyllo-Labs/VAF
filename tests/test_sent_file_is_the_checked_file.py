@@ -5,7 +5,7 @@
 
 The tools judge and open an attachment in one call (`outgoing_allowed`), the automation runner
 does it for the task's account, and from there an `OutgoingFile` carries the open file to the
-sender, through the Telegram queue as well. Pinned here for every lane: whatever happens to the
+sender. Pinned here for every lane: whatever happens to the
 entry afterwards, the receiver gets the bytes and the name of the judged file or nothing, no
 handle stays open, and WhatsApp's private copy goes when the send has its result.
 
@@ -31,7 +31,7 @@ from test_checked_file_is_opened import (ALICE, MINE, OTHER, PLACES, WHO, _link,
 
 from vaf.api import telegram_bridge as tg
 from vaf.api import whatsapp_bridge as wa
-from vaf.core import automation, outgoing_file, telegram_reply, telegram_send, whatsapp_send
+from vaf.core import automation, channels, outgoing_file, telegram_reply, telegram_send, whatsapp_send
 from vaf.core import messaging_connections as mc
 from vaf.core.app_link import bridge, devices, spool
 from vaf.core.outgoing_file import OutgoingFile
@@ -194,14 +194,13 @@ def _telegram(_w, path):
     return SendTelegramTool().run(file_path=str(path), **CALLER)
 
 
-def _through_the_bridge(call):
+def _in_the_bridge(call):
+    """``call`` in the process of a running bridge: a document never waits in its queue."""
     def lane(w, path):
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(telegram_reply, "_send_callback", tg._enqueue_reply)
             answer = call(w, path)
-        w.at("queued")
-        tg._outgoing_queue.put(None)
-        tg._sender_loop("token")
+        assert tg._outgoing_queue.empty()
         return answer
     return lane
 
@@ -222,7 +221,7 @@ def _main(channel):
     def lane(w, path):
         w.main(channel)
         return _with_loop(lambda: SendToUserTool().run(file_path=str(path), **CALLER), wa._sender_loop)
-    return _through_the_bridge(lane) if channel == "telegram" else lane
+    return _in_the_bridge(lane) if channel == "telegram" else lane
 
 
 def _automation(w, path):
@@ -241,14 +240,14 @@ def _cloud(w, path):
     return answer
 
 
-LANES = {"send_telegram": _telegram, "send_telegram, queued": _through_the_bridge(_telegram),
+LANES = {"send_telegram": _telegram, "send_telegram, bridge": _in_the_bridge(_telegram),
          "send_discord": _discord, "send_whatsapp": _whatsapp, "send_veyllo_app": _app,
          "main telegram": _main("telegram"), "main whatsapp": _main("whatsapp"),
          "main discord": _main("discord"), "main veyllo_app": _main("veyllo_app"),
          "automation": _automation, "cloud_storage": _cloud}
-MOMENTS = {"send_telegram, queued": ("lookup", "queued", "network"),
+MOMENTS = {"send_telegram, bridge": ("lookup", "network"),
            "send_discord": ("lookup", "text", "network"),
-           "main telegram": ("lookup", "text", "queued", "network"),
+           "main telegram": ("lookup", "text", "network"),
            "main veyllo_app": ("lookup", "network"),
            "send_telegram": ("lookup", "network"), "send_veyllo_app": ("lookup", "network"),
            "send_whatsapp": ("network",), "cloud_storage": ("lookup",)}
@@ -322,45 +321,15 @@ def test_an_automation_attaches_nothing_the_account_may_not_read(accounts, world
     assert len(world.log) == 1
 
 
-def test_a_queued_document_arrives_after_its_file_is_gone(accounts, world):  # noqa: F811
-    """MUTATION: put the path into the queue - red."""
-    _needs_open_files_to_move()
-    path = _pair(accounts, "f.txt")
-    world.plan["queued"] = [path.unlink]
-    LANES["send_telegram, queued"](world, path)
-    assert world.sent == [("f.txt", MINE.encode())]
-
-
-@pytest.mark.parametrize("lane", ["send_telegram, queued", "main telegram"])
-def test_whoever_queued_a_file_reads_it_no_more(accounts, world, monkeypatch, lane):  # noqa: F811
-    """The sender thread may be reading it by then, and there is one position in the file.
-    MUTATION: ask for ``file.size`` after the send in `SendTelegramTool._send` - red."""
-    reads, queued = [], []
-    real = OutgoingFile.from_start
-    monkeypatch.setattr(OutgoingFile, "from_start", lambda self: reads.append(1) or real(self))
-    monkeypatch.setattr(OutgoingFile, "size", property(lambda _self: reads.append(1) or 1))
-    world.plan["queued"] = [lambda: queued.append(len(reads))]
-    LANES[lane](world, _pair(accounts, "f.txt"))
-    assert queued == [0] and world.sent == [("f.txt", MINE.encode())]
-
-
 @pytest.mark.parametrize("outcome", ["ok", "fail", "raise"])
 @pytest.mark.parametrize("lane", [name for name in LANES if name != "cloud_storage"])
 def test_no_handle_stays_open(accounts, world, lane, outcome):  # noqa: F811
-    """MUTATION: leave out the ``with`` of any lane, or of the sender loop - red."""
+    """MUTATION: leave out the ``with`` of any lane - red."""
     path = _pair(accounts, "f.txt")
     world.outcome = outcome
     LANES[lane](world, path)
     assert world.sent or lane.endswith("veyllo_app")
     assert len(world.handles) == 1 and world.handles[0].closed
-
-
-def test_a_queue_nobody_reads_takes_no_hold(accounts, world, monkeypatch):  # noqa: F811
-    """MUTATION: leave out the ``close`` in `_enqueue_reply` - red."""
-    monkeypatch.setattr(tg, "_outgoing_queue", None)
-    monkeypatch.setattr(tg, "_ensure_sender_thread", lambda _t: False)
-    tg._enqueue_reply("77", "x", file_path=str(_pair(accounts, "f.txt")))
-    assert world.handles[0].closed
 
 
 def test_a_delivery_that_is_not_there_opens_nothing(accounts, world, monkeypatch):  # noqa: F811
@@ -575,7 +544,7 @@ def test_the_copy_of_an_unconfirmed_send_stays_an_hour(accounts, world, monkeypa
 
 def test_a_document_over_the_limit_is_refused_before_it_is_copied(accounts, world, monkeypatch):  # noqa: F811
     """MUTATION: leave out the question for the size - red; count nothing while copying - red."""
-    monkeypatch.setattr(whatsapp_send, "DOCUMENT_LIMIT", 3 * 1024 * 1024)
+    monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 3 * 1024 * 1024)
     path = _pair(accounts, "f.txt")
     path.write_bytes(b"x" * (3 * 1024 * 1024 + 1))
     with pytest.MonkeyPatch.context() as patch:
@@ -596,7 +565,7 @@ def test_a_document_over_the_limit_is_refused_before_it_is_copied(accounts, worl
 def test_a_document_over_the_limit_is_not_reported_as_sent(accounts, world, monkeypatch):  # noqa: F811
     """MUTATION: leave out the question in `SendToUserTool.run` - red; the line in
     `_to_main_messenger` - red."""
-    monkeypatch.setattr(whatsapp_send, "DOCUMENT_LIMIT", 1024 * 1024)
+    monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 1024 * 1024)
     monkeypatch.setattr("vaf.core.log_helper.append_domain_log", lambda _d, line: world.log.append(line))
     path = _pair(accounts, "big.bin")
     path.write_bytes(b"x" * (1024 * 1024 + 1))
@@ -621,7 +590,7 @@ def test_a_document_over_the_limit_is_not_reported_as_sent(accounts, world, monk
 @pytest.mark.skipif(os.name != "posix", reason="Windows takes no line break in a name")
 def test_a_line_break_in_a_name_starts_no_log_line(accounts, world, monkeypatch):  # noqa: F811
     """MUTATION: log the name without ``!r`` - red."""
-    monkeypatch.setattr(whatsapp_send, "DOCUMENT_LIMIT", 0)
+    monkeypatch.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 1)
     monkeypatch.setattr("vaf.core.log_helper.append_domain_log", lambda _d, line: world.log.append(line))
     LANES["main whatsapp"](world, _pair(accounts, "a\nb.txt"))
     [line] = world.log
@@ -801,7 +770,7 @@ def order_mismatches(world, accounts, seed, draws):  # noqa: F811
         world.handles.clear()
         world.plan, events = {}, []
         for _ in range(rng.randint(1, 6)):
-            moment, which = (rng.choice(["judged", "lookup", "text", "queued", "network"]),
+            moment, which = (rng.choice(["judged", "lookup", "text", "network"]),
                              rng.randrange(len(actions)))
             events.append((moment, which))
 

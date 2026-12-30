@@ -39,6 +39,19 @@ AMBIGUOUS_DRAFT = ("The last attempt was interrupted after the mail was handed t
 NO_ACCOUNT_FOR_DRAFT = ("This draft was written for a mail account that is not set up any more. "
                         "Add the account again to send it, or discard the draft.")
 
+#: The most one mail's attachments take together. The message is built and kept whole in memory
+#: and in the outbox, base64 included: 50 MiB of attachments are a 67 MiB message, a 90 MiB
+#: outbox row and about 360 MiB of memory while it is built (measured). A server's own limit is often smaller; it says so itself
+#: (`vaf/mail/sender.py`, SIZE).
+ATTACHMENTS_LIMIT = 50 * 1024 * 1024
+
+
+def attachments_refusal() -> str:
+    """What a sender is told whose attachments are over `ATTACHMENTS_LIMIT`."""
+    return (f"Email not sent: the attachments are larger than {ATTACHMENTS_LIMIT // 1024 // 1024} "
+            "MiB together, the most VAF sends in one mail. Send smaller files or a link.")
+
+
 _ALLOWED_TAGS = {
     "a", "abbr", "b", "blockquote", "br", "caption", "center", "cite", "code",
     "col", "colgroup", "dd", "div", "dl", "dt", "em", "figcaption", "figure",
@@ -670,7 +683,12 @@ class MailService:
         Such a mail is built with UTF-8 headers as written (RFC 6532); every other mail keeps
         ASCII headers, with the A-label of a domain outside ASCII in its addr-specs. The op
         payload keeps the addresses as written, which is what the cards show and mark.
+
+        Attachments over `ATTACHMENTS_LIMIT` together raise ``ValueError`` before anything is
+        built or queued.
         """
+        if sum(len(a.get("payload") or b"") for a in attachments or []) > ATTACHMENTS_LIMIT:
+            raise ValueError(attachments_refusal())
         from datetime import datetime, timezone
         from vaf.mail import compose
         from vaf.mail.addressing import envelope_address, envelope_header, needs_smtputf8, normalize_recipients

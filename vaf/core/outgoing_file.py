@@ -20,7 +20,10 @@ NAMED BOUNDARY, the facade: not on ``vaf/__init__.py``. A tool of an application
 messenger senders are engine modules, so what they take is one too.
 NAMED BOUNDARY, Windows: a file that is open here cannot be renamed or deleted by anybody until
 it is sent (Python's ``open`` does not share that right), nor replaced by an atomic save
-(``os.replace`` onto it), which then fails; in the Telegram queue that lasts until its turn.
+(``os.replace`` onto it), which then fails.
+NAMED BOUNDARY, the size: `refusal_for` measures the open file. One its owner enlarges between
+that and the upload goes out larger where the sender streams it (Telegram, Discord), and the
+platform then refuses it; WhatsApp's copy and the Veyllo App's read stop at their limit.
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ import threading
 from pathlib import Path
 from typing import BinaryIO, Optional
 
+from vaf.core import channels
 from vaf.core.path_jail import JudgedEntry, JudgedWalk
 
 _BLOCK = 1024 * 1024
@@ -67,6 +71,19 @@ class OutgoingFile:
     @property
     def size(self) -> int:
         return self._fh.seek(0, os.SEEK_END)
+
+    def refusal_for(self, channel: str) -> str:
+        """Why this file cannot go out over ``channel`` (a name of `vaf.core.channels`) and what
+        to do, "" when it can. The one place that judges a file's size for a messenger."""
+        limit, label = channels.CHANNEL_FILE_LIMITS.get(channel, 0), channels.channel_label(channel)
+        if not limit:
+            return f"VAF sends no files over {label}. Send a link to it."
+        if self.size <= limit:
+            return ""
+        mib = 1024 * 1024
+        shown = f"{limit // 1000 // 1000} MB" if limit % mib else f"{limit // mib} MiB"
+        return (f"The document is larger than {shown}, the most VAF sends over {label}. "
+                "Send a smaller file or a link to it.")
 
     def from_start(self) -> BinaryIO:
         """The open file at its first byte, for whoever reads it next."""

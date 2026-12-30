@@ -149,6 +149,8 @@ Deliberately deferred, listed so nobody looks for them in the code:
   the SMTP conversation is driven step by step for honest hand-off
   classification). A `handed_off` flag flips at the DATA command: a failure before
   it is transient/permanent, at or after it is ambiguous (parked, never re-sent).
+  To a server that offers SIZE (RFC 1870) MAIL FROM names the size of the message, so a mail
+  over the server's limit is refused before it is uploaded.
   Every answer of the server is read, because smtplib's `mail()`, `rcpt()` and
   `data()` return a refusal instead of raising it: a refused MAIL FROM is transient
   (4xx) or permanent (5xx); any refused recipient stops the whole mail before DATA
@@ -1068,6 +1070,11 @@ through only split-horizon names the local resolver does not know.
   the answer says that no mail was sent (the non-imap_ready delegate that used to read
   paths in the transport is gone). Guarded by `tests/test_mail_config_and_jail_guards.py` and
   `tests/test_checked_file_is_opened.py`.
+- The attachments of one mail may take 50 MiB together (`mail/service.ATTACHMENTS_LIMIT`),
+  because the whole message is built and kept in memory and in the outbox. `send_mail` stops
+  reading at the limit and says that no mail was sent; `queue_send` refuses the same for a caller
+  that brings its own bytes. The server's own limit, often smaller, is the server's to say (see
+  "Native send").
 - Rate limiting: failed IMAP credential tests feed the per-IP login limiter.
 
 ## Registry copies checklist (CLAUDE.md Rule 2)

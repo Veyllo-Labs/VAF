@@ -31,7 +31,7 @@ from test_sent_file_is_the_checked_file import (_actions, _needs_open_files_to_m
                                                 _with_loop, wa, world)  # noqa: F401
 
 from vaf.core import channel_message_store as store
-from vaf.core import data_files, outbound_hold, secure_store, whatsapp_send
+from vaf.core import channels, data_files, outbound_hold, secure_store, whatsapp_send
 from vaf.core.outbound_hold import FILE_NOT_AVAILABLE, HELD_PREFIX
 from vaf.tools.send_whatsapp import SendWhatsAppTool
 
@@ -200,8 +200,8 @@ REASONS = {
     "a folder": ("File not found or not a file", lambda c, a, m: a[0] / "a"),
     "changed": ("changed while it was being opened", lambda c, a, m: (
         c.world.plan.update(judged=[_swap(a, "a/b")]), a[0] / "a" / "b" / "f.txt")[1]),
-    "too large": ("larger than 0 MiB", lambda c, a, m: (
-        m.setattr(whatsapp_send, "DOCUMENT_LIMIT", 3), a[0] / "a" / "b" / "f.txt")[1]),
+    "too large": ("larger than 0 MB", lambda c, a, m: (
+        m.setitem(channels.CHANNEL_FILE_LIMITS, "whatsapp", 3), a[0] / "a" / "b" / "f.txt")[1]),
     "too much waiting": ("0 MiB together", lambda c, a, m: (
         m.setattr(store, "HELD_FILES_LIMIT", 3), a[0] / "a" / "b" / "f.txt")[1]),
     "copy not written": (os.strerror(28), lambda c, a, m: (

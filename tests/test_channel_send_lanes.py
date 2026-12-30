@@ -9,7 +9,7 @@ table; the engine imports nothing from `vaf.api` (tests/test_engine_upward_calls
 These tests pin the lanes a send takes:
 
 - the Telegram bridge's sender loop posts only through `telegram_send`, and still falls back
-  to text when a document or a voice reply fails, while `send_telegram_message` returns the
+  to text when a voice reply fails, while `send_telegram_message` returns the
   failure;
 - the WhatsApp bridge registers its in-process sender when it is imported; with a live Node
   a send stays in the process, without one it becomes a request file;
@@ -42,7 +42,6 @@ from vaf.api import telegram_bridge as tg
 from vaf.api import whatsapp_bridge as wa
 from vaf.core import channel_reply, telegram_send, whatsapp_send
 from vaf.core.config import Config
-from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.platform import Platform
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,13 +84,11 @@ def _run_telegram_loop(monkeypatch, *items):
     tg._sender_loop("token")
 
 
-def test_telegram_bridge_posts_through_the_engine(monkeypatch, tmp_path, tg_posts):
+def test_telegram_bridge_posts_through_the_engine(monkeypatch, tg_posts):
     """MUTATION: inline a `requests.post(url_message, ...)` back into the loop - red (the
     recorder misses the text, and the source check finds the post)."""
-    doc = tmp_path / "invoice.pdf"
-    doc.write_bytes(b"%PDF-1.4")
-    _run_telegram_loop(monkeypatch, ("77", "hello"), ("77", "here it is", None, OutgoingFile.of(doc)))
-    assert tg_posts.calls == [("text", "77", "hello"), ("document", "77", "here it is", "invoice.pdf")]
+    _run_telegram_loop(monkeypatch, ("77", "hello"), ("77", "spoken", "de"))
+    assert tg_posts.calls == [("text", "77", "hello"), ("voice", "77", "de", None)]
 
     tree = ast.parse((ROOT / "vaf" / "api" / "telegram_bridge.py").read_bytes())
     loop = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_sender_loop")
@@ -105,15 +102,14 @@ def test_telegram_bridge_posts_through_the_engine(monkeypatch, tmp_path, tg_post
 
 
 def test_the_bridge_falls_back_to_text_and_the_direct_send_does_not(monkeypatch, tmp_path, tg_posts):
-    """The sender loop answers a person who asked something, so a failed document or voice
-    reply still goes out as text; `send_telegram_message` is a tool's send and returns the
+    """The sender loop answers a person who asked something, so a failed voice reply still goes
+    out as text; `send_telegram_message` is a tool's send and returns the
     failure. MUTATION: drop the loop's fallback, or add one to `send_telegram_message` - red."""
     doc = tmp_path / "invoice.pdf"
     doc.write_bytes(b"%PDF-1.4")
     tg_posts.outcome.update(document=(False, "x"), voice=False)
-    _run_telegram_loop(monkeypatch, ("77", "caption", None, OutgoingFile.of(doc)), ("78", "spoken", "de"))
-    assert tg_posts.calls == [("document", "77", "caption", "invoice.pdf"), ("text", "77", "caption"),
-                              ("voice", "78", "de", None), ("text", "78", "spoken")]
+    _run_telegram_loop(monkeypatch, ("78", "spoken", "de"))
+    assert tg_posts.calls == [("voice", "78", "de", None), ("text", "78", "spoken")]
 
     tg_posts.calls.clear()
     monkeypatch.setattr("vaf.core.channel_secrets.channel_secret", lambda name: "token")

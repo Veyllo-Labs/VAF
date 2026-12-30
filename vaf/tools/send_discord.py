@@ -61,6 +61,9 @@ class SendDiscordTool(BaseTool):
             return self._send(message, file, kwargs)
 
     def _send(self, message: str, file, kwargs: dict) -> str:
+        refusal = file.refusal_for("discord") if file else ""
+        if refusal:
+            return f"Failed to send Discord message: {refusal}"
         username = kwargs.get("username") or "admin"
         user_scope_id = kwargs.get("user_scope_id")
 

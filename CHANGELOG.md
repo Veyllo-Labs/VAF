@@ -96,6 +96,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   told why; the files of all your waiting drafts may take 500 MiB together. A draft with an
   attachment that was already waiting when you installed this version has to be asked for again: it
   says so when you press Send, and nothing is sent.
+- VAF says before sending when a file is too large: 50 MB for Telegram, 20 MiB for Discord, 50 MiB of
+  attachments for one mail, and for the cloud folder the limit set for the sync.
 
 ### Fixed
 

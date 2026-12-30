@@ -658,6 +658,9 @@ delivery RULE is channel-agnostic and exists exactly once:
   since a messenger cannot open a host path; any other link stays as written. The text send
   decides success; a file is
   attached best-effort as a separate message (avoids per-channel caption limits).
+  How large a file may be is the channel's `file_limit` in `vaf/core/channels.py`: 100 MiB for
+  WhatsApp, 50 MB for Telegram, 20 MiB for Discord, 25 MiB for the Veyllo App. Every sender
+  asks it before it reads the file (`OutgoingFile.refusal_for`).
   An EMPTY text with an existing file delivers attachment-only - the document goes
   out as the only message (filename caption) and its send decides success; the
   automation result lane uses this to hand over a produced file when an in-run
@@ -767,6 +770,8 @@ What a new channel still needs, because it differs per channel:
    nothing from `vaf/api` (`tests/test_engine_upward_calls_ratchet.py`). Each sender needs a
    lane that works outside the bridge's process (a Bot API call, the WhatsApp file lane),
    which is what makes sends from a workflow, an automation and the terminal app work.
+   Its `file_limit` in the row is the platform's own, and the sender asks
+   `OutgoingFile.refusal_for` before it reads a file; without one every file is refused.
 3. Its tools (`send_<platform>` is named in the row; read/find/inbox as the channel
    supports them) and their rows in [TOOLS_CATALOG.md](../agents/TOOLS_CATALOG.md).
 4. Its ingress: the bridge hands `evaluate_ingress` the two things only it knows,
@@ -880,7 +885,7 @@ Telegram uses the same pipeline as the Web UI:
 | `read_mail` | Return the full body of one message as plain text. Parameters: `account_id`, `message_id`, `folder` (default INBOX), optional `provider_message_id`. Use IDs from the inbox "IDs by index" block or from find_mail. | When the user wants to read a message; use the IDs from the inbox output (by index) or find_mail; do not ask the user for these. |
 | `mark_mail_answered` | Mark a message as answered by the agent (`account_id`, `message_id`, `folder`). Sets a timestamp so the Mail UI shows an answered indicator and the message is not handled twice. | After the agent has processed or replied to an email. |
 | `label_mail` | Set a message's label/category (`account_id`, `message_id`, `category`; optional `folder`). Use categories like `promotions`, `newsletter`, `social`, `primary`, or a custom label. Adds a sender rule so future mails from that sender get the same label (same as changing the label in the mail client). | User asks to label emails (e.g. "label newsletters as promotions", "mark this as newsletter"). Use message_id from inbox "IDs by index" block. |
-| `send_mail` | Send an email (`account_id`, `to`, `subject`, `body`; optional `cc`, `bcc`, `attachment_paths` for documents, and `in_reply_to` with the original `message_id` for reply threading). Recipient addresses are validated; paths support folder aliases (Downloads, Desktop, Documents). High-risk patterns (e.g., urgency + transfer/credential requests) are blocked unless explicitly confirmed with `confirm_high_risk=true`. | User asks to send or reply to an email; for documents pass `attachment_paths`; when replying pass `in_reply_to`. For sensitive requests, require explicit user confirmation before retrying with `confirm_high_risk=true`. |
+| `send_mail` | Send an email (`account_id`, `to`, `subject`, `body`; optional `cc`, `bcc`, `attachment_paths` for documents, and `in_reply_to` with the original `message_id` for reply threading). Recipient addresses are validated; paths support folder aliases (Downloads, Desktop, Documents). The attachments of one mail may take 50 MiB together. High-risk patterns (e.g., urgency + transfer/credential requests) are blocked unless explicitly confirmed with `confirm_high_risk=true`. | User asks to send or reply to an email; for documents pass `attachment_paths`; when replying pass `in_reply_to`. For sensitive requests, require explicit user confirmation before retrying with `confirm_high_risk=true`. |
 
 The `inbox` tool uses a compact list format (one line per conversation, a short date, the unread count and the waits-for-you marker) plus a separate "IDs by index" block for mail so more conversations fit in context and the agent can present N distinct entries when the user asks for "N mails". Best practice: when the user asks for a number, pass it as `max_chats`.
 
@@ -1061,7 +1066,7 @@ For **Google Drive**, create an OAuth 2.0 Client (Web application) in [Google Cl
 | `browse` | `folder_id` (default `root`) | List folders and files in cloud; returns `file_id` for navigation |
 | `read` | `file_id` | Download to temp, extract text with Librarian, return content, delete temp |
 | `download` | `file_id` | Download file to user's Downloads folder (only under a plain file name; a cloud name with a path in it is refused) |
-| `save` | `file_path`, `remote_path` | Copy local file into VAF Sync folder for next sync |
+| `save` | `file_path`, `remote_path` | Copy local file into VAF Sync folder for next sync; a file over `cloud_sync_max_file_size_mb`, which the sync would skip, is not saved and the answer says so |
 | `list` | - | List files in local VAF Sync folder |
 | `retrieve` | `file_path` | Copy file from local sync folder to Downloads |
 | `status` | - | Check connection and last sync time |

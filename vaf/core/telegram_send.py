@@ -5,15 +5,16 @@
 chat, and the one entry a process without the bridge sends through.
 
 The sibling of ``discord_send``. It needs only the bot token, so it works in every process:
-the Telegram bridge's sender thread posts through ``post_text``, ``post_document`` and
-``send_voice``, and the ``send_telegram`` tool and the workflow and automation runs outside
-VAF's server send through ``send_telegram_message``. Nothing here imports the bridge.
+the Telegram bridge's sender thread posts through ``post_text`` and ``send_voice``; every
+document, in every process, and the workflow and automation runs outside VAF's server send
+through ``send_telegram_message``. Nothing here imports the bridge.
 
-Two senders, two fallback orders, both deliberate: the bridge's sender loop sends the text
-when a document or a voice reply fails (the person asked something and gets the answer
-either way); ``send_telegram_message`` returns the failure, because its caller is a tool
-whose result tells the agent what happened, and a text in place of the asked-for document
-would be reported as the document.
+Two senders, two answers to a failure, both deliberate: the bridge's sender loop sends the
+text when a voice reply fails (the person asked something and gets the answer either way);
+``send_telegram_message`` returns the failure, because its caller is a tool whose result tells
+the agent what happened, and a text in place of the asked-for document would be reported as
+the document. A document never waits in the bridge's queue, so a failed one is always returned
+to the caller and never replaced by its caption.
 """
 from __future__ import annotations
 
@@ -146,12 +147,16 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
 def post_document(bot_token: str, chat_id: str, caption: str, file_path) -> Tuple[bool, str]:
     """sendDocument with ``caption``, with the same plain retry as ``post_text``. ``file_path``
     is a path or an `OutgoingFile`; each attempt reads the one open file from its start. Same
-    result shape as ``post_text``."""
+    result shape as ``post_text``. A file over Telegram's limit is refused before any request:
+    building the upload takes twice the file's size in memory."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendDocument"
     try:
         with OutgoingFile.of(file_path) or nullcontext() as file:
             if not file:
                 return False, f"there is no file {os.path.basename(str(file_path))}"
+            refusal = file.refusal_for("telegram")
+            if refusal:
+                return False, refusal
             resp = requests.post(url, data=caption_data(chat_id, caption),
                                  files={"document": (file.name, file.from_start())}, timeout=30)
             if _markup_refused(resp):

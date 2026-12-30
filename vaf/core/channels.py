@@ -89,17 +89,25 @@ class Channel:
     conversation is the Veyllo App room, which has its own row and count. A channel added
     later stays out of the inbox until the inbox window has its lane (rail entry, colour,
     type and on-screen name), which `tests/test_inbox_lanes_sync.py` holds together."""
+    file_limit: int = 0
+    """The largest file VAF sends over the channel, in bytes; 0 means it sends none there. It is
+    asked before a file is read (`outgoing_file.OutgoingFile.refusal_for`). WhatsApp's is VAF's
+    own, because the Node holds the whole file in memory; the others are the platform's (the
+    Telegram Bot API: 50 MB; Discord's default: 20 MiB per file; the Veyllo App:
+    `app_link.protocol.MAX_FILE_BYTES`, a copy that `tests/test_channel_registry_sync.py` holds
+    equal, since this module imports nothing)."""
 
 
 CHANNELS: Tuple[Channel, ...] = (
     Channel("whatsapp", "WhatsApp", bridge=True, send_tool="send_whatsapp",
-            read_tool="read_whatsapp_chat", front_office=True, inbox=True),
+            read_tool="read_whatsapp_chat", front_office=True, inbox=True,
+            file_limit=100 * 1024 * 1024),
     Channel("telegram", "Telegram", bridge=True, send_tool="send_telegram",
             read_tool="read_telegram_chat", front_office=True, secrets=("bot_token",),
-            accounts="shared", inbox=True),
+            accounts="shared", inbox=True, file_limit=50_000_000),
     Channel("discord", "Discord", bridge=True, send_tool="send_discord",
             read_tool="read_discord_chat", front_office=True, secrets=("bot_token",),
-            accounts="owner", inbox=True),
+            accounts="owner", inbox=True, file_limit=20 * 1024 * 1024),
     # The Veyllo App: the bridge is the link manager (vaf/core/app_link/bridge.py), there is
     # no read tool (the account's one chat is its own history), and one relay instance serves
     # every account, which pairs its own devices on it. A chat channel like Telegram, but its
@@ -108,7 +116,8 @@ CHANNELS: Tuple[Channel, ...] = (
     # holder's tap on that card (`holder_device`). Not an inbox lane (`inbox`): its
     # conversation is the Veyllo App room.
     Channel("veyllo_app", "Veyllo App", bridge=True, send_tool="send_veyllo_app",
-            secrets=("relay_secret",), accounts="shared", holder_device=True),
+            secrets=("relay_secret",), accounts="shared", holder_device=True,
+            file_limit=26214400),
     # Known, not built: `send_slack` exists and answers that it cannot send yet.
     Channel("slack", "Slack", bridge=False, send_tool="send_slack"),
 )
@@ -152,6 +161,8 @@ CHANNEL_LABELS: Dict[str, str] = {c.name: c.label for c in CHANNELS}
 CHANNEL_SECRETS: Dict[str, Tuple[str, ...]] = {c.name: c.secrets for c in CHANNELS if c.secrets}
 # channel -> whose lane it is ("each", "shared" or "owner"; see Channel.accounts).
 CHANNEL_ACCOUNTS: Dict[str, str] = {c.name: c.accounts for c in CHANNELS}
+# channel -> the largest file VAF sends there, in bytes (0: none; see Channel.file_limit).
+CHANNEL_FILE_LIMITS: Dict[str, int] = {c.name: c.file_limit for c in CHANNELS}
 
 
 def channel_label(name: Optional[str], default: Optional[str] = None) -> str:

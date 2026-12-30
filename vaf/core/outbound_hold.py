@@ -390,7 +390,7 @@ def _file_to_keep(tool_name: str, path: str, user_scope_id: Optional[str],
     """Name and bytes of a call's file, judged and opened as the tool would for this caller."""
     from vaf.core.office_package import read_at_most
     from vaf.core.outgoing_file import OutgoingFile
-    from vaf.core.whatsapp_send import DOCUMENT_LIMIT, document_refusal
+    from vaf.core.whatsapp_send import DOCUMENT_LIMIT
     from vaf.tools.filesystem import outgoing_allowed, user_jail
     with user_jail(user_scope_id, user_role, mode="write"):      # the tool's `file_access`
         file, _path, refusal = outgoing_allowed(path)
@@ -400,7 +400,7 @@ def _file_to_keep(tool_name: str, path: str, user_scope_id: Optional[str],
         raise HoldRefused(tool_name, f"File not found or not a file: {path}")
     with file:
         data = read_at_most(file.from_start(), DOCUMENT_LIMIT)
-    refusal = document_refusal(OutgoingFile(io.BytesIO(data), file.name))
+    refusal = OutgoingFile(io.BytesIO(data), file.name).refusal_for("whatsapp")
     if refusal:
         raise HoldRefused(tool_name, refusal)
     return file.name, data

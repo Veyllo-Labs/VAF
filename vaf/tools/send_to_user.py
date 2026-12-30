@@ -109,8 +109,7 @@ class SendToUserTool(BaseTool):
         with attach or nullcontext():
             sent, channel = send_to_main_messenger(user_scope_id, username, out, file_path=attach)
             if attach and channel == "whatsapp":
-                from vaf.core.whatsapp_send import document_refusal
-                refusal = document_refusal(attach)
+                refusal = attach.refusal_for(channel)
                 if refusal:
                     attach_warning = f" WARNING: {attach.name} was not sent. {refusal}"
                     attach = None

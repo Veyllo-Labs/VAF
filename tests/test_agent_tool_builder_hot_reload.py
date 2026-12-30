@@ -109,3 +109,13 @@ def test_the_dispatcher_still_injects_the_agent_for_both(tool_name):
 
     src = inspect.getsource(agent_mod.Agent._chat_session_plumbing)
     assert f'if name == "{tool_name}":' in src
+
+
+def test_the_exchange_rate_example_asks_the_service_vaf_uses_itself():
+    """The agent copies this example into tools of its own, so a dead address in it becomes a
+    dead tool. It names the rate service the usage page already relies on."""
+    from vaf.core import cost
+    from vaf.tools.agent_tool_builder import AgentToolBuilderTool
+    code = AgentToolBuilderTool.input_examples[0]["code"]
+    assert f"requests.get('{cost._FX_URL}?base=EUR&symbols=USD')" in code
+    compile(code, "example", "exec")

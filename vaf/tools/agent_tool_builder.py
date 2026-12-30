@@ -83,7 +83,7 @@ class AgentToolBuilderTool(BaseTool):
                 "    permission_level = 'read'\n"
                 "    side_effect_class = 'none'\n"
                 "    def run(self, **kwargs):\n"
-                "        r = requests.get('https://api.exchangerate.host/latest?base=EUR&symbols=USD')\n"
+                "        r = requests.get('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=USD')\n"
                 "        return str(r.json()['rates']['USD'])\n"
             ),
         },

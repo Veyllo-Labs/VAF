@@ -67,6 +67,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   with an automation's result. What it wrote before a tool call stays in both.
 - For applications built on VAF: when the last answer of a turn is empty, `Agent.run` no longer
   returns a reply the agent took back or the text before a tool call instead.
+- The exchange rate example the agent learns from when it builds its own tools names a service that
+  answers again: the daily rates of the European Central Bank (Frankfurter), which VAF uses already.
 - The document editor names what a Word file would lose on saving (unsupported content, pictures)
   instead of saying it could not be read.
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not

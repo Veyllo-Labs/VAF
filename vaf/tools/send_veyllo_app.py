@@ -7,10 +7,10 @@ No recipient parameter: the message goes to the devices of the account the turn 
 (``identity_kwargs``), so it never reaches a third party and the outward hold has nothing to
 hold (vaf/core/outbound_hold.py).
 """
-from pathlib import Path
+from contextlib import nullcontext
 
 from vaf.tools.base import BaseTool
-from vaf.tools.send_telegram import _resolve_path
+from vaf.tools.filesystem import outgoing_allowed
 
 
 class SendVeylloAppTool(BaseTool):
@@ -44,17 +44,17 @@ class SendVeylloAppTool(BaseTool):
         message = (kwargs.get("message") or "").strip()
         if not message:
             return "No message provided. Pass the message text to send."
-        file_path_str = (kwargs.get("file_path") or "").strip()
-        file_path: Path | None = None
-        if file_path_str:
-            resolved, path_error = _resolve_path(file_path_str)
-            if path_error:
-                return path_error
-            file_path = resolved
-        if file_path and not file_path.is_file():
-            return f"File not found or not a file: {file_path}"
-        from vaf.core.app_link import bridge as app_bridge
-        if file_path and not app_bridge.file_fits(str(file_path)):
+        file, path, refusal = outgoing_allowed(kwargs.get("file_path"))
+        if refusal:
+            return refusal
+        if path and not file:
+            return f"File not found or not a file: {path}"
+        with file or nullcontext():
+            return self._send(message, file, kwargs)
+
+    def _send(self, message: str, file, kwargs: dict) -> str:
+        from vaf.core.app_link import bridge
+        if file and not bridge.file_fits(file.size):
             return ("The file is empty or larger than 25 MiB, the most the Veyllo App takes in "
                     "one message. Send a smaller file or a link to it.")
         scope = kwargs.get("user_scope_id")
@@ -74,15 +74,13 @@ class SendVeylloAppTool(BaseTool):
         if not out:
             return ("Message was blocked (contained internal system content). Send a clean "
                     "user-facing message without any internal context markers.")
-        from vaf.core.app_link import bridge
-        if not bridge.deliver(scope, username, out, str(file_path) if file_path else None):
+        if not bridge.deliver(scope, username, out, file):
             return ("No Veyllo App of this account can receive messages now (removed, switched "
                     "off or unused for too long). The user pairs one in Settings, Connections, "
                     "Veyllo App.")
         try:
             from vaf.core.messaging_connections import _record_outbound
-            _record_outbound("veyllo_app", devices.chat_key(scope), out, username, scope,
-                             str(file_path) if file_path else None)
+            _record_outbound("veyllo_app", devices.chat_key(scope), out, username, scope, file)
         except Exception:
             pass
         note = bridge.delivery_note(scope)

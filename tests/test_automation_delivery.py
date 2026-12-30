@@ -14,11 +14,12 @@ Covers three fixes:
      workflow prompt is file-NEUTRAL so it drives neither the file gate nor the workflow-gen by itself.
 """
 import re
-import sys
 import types
 
 import pytest
+from sent_files import sent_file
 
+from vaf.core.config import get_local_admin_scope_id
 from vaf.workflows.engine import WorkflowEngine, _temporal_builtins
 from vaf.tools.automation import AutomationTool
 
@@ -111,6 +112,11 @@ def test_create_scheduled_task_workflow_is_file_neutral():
 
 # ── B) messenger delivery forwards the file per channel ──────────────────────────────────────────
 
+def _read(kw):
+    """A sender's keywords with the file as the network would see it."""
+    return {**kw, "file_path": sent_file(kw["file_path"])} if "file_path" in kw else kw
+
+
 def test_send_to_main_messenger_forwards_file_telegram(monkeypatch, tmp_path):
     import vaf.core.messaging_connections as mc
     import vaf.core.telegram_reply as tr
@@ -120,12 +126,12 @@ def test_send_to_main_messenger_forwards_file_telegram(monkeypatch, tmp_path):
     monkeypatch.setattr(mc, "get_telegram_chat_id", lambda *a, **k: "12345")
     calls = []
     monkeypatch.setattr(tr, "send_telegram_reply",
-                        lambda chat_id, text, **kw: (calls.append((chat_id, text, kw)), True)[1])
+                        lambda chat_id, text, **kw: (calls.append((chat_id, text, _read(kw))), True)[1])
     ok, ch = mc.send_to_main_messenger("scope", "user", "Body text", file_path=str(f))
     assert ok is True and ch == "telegram"
     assert len(calls) == 2                                   # text message, then the attachment
     assert calls[0][2].get("file_path") is None              # 1st: plain text
-    assert calls[1][2].get("file_path") == str(f)            # 2nd: carries the file
+    assert calls[1][2].get("file_path") == (f.name, f.read_bytes())            # 2nd: carries the file
 
 
 def test_send_to_main_messenger_text_only_when_no_file(monkeypatch):
@@ -155,12 +161,12 @@ def test_send_to_main_messenger_forwards_file_discord(monkeypatch, tmp_path):
     ))
     calls = []
     monkeypatch.setattr(ds, "send_discord_dm",
-                        lambda token, uid, text, **kw: (calls.append((token, uid, text, kw)), True)[1])
+                        lambda token, uid, text, **kw: (calls.append((token, uid, text, _read(kw))), True)[1])
     ok, ch = mc.send_to_main_messenger("scope", "user", "Body", file_path=str(f))
     assert ok is True and ch == "discord"
     assert len(calls) == 2
     assert calls[0][3].get("file_path") is None
-    assert calls[1][3].get("file_path") == str(f)
+    assert calls[1][3].get("file_path") == (f.name, f.read_bytes())
 
 
 def test_send_to_main_messenger_forwards_file_whatsapp(monkeypatch, tmp_path):
@@ -172,15 +178,13 @@ def test_send_to_main_messenger_forwards_file_whatsapp(monkeypatch, tmp_path):
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
     monkeypatch.setattr(wr, "send_whatsapp_reply", lambda user, jid, text, **kw: True)
     captured = {}
-    fake_sender = types.ModuleType("vaf.core.whatsapp_send")
     def _swc(username, jid, text, document_path=None, **kw):
-        captured["document_path"] = document_path
+        captured["document_path"] = sent_file(document_path)
         return "sent"
-    fake_sender.send_with_confirmation = _swc
-    monkeypatch.setitem(sys.modules, "vaf.core.whatsapp_send", fake_sender)
+    monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", _swc)
     ok, ch = mc.send_to_main_messenger("scope", "user", "Body", file_path=str(f))
     assert ok is True and ch == "whatsapp"
-    assert captured.get("document_path") == str(f)           # WhatsApp uses the document-capable path
+    assert captured.get("document_path") == (f.name, f.read_bytes())           # WhatsApp uses the document-capable path
 
 
 # ── B) discord low-level: multipart with file, JSON without ──────────────────────────────────────
@@ -223,15 +227,15 @@ def test_push_result_forwards_file_and_task_scope(monkeypatch, tmp_path):
     captured = {}
     monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
                         lambda scope, username, text, file_path=None:
-                        (captured.update(scope=scope, text=text, file_path=file_path), (True, "telegram"))[1])
+                        (captured.update(scope=scope, text=text, file_path=sent_file(file_path)), (True, "telegram"))[1])
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: {})
     # short-circuit the Web UI half quickly (it is wrapped in try/except anyway)
     monkeypatch.setattr(session_mod, "SessionManager",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no web")))
-    task = types.SimpleNamespace(name="My Task", user_scope_id="scope-xyz")
+    task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
     auto._push_result_to_web_ui(task, "success", "Summary body", output_file=str(f))
-    assert captured.get("file_path") == str(f)                # the file is attached on the messenger
-    assert captured.get("scope") == "scope-xyz"               # delivered to the TASK's scope
+    assert captured.get("file_path") == (f.name, f.read_bytes())                # the file is attached on the messenger
+    assert captured.get("scope") == get_local_admin_scope_id()               # delivered to the TASK's scope
 
 
 def test_resolve_username_admin_scope_returns_admin(monkeypatch):
@@ -256,11 +260,11 @@ def test_send_to_main_messenger_attachment_only_telegram(monkeypatch, tmp_path):
     monkeypatch.setattr(mc, "get_telegram_chat_id", lambda *a, **k: "12345")
     calls = []
     monkeypatch.setattr(tr, "send_telegram_reply",
-                        lambda chat_id, text, **kw: (calls.append((text, kw)), True)[1])
+                        lambda chat_id, text, **kw: (calls.append((text, _read(kw))), True)[1])
     ok, ch = mc.send_to_main_messenger("scope", "user", "", file_path=str(f))
     assert ok is True and ch == "telegram"
     assert len(calls) == 1                                   # ONE message: the document itself
-    assert calls[0][1].get("file_path") == str(f)
+    assert calls[0][1].get("file_path") == (f.name, f.read_bytes())
     assert "report.html" in calls[0][0]                      # caption names the file
 
 
@@ -292,11 +296,11 @@ def test_send_to_main_messenger_attachment_only_discord(monkeypatch, tmp_path):
     ))
     calls = []
     monkeypatch.setattr(ds, "send_discord_dm",
-                        lambda token, uid, text, **kw: (calls.append((text, kw)), True)[1])
+                        lambda token, uid, text, **kw: (calls.append((text, _read(kw))), True)[1])
     ok, ch = mc.send_to_main_messenger("scope", "user", "", file_path=str(f))
     assert ok is True and ch == "discord"
     assert len(calls) == 1
-    assert calls[0][1].get("file_path") == str(f)
+    assert calls[0][1].get("file_path") == (f.name, f.read_bytes())
 
 
 def test_send_to_main_messenger_attachment_only_whatsapp(monkeypatch, tmp_path):
@@ -310,16 +314,14 @@ def test_send_to_main_messenger_attachment_only_whatsapp(monkeypatch, tmp_path):
     monkeypatch.setattr(wr, "send_whatsapp_reply",
                         lambda user, jid, text, **kw: (text_sends.append(text), True)[1])
     captured = {}
-    fake_sender = types.ModuleType("vaf.core.whatsapp_send")
     def _swc(username, jid, text, document_path=None, **kw):
-        captured.update(text=text, document_path=document_path)
+        captured.update(text=text, document_path=sent_file(document_path))
         return "Document sent via WhatsApp."
-    fake_sender.send_with_confirmation = _swc
-    monkeypatch.setitem(sys.modules, "vaf.core.whatsapp_send", fake_sender)
+    monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", _swc)
     ok, ch = mc.send_to_main_messenger("scope", "user", "", file_path=str(f))
     assert ok is True and ch == "whatsapp"
     assert text_sends == []                                  # no separate text message
-    assert captured.get("document_path") == str(f)
+    assert captured.get("document_path") == (f.name, f.read_bytes())
 
 
 def test_send_to_main_messenger_whatsapp_error_string_is_failure(monkeypatch, tmp_path):
@@ -328,10 +330,8 @@ def test_send_to_main_messenger_whatsapp_error_string_is_failure(monkeypatch, tm
     f.write_text("x")
     monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "whatsapp"})
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
-    fake_sender = types.ModuleType("vaf.core.whatsapp_send")
-    fake_sender.send_with_confirmation = (
-        lambda *a, **k: "WhatsApp could not deliver the message: timeout")
-    monkeypatch.setitem(sys.modules, "vaf.core.whatsapp_send", fake_sender)
+    monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation",
+                        lambda *a, **k: "WhatsApp could not deliver the message: timeout")
     # the send reports outcomes as prose strings - an error string is NOT a delivery
     assert mc.send_to_main_messenger("scope", "user", "", file_path=str(f)) == (False, None)
 
@@ -344,7 +344,7 @@ def _push_env(monkeypatch):
     sends = []
     monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
                         lambda scope, username, text, file_path=None:
-                        (sends.append({"scope": scope, "text": text, "file_path": file_path}),
+                        (sends.append({"scope": scope, "text": text, "file_path": sent_file(file_path)}),
                          (True, "telegram"))[1])
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: {})
     monkeypatch.setattr(session_mod, "SessionManager",
@@ -357,18 +357,18 @@ def test_push_result_file_follow_up_when_text_suppressed(monkeypatch, tmp_path):
     f = tmp_path / "out.html"
     f.write_text("<html>")
     sends = _push_env(monkeypatch)
-    task = types.SimpleNamespace(name="My Task", user_scope_id="scope-xyz")
+    task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
     auto._push_result_to_web_ui(task, "success", "Summary body",
                                 output_file=str(f), deliver_messenger=False)
     assert len(sends) == 1
-    assert sends[0]["file_path"] == str(f)       # the produced file still reaches the messenger
+    assert sends[0]["file_path"] == (f.name, f.read_bytes())       # the produced file still reaches the messenger
     assert sends[0]["text"] == ""                # attachment-only: no duplicate summary text
 
 
 def test_push_result_suppressed_without_file_stays_silent(monkeypatch):
     import vaf.core.automation as auto
     sends = _push_env(monkeypatch)
-    task = types.SimpleNamespace(name="My Task", user_scope_id="scope-xyz")
+    task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
     auto._push_result_to_web_ui(task, "success", "Summary body",
                                 output_file=None, deliver_messenger=False)
     assert sends == []                           # live 2026-07-14 dedup unchanged: nothing pushed
@@ -379,7 +379,7 @@ def test_push_result_no_second_document_when_file_sent_in_run(monkeypatch, tmp_p
     f = tmp_path / "out.html"
     f.write_text("<html>")
     sends = _push_env(monkeypatch)
-    task = types.SimpleNamespace(name="My Task", user_scope_id="scope-xyz")
+    task = types.SimpleNamespace(name="My Task", user_scope_id=get_local_admin_scope_id())
     auto._push_result_to_web_ui(task, "success", "Summary body", output_file=str(f),
                                 deliver_messenger=False, file_delivered_in_run=True)
     assert sends == []                           # a workflow send step already attached the document

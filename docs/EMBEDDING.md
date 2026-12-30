@@ -2548,6 +2548,10 @@ Hard limits you must respect (they are architecture, not fine print):
   no name to tell it from); see
   [Reading the text of a Word or PowerPoint file](#reading-the-text-of-a-word-or-powerpoint-file-vafdocument_text).
 
+  A tool that sends a file does the same and gives the open file, not the path, to its HTTP
+  client. A program that only takes a path gets a private copy written from the open file, in a
+  folder of its own that is removed afterwards.
+
   `vaf.read_workbook`, `vaf.workbook_text`, `vaf.open_workbook`, `vaf.edit_workbook`,
   `vaf.recalculate_workbook`, `vaf.document_text` and `vaf.extract_pdf_markdown` accept an open binary file wherever
   they accept a path. It must be seekable, is read from its start whatever its position, and
@@ -4230,7 +4234,12 @@ queued turns.
 
 VAF's messenger senders are engine modules too; none of them is facade. Telegram and Discord
 need only their bot token, from any process: `vaf.core.telegram_send.send_telegram_message`
-(the Bot API) and `vaf.core.discord_send.send_discord_dm` (Discord's REST API).
+(the Bot API) and `vaf.core.discord_send.send_discord_dm` (Discord's REST API). Their
+`file_path`, and WhatsApp's `document_path`, take a path, which is your decision and is not
+judged there, or the file a judged entry opened:
+`vaf.core.outgoing_file.OutgoingFile(entry.open(), entry.name)`, which you close when the call
+returns. A WhatsApp document may have up to 100 MiB; for a larger one `send_with_confirmation`
+sends nothing and returns the reason.
 `vaf.core.whatsapp_send.send_with_confirmation` is different: a WhatsApp message leaves
 through the Node process of the account, which only VAF's WhatsApp bridge runs, and that
 bridge is hosted by VAF's server. With the bridge running, the call works from the server's

@@ -5,9 +5,14 @@
 Telegram reply hook: headless_runner calls send_telegram_reply(chat_id, text)
 when a task has source=telegram. The bridge registers a callback that enqueues
 the reply for its sender thread to post to the Telegram API.
-Supports optional file_path for document delivery (send_document).
+Supports optional file_path for document delivery (send_document): a path or an
+`OutgoingFile`. The caller closes its own when the call returns; the callback takes a hold of
+its own on a file it sends later (`OutgoingFile.of`).
 """
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
+
+if TYPE_CHECKING:
+    from vaf.core.outgoing_file import OutgoingFile
 
 _send_callback: Optional[Callable[..., None]] = None
 
@@ -28,7 +33,7 @@ def send_telegram_reply(
     text: str,
     *,
     voice_lang: Optional[str] = None,
-    file_path: Optional[str] = None,
+    file_path: "str | OutgoingFile | None" = None,
 ) -> bool:
     """If a Telegram reply callback is registered, invoke it. Used by headless_runner and send_telegram tool.
     Pass voice_lang (e.g. 'de', 'en') to send as Sprachnachricht."""

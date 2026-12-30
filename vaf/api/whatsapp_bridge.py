@@ -2937,6 +2937,7 @@ def _start_bridge(only: Optional[str] = None, *, recover: Optional["_RunOutcome"
         run_queue: queue.Queue = queue.Queue()
         run_outcome = _RunOutcome()
         whatsapp_send.ensure_ipc_dirs()
+        whatsapp_send.sweep_document_copies()
         if recover is not None:
             # Who is runnable now, not when the pass looked: a switch turned off or an account
             # unlinked during the preflight takes its member out (a change after the

@@ -17,6 +17,7 @@ import random
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -80,9 +81,10 @@ def _move(_agent):
 
 
 def _attachment(_agent):
-    from vaf.tools.send_telegram import _resolve_path
-    path, problem = _resolve_path("notes.txt")
-    return path, problem, bool(path) and path.is_file()
+    from vaf.tools.filesystem import outgoing_allowed
+    file, path, problem = outgoing_allowed("notes.txt")
+    with file or nullcontext():
+        return path, problem, bool(file)
 
 
 def _notes_tool(_agent):

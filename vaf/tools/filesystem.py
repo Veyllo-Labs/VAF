@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import tempfile
+from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.path_jail import (JudgedWalk, PathEscape, describe_error, is_overlong_path,
                                 links_without_end)
 from vaf.core.work_folder import in_work_folder
@@ -939,6 +940,27 @@ def open_stored(path):
     if is_missing(entry):
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
     raise PathEscape(f"{path} is not a file")
+
+
+def outgoing_allowed(text):
+    """The file a tool was asked to send, judged and opened: ``(file, path, refusal)``. ``file``
+    is an `OutgoingFile`, which the caller closes, or None; ``path`` is where the text leads
+    (``file://`` and folder names such as ``Downloads`` resolved, a link not), so a path without
+    a file means there is none; ``refusal`` is the answer to give instead of sending.
+
+    For every tool that sends an attachment. Whose files it may take is not decided here: the
+    tool declares ``file_access`` and `BaseTool` installs the account's jail around it."""
+    text = (text or "").strip()
+    if not text:
+        return None, "", ""
+    try:
+        entry = walk_allowed(text[7:] if text.lower().startswith("file://") else text).start()
+    except PathEscape as e:
+        return None, "", str(e)
+    try:
+        return OutgoingFile.judged(entry), entry.path, ""
+    except (PathEscape, OSError) as e:
+        return None, "", f"Nothing was sent: could not read {entry.name}: {describe_error(e)}"
 
 
 def is_missing(entry) -> bool:

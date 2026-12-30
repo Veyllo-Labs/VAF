@@ -475,10 +475,8 @@ def test_a_file_too_big_for_the_app_is_refused_with_a_reason(app_link_home, monk
     big.write_bytes(b"x" * 2048)
     monkeypatch.setattr(pr, "MAX_FILE_BYTES", 1024)
     assert bridge.deliver(SCOPE_A, "alice", "see", str(big)) is False
-    import vaf.tools.send_veyllo_app as tool_mod
-    monkeypatch.setattr(tool_mod, "_resolve_path", lambda s: (big, None))
     out = SendVeylloAppTool().run(message="see", file_path=str(big), user_scope_id=SCOPE_A,
-                                  username="alice")
+                                  user_role="admin", username="alice")
     assert "larger than 25 MiB" in out
     monkeypatch.setattr(pr, "MAX_FILE_BYTES", 26214400)
     client, _pipe, _row = link(SCOPE_A)

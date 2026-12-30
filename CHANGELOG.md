@@ -44,6 +44,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   tables open several times faster in the editor.
 - The agent looks at image files up to 25 MB, the limit for an image attached to a chat. For a
   larger one it says so.
+- Documents sent over WhatsApp can have up to 100 MiB. A larger one is refused, and the agent is
+  told to send a smaller file or a link.
 
 ### Fixed
 
@@ -54,6 +56,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- Attachments to Telegram, Discord, WhatsApp, the Veyllo App and e-mail, the files an automation
+  delivers and files saved to cloud storage are held to the account's own data.
 - Word, PowerPoint and OpenDocument files now have limits on what is inside them, as Excel
   workbooks already had: at most 256 MB unpacked and 10,000 parts, and for Word and PowerPoint at
   most 4,000,000 elements, attributes and texts and 100,000 links. Excel workbooks have the limit

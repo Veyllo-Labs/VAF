@@ -110,12 +110,12 @@ def test_docker_modes_configuration_folder_is_refused_to_reads(roots, monkeypatc
 
 
 def test_an_attachment_from_the_data_directory_is_refused(roots):
-    """Every outgoing sender takes its attachment through this one resolver, a read lane.
+    """Every outgoing sender takes its attachment through `outgoing_allowed`, a read lane.
 
-    MUTATION: pass read_only=False in _resolve_path - the write message comes back, red."""
-    from vaf.tools.send_telegram import _resolve_path
-    path, error = _resolve_path(str(roots.data / "channel_messages.db"))
-    assert path is None
+    MUTATION: pass read_only=False in `walk_allowed` - the write message comes back, red."""
+    from vaf.tools.filesystem import outgoing_allowed
+    file, path, error = outgoing_allowed(str(roots.data / "channel_messages.db"))
+    assert file is None and path == ""
     assert error == VAF_STATE_READ_REFUSAL
 
 

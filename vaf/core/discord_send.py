@@ -7,10 +7,13 @@ Discord message limit: 2000 characters. We chunk long messages and preserve code
 """
 import json
 import logging
-import os
+from contextlib import nullcontext
 from typing import List, Optional
 
 import requests
+
+from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.path_jail import PathEscape
 
 logger = logging.getLogger("vaf.core.discord_send")
 
@@ -99,31 +102,37 @@ def send_discord_message(
     text: str,
     *,
     chunk: bool = True,
-    file_path: Optional[str] = None,
+    file_path: "str | OutgoingFile | None" = None,
 ) -> bool:
     """
     Send a message to a Discord channel (DM or guild channel).
     Automatically chunks if text exceeds 2000 chars.
-    When ``file_path`` is given and the file exists, the file is uploaded as an attachment via a
-    single multipart request (content truncated to the 2000-char limit) — used to deliver an
-    automation's output document to the user's main channel.
+    When ``file_path`` (a path or an `OutgoingFile`) is given and the file exists, it is uploaded
+    as an attachment via a single multipart request (content truncated to the 2000-char limit),
+    used to deliver an automation's output document to the user's main channel. A path without a
+    file sends the text alone; one that cannot be read sends nothing and returns False.
     Returns True on success.
     """
     if not bot_token or not channel_id:
         return False
 
     # Attachment path: one multipart POST with the file + (truncated) content.
-    if file_path and os.path.isfile(file_path):
+    try:
+        file = OutgoingFile.of(file_path)
+    except (PathEscape, OSError) as e:
+        logger.warning("Discord file send error: %s", e)
+        return False
+    if file:
         url = f"{DISCORD_API}/channels/{channel_id}/messages"
         headers = {"Authorization": f"Bot {bot_token}"}  # no Content-Type: requests sets multipart
         payload = {"content": (text or "")[:DISCORD_MAX_CHARS]}
         try:
-            with open(file_path, "rb") as fh:
+            with file:
                 resp = requests.post(
                     url,
                     headers=headers,
                     data={"payload_json": json.dumps(payload)},
-                    files={"files[0]": (os.path.basename(file_path), fh)},
+                    files={"files[0]": (file.name, file.from_start())},
                     timeout=60,
                 )
             if not resp.ok:
@@ -172,14 +181,20 @@ def send_discord_dm(
     text: str,
     *,
     chunk: bool = True,
-    file_path: Optional[str] = None,
+    file_path: "str | OutgoingFile | None" = None,
 ) -> bool:
     """
     Send a DM to a Discord user. Resolves DM channel from user_id, then sends.
-    ``file_path`` (optional) uploads a document attachment to the DM.
+    ``file_path`` (optional, a path or an `OutgoingFile`) uploads a document attachment to the DM.
     Returns True on success.
     """
-    channel_id = _get_dm_channel_id(bot_token, user_id)
-    if not channel_id:
+    try:
+        file = OutgoingFile.of(file_path)
+    except (PathEscape, OSError) as e:
+        logger.warning("Discord file send error: %s", e)
         return False
-    return send_discord_message(bot_token, channel_id, text, chunk=chunk, file_path=file_path)
+    with file or nullcontext():
+        channel_id = _get_dm_channel_id(bot_token, user_id)
+        if not channel_id:
+            return False
+        return send_discord_message(bot_token, channel_id, text, chunk=chunk, file_path=file)

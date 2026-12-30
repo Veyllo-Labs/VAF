@@ -1584,7 +1584,7 @@ RAW_WRITES = {
         (1, "docker cp into a fresh private temp folder"),
     ("vaf/tools/browser_agent.py", "_decrypt_session_to_tmp"):
         (1, "O_EXCL in a fresh private temp folder"),
-    ("vaf/tools/cloud_storage.py", "_action_save"):
+    ("vaf/tools/cloud_storage.py", "_save_into_sync_folder"):
         (1, "contained_path resolves the target inside the sync folder"),
     ("vaf/tools/search.py", "WebSearchTool._ws_cache_set"): (1, "VAF's cache, named by a hash"),
     ("vaf/tools/search.py", "WebSearchTool.run.synthesize_final_answer"):

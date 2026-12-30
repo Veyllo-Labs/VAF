@@ -18,11 +18,12 @@ notification preview and reports the fallback honestly in its result string.
 """
 
 import re
+from contextlib import nullcontext
 
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
 from vaf.core.channels import channel_label
-from vaf.tools.send_telegram import _resolve_path
+from vaf.tools.filesystem import outgoing_allowed
 
 
 class SendToUserTool(BaseTool):
@@ -88,26 +89,31 @@ class SendToUserTool(BaseTool):
                 "Send a clean user-facing message without any internal context markers."
             )
 
+        try:
+            from vaf.core.messaging_connections import send_to_main_messenger
+        except ImportError as e:
+            return f"Messenger delivery unavailable: {e}"
+
         # Attachment is best-effort by contract: a missing file must not kill the
         # text delivery, but an unsafe path is refused outright.
         attach = None
         attach_warning = ""
         file_path_str = (kwargs.get("file_path") or "").strip()
         if file_path_str:
-            resolved, path_error = _resolve_path(file_path_str)
-            if path_error:
-                return path_error
-            if resolved and resolved.is_file():
-                attach = str(resolved)
-            else:
+            attach, _path, refusal = outgoing_allowed(file_path_str)
+            if refusal:
+                return refusal
+            if not attach:
                 attach_warning = f" WARNING: attachment skipped - file not found: {file_path_str}"
 
-        try:
-            from vaf.core.messaging_connections import send_to_main_messenger
-        except ImportError as e:
-            return f"Messenger delivery unavailable: {e}"
-
-        sent, channel = send_to_main_messenger(user_scope_id, username, out, file_path=attach)
+        with attach or nullcontext():
+            sent, channel = send_to_main_messenger(user_scope_id, username, out, file_path=attach)
+            if attach and channel == "whatsapp":
+                from vaf.core.whatsapp_send import document_refusal
+                refusal = document_refusal(attach)
+                if refusal:
+                    attach_warning = f" WARNING: {attach.name} was not sent. {refusal}"
+                    attach = None
         if sent and channel:
             label = channel_label(channel)
             # The Veyllo App keeps a message no device took at once: say so, with whether a
@@ -121,8 +127,7 @@ class SendToUserTool(BaseTool):
                 except Exception:
                     kept = ""
             if attach:
-                import os as _os
-                return (f"Message and document {_os.path.basename(attach)} sent to the user via "
+                return (f"Message and document {attach.name} sent to the user via "
                         f"{label}." + kept + attach_warning)
             return f"Message sent to the user via {label}." + kept + attach_warning
 

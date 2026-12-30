@@ -58,9 +58,10 @@ def test_send_discord_passes_attachment_to_core_sender(monkeypatch, tmp_path):
         lambda k, d=None: {"bot_token": "t"} if k == "discord_config" else d))
     monkeypatch.setattr(ds, "send_discord_dm",
                         lambda token, uid, text, chunk=True, file_path=None:
-                        calls.update(file_path=file_path, text=text) or True)
+                        calls.update(name=file_path.name, data=file_path.from_start().read(),
+                                     text=text) or True)
     out = SendDiscordTool().run(message="Hier dein Bericht", file_path=str(f))
-    assert calls["file_path"] == str(f)
+    assert (calls["name"], calls["data"]) == ("report.pdf", b"x")
     assert "Message and document report.pdf sent to the user via Discord" in out
 
 

@@ -462,7 +462,7 @@ If you want WhatsApp only as a place **where the bot can send you things** (audi
 | `inbox` | Every conversation across every channel, newest first, with unread and who waits; `channel="whatsapp"` narrows it (see [INBOX.md](INBOX.md)). Returns chat_id, name, last activity. Use `find_whatsapp_messages` to search; `read_whatsapp_chat` to read a chat. | User asks "list WhatsApp chats" or "show my WhatsApp conversations". |
 | `find_whatsapp_messages` | Search messages by query (matches body, chat name, sender). Optional `chat_id` to limit to one chat. | User asks "find messages from Alice" or "what did X say in WhatsApp" → find_whatsapp_messages(query="Alice"). |
 | `read_whatsapp_chat` | Read messages from a chat (`chat_id`, `limit`). Use chat_id from the inbox or find_whatsapp_messages. | read_whatsapp_chat(chat_id="+49...") for full thread. |
-| `send_whatsapp` | Send text, voice message (`voice_lang`), or **document** (`file_path` to PDF, DOCX, etc.). Use when the user asks for a report, notes, or PDF via WhatsApp. | User asks to receive something via WhatsApp (text, voice, or document); use `file_path` for PDFs/reports. |
+| `send_whatsapp` | Send text, voice message (`voice_lang`), or **document** (`file_path` to PDF, DOCX, etc., up to 100 MiB). Use when the user asks for a report, notes, or PDF via WhatsApp. | User asks to receive something via WhatsApp (text, voice, or document); use `file_path` for PDFs/reports. |
 
 ### Setup
 

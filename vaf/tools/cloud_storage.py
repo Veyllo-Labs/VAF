@@ -7,16 +7,20 @@ from the user's connected cloud storage.
 """
 
 import logging
+import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from vaf.core.config import Config
-from vaf.core.path_jail import PathEscape, WriteRefused, contained_path, safe_entry_name
+from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.path_jail import (PathEscape, WriteRefused, contained_path, describe_error,
+                                safe_entry_name)
 from vaf.core.platform import Platform
 from vaf.core.work_folder import in_work_folder
 from vaf.tools.base import BaseTool
-from vaf.tools.filesystem import is_safe_path, user_jail
+from vaf.tools.filesystem import is_missing, user_jail, walk_allowed
 
 logger = logging.getLogger("vaf.tools.cloud_storage")
 
@@ -260,11 +264,10 @@ def _action_save(username: str, account_id: str, provider: str, file_path: Optio
                  user_role: Optional[str] = None) -> str:
     """Copy a local file into the sync directory for upload on next sync cycle.
 
-    THE ONE PLACE A MODEL-CHOSEN LOCAL PATH ENTERS THIS TOOL, and until now it entered
-    unchecked: `expanduser().resolve()` and straight into `shutil.copy2`, with no
-    `is_safe_path` anywhere in this module. The copy lands under `Platform.data_dir()`,
-    which `GET /api/file` serves, so an unreadable file could be made readable by asking
-    this tool to "save" it.
+    THE ONE PLACE A MODEL-CHOSEN LOCAL PATH ENTERS THIS TOOL. The copy is uploaded and lands
+    under `Platform.data_dir()`, so the source is judged and opened as one file
+    (`walk_allowed`) and the copy is made from the open file. It keeps the permissions
+    and the modification time, which the sync compares.
 
     THE JAIL IS HELD NARROW, DELIBERATELY, and the measurement says why. `file_access` on
     the class would wrap the whole of `run()` - but `read` and `show_in_viewer` download a
@@ -280,29 +283,62 @@ def _action_save(username: str, account_id: str, provider: str, file_path: Optio
     if not file_path:
         return "file_path is required for 'save' action."
 
-    source = Path(in_work_folder(file_path)).resolve()
-    with user_jail(user_scope_id, user_role, mode="read"):
-        allowed, detail = is_safe_path(str(source), read_only=True)
-    if not allowed:
-        return f"Access denied: {detail}"
-    if not source.exists():
-        return f"File not found: {file_path}"
-    if not source.is_file():
-        return f"Not a file: {file_path}"
+    try:
+        with user_jail(user_scope_id, user_role, mode="read"):
+            entry = walk_allowed(in_work_folder(file_path)).start()
+        source = OutgoingFile.judged(entry)
+    except PathEscape as e:
+        return f"Access denied: {e}"
+    except OSError as e:
+        return f"Failed to save file: {describe_error(e)}"
+    if source is None:
+        return f"{'File not found' if is_missing(entry) else 'Not a file'}: {file_path}"
+    with source:
+        return _save_into_sync_folder(source, Path(entry.real).name, remote_path,
+                                      _get_sync_dir(username, account_id))
 
-    sync_dir = _get_sync_dir(username, account_id)
-    dest_name = remote_path or source.name
-    # The model names the destination too, and pathlib swallows the base for an absolute
-    # name while `..` walks out: unchecked, "save" copied any readable file to any place,
-    # VAF's own custom tools included. Held inside the sync folder, like `retrieve`.
+
+def _save_into_sync_folder(source: OutgoingFile, own_name: str, remote_path: Optional[str],
+                           sync_dir: Path) -> str:
+    """The open file as ``remote_path`` (a folder there takes it under ``own_name``), with its
+    permissions and its modification time. Readable by this user only until it is complete."""
+    # The model names the destination too. Held inside the sync folder, like `retrieve`.
+    dest_name = remote_path or own_name
     try:
         dest = contained_path(sync_dir, dest_name)
+        if dest.is_dir():
+            dest = contained_path(dest, own_name)
     except PathEscape:
         return "Access denied: 'remote_path' is a name inside the sync folder, not a path."
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        shutil.copy2(str(source), str(dest))
+        fh = source.from_start()
+        original = os.fstat(fh.fileno())
+
+        def like_the_source(target):
+            os.utime(target, ns=(original.st_atime_ns, original.st_mtime_ns))
+            os.chmod(target, stat.S_IMODE(original.st_mode))
+
+        # Opened without emptying it: a second name of the source is the source itself. And
+        # without waiting: a pipe there has nobody who reads.
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NONBLOCK", 0), 0o600)
+        by_handle = {os.chmod, os.utime} <= os.supports_fd
+        with os.fdopen(fd, "wb") as copy:
+            there = os.fstat(fd)
+            if not stat.S_ISREG(there.st_mode):
+                return f"Failed to save file: {dest_name} in the cloud sync folder is not a file."
+            if os.path.samestat(original, there):
+                return f"Nothing was saved: {dest_name} in the cloud sync folder already is this file."
+            os.chmod(fd if by_handle else dest, 0o600)
+            copy.truncate()
+            shutil.copyfileobj(fh, copy)
+            copy.flush()                            # a later write would set the time again
+            if by_handle:
+                like_the_source(fd)
+        if not by_handle:
+            like_the_source(dest)
         return f"File saved to cloud sync folder: {dest_name}. It will be uploaded on the next sync cycle."
     except Exception as e:
         logger.error("[CloudStorage] Save failed: %s", e)

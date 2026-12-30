@@ -274,9 +274,9 @@ def test_a_file_no_device_takes_evicts_nothing(app_link_home, tmp_path, monkeypa
     stage, stands = spool.stage, devices.row_stands
     staged = {}
 
-    def _stage(message_id, path):
+    def _stage(message_id, name, data):
         staged["id"] = message_id
-        record = stage(message_id, path)
+        record = stage(message_id, name, data)
         monkeypatch.setattr(devices, "row_stands", lambda *a, **k: False)
         return record
     monkeypatch.setattr(spool, "stage", _stage)
@@ -307,7 +307,7 @@ def test_a_target_that_stopped_standing_after_selection_takes_nothing(app_link_h
     targets = [row["device_id"] for row in bridge.standing_devices(SCOPE_A)]
     assert targets == [device_id]
     late, text = str(uuid.uuid4()), str(uuid.uuid4())
-    record = spool.stage(late, str(_file(tmp_path, "late.txt", b"late")))
+    record = spool.stage(late, "late.txt", b"late")
     before = [e["id"] for e in devices.get(device_id)["outbox"]]
     monkeypatch.setattr(devices, "row_stands", lambda *a, **k: False)
     assert devices.outbox_publish(SCOPE_A, targets, late, spool=record,

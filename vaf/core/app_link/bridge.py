@@ -53,12 +53,14 @@ text with the ``[File: <name>]`` line, which the app shows as a file that did no
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import mimetypes
 import os
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -67,6 +69,8 @@ from vaf.core import agent_events
 from vaf.core.app_link import CHANNEL, devices
 from vaf.core.app_link import protocol as pr
 from vaf.core.listeners import Listeners
+from vaf.core.office_package import read_at_most
+from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.rate_window import RateWindow
 
 logger = logging.getLogger(__name__)
@@ -825,10 +829,10 @@ def standing_devices(user_scope_id: Any) -> List[Dict[str, Any]]:
 
 
 def _store_out(scope: str, username: str, message_id: str, text: str, *,
-               attach: Optional[str] = None, device_id: Optional[str] = None) -> None:
+               attach: Optional[Tuple[str, bytes]] = None, device_id: Optional[str] = None) -> None:
     """Stored once; an outbox entry for every standing device, or for ``device_id`` only.
-    A message with a file keeps that file for a device that is away or drops before its
-    ack (spool.py): its bytes are written first, and its record goes into the device list in
+    A message with a file (``attach``: its name and its bytes) keeps that file for a device
+    that is away or drops before its ack (spool.py): its bytes are written first, and its record goes into the device list in
     the same write as the outbox entries, so a device reconnecting meanwhile never replays
     the message without its file. A file that cannot be kept changes nothing else; the
     message then replays as its text line. A file no device takes an entry for (the last one
@@ -838,7 +842,7 @@ def _store_out(scope: str, username: str, message_id: str, text: str, *,
     append_message(username=username, chat_id=devices.chat_key(scope), body=text, direction="out",
                    message_id=message_id, content_type="document" if attach else "text",
                    channel=CHANNEL, user_scope_id=scope)
-    record = spool.stage(message_id, attach) if attach else None
+    record = spool.stage(message_id, *attach) if attach else None
     targets = [row["device_id"] for row in standing_devices(scope)
                if device_id is None or row["device_id"] == device_id]
     evicted = devices.outbox_publish(scope, targets, message_id, ts=time.time(), spool=record,
@@ -890,47 +894,49 @@ def finish_reply(meta: Dict[str, Any], final_text: str) -> bool:
 
 
 def deliver(user_scope_id: Any, username: Optional[str], text: str,
-            file_path: Optional[str] = None) -> bool:
+            file_path: "str | OutgoingFile | None" = None) -> bool:
     """A message VAF sends by itself (``send_to_user``, the send tool). Stored once with an
     outbox entry per device; sent to the connected devices now. True when it is stored and
     the account has a device that may still receive (an absent one gets it after its next
-    ``welcome``); False when none may, so the caller falls back to the web UI. A file larger
-    than the protocol's 25 MiB is refused (``file_fits``)."""
+    ``welcome``); False when none may, so the caller falls back to the web UI. ``file_path``
+    is a path or an `OutgoingFile`, read once: the kept copy and every device get the same
+    bytes. A path without a file sends the text alone; one that cannot be read raises
+    (`OutgoingFile.of`) before anything is stored. A file larger than the protocol's 25 MiB is
+    refused (``file_fits``)."""
     scope = str(user_scope_id or "").strip()
     rows = standing_devices(scope)
     if not rows:
         return False
     text = str(text or "").strip()
-    attach = file_path if file_path and os.path.isfile(file_path) else None
-    if attach and not file_fits(attach):
+    attach = None
+    with OutgoingFile.of(file_path) or nullcontext() as file:
+        if file:
+            attach = (file.name, read_at_most(file.from_start(), pr.MAX_FILE_BYTES))
+    if attach and not file_fits(len(attach[1])):
         return False
     if not text and not attach:
         return False
     mid = str(uuid.uuid4())
     body = text
     if attach:
-        body = (text + "\n" if text else "") + f"[File: {os.path.basename(attach)}]"
+        body = (text + "\n" if text else "") + f"[File: {attach[0]}]"
     _store_out(scope, str(username or rows[0].get("username") or ""), mid, body, attach=attach)
     chat = devices.chat_session_id(scope)
     message: Dict[str, Any] = {"t": "msg", "id": mid, "chat": chat, "text": text}
     xfer = None
     if attach:
-        import hashlib
-        digest = hashlib.sha256()
-        with open(attach, "rb") as handle:
-            for block in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(block)
+        name, data = attach
         xfer = os.urandom(pr.XFER_ID_BYTES)
-        message["attachments"] = [{"xfer": pr.b64url(xfer), "name": os.path.basename(attach)[:255],
-                                   "mime": mimetypes.guess_type(attach)[0] or "application/octet-stream",
-                                   "size": os.path.getsize(attach), "sha256": digest.hexdigest()}]
+        message["attachments"] = [{"xfer": pr.b64url(xfer), "name": name[:255],
+                                   "mime": mimetypes.guess_type(name)[0] or "application/octet-stream",
+                                   "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]
     for row in rows:
         did = row["device_id"]
         if _send(did, message):
             if xfer is not None:
                 session = session_for(did)
                 if session is not None:
-                    session.send_file(xfer, attach)
+                    session.send_file(xfer, data)
         else:
             _went_offline(row)
     return True
@@ -955,12 +961,9 @@ def delivery_note(user_scope_id: Any) -> str:
     return DELIVERY_NOTE_NO_PUSH
 
 
-def file_fits(path: str) -> bool:
-    """Whether a file can travel as one attachment (1 byte to 25 MiB)."""
-    try:
-        return 1 <= os.path.getsize(path) <= pr.MAX_FILE_BYTES
-    except OSError:
-        return False
+def file_fits(size: int) -> bool:
+    """Whether a file of ``size`` bytes can travel as one attachment (1 byte to 25 MiB)."""
+    return 1 <= size <= pr.MAX_FILE_BYTES
 
 
 def send_text(meta: Dict[str, Any], text: str) -> bool:

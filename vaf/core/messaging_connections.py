@@ -20,11 +20,14 @@ account's registered number: its reader drops one it finds (`get_whatsapp_chat_j
 """
 import json
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from vaf.core.config import Config, is_admin_account, is_local_admin_lane  # noqa: F401 (is_local_admin_lane re-exported)
 from vaf.core.config import is_local_admin_name, messenger_lane_identity
+from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.path_jail import PathEscape
 from vaf.core.platform import Platform
 from vaf.core.channel_secrets import channel_secret, has_channel_secret
 from vaf.core.contacts_store import phone_digits_canonical, whatsapp_lid_map
@@ -988,7 +991,7 @@ def _record_outbound(
     text: str,
     username: Optional[str],
     user_scope_id: Optional[Any],
-    file_path: Optional[str] = None,
+    file_path: "str | OutgoingFile | None" = None,
     kind: Optional[str] = None,
 ) -> None:
     """Mirror a router-delivered outbound message into the channel session history
@@ -1044,7 +1047,7 @@ def send_to_main_messenger(
     user_scope_id: Optional[Any],
     username: Optional[str],
     text: str,
-    file_path: Optional[str] = None,
+    file_path: "str | OutgoingFile | None" = None,
     record: bool = True,
     kind: Optional[str] = None,
 ) -> "tuple[bool, Optional[str]]":
@@ -1057,8 +1060,9 @@ def send_to_main_messenger(
         send fails.
     Never raises. (E-mail is intentionally NOT a valid main_messenger here.)
 
-    ``file_path`` (optional): when given and the file exists, the text is sent as a normal message
-    and the file is delivered as a *separate* attachment with a short caption. Sending the file
+    ``file_path`` (optional, a path or an `OutgoingFile`): when given and the file exists, it is
+    opened before anything is sent, the text goes out as a normal message and the file is
+    delivered as a *separate* attachment with a short caption. Sending the file
     separately (rather than as the text's caption) avoids the per-channel caption length limit
     (Telegram 1024 chars) so the full text AND the file always arrive. The attachment is
     best-effort: overall success is decided by the text send, so a too-large/failed attachment
@@ -1086,9 +1090,19 @@ def send_to_main_messenger(
     """
     from vaf.core.terminal_text import own_links_as_labels
     text = own_links_as_labels(text).strip()
-    import os as _os
-    attach = file_path if (file_path and _os.path.isfile(file_path)) else None
-    caption = ("\U0001F4CE " + _os.path.basename(attach)) if attach else ""
+    try:
+        file = OutgoingFile.of(file_path)
+    except (PathEscape, OSError):
+        file = None
+    with file or nullcontext():
+        return _to_main_messenger(user_scope_id, username, text, file, record, kind)
+
+
+def _to_main_messenger(user_scope_id: Optional[Any], username: Optional[str], text: str,
+                       attach: "OutgoingFile | None", record: bool,
+                       kind: Optional[str]) -> "tuple[bool, Optional[str]]":
+    """`send_to_main_messenger` with its file open."""
+    caption = f"\U0001F4CE {attach.name}" if attach else ""
     if not text and not attach:
         return False, None
     # Whose delivery this is, before any lane reads a name: a request without a scope (the
@@ -1134,6 +1148,12 @@ def send_to_main_messenger(
             jid = get_whatsapp_chat_jid(user_scope_id, uname)
             if jid:
                 from vaf.core.whatsapp_reply import send_whatsapp_reply
+                from vaf.core.whatsapp_send import document_refusal
+                refusal = document_refusal(attach) if attach else ""
+                if refusal:
+                    from vaf.core.log_helper import append_domain_log
+                    append_domain_log("backend", f"[MESSENGER] {attach.name!r} does not go out over "
+                                                 f"WhatsApp: {refusal}")
                 # send_whatsapp_reply returns False when the bridge is down (callback unset), so a dead
                 # bridge correctly degrades to (False, None) -> the caller falls back to the Web UI,
                 # instead of falsely reporting success and silently swallowing the message.

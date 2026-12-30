@@ -292,25 +292,19 @@ def test_a_mail_carries_the_checked_attachment(accounts, handles, monkeypatch):
     assert files == [MINE.encode()]
     with _swapped_after_judging(accounts, "a/b"):
         answer, files, count = _mailed(monkeypatch, path)
-    assert answer == ("Email not sent: could not read attachment f.txt: the file or its folder "
+    assert answer == ("Nothing was sent: could not read f.txt: the file or its folder "
                       "changed while it was being opened; try again")
     assert not files and not count
     _nothing_of_the_other(answer)
 
 
 def test_a_missing_attachment_is_left_out_and_a_refused_one_ends_the_send(accounts, monkeypatch):
-    """MUTATION: end the send for a missing one - red; skip one refused only when it is judged
-    for the read - red."""
+    """MUTATION: end the send for a missing one - red; go on after a refusal - red."""
     _pair(accounts, "f.txt")
     answer, files, count = _mailed(monkeypatch, accounts[0] / "gone.txt")
     assert "sent to rcpt@example.com" in answer and not files and count == 1
     answer, _files, count = _mailed(monkeypatch, accounts[1] / "a" / "b" / "f.txt")
     assert answer == "Access denied: outside your own data" and not count
-    import vaf.tools.send_mail as sm
-    swapped = accounts[1] / "a" / "b" / "f.txt"
-    monkeypatch.setattr(sm, "_resolve_path", lambda _p: (swapped, None))
-    answer, _files, count = _mailed(monkeypatch, accounts[0] / "a" / "b" / "f.txt")
-    assert answer == "Email not sent: Access denied: outside your own data" and not count
 
 
 def _over_ssh(monkeypatch, path):

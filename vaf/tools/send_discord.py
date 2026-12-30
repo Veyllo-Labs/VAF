@@ -6,12 +6,12 @@ Send a proactive message to the user via Discord.
 Only available when the user has Discord connected; use main_messenger or user request to decide when to call this tool.
 """
 import re
-from pathlib import Path
+from contextlib import nullcontext
 
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
 from vaf.core.channel_secrets import channel_secret
-from vaf.tools.send_telegram import _resolve_path
+from vaf.tools.filesystem import outgoing_allowed
 
 
 class SendDiscordTool(BaseTool):
@@ -52,18 +52,15 @@ class SendDiscordTool(BaseTool):
         if not message:
             return "No message provided. Pass the message text to send."
 
-        # The core sender (send_discord_dm) supported attachments all along -
-        # only this tool schema hid them, so agents fell back to Telegram for files.
-        file_path_str = (kwargs.get("file_path") or "").strip()
-        file_path: Path | None = None
-        if file_path_str:
-            resolved, path_error = _resolve_path(file_path_str)
-            if path_error:
-                return path_error
-            file_path = resolved
-        if file_path and not file_path.is_file():
-            return f"File not found or not a file: {file_path}"
+        file, path, refusal = outgoing_allowed(kwargs.get("file_path"))
+        if refusal:
+            return refusal
+        if path and not file:
+            return f"File not found or not a file: {path}"
+        with file or nullcontext():
+            return self._send(message, file, kwargs)
 
+    def _send(self, message: str, file, kwargs: dict) -> str:
         username = kwargs.get("username") or "admin"
         user_scope_id = kwargs.get("user_scope_id")
 
@@ -96,8 +93,7 @@ class SendDiscordTool(BaseTool):
             return "Message was blocked (contained internal system content). Send a clean user-facing message without any internal context markers."
 
         try:
-            ok = send_discord_dm(bot_token, user_id, out, chunk=True,
-                                 file_path=str(file_path) if file_path else None)
+            ok = send_discord_dm(bot_token, user_id, out, chunk=True, file_path=file)
             if not ok:
                 return "Failed to send Discord message. Check bot token and user permissions."
         except Exception as e:
@@ -123,7 +119,7 @@ class SendDiscordTool(BaseTool):
             from vaf.core.channel_message_store import append_message
             append_message(
                 username=str(username or "admin"), chat_id=str(user_id), body=out,
-                direction="out", content_type=("document" if file_path else "text"),
+                direction="out", content_type=("document" if file else "text"),
                 channel="discord", user_scope_id=user_scope_id,
             )
         except Exception:
@@ -143,6 +139,6 @@ class SendDiscordTool(BaseTool):
         except Exception:
             pass
 
-        if file_path:
-            return f"Message and document {file_path.name} sent to the user via Discord."
+        if file:
+            return f"Message and document {file.name} sent to the user via Discord."
         return "Message sent to the user via Discord."

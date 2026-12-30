@@ -55,7 +55,7 @@ receiving end, not by reading this file.
 
 HOW IT WORKS. Every tool class declaring a path-shaped parameter must reach `is_safe_path`,
 either in its own module or through a resolver it imports (`send_discord` and `send_to_user`
-import `send_telegram._resolve_path`, so counting occurrences per file reports 0 for them and
+import `filesystem.outgoing_allowed`, so counting occurrences per file reports 0 for them and
 is simply wrong). Anything that does not is listed in `UNGUARDED` with a reason. That set may
 only SHRINK: a tool that starts asking must be removed from it, and a new tool that does not
 ask fails immediately.
@@ -247,8 +247,8 @@ def _tool_classes_at_runtime():
 def _asks_the_shared_rule(stem: str) -> bool:
     """Own check, or through a resolver imported from another vaf module that has one.
 
-    The delegation half is not politeness: `send_discord` imports the resolver from
-    `send_telegram`, so `grep -c is_safe_path send_discord.py` returns 0 while the check runs.
+    The delegation half is not politeness: `send_discord` imports `outgoing_allowed` from
+    `filesystem`, so `grep -c is_safe_path send_discord.py` returns 0 while the check runs.
     A guard that counted per file would report a fixed tool as broken and, worse, would teach
     the next reader that per-file counting is how you measure this.
     """
@@ -278,7 +278,8 @@ def _asks_the_shared_rule(stem: str) -> bool:
 
 
 def _is_path_resolving_function(module_path, symbol):
-    """Is `symbol` a module-level function in `module_path` that reaches `is_safe_path`?"""
+    """Is `symbol` a module-level function in `module_path` that reaches `is_safe_path`, itself
+    or through `walk_allowed`, which judges every path with it?"""
     try:
         tree = ast.parse(module_path.read_bytes().decode())
     except SyntaxError:                           # pragma: no cover
@@ -286,7 +287,7 @@ def _is_path_resolving_function(module_path, symbol):
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == symbol:
             return "is_safe_path" in ast.dump(node) or any(
-                isinstance(n, ast.Name) and n.id == "is_safe_path" for n in ast.walk(node)
+                isinstance(n, ast.Name) and n.id in ("is_safe_path", "walk_allowed") for n in ast.walk(node)
             ) or "is_safe_path" in ast.unparse(node)
     return False
 

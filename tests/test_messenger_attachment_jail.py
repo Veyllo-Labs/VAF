@@ -14,10 +14,7 @@ in ``identity_kwargs`` (BaseTool wraps run() in user_jail). "write" and not "rea
 purpose - the mode names the ROOT SET, and "read" would make skill files shared by OTHER
 users attachable to an outgoing message.
 
-Also pinned here: send_whatsapp hands the bridge the UNRESOLVED path. Its old code
-resolved AFTER the check and never re-checked, so a symlink was vetted as the link and
-sent as the target; the shared rule now vets the real target itself, and the tool must
-not undo that by resolving late again.
+Also pinned here: a link to a file goes out as that file, under the link's name.
 """
 import os
 import sys
@@ -25,6 +22,7 @@ import types
 from pathlib import Path
 
 import pytest
+from sent_files import sent_file
 
 from vaf.tools.send_discord import SendDiscordTool
 from vaf.tools.send_telegram import SendTelegramTool
@@ -73,7 +71,7 @@ def _telegram_seams(monkeypatch, calls):
 
     def fake_direct(chat_id, text, *, voice_lang=None, file_path=None):
         calls["chat_id"] = chat_id
-        calls["file_path"] = file_path
+        calls["file_path"] = sent_file(file_path)
         return True, ""
 
     monkeypatch.setattr(
@@ -158,15 +156,13 @@ def test_a_tenants_own_file_still_goes_out(monkeypatch, tmp_path):
         username="alice",
     )
     assert out == "Message and document report.pdf sent to the user via Telegram."
-    assert calls["file_path"] == str(mine)
+    assert calls["file_path"] == ("report.pdf", b"%PDF-1.4")
 
 
-# ── send_whatsapp hands the bridge the UNRESOLVED path ───────────────────────
+# ── a link goes out under its own name ───────────────────────────────────────
 
-def test_whatsapp_passes_the_link_path_not_its_target(monkeypatch, tmp_path):
-    """A legitimate in-tree symlink goes out under its own name. Resolving late would
-    hand the bridge the target AFTER the check ran - the old ordering bug; killing
-    this pin means reintroducing .resolve() on the vetted path."""
+def test_whatsapp_sends_a_linked_file_under_the_links_name(monkeypatch, tmp_path):
+    """MUTATION: name the file after ``entry.real`` in `OutgoingFile.judged` - red."""
     base = tmp_path.resolve()
     real = base / "report.pdf"
     real.write_bytes(b"%PDF-1.4")
@@ -176,7 +172,7 @@ def test_whatsapp_passes_the_link_path_not_its_target(monkeypatch, tmp_path):
     seen = {}
 
     def fake_send(username, chat_jid, text, **kwargs):
-        seen.update(kwargs)
+        seen["document"] = sent_file(kwargs["document_path"])
         return "Message sent via WhatsApp."
 
     monkeypatch.setattr(
@@ -195,5 +191,4 @@ def test_whatsapp_passes_the_link_path_not_its_target(monkeypatch, tmp_path):
         username="admin",
     )
     assert out == "Message sent via WhatsApp."
-    assert seen["document_path"] == str(alias)
-    assert seen["document_path"] != str(real)
+    assert seen["document"] == ("latest.pdf", b"%PDF-1.4")

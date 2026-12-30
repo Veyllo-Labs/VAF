@@ -28,15 +28,29 @@ request file, and its state file lacks ``reply_rule`` (``STATE_REPLY_RULE``), so
 refuses a send that relies on the rule (``SERVER_WITHOUT_REPLY_RULE``) instead of writing a
 request that would go out unchecked.
 
+The Node reads a document by path and is a program of its own, so it gets a private copy of the
+open file, ``whatsapp_bridge_ipc/files/<random>/<name>`` (0600 in a folder of 0700), on both
+lanes alike. The copy goes when the send has a result, which the Node gives only after it read
+the file. After SEND_UNCONFIRMED, or when the send ended without a result, it stays, because
+the bridge may still read it, and `sweep_document_copies` removes what is older than an hour,
+at each start of the bridge and before each new copy, which covers a crash too. NAMED BOUNDARY:
+the copy is not sealed, because the Node reads it; the original is not sealed either.
+
 WhatsApp message limit: ~65536 bytes per message; we chunk at 4000 chars (like OpenClaw) for
 readability.
 """
 import json
 import logging
+import shutil
 import time
 import uuid
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+
+from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.path_jail import PathEscape, describe_error
 
 logger = logging.getLogger("vaf.core.whatsapp_send")
 
@@ -69,6 +83,11 @@ SERVER_WITHOUT_REPLY_RULE = (
     "whether this chat may be written to. Restart VAF's server, then send again."
 )
 _DELIVERY_FAILED = "WhatsApp could not deliver the message: "
+
+# The largest document that is sent. The Node holds the whole file in memory and gives one
+# upload 30 seconds.
+DOCUMENT_LIMIT = 100 * 1024 * 1024
+DOCUMENT_COPY_SECONDS = 3600
 
 # The key in `bridge_state.json` by which a bridge says its sender loop asks the reply rule for
 # a request file whose `allow_contact_send` is not exactly true. The bridge writes it as JSON
@@ -103,6 +122,21 @@ def ipc_requests_dir() -> Path:
 
 def ipc_results_dir() -> Path:
     return ipc_base_dir() / "results"
+
+
+def ipc_files_dir() -> Path:
+    return ipc_base_dir() / "files"
+
+
+def sweep_document_copies(now: Optional[float] = None) -> None:
+    """Remove the documents' private copies that are older than an hour."""
+    limit = (time.time() if now is None else now) - DOCUMENT_COPY_SECONDS
+    for copy in ipc_files_dir().glob("*"):
+        try:
+            if copy.stat().st_mtime < limit:
+                shutil.rmtree(copy, ignore_errors=True)
+        except OSError:                             # gone since it was listed
+            continue
 
 
 def ipc_state_path() -> Path:
@@ -190,12 +224,20 @@ def wait_for_external_send_result(
     return SEND_UNCONFIRMED
 
 
+def document_refusal(file: OutgoingFile) -> str:
+    """Why ``file`` cannot go out over WhatsApp and what to do, "" when it can."""
+    if file.size <= DOCUMENT_LIMIT:
+        return ""
+    return (f"The document is larger than {DOCUMENT_LIMIT // 1024 // 1024} MiB, the most VAF "
+            "sends over WhatsApp. Send a smaller file or a link to it.")
+
+
 def send_with_confirmation(
     username: str,
     chat_jid: str,
     text: str,
     voice_path: Optional[str] = None,
-    document_path: Optional[str] = None,
+    document_path: "str | OutgoingFile | None" = None,
     timeout: float = 15.0,
     allow_contact_send: bool = False,
     origin: Optional[str] = None,
@@ -214,6 +256,7 @@ def send_with_confirmation(
     (`config.messenger_lane_identity`). On the file lane a send without allow_contact_send is
     refused with SERVER_WITHOUT_REPLY_RULE while the running bridge is of an older version
     (its state lacks STATE_REPLY_RULE), because its sender loop would not ask the reply rule.
+    document_path is a path or an `OutgoingFile`; over DOCUMENT_LIMIT nothing is sent.
     """
     from vaf.core.config import messenger_lane_identity
     ident = messenger_lane_identity(user_scope_id, username)
@@ -224,6 +267,34 @@ def send_with_confirmation(
     # Voice/document need more time (TTS synthesis, file upload)
     if voice_path or document_path:
         timeout = max(timeout, 45.0)
+    send = partial(_send_on_a_lane, username, chat_jid, text, voice_path=voice_path,
+                   timeout=timeout, allow_contact_send=allow_contact_send, origin=origin,
+                   user_scope_id=user_scope_id)
+    if not document_path:
+        return send()
+    try:
+        with OutgoingFile.of(document_path) or nullcontext() as file:
+            if not file:
+                return f"{_DELIVERY_FAILED}Document file not found"
+            refusal = document_refusal(file)
+            if refusal:
+                return f"{_DELIVERY_FAILED}{refusal}"
+            sweep_document_copies()
+            copy = file.private_copy(ipc_files_dir(), DOCUMENT_LIMIT)
+    except (PathEscape, OSError, ValueError) as e:
+        return f"{_DELIVERY_FAILED}{describe_error(e)}"
+    result = send(document_path=str(copy))
+    # The Node reads the whole file before it answers, so nobody needs the copy after a result.
+    if result != SEND_UNCONFIRMED:
+        shutil.rmtree(copy.parent, ignore_errors=True)
+    return result
+
+
+def _send_on_a_lane(username: str, chat_jid: str, text: str, *, voice_path: Optional[str],
+                    document_path: Optional[str] = None, timeout: float,
+                    allow_contact_send: bool, origin: Optional[str], user_scope_id: Any) -> str:
+    """`send_with_confirmation` with the account resolved and the document as the bridge reads
+    it: in this process, or through a request file."""
     scope = str(user_scope_id or "").strip() or None
     contact_send = bool(allow_contact_send)
     sender = _in_process_sender

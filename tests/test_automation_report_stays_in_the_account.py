@@ -29,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sent_files import sent_file
 from test_automation_run_outcome import (ANSWERED_TWICE, STEPS, TID, _prompt_agent,  # noqa: F401
                                          _workflow, env)
 
@@ -138,7 +139,8 @@ def world(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr("vaf.core.agent_events.publish", lambda *a, **k: None)
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: None)
     monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
-                        lambda scope, name, text, file_path=None: w.sent.append((text, file_path)))
+                        lambda scope, name, text, file_path=None: w.sent.append(
+                            (text, sent_file(file_path))))
     monkeypatch.setattr(automation, "_push_result_to_web_ui", _REAL_PUSH)
     return w
 
@@ -148,6 +150,11 @@ def _link(path: Path, target: Path) -> None:
         path.symlink_to(target, target_is_directory=target.is_dir())
     except (OSError, NotImplementedError):
         pytest.skip("this system makes no links for this account")
+
+
+def _as_sent(path):
+    """The file at ``path`` as `sent_file` gives it."""
+    return os.path.basename(path), Path(path).read_bytes()
 
 
 def _own(world, folder="Documents") -> str:
@@ -188,7 +195,7 @@ def test_a_report_is_never_saved_outside_the_account(world, case):
     assert world.outside() == before
     saved = _own(world)
     [(text, attached)] = world.sent
-    assert os.path.realpath(attached) == saved
+    assert attached == _as_sent(saved)
     assert saved in text and REPORT in text and saved in world.returned
     assert world.status == "ok"
 
@@ -237,7 +244,7 @@ def test_an_own_folder_replaced_by_a_link(world, which):
     [(text, attached)] = world.sent
     assert REPORT in text and world.status == "ok"
     if which:
-        assert os.path.dirname(attached) == str(world.mine)
+        assert attached in [_as_sent(p) for p in world.mine.iterdir() if p.is_file()]
     else:
         assert attached is None and "nicht als Datei gespeichert" in text
 
@@ -363,19 +370,19 @@ def test_a_workflows_result_is_no_attachment_the_account_may_not_read(world, cas
 
 def test_a_file_of_the_account_goes_out(world):
     world.run(result=f"  {world.my_file}\n", steps=STEPS)
-    assert world.sent == [("", str(world.my_file))]
+    assert world.sent == [("", _as_sent(world.my_file))]
     assert str(world.my_file) in world.shown[0]
 
 
 def test_a_link_within_the_account_is_sent_as_what_it_leads_to(world):
     _link(world.mine / "way.txt", world.my_file)
     world.run(result=str(world.mine / "way.txt"), steps=STEPS)
-    assert world.sent == [("", str(world.my_file))]
+    assert world.sent == [("", _as_sent(world.my_file))]
 
 
 def test_the_machine_owners_workflow_attaches_any_file_as_before(world):
     world.run(result=str(world.their_file), steps=STEPS, scope=None)
-    assert world.sent == [("", str(world.their_file))]
+    assert world.sent == [("", _as_sent(world.their_file))]
 
 
 def test_the_file_is_asked_for_again_when_it_is_sent(world):
@@ -477,7 +484,8 @@ def _steps_run(world, monkeypatch, path, file_path, scope=TENANT):
     """A stored write_file step and the send step after it; returns what was sent in the run."""
     sent = []
     monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
-                        lambda scope, name, text, file_path=None: sent.append(file_path)
+                        lambda scope, name, text, file_path=None: sent.append(
+                            sent_file(file_path))
                         or (True, "telegram"))
     world.run(result="", scope=scope, real_engine=True, steps=[
         {"tool": "write_file", "args": {"path": path, "content": "x"}},
@@ -502,7 +510,7 @@ def test_a_stored_steps_folder_name_means_the_accounts_folder(world, monkeypatch
                                   f"numbers_{datetime.now().strftime('%Y-%m-%d')}.html")
     assert world.status == "ok", world.returned
     assert written.is_file() and world.outside() == before
-    assert [os.path.realpath(p) for p in sent if p] == [str(written)]
+    assert [s for s in sent if s] == [_as_sent(written)]
 
 
 @pytest.mark.parametrize("path", ["Documents/../../cafe1234/x.html", "~/Documents/letters/x.html",
@@ -524,7 +532,7 @@ def test_the_machine_owners_steps_stay(world, monkeypatch, scope):
     sent = _steps_run(world, monkeypatch, path, path, scope)
     assert world.status == "ok", world.returned
     assert (world.documents / "numbers.html").is_file()
-    assert [os.path.realpath(p) for p in sent if p] == [str(world.documents / "numbers.html")]
+    assert [s for s in sent if s] == [_as_sent(world.documents / "numbers.html")]
 
 
 def test_only_file_steps_are_read_that_way(world):

@@ -130,9 +130,7 @@ def devices(home):
 
 def spooled_file(home):
     from vaf.core.app_link import devices, spool
-    source = home / "a.txt"
-    source.write_bytes(b"content")
-    record = spool.stage("0c0c0c0c-0000-4000-8000-000000000001", source)
+    record = spool.stage("0c0c0c0c-0000-4000-8000-000000000001", "a.txt", b"content")
     devices._save({**devices._empty(), "spool": {"0c0c0c0c-0000-4000-8000-000000000001": {**record, "scope": SCOPE}}})
     path = spool._blob("0c0c0c0c-0000-4000-8000-000000000001")
     return path, lambda: spool.read("0c0c0c0c-0000-4000-8000-000000000001"), b"content", lambda: spool.read("0c0c0c0c-0000-4000-8000-000000000001")
@@ -1036,7 +1034,6 @@ _READS_PAST_IT = {
                                    "node packages, a cached picture"),
     "vaf/core/a2a/session.py": ("session_pid _acquire_lock _release_lock mirror_frames",
                                 "the lock is created exclusively, the inbox is appended to"),
-    "vaf/core/app_link/spool.py": ("stage", "the person's file"),
     "vaf/core/backend.py": ("load_llama_pin _cleanup_orphan_server _running_vision_state "
                             "_start_server_locked _llama_pid", "shipped with VAF, or written in "
                             "place: pid file, server state, log"),

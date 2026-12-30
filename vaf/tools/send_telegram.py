@@ -8,32 +8,11 @@ Supports optional file attachments (e.g. documents, PDFs) when the user asks for
 """
 
 import re
-from pathlib import Path
+from contextlib import nullcontext
 
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
-from vaf.tools.filesystem import is_safe_path
-
-
-def _resolve_path(path_str: str) -> tuple[Path | None, str | None]:
-    """Resolve file path (supports file:// URLs, absolute/relative paths, folder aliases like Downloads).
-    Returns (resolved_path, error_message). Exactly one is None.
-
-    Shared by every outgoing-attachment sender (send_discord, send_to_user,
-    send_whatsapp, send_mail import this). Containment is not this function's
-    job: the per-user jail is declared as ``file_access`` on each sender and
-    installed around run() by BaseTool, and symlink resolve-then-recheck lives
-    in ``is_safe_path`` itself - so the returned path is the UNRESOLVED one and
-    must stay that way (a resolved return would leak the link target)."""
-    s = (path_str or "").strip()
-    if not s:
-        return None, None
-    if s.lower().startswith("file://"):
-        s = s[7:]
-    safe, result = is_safe_path(s, read_only=True)
-    if not safe:
-        return None, result  # result = error message
-    return Path(result), None
+from vaf.tools.filesystem import outgoing_allowed
 
 
 class SendTelegramTool(BaseTool):
@@ -81,14 +60,13 @@ class SendTelegramTool(BaseTool):
         if not message:
             return "No message provided. Pass the message text to send."
 
-        file_path_str = (kwargs.get("file_path") or "").strip()
-        file_path: Path | None = None
-        if file_path_str:
-            resolved, path_error = _resolve_path(file_path_str)
-            if path_error:
-                return path_error
-            file_path = resolved
+        file, path, refusal = outgoing_allowed(kwargs.get("file_path"))
+        if refusal:
+            return refusal
+        with file or nullcontext():
+            return self._send(message, file, path, kwargs)
 
+    def _send(self, message: str, file, path: str, kwargs: dict) -> str:
         username = kwargs.get("username") or "admin"
         user_scope_id = kwargs.get("user_scope_id")
 
@@ -107,8 +85,8 @@ class SendTelegramTool(BaseTool):
                 "Once they are in the whitelist, you can send them proactive messages."
             )
 
-        if file_path and not file_path.is_file():
-            return f"File not found or not a file: {file_path}"
+        if path and not file:
+            return f"File not found or not a file: {path}"
 
         # Strip the marked reasoning and internal system phrases for clean delivery
         out = re.sub(r"\n{3,}", "\n\n", strip_think_blocks(message or "")).strip()
@@ -126,7 +104,7 @@ class SendTelegramTool(BaseTool):
                 chat_id,
                 out[:4096],
                 voice_lang=voice_lang[:2].lower() if voice_lang else None,
-                file_path=str(file_path) if file_path else None,
+                file_path=file,
             )
             if not ok:
                 return f"Failed to send Telegram message: {error}"
@@ -138,7 +116,7 @@ class SendTelegramTool(BaseTool):
                     chat_id,
                     text_to_send,
                     voice_lang=voice_lang[:2].lower() if voice_lang else None,
-                    file_path=str(file_path) if file_path else None,
+                    file_path=file,
                 )
                 if not sent:
                     return (
@@ -169,7 +147,7 @@ class SendTelegramTool(BaseTool):
             append_message(
                 username=str(username or "admin"), chat_id=str(chat_id), body=text_to_send,
                 direction="out",
-                content_type=("voice" if voice_lang else ("document" if file_path else "text")),
+                content_type=("voice" if voice_lang else ("document" if file else "text")),
                 channel="telegram", user_scope_id=user_scope_id,
             )
         except Exception:
@@ -191,6 +169,6 @@ class SendTelegramTool(BaseTool):
 
         if voice_lang:
             return "Voice message sent to the user via Telegram."
-        if file_path:
-            return f"Message and document {file_path.name} sent to the user via Telegram."
+        if file:
+            return f"Message and document {file.name} sent to the user via Telegram."
         return "Message sent to the user via Telegram."

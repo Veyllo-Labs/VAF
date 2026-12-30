@@ -15,17 +15,15 @@ from vaf.core.config import Config, get_local_admin_scope_id
 from vaf.core.email_accounts import SHARED_MAIL_DOMAINS
 from vaf.core.email_transport import get_account
 from vaf.mail.service import MailService, deliver_queued_sends
-from vaf.core.path_jail import PathEscape
 from vaf.core.text_match import contains_any_word
 from vaf.tools.base import BaseTool
-from vaf.tools.filesystem import walk_allowed
+from vaf.tools.filesystem import outgoing_allowed
 from vaf.tools.mail_utils import (
     _EXEC_IMPERSONATION_WORDS,
     cred_scope_from_kwargs,
     cred_username_from_kwargs,
     list_accounts_for_user,
 )
-from vaf.tools.send_telegram import _resolve_path
 
 
 _HIGH_RISK_REQUEST_WORDS = (
@@ -206,31 +204,22 @@ class SendMailTool(BaseTool):
             for p in attachment_paths:
                 if not p:
                     continue
-                resolved, path_error = _resolve_path(str(p))
-                if path_error:
-                    return path_error
-                if not resolved:
+                file, path, refusal = outgoing_allowed(str(p))
+                if refusal:
+                    return refusal
+                if not file:
                     continue
-                # Judged and opened as one file (`walk_allowed`), and its bytes read NOW, while
-                # the jail is active: neither a link swapped in after the check nor a change
-                # before the send puts another file into the mail.
                 try:
-                    entry = walk_allowed(str(resolved)).start()
-                except PathEscape as e:
-                    return f"Email not sent: {e}"
-                if entry.is_file:
-                    try:
-                        with entry.open() as fh:
-                            payload = fh.read()
-                    except Exception as e:
-                        return (f"Email not sent: could not read attachment {resolved.name}: "
-                                f"{e}")
-                    attachments.append({"path": str(resolved), "filename": resolved.name})
-                    att_bytes.append({
-                        "filename": resolved.name,
-                        "content_type": mimetypes.guess_type(resolved.name)[0] or "application/octet-stream",
-                        "payload": payload,
-                    })
+                    with file:
+                        payload = file.from_start().read()
+                except OSError as e:
+                    return f"Email not sent: could not read attachment {file.name}: {e}"
+                attachments.append({"path": path, "filename": file.name})
+                att_bytes.append({
+                    "filename": file.name,
+                    "content_type": mimetypes.guess_type(file.name)[0] or "application/octet-stream",
+                    "payload": payload,
+                })
 
         # Safety gate: do not auto-send potentially fraudulent/social-engineering requests.
         # The user must explicitly confirm before we allow risky messages.

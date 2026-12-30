@@ -7,11 +7,12 @@ Supports text, voice messages (Sprachnachrichten), and documents (PDF, etc.) –
 """
 import re
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 
 from vaf.core.completion import strip_think_blocks
 from vaf.tools.base import BaseTool
-from vaf.tools.send_telegram import _resolve_path
+from vaf.tools.filesystem import outgoing_allowed
 
 
 class SendWhatsAppTool(BaseTool):
@@ -158,19 +159,13 @@ class SendWhatsAppTool(BaseTool):
         voice_lang = (kwargs.get("voice_lang") or "").strip()
         file_path_str = (kwargs.get("file_path") or "").strip()
         voice_path = None
-        document_path = None
+        document = None
 
         if file_path_str:
-            resolved, path_error = _resolve_path(file_path_str)
-            if path_error:
-                return path_error
-            if resolved and resolved.is_file():
-                # Deliberate: the UNRESOLVED path goes to the bridge, like every other
-                # sender. Resolving here would hand out the link target after the check
-                # ran (the old check-then-resolve ordering bug); is_safe_path already
-                # vetted the real target itself.
-                document_path = str(resolved)
-            else:
+            document, _path, refusal = outgoing_allowed(file_path_str)
+            if refusal:
+                return refusal
+            if not document:
                 return f"File not found or not a file: {file_path_str}"
         elif voice_lang:
             from vaf.core.fair_queue import QueueBusy
@@ -197,14 +192,15 @@ class SendWhatsAppTool(BaseTool):
 
         try:
             # Voice/document use longer timeout in bridge (TTS + upload)
-            result = send_with_confirmation(
-                username, chat_jid, out,
-                voice_path=voice_path,
-                document_path=document_path,
-                timeout=45.0 if (voice_path or document_path) else 15.0,
-                allow_contact_send=allow_contact_send,
-                user_scope_id=user_scope_id,
-            )
+            with document or nullcontext():
+                result = send_with_confirmation(
+                    username, chat_jid, out,
+                    voice_path=voice_path,
+                    document_path=document,
+                    timeout=45.0 if (voice_path or document) else 15.0,
+                    allow_contact_send=allow_contact_send,
+                    user_scope_id=user_scope_id,
+                )
         except Exception as e:
             return f"Failed to send WhatsApp message: {e}"
         finally:

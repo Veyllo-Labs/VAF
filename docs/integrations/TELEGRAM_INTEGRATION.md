@@ -275,9 +275,12 @@ runner clears when a failed turn answers in text.
 # Simplified from vaf/api/telegram_bridge.py
 def _sender_loop(bot_token: str):
     while True:
-        chat_id, text, voice_lang, file_path = _outgoing_queue.get()
-        if file_path and telegram_send.post_document(bot_token, chat_id, text, file_path)[0]:
-            continue
+        chat_id, text, voice_lang, file = _outgoing_queue.get()   # file: an OutgoingFile or None
+        if file:
+            with file:
+                ok, _error = telegram_send.post_document(bot_token, chat_id, text, file)
+            if ok:
+                continue
         voice_lang = voice_lang or take_voice_reply("telegram", chat_id)
         if voice_lang and telegram_send.send_voice_blocking(
                 bot_token, chat_id, text, voice_lang, user_key=_voice_reply_scope.get(chat_id)):
@@ -292,7 +295,7 @@ def _sender_loop(bot_token: str):
 | `chat_id` | string | Telegram chat ID |
 | `text` | string | Response text (or caption for documents) |
 | `voice_lang` | string | Language code for TTS (optional). Set when user sent voice (auto-reply) or when agent calls `send_telegram` with `voice_lang` (proactive voice). |
-| `file_path` | string | Full path or folder alias (e.g. `Downloads\file.pdf`) for send_document (optional) |
+| `file` | `OutgoingFile` | The open file with the name the receiver sees, for send_document (optional); closed after its attempt. The tool's `file_path` takes a full path or a folder alias (e.g. `Downloads\file.pdf`) |
 | `user_scope_id` | string | VAF user scope UUID |
 
 ### Proactive Document Delivery

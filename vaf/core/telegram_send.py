@@ -23,9 +23,12 @@ import logging
 import os
 import re
 import tempfile
+from contextlib import nullcontext
 from typing import Any, Dict, Optional, Tuple
 
 import requests
+
+from vaf.core.outgoing_file import OutgoingFile
 
 logger = logging.getLogger("vaf.core.telegram_send")
 
@@ -140,20 +143,21 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
         return False, without_token(e, bot_token)
 
 
-def post_document(bot_token: str, chat_id: str, caption: str, file_path: str) -> Tuple[bool, str]:
-    """sendDocument with ``caption``, with the same plain retry as ``post_text``. The file is
-    opened afresh for each attempt. Same result shape as ``post_text``."""
+def post_document(bot_token: str, chat_id: str, caption: str, file_path) -> Tuple[bool, str]:
+    """sendDocument with ``caption``, with the same plain retry as ``post_text``. ``file_path``
+    is a path or an `OutgoingFile`; each attempt reads the one open file from its start. Same
+    result shape as ``post_text``."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendDocument"
-    name = os.path.basename(file_path)
     try:
-        with open(file_path, "rb") as doc_file:
+        with OutgoingFile.of(file_path) or nullcontext() as file:
+            if not file:
+                return False, f"there is no file {os.path.basename(str(file_path))}"
             resp = requests.post(url, data=caption_data(chat_id, caption),
-                                 files={"document": (name, doc_file)}, timeout=30)
-        if _markup_refused(resp):
-            with open(file_path, "rb") as doc_file:
+                                 files={"document": (file.name, file.from_start())}, timeout=30)
+            if _markup_refused(resp):
                 resp = requests.post(
                     url, data={"chat_id": chat_id, "caption": str(caption or "")[:CAPTION_LIMIT]},
-                    files={"document": (name, doc_file)}, timeout=30)
+                    files={"document": (file.name, file.from_start())}, timeout=30)
         if resp.ok:
             return True, ""
         return False, _failure(resp)
@@ -274,7 +278,7 @@ def send_telegram_message(
     text: str,
     *,
     voice_lang: Optional[str] = None,
-    file_path: Optional[str] = None,
+    file_path: "str | OutgoingFile | None" = None,
 ) -> Tuple[bool, str]:
     """
     Send a Telegram message directly via Bot API without relying on the in-process
@@ -282,7 +286,7 @@ def send_telegram_message(
     the main process callback registry.
 
     A document or a voice reply that fails is returned as the failure, never replaced by a
-    text (see the module docstring).
+    text (see the module docstring). ``file_path`` is a path or an `OutgoingFile`.
     """
     from vaf.core.channel_secrets import channel_secret
     from vaf.core.config import Config
@@ -304,7 +308,7 @@ def send_telegram_message(
         if file_path:
             ok, error = post_document(bot_token, chat_id, text, file_path)
             if ok:
-                _log(f"DIRECT document ok chat_id={chat_id} file={os.path.basename(file_path)}")
+                _log(f"DIRECT document ok chat_id={chat_id} file={os.path.basename(str(file_path))}")
                 return True, ""
             _log(f"DIRECT failed chat_id={chat_id} {error}")
             return False, f"Telegram sendDocument failed: {error}"

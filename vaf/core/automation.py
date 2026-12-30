@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional, Any, Callable, Tuple
@@ -29,6 +29,8 @@ from enum import Enum
 from vaf.core.identity_binding import bind_identity, resolve_scope_identity
 from vaf.core.channels import ALL_SEND_TOOLS
 from vaf.core.log_helper import append_domain_log, append_domain_log_always
+from vaf.core.outgoing_file import OutgoingFile
+from vaf.core.path_jail import JudgedWalk, PathEscape, describe_error
 from vaf.core.subagent_ipc import get_current_session_id, set_current_session_id
 
 
@@ -722,15 +724,31 @@ def _save_account_report(output_path, filename: str, content: str,
 
 def _sendable_file(path, user_scope_id) -> Optional[str]:
     """``path`` when it is a file the task's account may read, else None: the one question for
-    every file a run names or attaches. A workflow's last result is text a step returned, and
-    that text can be any file's path. For an account the answer is the resolved path, the entry
-    that was judged and is sent."""
+    every file a run names. A workflow's last result is text a step returned, and that text can
+    be any file's path. For an account the answer is the resolved path. What is attached is
+    judged and opened by `_open_sendable`."""
     text = str(path or "").strip()
     if not text:
         return None
     if not _is_owners_task(user_scope_id):
         text = _reachable_path(text, user_scope_id, "read") or ""
     return text if text and os.path.isfile(text) else None
+
+
+def _open_sendable(path, user_scope_id) -> Optional[OutgoingFile]:
+    """The file at ``path`` for the messenger, judged like `_sendable_file` and opened as the
+    file that was judged; None when there is none for this account. The result then goes out as
+    text, and the log says that its file did not."""
+    from vaf.tools.filesystem import jail_allows
+    try:
+        if _is_owners_task(user_scope_id):
+            return OutgoingFile.of(path)
+        return OutgoingFile.judged(JudgedWalk(path, lambda p: "" if jail_allows(
+            p, user_scope_id=user_scope_id, mode="read") else "outside the account's data").start())
+    except (PathEscape, OSError) as e:
+        append_domain_log("backend", "[AUTOMATION] The result goes out without its file: "
+                                     f"{describe_error(e)}")
+        return None
 
 
 def _push_result_to_web_ui(
@@ -742,7 +760,7 @@ def _push_result_to_web_ui(
     Delivers to BOTH channels so the user always sees the result regardless of
     whether they have Telegram/WhatsApp/Discord configured.
     When ``output_file`` is given (the automation produced a file), it is referenced in the Web UI
-    message AND delivered as an attachment on the messenger.
+    message AND delivered as an attachment on the messenger, opened before anything goes out.
     ``deliver_messenger=False`` skips only the messenger TEXT push - used when a workflow
     send step or the prompt run's agent already delivered the content in-run (no double
     delivery). A produced ``output_file`` is then still sent as an attachment-only follow-up,
@@ -758,6 +776,8 @@ def _push_result_to_web_ui(
     """
     from vaf.core.terminal_text import own_links_as_labels
     summary = own_links_as_labels(summary)
+    attachment = (_open_sendable(output_file, task.user_scope_id)
+                  if output_file and (deliver_messenger or not file_delivered_in_run) else None)
     status_icon = "\u2705" if status == "success" else "\u274c"
     msg = f"{status_icon} **Automation: {task.name}**\n\n{(summary or '').strip()[:1200]}"
     # Web UI gets a note about the saved file (the messenger receives the file itself as an
@@ -817,16 +837,16 @@ def _push_result_to_web_ui(
     # With the text push suppressed (in-run send), a produced file still goes out: empty text makes
     # the adapter deliver attachment-only (just the document with a filename caption) - otherwise
     # the file would reach nobody on the messenger, since only THIS push can attach it.
-    push_file_only = bool(output_file) and not deliver_messenger and not file_delivered_in_run
-    if deliver_messenger or push_file_only:
+    if deliver_messenger or attachment:
         try:
             from vaf.core.messaging_connections import send_to_main_messenger
             username = _resolve_username(task.user_scope_id)
-            send_to_main_messenger(
-                task.user_scope_id, username,
-                msg if deliver_messenger else "",
-                file_path=output_file,
-            )
+            with attachment or nullcontext():
+                send_to_main_messenger(
+                    task.user_scope_id, username,
+                    msg if deliver_messenger else "",
+                    file_path=attachment,
+                )
         except Exception as _e:
             append_domain_log("backend", f"[AUTOMATION] Messenger delivery failed: {_e}")
 

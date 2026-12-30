@@ -42,6 +42,7 @@ from vaf.api import telegram_bridge as tg
 from vaf.api import whatsapp_bridge as wa
 from vaf.core import channel_reply, telegram_send, whatsapp_send
 from vaf.core.config import Config
+from vaf.core.outgoing_file import OutgoingFile
 from vaf.core.platform import Platform
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,7 +65,7 @@ def tg_posts(monkeypatch):
     monkeypatch.setattr(telegram_send, "post_text",
                         lambda token, chat, text: calls.append(("text", chat, text)) or outcome["text"])
     monkeypatch.setattr(telegram_send, "post_document",
-                        lambda token, chat, caption, path: calls.append(("document", chat, caption, path))
+                        lambda token, chat, caption, path: calls.append(("document", chat, caption, os.path.basename(str(path))))
                         or outcome["document"])
 
     async def fake_voice(token, chat, text, lang, *, user_key=None):
@@ -89,8 +90,8 @@ def test_telegram_bridge_posts_through_the_engine(monkeypatch, tmp_path, tg_post
     recorder misses the text, and the source check finds the post)."""
     doc = tmp_path / "invoice.pdf"
     doc.write_bytes(b"%PDF-1.4")
-    _run_telegram_loop(monkeypatch, ("77", "hello"), ("77", "here it is", None, str(doc)))
-    assert tg_posts.calls == [("text", "77", "hello"), ("document", "77", "here it is", str(doc))]
+    _run_telegram_loop(monkeypatch, ("77", "hello"), ("77", "here it is", None, OutgoingFile.of(doc)))
+    assert tg_posts.calls == [("text", "77", "hello"), ("document", "77", "here it is", "invoice.pdf")]
 
     tree = ast.parse((ROOT / "vaf" / "api" / "telegram_bridge.py").read_bytes())
     loop = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_sender_loop")
@@ -110,8 +111,8 @@ def test_the_bridge_falls_back_to_text_and_the_direct_send_does_not(monkeypatch,
     doc = tmp_path / "invoice.pdf"
     doc.write_bytes(b"%PDF-1.4")
     tg_posts.outcome.update(document=(False, "x"), voice=False)
-    _run_telegram_loop(monkeypatch, ("77", "caption", None, str(doc)), ("78", "spoken", "de"))
-    assert tg_posts.calls == [("document", "77", "caption", str(doc)), ("text", "77", "caption"),
+    _run_telegram_loop(monkeypatch, ("77", "caption", None, OutgoingFile.of(doc)), ("78", "spoken", "de"))
+    assert tg_posts.calls == [("document", "77", "caption", "invoice.pdf"), ("text", "77", "caption"),
                               ("voice", "78", "de", None), ("text", "78", "spoken")]
 
     tg_posts.calls.clear()
@@ -176,7 +177,8 @@ def test_post_text_retries_refused_markup_as_plain_text(monkeypatch):
 
 def test_post_document_retries_refused_markup_as_plain_caption(monkeypatch, tmp_path):
     """The twin of the text retry: a caption Telegram cannot parse goes out once more plain,
-    with the file opened afresh. MUTATION: skip the retry in `post_document` - red."""
+    with the whole file again. MUTATION: skip the retry in `post_document` - red; leave out the
+    way back to the start - red."""
     doc = tmp_path / "invoice.pdf"
     doc.write_bytes(b"%PDF-1.4")
     sent = []

@@ -29,7 +29,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import mimetypes
-import os
 import time
 import uuid
 from pathlib import Path
@@ -73,18 +72,17 @@ def _unlink(message_id: str) -> None:
         logger.debug("app link: a spooled file could not be removed", exc_info=True)
 
 
-def stage(message_id: str, path) -> Optional[Dict[str, Any]]:
-    """Write the bytes of message ``message_id``'s file and return its record, which the
-    caller stores together with the message's outbox entries (devices.outbox_publish), so
-    no replay sees the one without the other. None (and nothing kept) when the file cannot
-    be read, is empty or larger than the protocol takes, or cannot be written; that message
-    then replays as its text line. A blob whose record never comes is an orphan ``collect``
-    removes after ``ORPHAN_GRACE_SECONDS``."""
+def stage(message_id: str, name: str, data: bytes) -> Optional[Dict[str, Any]]:
+    """Write ``data``, the bytes of message ``message_id``'s file ``name``, and return its
+    record, which the caller stores together with the message's outbox entries
+    (devices.outbox_publish), so no replay sees the one without the other. None (and nothing
+    kept) when the file is empty or larger than the protocol takes, or cannot be written; that
+    message then replays as its text line. A blob whose record never comes is an orphan
+    ``collect`` removes after ``ORPHAN_GRACE_SECONDS``."""
     blob = _blob(message_id)
     if blob is None:
         return None
     try:
-        data = Path(path).read_bytes()
         if not 1 <= len(data) <= pr.MAX_FILE_BYTES:
             return None
         from vaf.core import data_files
@@ -93,7 +91,6 @@ def stage(message_id: str, path) -> Optional[Dict[str, Any]]:
         logger.debug("app link: a file could not be spooled", exc_info=True)
         _unlink(message_id)
         return None
-    name = os.path.basename(str(path))
     return {"name": name, "mime": mimetypes.guess_type(name)[0] or "application/octet-stream",
             "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "ts": time.time()}
 

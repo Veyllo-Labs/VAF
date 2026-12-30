@@ -277,23 +277,12 @@ class LinkSession:
     def send_chunk(self, xfer: bytes, index: int, data: bytes) -> bool:
         return self._write(pr.encode_chunk(xfer, index, data))
 
-    def send_file(self, xfer: bytes, source) -> bool:
-        """The chunks of one file: ``source`` is a path, or the file's bytes (a spooled file)."""
-        if isinstance(source, (bytes, bytearray)):
-            data = bytes(source)
-            for index, start in enumerate(range(0, len(data), pr.CHUNK_DATA_MAX)):
-                if not self.send_chunk(xfer, index, data[start:start + pr.CHUNK_DATA_MAX]):
-                    return False
-            return True
-        with open(source, "rb") as handle:
-            index = 0
-            while True:
-                data = handle.read(pr.CHUNK_DATA_MAX)
-                if not data:
-                    return True
-                if not self.send_chunk(xfer, index, data):
-                    return False
-                index += 1
+    def send_file(self, xfer: bytes, data: bytes) -> bool:
+        """One file's bytes, in chunks."""
+        for index, start in enumerate(range(0, len(data), pr.CHUNK_DATA_MAX)):
+            if not self.send_chunk(xfer, index, data[start:start + pr.CHUNK_DATA_MAX]):
+                return False
+        return True
 
     def close(self, reason: str = "", *, bye: bool = True) -> None:
         with self._lock:

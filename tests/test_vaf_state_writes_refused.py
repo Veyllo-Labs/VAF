@@ -289,7 +289,6 @@ def test_an_ordinary_project_is_still_accepted(roots):
 READ_ONLY_CALLERS = {
     ("vaf/core/project_context.py", "_own_file", "True"):
         "where a VAF.md that is a link leads, whose text goes into the prompt",
-    ("vaf/tools/cloud_storage.py", "_action_save", "True"): "the local file it copies from",
     ("vaf/tools/codesearch.py", "CodeSearchTool.run", "True"): "searches",
     ("vaf/tools/coder.py", "_live_view_target", "True"):
         "the live editor shows a file the read tool just read",
@@ -311,7 +310,6 @@ READ_ONLY_CALLERS = {
     ("vaf/tools/librarian.py", "LibrarianTool._show_tree", "True"): "lists",
     ("vaf/tools/linter.py", "LinterTool.run", "True"): "lints, never fixes",
     ("vaf/tools/render_check.py", "RenderCheckTool.run", "True"): "renders a page",
-    ("vaf/tools/send_telegram.py", "_resolve_path", "True"): "the attachment of every sender",
     ("vaf/tools/spreadsheet.py", "EditSpreadsheetTool.run", "True"):
         "the workbook it reads; the result is screened with the write rule before it is written",
     ("vaf/tools/ssh.py", "transfer_local_path", "not download"):

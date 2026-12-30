@@ -1593,6 +1593,7 @@ def _sweep_lab(monkeypatch, tmp_path, name="report.pdf", payload=b"%PDF-1.4 swee
     import vaf.core.threat_db as threat_mod
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))      # what Windows reads as the home
     calls = []
     names = names or [name]
     copies = []

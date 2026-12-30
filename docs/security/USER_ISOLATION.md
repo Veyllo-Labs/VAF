@@ -544,8 +544,8 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   the next document or start of the bridge. A WhatsApp message that waits for the person's
   decision keeps an encrypted copy of its file beside the account's message store, judged with
   the caller's scope and role when the draft is written, and the decision sends that copy;
-  without one nothing is sent. The copy goes with the decision, and with the account when it is
-  deleted. A file that changed
+  without one nothing is sent. The copy goes with the decision. When the account is deleted,
+  VAF tries to remove it as well and logs a failure. A file that changed
   while it was being opened is refused and nothing is sent; an automation then delivers its text
   without the file. Guarded by `tests/test_sent_file_is_the_checked_file.py` and
   `tests/test_draft_keeps_its_file.py`.

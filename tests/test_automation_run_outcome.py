@@ -126,6 +126,7 @@ def _prompt_agent(env, *, returns=None, chunks=(), turn=TurnStatus(), raises=Non
         def __init__(self, *a, **k):
             self.history = []
             self._turn = TurnStatus()
+            seen["agent"] = self
 
         @property
         def last_turn(self):
@@ -401,7 +402,8 @@ def test_only_a_reply_that_was_taken_back_leaves_the_result(env):
 # ── AC7 / AC8 ────────────────────────────────────────────────────────────────
 
 def test_a_raising_turn_runs_once(env):
-    """MUTATION: call `chat_step` again in the fallback after an exception."""
+    """MUTATIONS: call `chat_step` again in the fallback after an exception; remove the run's
+    round listener only after a turn that did not raise."""
     seen = _prompt_agent(env, raises=RuntimeError("provider exploded"))
     manager, task = _task(env)
     out = manager.run_task(task, new_terminal=False)
@@ -409,6 +411,7 @@ def test_a_raising_turn_runs_once(env):
     assert out == _failed("Error: provider exploded")
     assert _pushed(env) == [("error", _failed("Error: provider exploded"))]
     assert seen["shutdowns"] >= 1, "the agent of a failed turn was not shut down"
+    assert not seen["agent"]._event_listeners, "the failed run left its listener on the agent"
     _assert_not_done(env, "daily")
 
 

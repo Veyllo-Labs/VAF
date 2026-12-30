@@ -1456,13 +1456,14 @@ def test_a_carried_removal_has_the_same_answer(carrier, path):
 
 @pytest.mark.parametrize("target", [
     "~/x", "~//x", "~/*", "~/project/..", "~/..", "~alice", "~alice/", "~alice/*", "$HOME/.", "$HOME/*",
+    "~first.last", "~first.last/*", "~first.last/../../etc/ssh", "~alice@corp.example/*",
     "${HOME}/*", '"$HOME"/*', "~root", "~root/.ssh", "~root/../etc/ssh", "~/../etc/ssh",
     "$HOME/../usr/local", "~/x/../../etc/ssh", "/home/alice/*", "/u\u017fr", "/U\u017fers/alice",
 ])
 def test_a_home_is_protected_from_removal(target):
     """A home and everything in it. MUTATIONS, in _removal_place: drop the stand-in for `~` and
     $HOME, or `~name`, or lower() for casefold(); in _is_protected_target: drop the `*` rule or
-    the one-part rule for `~/`; read `~root` as a folder below /home; judge a path that leaves
+    the one-part rule for `~/`; read `~root` as a folder below /home; read no dot in an account's name; judge a path that leaves
     the home from /home only - red."""
     assert _removal_refused(f"rm -rf {target}")
 
@@ -1485,6 +1486,7 @@ def test_a_drive_is_protected_from_removal(target):
     "/home/user/project", "/home/user//project/build", "/home/user/project/*",
     "/home/user/project/../old", "~/project/build", "~/project/*", "~/a/../b/c", "~alice/project",
     "~+", "~-", "~+/build", "~-/build", "./~alice", "~tmp.123", "'~tmp.123'", "~root/project/build",
+    "~first.last/project", "~umpy-1.2.3.dist-info",
     "~/../bob/project", "C:/Users/alice/project/*", "C:/build/x/*",
     "//?/C:/Users/alice/project",
     "$HOME/.cache", "${HOME}/build", '"$HOME"/project/*',

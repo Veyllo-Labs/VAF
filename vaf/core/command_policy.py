@@ -552,8 +552,10 @@ _PROTECTED_ROOTS = ("/*", "/bin", "/boot", "/dev", "/etc", "/home", "/lib",
 _PROTECTED_ALONE = ("/applications", "/applications/*")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:(?=/|$)")
 _HOME_WORD_RE = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
-# `~name` with a name useradd accepts; anything else after the tilde is a folder's name.
-_NAMED_HOME_RE = re.compile(r"^~([A-Za-z_][A-Za-z0-9_-]*)(?=/|$)")
+# `~name` with a name an account can have, also one from a directory service (first.last, name@domain).
+# A dot counts only before a letter: `~tmp.123` is a folder's name. Not read: a name in quotes with
+# a backslash, and one that ends in `$` (a machine's account).
+_NAMED_HOME_RE = re.compile(r"^~([A-Za-z_](?:[A-Za-z0-9_@-]|\.(?=[A-Za-z]))*)(?=/|$)")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _DEVICE_TARGET_RE = re.compile(r"of=/dev/(sd|nvme|hd|vd|mmcblk|disk)", re.IGNORECASE)

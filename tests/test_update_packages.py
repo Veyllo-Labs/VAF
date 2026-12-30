@@ -137,6 +137,56 @@ def test_a_checkout_changed_during_the_download_is_left_alone(checkout, monkeypa
     assert run_git(checkout.root, "status", "--porcelain") == ""
 
 
+@pytest.mark.parametrize("answer", [(-1, "", "timed out"), (128, "", "fatal")])
+def test_a_commit_git_cannot_name_ends_the_update_before_the_stop(checkout, monkeypatch, answer):  # noqa: F811
+    """It is neither a commit called HEAD nor an archive. MUTATION: take any failure for a
+    repository without a commit - red."""
+    checkout.release()
+    real = upd.run_git
+    monkeypatch.setattr(upd, "run_git", lambda args, **kw: (
+        answer if args[0] == "rev-parse" and args[-1] == "HEAD" and "--verify" in args else real(args, **kw)))
+    _apply(1)
+    assert checkout.events == [] and checkout.outcome["outcome"] == "failed"
+    assert "could not read the commit" in checkout.outcome["error"]
+
+
+def test_an_update_that_began_meanwhile_is_left_alone(checkout, monkeypatch):  # noqa: F811
+    """Its breadcrumb was not there at the start, and it stays. MUTATION: drop the look - red."""
+    checkout.release()
+    other = {"recorded_head": "x", "target_tag": "v8"}
+
+    def step(argv, cwd, env):
+        uc.write_breadcrumb(other)
+        return checkout.package_step(argv, cwd, env)
+
+    monkeypatch.setattr(upd, "_run_shown", step)
+    _apply(1)
+    assert checkout.events == ["check"] and uc.read_last_update() == other
+    assert "Another update" in checkout.outcome["error"]
+
+
+@pytest.mark.parametrize("options", [["--yes"], ["--recover"]])
+def test_a_second_updater_does_not_start(checkout, options):  # noqa: F811
+    """It writes no result: a page would take it for the one of the run at work. The first holds the
+    lock while it downloads, and a dry run needs none. MUTATION: do not take the lock; write a
+    result - red."""
+    from typer.testing import CliRunner
+    checkout.release()
+    uc.write_breadcrumb({"recorded_head": "x"})
+    with uc.only_updater() as alone:
+        assert alone
+        second = CliRunner().invoke(upd.app, options)
+        assert second.exit_code == 1 and any("Another VAF update is running" in m for m in checkout.said)
+        assert checkout.events == [] and not checkout.result.exists() and checkout.breadcrumb.exists()
+        assert CliRunner().invoke(upd.app, ["--dry-run"]).exit_code == 0
+    uc.clear_breadcrumb()
+    held = []
+    checkout.monkeypatch.setattr(upd, "_run_shown", lambda argv, cwd, env: (
+        held.append(uc.updater_running()) or checkout.package_step(argv, cwd, env)))
+    assert CliRunner().invoke(upd.app, ["--yes"]).exit_code == 0
+    assert held == [True, True] and uc.updater_running() is False
+
+
 # ── what is run, and from where ──────────────────────────────────────────────
 
 def test_the_update_installs_what_it_checked(checkout):  # noqa: F811
@@ -173,6 +223,56 @@ def test_a_tag_made_again_after_the_last_fetch_is_the_one_that_is_installed(chec
     _apply()
     assert checkout.steps[0].lock == "# made again"
     assert (checkout.root / "requirements.lock").read_text() == "# made again\n"
+
+
+def test_a_branch_named_like_the_tag_is_not_checked_out(checkout):  # noqa: F811
+    """git takes the branch. MUTATION: check out the name - red."""
+    checkout.release()
+    run_git(checkout.root, "branch", "v9.9.9")
+    _apply()
+    assert run_git(checkout.root, "rev-parse", "HEAD") == run_git(checkout.remote, "rev-parse", "refs/tags/v9.9.9")
+    assert checkout.outcome["outcome"] == "succeeded"
+
+
+def test_a_fetch_of_somebody_else_does_not_change_the_target(checkout, monkeypatch):  # noqa: F811
+    """An editor fetches between the updater's fetch and its look at it. MUTATION: read
+    FETCH_HEAD - red."""
+    checkout.release()
+    tag = run_git(checkout.remote, "rev-parse", "v9.9.9")
+    checkout.files(checkout.remote, "9.9.10-not-released")
+    run_git(checkout.remote, "commit", "-q", "-a", "-m", "not released")
+    real = upd.run_git
+
+    def with_an_editor(args, **kw):
+        done = real(args, **kw)
+        if args[0] == "fetch":
+            run_git(checkout.root, "fetch", "-q", "origin", "main")
+        return done
+
+    monkeypatch.setattr(upd, "run_git", with_an_editor)
+    _apply()
+    assert checkout.steps[0].lock == "# requirements.lock of 9.9.9"
+    assert run_git(checkout.root, "rev-parse", "HEAD") == tag
+    assert "refs/vaf" not in run_git(checkout.root, "for-each-ref")
+
+
+def test_nothing_is_installed_over_another_commit(checkout, monkeypatch):  # noqa: F811
+    """A hook, or somebody at the same moment, moved the checkout on. MUTATION: drop the
+    comparison - red."""
+    checkout.release()
+    real = upd.run_git
+
+    def moved(args, **kw):
+        done = real(args, **kw)
+        if args[0] == "checkout" and len(checkout.events) == 2:
+            run_git(checkout.root, "commit", "-q", "--allow-empty", "-m", "moved")
+        return done
+
+    monkeypatch.setattr(upd, "run_git", moved)
+    _apply(1)
+    assert checkout.events == ["check", "stop", "install", "start"]
+    assert checkout.steps[-1].lock == "# requirements.lock of 1.0.0"
+    assert checkout.outcome["outcome"] == "rolled_back"
 
 
 @pytest.mark.parametrize("server", [True, False])
@@ -287,22 +387,24 @@ def test_packages_that_cannot_be_put_back_name_the_command(checkout, monkeypatch
     typed = upd.command_to_type([sys.executable, "-I", str(checkout.root / TOOLS[1]), "--set", "desktop"])
     commands = "\n".join(uc.commands_around([typed], window=tray))
     assert commands in result["error"], result["error"]
+    left = uc.read_update_result()["by_hand"]
+    assert left["commands"] == uc.commands_around([typed], window=tray)
+    assert left["folder"] == str(checkout.root) and "y" * 300 + "\nThe Python packages" in left["reason"]
     assert "pip install -e" not in "\n".join(checkout.said)
     assert any(commands in m for m in checkout.said)
 
 
-def test_a_command_for_powershell_stands_alone_on_its_line(checkout, monkeypatch):  # noqa: F811
-    """What it needs to know in cmd.exe is a line below the commands, and only where one starts with
-    the call operator. MUTATION: drop the note; add it always - red."""
+def test_what_needs_powershell_is_said_below_the_commands(checkout, monkeypatch):  # noqa: F811
+    """On a line of its own, and only where it is so. MUTATION: drop the note; add it always - red."""
+    from vaf.core import python_start
     checkout.release()
-    for typed in ('& "C:\\a folder\\python.exe" -I x', "python -I x"):
-        monkeypatch.setattr(upd, "command_to_type", lambda command: typed)
+    for needed in (True, False):
+        monkeypatch.setattr(uc, "powershell_only", lambda commands: needed)
         checkout.answers = [(0, []), (1, ["y"]), (5, ["z"])]
         _apply(1)
         lines = checkout.outcome["error"].splitlines()
-        assert typed in lines and (upd.POWERSHELL_NOTE in lines) is typed.startswith("&")
-        if typed.startswith("&"):
-            assert lines.index(upd.POWERSHELL_NOTE) == lines.index("vaf start") + 1
+        assert (lines[lines.index("vaf start") + 1] == python_start.POWERSHELL_NOTE) is needed
+        assert uc.read_update_result()["by_hand"]["powershell"] is needed
 
 
 def _interrupted(checkout, monkeypatch, old_files):  # noqa: F811
@@ -384,6 +486,52 @@ def test_an_archive_whose_check_fails_stays_an_archive(archive, monkeypatch, how
     assert not (archive.root / ".git").exists() and files_of(archive.root) == before
     assert "stop" not in archive.events and archive.left_downloads == []
     assert archive.result.exists() is (how != "stopped by hand")
+
+
+def _killed_while_loading(archive, monkeypatch):
+    """What a killed run leaves: a `.git` without a commit, the downloads, no result."""
+    with monkeypatch.context() as m:
+        def killed(*a):
+            raise KeyboardInterrupt
+        m.setattr(upd, "_run_shown", killed)
+        m.setattr(upd, "_remove_git_folder", lambda root: None)
+        m.setattr(upd.shutil, "rmtree", lambda *a, **k: None)
+        with pytest.raises(KeyboardInterrupt):
+            _apply()
+    assert (archive.root / ".git").is_dir() and not archive.result.exists()
+    assert subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=archive.root).returncode == 1
+
+
+@pytest.mark.parametrize("ran_again", [False, True])
+def test_an_archive_whose_update_was_killed_can_be_updated(archive, monkeypatch, ran_again):
+    """Also one where a run or `--recover` in between left a breadcrumb that names no commit.
+    MUTATION: ask only whether there is a repository; take the failed `rev-parse HEAD` as its text;
+    let the recovery go back to nothing - red."""
+    _killed_while_loading(archive, monkeypatch)
+    if ran_again:
+        uc.write_breadcrumb({"recorded_head": "HEAD", "branch": "HEAD", "from_version": "1.0.0",
+                             "target_tag": "v9.9.9"})
+        before = files_of(archive.root)
+        with pytest.raises(typer.Exit) as ended:
+            upd._recover()
+        assert ended.value.exit_code == 1 and files_of(archive.root) == before
+        assert "Run `vaf update` again" in archive.outcome["error"] and not archive.breadcrumb.exists()
+    _apply()
+    assert archive.events == ["check", "stop", "install", "start"]
+    assert run_git(archive.root, "rev-parse", "HEAD") == run_git(archive.remote, "rev-parse", "v9.9.9")
+    assert archive.outcome["outcome"] == "succeeded"
+
+
+def test_an_archive_killed_after_its_conversion_gets_its_packages(archive):
+    """The new files lie there and no version was before. MUTATION: go back to a branch named
+    main - red, where git names the first branch another way."""
+    _apply()
+    run_git(archive.root, "branch", "-m", "trunk")
+    archive.steps.clear()
+    uc.write_breadcrumb({"recorded_head": "", "branch": "", "from_version": "1.0.0", "target_tag": "v9.9.9"})
+    upd._recover()
+    assert [s.lock for s in archive.steps] == ["# requirements.lock of 9.9.9"]
+    assert not archive.breadcrumb.exists()
 
 
 def test_an_archive_with_a_git_folder_of_its_own_keeps_it(archive):

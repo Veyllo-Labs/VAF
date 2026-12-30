@@ -279,6 +279,8 @@ def test_check_says_what_it_did_not_look_at(clean):
     clean.locks()
     done = clean.install("--check", "--force")
     assert _last(done) == "Every package is available and matches its checksum. Nothing was changed."
+    # An update loads what changed, not the half gigabyte of a new installation.
+    assert "only what changed" in done.stdout and "new installation" not in done.stdout
 
 
 @pytest.mark.parametrize("missing", [("qt-window", "2.0"), ("foreign-window", "1.0")])

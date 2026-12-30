@@ -28,6 +28,8 @@ CLI updater long before this module existed:
   exactly one at every exit, so a client that finds the old version answering
   again can tell "the updater has not stopped the service yet" (no result)
   from "it failed and rolled back" (a fresh result says so).
+- `~/.vaf/update.lock` - held by an updater from its start to its end, so there
+  is only one, and the web server can tell that the one it started is gone.
 """
 from __future__ import annotations
 
@@ -37,16 +39,17 @@ import platform
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import requests
 
 from vaf import __version__
 from vaf.core.git_runner import resolve_git
 from vaf.core.platform import Platform
-from vaf.core.python_start import child_env, vaf_command
+from vaf.core.python_start import POWERSHELL_NOTE, child_env, powershell_only, vaf_command
 
 GITHUB_REPO = "Veyllo-Labs/VAF"
 REPO_URL = f"https://github.com/{GITHUB_REPO}.git"
@@ -410,6 +413,55 @@ def read_last_update() -> Optional[Dict[str, Any]]:
         return None
 
 
+# ── one update at a time ─────────────────────────────────────────────────────
+
+def update_lock_path() -> Path:
+    return Path.home() / ".vaf" / "update.lock"
+
+
+@contextmanager
+def only_updater(timeout: float = 5.0) -> Iterator[bool]:
+    """Hold the update lock while the body runs. True when this process has it, False when another
+    updater holds it.
+
+    A kernel lock (filelock), as the other cross-process locks: the operating system frees it when
+    its holder dies, so a killed updater blocks nothing and `updater_running` can tell that it is
+    gone. The breadcrumb cannot: it exists only from the stop of VAF on and outlives a killed run.
+    `timeout` covers a caller of `updater_running`, which holds the lock for a moment.
+
+    Named boundary: without filelock, or where the file cannot be opened, the answer is True.
+    """
+    from vaf.core.secure_store import _get_filelock_cls
+    lock_cls = _get_filelock_cls()
+    lock = None
+    if lock_cls is not None:
+        from filelock import Timeout
+        try:
+            path = update_lock_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lock = lock_cls(str(path), timeout=timeout)
+            lock.acquire()
+        except Timeout:
+            yield False
+            return
+        except OSError:
+            lock = None
+    try:
+        yield True
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+def updater_running() -> Optional[bool]:
+    """Whether an updater is at work now, in any process; None where that cannot be known."""
+    from vaf.core.secure_store import _get_filelock_cls
+    if _get_filelock_cls() is None:
+        return None
+    with only_updater(timeout=0) as free:
+        return not free
+
+
 # ── the outcome: how did the last update run end? ────────────────────────────
 
 # The four ways an update run can end. "failed" is an abort BEFORE anything was
@@ -428,10 +480,27 @@ def update_result_path() -> Path:
     return Path.home() / ".vaf" / "update_result.json"
 
 
+def by_hand(reason: str, commands: Sequence[str], folder: Path) -> Dict[str, Any]:
+    """What is left for a person to type: why, the commands in their order, the VAF folder they
+    are typed in, and whether they work in PowerShell only."""
+    return {"reason": str(reason)[:1000], "commands": list(commands), "folder": str(folder),
+            "powershell": powershell_only(list(commands))}
+
+
+def by_hand_text(steps: Dict[str, Any]) -> str:
+    """`by_hand` as text, for a terminal and for an interface that shows only `error`."""
+    return "\n".join([
+        steps["reason"], "Type these commands one after the other in a terminal, in the VAF folder:",
+        *steps["commands"], *([POWERSHELL_NOTE] if steps["powershell"] else []),
+        f"VAF folder: {steps['folder']}"])
+
+
 def write_update_result(outcome: str, from_version: str, target_version: str,
-                        error: Optional[str] = None, error_code: Optional[str] = None) -> None:
+                        error: Optional[str] = None, error_code: Optional[str] = None,
+                        steps: Optional[Dict[str, Any]] = None) -> None:
     """Record how an update run ended. Exactly one write per run, at its exit. `error_code` is one
-    of DOWNLOAD_ERROR_CODES, or None where only `error` says what happened.
+    of DOWNLOAD_ERROR_CODES, or None where only `error` says what happened. `steps` (`by_hand`)
+    are commands to type; `error` is their text then.
 
     Plain status file like the cache and the breadcrumb above: tolerant reader,
     no schema tag. The NEW version reads a result the OLD version wrote (and
@@ -449,8 +518,10 @@ def write_update_result(outcome: str, from_version: str, target_version: str,
             "finished_at": datetime.now(timezone.utc).isoformat(),
             # Cap the stored text: the updater's real log is update_web.log,
             # this is the reason a UI can show, with the commands to type.
-            "error": (str(error)[:1000] if error else None),
+            # A command is never cut: half of one is a wrong one.
+            "error": by_hand_text(steps) if steps else (str(error)[:1000] if error else None),
             "error_code": error_code,
+            "by_hand": steps,
         }, indent=2))
     except Exception:
         pass    # the outcome file is best-effort; the update itself must not fail on it
@@ -475,7 +546,17 @@ def read_update_result() -> Optional[Dict[str, Any]]:
         "finished_at": str(data.get("finished_at") or ""),
         "error": (str(data["error"]) if data.get("error") else None),
         "error_code": (str(data["error_code"]) if data.get("error_code") else None),
+        "by_hand": _read_by_hand(data.get("by_hand")),
     }
+
+
+def _read_by_hand(steps: Any) -> Optional[Dict[str, Any]]:
+    """`by_hand` from the file, or None for a file without it or with something else there."""
+    commands = steps.get("commands") if isinstance(steps, dict) else None
+    if not isinstance(commands, list) or not commands:
+        return None
+    return {"reason": str(steps.get("reason") or ""), "commands": [str(c) for c in commands],
+            "folder": str(steps.get("folder") or ""), "powershell": bool(steps.get("powershell"))}
 
 
 # ── starting an update from outside a terminal ───────────────────────────────
@@ -644,8 +725,15 @@ def describe_update_ability(root: Optional[Path] = None) -> Tuple[bool, str]:
 
 
 def _is_git_checkout(root: Path) -> bool:
-    """True when `root` is a git working tree the updater can move by tag."""
+    """True when `root` is a git working tree the updater can move by tag. One without a commit is
+    an archive whose conversion was cut off: the branch HEAD names has never been written."""
+    git = root / ".git"
     try:
-        return (root / ".git").exists()
+        head = git / "HEAD"
+        branch = head.read_text().strip() if head.is_file() else ""
+        if branch.startswith("ref: ") and not any(
+                (git / name).exists() for name in (branch[5:], "packed-refs", "reftable")):
+            return False
+        return git.exists()
     except Exception:
         return False

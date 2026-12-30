@@ -97,6 +97,7 @@ _ELSEWHERE = ("pip reported no error, but the locked version of {package} is not
               "root and python in pip's configuration file and in the variables that start with PIP_.")
 
 _SIZE = "about 0.5 GB for a new installation, on a slow connection this takes long"
+_SIZE_CHECK = "only what changed is downloaded, on a slow connection this can take long"
 
 _WRITING = "Writing the packages..."
 
@@ -298,7 +299,7 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
         if options.force:
             hashed.append("--force-reinstall")
         hashed.append("--dry-run")
-        say(f"Downloading and checking the packages ({_SIZE})...")
+        say(f"Downloading and checking the packages ({_SIZE_CHECK})...")
     else:
         say(f"Downloading, checking and installing the packages ({_SIZE})...")
     hashed.append("--no-build-isolation")

@@ -35,7 +35,7 @@ from vaf.cli.cmd import service
 from vaf.core import instance
 # Not where it is used: that is after the checkout, and the file on disk is the other version's.
 from vaf.core import node_runtime
-from vaf.core.python_start import POWERSHELL_NOTE, child_env, command_to_type, vaf_command
+from vaf.core.python_start import child_env, command_to_type, vaf_command
 from vaf.cli.cmd.git import is_git_repo, run_git
 from vaf.cli.ui import UI
 # The check half of updating (is a newer release published, when was that last
@@ -111,6 +111,17 @@ def _repo_root() -> Path:
 def _git(root: Path, *args, **options):
     code, out, err = run_git(list(args), cwd=str(root), **options)
     return code, (out or "").strip(), (err or "").strip()
+
+
+def _head(root: Path) -> "str | None":
+    """The commit the checkout stands on. None in a repository without one: an archive whose
+    conversion was cut off. Raises _UpdateError when git cannot say."""
+    code, sha, err = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    if code == 0 and sha:
+        return sha
+    if code == 1:
+        return None
+    raise _UpdateError(f"git could not read the commit of the VAF folder: {err or code}")
 
 
 # ── update steps (each effect goes through a mockable seam) ───────────────────
@@ -227,21 +238,27 @@ def _install_python_deps(root: Path, files: Path, downloads: Path, *, check: boo
                        or f"The package step ended with code {code}.", reason)
 
 
+# FETCH_HEAD is everybody's: an editor that fetches in the same moment writes it too.
+_FETCHED = "refs/vaf/update"
+
+
 def _fetch_target(root: Path, target: str, *, shallow: bool = False) -> "tuple[str, str]":
     """Fetch the release tag and return what it names now on the remote, and its commit. It goes
-    into FETCH_HEAD: no branch, tag or file of the checkout changes. Raises _UpdateError."""
+    into a ref of its own, which is gone again afterwards: no branch, tag or file of the checkout
+    changes. Raises _UpdateError."""
     depth = ["--depth", "1"] if shallow else []
-    code, _, err = _git(root, "fetch", *depth, "--no-tags", "origin", f"refs/tags/{target}",
-                        timeout=_FETCH_TIMEOUT)
+    code, _, err = _git(root, "fetch", *depth, "--no-tags", "origin",
+                        f"+refs/tags/{target}:{_FETCHED}", timeout=_FETCH_TIMEOUT)
     if code != 0:
         raise _UpdateError(f"git fetch failed: {err}",
                            update_check.DOWNLOAD_ERROR_CODES[5])
     ids = []
-    for name in ("FETCH_HEAD", "FETCH_HEAD^{commit}"):
+    for name in (_FETCHED, _FETCHED + "^{commit}"):
         code, found, err = _git(root, "rev-parse", "--verify", name)
         if code != 0:
             raise _UpdateError(f"git could not read {target}: {err}")
         ids.append(found)
+    _git(root, "update-ref", "-d", _FETCHED)
     return ids[0], ids[1]
 
 
@@ -432,21 +449,24 @@ def _verify(target_version: str) -> None:
         raise _UpdateError(f"post-update version check failed (expected {target_version}, got: {out[:80]})")
 
 
-def _packages_by_hand(root: Path, previous) -> "list[str]":
-    """What a person types to give the version in ``root`` its packages. A version without an
-    install_lock.py has its installer for that."""
+def _packages_by_hand(root: Path, previous, error: Exception) -> dict:
+    """What a person types to give the version in ``root`` its packages (update_check.by_hand). A
+    version without an install_lock.py has its installer for that."""
     script = root / _INSTALLER
     step = (command_to_type([sys.executable, "-I", str(script), "--set", update_check.package_set(root)])
             if script.is_file() else update_check.installer_command())
-    return update_check.commands_around(
+    commands = update_check.commands_around(
         [step], window=service._relaunch_mode(previous) == instance.MODE_TRAY)
+    return update_check.by_hand(
+        f"The Python packages of the previous version could not be put back: {str(error)[:300]}\n"
+        "When that is solved, the commands below put them back.", commands, root)
 
 
-def _rollback(root: Path, anchor: str, downloads: Path, previous=None) -> "str | None":
+def _rollback(root: Path, anchor: str, downloads: Path, previous=None) -> "dict | None":
     """Best-effort restore to `anchor` and the packages of its lock. None when the checkout failed:
     that is surfaced loudly (not reported as success) so the caller can keep the breadcrumb and the
-    user knows the tree may be in a mixed state. Otherwise "", or what is left for the person to do
-    because the packages could not be put back. `previous` is the instance the run stopped, so the
+    user knows the tree may be in a mixed state. Otherwise empty, or what is left for the person to
+    type (update_check.by_hand) because the packages could not be put back. `previous` is the instance the run stopped, so the
     old version comes back the way it ran."""
     UI.info("Rolling back to the previous version...")
     # Before the checkout: a version from before install_lock.py takes the running one's, which
@@ -463,7 +483,7 @@ def _rollback(root: Path, anchor: str, downloads: Path, previous=None) -> "str |
         UI.error("Your checkout may be in a mixed state. Resolve it manually (inspect `git status` in "
                  "the VAF directory, remove any colliding files) and re-run `vaf update --recover`.")
         return None
-    left = ""
+    left: dict = {}
     if packages_error is None:
         UI.info("Putting the packages of the previous version back...")
         try:
@@ -471,14 +491,7 @@ def _rollback(root: Path, anchor: str, downloads: Path, previous=None) -> "str |
         except Exception as e:
             packages_error = e
     if packages_error is not None:
-        commands = _packages_by_hand(root, previous)
-        if any(command.startswith("& ") for command in commands):
-            commands.append(POWERSHELL_NOTE)
-        typed = "\n".join(commands)
-        left = (f"The Python packages of the previous version could not be put back: "
-                f"{str(packages_error)[:300]}\n"
-                f"When that is solved, type these commands one after the other in a terminal, in "
-                f"the VAF folder:\n{typed}\nVAF folder: {root}")
+        left = _packages_by_hand(root, previous, packages_error)
     try:
         _install_web_deps(root, force=True)
     except _UpdateError as e:
@@ -493,7 +506,7 @@ def _rollback(root: Path, anchor: str, downloads: Path, previous=None) -> "str |
     if left:
         # Last, where it is seen, and never broken at the console width: it holds commands.
         UI.error("The previous version is back, but not all of its packages.")
-        UI.console.print(left, soft_wrap=True, markup=False, highlight=False)
+        UI.console.print(update_check.by_hand_text(left), soft_wrap=True, markup=False, highlight=False)
     return left
 
 
@@ -503,7 +516,7 @@ def _target_pyproject(root: Path, target: str, *, fetch: bool) -> str:
     """The target version's pyproject.toml, or "" when it cannot be read.
 
     `fetch` is a real update of a git checkout: the tag comes from the same remote the update
-    checks out, into FETCH_HEAD, so no branch, tag or file of the checkout changes, and a
+    checks out, so no branch, tag or file of the checkout changes, and a
     failure here is one the update itself would meet. Any other run asks GitHub.
     """
     if not fetch:
@@ -560,12 +573,9 @@ def _refuse_with_commands(root: Path, target: str, target_version: str, reason: 
     UI.print(closing)
     if dry_run:
         return
-    # One command a line, so each can be copied. The path comes last: the stored text has a
-    # length limit, and no command may be cut off.
-    typed = "\n".join(commands)
     update_check.write_update_result(
         "failed", __version__, target_version,
-        error=f"{reason} {_UNCHANGED} {how}:\n{typed}\nVAF folder: {root}")
+        steps=update_check.by_hand(f"{reason} {_UNCHANGED}", commands, root))
     raise typer.Exit(1)
 
 
@@ -636,7 +646,14 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
     # A non-git install (downloaded ZIP) has no history to fetch/checkout. Rather than refuse, we
     # offer to convert it into a git checkout (below, after the target is known) and then adopt the
     # tree at the target tag via `git reset --hard`.
-    non_git = not is_git_repo(str(root))
+    # One without a commit is the same install: its conversion was cut off, by a kill for example.
+    try:
+        non_git = not is_git_repo(str(root)) or _head(root) is None
+    except _UpdateError as e:
+        UI.error(f"{e}. Cannot update safely.")
+        if not dry_run:
+            update_check.write_update_result("failed", __version__, "", error=str(e))
+        raise typer.Exit(1)
 
     # Resolve the target tag/version.
     if target_tag:
@@ -701,7 +718,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         dirty = "\n".join(real_changes)
         tree_dirty = bool(real_changes)
 
-        code, cur_sha, _ = _git(root, "rev-parse", "HEAD")
+        cur_sha = _head(root) or ""
         _, cur_branch, _ = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
 
     UI.event("Update", f"Update: {__version__} -> {target_version}  (tag {target})")
@@ -720,8 +737,8 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             *convert_steps,
             f"git fetch origin refs/tags/{target}",
             "download and check the packages (VAF keeps running)",
-            *restore_steps,
             "stop the VAF service",
+            *restore_steps,
             f"git reset --hard {target}" if non_git else f"git checkout {target}",
             f"install the packages ({update_check.requirements_lock(root).name}, already downloaded)",
             ("npm ci in web/ (always: no previous commit to compare the lockfile with)"
@@ -758,6 +775,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
                                git_checkout=not non_git, churn_paths=churn_paths)
 
     had_git = os.path.lexists(root / ".git")
+    unfinished = update_check.read_last_update()
     if non_git:
         # The conversion prompt (with its own explanation) stands in for the normal confirm.
         if not _convert_to_git_checkout(root, assume_yes):
@@ -782,6 +800,10 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             _install_python_deps(root, files, downloads, check=True)
             if not non_git:
                 churn_paths = _still_the_same_checkout(root, cur_sha)
+            if update_check.read_last_update() != unfinished:
+                raise _UpdateError("Another update began while the packages were downloaded. Wait "
+                                   "until it has ended, then run `vaf update` again with the same "
+                                   "options.")
         except BaseException as e:      # Ctrl+C too: the folder goes back to what it was
             if not had_git:
                 _remove_git_folder(root)
@@ -801,7 +823,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
                                              error_code=getattr(e, "code", None))
             raise typer.Exit(1)
         _switch_version(root, target, target_version, notes_url, tag_object=tag_object,
-                        files=files, downloads=downloads, non_git=non_git, cur_sha=cur_sha,
+                        commit=commit, files=files, downloads=downloads, non_git=non_git, cur_sha=cur_sha,
                         cur_branch=cur_branch, churn_paths=churn_paths)
     finally:
         if downloads is not None:
@@ -812,7 +834,7 @@ def _still_the_same_checkout(root: Path, cur_sha: str) -> "list[str]":
     """The updater's own changes in the checkout now. Raises _UpdateError when somebody else
     changed it while the packages were loaded: that can take long, and the way back leads to
     ``cur_sha``."""
-    _, sha, _ = _git(root, "rev-parse", "HEAD")
+    sha = _head(root)
     code, dirty, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
     real, churn_paths = _split_self_churn(dirty)
     if code != 0 or sha != cur_sha or real:
@@ -822,7 +844,7 @@ def _still_the_same_checkout(root: Path, cur_sha: str) -> "list[str]":
 
 
 def _switch_version(root: Path, target: str, target_version: str, notes_url: str, *,
-                    tag_object: str, files: Path, downloads: Path, non_git: bool, cur_sha: str,
+                    tag_object: str, commit: str, files: Path, downloads: Path, non_git: bool, cur_sha: str,
                     cur_branch: str, churn_paths: "list[str]") -> None:
     """Stop VAF, put the fetched version and its checked packages in place and start it."""
     # The breadcrumb says that VAF is being changed. While it exists the web server keeps the
@@ -853,11 +875,12 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
             # Adopt the existing files as a checkout of the target tag. reset --hard only rewrites
             # TRACKED files; gitignored build artifacts (venv, web/.next, node_modules) and ~/.vaf
             # state are left in place. `-f` was not needed for checkout because there is no prior HEAD.
-            code, _, err = _git(root, "reset", "--hard", target)
+            code, _, err = _git(root, "reset", "--hard", commit)
             if code != 0:
                 raise _UpdateError(f"git reset --hard {target} failed: {err}")
         else:
-            code, _, err = _git(root, "checkout", target)
+            # The commit and not the tag: git takes a branch of the same name before the tag.
+            code, _, err = _git(root, "checkout", commit)
             if code != 0:
                 if "untracked working tree files would be overwritten" in (err or "").lower():
                     raise _UpdateError(
@@ -866,6 +889,8 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
                         "again with the same options."
                     )
                 raise _UpdateError(f"git checkout {target} failed: {err}")
+        if _head(root) != commit:
+            raise _UpdateError(f"The VAF folder does not hold {target} after the checkout.")
 
         UI.info("Installing the packages...")
         _install_python_deps(root, files, downloads)
@@ -900,7 +925,7 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
             update_check.write_update_result("failed", __version__, target_version, error=str(e),
                                              error_code=reason)
             raise typer.Exit(1)
-        left = _rollback(root, cur_sha or cur_branch or "HEAD", downloads, previous)
+        left = _rollback(root, cur_sha, downloads, previous)
         if left is None:
             UI.error("Automatic rollback did not complete - the update breadcrumb is kept. "
                      "Resolve the issue, then run `vaf update --recover`.")
@@ -908,12 +933,12 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
                                              error=str(e), error_code=reason)
         else:
             update_check.clear_breadcrumb()
-            # An interface shows its own sentence for a code and the text without one. What the
-            # person has to type stands in the text only.
+            # An interface that does not know `by_hand` shows its own sentence for a code and the
+            # text, which holds the commands, only without one.
             update_check.write_update_result(
-                "rolled_back", __version__, target_version,
-                error=f"{str(e)[:300]}\n{left}" if left else str(e),
-                error_code=None if left else reason)
+                "rolled_back", __version__, target_version, error=str(e),
+                error_code=None if left else reason,
+                steps={**left, "reason": f"{str(e)[:300]}\n{left['reason']}"} if left else None)
         raise typer.Exit(1)
 
 
@@ -935,10 +960,25 @@ def _recover() -> None:
         UI.warning(f"{root} is not a VAF source checkout; recovery does not apply here.")
         UI.print("(The update breadcrumb is kept for the real checkout.)")
         raise typer.Exit(1)
-    anchor = data.get("recorded_head") or data.get("branch") or "main"
+    try:
+        converted = _head(root) is not None
+    except _UpdateError as e:
+        UI.error(str(e))
+        raise typer.Exit(1)
     from_version = str(data.get("from_version") or "")
     target_tag = str(data.get("target_tag") or "")
     target_version = target_tag[1:] if target_tag.startswith("v") else target_tag
+    if not converted:
+        # A downloaded archive whose conversion to a git checkout was cut off. The next update
+        # begins the conversion again and starts VAF.
+        what = ("There is no earlier version to go back to: this folder was being made a git "
+                "checkout. Run `vaf update` again with the same options, it goes on from here.")
+        UI.error(what)
+        update_check.clear_breadcrumb()
+        update_check.write_update_result("failed", from_version, target_version, error=what)
+        raise typer.Exit(1)
+    # An archive that was converted has no version before: the files that are there get their packages.
+    anchor = data.get("recorded_head") or data.get("branch") or "HEAD"
     UI.info(f"Recovering an interrupted update - restoring {str(anchor)[:12]}...")
     downloads = _new_download_folder()
     try:
@@ -954,7 +994,7 @@ def _recover() -> None:
         raise typer.Exit(1)
     update_check.clear_breadcrumb()
     # The interrupted update's final outcome: it ended rolled back (via recover).
-    update_check.write_update_result("rolled_back", from_version, target_version, error=left or None)
+    update_check.write_update_result("rolled_back", from_version, target_version, steps=left or None)
     if left:
         raise typer.Exit(1)
     UI.success("Recovered to the previous version.")
@@ -974,10 +1014,19 @@ def _update_main(
     """Update VAF to the latest published release (bare `vaf update`)."""
     if ctx.invoked_subcommand is not None:
         return
-    if recover:
-        _recover()
+    if dry_run and not recover:
+        _apply(dry_run=True, assume_yes=yes, target_tag=tag, include_prereleases=pre)
         return
-    _apply(dry_run=dry_run, assume_yes=yes, target_tag=tag, include_prereleases=pre)
+    with update_check.only_updater() as alone:
+        if not alone:
+            # No result: the file belongs to the run that is at work.
+            UI.error("Another VAF update is running. Wait until it has ended, then run `vaf update` "
+                     "again with the same options.")
+            raise typer.Exit(1)
+        if recover:
+            _recover()
+            return
+        _apply(dry_run=False, assume_yes=yes, target_tag=tag, include_prereleases=pre)
 
 
 @app.command("check")

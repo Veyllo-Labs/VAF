@@ -401,6 +401,9 @@ if ($uvCmd) {
     Write-Err "No supported Python ($MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION) found and uv could not be installed!"
     Write-Host ""
     Write-Host "  Install Python from: https://www.python.org/downloads/ (check 'Add Python to PATH')" -ForegroundColor Yellow
+    if ($armProcessor) {
+        Write-Host "  Take the Windows installer (64-bit), not the one for ARM64: VAF needs a Python for x64." -ForegroundColor Yellow
+    }
     Write-Host "  Or install uv:       irm https://astral.sh/uv/install.ps1 | iex" -ForegroundColor Yellow
     Write-Host ""
     exit 1

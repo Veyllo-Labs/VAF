@@ -49,6 +49,8 @@ from vaf.core.update_check import (
     read_update_cache,
     read_update_result,
     spawn_update_process,
+    updater_running,
+    write_update_result,
 )
 from vaf import describe_error
 
@@ -115,30 +117,50 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _settle_refused_update() -> None:
-    """Free the update lane when the updater started from here ended without stopping VAF.
+# How long an updater may need from its start to the update lock (vaf/core/update_check.py).
+_UPDATER_START_SECONDS = 120
 
-    `failed` is the outcome of a run that changed nothing (a Python the new version does not
-    support, a package that could not be loaded, local changes in the checkout). Without this the server would refuse every later
-    update, repair and backup until its next restart.
+
+def _settle_refused_update() -> None:
+    """Free the update lane when the updater started from here has ended without stopping VAF.
+
+    Either it wrote `failed`, the outcome of a run that changed nothing (a Python the new version
+    does not support, a package that could not be loaded, local changes in the checkout), or it is
+    gone without a word, killed for example: nobody holds the update lock, though it had the time
+    to take it. That one gets its result here, so a waiting page ends. Without this the server
+    would refuse every later update, repair and backup until its next restart.
+
+    Named boundaries: in the seconds until the updater holds the lock, a `failed` of another run
+    that ended just then frees the lane too; a second update is still refused by the lock. Without
+    filelock only a written `failed` frees it.
     """
     global _update_started_at
-    if read_last_update():      # an update is at work: a `failed` now is another run's
+    started_at = _update_started_at
+    if started_at is None:
         return
-    result = read_update_result()
-    if not result or result["outcome"] != "failed":
+    running = updater_running()
+    if running:
         return
+    result, unfinished = read_update_result(), read_last_update()
+    try:
+        started = datetime.fromisoformat(started_at)
+        of_this_run = bool(result) and datetime.fromisoformat(result["finished_at"]) >= started
+    except (TypeError, ValueError):
+        of_this_run = False
+    if not (of_this_run and result["outcome"] == "failed" and not unfinished):
+        waited = (datetime.now(timezone.utc) - started).total_seconds()
+        if running is None or waited < _UPDATER_START_SECONDS:
+            return
+        if not of_this_run:
+            write_update_result(
+                "recover_needed" if unfinished else "failed", __version__,
+                str((unfinished or {}).get("target_tag") or "").removeprefix("v"),
+                error="The updater ended before it was finished. Its last lines are in the log.")
     with _update_lock:
-        if _update_started_at is None:
+        if _update_started_at != started_at:
             return
-        try:
-            of_this_run = (datetime.fromisoformat(result["finished_at"])
-                           >= datetime.fromisoformat(_update_started_at))
-        except (TypeError, ValueError):
-            return
-        if of_this_run:
-            _update_started_at = None
-            container_jobs.release(container_jobs.UPDATE)
+        _update_started_at = None
+        container_jobs.release(container_jobs.UPDATE)
 
 
 def _claim_or_409(kind: str) -> None:
@@ -511,6 +533,9 @@ def update_apply(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
     )
     if _update_started_at is not None:
         raise already
+    if updater_running():
+        raise HTTPException(status_code=409, detail=(
+            "An update is already running, started in a terminal. Wait until it has ended."))
     # The update stops this server: a repair, a profile switch or a backup running now (the
     # scheduled one included) would be cut off halfway. The slot is CLAIMED, not only read:
     # a backup starting between this check and the stop would be cut off the same way. It is

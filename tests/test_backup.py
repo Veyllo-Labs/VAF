@@ -143,7 +143,7 @@ def test_the_lock_files_vaf_leaves_in_its_folder_are_neither_taken_nor_reported(
     filelock releases keep it after release on Unix: a backup listed both as "not one of
     VAF's stores" in its report. MUTATION: delete either RUNTIME row in data_stores - red."""
     home = install["roots"]["app"]
-    for name in ("config.json.lock", "inference_profile.lock"):
+    for name in ("config.json.lock", "inference_profile.lock", "update.lock"):
         (home / name).write_bytes(b"")
     result = backup.create_backup(install["out"], include_volumes=False)
     assert not any(".lock" in s for s in result.skipped), result.skipped
@@ -530,7 +530,7 @@ def test_a_restore_neither_clears_nor_replaces_the_key_and_lock_files_of_the_app
     _place_files by the root's name ("app") instead of the destination folder - red."""
     home = target["roots"]["app"]
     assert data_stores._same(target["roots"]["vaf"], home)
-    names = ("config.json.lock", "inference_profile.lock", "secure_store.kek",
+    names = ("config.json.lock", "inference_profile.lock", "update.lock", "secure_store.kek",
              "secure_store.kek.where", "secure_store.kek.lock")
     for name in names:
         (home / name).write_bytes(b"held here")

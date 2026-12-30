@@ -147,6 +147,7 @@ def checkout(tmp_path, monkeypatch):
         monkeypatch.setattr(upd, step, lambda *a, **k: None)
     monkeypatch.setattr(uc, "last_update_breadcrumb_path", lambda: c.breadcrumb)
     monkeypatch.setattr(uc, "update_result_path", lambda: c.result)
+    monkeypatch.setattr(uc, "update_lock_path", lambda: tmp_path / "update.lock")
     monkeypatch.setattr(uc, "_server_mode", lambda: False)
     monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
         "tag": "v9.9.9", "version": "9.9.9", "html_url": "", "body": "", "prerelease": False

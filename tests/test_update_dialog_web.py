@@ -46,6 +46,7 @@ const stubs = {'next-intl': {useTranslations: () => t}, 'reactflow/dist/style.cs
   reactflow: {default: nothing, Background: nothing, Controls: nothing, Position: {},
     useNodesState: () => [[], nothing, nothing], useEdgesState: () => [[], nothing, nothing]},
   '@/lib/utils': {getApiBase: () => ''}, '@/lib/themeStore': {useThemeStore: (f) => f({theme: 'light'})}};
+if (input.pending) store.vaf_update_pending = input.pending;
 const Dialog = load('components/settings/UpdateRepairModal', stubs).default;
 const settle = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); });
 const goTo = (step) => {
@@ -63,15 +64,23 @@ for (const step of input.steps) {
     await act(async () => { for (const [fn, ms] of [...ticks.values()]) if (ms === 2500) await fn(); });
     await settle();
   }
+  if (step.press) {
+    const button = (n) => (n.tagName === 'BUTTON' && n.textContent === step.press ? n
+      : [...n.childNodes].map(button).find(Boolean));
+    await dispatch(button(host), 'click', {button: 0});
+    await settle();
+  }
   seen.push(host.textContent);
 }
-return {seen, pending: 'vaf_update_pending' in store};
+const pre = find(host, 'pre');
+return {seen, pending: 'vaf_update_pending' in store, stored: store.vaf_update_pending ?? null,
+  commands: pre && pre.textContent};
 """
 
 
-def _play(*steps, late=False):
+def _play(*steps, late=False, pending=None):
     steps = [{"version": "1.0.0", "result": None, **s} for s in steps]
-    return run_dom(_DIALOG, {"steps": steps, "late": late}, packages=("react-dom",))
+    return run_dom(_DIALOG, {"steps": steps, "late": late, "pending": pending}, packages=("react-dom",))
 
 
 def test_the_dialog_waits_as_long_as_vaf_answers():
@@ -114,6 +123,48 @@ def test_a_reason_is_a_sentence_and_anything_else_the_updaters_text(code, key, o
     assert line in out and "failedLogHint" in out
     assert ("TEXT OF THE UPDATER" in out) is (key is None)
     assert re.findall(r"failedPackage\w+?(?=failedLogHint)", out) == ([key] if key else [])
+
+
+def test_commands_to_type_stand_in_a_block_of_their_own():
+    """One a line, below a headline that does not say that all is well. MUTATION: keep the headline;
+    join them with a blank; show the text of the result instead - red."""
+    left = {"reason": "WHY", "commands": ["vaf stop", "python -I x", "vaf start"], "folder": "/f", "powershell": True}
+    result = {"outcome": "rolled_back", "error": "TEXT", "error_code": None}
+    out = _play({"at": 1, "result": {**result, "by_hand": left}})
+    text = out["seen"][0]
+    assert out["commands"] == "vaf stop\npython -I x\nvaf start"
+    assert text.index("failedRolledBackIncomplete") < text.index("WHY") < text.index("failedCommandsLead") \
+        < text.index('failedCommandsFolder{"folder":"/f"}') < text.index("failedCommandsPowershell")
+    assert "TEXT" not in text
+    out = _play({"at": 1, "result": {**result, "outcome": "failed", "by_hand": {**left, "powershell": False}}})
+    assert "failedNotStarted" in out["seen"][0] and "failedCommandsPowershell" not in out["seen"][0]
+    for older in ({}, {"by_hand": None}, {"by_hand": {"commands": []}}):
+        out = _play({"at": 1, "result": {**result, **older}})
+        assert "TEXT" in out["seen"][0] and out["commands"] is None and "Incomplete" not in out["seen"][0]
+
+
+def test_going_on_waiting_outlives_the_dialog():
+    """The run of the start counts, whatever is opened when. MUTATION: do not store the wait; take
+    its start for the run's - red."""
+    first = _play({"at": 59}, {"at": 61, "press": "keepWaiting"})
+    assert "waitingBody" in first["seen"][1]
+    # The failure came before the button was pressed; the clock of the page is all there is.
+    stored = json.dumps({**json.loads(first["stored"]), "serverStartedAt": None})
+    early = {"outcome": "failed", "error": "x", "finished_at": "2027-01-15T08:30:00+00:00"}
+    again = _play({"at": 70, "result": early}, late=True, pending=stored)
+    assert "failedNotStarted" in again["seen"][0]
+
+
+def test_the_texts_name_the_whole_version():
+    """MUTATION: show major.minor, which is the same for both - red."""
+    out = _play({"at": 1}, {"at": 2, "result": {"outcome": "rolled_back", "error": "x"}})
+    assert 'waitingTitle{"from":"v1.0.0","to":"v9.9.9"}' in out["seen"][0]
+    assert 'failedRolledBack{"from":"v1.0.0","to":"v9.9.9"}' in out["seen"][1]
+    out = _play({"at": 1, "version": "9.9.9"})
+    assert 'doneBody{"version":"v9.9.9"}' in out["seen"][0]
+    source = (ROOT / "web/components/settings/UpdateRepairModal.tsx").read_text(encoding="utf-8")
+    assert "tM('newVersion', { version: fullVersion(" in source
+    assert "tM('updateFinished', { version: fullVersion(" in source
 
 
 def test_every_reason_code_has_a_sentence_in_every_language():

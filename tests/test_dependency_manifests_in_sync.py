@@ -289,7 +289,8 @@ def test_the_bootstrap_installs_the_locked_set_of_this_installation(
 def test_the_command_to_type_is_one_the_shell_runs(monkeypatch, capsys):
     """PowerShell takes a line that starts with a quoted path for a text, and a note behind a command
     is part of what is copied. The tray's hint names the same command. MUTATION: drop the call
-    operator, or put it before a path without a space; put the note on the command's line - red."""
+    operator, or put it before a plain path; leave a quote or a typographic one single; quote only
+    where there is a space; tie the note to the operator - red."""
     import shlex
 
     import vaf.main as vaf_main
@@ -301,13 +302,22 @@ def test_the_command_to_type_is_one_the_shell_runs(monkeypatch, capsys):
     vaf_main._print_by_hand("  By hand:", command)
     assert capsys.readouterr().out.splitlines() == ["  By hand:", "    " + python_start.command_to_type(command)]
     monkeypatch.setattr(python_start, "os", type("nt", (), {"name": "nt"}))
-    spaced, plain = r"C:\Program Files\VAF\python.exe", r"C:\VAF\python.exe"
-    assert python_start.command_to_type([plain, "-I", "x"]) == f"{plain} -I x"
-    vaf_main._print_by_hand("  By hand:", [spaced, "-I", "x"])
-    label, typed, note = capsys.readouterr().out.splitlines()
-    assert typed.strip() == f'& "{spaced}" -I x' and "cmd.exe" in note
-    vaf_main._print_by_hand("  By hand:", [plain, "-I", "x"])
+    typed = python_start.command_to_type
+    assert typed([r"C:\VAF\python.exe", "-I", "x"]) == r"C:\VAF\python.exe -I x"
+    for folder, written in ((r"C:\Program Files", r"C:\Program Files"), (r"C:\Tom&Jerry", r"C:\Tom&Jerry"),
+                            (r"C:\my $x", r"C:\my $x"), (r"C:\O'Brien", r"C:\O''Brien"),
+                            ("C:\\O\u2019Brien", "C:\\O\u2019\u2019Brien"), ("C:\\J\u00fcrgen", "C:\\J\u00fcrgen")):
+        assert typed([folder + r"\python.exe", "-I", folder]) == f"& '{written}\\python.exe' -I '{written}'"
+    vaf_main._print_by_hand("  By hand:", [r"C:\Program Files\python.exe", "-I", "x"])
+    label, line, note = capsys.readouterr().out.splitlines()
+    assert line.strip() == r"& 'C:\Program Files\python.exe' -I x" and note.strip() == python_start.POWERSHELL_NOTE
+    # Only an argument is quoted: no call operator, and still nothing for cmd.exe.
+    vaf_main._print_by_hand("  By hand:", [r"C:\VAF\python.exe", r"C:\a b"])
+    assert capsys.readouterr().out.splitlines()[1:] == [r"    C:\VAF\python.exe 'C:\a b'", "    " + python_start.POWERSHELL_NOTE]
+    vaf_main._print_by_hand("  By hand:", [r"C:\VAF\python.exe", "-I", "x"])
     assert len(capsys.readouterr().out.splitlines()) == 2
+    # The one line with quotes that both shells run (update_check._typed_git).
+    assert not python_start.powershell_only(["powershell -c \"& 'C:\\a b\\git.exe' init\""])
     source = (ROOT / "vaf" / "main.py").read_text(encoding="utf-8")
     assert '_print_by_hand("  source checkout:"' in source and "pip install -r requirements" not in source
 

@@ -209,6 +209,7 @@ STORES: Tuple[Store, ...] = (
     _s("vaf", "update_cache.json", RUNTIME, "vaf/core/update_check.py"),
     _s("vaf", "last_update.json", RUNTIME, "vaf/core/update_check.py"),
     _s("vaf", "update_result.json", RUNTIME, "vaf/core/update_check.py"),
+    _s("vaf", "update.lock", RUNTIME, "vaf/core/update_check.py"),
     _s("vaf", "instance.json", RUNTIME, "vaf/core/instance.py"),
     _s("vaf", "active_sessions.txt", RUNTIME, "vaf/core/agent.py"),
     _s("vaf", "shutdown.lock", RUNTIME, "vaf/core/agent.py"),

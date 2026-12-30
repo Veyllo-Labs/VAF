@@ -9,6 +9,7 @@ browser has to come back by itself, so every situation where it would not is a
 restart and leaves the machine down or doubled.
 """
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -36,6 +37,8 @@ def client(monkeypatch):
 
     monkeypatch.setattr(sr, "repair_service_stack", refuse)
     monkeypatch.setattr(sr, "spawn_update_process", refuse)
+    monkeypatch.setattr(sr, "updater_running", lambda: False)
+    monkeypatch.setattr(sr, "write_update_result", refuse)
     from vaf.core import container_jobs
     monkeypatch.setattr(container_jobs, "_running", None)
     app = FastAPI()
@@ -295,6 +298,58 @@ def test_an_update_that_ended_before_the_stop_frees_the_lane(client, appliable, 
     else:
         assert client.post("/api/system/update/apply").status_code == 200
         assert len(appliable) == 2
+
+
+def _started(client, monkeypatch, seconds_ago):
+    client.post("/api/system/update/apply")
+    began = datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)
+    monkeypatch.setattr(sr, "_update_started_at", began.isoformat())
+    monkeypatch.setattr(sr, "read_update_result", lambda: None)
+
+
+@pytest.mark.parametrize("breadcrumb, outcome", [(None, "failed"), ({"target_tag": "v2"}, "recover_needed")])
+def test_an_updater_that_is_gone_frees_the_lane_and_gets_a_result(client, appliable, monkeypatch, breadcrumb, outcome):
+    """Killed, it wrote nothing; the waiting page has to learn it and a repair must be possible.
+    MUTATION: free the lane only for a written result; write none - red."""
+    from vaf.core import container_jobs
+    _started(client, monkeypatch, 121)
+    written = []
+    monkeypatch.setattr(sr, "write_update_result", lambda *a, **k: written.append((a, k)))
+    monkeypatch.setattr(sr, "read_last_update", lambda: breadcrumb)
+    client.get("/api/system/update")
+    assert container_jobs.running() is None and sr._update_started_at is None
+    ((args, kw),) = written
+    assert args[0] == outcome and args[2] == ("2" if breadcrumb else "") and kw["error"]
+
+
+@pytest.mark.parametrize("seconds, running", [(121, True), (60, False), (121, None)])
+def test_an_updater_that_may_be_at_work_keeps_the_lane(client, appliable, monkeypatch, seconds, running):
+    """It holds the lock, has not had the time to take it, or nobody can tell. MUTATION: drop one of
+    the three - red."""
+    from vaf.core import container_jobs
+    _started(client, monkeypatch, seconds)
+    monkeypatch.setattr(sr, "updater_running", lambda: running)
+    client.get("/api/system/update")
+    assert container_jobs.running() == container_jobs.UPDATE
+
+
+def test_a_result_of_another_run_does_not_free_the_lane(client, appliable, monkeypatch):
+    """An update in a terminal was refused while the one started here downloads. MUTATION: look at
+    the result before the lock - red."""
+    from vaf.core import container_jobs
+    _started(client, monkeypatch, 5)
+    monkeypatch.setattr(sr, "updater_running", lambda: True)
+    monkeypatch.setattr(sr, "read_update_result", lambda: {"outcome": "failed", "finished_at": sr._now()})
+    client.get("/api/system/update")
+    assert container_jobs.running() == container_jobs.UPDATE
+    assert client.post("/api/system/update/apply").status_code == 409 and appliable == [1]
+
+
+def test_an_update_in_a_terminal_refuses_the_button(client, appliable, monkeypatch):
+    """MUTATION: drop the look at the lock - red."""
+    monkeypatch.setattr(sr, "updater_running", lambda: True)
+    answer = client.post("/api/system/update/apply")
+    assert answer.status_code == 409 and "terminal" in answer.json()["detail"] and appliable == []
 
 
 def test_the_answer_names_its_run_even_when_the_refusal_is_faster(client, appliable, monkeypatch):

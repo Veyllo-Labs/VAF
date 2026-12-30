@@ -223,7 +223,7 @@ def test_an_unsupported_python_is_refused_before_anything_changes(installation, 
 
 def test_the_check_reads_the_tag_the_remote_has_now(installation, monkeypatch):
     """A tag made again on the remote: the update checks out the remote's, so that one counts.
-    MUTATION: read the local tag instead of FETCH_HEAD - red."""
+    MUTATION: read the local tag instead of the fetched one - red."""
     installation.release(_pyproject(">=3.10"))
     _run_git(installation.root, "fetch", "-q", "--tags")
     installation.release(_pyproject(">=3.10,<3.14"))

@@ -279,8 +279,8 @@ after the one before succeeded:
 4. **Files.** Every entry of the roots that is backed up, derived or runtime is
    removed and the backup's files are placed. Logs, entries that are not VAF's,
    the backup folder, THIS machine's key and the lock files in the app folder
-   (`secure_store.kek.lock`, `config.json.lock`, `inference_profile.lock`, which
-   another process may hold) stay. A backup never puts a copy over the key or
+   (`secure_store.kek.lock`, `config.json.lock`, `inference_profile.lock`,
+   `update.lock`, which another process may hold) stay. A backup never puts a copy over the key or
    these lock files, whichever root of the archive carries one. VAF's own files
    are placed owner-only; the working folders keep the modes they had, without
    write bits for anyone but the owner.

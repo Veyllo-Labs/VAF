@@ -31,6 +31,13 @@ export function formatVersion(raw?: string | null): VersionInfo {
   return { display, channel };
 }
 
+/** The whole version, "v0.1.0a39": for a text that names two versions or says which one it is.
+ *  The badge's major.minor is the same for every alpha of a series. */
+export function fullVersion(raw?: string | null): string {
+  const s = (raw ?? '').trim();
+  return s && `v${s.replace(/^v/i, '')}`;
+}
+
 // --- Full-version comparison (PEP 440-ish) -----------------------------------------------
 // major.minor granularity cannot distinguish the alpha releases (0.1.0a1 vs 0.1.0a2 are both
 // "0.1"), so the announcement/changelog logic uses these. (The former parseMajorMinor /

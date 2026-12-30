@@ -12,6 +12,7 @@ a spawn that is detached correctly on each platform.
 import json
 import platform
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -255,6 +256,19 @@ def test_a_source_checkout_can(tmp_path, monkeypatch):
     assert uc.describe_update_ability(tmp_path) == (True, "")
 
 
+@pytest.mark.parametrize("branch, ok", [(None, False), ("refs/heads/main", True), ("packed-refs", True)])
+def test_an_archive_whose_conversion_was_cut_off_is_still_one(tmp_path, monkeypatch, branch, ok):
+    """Its `.git` has no commit; a run without a terminal would reset the folder unasked. MUTATION:
+    look for `.git` only - red."""
+    _source_tree(tmp_path)
+    (tmp_path / ".git" / "refs" / "heads").mkdir(parents=True)
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    if branch:
+        (tmp_path / ".git" / branch).write_text("x")
+    monkeypatch.setattr(uc, "_server_mode", lambda: False)
+    assert uc.describe_update_ability(tmp_path)[0] is ok
+
+
 def test_a_downloaded_archive_is_sent_to_the_terminal(tmp_path, monkeypatch):
     """`vaf update` can adopt a ZIP install by turning it into a git checkout,
     but it ASKS first, in a prompt explaining what `git reset --hard` does to
@@ -306,6 +320,41 @@ def test_the_result_carries_a_reason_code_and_reads_without_one(result_file):
     assert uc.read_update_result()["error_code"] is None
     result_file.write_text(json.dumps({"outcome": "failed", "error": "x"}))     # an older version's
     assert uc.read_update_result()["error_code"] is None
+
+
+def test_commands_to_type_are_never_cut(result_file, monkeypatch):
+    """The reason has a limit, the commands and the folder have none. A file with something else in
+    the field reads as one without it. MUTATION: cut the whole text; drop the field - red."""
+    folder = Path("/" + "f" * 1500)
+    uc.write_update_result("rolled_back", "1", "2", steps=uc.by_hand("r" * 5000, ["stop", f"run {folder}", "start"], folder))
+    got = uc.read_update_result()
+    assert got["by_hand"] == {"reason": "r" * 1000, "commands": ["stop", f"run {folder}", "start"],
+                              "folder": str(folder), "powershell": False}
+    assert got["error"].splitlines()[2:] == ["stop", f"run {folder}", "start", f"VAF folder: {folder}"]
+    for wrong in (None, "x", [], {}, {"commands": "x"}, {"commands": []}):
+        result_file.write_text(json.dumps({"outcome": "failed", "error": "x", "by_hand": wrong}))
+        assert uc.read_update_result()["by_hand"] is None
+
+
+def test_only_one_updater_and_a_dead_one_holds_nothing(tmp_path, monkeypatch):
+    """MUTATION: take a marker file for the lock - red: the killed holder keeps it."""
+    lock = tmp_path / "update.lock"
+    monkeypatch.setattr(uc, "update_lock_path", lambda: lock)
+    assert uc.updater_running() is False
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import sys, pathlib, vaf.core.update_check as uc\n"
+         "uc.update_lock_path = lambda: pathlib.Path(sys.argv[1])\n"
+         "with uc.only_updater() as alone:\n    print(alone, flush=True); sys.stdin.read()", str(lock)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "True"
+        assert uc.updater_running() is True
+        with uc.only_updater(timeout=0) as alone:
+            assert alone is False
+    finally:
+        holder.kill()
+        holder.communicate()
+    assert uc.updater_running() is False
 
 
 def test_the_reason_codes_are_the_exit_codes_of_the_package_script():

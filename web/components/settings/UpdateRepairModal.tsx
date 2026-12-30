@@ -12,7 +12,7 @@ import { Background, Controls, Position, useEdgesState, useNodesState } from 're
 import 'reactflow/dist/style.css';
 
 import { getApiBase } from '@/lib/utils';
-import { compareVersions, formatVersion } from '@/lib/version';
+import { compareVersions, formatVersion, fullVersion } from '@/lib/version';
 import { useThemeStore } from '@/lib/themeStore';
 import { failureSentence, updateWaitIsOver } from '@/lib/updateWait';
 
@@ -111,6 +111,16 @@ interface UpdateResult {
     error?: string | null;
     /** Why the files did not arrive, when that is the reason (lib/updateWait.ts). */
     error_code?: string | null;
+    /** Commands a person has to type to finish; missing in the file of an older version. */
+    by_hand?: ByHand | null;
+}
+
+interface ByHand {
+    reason: string;
+    commands: string[];
+    folder: string;
+    /** The commands work in PowerShell, not in cmd.exe. */
+    powershell?: boolean;
 }
 
 /** Where the update side of the dialog is. The waiting state is the interesting
@@ -128,7 +138,7 @@ type UpdatePhase =
     | { kind: 'applying'; latest: string }
     | { kind: 'waiting'; from: string; to: string; startedAt: number; serverStartedAt?: string | null; freshAfterMs?: number }
     | { kind: 'done'; to: string }
-    | { kind: 'failed'; from: string; to: string; outcome: UpdateResult['outcome']; error?: string | null; errorCode?: string | null }
+    | { kind: 'failed'; from: string; to: string; outcome: UpdateResult['outcome']; error?: string | null; errorCode?: string | null; byHand?: ByHand | null }
     | { kind: 'timeout'; from: string; to: string; serverStartedAt?: string | null; freshAfterMs?: number };
 
 export interface UpdateRepairModalProps {
@@ -447,7 +457,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                         to: String(pending.to),
                         startedAt: resumedStartedAt,
                         serverStartedAt: pending.serverStartedAt ? String(pending.serverStartedAt) : null,
-                        freshAfterMs: resumedStartedAt,
+                        freshAfterMs: Number(pending.freshAfterMs) || resumedStartedAt,
                     });
                 }
             }
@@ -545,7 +555,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                             const r = data?.last_result;
                             if (!stopped && isFreshResult(r) && r.outcome !== 'succeeded') {
                                 clearSession(SESSION_PENDING);
-                                setPhase({ kind: 'failed', from, to, outcome: r.outcome, error: r.error ?? null, errorCode: r.error_code ?? null });
+                                setPhase({ kind: 'failed', from, to, outcome: r.outcome, error: r.error ?? null, errorCode: r.error_code ?? null, byHand: r.by_hand?.commands?.length ? r.by_hand : null });
                                 loadUpdateState();
                                 return;
                             }
@@ -936,7 +946,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                             {justUpdatedTo && (
                                 <div className="flex items-start gap-2 p-3 rounded-lg bg-green-50 border border-green-100 text-xs text-green-700">
                                     <Check size={14} className="mt-0.5 shrink-0" />
-                                    <span>{tM('updateFinished', { version: formatVersion(justUpdatedTo).display || justUpdatedTo })}</span>
+                                    <span>{tM('updateFinished', { version: fullVersion(justUpdatedTo) })}</span>
                                 </div>
                             )}
 
@@ -976,13 +986,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                 <div className="p-4 rounded-xl border border-gray-200 bg-white space-y-3">
                                     <div className="text-sm font-semibold text-gray-800">{tM('updateAvailable')}</div>
                                     <div className="text-sm text-gray-600">
-                                        {tM('newVersion', { version: formatVersion(phase.latest).display || phase.latest })}
-                                        {/* major.minor cannot tell one prerelease from the next (0.1.0a26 and
-                                            0.1.0a28 both read "v0.1", see lib/version.ts), so the exact
-                                            version follows, the way the installed-version card prints it. */}
-                                        {formatVersion(phase.latest).display && (
-                                            <span className="block text-xs text-gray-400 font-mono mt-0.5">{phase.latest}</span>
-                                        )}
+                                        {tM('newVersion', { version: fullVersion(phase.latest) })}
                                     </div>
                                     {phase.releaseUrl && (
                                         <a
@@ -1193,8 +1197,8 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                         <Loader2 size={28} className="animate-spin text-gray-400" />
                                         <h3 className="text-lg font-semibold text-gray-800">
                                             {tM('waitingTitle', {
-                                                from: formatVersion(phase.from).display || phase.from,
-                                                to: formatVersion(phase.to).display || phase.to,
+                                                from: fullVersion(phase.from),
+                                                to: fullVersion(phase.to),
                                             })}
                                         </h3>
                                         <p className="text-sm text-gray-600 max-w-md">{tM('waitingBody')}</p>
@@ -1207,7 +1211,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                         <Check size={32} className="text-green-500" />
                                         <h3 className="text-lg font-semibold text-gray-800">{tM('doneTitle')}</h3>
                                         <p className="text-sm text-gray-600">
-                                            {tM('doneBody', { version: formatVersion(phase.to).display || phase.to })}
+                                            {tM('doneBody', { version: fullVersion(phase.to) })}
                                         </p>
                                         <button
                                             onClick={() => window.location.reload()}
@@ -1223,15 +1227,27 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                         <h3 className="text-lg font-semibold text-gray-800">{tM('failedTitle')}</h3>
                                         <p className="text-sm text-gray-600 max-w-md">
                                             {phase.outcome === 'rolled_back'
-                                                ? tM('failedRolledBack', {
-                                                    from: formatVersion(phase.from).display || phase.from,
-                                                    to: formatVersion(phase.to).display || phase.to,
+                                                ? tM(phase.byHand ? 'failedRolledBackIncomplete' : 'failedRolledBack', {
+                                                    from: fullVersion(phase.from),
+                                                    to: fullVersion(phase.to),
                                                 })
                                                 : phase.outcome === 'recover_needed'
-                                                    ? tM('failedRecover', { to: formatVersion(phase.to).display || phase.to })
+                                                    ? tM('failedRecover', { to: fullVersion(phase.to) })
                                                     : tM('failedNotStarted')}
                                         </p>
-                                        {failureKey ? (
+                                        {phase.byHand ? (
+                                            <>
+                                                <p className="text-xs text-gray-500 font-mono max-w-xl break-words whitespace-pre-line">{phase.byHand.reason}</p>
+                                                <div className="w-full max-w-xl text-left space-y-2">
+                                                    <p className="text-sm text-gray-600">{tM('failedCommandsLead')}</p>
+                                                    <pre className="p-3 rounded-lg border border-gray-200 bg-gray-50 text-xs text-gray-800 font-mono whitespace-pre overflow-x-auto select-text">{phase.byHand.commands.join('\n')}</pre>
+                                                    <p className="text-xs text-gray-500 break-words">{tM('failedCommandsFolder', { folder: phase.byHand.folder })}</p>
+                                                    {phase.byHand.powershell && (
+                                                        <p className="text-xs text-gray-500">{tM('failedCommandsPowershell')}</p>
+                                                    )}
+                                                </div>
+                                            </>
+                                        ) : failureKey ? (
                                             <p className="text-sm text-gray-600 max-w-md">{tM(failureKey)}</p>
                                         ) : phase.error && (
                                             <p className="text-xs text-gray-500 font-mono max-w-md break-words whitespace-pre-line">{phase.error}</p>
@@ -1252,14 +1268,18 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                         <p className="text-sm text-gray-600 max-w-md">{tM('timeoutBody')}</p>
                                         <div className="flex items-center gap-2">
                                             <button
-                                                onClick={() => setPhase({
-                                                    kind: 'waiting',
-                                                    from: phase.from,
-                                                    to: phase.to,
-                                                    startedAt: Date.now(),
-                                                    serverStartedAt: phase.serverStartedAt ?? null,
-                                                    freshAfterMs: phase.freshAfterMs,
-                                                })}
+                                                onClick={() => {
+                                                    const wait = {
+                                                        from: phase.from,
+                                                        to: phase.to,
+                                                        startedAt: Date.now(),
+                                                        serverStartedAt: phase.serverStartedAt ?? null,
+                                                        freshAfterMs: phase.freshAfterMs,
+                                                    };
+                                                    // Closed and opened again, the dialog goes on with this wait.
+                                                    writeSession(SESSION_PENDING, wait);
+                                                    setPhase({ kind: 'waiting', ...wait });
+                                                }}
                                                 className="h-10 px-4 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-sm text-gray-700"
                                             >
                                                 {tM('keepWaiting')}

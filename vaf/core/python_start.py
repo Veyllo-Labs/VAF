@@ -211,21 +211,27 @@ def vaf_command(*args, python: "str | None" = None) -> list:
             *[str(a) for a in args]]
 
 
-# For a line of its own below a command that starts with "& ": what stands behind the command is
-# copied with it.
-POWERSHELL_NOTE = "(This is for PowerShell. In cmd.exe, leave out the & at the start.)"
+# For a line of its own below the commands: what stands behind a command is copied with it.
+POWERSHELL_NOTE = "(This is for PowerShell. In cmd.exe, type powershell first.)"
 
 
 def command_to_type(command: list) -> str:
-    """``command`` as a person types it. PowerShell takes a line that starts with a quoted path
-    for a text and prints it; its call operator makes it a command (cmd.exe has none, see
-    POWERSHELL_NOTE)."""
+    """``command`` as a person types it, on Windows for PowerShell: every argument that holds more
+    than plain characters stands in single quotes, where nothing has a meaning except a quote,
+    which is doubled (PowerShell takes the typographic ones for the same). A quoted program is a
+    text there until the call operator stands in front of it."""
     if os.name != "nt":
         import shlex
         return shlex.join(command)
-    import subprocess
-    line = subprocess.list2cmdline(command)
-    return f"& {line}" if line.startswith('"') else line
+    import re
+    line = " ".join(part if re.fullmatch(r"[A-Za-z0-9\\/:._-]+", part)
+                    else "'" + re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", part) + "'" for part in command)
+    return f"& {line}" if line.startswith("'") else line
+
+
+def powershell_only(commands: list) -> bool:
+    """Whether one of the lines a person types works in PowerShell only, see POWERSHELL_NOTE."""
+    return os.name == "nt" and any("'" in c and not c.startswith("powershell ") for c in commands)
 
 
 def neutral_folder() -> str:

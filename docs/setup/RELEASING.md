@@ -103,22 +103,27 @@ update. The check belongs to the version that is installed when the update start
 
 An update installs exactly the package versions of the target release. The order of a run:
 
-1. Fetch the tag into `FETCH_HEAD`. No branch, tag or file of the checkout changes.
+1. Fetch the tag into a ref of the updater's own, which goes again at once. No branch, tag or file
+   of the checkout changes.
 2. Write the release's `requirements.lock`, `requirements-headless.lock`,
    `.github/requirements/pip.lock` and `scripts/install_lock.py` into a temporary folder in the
    venv, and run that script with `--check`: it downloads every package that is not installed yet
    and compares its checksum. VAF goes on running, which on a slow connection can take long.
 3. Look whether the checkout is still the one the run began with, write the breadcrumb and stop VAF.
-4. Set the local tag to what was fetched, check it out, and install the packages from the same
-   folder and its download cache, so nothing is loaded twice. The folder is removed at the end,
+4. Set the local tag to what was fetched, check out that commit, and install the packages from the
+   same folder and its download cache, so no file is loaded twice. pip still asks the package index
+   for its lists, so this step needs the connection too; without it the run goes back. The folder is removed at the end,
    also after a failure; one that a killed run left behind goes a day later.
 5. Web packages (`npm ci`), migrations, start and version check.
 
 A failure in the first two steps ends the run with the outcome `failed`: VAF was never stopped
 and nothing changed. A downloaded archive that was becoming a git checkout loses the `.git` folder
-of that run again. A failure after the stop goes back to the old commit and installs that commit's
+of that run again; where the run was killed and could not do that, the next `vaf update` begins the
+conversion again. Only one updater runs at a time: it holds `~/.vaf/update.lock` from its start to
+its end. A failure after the stop goes back to the old commit and installs that commit's
 lock; when that is not possible (no connection), VAF starts again all the same and the message and
-the result name the commands that finish it. The same holds for `vaf update --recover`.
+the result name the commands that finish it (`by_hand` in the result: `reason`, `commands`,
+`folder`, `powershell`; `error` holds the same as text). The same holds for `vaf update --recover`.
 
 The result carries an `error_code` for an interface that says the reason in the person's own
 language, or `null`: `package_checksum` (a file did not match), `package_unavailable` (no file of

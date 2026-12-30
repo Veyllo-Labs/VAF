@@ -21,16 +21,17 @@ class FakeGit:
         self.fail_checkout_to = None  # fail `checkout <ref>` only for this ref (target fails, rollback ok)
         self.checkout_err = "checkout failed"
         self.dirty = ""
+        self.head = "abcdef1234567890"
 
     def __call__(self, args, cwd=".", timeout=60):
         a = list(args)
         self.calls.append(a)
         if a[:1] == ["rev-parse"] and "--show-toplevel" in a:
             return 0, "/fake/root", ""
-        if a == ["rev-parse", "HEAD"]:
-            return 0, "abcdef1234567890", ""
         if a[:2] == ["rev-parse", "--abbrev-ref"]:
             return 0, "main", ""
+        if a == ["rev-parse", "--verify", "-q", "HEAD"]:
+            return 0, self.head, ""
         if a[:2] == ["rev-parse", "--verify"]:
             return 0, "9" * 40, ""
         if a[:1] == ["show"]:
@@ -41,7 +42,11 @@ class FakeGit:
             ref = a[1] if len(a) > 1 else ""
             if self.fail_on == "checkout" or (self.fail_checkout_to and ref == self.fail_checkout_to):
                 return 1, "", self.checkout_err
+            if ref != "--":
+                self.head = ref
             return 0, "", ""
+        if a[:2] == ["reset", "--hard"]:
+            self.head = a[2]
         if a and a[0] == self.fail_on:
             return 1, "", f"{self.fail_on} failed"
         return 0, "", ""
@@ -93,6 +98,7 @@ def patched(monkeypatch, tmp_path):
     monkeypatch.setattr(uc, "last_update_breadcrumb_path", lambda: bc)
     rp = tmp_path / "update_result.json"
     monkeypatch.setattr(uc, "update_result_path", lambda: rp)
+    monkeypatch.setattr(uc, "update_lock_path", lambda: tmp_path / "update.lock")
     monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
         "tag": "v9.9.9", "version": "9.9.9", "html_url": "u", "body": "", "prerelease": False
     }, None))
@@ -130,7 +136,7 @@ def test_apply_non_git_converts_and_resets(patched, monkeypatch):
     heads = [c[0] for c in calls]
     assert "init" in heads                                   # converted to a git checkout
     assert any(c[0] == "remote" and uc.REPO_URL in c for c in calls)  # origin -> official repo
-    assert ["reset", "--hard", "v9.9.9"] in calls            # adopts the tag
+    assert ["reset", "--hard", "9" * 40] in calls            # adopts the tag's commit
     assert "checkout" not in heads                           # never uses checkout in the non-git path
     assert patched.events["stopped"] == 1 and patched.events["started"] == 1
     assert not patched.breadcrumb.exists()                   # cleared on success
@@ -160,7 +166,7 @@ def test_apply_dirty_tree_aborts_without_touching_service(patched):
 
 
 def test_apply_checkout_failure_rolls_back(patched):
-    patched.git.fail_checkout_to = "v9.9.9"  # only the target checkout fails; rollback checkout succeeds
+    patched.git.fail_checkout_to = "9" * 40  # only the target checkout fails; rollback checkout succeeds
     with pytest.raises(typer.Exit) as ei:
         upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     assert ei.value.exit_code == 1
@@ -216,7 +222,7 @@ def test_a_dry_run_leaves_the_updater_churn_in_place(patched, monkeypatch):
     assert not any(c[0] == "checkout" for c in patched.git.calls)
     steps = [m for m in msgs if m.startswith("  - ")]
     restore = steps.index("  - restore updater-managed files: web/package-lock.json")
-    assert restore < steps.index("  - stop the VAF service") < steps.index("  - git checkout v9.9.9")
+    assert steps.index("  - stop the VAF service") < restore < steps.index("  - git checkout v9.9.9")
     # The churn is no reason to warn about a dirty tree.
     assert not any("local changes" in m for m in msgs)
     assert _result(patched) is None
@@ -239,7 +245,7 @@ def test_a_real_update_restores_the_churn_before_the_checkout(patched):
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     calls = patched.git.calls
     restore = calls.index(["checkout", "--", "web/package-lock.json"])
-    assert restore < calls.index(["checkout", "v9.9.9"])
+    assert restore < calls.index(["checkout", "9" * 40])
     assert _result(patched)["outcome"] == "succeeded"
 
 
@@ -431,7 +437,7 @@ def test_apply_restarts_the_kind_of_vaf_that_was_running(patched, monkeypatch):
 def test_rollback_restarts_the_same_kind_too(patched, monkeypatch):
     """The old version comes back the way it ran, not as a headless service."""
     monkeypatch.setattr(upd.instance, "find_running", _tray_instance)
-    patched.git.fail_checkout_to = "v9.9.9"
+    patched.git.fail_checkout_to = "9" * 40
     with pytest.raises(typer.Exit):
         upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     assert patched.events["modes"] == ["tray"]

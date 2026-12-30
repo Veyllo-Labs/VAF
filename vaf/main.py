@@ -7,7 +7,7 @@ import sys
 # is started or imported (vaf/core/python_start.py).
 from vaf.core.python_start import (POWERSHELL_NOTE, child_env, command_to_type,
                                    drop_relative_pythonpath, leave_start_folder, neutral_folder,
-                                   programs_from_path_only,
+                                   powershell_only, programs_from_path_only,
                                    start_library_helper, vaf_command)
 if __name__ == "__main__":
     leave_start_folder()
@@ -54,7 +54,7 @@ def _print_by_hand(label: str, command: list) -> None:
     """The command stands alone on its line, so that a copied line runs."""
     line = command_to_type(command)
     print(f"{label}\n    {line}")
-    if line.startswith("& "):
+    if powershell_only([line]):
         print(f"    {POWERSHELL_NOTE}")
 
 

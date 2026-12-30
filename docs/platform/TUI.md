@@ -581,7 +581,8 @@ shows as running too, and esc stops it. A turn of a timer or a messenger has no 
 Messages that wait behind the reply come after what it has done so far, with a line that says they are
 answered later. When a stop, from here or elsewhere, drops one of them, the terminal says that once
 too ("Which turn is whose" below). The service sends all this as one `live_replay` behind the chat,
-and the terminal draws each part of it only when it is not on the screen yet. Of a long reply it
+and the terminal draws each part of it only when it is not on the screen yet. An answer shows once,
+whether it comes with the chat, with this frame, live or after a lost connection. Of a long reply it
 draws the newest 40 steps and says how many it left out, and it says so when a part is missing
 because the service's record holds 64 KB of a text. The views of a sub-agent and of a workflow,
 which the replay can also hold, have no place in the terminal. Named boundary: a turn nobody asked

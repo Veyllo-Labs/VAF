@@ -101,7 +101,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - After a switch of the engine with `vaf engine` in a terminal, the running VAF treats the new
   engine's model as what it is from the next message on. Before, it kept handling a Qwen model as
   the Gemma model it replaced until it was restarted.
-- The model list of `vaf settings` marks only the model that is in use as active.
+- The model list of `vaf settings` marks only the model file you have set as active.
 - A local model is always looked for in VAF's models folder. If you wrote a full Windows path into
   `model` by hand, move the file into that folder.
 - The document editor names what a Word file would lose on saving (unsupported content, pictures)

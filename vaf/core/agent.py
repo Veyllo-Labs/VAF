@@ -7123,7 +7123,7 @@ class Agent:
             prompt.mpm = store
 
     def load_session_context(self, session_id: str, *, force: bool = False,
-                             keep_identity: bool = False, _stored=None):
+                             keep_identity: bool = False):
         """
         Swap the agent's context to a specific session.
         Prevents cross-contamination between TUI and Web UI.
@@ -7149,12 +7149,16 @@ class Agent:
         identity back either way (below), and the early return (already on the session,
         not forced) changes nothing.
 
-        `_stored` is for `restore_context` alone: the stored chat it has read already. The file
-        is not read again, and a failure raises with nothing emptied; the caller puts the live
-        conversation back.
+        Inside `restore_context` the stored chat has been read already: the file is not read
+        again, and a failure raises with nothing emptied; the caller puts the live conversation
+        back.
         """
         from vaf.core.subagent_ipc import set_current_session_id
         from vaf.core.session import note_transcript_changed, take_transcript_changed
+
+        # Handed over on the agent and not as an argument, so that a subclass may override
+        # this method with the signature above.
+        stored, self._restore_from = getattr(self, "_restore_from", None), None
 
         # A background lane appended to this session's FILE behind this agent's
         # in-memory history (see session.note_transcript_changed): rebuild from
@@ -7189,9 +7193,9 @@ class Agent:
         set_current_session_id(session_id)
         self._bind_session_persistence(session_id)
         try:
-            self._enter_session(session_id, same_chat=same_chat, stored=_stored)
+            self._enter_session(session_id, same_chat=same_chat, stored=stored)
         except BaseException:
-            if _stored is not None:
+            if stored is not None:
                 if changed_underneath:
                     note_transcript_changed(session_id)     # still to be read
                 raise
@@ -8677,14 +8681,17 @@ class Agent:
             "_current_username")}
         try:
             # Read once: a second read could fail where this one did not.
-            stored = SessionManager().load(session_id, restore_state=False, repoint=False)
-            self.load_session_context(session_id, force=True, keep_identity=True, _stored=stored)
+            self._restore_from = SessionManager().load(session_id, restore_state=False,
+                                                       repoint=False)
+            self.load_session_context(session_id, force=True, keep_identity=True)
         except BaseException as e:
             vars(self).update(live)
             if not isinstance(e, Exception):
                 raise
             append_domain_log("backend", f"restore_context: {type(e).__name__}: {e}")
             return False
+        finally:
+            self._restore_from = None
         return True
     
     def get_context_status(self) -> dict:

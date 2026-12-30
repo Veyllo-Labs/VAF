@@ -223,6 +223,30 @@ def test_a_rebuild_that_fails_leaves_the_live_chat(make_agent, monkeypatch, at, 
     assert _noted(OWNER_SESSION) is noted
 
 
+@pytest.mark.parametrize("reaches_the_load", [True, False])
+def test_a_subclass_with_the_public_signature_restores(make_agent, monkeypatch, reaches_the_load):  # noqa: F811
+    """An embedder's override of `load_session_context` takes the documented arguments and no
+    other, and a chat it did not hand on is not used by a later load. Mutations: pass the read
+    chat as an argument; no clearing after the restore."""
+    _store(OWNER_SESSION, OWNER_SCOPE, "MINE7Q")
+    agent = make_agent()
+    agent.load_session_context(OWNER_SESSION)
+    _shorten(agent)
+    seen = []
+
+    class Mine(type(agent)):
+        def load_session_context(self, session_id, *, force=False, keep_identity=False):
+            seen.append((session_id, force, keep_identity))
+            if reaches_the_load:
+                super().load_session_context(session_id, force=force, keep_identity=keep_identity)
+
+    monkeypatch.setattr(agent, "__class__", Mine)
+    assert agent.restore_context() is True
+    assert seen == [(OWNER_SESSION, True, True)]
+    assert (FIRST in _whole(agent)) is reaches_the_load
+    assert agent._restore_from is None
+
+
 def test_the_archives_have_no_reader_left():
     """The files name no chat, so no method hands one back. MUTATION: bring one back - red."""
     from vaf.core.context import ContextManager

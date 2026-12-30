@@ -145,7 +145,7 @@ AGENT_STATE: dict = {
     "history": _CHAT, "current_session_id": _CHAT, "main_persistence": _CHAT,
     "_folder_store_failed": _CHAT,
     "prompt_manager": _CHAT, "context_manager": _CHAT, "_is_new_session": _CHAT,
-    "_recent_tools": _CHAT,
+    "_recent_tools": _CHAT, "_restore_from": _CHAT,
     # account: keyed by the account, read through the bound identity
     "_pending_user_question": _ACCOUNT, "_room_reply_streak": _ACCOUNT,
     # binding: one turn, written only here

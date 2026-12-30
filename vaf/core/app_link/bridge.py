@@ -491,8 +491,12 @@ def save_files(scope: str, username: str, chat_sid: str, files: List[Dict[str, A
                                            username=username)
         if verdict.blocked:
             return None
-    from vaf.core.session import chat_folder_for_write, get_session_workspace_dir
-    folder = get_session_workspace_dir(chat_sid, create=True, user_scope_id=scope)
+    from vaf.core.session import chat_folder_for_write, chat_output_dir
+    try:
+        folder = chat_output_dir(chat_sid, user_scope_id=scope)
+    except PathEscape as e:
+        logger.warning("The Veyllo App's files were not saved: %s", e)
+        return None
     if folder is None:
         return None
     # Files saved before the folder had this name stay under `from_phone`; their stored

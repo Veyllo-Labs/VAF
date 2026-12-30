@@ -376,12 +376,16 @@ class RenderCheckTool(BaseTool):
         if not b64:
             return ""
         try:
-            from vaf.core.session import get_session_workspace_dir
+            from vaf.core.path_jail import PathEscape
+            from vaf.core.session import chat_output_dir
             from vaf.core.subagent_ipc import get_current_session_id
             session_id = (get_current_session_id() or "").strip()
             if not session_id:
                 return ""
-            ws = get_session_workspace_dir(session_id, create=True)
+            try:
+                ws = chat_output_dir(session_id)
+            except PathEscape as e:
+                return f"Screenshot not saved. {e}"
             if not ws:
                 return ""
             # A name of its own per look, so the chat shows each one (the UI keys its file

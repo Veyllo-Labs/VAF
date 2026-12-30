@@ -2497,8 +2497,9 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
 
     `create` makes a missing folder only where its name says (`chat_folder_for_write`): with a
     link in the place of the account's or the chat's folder nothing is made and the answer is
-    None. A folder that exists is answered by its name; what writes into it asks
-    `chat_folder_for_write` itself.
+    None. A folder that exists is answered by its name, which is for reading and naming it:
+    what saves into it asks `chat_output_dir` or `chat_folder_for_write`, and
+    `path_jail.open_for_write` holds every file it opens there to that folder.
     """
     import re as _re
 
@@ -2660,6 +2661,33 @@ def _preserve_workspace_title(manager, session_id: str) -> None:
         pass
 
 
+NO_CHAT_FOLDER = ("This chat has no folder to save into: it, or a folder above it, is a link. "
+                  "Replace the link with an ordinary folder.")
+
+
+def chat_output_dir(session_id: Optional[str] = None, *, user_scope_id: Optional[str] = None,
+                    unsaved_scope_id: Optional[str] = None) -> Optional[Path]:
+    """The chat's folder to save a file into, made when it is missing, or None without a chat.
+    The one question every tool asks that saves into the chat it runs for.
+
+    Raises `PathEscape`, whose text is the answer for the person, when the chat has a folder by
+    name but none to save into: it, or a folder above it, is a link (`folder_where_it_lies`), or
+    it could not be made. Never another folder instead. A chat that still has its folder from
+    before the per-account level, and no newer one that could be made, saves there."""
+    get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id,
+                              unsaved_scope_id=unsaved_scope_id)
+    folder = get_session_workspace_dir(session_id, planned=True, user_scope_id=user_scope_id,
+                                       unsaved_scope_id=unsaved_scope_id)
+    if folder is None:
+        return None
+    if folder_where_it_lies(folder) is None:
+        raise PathEscape(NO_CHAT_FOLDER)
+    if not folder.is_dir():
+        raise PathEscape("This chat has no folder to save into: it could not be made. Try again, "
+                         "or name an absolute path.")
+    return folder
+
+
 def resolve_agent_output_dir(default: Path, session_id: Optional[str] = None, *,
                              user_scope_id: Optional[str] = None,
                              unsaved_scope_id: Optional[str] = None) -> Path:
@@ -2670,21 +2698,12 @@ def resolve_agent_output_dir(default: Path, session_id: Optional[str] = None, *,
     the scope back off disk; `unsaved_scope_id` counts only while the chat has
     no record (see `get_session_workspace_dir`).
 
-    Raises `PathEscape` for a chat whose folder cannot be made because it, or a folder above
-    it, is a link: the default is no chat's folder, so a file saved there would be missing from
-    the chat, and the caller says what to do instead."""
-    workspace = get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id,
-                                          unsaved_scope_id=unsaved_scope_id)
-    if workspace:
+    Raises `PathEscape` for a chat that has no folder to save into (`chat_output_dir`): the
+    default is no chat's folder, so a file saved there would be missing from the chat."""
+    workspace = chat_output_dir(session_id, user_scope_id=user_scope_id,
+                                unsaved_scope_id=unsaved_scope_id)
+    if workspace is not None:
         return workspace
-    planned = get_session_workspace_dir(session_id, planned=True, user_scope_id=user_scope_id,
-                                        unsaved_scope_id=unsaved_scope_id)
-    if planned is not None:
-        if folder_where_it_lies(planned) is None:
-            raise PathEscape("This chat has no folder to save into: it, or a folder above it, is "
-                             "a link. Replace the link with an ordinary folder.")
-        if planned.is_dir():
-            return planned      # the chat's folder from before the per-account level
     default.mkdir(parents=True, exist_ok=True)
     return default
 
@@ -2780,6 +2799,43 @@ def get_user_downloads_dir(user_scope_id: Optional[str]) -> Optional[Path]:
     except FileExistsError:
         raise PathEscape("Downloads is not a folder") from None
     return real
+
+
+def own_folder_for_write(folder) -> Optional[str]:
+    """The REAL path a file in ``folder`` must be written in, or None for a folder outside
+    ``VAF_Projects``, which has no such rule. `path_jail.open_for_write` asks it for every file
+    whose writer passed no ``expect_folder``.
+
+    Below ``VAF_Projects`` the account's and the chat's folder count only where they lie
+    (`folder_where_it_lies`), and a folder further in must stay in them: a link there may lead
+    to another place in the same chat's folder, as for an upload (`chat_folder_for_write`).
+    Raises `PathEscape` otherwise. In a flat folder from before the per-account level the first
+    name is the chat's. Asks and makes nothing on the disk but the paths.
+
+    NAMED BOUNDARY: decided by the name, as `folder_where_it_lies` is: a real path that lies
+    outside ``VAF_Projects`` (a project somebody keeps elsewhere) is not such a folder."""
+    import os
+    import re
+    from vaf.core.platform import Platform
+    named = Path(os.path.abspath(folder))
+    projects = Platform.documents_dir() / "VAF_Projects"
+    for base in (Path(os.path.abspath(projects)), Path(os.path.realpath(projects))):
+        if named.is_relative_to(base):
+            break
+    else:
+        return None
+    parts = named.relative_to(base).parts
+    own = parts[:2 if parts and re.fullmatch(r"[0-9a-f]{8}", parts[0]) else 1]
+    lies = folder_where_it_lies(base.joinpath(*own))
+    if lies is None:
+        raise PathEscape("the folder of the account or the chat is a link. Replace the link with "
+                         "an ordinary folder")
+    if parts == own:
+        return str(lies)
+    real = Path(os.path.realpath(named))
+    if not real.is_relative_to(lies):
+        raise PathEscape("a link in it leads out of the chat's folder")
+    return str(real)
 
 
 def chat_folder_for_write(folder, subpath: str = "") -> str:
@@ -2927,14 +2983,20 @@ def chat_attachment_workspace(path, session_id: Optional[str], *,
 
     NAMED BOUNDARY: not on the facade. An embedder decides its own output folders, and
     `docs/EMBEDDING.md` tells it to write `WorkbookEdit.data` itself after containing the
-    path; this is VAF's own rule for its chats."""
+    path; this is VAF's own rule for its chats.
+
+    Raises `PathEscape` for an attachment in a chat that has no folder to save into
+    (`chat_output_dir`)."""
     if not str(session_id or "").strip() or not is_chat_attachment(
             path, user_scope_id=user_scope_id):
         return None
     try:
-        return get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id)
+        return chat_output_dir(session_id, user_scope_id=user_scope_id)
+    except PathEscape:
+        raise
     except (OSError, ValueError, RuntimeError):
         return None
+
 
 def read_workspace_label(folder: Path) -> Optional[str]:
     """User-set display label from <folder>/.vaf_workspace.json, or None. Fully exception-guarded.

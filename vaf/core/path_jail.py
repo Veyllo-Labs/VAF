@@ -762,6 +762,11 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     a kernel answer (no /proc, no F_GETPATH) the resolved path is accepted only when it is
     the same directory as the handle.
 
+    Without it, a file below ``VAF_Projects`` is still held to the account's and the chat's
+    folder its path names (`vaf.core.session.own_folder_for_write`): a link in the place of
+    either is refused, and so is a folder that leads out of the chat's. Every writer of a file
+    there has that rule by calling this function.
+
     ``dir_fd`` is a handle of the file's folder that the caller already holds: the file is
     opened relative to it, and the folder is not opened again by ``path`` (which still names
     the file for the checks and the messages; its folder's kernel path is the handle's). For
@@ -789,6 +794,13 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     name of the same file and is not seen on any platform; making one needs a process on the
     host with access to both folders (a sandbox environment cannot link to a file outside its
     mount)."""
+    if expect_folder is None and dir_fd is None:
+        from vaf.core.session import own_folder_for_write
+        raw = os.path.abspath(os.path.expanduser(os.fspath(path)))
+        try:
+            expect_folder = own_folder_for_write(os.path.dirname(raw))
+        except PathEscape as e:
+            raise WriteRefused(f"refusing to write {raw}: {e}") from None
     return _open_checked(path, mode, _protected, exclusive=exclusive, encoding=encoding,
                          newline=newline, expect_folder=expect_folder, dir_fd=dir_fd)
 
@@ -1053,8 +1065,9 @@ def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) 
 def replace_below(folder, name, data: bytes) -> None:
     """Write ``data`` as the file ``name`` in ``folder`` (a REAL path) in one step: whoever reads
     it finds the old content or the new one, never a part. Written as ``name + ".tmp"`` first and
-    then put in place, or `PathEscape` or ``OSError`` (`WriteRefused` is one) and ``name`` is as
-    it was. A link at ``name`` is replaced, never followed; one at the temporary name is refused.
+    then put in place, or `PathEscape` or ``OSError`` (`WriteRefused` is one), ``name`` is as it
+    was and the temporary file is gone again. A link at ``name`` is replaced, never followed; one
+    at the temporary name is refused.
 
     For a file in a folder somebody else can change while it is written: the write and the
     replace are both relative to one handle of ``folder``, whose kernel path must be ``folder``.
@@ -1071,17 +1084,32 @@ def replace_below(folder, name, data: bytes) -> None:
     temporary = entry + ".tmp"
     if not _DIR_FD:
         real = folder_below(folder, ())
-        with open_for_write(os.path.join(real, temporary), "wb", expect_folder=real) as f:
-            f.write(data)
-        real = folder_below(folder, ())
-        os.replace(os.path.join(real, temporary), os.path.join(real, entry))
+        f = open_for_write(os.path.join(real, temporary), "wb", expect_folder=real)
+        try:
+            with f:
+                f.write(data)
+            real = folder_below(folder, ())
+            os.replace(os.path.join(real, temporary), os.path.join(real, entry))
+        except BaseException:
+            try:
+                remove_below(folder, temporary, file=True)
+            except (OSError, PathEscape):
+                pass
+            raise
         return
     fd, real = open_folder(folder, expect_folder=folder)
     try:
-        with open_for_write(os.path.join(real, temporary), "wb", expect_folder=real,
-                            dir_fd=fd) as f:
-            f.write(data)
-        os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
+        f = open_for_write(os.path.join(real, temporary), "wb", expect_folder=real, dir_fd=fd)
+        try:
+            with f:
+                f.write(data)
+            os.replace(temporary, entry, src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException:
+            try:
+                os.unlink(temporary, dir_fd=fd)
+            except OSError:
+                pass
+            raise
     finally:
         os.close(fd)
 

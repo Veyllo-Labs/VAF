@@ -118,7 +118,7 @@ def chat_area(monkeypatch, tmp_path):
     import vaf.core.session as session_mod
     area = tmp_path / "VAF_Projects" / "ab12cd34" / "chat-1"
 
-    def _ws(session_id=None, create=False, *, user_scope_id=None):
+    def _ws(session_id=None, create=False, **_kwargs):
         if not session_id:
             return None
         area.mkdir(parents=True, exist_ok=True)

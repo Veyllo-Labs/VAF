@@ -210,7 +210,9 @@ def test_the_branch_without_directory_handles_removes_a_file_in_the_home_configu
     monkeypatch.setattr(path_jail, "_DIR_FD", False)
     autostart = lab.home / ".config" / "autostart"
     autostart.mkdir(parents=True)
-    swapped = _link(lab.ws / "sub", autostart)
+    # Outside VAF_Projects, where the open has no folder of a chat to hold the file to.
+    (lab.home / "site").mkdir()
+    swapped = _link(lab.home / "site" / "sub", autostart)
     import vaf.core.workspace_guard as wg
     real_host, asked = wg.is_host_config, []
 
@@ -1673,6 +1675,41 @@ def test_no_new_raw_write_in_the_tools():
     """MUTATION: put one write back on open() (download_file's .part, the coder's PARTIAL_
     backup, a cloud provider's download, cloud_storage's retrieve) - red, a new key."""
     assert dict(_raw_writes()) == {k: n for k, (n, _why) in RAW_WRITES.items()}
+
+
+def _calls(path):
+    """``(name, call)`` for every call in the file, an imported name under its own name."""
+    nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+    names = {a.asname: a.name for n in nodes if isinstance(n, ast.ImportFrom)
+             for a in n.names if a.asname}
+    called = [(getattr(n.func, "id", None) or getattr(n.func, "attr", None), n)
+              for n in nodes if isinstance(n, ast.Call)]
+    return [(names.get(name, name), call) for name, call in called]
+
+
+def test_every_writer_asks_the_one_question_for_the_chats_folder():
+    """`chat_output_dir` is the only way to a chat's folder for saving into it: nothing but
+    session.py makes one with ``get_session_workspace_dir(create=True)``, whose answer is a name.
+    And who asks it is scanned for raw writes, or is named here with the reason.
+
+    MUTATION, one each - red: ``get_session_workspace_dir(session_id, create=True)`` in
+    render_check; take ``vaf/core/app_link/bridge.py`` out of ``_SINKS``."""
+    elsewhere = {"vaf/core/agent.py": "hands the folder to write_file, saves nothing itself",
+                 "vaf/harness/ui_try.py": "a demo tool, saves with open_for_write"}
+    made, asked = set(), set()
+    for path in sorted((_REPO / "vaf").rglob("*.py")):
+        rel = path.relative_to(_REPO).as_posix()
+        for name, call in _calls(path):
+            if name == "get_session_workspace_dir":
+                create = [kw.value for kw in call.keywords if kw.arg == "create"] + call.args[1:2]
+                if any(getattr(value, "value", None) is not False for value in create):
+                    made.add(rel)
+            elif name in ("chat_output_dir", "resolve_agent_output_dir"):
+                asked.add(rel)
+    assert made == {"vaf/core/session.py"}
+    scanned = {rel for rel in asked if rel in _SINKS or rel.startswith(
+        tuple(folder + "/" for folder in _SINK_FOLDERS))}
+    assert asked - scanned == set(elsewhere)
 
 
 def test_the_guard_sees_the_shapes_it_names():

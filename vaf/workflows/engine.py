@@ -48,8 +48,10 @@ _WORKFLOW_FOLDER_ALIASES = {
 }
 
 
-def _inject_workflow_paths(step_tool: str, args: Dict[str, Any], workflow_project_path: Optional[str]) -> None:
+def _inject_workflow_paths(step_tool: str, args: Dict[str, Any],
+                           workflow_project_path: Optional[str]) -> bool:
     """Route file-producing steps into the shared per-run project directory (in place).
+    False for a step that cannot run without that directory.
 
     - coding_agent / document_writer get it as project_path (unless the step set one).
       NOTE: document_writer's run() does not read project_path today - it writes into
@@ -69,18 +71,19 @@ def _inject_workflow_paths(step_tool: str, args: Dict[str, Any], workflow_projec
       step's own `base_dir` is dropped first, with or without a project directory: BashTool
       takes `base_dir` as its workspace, so a model-written value would choose where the
       jailed shell may write. Without a project directory bash keeps its own refusal.
+
+    A run without a project directory refuses a relative NEW-artifact path: it would resolve
+    against the backend process cwd, which is no folder of this run.
     """
     if step_tool == "bash":
         args.pop("base_dir", None)
         if workflow_project_path:
             args["base_dir"] = workflow_project_path
-        return
-    if not workflow_project_path:
-        return
+        return True
     if step_tool in ("coding_agent", "document_writer"):
-        if "project_path" not in args:
+        if workflow_project_path and "project_path" not in args:
             args["project_path"] = workflow_project_path
-        return
+        return True
     for _arg in _WORKFLOW_REL_PATH_ARGS.get(step_tool, ()):
         p = args.get(_arg)
         if not (isinstance(p, str) and p.strip()):
@@ -98,7 +101,10 @@ def _inject_workflow_paths(step_tool: str, args: Dict[str, Any], workflow_projec
             continue  # tool resolves the folder alias itself
         if os.path.exists(p):
             continue  # in-place update of an existing file (read/write must agree)
+        if not workflow_project_path:
+            return False
         args[_arg] = os.path.join(workflow_project_path, p)
+    return True
 
 
 # Primary instruction parameter per tool - shared by input-only steps and the
@@ -1036,11 +1042,15 @@ class WorkflowEngine:
         # by a fresh folder; if no folder can be made, or the account may not write there, there
         # is none (bash then refuses rather than run elsewhere).
         _workflow_project_path: Optional[str] = None
+        _no_project_folder = ("This run has no project folder to save into: it could not be "
+                              "made. Name an absolute path, or try again.")
+        _named_folder = None
         _supplied_refused = False
         _supplied_path = outputs.pop("workflow_project_path", None)
         try:
             import re as _re
-            from vaf.core.session import chat_folder_for_write, folder_where_it_lies
+            from vaf.core.session import (NO_CHAT_FOLDER, chat_folder_for_write,
+                                          folder_where_it_lies)
             from vaf.tools.filesystem import account_reaches
             _docs = os.path.dirname(_projects_root())
 
@@ -1099,6 +1109,8 @@ class WorkflowEngine:
             outputs["workflow_project_path"] = _workflow_project_path
         except Exception:
             _workflow_project_path = None
+            if _named_folder and folder_where_it_lies(_named_folder) is None:
+                _no_project_folder = NO_CHAT_FOLDER
 
         # The script/scratch files already here when the run starts: kept by the cleanup, so a
         # run pointed at an existing project does not delete the user's own code. A resumed run
@@ -1615,7 +1627,9 @@ class WorkflowEngine:
                     # Route file-producing steps into the shared project dir. Inside the
                     # retry loop (idempotent) so a context-error retry keeps the routing.
                     # All branches: paths are args plumbing, not identity.
-                    _inject_workflow_paths(step.tool, args, _workflow_project_path)
+                    if not _inject_workflow_paths(step.tool, args, _workflow_project_path):
+                        result = f"Tool Error: {_no_project_folder}"
+                        break
                     # Nobody confirmed a step, and only the funnel may say otherwise: a
                     # step's own `_call_confirmed` (model-written, or an earlier step's
                     # output) is removed before ANY branch, the spawn and the legacy lane

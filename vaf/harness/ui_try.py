@@ -585,7 +585,7 @@ def _open_accounts() -> None:
 
 
 def _tools(vaf) -> list:
-    from vaf.core.session import get_session_workspace_dir
+    from vaf.core.session import chat_output_dir
     from vaf.core.subagent_ipc import get_current_session_id
 
     class ReadNote(vaf.BaseTool):
@@ -605,9 +605,10 @@ def _tools(vaf) -> list:
 
         def run(self, **kwargs) -> str:
             # In the chat's own folder, where the account may load it from the link.
-            folder = get_session_workspace_dir(get_current_session_id(), create=True)
+            folder = chat_output_dir(get_current_session_id())
             path = Path(tempfile.mkdtemp(dir=folder)) / "tea list.txt"
-            path.write_text("tea", encoding="utf-8")
+            with vaf.open_for_write(path, "w", encoding="utf-8") as f:
+                f.write("tea")
             vaf.announce_file(get_current_session_id(), str(path))
             return "made"
 

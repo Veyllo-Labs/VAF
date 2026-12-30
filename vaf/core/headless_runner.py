@@ -1252,9 +1252,8 @@ def _maybe_open_draft_in_editor(
         return
     try:
         from vaf.core.path_jail import open_for_write
-        from vaf.core.session import (DRAFTS_DIR, chat_folder_for_write,
-                                      get_session_workspace_dir)
-        workspace = get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id)
+        from vaf.core.session import DRAFTS_DIR, chat_folder_for_write, chat_output_dir
+        workspace = chat_output_dir(session_id, user_scope_id=user_scope_id)
         if workspace is None:
             return
         draft_path = workspace / DRAFTS_DIR / "entwurf.md"

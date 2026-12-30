@@ -309,7 +309,8 @@ def test_inbound_file_is_checked_and_saved(app_link_home, monkeypatch):
     from vaf.core.app_link import protocol as pr
     workspace = app_link_home.root / "ws"
     monkeypatch.setattr(session_mod, "get_session_workspace_dir",
-                        lambda sid, create=False, user_scope_id=None: workspace)
+                        lambda sid, **_kwargs: workspace)
+    workspace.mkdir()
     client, _pipe, row = link(SCOPE_A)
     data = b"report body" * 100
     xfer = b"\x07" * 16

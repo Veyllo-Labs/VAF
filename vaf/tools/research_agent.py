@@ -563,6 +563,13 @@ class ResearchAgentTool(BaseTool):
         min_chars_empty = max(50, min(min_chars_empty, 2000))
         min_chars_ok = max(min_chars_empty + 1, min(min_chars_ok, 5000))
 
+        if (os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1" and os.environ.get(
+                "VAF_IN_WORKFLOW", "").strip().lower() not in ("1", "true", "yes")):
+            # This run saves its report into the chat's folder at its end. A chat without one
+            # says so before the research, not after it.
+            from vaf.core.session import chat_output_dir
+            chat_output_dir()
+
         # Dynamic Planning: Generate sections based on topic analysis
         if section_titles:
             # Build a user-defined section list (query suffix = title)

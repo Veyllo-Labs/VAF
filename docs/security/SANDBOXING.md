@@ -540,12 +540,15 @@ name remote files with a leading `/`, which is refused as rooted, and the sync f
 VAF's own state, so `open_for_write` would refuse the write as well. It needs matching keys and
 a write lane of its own.
 
-What VAF itself saves into a chat's or an account's folder goes the same way. Each such writer
-asks `chat_folder_for_write` (`vaf/core/session.py`) right before it opens its file. The account's
-folder, the chat's and the folder VAF adds in it have to be ordinary folders (`folder_below`), and
-the open is held to that answer (`expect_folder`); where one of them is a link nothing is saved,
-and the caller is told so where the writer has an answer. `VAF_Projects` itself, and the folders
-above it, may be links, and so may a folder somebody made inside the chat's folder that an upload
+What VAF itself saves into a chat's or an account's folder goes the same way. A tool gets the chat's
+folder from `chat_output_dir` (`vaf/core/session.py`), which answers with an ordinary folder or
+refuses with the reason, and `open_for_write` holds every file below `VAF_Projects` to the
+account's and the chat's folder its path names (`own_folder_for_write`), without the tool having to
+say so. A writer that adds a folder of its own asks `chat_folder_for_write` right before it opens
+its file: the account's folder, the chat's and the added one have to be ordinary folders
+(`folder_below`), and the open is held to that answer (`expect_folder`). Where one of them is a
+link nothing is saved, and the caller is told so where the writer has an answer. `VAF_Projects`
+itself, and the folders above it, may be links, and so may a folder somebody made inside the chat's folder that an upload
 names, as long as it leads to a place in the chat's folder. The folder's display label is written
 beside its place and then put there, both in the folder that was judged (`replace_below` in
 `vaf/core/path_jail.py`). An exported sandbox file is copied into
@@ -553,7 +556,8 @@ a private temporary folder first, so it needs its size free there as well.
 
 A guard test (`tests/test_writes_do_not_follow_links.py`) refuses a new raw write in `vaf/tools`,
 `vaf/cloud`, the sandbox environments and the modules that save into a chat's folder that is not
-on its reviewed list.
+on its reviewed list, a module that asks for a chat's folder without being scanned for raw writes,
+and a chat's folder made anywhere but in `session.py`.
 
 A file snapshot writes in both directions: into the project's `.vaf/snapshots`, and at `undo`
 over the project's own files. Its list of files lies in the project, so it is input, and a

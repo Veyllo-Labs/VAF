@@ -2457,12 +2457,16 @@ class Room:
         folder is not where its name says (`vaf.core.session.folder_where_it_lies`): what a
         link leads to is not the room's, for nobody who asks.
         """
-        from vaf.core.session import folder_where_it_lies
+        from vaf.core.path_jail import PathEscape
+        from vaf.core.session import chat_folder_for_write, folder_where_it_lies
         path = self._workspace_place()
         if path is None or folder_where_it_lies(path) is None:
             return None
         if create and not path.is_dir():
-            path.mkdir(parents=True, exist_ok=True)
+            try:
+                chat_folder_for_write(path)
+            except PathEscape:
+                return None
             topic = str(self.manifest.get("topic") or "").strip()
             if topic:
                 try:

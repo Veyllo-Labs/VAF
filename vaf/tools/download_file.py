@@ -83,9 +83,12 @@ class DownloadFileTool(BaseTool):
         if not save_to or not target.is_absolute():
             ws = None
             if session_id:
+                from vaf.core.path_jail import PathEscape
+                from vaf.core.session import chat_output_dir
                 try:
-                    from vaf.core.session import get_session_workspace_dir
-                    ws = get_session_workspace_dir(session_id, create=True)
+                    ws = chat_output_dir(session_id)
+                except PathEscape as e:
+                    return f"Error: {e} Or pass an absolute save_to."
                 except Exception:
                     ws = None
             if not ws:

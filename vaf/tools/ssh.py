@@ -55,9 +55,9 @@ def transfer_local_path(kwargs: Dict[str, Any], *, download: bool) -> Path:
         raise ValueError("local_path is needed")
     path = Path(os.path.expanduser(raw))
     if not path.is_absolute():
-        from vaf.core.session import get_session_workspace_dir
+        from vaf.core.session import chat_output_dir
         from vaf.core.subagent_ipc import get_current_session_id
-        ws = get_session_workspace_dir(get_current_session_id(), create=True)
+        ws = chat_output_dir(get_current_session_id())     # its refusal says why
         if not ws:
             raise ValueError("a relative local_path needs a chat workspace; pass an "
                              "absolute path")

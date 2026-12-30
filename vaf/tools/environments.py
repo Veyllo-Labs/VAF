@@ -50,15 +50,15 @@ def _as_int(value: Any, default: int) -> int:
 def _fresh_project_folder(session_id: Any, scope: Any, name: Any):
     """A new, empty folder for a project environment, in this chat's own project area
     (VAF_Projects/<account>/<chat>/, the folder the coder makes its projects in), or
-    (None, None) without a chat. Returns (path, created Path).
+    (None, None) without a chat. Returns (path, created Path). Raises `PathEscape` for a chat
+    that has no folder to make one in (`chat_output_dir`).
 
     A live run asked for a project environment with no folder to give it, and spent six
     host_bash calls searching the home directory - other accounts' project data included -
     before it made one at the top of VAF_Projects instead of in its own area."""
     import re
-    from vaf.core.session import get_session_workspace_dir
-    base = get_session_workspace_dir(str(session_id or ""), create=True,
-                                     user_scope_id=str(scope) if scope else None)
+    from vaf.core.session import chat_folder_for_write, chat_output_dir
+    base = chat_output_dir(str(session_id or ""), user_scope_id=str(scope) if scope else None)
     if base is None:
         return None, None
     slug = re.sub(r"[^a-z0-9-]+", "-", str(name or "").lower()).strip("-")[:40] or "sandbox-project"
@@ -66,7 +66,7 @@ def _fresh_project_folder(session_id: Any, scope: Any, name: Any):
     while target.exists():
         n += 1
         target = base / f"{slug}-{n}"
-    target.mkdir(parents=True)
+    chat_folder_for_write(target)
     return str(target), target
 
 
@@ -115,6 +115,7 @@ class SandboxManageTool(BaseTool):
 
     def run(self, **kwargs) -> str:
         from vaf.core.environments import EnvironmentRefused
+        from vaf.core.path_jail import PathEscape
         action = str(kwargs.get("action") or "").strip().lower()
         scope = kwargs.get("user_scope_id")
         try:
@@ -129,8 +130,11 @@ class SandboxManageTool(BaseTool):
                 project_path = kwargs.get("project_path") or None
                 made = None
                 if kind == "project" and not project_path:
-                    project_path, made = _fresh_project_folder(kwargs.get("session_id"), scope,
-                                                               kwargs.get("name"))
+                    try:
+                        project_path, made = _fresh_project_folder(kwargs.get("session_id"),
+                                                                   scope, kwargs.get("name"))
+                    except PathEscape as e:
+                        return _refused(self.name, str(e))
                     if not project_path:
                         return _refused(self.name, "a project environment needs project_path here: "
                                                    "there is no chat to make a folder in")

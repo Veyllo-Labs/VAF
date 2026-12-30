@@ -13,10 +13,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
-- If the folder of a single account below `VAF_Projects` is a link, VAF makes no new chat folders
-  in it, for administrators too: documents and files from new chats are then not saved there, and
-  the answer says why. Workflow runs have no project folder behind a linked account or chat
-  folder. Move `VAF_Projects` or the whole Documents folder instead; those may be links.
+- Documents, reports, workbooks, pictures and downloads that VAF saves into a chat's folder need an
+  ordinary folder there, for administrators too. If the folder of a single account or chat below
+  `VAF_Projects` is a link, nothing is saved behind it, no new folder is made in it, and the answer
+  says why. A workflow run has no project folder there, and a step that names a file without a full
+  path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead; those
+  may be links. A file that `write_file` is given with its full path is not affected.
 
 ### Fixed
 

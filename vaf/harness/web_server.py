@@ -4056,7 +4056,8 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
         return _real
     if create:
         try:
-            from vaf.core.session import get_session_workspace_dir as _gwd_create
+            from vaf.core.session import (chat_output_dir,
+                                          get_session_workspace_dir as _gwd_create)
             # Judged before it is made: a link in the folder's place is a 409 here, while the
             # resolver below only answers that there is no folder.
             _named = _gwd_create(session_id, planned=True) if write else None
@@ -4065,7 +4066,7 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
                 if account_reaches(_real, user_scope_id=user_scope_id, user_role=role,
                                    mode="write"):
                     _written_where_it_lies(_named, _real)
-            _created = _gwd_create(session_id, create=True)
+            _created = chat_output_dir(session_id)
             _real = _usable(str(_created or ""), built=True)
             if _real:
                 return _real
@@ -5695,7 +5696,10 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
                 "message": "The file changed on disk since it was opened."}
     dest = None
     if is_chat_attachment(target, user_scope_id=scope):
-        workspace = chat_attachment_workspace(target, session_id, user_scope_id=scope)
+        try:
+            workspace = chat_attachment_workspace(target, session_id, user_scope_id=scope)
+        except PathEscape:
+            raise HTTPException(status_code=409, detail=_WORKSPACE_IS_A_LINK)
         if workspace is None:
             raise _xlsx_save_refusal(400, "attachment_without_chat",
                                      "An attached workbook is saved from its chat.")

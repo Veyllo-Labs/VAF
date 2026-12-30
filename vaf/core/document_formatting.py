@@ -468,12 +468,13 @@ def save_document_model_as_docx(model: DocumentModel, file_path: Path) -> Path:
     # rename, so a folder swapped for a link in between carried the file into VAF's own data.
     import io
     from vaf.core.path_jail import open_for_write
+    from vaf.core.session import chat_folder_for_write
     buf = io.BytesIO()
     doc.save(buf)
     data = buf.getvalue()
     Document(io.BytesIO(data))
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    with open_for_write(file_path, "wb") as fh:
+    folder = chat_folder_for_write(file_path.parent)        # makes a missing one
+    with open_for_write(file_path, "wb", expect_folder=folder) as fh:
         fh.write(data)
 
     return file_path

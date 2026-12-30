@@ -546,3 +546,66 @@ def test_the_cleanup_rechecks_each_entry(home, tmp_path, monkeypatch):
     assert remove_temp_intermediates(str(project), user_scope_id=OWN_SCOPE, preexisting=()) == 0
     assert (project / "a.tmp").is_symlink(), "a link entry was removed"
     assert (outside / "keep.txt").exists() and (outside / "x.py").exists()
+
+
+@ROLES
+@pytest.mark.parametrize("tool,args", [
+    ("write_file", {"path": "note.txt", "content": "x"}),
+    ("move_file", {"src": "a.txt", "dst": "b/c.txt"}),
+    ("send_to_user", {"file_path": "note.txt"}),
+])
+def test_a_relative_file_needs_the_runs_folder(home, monkeypatch, role, tool, args):
+    """Without a project folder a relative path would lead to the process's own folder. An
+    absolute path, a folder the tool knows by name and an existing file go on. MUTATION: drop the
+    refusal from `_inject_workflow_paths` - red."""
+    elsewhere, cwd = home / "elsewhere", home / "cwd"
+    elsewhere.mkdir()
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    own = home / "Documents" / "VAF_Projects" / OWN_SCOPE[:8]
+    own.parent.mkdir(parents=True)
+    try:
+        own.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+
+    class Recorder:
+        parameters = {"type": "object", "properties": {k: {"type": "string"} for k in args}}
+        calls = []
+
+        def run(self, **kwargs):
+            self.calls.append({k: kwargs.get(k) for k in args})
+            return "ok"
+
+    def run(given):
+        Recorder.calls = []
+        engine = WorkflowEngine(tools={tool: Recorder()}, callback=lambda *a, **k: None,
+                                user_scope_id=OWN_SCOPE, username="alice", user_role=role)
+        engine._workflow_name = "Probe"
+        return engine.execute([WorkflowStep(tool=tool, input_template="", args_template=given,
+                                            output_name="a")], variables={})
+    result = run(args)
+    assert Recorder.calls == [] and not result.success
+    assert "This chat has no folder to save into" in str(result.error)
+    (cwd / "here.txt").write_text("x")
+    keys = [k for k in args if k != "content"]
+    for path in (str(home / "abs.txt"), "Desktop/x.txt", "here.txt"):
+        given = {**args, **{k: path for k in keys}}
+        run(given)
+        assert Recorder.calls == [given], path
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_a_run_whose_folder_could_not_be_made_says_so(home, monkeypatch):
+    """No link in the way: the answer names no link. MUTATION: one sentence for both - red."""
+    from vaf.core import session as session_mod
+
+    def refused(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(session_mod, "chat_folder_for_write", refused)
+    engine = WorkflowEngine(tools={"write_file": _Shell()}, callback=lambda *a, **k: None,
+                            user_scope_id=OWN_SCOPE, username="alice")
+    result = engine.execute([WorkflowStep(tool="write_file", input_template="", output_name="a",
+                                          args_template={"path": "n.txt", "content": "x"})],
+                            variables={})
+    assert "has no project folder" in str(result.error) and "link" not in str(result.error)

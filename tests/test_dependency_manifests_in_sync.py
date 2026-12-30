@@ -293,15 +293,16 @@ def test_the_command_to_type_is_one_the_shell_runs(monkeypatch, capsys):
     import shlex
 
     import vaf.main as vaf_main
+    from vaf.core import python_start
 
     command = vaf_main._install_command("/a folder/VAF", "desktop")
-    monkeypatch.setattr(vaf_main, "os", type("posix", (), {"name": "posix"}))
-    assert shlex.split(vaf_main._by_hand(command)) == command
+    monkeypatch.setattr(python_start, "os", type("posix", (), {"name": "posix"}))
+    assert shlex.split(python_start.command_to_type(command)) == command
     vaf_main._print_by_hand("  By hand:", command)
-    assert capsys.readouterr().out.splitlines() == ["  By hand:", "    " + vaf_main._by_hand(command)]
-    monkeypatch.setattr(vaf_main, "os", type("nt", (), {"name": "nt"}))
+    assert capsys.readouterr().out.splitlines() == ["  By hand:", "    " + python_start.command_to_type(command)]
+    monkeypatch.setattr(python_start, "os", type("nt", (), {"name": "nt"}))
     spaced, plain = r"C:\Program Files\VAF\python.exe", r"C:\VAF\python.exe"
-    assert vaf_main._by_hand([plain, "-I", "x"]) == f"{plain} -I x"
+    assert python_start.command_to_type([plain, "-I", "x"]) == f"{plain} -I x"
     vaf_main._print_by_hand("  By hand:", [spaced, "-I", "x"])
     label, typed, note = capsys.readouterr().out.splitlines()
     assert typed.strip() == f'& "{spaced}" -I x' and "cmd.exe" in note

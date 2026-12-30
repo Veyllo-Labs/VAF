@@ -75,8 +75,8 @@ terminal microphone. A server install therefore leaves out what only those use:
 
 Measured on Ubuntu 24.04: 174 fewer system packages and 419 MB less on disk against the server
 cloud image (229 and 471 MB against the minimal container image), plus 730 MB of Python
-packages. `vaf update` keeps the smaller set on a server: it installs the requirements file
-`server_mode` selects (`vaf/core/update_check.py`, `requirements_file`).
+packages. `vaf update` keeps the smaller set on a server: it installs the lock
+`server_mode` selects (`vaf/core/update_check.py`, `requirements_lock`).
 
 An existing server keeps what an earlier install put there: neither pip nor the package
 manager removes anything on a re-run. To free the space in VAF's own environment (nothing
@@ -91,7 +91,7 @@ systemctl --user start vaf
 ```
 
 A later `vaf update` does not bring them back: on a server it installs
-`requirements-headless.txt`.
+`requirements-headless.lock`.
 
 The system packages are shared with the rest of the machine, so let apt decide which of them
 nothing else needs. On Ubuntu, mark them as no longer wanted and let `autoremove` take only

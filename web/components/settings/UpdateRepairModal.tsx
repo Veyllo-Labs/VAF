@@ -14,6 +14,7 @@ import 'reactflow/dist/style.css';
 import { getApiBase } from '@/lib/utils';
 import { compareVersions, formatVersion } from '@/lib/version';
 import { useThemeStore } from '@/lib/themeStore';
+import { failureSentence, updateWaitIsOver } from '@/lib/updateWait';
 
 const ReactFlow = lazy(() => import('reactflow').then((mod) => ({ default: mod.default })));
 
@@ -108,10 +109,13 @@ interface UpdateResult {
     target_version?: string;
     finished_at?: string;
     error?: string | null;
+    /** Why the files did not arrive, when that is the reason (lib/updateWait.ts). */
+    error_code?: string | null;
 }
 
 /** Where the update side of the dialog is. The waiting state is the interesting
- *  one: the server it is talking to is gone on purpose while it holds. The
+ *  one: the server it is talking to answers while it downloads and checks the
+ *  new version, and is then gone on purpose until the new one is up. The
  *  server that serves this page is the backend itself, so its /api/version is
  *  the one voice that says when the new version is back (the pages answer with
  *  a loading screen until the new web interface is built). */
@@ -124,7 +128,7 @@ type UpdatePhase =
     | { kind: 'applying'; latest: string }
     | { kind: 'waiting'; from: string; to: string; startedAt: number; serverStartedAt?: string | null; freshAfterMs?: number }
     | { kind: 'done'; to: string }
-    | { kind: 'failed'; from: string; to: string; outcome: UpdateResult['outcome']; error?: string | null }
+    | { kind: 'failed'; from: string; to: string; outcome: UpdateResult['outcome']; error?: string | null; errorCode?: string | null }
     | { kind: 'timeout'; from: string; to: string; serverStartedAt?: string | null; freshAfterMs?: number };
 
 export interface UpdateRepairModalProps {
@@ -162,7 +166,6 @@ export function healthOf(svc: ServiceRow): Health {
 
 const SESSION_PENDING = 'vaf_update_pending';
 const SESSION_DONE = 'vaf_update_done';
-const WAIT_TIMEOUT_MS = 10 * 60 * 1000;
 /** Consecutive unanswered repair polls before the dialog stops waiting (about 30s). */
 const REPAIR_POLL_MISS_LIMIT = 20;
 
@@ -470,10 +473,11 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
         const { from, to, startedAt, serverStartedAt } = phase;
         // The client-clock reference for "is this outcome from OUR run": the
         // FIRST click's time, carried across a timeout's "keep waiting" (which
-        // restarts startedAt so the ten-minute window begins again).
+        // restarts startedAt so the time limits begin again).
         const freshAfterMs = phase.freshAfterMs ?? startedAt;
         let stopped = false;
         let resultTick = 0;
+        let lastAnswerAt = Date.now();
 
         const fetchVersion = async (base: string, withCredentials: boolean): Promise<string | null> => {
             const controller = new AbortController();
@@ -511,19 +515,11 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
         const tick = async () => {
             if (stopped) return;
             setElapsed(Math.floor((Date.now() - startedAt) / 1000));
-            if (Date.now() - startedAt > WAIT_TIMEOUT_MS) {
-                // Drop the resume record with the phase. Kept, it would replay a
-                // long-expired startedAt on every reopen and every reload, so the
-                // dialog would show this timeout screen - and hide the repair half
-                // behind its overlay - for the rest of the browser session.
-                clearSession(SESSION_PENDING);
-                setPhase({ kind: 'timeout', from, to, serverStartedAt, freshAfterMs });
-                return;
-            }
 
             const sameOrigin = await fetchVersion(api(''), true);
             if (stopped) return;
             if (sameOrigin) {
+                lastAnswerAt = Date.now();
                 // Any version above the one we left is the new one: finished.
                 if (from && compareVersions(sameOrigin, from) > 0) {
                     clearSession(SESSION_PENDING);
@@ -535,7 +531,8 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                 // now (authenticated, same-origin).
                 // A fresh non-success outcome is the failure this dialog used to
                 // sit out until the timeout; no fresh outcome means the updater
-                // has not stopped the service yet - keep waiting.
+                // still downloads and checks, or has not stopped the service yet
+                // - keep waiting.
                 resultTick += 1;
                 if (resultTick % 2 === 1) {
                     try {
@@ -548,7 +545,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                             const r = data?.last_result;
                             if (!stopped && isFreshResult(r) && r.outcome !== 'succeeded') {
                                 clearSession(SESSION_PENDING);
-                                setPhase({ kind: 'failed', from, to, outcome: r.outcome, error: r.error ?? null });
+                                setPhase({ kind: 'failed', from, to, outcome: r.outcome, error: r.error ?? null, errorCode: r.error_code ?? null });
                                 loadUpdateState();
                                 return;
                             }
@@ -557,6 +554,16 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                         /* the server may drop again mid-restart; keep waiting */
                     }
                 }
+            }
+            // After the questions above, so a dialog opened again long after the
+            // run ended shows how it ended and not that it takes long.
+            if (!stopped && updateWaitIsOver(Date.now(), startedAt, lastAnswerAt)) {
+                // Drop the resume record with the phase. Kept, it would replay a
+                // long-expired startedAt on every reopen and every reload, so the
+                // dialog would show this timeout screen - and hide the repair half
+                // behind its overlay - for the rest of the browser session.
+                clearSession(SESSION_PENDING);
+                setPhase({ kind: 'timeout', from, to, serverStartedAt, freshAfterMs });
             }
         };
         const id = setInterval(tick, 2500);
@@ -596,6 +603,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
     // it is right for each of them rather than one invented number for all.
     const starting = Boolean(services?.starting);
     const startingLeft = Math.max(0, Number(services?.starting_seconds_left ?? 0));
+    const failureKey = phase.kind === 'failed' ? failureSentence(phase.errorCode) : null;
     const overlayActive = ['applying', 'waiting', 'done', 'failed', 'timeout'].includes(phase.kind);
     const repairFinished = repairOk !== null || repairError !== null;
 
@@ -1223,7 +1231,9 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                                     ? tM('failedRecover', { to: formatVersion(phase.to).display || phase.to })
                                                     : tM('failedNotStarted')}
                                         </p>
-                                        {phase.error && (
+                                        {failureKey ? (
+                                            <p className="text-sm text-gray-600 max-w-md">{tM(failureKey)}</p>
+                                        ) : phase.error && (
                                             <p className="text-xs text-gray-500 font-mono max-w-md break-words whitespace-pre-line">{phase.error}</p>
                                         )}
                                         <p className="text-xs text-gray-400">{tM('failedLogHint')}</p>

@@ -280,12 +280,21 @@ def replace_python_commands(tag: str, *, git_checkout: bool = True,
     git = _typed_git()
     closing = '"' if '"' in git else ""
     get_files = [f"{git} {step}{closing}" for step in get_files]
+    return commands_around([*get_files, installer_command()], window=window)
+
+
+def installer_command() -> str:
+    """This installation's installer, as typed in the VAF folder."""
+    if os.name == "nt":
+        return r".\install.bat"
+    return "./install.sh --server" if _server_mode() else "./install.sh"
+
+
+def commands_around(steps: Sequence[str], *, window: bool = True) -> List[str]:
+    """`steps` between the commands that stop VAF and start it again, as typed in the VAF folder."""
     if os.name == "nt":     # run_vaf.bat without a command starts the desktop app
-        return [r".\run_vaf.bat stop", *get_files, r".\install.bat",
-                r".\run_vaf.bat" if window else r".\run_vaf.bat start"]
-    if _server_mode():
-        return ["vaf stop", *get_files, "./install.sh --server", "vaf start"]
-    return ["vaf stop", *get_files, "./install.sh", "vaf tray" if window else "vaf start"]
+        return [r".\run_vaf.bat stop", *steps, r".\run_vaf.bat" if window else r".\run_vaf.bat start"]
+    return ["vaf stop", *steps, "vaf tray" if window and not _server_mode() else "vaf start"]
 
 
 # ── the on-disk answer: what was found, and when ─────────────────────────────
@@ -409,14 +418,20 @@ def read_last_update() -> Optional[Dict[str, Any]]:
 # breadcrumb was kept for `vaf update --recover`.
 UPDATE_OUTCOMES = ("succeeded", "rolled_back", "recover_needed", "failed")
 
+# Why the files of an update did not arrive, for an interface that says it in the person's own
+# language: a file does not match its checksum, no file of a package for this system, nothing
+# could be loaded. The keys are the exit codes of scripts/install_lock.py.
+DOWNLOAD_ERROR_CODES = {3: "package_checksum", 4: "package_unavailable", 5: "package_download"}
+
 
 def update_result_path() -> Path:
     return Path.home() / ".vaf" / "update_result.json"
 
 
 def write_update_result(outcome: str, from_version: str, target_version: str,
-                        error: Optional[str] = None) -> None:
-    """Record how an update run ended. Exactly one write per run, at its exit.
+                        error: Optional[str] = None, error_code: Optional[str] = None) -> None:
+    """Record how an update run ended. Exactly one write per run, at its exit. `error_code` is one
+    of DOWNLOAD_ERROR_CODES, or None where only `error` says what happened.
 
     Plain status file like the cache and the breadcrumb above: tolerant reader,
     no schema tag. The NEW version reads a result the OLD version wrote (and
@@ -435,6 +450,7 @@ def write_update_result(outcome: str, from_version: str, target_version: str,
             # Cap the stored text: the updater's real log is update_web.log,
             # this is the reason a UI can show, with the commands to type.
             "error": (str(error)[:1000] if error else None),
+            "error_code": error_code,
         }, indent=2))
     except Exception:
         pass    # the outcome file is best-effort; the update itself must not fail on it
@@ -458,6 +474,7 @@ def read_update_result() -> Optional[Dict[str, Any]]:
         "target_version": str(data.get("target_version") or ""),
         "finished_at": str(data.get("finished_at") or ""),
         "error": (str(data["error"]) if data.get("error") else None),
+        "error_code": (str(data["error_code"]) if data.get("error_code") else None),
     }
 
 
@@ -571,23 +588,28 @@ def is_source_tree(root: Path) -> bool:
     return (root / "vaf" / "version.py").exists() and (root / "requirements.txt").exists()
 
 
-# The Python set a server installs: requirements.txt without what only a desktop
-# session uses (tray icon, desktop window, terminal microphone). install.sh names
-# the same file for `--server` (python_requirements_file).
-HEADLESS_REQUIREMENTS = "requirements-headless.txt"
+# The locked Python packages: exact versions with checksums, installed by
+# scripts/install_lock.py. A server's set leaves out what only a desktop session
+# uses (tray icon, desktop window, terminal microphone).
+PACKAGE_LOCK = "requirements.lock"
+HEADLESS_LOCK = "requirements-headless.lock"
 
 
-def requirements_file(root: Path) -> Path:
-    """The requirements file this installation installs from `root`.
+def requirements_lock(root: Path) -> Path:
+    """The lock this installation installs from `root`.
 
-    A server takes the headless set, everything else the full requirements.txt.
-    The existence check covers a checkout from before the split (a rollback or
-    a downgrade target), which only has requirements.txt.
+    A server takes the headless set, everything else the full one. A version
+    without a lock for servers (a rollback or a downgrade) has only the full one.
     """
-    headless = root / HEADLESS_REQUIREMENTS
+    headless = root / HEADLESS_LOCK
     if _server_mode() and headless.exists():
         return headless
-    return root / "requirements.txt"
+    return root / PACKAGE_LOCK
+
+
+def package_set(root: Path) -> str:
+    """`requirements_lock` as the `--set` of scripts/install_lock.py."""
+    return "headless" if requirements_lock(root).name == HEADLESS_LOCK else "desktop"
 
 
 def describe_update_ability(root: Optional[Path] = None) -> Tuple[bool, str]:

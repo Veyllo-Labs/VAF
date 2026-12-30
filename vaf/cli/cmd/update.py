@@ -6,9 +6,10 @@ VAF self-update.
 
 `vaf update` targets the latest published GitHub Release (a git tag `v<version>`)
 and updates the in-place git checkout: check that the new version supports this
-Python -> stop service -> fetch + checkout tag ->
-reinstall deps -> invalidate web build -> run migrations -> restart -> verify,
-with rollback to the previous commit on any failure. See docs/setup/RELEASING.md.
+Python -> fetch the tag, download and check its Python packages -> stop service ->
+checkout tag -> install the packages -> invalidate web build -> run migrations ->
+restart -> verify. A failure before the stop changes nothing, one after it rolls back
+to the previous commit and its packages. See docs/setup/RELEASING.md.
 
 Safety rests on a verified fact: build artifacts (bin/, web/.next, node_modules,
 venv) and all user state (~/.vaf) live OUTSIDE the git tree, so `git checkout`
@@ -17,8 +18,13 @@ only swaps tracked source and rollback is another checkout.
 import json
 import os
 import platform
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,7 +33,9 @@ import typer
 from vaf import __version__
 from vaf.cli.cmd import service
 from vaf.core import instance
-from vaf.core.python_start import child_env, vaf_command
+# Not where it is used: that is after the checkout, and the file on disk is the other version's.
+from vaf.core import node_runtime
+from vaf.core.python_start import POWERSHELL_NOTE, child_env, command_to_type, vaf_command
 from vaf.cli.cmd.git import is_git_repo, run_git
 from vaf.cli.ui import UI
 # The check half of updating (is a newer release published, when was that last
@@ -44,7 +52,19 @@ _REPO_URL = update_check.REPO_URL
 
 
 class _UpdateError(Exception):
-    """A recoverable failure during an update; triggers rollback."""
+    """A recoverable failure during an update; triggers rollback once VAF was stopped. ``code``
+    is one of update_check.DOWNLOAD_ERROR_CODES, or None."""
+
+    def __init__(self, message: str, code: "str | None" = None):
+        super().__init__(message)
+        self.code = code
+
+
+class _NoLockError(_UpdateError):
+    """A version without a list of exact packages, so nothing can be checked."""
+
+    def __init__(self):
+        super().__init__("This version has no list of exact package versions.")
 
 
 def _update_command() -> str:
@@ -88,8 +108,8 @@ def _repo_root() -> Path:
     return guess
 
 
-def _git(root: Path, *args):
-    code, out, err = run_git(list(args), cwd=str(root))
+def _git(root: Path, *args, **options):
+    code, out, err = run_git(list(args), cwd=str(root), **options)
     return code, (out or "").strip(), (err or "").strip()
 
 
@@ -119,20 +139,110 @@ def _start_service(previous=None) -> None:
             raise _UpdateError("failed to start the VAF service")
 
 
-def _install_python_deps(root: Path) -> None:
-    UI.info("Installing Python dependencies...")
-    # Legacy no-op guard: checkouts before the pyproject.toml migration had a setup.py
-    # post-install hook that read this. Updates can cross that boundary (downgrade, or
-    # the checkout mid-update), so keep setting it - platform setup must never re-run here.
-    env = {**os.environ, "VAF_SKIP_POSTINSTALL": "1"}
-    # A server keeps the headless set; installing the full file would put the
-    # desktop packages back on every update. A bare name with cwd=root, so the
-    # argument is the same on every platform.
-    requirements = update_check.requirements_file(root).name
-    for args in (["-e", "."], ["-r", requirements]):
-        r = subprocess.run([sys.executable, "-m", "pip", "install", *args], cwd=str(root), env=env)
-        if r.returncode != 0:
-            raise _UpdateError(f"pip install {' '.join(args)} failed")
+def _run_shown(argv: "list[str]", cwd: Path, env: dict) -> "tuple[int, list[str]]":
+    """Run a program, show its output line by line as it comes, and return its exit code with
+    the last lines."""
+    tail: "deque[str]" = deque(maxlen=200)
+    with subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          encoding="utf-8", errors="replace") as proc:
+        for line in proc.stdout:
+            line = line.rstrip()
+            tail.append(line)
+            UI.console.print(line, soft_wrap=True, markup=False, highlight=False)
+    return proc.returncode, [line for line in tail if line.strip()]
+
+
+# ── the Python packages of a version ─────────────────────────────────────────
+
+_INSTALLER = "scripts/install_lock.py"
+_PIP_LOCK = ".github/requirements/pip.lock"
+_DOWNLOAD_PREFIX = "vaf-update-"
+_FETCH_TIMEOUT = 1800   # seconds: a slow line may need long for the files of a version
+
+
+def _downloads_parent() -> "str | None":
+    """Where the downloads of an update lie: in the venv, on the disk the packages go to (the
+    system's temporary folder can be small). None is that folder, for a Python without a venv."""
+    return sys.prefix if sys.prefix != sys.base_prefix else None
+
+
+def _new_download_folder() -> Path:
+    """A folder of this run's own. What a killed run left there more than a day ago goes first."""
+    parent = _downloads_parent()
+    if parent:
+        for left in Path(parent).glob(_DOWNLOAD_PREFIX + "*"):
+            try:
+                if left.stat().st_mtime < time.time() - 86400:
+                    shutil.rmtree(left, ignore_errors=True)
+            except OSError:
+                pass
+    return Path(tempfile.mkdtemp(prefix=_DOWNLOAD_PREFIX, dir=parent))
+
+
+def _write_package_files(root: Path, commit: str, folder: Path) -> Path:
+    """Write what installs the Python packages of ``commit`` into ``folder``, laid out as in a
+    checkout: its locks, the lock of pip and its install_lock.py. A version from before the last
+    two takes the ones of the running version. Raises _UpdateError for a version without a lock."""
+    own = Path(__file__).resolve().parents[3]
+    for name in (update_check.PACKAGE_LOCK, update_check.HEADLESS_LOCK, _PIP_LOCK, _INSTALLER):
+        code, text, err = _git(root, "show", f"{commit}:{name}")
+        if code < 0:        # git did not run or did not end: no word about the file
+            raise _UpdateError(f"git could not read {name}: {err}")
+        if code == 0 and text:
+            data = (text + "\n").encode("utf-8")
+        elif name == update_check.HEADLESS_LOCK:
+            continue        # the full lock serves a server too
+        elif name == update_check.PACKAGE_LOCK:
+            raise _NoLockError()
+        else:
+            data = (own / name).read_bytes()
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return folder
+
+
+def _install_python_deps(root: Path, files: Path, downloads: Path, *, check: bool = False) -> None:
+    """Install the packages of the version whose files are in ``files``, and ``root`` as VAF
+    itself. ``check`` only loads and checks what that would install; the same ``downloads``
+    folder then keeps it from being loaded again."""
+    temporary = downloads / "tmp"
+    temporary.mkdir(parents=True, exist_ok=True)
+    # pip unpacks its downloads in the temporary folder, so that lies on the same disk.
+    # VAF_SKIP_POSTINSTALL: checkouts before the pyproject.toml migration had a setup.py
+    # post-install hook that read this, and platform setup must never run here.
+    env = {**os.environ, "VAF_SKIP_POSTINSTALL": "1",
+           **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temporary))}
+    what = ["--check"] if check else ["--project", str(root)]
+    code, said = _run_shown(
+        [sys.executable, "-I", str(files / _INSTALLER), "--set", update_check.package_set(files),
+         "--root", str(files), "--cache-dir", str(downloads / "cache"), *what], root, env)
+    if code == 0:
+        return
+    reason = update_check.DOWNLOAD_ERROR_CODES.get(code)
+    # The last line is the sentence for a person. Without a reason of its own it points to the
+    # lines before it, so some of them come along.
+    raise _UpdateError("\n".join(said[-1:] if reason else said[-4:])
+                       or f"The package step ended with code {code}.", reason)
+
+
+def _fetch_target(root: Path, target: str, *, shallow: bool = False) -> "tuple[str, str]":
+    """Fetch the release tag and return what it names now on the remote, and its commit. It goes
+    into FETCH_HEAD: no branch, tag or file of the checkout changes. Raises _UpdateError."""
+    depth = ["--depth", "1"] if shallow else []
+    code, _, err = _git(root, "fetch", *depth, "--no-tags", "origin", f"refs/tags/{target}",
+                        timeout=_FETCH_TIMEOUT)
+    if code != 0:
+        raise _UpdateError(f"git fetch failed: {err}",
+                           update_check.DOWNLOAD_ERROR_CODES[5])
+    ids = []
+    for name in ("FETCH_HEAD", "FETCH_HEAD^{commit}"):
+        code, found, err = _git(root, "rev-parse", "--verify", name)
+        if code != 0:
+            raise _UpdateError(f"git could not read {target}: {err}")
+        ids.append(found)
+    return ids[0], ids[1]
 
 
 # Files the update machinery ITSELF may dirty (fully derived from tracked
@@ -187,14 +297,14 @@ def _restore_self_churn(root: Path, paths: "list[str]") -> None:
 
 def _install_web_deps(root: Path, prev_sha: str = "", force: bool = False) -> None:
     """Update frontend npm deps after a checkout. Without this, the lazy `npm run build` on the
-    next start would build against stale node_modules and the Web UI could break. Runs
-    `npm install` only when web/package.json|package-lock.json changed (or node_modules is
-    missing, or force: on rollback, and after converting a ZIP install, which has no previous
-    commit to diff against). Non-fatal: a failure warns but does not roll back."""
+    next start would build against stale node_modules and the Web UI could break. Runs `npm ci`
+    only when web/package.json|package-lock.json changed (or node_modules is missing, or force:
+    on rollback, and after converting a ZIP install, which has no previous commit to diff
+    against). A package that does not match its checksum raises _UpdateError; any other failure
+    warns but does not roll back."""
     web = root / "web"
     if not (web / "package.json").exists():
         return
-    from vaf.core import node_runtime
     npm = node_runtime.find("npm")
     if not npm:
         if force or prev_sha:
@@ -207,24 +317,18 @@ def _install_web_deps(root: Path, prev_sha: str = "", force: bool = False) -> No
         need = bool(changed.strip())
     if not need:
         return
-    # npm ci: installs EXACTLY the release's lockfile and never rewrites it
-    # (npm install rewrote web/package-lock.json, deadlocking the next
-    # update's dirty-tree check - live incident). Fallback to install when
-    # there is no lockfile or ci fails (e.g. lock/manifest mismatch).
-    use_ci = (web / "package-lock.json").exists()
-    env = node_runtime.child_env(npm)
-    UI.info(f"Updating frontend dependencies (npm {'ci' if use_ci else 'install'})...")
-    r = subprocess.run([npm, "ci" if use_ci else "install"], cwd=str(web), env=env)
-    if use_ci and r.returncode != 0:
-        UI.warning("npm ci failed - retrying with npm install...")
-        r = subprocess.run([npm, "install"], cwd=str(web), env=env)
-    if r.returncode != 0:
-        UI.warning("npm install failed; the Web UI may not rebuild. Run `cd web && npm install` manually.")
+    # npm ci: installs EXACTLY the release's lockfile, checks every package against it and never
+    # rewrites it (a rewritten lockfile deadlocks the next update's dirty-tree check).
+    UI.info("Updating frontend dependencies (npm ci)...")
+    code, said = _run_shown([npm, "ci"], web, node_runtime.child_env(npm))
     # Belt: whatever npm did, the lockfile must leave the tree clean.
-    try:
-        _git(root, "checkout", "--", "web/package-lock.json")
-    except Exception:
-        pass
+    _git(root, "checkout", "--", "web/package-lock.json")
+    if code != 0:
+        if any("EINTEGRITY" in line for line in said):
+            raise _UpdateError("A package of the web interface did not match the checksum recorded "
+                               "for this VAF version, so it was not installed.",
+                               update_check.DOWNLOAD_ERROR_CODES[3])
+        UI.warning("npm ci failed; the Web UI may not rebuild. Run `cd web && npm ci` manually.")
 
 
 def _install_bridge_deps() -> None:
@@ -328,23 +432,57 @@ def _verify(target_version: str) -> None:
         raise _UpdateError(f"post-update version check failed (expected {target_version}, got: {out[:80]})")
 
 
-def _rollback(root: Path, anchor: str, previous=None) -> bool:
-    """Best-effort restore to `anchor`. Returns True only when the checkout actually succeeded; a
-    failed rollback checkout is surfaced loudly (not reported as success) so the caller can keep the
-    breadcrumb and the user knows the tree may be in a mixed state. `previous` is the instance the
-    run stopped, so the old version comes back the way it ran."""
+def _packages_by_hand(root: Path, previous) -> "list[str]":
+    """What a person types to give the version in ``root`` its packages. A version without an
+    install_lock.py has its installer for that."""
+    script = root / _INSTALLER
+    step = (command_to_type([sys.executable, "-I", str(script), "--set", update_check.package_set(root)])
+            if script.is_file() else update_check.installer_command())
+    return update_check.commands_around(
+        [step], window=service._relaunch_mode(previous) == instance.MODE_TRAY)
+
+
+def _rollback(root: Path, anchor: str, downloads: Path, previous=None) -> "str | None":
+    """Best-effort restore to `anchor` and the packages of its lock. None when the checkout failed:
+    that is surfaced loudly (not reported as success) so the caller can keep the breadcrumb and the
+    user knows the tree may be in a mixed state. Otherwise "", or what is left for the person to do
+    because the packages could not be put back. `previous` is the instance the run stopped, so the
+    old version comes back the way it ran."""
     UI.info("Rolling back to the previous version...")
+    # Before the checkout: a version from before install_lock.py takes the running one's, which
+    # the checkout removes.
+    packages_error = None
+    files = downloads / "previous"
+    try:
+        _write_package_files(root, anchor, files)
+    except Exception as e:
+        packages_error = e
     code, _, err = _git(root, "checkout", anchor)
     if code != 0:
         UI.error(f"Rollback checkout to {str(anchor)[:12]} failed: {err or 'unknown error'}")
         UI.error("Your checkout may be in a mixed state. Resolve it manually (inspect `git status` in "
                  "the VAF directory, remove any colliding files) and re-run `vaf update --recover`.")
-        return False
+        return None
+    left = ""
+    if packages_error is None:
+        UI.info("Putting the packages of the previous version back...")
+        try:
+            _install_python_deps(root, files, downloads)
+        except Exception as e:
+            packages_error = e
+    if packages_error is not None:
+        commands = _packages_by_hand(root, previous)
+        if any(command.startswith("& ") for command in commands):
+            commands.append(POWERSHELL_NOTE)
+        typed = "\n".join(commands)
+        left = (f"The Python packages of the previous version could not be put back: "
+                f"{str(packages_error)[:300]}\n"
+                f"When that is solved, type these commands one after the other in a terminal, in "
+                f"the VAF folder:\n{typed}\nVAF folder: {root}")
     try:
-        _install_python_deps(root)
-    except Exception:
-        UI.error("Rollback dependency reinstall failed; you may need `pip install -e .` manually.")
-    _install_web_deps(root, force=True)
+        _install_web_deps(root, force=True)
+    except _UpdateError as e:
+        UI.warning(f"{e} The Web UI may not rebuild. Run `cd web && npm ci` later.")
     _install_bridge_deps()
     _invalidate_web_build(root)
     try:
@@ -352,7 +490,11 @@ def _rollback(root: Path, anchor: str, previous=None) -> bool:
     except Exception:
         UI.warning("VAF service did not restart after rollback; run `vaf start` "
                    "(or check `systemctl --user status vaf` in server mode).")
-    return True
+    if left:
+        # Last, where it is seen, and never broken at the console width: it holds commands.
+        UI.error("The previous version is back, but not all of its packages.")
+        UI.console.print(left, soft_wrap=True, markup=False, highlight=False)
+    return left
 
 
 # ── does the new version run on this Python? ──────────────────────────────────
@@ -366,10 +508,11 @@ def _target_pyproject(root: Path, target: str, *, fetch: bool) -> str:
     """
     if not fetch:
         return update_check.released_pyproject(target)
-    code, _, _ = _git(root, "fetch", "--no-tags", "origin", f"refs/tags/{target}")
-    if code != 0:
+    try:
+        _, commit = _fetch_target(root, target)
+    except _UpdateError:
         return ""
-    code, text, _ = _git(root, "show", "FETCH_HEAD:pyproject.toml")
+    code, text, _ = _git(root, "show", f"{commit}:pyproject.toml")
     return text if code == 0 else ""
 
 
@@ -386,7 +529,18 @@ def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, 
         return
     reason = (f"VAF {target_version} needs Python {update_check.python_range_in_words(needed)}, but this installation runs on "
               f"Python {platform.python_version()}.")
-    unchanged = "Nothing was changed and VAF was not stopped."
+    _refuse_with_commands(root, target, target_version, reason,
+                          "The installer replaces the Python environment; the last command starts VAF again.",
+                          dry_run=dry_run, git_checkout=git_checkout, churn_paths=churn_paths)
+
+
+_UNCHANGED = "Nothing was changed and VAF was not stopped."
+
+
+def _refuse_with_commands(root: Path, target: str, target_version: str, reason: str, closing: str, *,
+                          dry_run: bool, git_checkout: bool, churn_paths: "list[str]") -> None:
+    """Say why the update does not run and what to type instead, and end the run; a dry run
+    returns."""
     how = "To update, type these commands one after the other in a terminal, in the VAF folder"
     commands = update_check.replace_python_commands(target, git_checkout=git_checkout,
                                                     restore=churn_paths,
@@ -394,7 +548,7 @@ def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, 
     if dry_run:
         UI.warning(f"{reason} A real update would refuse before the first step and change nothing.")
     else:
-        UI.error(f"{reason} {unchanged}")
+        UI.error(f"{reason} {_UNCHANGED}")
     if not git_checkout:
         UI.print("The commands below need git (https://git-scm.com). They make this folder a git "
                  "checkout and reset VAF's own files in it to the release: changes you made to "
@@ -403,7 +557,7 @@ def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, 
     for command in commands:
         # Never broken at the console width: a command that is copied has to stay one line.
         UI.console.print(f"  {command}", soft_wrap=True, markup=False, highlight=False)
-    UI.print("The installer replaces the Python environment; the last command starts VAF again.")
+    UI.print(closing)
     if dry_run:
         return
     # One command a line, so each can be copied. The path comes last: the stored text has a
@@ -411,7 +565,7 @@ def _refuse_unsupported_python(root: Path, target: str, target_version: str, *, 
     typed = "\n".join(commands)
     update_check.write_update_result(
         "failed", __version__, target_version,
-        error=f"{reason} {unchanged} {how}:\n{typed}\nVAF folder: {root}")
+        error=f"{reason} {_UNCHANGED} {how}:\n{typed}\nVAF folder: {root}")
     raise typer.Exit(1)
 
 
@@ -446,6 +600,22 @@ def _convert_to_git_checkout(root: Path, assume_yes: bool) -> bool:
     else:
         _git(root, "remote", "add", "origin", _REPO_URL)
     return True
+
+
+def _remove_git_folder(root: Path) -> None:
+    """Remove the ``.git`` folder this run created. git's files are read-only, which Windows
+    refuses to delete."""
+    def writable(func, path, _):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    folder = root / ".git"
+    if not folder.exists():
+        return
+    try:
+        shutil.rmtree(folder, **{"onexc" if sys.version_info >= (3, 12) else "onerror": writable})
+    except OSError as e:
+        UI.warning(f"{folder} could not be removed: {e}. Delete this folder, it is not needed.")
 
 
 def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
@@ -540,21 +710,20 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
 
     if dry_run:
         UI.event("Update", "Dry run - nothing will be changed. Planned steps:")
-        checkout_steps = (
-            ["convert to a git checkout (git init + remote origin -> the official repo)",
-             "git fetch origin --tags",
-             f"git reset --hard {target}"]
-            if non_git else
-            ["git fetch origin --tags", f"git checkout {target}"]
-        )
+        convert_steps = (
+            ["convert to a git checkout (git init + remote origin -> the official repo)"]
+            if non_git else [])
         # A dirty tree aborts a real run before the restore, so it is no step of that plan.
         restore_steps = ([f"restore updater-managed files: {', '.join(churn_paths)}"]
                          if churn_paths and not tree_dirty else [])
         for s in [
+            *convert_steps,
+            f"git fetch origin refs/tags/{target}",
+            "download and check the packages (VAF keeps running)",
             *restore_steps,
             "stop the VAF service",
-            *checkout_steps,
-            f"pip install -e .  +  pip install -r {update_check.requirements_file(root).name}",
+            f"git reset --hard {target}" if non_git else f"git checkout {target}",
+            f"install the packages ({update_check.requirements_lock(root).name}, already downloaded)",
             ("npm ci in web/ (always: no previous commit to compare the lockfile with)"
              if non_git else "npm ci in web/ (only if frontend deps changed)"),
             "npm ci in vaf/whatsapp_node (only if the bridge's packages differ from its lockfile)",
@@ -578,16 +747,17 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         UI.error("Your VAF checkout has local changes to tracked files:")
         for line in dirty.splitlines()[:20]:
             UI.print(f"  {line}")
-        UI.print("Commit or `git stash` them, then re-run `vaf update`.")
+        UI.print("Commit or `git stash` them, then run `vaf update` again with the same options.")
         update_check.write_update_result(
             "failed", __version__, target_version,
             error="The VAF checkout has local changes to tracked files; commit or stash them, "
-                  "then run `vaf update` again.")
+                  "then run `vaf update` again with the same options.")
         raise typer.Exit(1)
 
     _refuse_unsupported_python(root, target, target_version, dry_run=False,
                                git_checkout=not non_git, churn_paths=churn_paths)
 
+    had_git = os.path.lexists(root / ".git")
     if non_git:
         # The conversion prompt (with its own explanation) stands in for the normal confirm.
         if not _convert_to_git_checkout(root, assume_yes):
@@ -598,12 +768,65 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             UI.event("Update", "Cancelled.")
             raise typer.Exit(0)
 
-    # Confirmed and past the tree check: the first write of the run. Still
-    # before the fetch and the checkout, which the churn would otherwise block.
-    if churn_paths:
-        UI.info("Restoring updater-managed files (npm lockfile churn)...")
-        _restore_self_churn(root, churn_paths)
+    # From here no result means "still running"; every exit below writes exactly one.
+    update_check.clear_update_result()
 
+    downloads = None
+    try:
+        try:
+            downloads = _new_download_folder()
+            UI.info(f"Fetching {target}...")
+            tag_object, commit = _fetch_target(root, target, shallow=non_git)
+            files = _write_package_files(root, commit, downloads / "target")
+            UI.info("Downloading and checking the packages. VAF keeps running...")
+            _install_python_deps(root, files, downloads, check=True)
+            if not non_git:
+                churn_paths = _still_the_same_checkout(root, cur_sha)
+        except BaseException as e:      # Ctrl+C too: the folder goes back to what it was
+            if not had_git:
+                _remove_git_folder(root)
+            if isinstance(e, _NoLockError):
+                _refuse_with_commands(
+                    root, target, target_version,
+                    f"VAF {target_version} has no list of exact package versions, so its packages "
+                    "cannot be checked.",
+                    "The installer of that version installs its packages; the last command starts "
+                    "VAF again.",
+                    dry_run=False, git_checkout=not non_git, churn_paths=churn_paths)
+            if not isinstance(e, Exception):
+                raise
+            UI.error(f"Update failed: {e}")
+            UI.print(_UNCHANGED)
+            update_check.write_update_result("failed", __version__, target_version, error=str(e),
+                                             error_code=getattr(e, "code", None))
+            raise typer.Exit(1)
+        _switch_version(root, target, target_version, notes_url, tag_object=tag_object,
+                        files=files, downloads=downloads, non_git=non_git, cur_sha=cur_sha,
+                        cur_branch=cur_branch, churn_paths=churn_paths)
+    finally:
+        if downloads is not None:
+            shutil.rmtree(downloads, ignore_errors=True)
+
+
+def _still_the_same_checkout(root: Path, cur_sha: str) -> "list[str]":
+    """The updater's own changes in the checkout now. Raises _UpdateError when somebody else
+    changed it while the packages were loaded: that can take long, and the way back leads to
+    ``cur_sha``."""
+    _, sha, _ = _git(root, "rev-parse", "HEAD")
+    code, dirty, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
+    real, churn_paths = _split_self_churn(dirty)
+    if code != 0 or sha != cur_sha or real:
+        raise _UpdateError("The files of the VAF folder were changed while the packages were "
+                           "downloaded. Run `vaf update` again with the same options.")
+    return churn_paths
+
+
+def _switch_version(root: Path, target: str, target_version: str, notes_url: str, *,
+                    tag_object: str, files: Path, downloads: Path, non_git: bool, cur_sha: str,
+                    cur_branch: str, churn_paths: "list[str]") -> None:
+    """Stop VAF, put the fetched version and its checked packages in place and start it."""
+    # The breadcrumb says that VAF is being changed. While it exists the web server keeps the
+    # update lane taken, so it must not be there before the check above has passed.
     update_check.write_breadcrumb({
         "recorded_head": cur_sha,
         "branch": cur_branch,
@@ -611,28 +834,21 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         "target_tag": target,
         "started_at": datetime.now(timezone.utc).isoformat(),
     })
-    # From here the run is live: no result means "still running" (the breadcrumb
-    # says so); every exit below writes exactly one.
-    update_check.clear_update_result()
-
     previous = None
     try:
         UI.info("Stopping VAF service...")
         previous = _stop_service()
 
-        UI.info(f"Fetching and checking out {target}...")
-        # --force on tags: if a release tag was ever recreated on the remote
-        # (history rewrite), a plain --tags fetch refuses to move the local
-        # tag and the WHOLE update aborts mid-apply with a rollback (live
-        # incident: tags a0-a7 differed on an old Mac install). Published
-        # tags should be immutable, but the updater must survive it.
-        if non_git:
-            # Shallow-fetch only the target tag - a full history fetch of a fresh repo would be slow.
-            code, _, err = _git(root, "fetch", "--depth", "1", "--force", "origin", "tag", target)
-        else:
-            code, _, err = _git(root, "fetch", "origin", "--tags", "--force")
+        if churn_paths:
+            UI.info("Restoring updater-managed files (npm lockfile churn)...")
+            _restore_self_churn(root, churn_paths)
+
+        UI.info(f"Checking out {target}...")
+        # The local tag becomes what was fetched and checked, also where a release tag was
+        # created again on the remote and the checkout still had the old one.
+        code, _, err = _git(root, "update-ref", f"refs/tags/{target}", tag_object)
         if code != 0:
-            raise _UpdateError(f"git fetch failed: {err}")
+            raise _UpdateError(f"git could not set the tag {target}: {err}")
         if non_git:
             # Adopt the existing files as a checkout of the target tag. reset --hard only rewrites
             # TRACKED files; gitignored build artifacts (venv, web/.next, node_modules) and ~/.vaf
@@ -646,11 +862,13 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
                 if "untracked working tree files would be overwritten" in (err or "").lower():
                     raise _UpdateError(
                         f"checkout of {target} was blocked by local files that the new version now tracks:\n"
-                        f"{err}\nMove or remove the listed file(s), then re-run `vaf update`."
+                        f"{err}\nMove or remove the listed file(s), then run `vaf update` "
+                        "again with the same options."
                     )
                 raise _UpdateError(f"git checkout {target} failed: {err}")
 
-        _install_python_deps(root)
+        UI.info("Installing the packages...")
+        _install_python_deps(root, files, downloads)
         # Without a previous commit there is nothing to diff the lockfile
         # against: a converted ZIP install keeps the node_modules its ZIP came
         # with, and "reinstall only when node_modules is missing" left those
@@ -671,21 +889,31 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             UI.print(f"Release notes: {notes_url}")
     except Exception as e:
         UI.error(f"Update failed: {e}")
+        reason = getattr(e, "code", None)
         if non_git:
             # There is no prior commit to roll back to (this install was just being converted from a
             # non-git ZIP). The folder is now a git checkout, so simply re-running `vaf update` will
             # retry cleanly.
             UI.error("The install was being converted to a git checkout when this failed; it is now a "
-                     "git checkout, so re-run `vaf update` to retry.")
+                     "git checkout, so run `vaf update` again with the same options.")
             update_check.clear_breadcrumb()
-            update_check.write_update_result("failed", __version__, target_version, error=str(e))
-        elif _rollback(root, cur_sha or cur_branch or "HEAD", previous):
-            update_check.clear_breadcrumb()
-            update_check.write_update_result("rolled_back", __version__, target_version, error=str(e))
-        else:
+            update_check.write_update_result("failed", __version__, target_version, error=str(e),
+                                             error_code=reason)
+            raise typer.Exit(1)
+        left = _rollback(root, cur_sha or cur_branch or "HEAD", downloads, previous)
+        if left is None:
             UI.error("Automatic rollback did not complete - the update breadcrumb is kept. "
                      "Resolve the issue, then run `vaf update --recover`.")
-            update_check.write_update_result("recover_needed", __version__, target_version, error=str(e))
+            update_check.write_update_result("recover_needed", __version__, target_version,
+                                             error=str(e), error_code=reason)
+        else:
+            update_check.clear_breadcrumb()
+            # An interface shows its own sentence for a code and the text without one. What the
+            # person has to type stands in the text only.
+            update_check.write_update_result(
+                "rolled_back", __version__, target_version,
+                error=f"{str(e)[:300]}\n{left}" if left else str(e),
+                error_code=None if left else reason)
         raise typer.Exit(1)
 
 
@@ -712,7 +940,12 @@ def _recover() -> None:
     target_tag = str(data.get("target_tag") or "")
     target_version = target_tag[1:] if target_tag.startswith("v") else target_tag
     UI.info(f"Recovering an interrupted update - restoring {str(anchor)[:12]}...")
-    if not _rollback(root, anchor, instance.find_running()):
+    downloads = _new_download_folder()
+    try:
+        left = _rollback(root, anchor, downloads, instance.find_running())
+    finally:
+        shutil.rmtree(downloads, ignore_errors=True)
+    if left is None:
         # Keep the breadcrumb so `--recover` can be retried after the user resolves the conflict.
         UI.error("Recovery did not complete; the update breadcrumb is kept. "
                  "Resolve the issue and re-run `vaf update --recover`.")
@@ -721,7 +954,9 @@ def _recover() -> None:
         raise typer.Exit(1)
     update_check.clear_breadcrumb()
     # The interrupted update's final outcome: it ended rolled back (via recover).
-    update_check.write_update_result("rolled_back", from_version, target_version)
+    update_check.write_update_result("rolled_back", from_version, target_version, error=left or None)
+    if left:
+        raise typer.Exit(1)
     UI.success("Recovered to the previous version.")
 
 

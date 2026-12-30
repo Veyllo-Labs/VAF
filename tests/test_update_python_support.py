@@ -8,7 +8,6 @@ pyproject.toml says `requires-python = ">=3.10,<3.14"`, failed in pip, rolled ba
 said what to do. The runs below go through the real git, against a remote in a folder.
 """
 import json
-import subprocess
 import sys
 import types
 from collections import namedtuple
@@ -16,6 +15,10 @@ from pathlib import Path
 
 import pytest
 import typer
+from _update_checkout import checkout  # noqa: F401  (a fixture)
+from _update_checkout import pyproject as _pyproject
+from _update_checkout import run_git as _run_git
+from _update_checkout import snapshot as _snapshot
 
 import vaf.cli.cmd.update as upd
 import vaf.core.update_check as uc
@@ -25,10 +28,6 @@ from vaf.harness import display_platform
 _next_start_has_a_window = service.next_start_has_a_window
 ROOT = Path(__file__).resolve().parents[1]
 _Version = namedtuple("version_info", "major minor micro releaselevel serial")
-
-
-def _pyproject(needed):
-    return f'[project]\nname = "vaf"\nrequires-python = "{needed}"\n'
 
 
 def _python(monkeypatch, *numbers, level="final"):
@@ -177,68 +176,14 @@ def test_a_git_that_is_not_on_path_is_named_in_full(monkeypatch, git, typed):
 
 # ── the whole run ─────────────────────────────────────────────────────────────
 
-def _run_git(folder, *args):
-    done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                          cwd=folder, capture_output=True, text=True)
-    assert done.returncode == 0, (args, done.stderr)
-    return done.stdout.strip()
-
-
-def _snapshot(root):
-    """Everything an untouched installation keeps: files, refs, HEAD and the tree's state."""
-    files = {p.relative_to(root).as_posix(): p.read_bytes()
-             for p in root.rglob("*") if p.is_file() and ".git" not in p.parts}
-    return (files, _run_git(root, "for-each-ref"), _run_git(root, "rev-parse", "HEAD"),
-            _run_git(root, "status", "--porcelain"))
-
-
 @pytest.fixture
-def installation(tmp_path, monkeypatch):
-    """A git checkout of 1.0.0 whose remote has v9.9.9, a tag the checkout does not know."""
-    remote, root = tmp_path / "remote", tmp_path / "installation"
-    (remote / "web").mkdir(parents=True)
-    (remote / "vaf").mkdir()
-    _run_git(remote, "init", "-q", "-b", "main")
-    (remote / "requirements.txt").write_bytes(b"")
-    (remote / "web" / "package-lock.json").write_bytes(b"{}\n")
-    (remote / "vaf" / "version.py").write_bytes(b'__version__ = "1.0.0"\n')
-    (remote / "pyproject.toml").write_bytes(_pyproject(">=3.10").encode())
-    _run_git(remote, "add", ".")
-    _run_git(remote, "commit", "-q", "-m", "1.0.0")
-    _run_git(tmp_path, "clone", "-q", "-c", "core.autocrlf=false", str(remote), str(root))
-
-    events = []
-    monkeypatch.setattr(upd, "_repo_root", lambda: root)
-    monkeypatch.setattr(upd, "_stop_service", lambda: events.append("stop"))
-    monkeypatch.setattr(upd, "_start_service", lambda previous=None: events.append("start"))
-    monkeypatch.setattr(upd, "_install_python_deps", lambda r: events.append("pip"))
-    for step in ("_install_web_deps", "_install_bridge_deps", "_invalidate_web_build",
-                 "_run_migrations", "_verify"):
-        monkeypatch.setattr(upd, step, lambda *a, **k: None)
-    monkeypatch.setattr(uc, "last_update_breadcrumb_path", lambda: tmp_path / "last_update.json")
-    monkeypatch.setattr(uc, "update_result_path", lambda: tmp_path / "update_result.json")
-    monkeypatch.setattr(uc, "_server_mode", lambda: False)
-    monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
-        "tag": "v9.9.9", "version": "9.9.9", "html_url": "", "body": "", "prerelease": False
-    }, None))
-    said = []
-    for name in ("print", "error", "warning", "info"):
-        monkeypatch.setattr(upd.UI, name, lambda m="", *a, **k: said.append(str(m)))
-    monkeypatch.setattr(upd.UI, "console", types.SimpleNamespace(
-        print=lambda m="", **k: said.append(str(m))))
-    monkeypatch.setattr(upd.UI, "event", lambda title, m="", *a, **k: said.append(str(m)))
-    monkeypatch.setattr(upd.UI, "prompt", lambda *a, **k: pytest.fail("asked before the check"))
-
-    def release(pyproject):
-        (remote / "pyproject.toml").write_bytes(pyproject.encode())
-        _run_git(remote, "commit", "-q", "-a", "--allow-empty", "-m", "9.9.9")
-        _run_git(remote, "tag", "-f", "v9.9.9")
-        # GitHub shows the same file the remote holds.
-        monkeypatch.setattr(uc, "released_pyproject", lambda tag: pyproject)
-
-    return types.SimpleNamespace(root=root, remote=remote, events=events, said=said,
-                                 release=release, result=tmp_path / "update_result.json",
-                                 breadcrumb=tmp_path / "last_update.json")
+def installation(checkout, monkeypatch):  # noqa: F811
+    """A checkout of 1.0.0 whose remote has v9.9.9, a tag the checkout does not know. ``release``
+    takes the text of its pyproject.toml."""
+    release = checkout.release
+    monkeypatch.setattr(checkout, "release",
+                        lambda text: release(**{"pyproject.toml": text}), raising=False)
+    return checkout
 
 
 def _apply(expected_exit, **kw):
@@ -327,20 +272,22 @@ def test_a_supported_python_or_an_unreadable_range_updates_as_before(installatio
     installation.release(pyproject)
     _python(monkeypatch, 3, 14, 0)
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
-    assert installation.events == ["stop", "pip", "start"]
+    assert installation.events == ["check", "stop", "install", "start"]
     assert _run_git(installation.root, "rev-parse", "HEAD") == \
         _run_git(installation.remote, "rev-parse", "v9.9.9")
     assert json.loads(installation.result.read_text())["outcome"] == "succeeded"
 
 
-def test_a_remote_that_does_not_answer_ends_as_before(installation, monkeypatch):
-    """The look at the target is no new way to fail: the update's own fetch says what is wrong."""
+def test_a_remote_that_does_not_answer_ends_the_update(installation, monkeypatch):
+    """The look at the target is no new way to fail: the update's own fetch says what is wrong,
+    and VAF was not stopped. MUTATION: leave the code out - red."""
     installation.release(_pyproject(">=3.10,<3.14"))
     _python(monkeypatch, 3, 14, 0)
     _run_git(installation.root, "remote", "set-url", "origin", str(installation.root / "none"))
     _apply(1)
     result = json.loads(installation.result.read_text())
-    assert result["outcome"] == "rolled_back" and "git fetch failed" in result["error"]
+    assert result["outcome"] == "failed" and "git fetch failed" in result["error"]
+    assert result["error_code"] == "package_download" and installation.events == []
 
 
 def test_a_dry_run_warns_and_shows_the_way(installation, monkeypatch):
@@ -381,8 +328,9 @@ def test_a_zip_install_is_refused_before_it_becomes_a_checkout(installation, mon
         < said.index("one after the other") < said.index("git reset --hard v9.9.9")
 
 
-def test_the_updater_installs_with_the_python_that_was_checked():
-    """The check looks at the running interpreter, so pip has to be that one's."""
-    assert "[sys.executable, \"-m\", \"pip\", \"install\"" in \
-        Path(upd.__file__).read_bytes().decode("utf-8")
+def test_the_updater_installs_with_the_python_that_was_checked(installation, monkeypatch):
+    """The check looks at the running interpreter, so the packages have to be that one's."""
+    installation.release(_pyproject(">=3.10"))
+    upd._apply(dry_run=False, assume_yes=True, target_tag=None)
+    assert [step.python for step in installation.steps] == [sys.executable] * 2
     assert uc.sys is sys

@@ -35,11 +35,11 @@ person at that terminal can start it again.
 Because the spawned updater outlives the server that started it, every run also
 records how it ENDED in `~/.vaf/update_result.json` (outcome `succeeded`,
 `rolled_back`, `recover_needed`, or `failed` for aborts that changed nothing,
-plus versions, a finish timestamp and a one-line error). A rollback restarts
+plus versions, a finish timestamp, the reason as text and, for a download that failed, as a code). A rollback restarts
 the OLD version and clears the in-progress breadcrumb, which from the outside
 is indistinguishable from "nothing ever happened" - the result file is what
 lets the Web UI (via `last_result` on `GET /api/system/update`) report the
-failure instead of waiting forever. The file is cleared when a run goes live
+failure instead of waiting forever. The file is cleared when a run begins
 and written exactly once at its exit; readers must stay tolerant, since the new
 version reads a result the old version wrote (and vice versa).
 
@@ -99,11 +99,46 @@ update. The check belongs to the version that is installed when the update start
 0.1.0a38 and older do not have it (see the
 [installation guide](INSTALLATION_GUIDE.md#everyday-commands)).
 
+### The packages are checked before VAF stops
+
+An update installs exactly the package versions of the target release. The order of a run:
+
+1. Fetch the tag into `FETCH_HEAD`. No branch, tag or file of the checkout changes.
+2. Write the release's `requirements.lock`, `requirements-headless.lock`,
+   `.github/requirements/pip.lock` and `scripts/install_lock.py` into a temporary folder in the
+   venv, and run that script with `--check`: it downloads every package that is not installed yet
+   and compares its checksum. VAF goes on running, which on a slow connection can take long.
+3. Look whether the checkout is still the one the run began with, write the breadcrumb and stop VAF.
+4. Set the local tag to what was fetched, check it out, and install the packages from the same
+   folder and its download cache, so nothing is loaded twice. The folder is removed at the end,
+   also after a failure; one that a killed run left behind goes a day later.
+5. Web packages (`npm ci`), migrations, start and version check.
+
+A failure in the first two steps ends the run with the outcome `failed`: VAF was never stopped
+and nothing changed. A downloaded archive that was becoming a git checkout loses the `.git` folder
+of that run again. A failure after the stop goes back to the old commit and installs that commit's
+lock; when that is not possible (no connection), VAF starts again all the same and the message and
+the result name the commands that finish it. The same holds for `vaf update --recover`.
+
+The result carries an `error_code` for an interface that says the reason in the person's own
+language, or `null`: `package_checksum` (a file did not match), `package_unavailable` (no file of
+a package for this system and Python) or `package_download` (nothing could be loaded). They are
+the exit codes 3, 4 and 5 of `install_lock.py`; npm's `EINTEGRITY` is a `package_checksum` too,
+while any other failure of npm stays a warning.
+
+The version that is installed runs the script of the version it goes to. So the options `--set`,
+`--root`, `--project`, `--cache-dir` and `--check`, the exit codes and the last line of
+`scripts/install_lock.py` keep their meaning, and `requirements.lock` and the script keep their
+place. A release from before the script (0.1.0a39 and older) is installed with the script of the
+running version and its own `requirements.lock`; without a lock for servers, a server gets the full
+one. `requirements.txt` and `requirements-headless.txt` keep their place too and stay installable:
+earlier versions read them.
+
 ### Recovering or pinning a version
 
 - **Resume an interrupted update.** Each update writes a breadcrumb before it
   mutates anything; if it is interrupted (power loss, killed mid-checkout),
-  `vaf update --recover` restores the previous version. If the recovery checkout
+  `vaf update --recover` restores the previous version and its packages. If the recovery checkout
   is itself blocked (e.g. by colliding local files), it stops and keeps the
   breadcrumb so you can resolve the conflict and re-run it - it never reports
   success while the tree is in a mixed state.

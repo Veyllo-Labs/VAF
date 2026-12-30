@@ -160,7 +160,7 @@ Then launch the desktop app (system tray + web UI at `http://localhost:8001`) wi
 VAF updates in place to the latest published release:
 
 ```bash
-vaf update           # Stop, fetch the latest release, reinstall, migrate, restart
+vaf update           # Fetch the latest release, check its packages, stop, install, migrate, restart
 vaf update check     # Check whether a newer version is available
 ```
 

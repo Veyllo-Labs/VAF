@@ -127,11 +127,9 @@ Named boundaries:
   part of ``uvicorn[standard]``); uvicorn's ``wsproto`` implementation is not supported.
   Without ``websockets`` a door's listener does not start (measured: ``config.load()`` raises
   on uvicorn 0.54).
-- An environment below the floor (a checkout updated without ``pip install -r
-  requirements.txt``) serves a sans-I/O protocol that never makes a sender wait, and nothing
+- An environment below the floor (a checkout updated by hand, without its packages) serves a sans-I/O protocol that never makes a sender wait, and nothing
   at start detects it; its sign is the pin test and the sender-wait test going red. Both
-  installers install the locked versions (``scripts/install_lock.py``), ``vaf update`` installs
-  ``requirements.txt`` (on a server ``requirements-headless.txt``, with the same floors).
+  installers and ``vaf update`` install the locked versions (``scripts/install_lock.py``).
 
 The limits are constants, not settings: they are the floor of the door, not a preference,
 and a config key's name is a security decision of its own.

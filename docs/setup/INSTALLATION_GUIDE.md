@@ -329,13 +329,15 @@ On Linux and macOS, `vaf` is added to your shell - open a new terminal if it isn
 > **What exactly is installed?** The Python packages and the web interface's packages in exactly
 > the versions this VAF version was tested with, and every download is compared with a checksum
 > that comes with VAF. A package in another version is moved to that one, packages you added
-> yourself stay. The step can be run alone, too:
+> yourself stay. `vaf update` downloads and checks the packages of the new version while VAF keeps
+> running; if one cannot be loaded or does not match, VAF is not stopped and nothing is changed.
+> The step can be run alone, too:
 > `venv/bin/python -I scripts/install_lock.py` (Windows:
 > `.\venv\Scripts\python.exe -I scripts\install_lock.py`, server: add `--set headless`).
 >
 > - **"A package did not match the checksum recorded for this VAF version"** - the file that
 >   arrived is not the one VAF was tested with, so it was not installed. Often a proxy, a
->   package mirror or a virus scanner changed the download. Run the installer again later or on
+>   package mirror or a virus scanner changed the download. Run the installer or the update again later or on
 >   another network. If it stays, please
 >   [report it](https://github.com/Veyllo-Labs/VAF/issues).
 > - **"... was not found in the version VAF needs"** - no file of this package was offered for

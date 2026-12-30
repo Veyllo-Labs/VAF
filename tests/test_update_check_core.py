@@ -282,28 +282,34 @@ def test_server_mode_without_systemd_run_says_so_before_the_button_is_pressed(tm
     assert "terminal" in reason
 
 
-# ── which requirements file this installation installs ───────────────────────
+# ── which packages this installation installs ────────────────────────────────
 
-def test_a_server_installs_the_headless_requirements(tmp_path, monkeypatch):
-    """A server leaves out what only a desktop session uses. MUTATION: ignore
-    _server_mode() - red."""
-    _source_tree(tmp_path)
-    (tmp_path / uc.HEADLESS_REQUIREMENTS).write_text("")
-    monkeypatch.setattr(uc, "_server_mode", lambda: True)
-    assert uc.requirements_file(tmp_path) == tmp_path / "requirements-headless.txt"
-
-
-def test_a_desktop_installs_the_full_list(tmp_path, monkeypatch):
-    _source_tree(tmp_path)
-    (tmp_path / uc.HEADLESS_REQUIREMENTS).write_text("")
-    monkeypatch.setattr(uc, "_server_mode", lambda: False)
-    assert uc.requirements_file(tmp_path) == tmp_path / "requirements.txt"
+@pytest.mark.parametrize("server, locks, lock, name", [
+    (True, ("requirements.lock", "requirements-headless.lock"), "requirements-headless.lock", "headless"),
+    (False, ("requirements.lock", "requirements-headless.lock"), "requirements.lock", "desktop"),
+    (True, ("requirements.lock",), "requirements.lock", "desktop"),     # from before the split
+])
+def test_a_server_leaves_out_what_only_a_desktop_uses(tmp_path, monkeypatch, server, locks, lock, name):
+    """MUTATION: ignore _server_mode(), or drop the exists() check - red."""
+    for file in locks:
+        (tmp_path / file).write_text("")
+    monkeypatch.setattr(uc, "_server_mode", lambda: server)
+    assert uc.requirements_lock(tmp_path) == tmp_path / lock
+    assert uc.package_set(tmp_path) == name
 
 
-def test_a_server_on_a_checkout_from_before_the_split_installs_the_full_list(tmp_path, monkeypatch):
-    """A rollback or a downgrade lands on a tree that has only requirements.txt;
-    naming a file that is not there would fail the install. MUTATION: drop the
-    exists() check - red."""
-    _source_tree(tmp_path)
-    monkeypatch.setattr(uc, "_server_mode", lambda: True)
-    assert uc.requirements_file(tmp_path) == tmp_path / "requirements.txt"
+def test_the_result_carries_a_reason_code_and_reads_without_one(result_file):
+    """MUTATION: drop it from the file or from the answer - red."""
+    uc.write_update_result("failed", "1", "2", error="x", error_code="package_checksum")
+    assert uc.read_update_result()["error_code"] == "package_checksum"
+    uc.write_update_result("failed", "1", "2", error="x")
+    assert uc.read_update_result()["error_code"] is None
+    result_file.write_text(json.dumps({"outcome": "failed", "error": "x"}))     # an older version's
+    assert uc.read_update_result()["error_code"] is None
+
+
+def test_the_reason_codes_are_the_exit_codes_of_the_package_script():
+    """MUTATION: renumber one side - red."""
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "install_lock.py").read_text(encoding="utf-8")
+    assert "OK, FAILED, MISMATCH, NO_FILE, NO_DOWNLOAD = 0, 1, 3, 4, 5" in source
+    assert uc.DOWNLOAD_ERROR_CODES == {3: "package_checksum", 4: "package_unavailable", 5: "package_download"}

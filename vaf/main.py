@@ -5,8 +5,9 @@ import sys
 
 # Before any import from outside VAF: sys.path is put right first, for every way this module
 # is started or imported (vaf/core/python_start.py).
-from vaf.core.python_start import (child_env, drop_relative_pythonpath, leave_start_folder,
-                                   neutral_folder, programs_from_path_only,
+from vaf.core.python_start import (POWERSHELL_NOTE, child_env, command_to_type,
+                                   drop_relative_pythonpath, leave_start_folder, neutral_folder,
+                                   programs_from_path_only,
                                    start_library_helper, vaf_command)
 if __name__ == "__main__":
     leave_start_folder()
@@ -17,7 +18,6 @@ else:
 import subprocess
 import importlib.util
 import os
-import shlex
 
 # CRITICAL: Patch stdout/stderr/stdin for pythonw (no console) - must be before any print/input
 if sys.stdout is None:
@@ -50,21 +50,12 @@ def _install_command(base_dir: str, package_set: str) -> list:
             "--set", package_set, "--no-project"]
 
 
-def _by_hand(command: list) -> str:
-    """``command`` as a person types it. PowerShell takes a line that starts with a quoted path
-    for a text and prints it; its call operator makes it a command (cmd.exe has none)."""
-    if os.name != "nt":
-        return shlex.join(command)
-    line = subprocess.list2cmdline(command)
-    return f"& {line}" if line.startswith('"') else line
-
-
 def _print_by_hand(label: str, command: list) -> None:
     """The command stands alone on its line, so that a copied line runs."""
-    line = _by_hand(command)
+    line = command_to_type(command)
     print(f"{label}\n    {line}")
     if line.startswith("& "):
-        print("    (This is for PowerShell. In cmd.exe, leave out the & at the start.)")
+        print(f"    {POWERSHELL_NOTE}")
 
 
 def bootstrap():
@@ -158,9 +149,8 @@ def bootstrap():
     package_set = "desktop"
     try:
         from pathlib import Path
-        from vaf.core.update_check import HEADLESS_REQUIREMENTS, requirements_file
-        if requirements_file(Path(base_dir)).name == HEADLESS_REQUIREMENTS:
-            package_set = "headless"
+        from vaf.core.update_check import package_set as set_of
+        package_set = set_of(Path(base_dir))
     except Exception:
         pass
     install_cmd = _install_command(base_dir, package_set)

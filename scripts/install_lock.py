@@ -5,9 +5,13 @@
 
     venv/bin/python -I scripts/install_lock.py [--set desktop|headless] [--root DIR] [--check]
                                                [--cache-dir DIR] [--force] [--no-project]
+                                               [--project DIR]
 
-install.sh, install.ps1, the dependency prompt of vaf/main.py, every CI lane that installs the lock
-and scripts/ci_check.sh run this file, so the steps live in one place. Standard library only: it
+install.sh, install.ps1, the dependency prompt of vaf/main.py, `vaf update`, every CI lane that
+installs the lock and scripts/ci_check.sh run this file, so the steps live in one place.
+`vaf update` runs the file of the version it goes to, from a folder of its own: an installed
+version calls it with --set, --root, --project, --cache-dir and --check and reads the exit codes
+and the last line, so those keep their meaning in every later version. Standard library only: it
 runs before anything is installed. It stays in scripts/: started as a file in vaf/core, the
 platform.py there would hide the standard library's. Its own output is ASCII, for a Windows
 console on a legacy code page.
@@ -27,7 +31,8 @@ The steps, in order:
      without isolation and download nothing unlocked. An sdist that needs another build backend
      then fails here, which is the point.
   3. The lock, every file by hash.
-  4. VAF itself, editable, with --no-deps: nothing outside the lock is resolved.
+  4. VAF itself, editable, with --no-deps: nothing outside the lock is resolved. ``--project``
+     names its folder where the locks lie in another one (--root).
 Any step that fails ends the run. There is no option to go on without the hashes. A setting of
 pip's own can send the packages elsewhere, or keep pip from installing any, while pip reports
 success (dry-run, target, prefix, root, python; from PIP_ variables or a pip.conf), so step 3 is
@@ -315,7 +320,7 @@ def install(options: argparse.Namespace, scratch: Path) -> int:
     if not options.check and not options.no_project:
         say("Installing VAF...")
         out = run_pip(["install", "--disable-pip-version-check", "--no-input", "--no-deps",
-                       "--no-build-isolation", "-e", str(root)], pip)
+                       "--no-build-isolation", "-e", str((options.project or root).resolve())], pip)
         if out.status != OK:
             return _finish(out)
     if conflicts:
@@ -344,6 +349,7 @@ def main(argv=None) -> int:
     parser.add_argument("--cache-dir", type=Path, help="keep the downloads in this folder")
     parser.add_argument("--force", action="store_true", help="reinstall every package")
     parser.add_argument("--no-project", action="store_true", help="leave VAF itself out")
+    parser.add_argument("--project", type=Path, help="the VAF folder that is installed (default: --root)")
     options = parser.parse_args(argv)
     try:
         with tempfile.TemporaryDirectory(prefix="vaf-install-") as scratch:

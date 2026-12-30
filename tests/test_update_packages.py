@@ -1,0 +1,561 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""`vaf update` downloads and checks the packages of the new version while VAF runs, installs
+exactly those, and puts the packages of the old version back when something fails afterwards.
+
+The runs go through the real git, against a remote in a folder (tests/_update_checkout.py). Most
+write the package step down instead of running it; the last ones run the real
+scripts/install_lock.py and the real pip in a throwaway venv, against an index on this machine."""
+import http.server
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import types
+from pathlib import Path
+
+import pytest
+import typer
+from _update_checkout import LOCKS, TOOLS, checkout, files_of, run_git, snapshot  # noqa: F401
+from test_install_lock import World
+
+import vaf.cli.cmd.update as upd
+import vaf.core.update_check as uc
+from vaf.core import node_runtime
+
+ROOT = Path(__file__).resolve().parents[1]
+SENTENCES = {3: "A package did not match the checksum.", 4: "x was not found.", 5: "Not downloaded."}
+
+
+def _apply(exit_code=None, **kw):
+    args = {"dry_run": False, "assume_yes": True, "target_tag": None, **kw}
+    if exit_code is None:
+        upd._apply(**args)
+        return
+    with pytest.raises(typer.Exit) as ended:
+        upd._apply(**args)
+    assert ended.value.exit_code == exit_code
+
+
+# ── the check, while VAF runs ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("code, reason", [
+    (3, "package_checksum"), (4, "package_unavailable"), (5, "package_download"), (1, None)])
+def test_a_failed_check_changes_nothing(checkout, code, reason):  # noqa: F811
+    """VAF is not stopped, no file (the updater's own changes included), tag, commit or breadcrumb
+    changes, the downloads are gone, and the result names the reason. MUTATION: check after the
+    stop; restore the churn or write the breadcrumb before the check; drop the code - red."""
+    checkout.release()
+    (checkout.root / "web" / "package-lock.json").write_bytes(b'{"churn": 1}\n')
+    before = snapshot(checkout.root)
+    checkout.answers = [(code, ["pip says a", "pip says b", SENTENCES.get(code, "The lines above say why.")])]
+    _apply(1)
+    assert checkout.events == ["check"] and checkout.steps[0].breadcrumb is False
+    assert snapshot(checkout.root) == before
+    assert not checkout.breadcrumb.exists() and checkout.left_downloads == []
+    result = checkout.outcome
+    assert (result["outcome"], result["error_code"]) == ("failed", reason)
+    # The sentence alone, or with the lines it points to.
+    assert result["error"] == (SENTENCES.get(code) or "pip says a\npip says b\nThe lines above say why.")
+    assert "Nothing was changed and VAF was not stopped." in checkout.said
+
+
+def test_a_failed_check_frees_the_update_lane_of_the_web_server(checkout, monkeypatch):  # noqa: F811
+    """The dialog can start the next update without a restart of VAF: the outcome is this run's
+    and no breadcrumb says that an update is at work. The updater runs here in the place of the
+    process the route starts. MUTATION: write the breadcrumb before the check - red."""
+    from vaf.api import system_routes as routes
+    from vaf.core import container_jobs
+    monkeypatch.setattr(routes, "describe_update_ability", lambda: (True, ""))
+    monkeypatch.setattr(routes, "_restart_blocker", lambda: None)
+    monkeypatch.setattr(routes, "_start_job", lambda *a, **k: pytest.fail("a job was started"))
+    monkeypatch.setattr(routes, "repair_service_stack", lambda *a, **k: pytest.fail("a repair ran"))
+    monkeypatch.setattr(routes, "_update_started_at", None)
+    runs = []
+
+    def spawn(*a, **k):
+        runs.append(1)
+        _apply(1)
+        return {"pid": 1, "log": "l", "via": "popen", "command": "c"}
+
+    monkeypatch.setattr(routes, "spawn_update_process", spawn)
+    checkout.release()
+    checkout.answers = [(3, [SENTENCES[3]]), (5, [SENTENCES[5]])]
+    try:
+        routes.update_apply({})
+        assert container_jobs.running() == container_jobs.UPDATE
+        state = routes.update_state({})
+        assert state["last_result"]["error_code"] == "package_checksum" and state["last_update"] is None
+        assert container_jobs.running() is None
+        routes.update_apply({})
+        assert len(runs) == 2 and routes.update_state({})["last_result"]["error_code"] == "package_download"
+    finally:
+        container_jobs.release(container_jobs.UPDATE)
+
+
+def test_an_unexpected_error_in_the_check_is_a_result_too(checkout, monkeypatch):  # noqa: F811
+    """A full disk, for example. MUTATION: catch _UpdateError only - red."""
+    checkout.release()
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(upd.tempfile, "mkdtemp", full)
+    _apply(1)
+    assert checkout.events == [] and checkout.outcome["outcome"] == "failed"
+    assert "No space left" in checkout.outcome["error"] and checkout.outcome["error_code"] is None
+
+
+def test_a_checkout_changed_during_the_download_is_left_alone(checkout, monkeypatch):  # noqa: F811
+    """Loading takes long: meanwhile a person edits a file, or a second update finishes. What the
+    updater's own tools changed does not count. MUTATION: drop the look before the stop - red."""
+    checkout.release()
+
+    def meanwhile(change):
+        def step(argv, cwd, env):
+            if argv[-1] == "--check":
+                change()
+            return checkout.package_step(argv, cwd, env)
+        monkeypatch.setattr(upd, "_run_shown", step)
+
+    edited = checkout.root / "vaf" / "version.py"
+    meanwhile(lambda: edited.write_bytes(b"edited\n"))
+    _apply(1)
+    assert checkout.events == ["check"] and edited.read_text() == "edited\n"
+    assert "were changed while" in checkout.outcome["error"]
+    run_git(checkout.root, "checkout", "--", ".")
+
+    meanwhile(lambda: run_git(checkout.root, "commit", "-q", "--allow-empty", "-m", "another run"))
+    _apply(1)
+    assert checkout.events == ["check"] * 2 and checkout.outcome["outcome"] == "failed"
+
+    meanwhile(lambda: (checkout.root / "web" / "package-lock.json").write_bytes(b"churn\n"))
+    _apply()
+    assert checkout.outcome["outcome"] == "succeeded"
+    assert run_git(checkout.root, "status", "--porcelain") == ""
+
+
+# ── what is run, and from where ──────────────────────────────────────────────
+
+def test_the_update_installs_what_it_checked(checkout):  # noqa: F811
+    """The new version's own script and locks, from one folder in the venv, with one cache for
+    both runs; pip's temporary files lie there too. The files are the tag's, not the checkout's.
+    MUTATION: read them from the working tree; another cache for the installation; drop the
+    `finally` that removes the folder - red."""
+    checkout.release()
+    _apply()
+    assert checkout.events == ["check", "stop", "install", "start"]
+    check, install = checkout.steps
+    for step in (check, install):
+        assert step.lock == "# requirements.lock of 9.9.9" and step.set == "desktop"
+        assert step.script == "# scripts/install_lock.py of 9.9.9"
+        assert step.pip_lock == "# .github/requirements/pip.lock of 9.9.9"
+        assert Path(step.cache).parents[1] == checkout.venv
+        assert {step.env[name] for name in ("TMPDIR", "TEMP", "TMP")} == {step.env_tmp}
+        assert Path(step.env_tmp).parents[1] == checkout.venv
+        assert step.env["VAF_SKIP_POSTINSTALL"] == "1" and step.env["PATH"] == os.environ["PATH"]
+    assert (check.cache, check.folder) == (install.cache, install.folder)
+    assert check.project is None and install.project == str(checkout.root)
+    assert '"1.0.0"' in check.version and '"9.9.9"' in install.version
+    assert (check.breadcrumb, install.breadcrumb) == (False, True)
+    assert checkout.left_downloads == [] and not checkout.breadcrumb.exists()
+    assert run_git(checkout.root, "rev-parse", "HEAD") == run_git(checkout.remote, "rev-parse", "v9.9.9")
+
+
+def test_a_tag_made_again_after_the_last_fetch_is_the_one_that_is_installed(checkout):  # noqa: F811
+    """What was checked is what is checked out, also where the checkout still has the old tag.
+    MUTATION: leave the local tag as it is - red."""
+    checkout.release()
+    run_git(checkout.root, "fetch", "-q", "--tags")
+    checkout.release(**{"requirements.lock": "# made again\n"})
+    _apply()
+    assert checkout.steps[0].lock == "# made again"
+    assert (checkout.root / "requirements.lock").read_text() == "# made again\n"
+
+
+@pytest.mark.parametrize("server", [True, False])
+def test_an_older_version_is_installed_with_the_script_of_this_one(checkout, monkeypatch, server):  # noqa: F811
+    """0.1.0a39 and older have no install_lock.py and no lock for servers, 0.1.0a36 and older no
+    lock of pip: this version's script and pip, the full lock of the older version. The checkout
+    is clean afterwards. MUTATION: read the script only from the tag; name the headless set for
+    every server - red."""
+    monkeypatch.setattr(uc, "_server_mode", lambda: server)
+    checkout.release(version="0.1.0a36", without=(LOCKS[1], *TOOLS))
+    _apply(target_tag="v0.1.0a36")
+    assert checkout.events == ["check", "stop", "install", "start"]
+    for step in checkout.steps:
+        assert (step.set, step.lock) == ("desktop", "# requirements.lock of 0.1.0a36")
+        for name, text in zip(TOOLS, (step.pip_lock, step.script)):
+            assert text == (ROOT / name).read_text(encoding="utf-8").strip()
+    assert run_git(checkout.root, "status", "--porcelain") == ""
+    assert not (checkout.root / TOOLS[1]).exists()
+
+
+def test_a_server_installs_the_headless_lock(checkout, monkeypatch):  # noqa: F811
+    """MUTATION: ignore server mode in package_set - red."""
+    monkeypatch.setattr(uc, "_server_mode", lambda: True)
+    checkout.release()
+    _apply()
+    assert [(s.set, s.lock) for s in checkout.steps] == [("headless", "# requirements-headless.lock of 9.9.9")] * 2
+
+
+def test_a_version_without_a_lock_is_refused_with_the_way_to_go(checkout, monkeypatch):  # noqa: F811
+    """MUTATION: install it from its ranges, or refuse without the commands - red."""
+    monkeypatch.setattr(upd.service, "next_start_has_a_window", lambda: False)
+    checkout.release(version="0.0.9", without=LOCKS)
+    before = snapshot(checkout.root)
+    _apply(1, target_tag="v0.0.9")
+    assert checkout.events == [] and snapshot(checkout.root) == before
+    assert checkout.outcome["outcome"] == "failed" and not checkout.breadcrumb.exists()
+    commands = uc.replace_python_commands("v0.0.9", window=False)
+    assert "\n".join(commands) in checkout.outcome["error"]
+    assert [m.strip() for m in checkout.said if m.strip() in commands] == commands
+
+
+def test_a_git_that_does_not_end_is_no_missing_lock(checkout, monkeypatch):  # noqa: F811
+    """MUTATION: take every failed read for a file the version does not have - red."""
+    checkout.release()
+    real = upd.run_git
+    monkeypatch.setattr(upd, "run_git", lambda args, **kw: (
+        (-1, "", "timed out") if args[0] == "show" and "headless" in args[1] else real(args, **kw)))
+    _apply(1)
+    assert checkout.events == [] and "timed out" in checkout.outcome["error"]
+
+
+def test_the_downloads_lie_in_the_venv_and_an_old_leftover_goes(tmp_path, monkeypatch):
+    """A killed run cannot clean up. A folder of today may belong to a run that is going on.
+    MUTATION: drop the age, or the removal - red."""
+    monkeypatch.setattr(upd, "sys", types.SimpleNamespace(prefix=str(tmp_path), base_prefix="/usr"))
+    old, today, other = (tmp_path / n for n in ("vaf-update-old", "vaf-update-now", "lib"))
+    for folder in (old, today, other):
+        (folder / "cache").mkdir(parents=True)
+    for folder in (old, other):
+        os.utime(folder, (1, 1))
+    made = upd._new_download_folder()
+    assert made.parent == tmp_path and not old.exists() and today.exists() and other.exists()
+    monkeypatch.setattr(upd, "sys", types.SimpleNamespace(prefix="/usr", base_prefix="/usr"))
+    assert upd._downloads_parent() is None
+
+
+# ── a failure after the stop ─────────────────────────────────────────────────
+
+def test_a_failed_update_brings_back_the_commit_and_its_packages(checkout, monkeypatch):  # noqa: F811
+    """MUTATION: install the new version's lock in the rollback; leave the downloads - red."""
+    checkout.release()
+    before = snapshot(checkout.root)[0], run_git(checkout.root, "rev-parse", "HEAD")
+
+    def not_the_version(target):
+        raise upd._UpdateError("post-update version check failed")
+
+    monkeypatch.setattr(upd, "_verify", not_the_version)
+    _apply(1)
+    assert checkout.events == ["check", "stop", "install", "start", "install", "start"]
+    back = checkout.steps[-1]
+    assert (back.lock, back.script) == ("# requirements.lock of 1.0.0", "# scripts/install_lock.py of 1.0.0")
+    assert back.project == str(checkout.root) and '"1.0.0"' in back.version
+    assert back.cache == checkout.steps[0].cache
+    assert (files_of(checkout.root), run_git(checkout.root, "rev-parse", "HEAD")) == before
+    assert checkout.outcome["outcome"] == "rolled_back" and not checkout.breadcrumb.exists()
+    assert checkout.left_downloads == []
+
+
+def test_a_reason_in_the_installation_reaches_the_result(checkout):  # noqa: F811
+    """The connection ends between the check and the installation."""
+    checkout.release()
+    checkout.answers = [(0, []), (5, [SENTENCES[5]])]
+    _apply(1)
+    assert checkout.events == ["check", "stop", "install", "install", "start"]
+    assert (checkout.outcome["outcome"], checkout.outcome["error_code"]) == ("rolled_back", "package_download")
+
+
+@pytest.mark.parametrize("tray", [True, False])
+def test_packages_that_cannot_be_put_back_name_the_command(checkout, monkeypatch, tray):  # noqa: F811
+    """The old version runs again, and the text holds what to type, whole. No code goes with it:
+    an interface would show its own sentence in place of the commands. MUTATION: keep the code;
+    put the commands after an uncut reason - red."""
+    checkout.release()
+    if tray:
+        monkeypatch.setattr(upd, "_stop_service", lambda: upd.instance.Instance(pid=1, mode="tray"))
+    monkeypatch.setattr(upd.service, "_relaunch_mode", lambda previous: previous.mode if previous else "headless")
+    checkout.answers = [(0, []), (1, ["y" * 900]), (5, ["z" * 900])]
+    _apply(1)
+    assert checkout.events[-1] == "start"
+    result = checkout.outcome
+    assert (result["outcome"], result["error_code"]) == ("rolled_back", None)
+    typed = upd.command_to_type([sys.executable, "-I", str(checkout.root / TOOLS[1]), "--set", "desktop"])
+    commands = "\n".join(uc.commands_around([typed], window=tray))
+    assert commands in result["error"], result["error"]
+    assert "pip install -e" not in "\n".join(checkout.said)
+    assert any(commands in m for m in checkout.said)
+
+
+def test_a_command_for_powershell_stands_alone_on_its_line(checkout, monkeypatch):  # noqa: F811
+    """What it needs to know in cmd.exe is a line below the commands, and only where one starts with
+    the call operator. MUTATION: drop the note; add it always - red."""
+    checkout.release()
+    for typed in ('& "C:\\a folder\\python.exe" -I x', "python -I x"):
+        monkeypatch.setattr(upd, "command_to_type", lambda command: typed)
+        checkout.answers = [(0, []), (1, ["y"]), (5, ["z"])]
+        _apply(1)
+        lines = checkout.outcome["error"].splitlines()
+        assert typed in lines and (upd.POWERSHELL_NOTE in lines) is typed.startswith("&")
+        if typed.startswith("&"):
+            assert lines.index(upd.POWERSHELL_NOTE) == lines.index("vaf start") + 1
+
+
+def _interrupted(checkout, monkeypatch, old_files):  # noqa: F811
+    """An update of an older version that ended after the checkout: 9.9.9 lies on the disk."""
+    checkout.release(version="0.9.0", **old_files)
+    run_git(checkout.root, "fetch", "-q", "--tags")
+    run_git(checkout.root, "checkout", "-q", "v0.9.0")
+    old = run_git(checkout.root, "rev-parse", "HEAD")
+    checkout.release()
+    run_git(checkout.root, "fetch", "-q", "--tags")
+    run_git(checkout.root, "checkout", "-q", "v9.9.9")
+    uc.write_breadcrumb({"recorded_head": old, "branch": "HEAD", "from_version": "0.9.0", "target_tag": "v9.9.9"})
+    return old
+
+
+@pytest.mark.parametrize("without", [(), (LOCKS[1], *TOOLS)])
+def test_recover_brings_back_the_commit_and_its_packages(checkout, monkeypatch, without):  # noqa: F811
+    """With the old version's own script, or the running version's where it has none, which the
+    checkout then removes from the folder. MUTATION: read the files after the checkout; use the
+    target's lock - red."""
+    old = _interrupted(checkout, monkeypatch, {"without": without})
+    upd._recover()
+    (step,) = checkout.steps
+    assert step.lock == "# requirements.lock of 0.9.0" and step.project == str(checkout.root)
+    assert step.script == ((ROOT / TOOLS[1]).read_text(encoding="utf-8").strip() if without
+                           else "# scripts/install_lock.py of 0.9.0")
+    assert run_git(checkout.root, "rev-parse", "HEAD") == old
+    assert run_git(checkout.root, "status", "--porcelain") == ""
+    assert checkout.outcome["outcome"] == "rolled_back" and checkout.outcome["error"] is None
+    assert checkout.left_downloads == [] and not checkout.breadcrumb.exists()
+
+
+@pytest.mark.parametrize("without", [(), TOOLS])
+def test_recover_without_a_connection_names_the_command(checkout, monkeypatch, without):  # noqa: F811
+    """A version without the script has its own installer for that. MUTATION: name a script that is
+    not there; report success - red."""
+    _interrupted(checkout, monkeypatch, {"without": without})
+    checkout.answers = [(5, [SENTENCES[5]])]
+    with pytest.raises(typer.Exit) as ended:
+        upd._recover()
+    assert ended.value.exit_code == 1
+    error = checkout.outcome["error"]
+    assert SENTENCES[5] in error and ("install_lock.py" in error) is (not without)
+    assert (uc.installer_command() in error.splitlines()) is bool(without)
+
+
+# ── a downloaded archive ─────────────────────────────────────────────────────
+
+@pytest.fixture
+def archive(checkout, tmp_path, monkeypatch):  # noqa: F811
+    """The installation is a folder without git; the official repository is the remote."""
+    folder = tmp_path / "archive"
+    shutil.copytree(checkout.root, folder, ignore=shutil.ignore_patterns(".git"))
+    checkout.root = folder
+    monkeypatch.setattr(upd, "_repo_root", lambda: folder)
+    monkeypatch.setattr(upd, "_REPO_URL", str(checkout.remote))
+    checkout.release()
+    return checkout
+
+
+@pytest.mark.parametrize("how", ["check", "stopped by hand", "fetch"])
+def test_an_archive_whose_check_fails_stays_an_archive(archive, monkeypatch, how):
+    """No `.git` is left, read-only objects included. MUTATION: keep it; remove it for an ordinary
+    error only - red."""
+    before = files_of(archive.root)
+    if how == "check":
+        archive.answers = [(3, [SENTENCES[3]])]
+        _apply(1)
+    elif how == "fetch":
+        monkeypatch.setattr(upd, "_REPO_URL", str(archive.remote / "none"))
+        _apply(1)
+    else:
+        def interrupted(*a):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(upd, "_run_shown", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            _apply()
+    assert not (archive.root / ".git").exists() and files_of(archive.root) == before
+    assert "stop" not in archive.events and archive.left_downloads == []
+    assert archive.result.exists() is (how != "stopped by hand")
+
+
+def test_an_archive_with_a_git_folder_of_its_own_keeps_it(archive):
+    """Only a `.git` this run created goes. MUTATION: remove it without asking whose it is - red."""
+    (archive.root / ".git").mkdir()
+    (archive.root / ".git" / "note").write_bytes(b"mine")
+    archive.answers = [(3, [SENTENCES[3]])]
+    _apply(1)
+    assert (archive.root / ".git" / "note").read_bytes() == b"mine"
+
+
+def test_an_archive_becomes_a_checkout_of_the_checked_version(archive):
+    _apply()
+    assert archive.events == ["check", "stop", "install", "start"]
+    assert run_git(archive.root, "rev-parse", "HEAD") == run_git(archive.remote, "rev-parse", "v9.9.9")
+    assert archive.steps[0].lock == "# requirements.lock of 9.9.9"
+    assert (archive.root / "requirements.lock").read_text() == "# requirements.lock of 9.9.9\n"
+
+
+# ── the web interface's packages ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("output, outcome", [
+    (["npm error code EINTEGRITY"], "rolled_back"), (["npm error code ENOTFOUND"], "succeeded")])
+def test_a_web_package_with_another_checksum_ends_the_update(checkout, monkeypatch, output, outcome):  # noqa: F811
+    """Any other failure of npm stays a warning. Only `npm ci` runs, once in each direction: npm
+    must not resolve the versions again. The rollback does not end on it. MUTATION: `npm install`
+    as a second try; ignore the checksum; let the rollback raise - red."""
+    checkout.release(**{"web/package.json": "{}\n", "web/package-lock.json": '{"new": 1}\n'})
+    monkeypatch.setattr(node_runtime, "find", lambda name: "npm")
+    monkeypatch.setattr(node_runtime, "child_env", lambda tool, base=None: {})
+    npm = []
+
+    def step(argv, cwd, env):
+        if argv[0] != "npm":
+            return checkout.package_step(argv, cwd, env)
+        npm.append((argv[1:], Path(cwd).name))
+        return 1, output
+
+    monkeypatch.setattr(upd, "_run_shown", step)
+    _apply(1 if outcome == "rolled_back" else None)
+    assert set(map(str, npm)) == {"(['ci'], 'web')"}
+    assert checkout.outcome["outcome"] == outcome
+    assert checkout.outcome["error_code"] == ("package_checksum" if outcome == "rolled_back" else None)
+    assert checkout.events[-1] == "start"
+
+
+def test_the_output_of_a_step_is_shown_and_its_last_lines_kept(monkeypatch, tmp_path):
+    """MUTATION: drop the error output; keep empty lines - red."""
+    shown = []
+    monkeypatch.setattr(upd.UI, "console", types.SimpleNamespace(print=lambda m, **k: shown.append((m, k))))
+    code, said = upd._run_shown(
+        [sys.executable, "-I", "-c", "import sys; print('[a]'); print(); sys.stdout.flush();"
+         "print('b', file=sys.stderr); sys.exit(3)"], tmp_path, dict(os.environ))
+    assert (code, said) == (3, ["[a]", "b"]) and [m for m, _ in shown] == ["[a]", "", "b"]
+    assert all(k == {"soft_wrap": True, "markup": False, "highlight": False} for _, k in shown)
+
+
+# ── with the real script and the real pip ────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def packages(tmp_path_factory):
+    return World(tmp_path_factory.mktemp("update-packages"))
+
+
+@pytest.fixture
+def index(packages):
+    """The index folder over HTTP, with the caching PyPI allows for a file. ``.loaded`` are the
+    files that were asked for, by name."""
+    loaded = []
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a):
+            super().__init__(*a, directory=str(packages.index))
+
+        def end_headers(self):
+            if self.path.endswith(".whl"):
+                loaded.append(self.path.rsplit("/", 1)[-1])
+                self.send_header("Cache-Control", "max-age=365000000, immutable, public")
+            super().end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield types.SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}/", loaded=loaded)
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+@pytest.fixture
+def real(checkout, packages, index, monkeypatch):  # noqa: F811
+    """The package step for real, in the throwaway venv. 1.0.0 locks alpha-pkg 0.9 and is installed,
+    9.9.9 locks 1.0."""
+    done = []
+
+    def step(argv, cwd, env):
+        assert argv[0] == str(packages.python)
+        run = REAL_RUN(argv, cwd=cwd, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       timeout=600)
+        done.append(run.stdout)
+        checkout.events.append("check" if argv[-1] == "--check" else "install")
+        return run.returncode, [line for line in run.stdout.splitlines() if line.strip()]
+
+    popen = subprocess.Popen
+
+    class WithPython(popen.__mro__[1]):
+        def __init__(self, args, *rest, **kw):
+            assert Path(args[0]) == packages.python or Path(args[0]).stem == "git", args
+            super().__init__(args, *rest, **kw)
+
+    REAL_RUN = subprocess.run
+    monkeypatch.setattr(subprocess, "Popen", WithPython)
+    monkeypatch.setattr(upd, "_run_shown", step)
+    monkeypatch.setattr(upd, "sys", types.SimpleNamespace(
+        executable=str(packages.python), version_info=sys.version_info))
+    for name in [n for n in os.environ if n.upper().startswith("PIP_")] + ["PYTHONPATH"]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("PIP_INDEX_URL", index.url)
+    monkeypatch.setenv("PIP_TRUSTED_HOST", "127.0.0.1")     # pip caches nothing of a plain http host
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    def files(version, wrong=()):
+        packages.locks(shared=(("alpha-pkg", version),), wrong=wrong)
+        texts = {name: (packages.root / name).read_text() for name in
+                 (*LOCKS, TOOLS[0], "pyproject.toml", "backend.py")}
+        return {**texts, TOOLS[1]: (ROOT / TOOLS[1]).read_text(encoding="utf-8")}
+
+    checkout.files(checkout.remote, "1.0.0", **files("0.9"))
+    run_git(checkout.remote, "add", "-A")
+    run_git(checkout.remote, "commit", "-q", "-m", "1.0.0 with packages")
+    run_git(checkout.root, "pull", "-q")
+    first = REAL_RUN([str(packages.python), "-I", str(ROOT / TOOLS[1]), "--root", str(checkout.root)],
+                     capture_output=True, text=True, timeout=600)
+    assert first.returncode == 0, first.stdout
+    index.loaded.clear()
+    return types.SimpleNamespace(checkout=checkout, output=done, files=files, loaded=index.loaded,
+                                 alpha=lambda: packages.installed()["alpha-pkg"])
+
+
+def test_the_real_steps_load_once_and_the_rollback_restores(real, packages, monkeypatch):
+    """The installation takes every file from the check's download, and the rollback gives back the
+    version of the old lock. MUTATION: another cache for the installation; the new lock in the
+    rollback - red."""
+    c = real.checkout
+    c.release(**real.files("1.0"))
+    seen = []
+
+    def verify(version):
+        seen.append(real.alpha())
+        raise upd._UpdateError("post-update version check failed")
+
+    monkeypatch.setattr(upd, "_verify", verify)
+    _apply(1)
+    assert c.events == ["check", "stop", "install", "start", "install", "start"], real.output
+    assert seen == ["1.0"] and real.alpha() == "0.9"
+    # The check loads pip and setuptools for itself; the installation loads nothing again.
+    assert [f for f in real.loaded if f.startswith("alpha")] == [
+        "alpha_pkg-1.0-py3-none-any.whl", "alpha_pkg-0.9-py3-none-any.whl"], real.loaded
+    assert len(real.loaded) == len(set(real.loaded)), real.loaded
+    assert c.outcome["outcome"] == "rolled_back" and c.outcome["error"] == "post-update version check failed"
+    assert c.left_downloads == []
+
+
+def test_a_real_wrong_checksum_leaves_the_installation_as_it_was(real):
+    c = real.checkout
+    c.release(**real.files("1.0", wrong=("alpha-pkg",)))
+    before = snapshot(c.root)
+    _apply(1)
+    assert c.events == ["check"] and real.alpha() == "0.9" and snapshot(c.root) == before
+    assert (c.outcome["outcome"], c.outcome["error_code"]) == ("failed", "package_checksum")
+    assert "did not match the checksum" in c.outcome["error"]

@@ -119,7 +119,7 @@ def _settle_refused_update() -> None:
     """Free the update lane when the updater started from here ended without stopping VAF.
 
     `failed` is the outcome of a run that changed nothing (a Python the new version does not
-    support, local changes in the checkout). Without this the server would refuse every later
+    support, a package that could not be loaded, local changes in the checkout). Without this the server would refuse every later
     update, repair and backup until its next restart.
     """
     global _update_started_at

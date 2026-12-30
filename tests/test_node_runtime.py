@@ -87,7 +87,7 @@ def test_a_tool_found_on_path_leaves_the_child_path_as_it_was(tmp_path):
 _SPAWNS = {
     "vaf/harness/ui_bundle.py": 1,       # npm ci/install and the build of web/out, one env
     "vaf/api/whatsapp_bridge.py": 2,     # npm ci/install, and the bridge's node
-    "vaf/cli/cmd/update.py": 1,          # npm ci/install
+    "vaf/cli/cmd/update.py": 1,          # npm ci
 }
 
 

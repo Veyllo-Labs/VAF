@@ -22,7 +22,7 @@ class FakeGit:
         self.checkout_err = "checkout failed"
         self.dirty = ""
 
-    def __call__(self, args, cwd="."):
+    def __call__(self, args, cwd=".", timeout=60):
         a = list(args)
         self.calls.append(a)
         if a[:1] == ["rev-parse"] and "--show-toplevel" in a:
@@ -31,6 +31,10 @@ class FakeGit:
             return 0, "abcdef1234567890", ""
         if a[:2] == ["rev-parse", "--abbrev-ref"]:
             return 0, "main", ""
+        if a[:2] == ["rev-parse", "--verify"]:
+            return 0, "9" * 40, ""
+        if a[:1] == ["show"]:
+            return 0, f"# {a[1]}", ""
         if a[:1] == ["status"]:
             return 0, self.dirty, ""
         if a[:1] == ["checkout"]:
@@ -66,16 +70,19 @@ def patched(monkeypatch, tmp_path):
     # developer's own VAF.
     monkeypatch.setattr(upd.instance, "find_running", lambda: None)
 
-    state = {"verify_version": "9.9.9", "pip_fail": False}
+    state = {"verify_version": "9.9.9"}
 
     def fake_run(cmd, **kw):
-        if "pip" in cmd:
-            return types.SimpleNamespace(returncode=1 if state["pip_fail"] else 0, stdout="", stderr="")
         if "--version" in cmd:
             return types.SimpleNamespace(returncode=0, stdout=state["verify_version"], stderr="")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(upd.subprocess, "run", fake_run)
+    monkeypatch.setattr(upd.subprocess, "Popen", lambda *a, **k: pytest.fail(f"a program was started: {a}"))
+    # The package steps, and npm where a test finds one; what they do is tests/test_update_packages.py.
+    packages = []
+    monkeypatch.setattr(upd, "_run_shown", lambda argv, cwd, env: packages.append(argv) or (0, []))
+    monkeypatch.setattr(upd, "_downloads_parent", lambda: str(tmp_path))
     monkeypatch.setattr(upd, "_run_migrations", lambda: None)
     # The bridge's install works on the real vaf/whatsapp_node (it stages into a folder next to
     # node_modules), and the fake subprocess.run above is the global one; its own tests are in
@@ -91,7 +98,8 @@ def patched(monkeypatch, tmp_path):
     }, None))
     # What a dry run and a ZIP install ask GitHub for; "" is "could not be read".
     monkeypatch.setattr(uc, "released_pyproject", lambda tag: "")
-    return types.SimpleNamespace(git=fg, events=events, state=state, breadcrumb=bc, result=rp)
+    return types.SimpleNamespace(git=fg, events=events, state=state, breadcrumb=bc, result=rp,
+                                 packages=packages)
 
 
 def _result(patched):
@@ -207,7 +215,8 @@ def test_a_dry_run_leaves_the_updater_churn_in_place(patched, monkeypatch):
     assert ei.value.exit_code == 0
     assert not any(c[0] == "checkout" for c in patched.git.calls)
     steps = [m for m in msgs if m.startswith("  - ")]
-    assert steps[0] == "  - restore updater-managed files: web/package-lock.json"
+    restore = steps.index("  - restore updater-managed files: web/package-lock.json")
+    assert restore < steps.index("  - stop the VAF service") < steps.index("  - git checkout v9.9.9")
     # The churn is no reason to warn about a dirty tree.
     assert not any("local changes" in m for m in msgs)
     assert _result(patched) is None
@@ -230,9 +239,7 @@ def test_a_real_update_restores_the_churn_before_the_checkout(patched):
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     calls = patched.git.calls
     restore = calls.index(["checkout", "--", "web/package-lock.json"])
-    # The fetch of the update itself; the one before it only looks at the target version.
-    fetch = calls.index(["fetch", "origin", "--tags", "--force"])
-    assert restore < fetch < calls.index(["checkout", "v9.9.9"])
+    assert restore < calls.index(["checkout", "v9.9.9"])
     assert _result(patched)["outcome"] == "succeeded"
 
 
@@ -436,66 +443,27 @@ def test_apply_with_nothing_running_starts_headless(patched):
     assert patched.events["modes"] == [None]
 
 
-# ── a server keeps the headless set across updates ───────────────────────────
-
-def _checkout_with_both_requirement_files(tmp_path):
-    (tmp_path / "requirements.txt").write_text("-r requirements-headless.txt\n", encoding="utf-8")
-    (tmp_path / uc.HEADLESS_REQUIREMENTS).write_text("typer\n", encoding="utf-8")
-    return tmp_path
-
+# ── the plan of a dry run ──────────────────────────────────────────────────
 
 @pytest.mark.parametrize("server_mode, expected", [
-    (True, "requirements-headless.txt"),
-    (False, "requirements.txt"),
+    (True, "requirements-headless.lock"),
+    (False, "requirements.lock"),
 ])
-def test_the_update_installs_the_requirements_file_of_this_installation(
-        monkeypatch, tmp_path, server_mode, expected):
-    """An update on a server installs the headless set again, so the desktop packages
-    never come back with it. MUTATION: put the literal "requirements.txt" back into
-    _install_python_deps - the server case goes red."""
-    root = _checkout_with_both_requirement_files(tmp_path)
+def test_the_dry_run_names_the_lock_it_would_install(patched, monkeypatch, tmp_path, server_mode, expected):
+    """And that the packages are loaded and checked before VAF stops. MUTATION: name one lock for
+    both; put the check behind the stop in the plan - red."""
+    for name in ("requirements.lock", "requirements-headless.lock"):
+        (tmp_path / name).write_text("", encoding="utf-8")
+    monkeypatch.setattr(upd, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(uc, "_server_mode", lambda: server_mode)
-    calls = []
-
-    def fake_run(cmd, **kw):
-        calls.append((cmd, kw.get("cwd")))
-        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(upd.subprocess, "run", fake_run)
-    upd._install_python_deps(root)
-    assert [c[0][-2:] for c in calls] == [["-e", "."], ["-r", expected]]
-    assert all(cwd == str(root) for _, cwd in calls)
-
-
-def test_the_rollback_installs_the_headless_set_on_a_server(patched, monkeypatch, tmp_path):
-    """The rollback reinstalls through the same function, on the tree it went back to."""
-    root = _checkout_with_both_requirement_files(tmp_path)
-    monkeypatch.setattr(upd, "_repo_root", lambda: root)
-    monkeypatch.setattr(uc, "_server_mode", lambda: True)
-    pip = []
-    real_run = upd.subprocess.run
-
-    def recording_run(cmd, **kw):
-        if "pip" in cmd:
-            pip.append(cmd[-2:])
-        return real_run(cmd, **kw)
-
-    monkeypatch.setattr(upd.subprocess, "run", recording_run)
-    patched.git.fail_checkout_to = "v9.9.9"   # the target checkout fails, the rollback runs
-    with pytest.raises(typer.Exit):
-        upd._apply(dry_run=False, assume_yes=True, target_tag=None)
-    assert ["-r", "requirements-headless.txt"] in pip
-    assert ["-r", "requirements.txt"] not in pip
-
-
-def test_the_dry_run_names_the_requirements_file_it_would_install(patched, monkeypatch, tmp_path):
-    root = _checkout_with_both_requirement_files(tmp_path)
-    monkeypatch.setattr(upd, "_repo_root", lambda: root)
-    monkeypatch.setattr(uc, "_server_mode", lambda: True)
     msgs = _capture_ui(monkeypatch)
     with pytest.raises(typer.Exit):
         upd._apply(dry_run=True, assume_yes=True, target_tag=None)
-    assert "  - pip install -e .  +  pip install -r requirements-headless.txt" in msgs
+    steps = [m[4:] for m in msgs if m.startswith("  - ")]
+    assert steps[:5] == ["git fetch origin refs/tags/v9.9.9", "download and check the packages (VAF keeps running)",
+                         "stop the VAF service", "git checkout v9.9.9",
+                         f"install the packages ({expected}, already downloaded)"]
+    assert patched.packages == []
 
 
 def test_the_dry_run_lists_the_bridge_dependency_step(patched, monkeypatch):
@@ -524,14 +492,8 @@ def _record_npm(monkeypatch, root):
     monkeypatch.setattr(node_runtime, "find", lambda name: "npm")
     monkeypatch.setattr(node_runtime, "child_env", lambda tool, base=None: {})
     calls = []
-    inner = upd.subprocess.run
-
-    def run(cmd, **kw):
-        if cmd and cmd[0] == "npm":
-            calls.append(list(cmd))
-        return inner(cmd, **kw)
-
-    monkeypatch.setattr(upd.subprocess, "run", run)
+    monkeypatch.setattr(upd, "_run_shown", lambda argv, cwd, env: (
+        calls.append(list(argv)) if argv[0] == "npm" else None) or (0, []))
     return calls
 
 

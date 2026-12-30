@@ -422,6 +422,14 @@ def test_the_steps_their_order_and_their_flags(monkeypatch, tmp_path):
     assert forced[2][1][-1].endswith("requirements-headless.lock")
 
 
+def test_the_project_can_lie_beside_the_locks(monkeypatch, tmp_path):
+    """`vaf update` keeps the checked locks in a folder of its own and installs the checkout.
+    MUTATION: install --root - red."""
+    code, calls = _steps(monkeypatch, tmp_path, "--project", str(tmp_path))
+    assert code == 0 and calls[2][1][-1] == str(ROOT / "requirements.lock")
+    assert calls[3][1][-2:] == ["-e", str(tmp_path.resolve())]
+
+
 def test_check_uses_the_locked_tools_and_the_given_cache(monkeypatch, tmp_path):
     """MUTATION: check with the venv's own pip; keep --no-cache-dir beside --cache-dir; leave the
     word that it is a check out of one of the two steps - red."""
@@ -627,7 +635,6 @@ _POWERSHELL = ("install.ps1", "scripts/setup_win.ps1", "packaging/install/bootst
 _OTHER_LANES = {
     "vaf/api/whatsapp_bridge.py": "the bridge's own npm packages, from its own lockfile",
     "vaf/cli/cmd/info.py": "llama-cpp-python for the graphics card, on the person's own command",
-    "vaf/cli/cmd/update.py": "the updater, pinned by tests/test_update_apply.py",
     "vaf/core/agent.py": "llama-cpp-python for the graphics card, when the pinned engine failed",
     "vaf/core/vllm_server.py": "the vLLM environment, from its own locks",
     "vaf/harness/ui_bundle.py": "npm install only for a web folder without a lockfile",

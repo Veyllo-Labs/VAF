@@ -23,9 +23,10 @@ _LEFT_OUT = ("vaf/vendor/", "vaf/tools/coder_templates/")
 INTERPRETER_USES = {
     "vaf/core/python_start.py::vaf_command": "the one command line that starts VAF",
     "vaf/cli/reexec.py::restart_argv": "repeats this process's own start",
-    "vaf/main.py::bootstrap": "pip, in neutral_folder()",
     "vaf/cli/cmd/info.py::install_gpu": "pip, in neutral_folder()",
-    "vaf/cli/cmd/update.py::_install_python_deps": "pip, in the checkout (-e .)",
+    "vaf/main.py::_install_command": "names install_lock.py's command, for bootstrap and to type",
+    "vaf/cli/cmd/update.py::_install_python_deps": "install_lock.py, with -I and whole paths",
+    "vaf/cli/cmd/update.py::_packages_by_hand": "names a command to type, starts nothing",
     "vaf/core/agent.py::Agent.load_model": "pip, in neutral_folder()",
     "vaf/core/vllm_server.py::_install_steps": "venv and pip, in neutral_folder()",
     "vaf/core/vllm_server.py::rocm_python": "names an interpreter, starts nothing",

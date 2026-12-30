@@ -211,6 +211,23 @@ def vaf_command(*args, python: "str | None" = None) -> list:
             *[str(a) for a in args]]
 
 
+# For a line of its own below a command that starts with "& ": what stands behind the command is
+# copied with it.
+POWERSHELL_NOTE = "(This is for PowerShell. In cmd.exe, leave out the & at the start.)"
+
+
+def command_to_type(command: list) -> str:
+    """``command`` as a person types it. PowerShell takes a line that starts with a quoted path
+    for a text and prints it; its call operator makes it a command (cmd.exe has none, see
+    POWERSHELL_NOTE)."""
+    if os.name != "nt":
+        import shlex
+        return shlex.join(command)
+    import subprocess
+    line = subprocess.list2cmdline(command)
+    return f"& {line}" if line.startswith('"') else line
+
+
 def neutral_folder() -> str:
     """A folder to start another Python program in: the interpreter's own, never the
     person's."""

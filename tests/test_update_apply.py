@@ -376,6 +376,22 @@ def test_recover_failed_checkout_keeps_breadcrumb(patched):
     assert patched.breadcrumb.exists()      # not cleared -> retryable
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_recovery_stops_the_vaf_that_runs(patched, monkeypatch, fails):
+    """Started again since the update was cut off, it would go on with the files it had loaded.
+    Where nothing can be brought back it runs again. MUTATION: recover without the stop; leave it
+    stopped after a failed checkout - red."""
+    monkeypatch.setattr(upd.instance, "find_running", _tray_instance)
+    patched.breadcrumb.write_text(json.dumps({"recorded_head": "deadbeef", "branch": "main"}))
+    if fails:
+        patched.git.fail_on = "checkout"
+        with pytest.raises(typer.Exit):
+            upd._recover()
+    else:
+        upd._recover()
+    assert patched.events["stopped"] == 1 and patched.events["modes"] == ["tray"]
+
+
 # ── --tag escape-hatch: validation + explicit downgrade warning ─────────────────────────────────
 
 def _capture_ui(monkeypatch):

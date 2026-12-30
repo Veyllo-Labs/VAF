@@ -342,7 +342,9 @@ def test_the_downloads_lie_in_the_venv_and_an_old_leftover_goes(tmp_path, monkey
 # ── a failure after the stop ─────────────────────────────────────────────────
 
 def test_a_failed_update_brings_back_the_commit_and_its_packages(checkout, monkeypatch):  # noqa: F811
-    """MUTATION: install the new version's lock in the rollback; leave the downloads - red."""
+    """The new version was never started: a second start would leave it running over the old files.
+    MUTATION: install the new version's lock in the rollback; leave the downloads; look at the
+    version after the start - red."""
     checkout.release()
     before = snapshot(checkout.root)[0], run_git(checkout.root, "rev-parse", "HEAD")
 
@@ -351,7 +353,7 @@ def test_a_failed_update_brings_back_the_commit_and_its_packages(checkout, monke
 
     monkeypatch.setattr(upd, "_verify", not_the_version)
     _apply(1)
-    assert checkout.events == ["check", "stop", "install", "start", "install", "start"]
+    assert checkout.events == ["check", "stop", "install", "install", "start"]
     back = checkout.steps[-1]
     assert (back.lock, back.script) == ("# requirements.lock of 1.0.0", "# scripts/install_lock.py of 1.0.0")
     assert back.project == str(checkout.root) and '"1.0.0"' in back.version
@@ -938,7 +940,7 @@ def test_the_real_steps_load_once_and_the_rollback_restores(real, packages, monk
 
     monkeypatch.setattr(upd, "_verify", verify)
     _apply(1)
-    assert c.events == ["check", "stop", "install", "start", "install", "start"], real.output
+    assert c.events == ["check", "stop", "install", "install", "start"], real.output
     assert seen == ["1.0"] and real.alpha() == "0.9"
     # The check loads pip and setuptools for itself; the installation loads nothing again.
     assert [f for f in real.loaded if f.startswith("alpha")] == [

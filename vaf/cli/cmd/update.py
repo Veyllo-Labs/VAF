@@ -828,8 +828,8 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             "npm ci in vaf/whatsapp_node (only if the bridge's packages differ from its lockfile)",
             "remove web/out (the web interface is rebuilt at the next start)",
             "run config/state migrations",
-            "restart the VAF service",
             f"verify `vaf --version` == {target_version}",
+            "restart the VAF service",
         ]:
             UI.print(f"  - {s}")
         if non_git:
@@ -1002,9 +1002,11 @@ def _switch_version(root: Path, target: str, target_version: str, notes_url: str
         _invalidate_web_build(root)
         _run_migrations()
 
+        # Before the start: what goes back to the old version must not leave the new one running,
+        # which a second start would take for the VAF it is asked to start.
+        _verify(target_version)
         UI.info("Restarting VAF service...")
         _start_service(previous)
-        _verify(target_version)
 
         update_check.clear_breadcrumb()
         update_check.write_update_result("succeeded", __version__, target_version)
@@ -1098,10 +1100,20 @@ def _recover() -> None:
             else f"Recovering an interrupted update - restoring {str(anchor)[:12]}...")
     downloads = _new_download_folder()
     try:
-        left = _rollback(root, anchor, downloads, instance.find_running(), forward=forward)
+        # Somebody may have started VAF since then: it would go on with the files it had loaded.
+        previous = _stop_service()
+        left = _rollback(root, anchor, downloads, previous, forward=forward)
+    except _UpdateError as e:
+        UI.error(str(e))
+        raise typer.Exit(1)
     finally:
         shutil.rmtree(downloads, ignore_errors=True)
     if left is None:
+        if previous is not None:
+            try:
+                _start_service(previous)
+            except _UpdateError as e:
+                UI.warning(str(e))
         # Keep the breadcrumb so `--recover` can be retried after the user resolves the conflict.
         UI.error("Recovery did not complete; the update breadcrumb is kept. "
                  "Resolve the issue and re-run `vaf update --recover`.")

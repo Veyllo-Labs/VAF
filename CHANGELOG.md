@@ -99,6 +99,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- After an update that failed its last check, the version before runs again. Until now the new one
+  could go on running over the old files. `vaf update --recover` restarts a VAF that is running.
 - With `memory_compaction_interval` set to `0` the context gauge gets its figures too.
 - A reply the agent took back and tried again is no longer kept in a terminal chat or delivered
   with an automation's result. What it wrote before a tool call stays in both.

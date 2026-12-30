@@ -52,8 +52,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `errors` (wire contract `30b9047d3dba`).
 - For interfaces built on VAF: `GET /api/system/local-engine` has a new field `running_replies`, the
   number of replies the local model is writing now, automations and sub-agents included, or null when
-  they could not be counted. Its
-  `job` names the installer's log file in `log`.
+  they could not be counted. Its `job` names the installer's log file in `log`.
+- For applications built on VAF: the workbook functions and `vaf.extract_pdf_markdown` also take a
+  file that is already open, for example one from `vaf.walk_allowed` (`docs/EMBEDDING.md`).
 
 ### Changed
 
@@ -110,6 +111,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   old chat's value. The command palette (ctrl+p) fits a narrow window.
 - `/restore` brings back only the messages of the chat you are in.
 - A text that ends in a backslash, such as a Windows folder, is shown right in the terminal app.
+- PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`
+  instead of an error.
 
 ### Security
 
@@ -129,21 +132,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   up to 25 MB. A file in a folder that you may enter but not list is not found there; give the
   folder read permission to open it.
 - A document is checked against what the account may read each time the learning run reads it.
-
-## [0.1.0a40] - 2026-12-30
-
-### Added
-
-- For applications built on VAF: the workbook functions and `vaf.extract_pdf_markdown` also take a
-  file that is already open, for example one from `vaf.walk_allowed` (`docs/EMBEDDING.md`).
-
-### Fixed
-
-- PowerPoint files can now be read: `read_file` and the librarian show the text of a `.pptx`
-  instead of an error.
-
-### Security
-
 - An account's own folder and a room's shared folder below `VAF_Projects` count only where they
   really lie: a link in the place of such a folder gives access to nothing. This affects you only
   if you keep the folder of a single account, chat or room in another place through a link. Move

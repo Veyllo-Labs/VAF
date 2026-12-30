@@ -31,26 +31,6 @@ export interface ChangelogEntry {
 // the full technical record lives in /CHANGELOG.md.
 export const CHANGELOG: ChangelogEntry[] = [
   {
-    version: '0.1.0a40',
-    date: '2026-12-30',
-    sections: [
-      {
-        kind: 'improved',
-        items: [
-          'Reading a file, sending one by mail and uploading one over SSH or FTP use exactly the file that was checked. The same goes for the workspace window and the shared folder of a room.',
-          'An account\'s own folder and a room\'s shared folder count only where they really lie. If one of them is a link, move VAF_Projects or your Documents folder instead; those may be links.',
-          'Deleting a room says so when its shared folder could not be removed completely.',
-        ],
-      },
-      {
-        kind: 'fixed',
-        items: [
-          'The agent can read PowerPoint files.',
-        ],
-      },
-    ],
-  },
-  {
     version: '0.1.0a39',
     date: '2026-12-29',
     sections: [

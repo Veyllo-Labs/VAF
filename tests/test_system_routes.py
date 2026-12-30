@@ -345,11 +345,26 @@ def test_a_result_of_another_run_does_not_free_the_lane(client, appliable, monke
     assert client.post("/api/system/update/apply").status_code == 409 and appliable == [1]
 
 
-def test_an_update_in_a_terminal_refuses_the_button(client, appliable, monkeypatch):
-    """MUTATION: drop the look at the lock - red."""
+@pytest.mark.parametrize("here", [True, False])
+def test_an_update_at_work_refuses_the_button(client, appliable, monkeypatch, here):
+    """Wherever it was started, which nobody can tell after a restart: the sentence does not guess,
+    and the code lets a page say it in the person's language. MUTATION: drop the look at the lock;
+    drop the code - red."""
     monkeypatch.setattr(sr, "updater_running", lambda: True)
+    if here:
+        monkeypatch.setattr(sr, "_update_started_at", sr._now())
     answer = client.post("/api/system/update/apply")
-    assert answer.status_code == 409 and "terminal" in answer.json()["detail"] and appliable == []
+    assert answer.status_code == 409 and answer.json()["code"] == "update_running" and appliable == []
+    assert "already running" in answer.json()["detail"] and "terminal" not in answer.json()["detail"]
+
+
+def test_two_clicks_at_once_start_one_updater(client, appliable, monkeypatch):
+    """The second passes the first look, and gives its claim back. MUTATION: keep it - red."""
+    from vaf.core import container_jobs
+    monkeypatch.setattr(sr, "_restart_blocker", lambda: setattr(sr, "_update_started_at", sr._now()))
+    answer = client.post("/api/system/update/apply")
+    assert answer.status_code == 409 and answer.json()["code"] == "update_running" and appliable == []
+    assert container_jobs.running() is None
 
 
 def test_the_answer_names_its_run_even_when_the_refusal_is_faster(client, appliable, monkeypatch):

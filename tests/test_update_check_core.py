@@ -252,19 +252,22 @@ def _source_tree(path):
 def test_a_source_checkout_can(tmp_path, monkeypatch):
     _source_tree(tmp_path)
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ab12cd34" * 5)
     monkeypatch.setattr(uc, "_server_mode", lambda: False)
     assert uc.describe_update_ability(tmp_path) == (True, "")
 
 
-@pytest.mark.parametrize("branch, ok", [(None, False), ("refs/heads/main", True), ("packed-refs", True)])
+@pytest.mark.parametrize("branch, ok", [
+    (None, False), ("refs/heads/main", True), ("refs/heads/else/where", True), ("packed-refs", True)])
 def test_an_archive_whose_conversion_was_cut_off_is_still_one(tmp_path, monkeypatch, branch, ok):
     """Its `.git` has no commit; a run without a terminal would reset the folder unasked. MUTATION:
-    look for `.git` only - red."""
+    look for `.git` only; look for the branch of HEAD only - red."""
     _source_tree(tmp_path)
     (tmp_path / ".git" / "refs" / "heads").mkdir(parents=True)
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     if branch:
-        (tmp_path / ".git" / branch).write_text("x")
+        (tmp_path / ".git" / branch).parent.mkdir(exist_ok=True)
+        (tmp_path / ".git" / branch).write_text("")     # emptied by a power loss, for example
     monkeypatch.setattr(uc, "_server_mode", lambda: False)
     assert uc.describe_update_ability(tmp_path)[0] is ok
 
@@ -329,8 +332,8 @@ def test_commands_to_type_are_never_cut(result_file, monkeypatch):
     uc.write_update_result("rolled_back", "1", "2", steps=uc.by_hand("r" * 5000, ["stop", f"run {folder}", "start"], folder))
     got = uc.read_update_result()
     assert got["by_hand"] == {"reason": "r" * 1000, "commands": ["stop", f"run {folder}", "start"],
-                              "folder": str(folder), "powershell": False}
-    assert got["error"].splitlines()[2:] == ["stop", f"run {folder}", "start", f"VAF folder: {folder}"]
+                              "folder": str(folder), "powershell": False, "solve_first": False}
+    assert got["error"].splitlines()[2:] == [f"VAF folder: {folder}", "stop", f"run {folder}", "start"]
     for wrong in (None, "x", [], {}, {"commands": "x"}, {"commands": []}):
         result_file.write_text(json.dumps({"outcome": "failed", "error": "x", "by_hand": wrong}))
         assert uc.read_update_result()["by_hand"] is None
@@ -355,6 +358,15 @@ def test_only_one_updater_and_a_dead_one_holds_nothing(tmp_path, monkeypatch):
         holder.kill()
         holder.communicate()
     assert uc.updater_running() is False
+
+
+def test_a_lock_file_that_cannot_be_opened_says_nothing_about_an_updater(tmp_path, monkeypatch):
+    """The updater goes on without it, so "nobody" would be a guess about one at work.
+    MUTATION: answer False - red."""
+    monkeypatch.setattr(uc, "update_lock_path", lambda: tmp_path)
+    assert uc.updater_running() is None
+    with uc.only_updater(timeout=0) as alone:
+        assert alone is True
 
 
 def test_the_reason_codes_are_the_exit_codes_of_the_package_script():

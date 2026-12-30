@@ -126,11 +126,17 @@ def test_apply_happy_path(patched):
     assert r and r["outcome"] == "succeeded" and r["target_version"] == "9.9.9"
 
 
+def _an_archive(patched, monkeypatch):
+    """No git yet, and after `git init` no branch until the reset."""
+    monkeypatch.setattr(upd, "is_git_repo", lambda p: False)
+    monkeypatch.setattr(uc, "has_no_branch", lambda p: patched.git.head != "9" * 40)
+
+
 def test_apply_non_git_converts_and_resets(patched, monkeypatch):
     # A non-git (ZIP) install must be converted into a git checkout in place - git init + an origin
     # remote pointing at the official repo - and adopt the target tag via `git reset --hard`
     # (not `git checkout`, since there is no prior HEAD).
-    monkeypatch.setattr(upd, "is_git_repo", lambda p: False)
+    _an_archive(patched, monkeypatch)
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     calls = patched.git.calls
     heads = [c[0] for c in calls]
@@ -511,7 +517,7 @@ def test_a_converted_zip_install_reinstalls_the_web_packages(patched, monkeypatc
     MUTATION: the call back to `_install_web_deps(root, cur_sha)` - red."""
     _web_tree(tmp_path)
     npm = _record_npm(monkeypatch, tmp_path)
-    monkeypatch.setattr(upd, "is_git_repo", lambda p: False)
+    _an_archive(patched, monkeypatch)
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     assert ["npm", "ci"] in npm
     assert _result(patched)["outcome"] == "succeeded"

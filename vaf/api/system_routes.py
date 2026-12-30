@@ -526,16 +526,10 @@ def update_apply(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
                     "terminal first, so this one does not start from a half-swapped "
                     "checkout."),
         )
-    already = HTTPException(
-        status_code=409,
-        detail=("An update was already started from here. Watch /api/version; "
-                "the server restarts when it finishes."),
-    )
-    if _update_started_at is not None:
-        raise already
-    if updater_running():
-        raise HTTPException(status_code=409, detail=(
-            "An update is already running, started in a terminal. Wait until it has ended."))
+    already = _refused(409, "update_running", "An update is already running. Wait until it has "
+                       "ended; the server restarts when it finishes.")
+    if _update_started_at is not None or updater_running():
+        return already
     # The update stops this server: a repair, a profile switch or a backup running now (the
     # scheduled one included) would be cut off halfway. The slot is CLAIMED, not only read:
     # a backup starting between this check and the stop would be cut off the same way. It is
@@ -552,7 +546,8 @@ def update_apply(_: Dict[str, Any] = Depends(require_admin)) -> Dict[str, Any]:
         # both pass every check above and start two updaters on one checkout.
         with _update_lock:
             if _update_started_at is not None:
-                raise already
+                container_jobs.release(container_jobs.UPDATE)
+                return already
             _update_started_at = started_at = _now()
 
         try:

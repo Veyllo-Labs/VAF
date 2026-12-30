@@ -36,17 +36,21 @@ const answer = (body) => ({ok: true, status: 200, json: async () => body});
 global.fetch = async (url) => {
   if (server.version === null) throw new TypeError('Failed to fetch');
   if (url.endsWith('/api/version')) return answer({version: server.version});
+  if (url.endsWith('/update/check')) return answer({latest: '9.9.9', relevant: true, can_apply: true});
+  if (url.endsWith('/update/apply')) return {ok: false, status: 409, json: async () => input.refusal};
   if (url.endsWith('/api/system/update')) return answer({can_apply: true, last_result: server.result});
   return {ok: false, status: 503, json: async () => ({})};      // the services half, not looked at here
 };
 const t = (key, values) => key + (values ? JSON.stringify(values) : '');
 const nothing = () => null;
 const icons = new Proxy({}, {get: (_, name) => (name === '__esModule' ? true : nothing)});
-const stubs = {'next-intl': {useTranslations: () => t}, 'reactflow/dist/style.css': {}, 'lucide-react': icons,
+const copies = [];
+const stubs = {'@/lib/clipboard': {copyText: async (text) => { copies.push(text); return true; }}, 'next-intl': {useTranslations: () => t}, 'reactflow/dist/style.css': {}, 'lucide-react': icons,
   reactflow: {default: nothing, Background: nothing, Controls: nothing, Position: {},
     useNodesState: () => [[], nothing, nothing], useEdgesState: () => [[], nothing, nothing]},
   '@/lib/utils': {getApiBase: () => ''}, '@/lib/themeStore': {useThemeStore: (f) => f({theme: 'light'})}};
 if (input.pending) store.vaf_update_pending = input.pending;
+if (input.refusal) delete store.vaf_update_pending;
 const Dialog = load('components/settings/UpdateRepairModal', stubs).default;
 const settle = () => act(async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); });
 const goTo = (step) => {
@@ -65,22 +69,22 @@ for (const step of input.steps) {
     await settle();
   }
   if (step.press) {
-    const button = (n) => (n.tagName === 'BUTTON' && n.textContent === step.press ? n
+    const button = (n) => (n.tagName === 'BUTTON' && (n.textContent.trim() || n.getAttribute('title')) === step.press ? n
       : [...n.childNodes].map(button).find(Boolean));
     await dispatch(button(host), 'click', {button: 0});
     await settle();
   }
   seen.push(host.textContent);
 }
-const pre = find(host, 'pre');
+const all = (n, tag) => [...(n.tagName === tag ? [n] : []), ...[...n.childNodes].flatMap((c) => all(c, tag))];
 return {seen, pending: 'vaf_update_pending' in store, stored: store.vaf_update_pending ?? null,
-  commands: pre && pre.textContent};
+  commands: all(host, 'PRE').map((n) => n.textContent), copies};
 """
 
 
-def _play(*steps, late=False, pending=None):
+def _play(*steps, late=False, pending=None, refusal=None):
     steps = [{"version": "1.0.0", "result": None, **s} for s in steps]
-    return run_dom(_DIALOG, {"steps": steps, "late": late, "pending": pending}, packages=("react-dom",))
+    return run_dom(_DIALOG, {"steps": steps, "late": late, "pending": pending, "refusal": refusal}, packages=("react-dom",))
 
 
 def test_the_dialog_waits_as_long_as_vaf_answers():
@@ -125,22 +129,31 @@ def test_a_reason_is_a_sentence_and_anything_else_the_updaters_text(code, key, o
     assert re.findall(r"failedPackage\w+?(?=failedLogHint)", out) == ([key] if key else [])
 
 
-def test_commands_to_type_stand_in_a_block_of_their_own():
-    """One a line, below a headline that does not say that all is well. MUTATION: keep the headline;
-    join them with a blank; show the text of the result instead - red."""
-    left = {"reason": "WHY", "commands": ["vaf stop", "python -I x", "vaf start"], "folder": "/f", "powershell": True}
+def test_each_command_to_type_has_a_box_of_its_own():
+    """Below the folder it is typed in, and a headline that does not say that all is well.
+    MUTATION: keep the headline; one box for all; the folder last; the text of the result
+    instead; copy another one than the button's - red."""
+    left = {"reason": "WHY", "commands": ["vaf stop", "python -I x", "vaf start"], "folder": "/f", "powershell": True,
+            "solve_first": True}
     result = {"outcome": "rolled_back", "error": "TEXT", "error_code": None}
-    out = _play({"at": 1, "result": {**result, "by_hand": left}})
+    out = _play({"at": 1, "result": {**result, "by_hand": left}, "press": "copy"},
+                {"at": 1, "result": {**result, "by_hand": left}, "press": "copy"})
     text = out["seen"][0]
-    assert out["commands"] == "vaf stop\npython -I x\nvaf start"
-    assert text.index("failedRolledBackIncomplete") < text.index("WHY") < text.index("failedCommandsLead") \
-        < text.index('failedCommandsFolder{"folder":"/f"}') < text.index("failedCommandsPowershell")
+    assert out["commands"] == left["commands"]
+    order = ["failedRolledBackIncomplete", "WHY", "failedCommandsFirst", "failedCommandsLead",
+             'failedCommandsFolder{"folder":"/f"}', "1.vaf stop", "2.python -I x", "3.vaf start",
+             "failedCommandsPowershell"]
+    assert [text.index(part) for part in order] == sorted(text.index(part) for part in order)
     assert "TEXT" not in text
-    out = _play({"at": 1, "result": {**result, "outcome": "failed", "by_hand": {**left, "powershell": False}}})
+    # The button of the copied one says so, so the next "copy" is the second's.
+    assert out["copies"] == ["vaf stop", "python -I x"]
+    out = _play({"at": 1, "result": {**result, "outcome": "failed", "by_hand": {
+        **left, "powershell": False, "solve_first": False}}})
     assert "failedNotStarted" in out["seen"][0] and "failedCommandsPowershell" not in out["seen"][0]
+    assert "failedCommandsFirst" not in out["seen"][0]
     for older in ({}, {"by_hand": None}, {"by_hand": {"commands": []}}):
         out = _play({"at": 1, "result": {**result, **older}})
-        assert "TEXT" in out["seen"][0] and out["commands"] is None and "Incomplete" not in out["seen"][0]
+        assert "TEXT" in out["seen"][0] and out["commands"] == [] and "Incomplete" not in out["seen"][0]
 
 
 def test_going_on_waiting_outlives_the_dialog():
@@ -167,6 +180,16 @@ def test_the_texts_name_the_whole_version():
     assert "tM('updateFinished', { version: fullVersion(" in source
 
 
+@pytest.mark.parametrize("code, said", [
+    ("update_running", "applyAlreadyRunning"), (None, 'applyFailed{"message":"ENGLISH"}')])
+def test_a_second_update_is_refused_in_the_persons_language(code, said):
+    """MUTATION: show the sentence of the server - red."""
+    refusal = {"detail": "ENGLISH", **({"code": code} if code else {})}
+    out = _play({"at": 1, "press": "checkForUpdates"}, {"at": 1, "press": "updateNow"},
+                {"at": 1, "press": "confirmUpdate"}, refusal=refusal)
+    assert said in out["seen"][-1] and ("ENGLISH" in out["seen"][-1]) is (code is None)
+
+
 def test_every_reason_code_has_a_sentence_in_every_language():
     """The codes are the updater's. MUTATION: add a code there, or drop a sentence - red."""
     source = (ROOT / "web" / "lib" / "updateWait.ts").read_text(encoding="utf-8")
@@ -177,4 +200,5 @@ def test_every_reason_code_has_a_sentence_in_every_language():
         texts = json.loads(path.read_text(encoding="utf-8"))["modals"]["updateRepair"]
         sentences = [texts[key] for key in keys.values()]
         assert all(sentences) and len(set(sentences)) == 3, path.name
+        assert texts["applyAlreadyRunning"] and texts["failedCommandsFirst"], path.name
         assert not re.search("attack|tamper|angriff|manipul|saldırı|攻击|攻撃|공격|โจมตี", " ".join(sentences), re.I), path.name

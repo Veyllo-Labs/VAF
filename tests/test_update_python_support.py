@@ -235,7 +235,7 @@ def test_the_check_reads_the_tag_the_remote_has_now(installation, monkeypatch):
 def test_the_stored_reason_keeps_every_command(installation, monkeypatch):
     """The outcome file caps the text. The longest list (a git outside PATH in a folder with a
     space, both files of the updater's own) must survive it, whatever the folder is called.
-    MUTATION: put the folder first - red."""
+    MUTATION: cut the text - red."""
     monkeypatch.setattr(uc, "Platform", types.SimpleNamespace(which=lambda name: None))
     monkeypatch.setattr(uc, "resolve_git", lambda: r"C:\Users\alice Longlastname\AppData\Local"
                                                   r"\Veyllo\git\cmd\git.exe")
@@ -247,7 +247,7 @@ def test_the_stored_reason_keeps_every_command(installation, monkeypatch):
                                        churn_paths=list(upd._SELF_CHURN_PATHS))
     error = uc.read_update_result()["error"]
     commands = uc.replace_python_commands("v0.1.0a100", restore=upd._SELF_CHURN_PATHS)
-    assert "\n".join(commands) + "\nVAF folder: " in error
+    assert error.endswith("\nVAF folder: /" + "f" * 900 + "\n" + "\n".join(commands))
 
 
 def test_a_long_command_stays_one_line_in_a_narrow_terminal(monkeypatch):

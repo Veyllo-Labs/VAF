@@ -431,35 +431,41 @@ def only_updater(timeout: float = 5.0) -> Iterator[bool]:
 
     Named boundary: without filelock, or where the file cannot be opened, the answer is True.
     """
-    from vaf.core.secure_store import _get_filelock_cls
-    lock_cls = _get_filelock_cls()
-    lock = None
-    if lock_cls is not None:
-        from filelock import Timeout
-        try:
-            path = update_lock_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            lock = lock_cls(str(path), timeout=timeout)
-            lock.acquire()
-        except Timeout:
-            yield False
-            return
-        except OSError:
-            lock = None
+    held, lock = _take_update_lock(timeout)
     try:
-        yield True
+        yield held is not False
     finally:
         if lock is not None:
             lock.release()
 
 
 def updater_running() -> Optional[bool]:
-    """Whether an updater is at work now, in any process; None where that cannot be known."""
+    """Whether an updater is at work now, in any process; None where that cannot be known: without
+    filelock, or where the lock file cannot be opened (the updater could not hold it either)."""
+    held, lock = _take_update_lock(0)
+    if lock is not None:
+        lock.release()
+    return None if held is None else not held
+
+
+def _take_update_lock(timeout: float) -> "Tuple[Optional[bool], Any]":
+    """(True, the lock), (False, None) where another process holds it, (None, None) where there is
+    no lock to take."""
     from vaf.core.secure_store import _get_filelock_cls
-    if _get_filelock_cls() is None:
-        return None
-    with only_updater(timeout=0) as free:
-        return not free
+    lock_cls = _get_filelock_cls()
+    if lock_cls is None:
+        return None, None
+    from filelock import Timeout
+    try:
+        path = update_lock_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_cls(str(path), timeout=timeout)
+        lock.acquire()
+    except Timeout:
+        return False, None
+    except OSError:
+        return None, None
+    return True, lock
 
 
 # ── the outcome: how did the last update run end? ────────────────────────────
@@ -480,19 +486,23 @@ def update_result_path() -> Path:
     return Path.home() / ".vaf" / "update_result.json"
 
 
-def by_hand(reason: str, commands: Sequence[str], folder: Path) -> Dict[str, Any]:
+def by_hand(reason: str, commands: Sequence[str], folder: Path, *,
+            solve_first: bool = False) -> Dict[str, Any]:
     """What is left for a person to type: why, the commands in their order, the VAF folder they
-    are typed in, and whether they work in PowerShell only."""
+    are typed in, whether they work in PowerShell only, and whether they help only once the cause
+    in `reason` is gone (no connection, for example)."""
     return {"reason": str(reason)[:1000], "commands": list(commands), "folder": str(folder),
-            "powershell": powershell_only(list(commands))}
+            "powershell": powershell_only(list(commands)), "solve_first": solve_first}
 
 
 def by_hand_text(steps: Dict[str, Any]) -> str:
     """`by_hand` as text, for a terminal and for an interface that shows only `error`."""
     return "\n".join([
-        steps["reason"], "Type these commands one after the other in a terminal, in the VAF folder:",
-        *steps["commands"], *([POWERSHELL_NOTE] if steps["powershell"] else []),
-        f"VAF folder: {steps['folder']}"])
+        steps["reason"],
+        ("Solve the cause above first, then type" if steps["solve_first"] else "Type")
+        + " these commands one after the other in a terminal, in the VAF folder:",
+        f"VAF folder: {steps['folder']}",
+        *steps["commands"], *([POWERSHELL_NOTE] if steps["powershell"] else [])])
 
 
 def write_update_result(outcome: str, from_version: str, target_version: str,
@@ -556,7 +566,8 @@ def _read_by_hand(steps: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(commands, list) or not commands:
         return None
     return {"reason": str(steps.get("reason") or ""), "commands": [str(c) for c in commands],
-            "folder": str(steps.get("folder") or ""), "powershell": bool(steps.get("powershell"))}
+            "folder": str(steps.get("folder") or ""), "powershell": bool(steps.get("powershell")),
+            "solve_first": bool(steps.get("solve_first"))}
 
 
 # ── starting an update from outside a terminal ───────────────────────────────
@@ -572,6 +583,11 @@ def update_command_hint() -> str:
     if os.name == "nt":
         return "run_vaf.bat update"
     return "vaf update"
+
+
+def update_command(*args: str) -> str:
+    """`vaf update` with ``args``, as typed in the VAF folder."""
+    return " ".join([(".\\" if os.name == "nt" else "") + update_command_hint(), *args])
 
 
 def update_log_path() -> Path:
@@ -725,15 +741,28 @@ def describe_update_ability(root: Optional[Path] = None) -> Tuple[bool, str]:
 
 
 def _is_git_checkout(root: Path) -> bool:
-    """True when `root` is a git working tree the updater can move by tag. One without a commit is
-    an archive whose conversion was cut off: the branch HEAD names has never been written."""
+    """True when `root` is a git working tree the updater can move by tag."""
+    return os.path.lexists(root / ".git") and not has_no_branch(root)
+
+
+def has_no_branch(root: Path) -> bool:
+    """True when `root` holds a `.git` folder in which no branch was ever written: what a
+    downloaded archive has while the updater makes it a checkout, and after that was cut off.
+
+    Read from the files, not asked from git: git gives the same answer for a branch without a
+    commit beside others, and for a branch file a power loss emptied, and those hold a person's
+    work. Whether the index does too is the updater's question (`vaf.cli.cmd.update`), before it
+    resets anything.
+    """
     git = root / ".git"
     try:
-        head = git / "HEAD"
-        branch = head.read_text().strip() if head.is_file() else ""
-        if branch.startswith("ref: ") and not any(
-                (git / name).exists() for name in (branch[5:], "packed-refs", "reftable")):
+        if git.is_symlink() or not git.is_dir():
             return False
-        return git.exists()
-    except Exception:
+        head = (git / "HEAD").read_text().strip() if (git / "HEAD").exists() else ""
+        if head and not head.startswith("ref: refs/heads/"):
+            return False
+        heads = git / "refs" / "heads"
+        return not ((git / "packed-refs").exists() or (git / "reftable").exists()
+                    or any(not p.is_dir() for p in heads.rglob("*")))
+    except (OSError, ValueError):
         return False

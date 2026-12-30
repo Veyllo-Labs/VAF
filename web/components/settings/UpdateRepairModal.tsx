@@ -5,12 +5,13 @@
 
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    AlertTriangle, Boxes, Check, ExternalLink, Loader2, RefreshCw, Server, Wrench, X, XCircle,
+    AlertTriangle, Boxes, Check, Copy, ExternalLink, Loader2, RefreshCw, Server, Wrench, X, XCircle,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { Background, Controls, Position, useEdgesState, useNodesState } from 'reactflow';
 import 'reactflow/dist/style.css';
 
+import { copyText } from '@/lib/clipboard';
 import { getApiBase } from '@/lib/utils';
 import { compareVersions, formatVersion, fullVersion } from '@/lib/version';
 import { useThemeStore } from '@/lib/themeStore';
@@ -121,6 +122,8 @@ interface ByHand {
     folder: string;
     /** The commands work in PowerShell, not in cmd.exe. */
     powershell?: boolean;
+    /** The commands help only once the cause in `reason` is gone. */
+    solve_first?: boolean;
 }
 
 /** Where the update side of the dialog is. The waiting state is the interesting
@@ -226,6 +229,8 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
     const [updateError, setUpdateError] = useState<string | null>(null);
     const [justUpdatedTo, setJustUpdatedTo] = useState<string | null>(null);
     const [elapsed, setElapsed] = useState(0);
+    // Which of the commands to type was copied last.
+    const [copied, setCopied] = useState<number | null>(null);
 
     const [services, setServices] = useState<ServicesSnapshot | null>(null);
     const servicesStarting = Boolean(services?.starting);
@@ -398,7 +403,8 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
             if (!res.ok) {
                 const d = await res.json().catch(() => null);
                 clearSession(SESSION_PENDING);
-                setUpdateError(tM('applyFailed', { message: String(d?.detail ?? `HTTP ${res.status}`) }));
+                setUpdateError(d?.code === 'update_running' ? tM('applyAlreadyRunning')
+                    : tM('applyFailed', { message: String(d?.detail ?? `HTTP ${res.status}`) }));
                 setPhase({ kind: 'available', latest });
                 return;
             }
@@ -1239,9 +1245,26 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                             <>
                                                 <p className="text-xs text-gray-500 font-mono max-w-xl break-words whitespace-pre-line">{phase.byHand.reason}</p>
                                                 <div className="w-full max-w-xl text-left space-y-2">
+                                                    {phase.byHand.solve_first && <p className="text-sm text-gray-600">{tM('failedCommandsFirst')}</p>}
                                                     <p className="text-sm text-gray-600">{tM('failedCommandsLead')}</p>
-                                                    <pre className="p-3 rounded-lg border border-gray-200 bg-gray-50 text-xs text-gray-800 font-mono whitespace-pre overflow-x-auto select-text">{phase.byHand.commands.join('\n')}</pre>
                                                     <p className="text-xs text-gray-500 break-words">{tM('failedCommandsFolder', { folder: phase.byHand.folder })}</p>
+                                                    <ol className="space-y-2">
+                                                        {phase.byHand.commands.map((command, i) => (
+                                                            <li key={i} className="flex items-start gap-2 p-2 rounded-lg border border-gray-200 bg-gray-50 text-xs text-gray-800">
+                                                                <span className="py-1 text-gray-500 select-none">{i + 1}.</span>
+                                                                <pre className="flex-1 min-w-0 py-1 font-mono whitespace-pre-wrap break-all select-text">{command}</pre>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => void copyText(command).then((ok) => setCopied(ok ? i : null))}
+                                                                    title={tCommon(copied === i ? 'copied' : 'copy')}
+                                                                    aria-label={tCommon(copied === i ? 'copied' : 'copy')}
+                                                                    className="p-1.5 rounded-md text-gray-500 hover:text-gray-900 hover:bg-gray-100"
+                                                                >
+                                                                    {copied === i ? <Check className="w-3.5 h-3.5 text-green-500" /> : <Copy className="w-3.5 h-3.5" />}
+                                                                </button>
+                                                            </li>
+                                                        ))}
+                                                    </ol>
                                                     {phase.byHand.powershell && (
                                                         <p className="text-xs text-gray-500">{tM('failedCommandsPowershell')}</p>
                                                     )}

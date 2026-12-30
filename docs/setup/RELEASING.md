@@ -119,11 +119,22 @@ An update installs exactly the package versions of the target release. The order
 A failure in the first two steps ends the run with the outcome `failed`: VAF was never stopped
 and nothing changed. A downloaded archive that was becoming a git checkout loses the `.git` folder
 of that run again; where the run was killed and could not do that, the next `vaf update` begins the
-conversion again. Only one updater runs at a time: it holds `~/.vaf/update.lock` from its start to
+conversion again. Such a `.git` folder has no branch, and its index is empty or holds exactly the
+release the cut off run had fetched. Every other `.git` belongs to a person: files staged there end
+the run like local changes, a branch without a commit ends it too, and neither `origin` nor a file
+is changed. A leftover `index.lock` also ends the run before the stop. Only one updater runs at a time: it holds `~/.vaf/update.lock` from its start to
 its end. A failure after the stop goes back to the old commit and installs that commit's
 lock; when that is not possible (no connection), VAF starts again all the same and the message and
 the result name the commands that finish it (`by_hand` in the result: `reason`, `commands`,
-`folder`, `powershell`; `error` holds the same as text). The same holds for `vaf update --recover`.
+`folder`, `powershell`, `solve_first` when they help only once the cause in `reason` is gone;
+`error` holds the same as text). The same holds for `vaf update --recover`.
+
+A converted archive has no version to go back to. When its run fails or is killed after the stop,
+VAF stays stopped, the outcome is `recover_needed` and `by_hand` names what finishes the update:
+`vaf update --tag <version>` before the new files are there, afterwards the package step and
+`vaf update --recover`, which then installs the rest and starts VAF. A run that finds the newest
+version in place but the breadcrumb of a cut off run beside it says so instead of "Already up to
+date".
 
 The result carries an `error_code` for an interface that says the reason in the person's own
 language, or `null`: `package_checksum` (a file did not match), `package_unavailable` (no file of

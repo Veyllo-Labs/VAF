@@ -15,9 +15,9 @@ import subprocess
 from datetime import datetime
 from rich.panel import Panel
 from vaf.core.at_files import inline_at_files, read_at_files
-from vaf.core.completion import split_control_head
+from vaf.core.completion import open_reasoning_closer, split_control_head
 from vaf import list_sessions, returned_turn_copy, stored_turn_copy
-from vaf.markers import ASYNC_ACK
+from vaf.markers import ASYNC_ACK, GENERATION_STOPPED
 from vaf.cli.ui import UI
 from vaf.core.log_helper import append_crash_log
 from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
@@ -762,7 +762,7 @@ def _cleanup_stale_subagent_tasks() -> bool:
 # word can only arrive while nothing runs, and neither can stop a reply (the modern lane's
 # `interrupt` branch says why Ctrl+C is no stop either).
 _NO_STOP_HERE = ("Nothing is running. This interface cannot stop a reply while it is written; "
-                 "the terminal app attached to the VAF service (`vaf run`) can, with esc.")
+                 "the terminal app (`vaf run`) can, with esc.")
 
 
 def _cleanup_before_exit():
@@ -2331,6 +2331,22 @@ def _typed_line(user_input: str, typed: "str | None") -> dict:
     return {"typed_input": typed} if typed and typed != user_input else {}
 
 
+def stop_notice_after(agent, streamed: str) -> str:
+    """What still has to follow the text `chat_step` streamed when the turn was stopped outside
+    a stream (before a model was asked, between two rounds, at a tool call): the stop notice,
+    which the engine writes only inside one; "" when nothing is missing. Whether the turn was
+    stopped is the engine's word, never the text's, which may quote the notice."""
+    if not agent.last_turn.stopped:
+        return ""
+    closer = open_reasoning_closer(streamed)
+    if not closer and streamed.rstrip().endswith(GENERATION_STOPPED):
+        return ""                   # inside open reasoning it is a quotation, not the notice
+    text = streamed + closer
+    if text.strip() and not text.endswith("\n\n"):
+        text += "\n\n"
+    return text[len(streamed):] + GENERATION_STOPPED
+
+
 def _process_agent_message(agent, user_input: str, tui, session, *, typed: str = None):
     """Process a message through the agent. `typed`: the line as the person typed it, when
     `user_input` also holds the files it names."""
@@ -2512,6 +2528,10 @@ def _process_agent_message(agent, user_input: str, tui, session, *, typed: str =
                                           **_typed_line(user_input, typed))
         finally:
             agent_events.remove_agent_listener(agent, _on_turn_event)
+        # Through the callback, so the screen, the stored message and the browser's copy end alike.
+        notice = stop_notice_after(agent, "".join(response_parts))
+        if notice:
+            stream_callback(notice)
         # The stream is over: what it held back is shown (the masking hides a whole value).
         _publish_rest()
         

@@ -623,7 +623,7 @@ class TopBar(Horizontal):
     # good.
     connecting = reactive(False)
     disconnected = reactive(False)
-    # Attached, a stop of the reply is under way (presence `stopping`).
+    # A stop of the reply is under way (presence `stopping`).
     stopping = reactive(False)
 
     def compose(self) -> ComposeResult:

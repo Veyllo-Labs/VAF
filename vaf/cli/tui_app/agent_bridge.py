@@ -34,7 +34,43 @@ from typing import Optional
 
 from vaf.cli.tui_app.local_commands import (
     SESSION_MISSING_NOTE, LocalCommands, check_microphone)
+from vaf.cli.tui_app.service_bridge import (
+    ALREADY_STOPPING_NOTE, NOTHING_RUNNING_NOTE, STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE,
+    STOPPED_NOTE)
 from vaf.core.at_files import inline_at_files, read_at_files
+
+
+# Behind STOPPED_NOTE when the stop took a wake turn of the chat out of the task queue: a fired
+# timer or a finished background command, which do not come back.
+STOPPED_WAKES_DROPPED_NOTE = " A waiting timer or background result was dropped too."
+# A stop that found no reply, only messages waiting behind a command, which goes on.
+WAITING_DROPPED_NOTE = ("Your waiting message was dropped and will not run. The up arrow brings "
+                        "it back.")
+WAITING_DROPPED_MANY_NOTE = ("Your {n} waiting messages were dropped and will not run. The up "
+                             "arrow brings them back, one after the other.")
+STOP_FAILED_NOTE = ("The reply could not be stopped and goes on; nothing was dropped. Press esc "
+                    "to try again.")
+# How long the lane waits for the call that stops a reply before it takes its next work.
+STOP_CALL_WAIT_S = 10.0
+
+
+class _Stop:
+    """One stop of the reply being written: the typed messages waiting behind it that it
+    dropped, what `vaf.stop_session` answered, and whether that call is over."""
+
+    def __init__(self, dropped: list) -> None:
+        self.dropped = dropped
+        self.result: dict = {}
+        self.done = threading.Event()
+
+
+class _Turn:
+    """One reply of the lane: a typed message that waits or runs, a wake turn, a summary."""
+
+    def __init__(self) -> None:
+        self.dropped = False                    # taken away by a stop while it waited
+        self.stop: Optional[_Stop] = None       # the stop under way
+        self.chat = ""                          # the chat it runs in, set when it starts
 
 
 class _StreamSurface:
@@ -55,6 +91,7 @@ class _StreamSurface:
         text = str(text)
         if not text:
             return
+        self._bridge._bubble_open = True
         if "dim" in (style or ""):
             self._bridge.events.agent_think(text)
         else:
@@ -66,7 +103,7 @@ class _StreamSurface:
 
         @contextlib.contextmanager
         def _ctx():
-            bridge.events.presence("thinking", "")
+            bridge._presence("thinking")
             yield
 
         return _ctx()
@@ -187,6 +224,15 @@ class AgentBridge(LocalCommands):
         self._tools_ran = False
         self._streaming = False
         self._ended_in_success = False
+        self._work: object = None       # the piece of work the lane took last (`_submit`)
+        # The replies of this lane, for a stop (`stop_turn`): the typed messages that have not
+        # started, in order, and the one being written. `_busy` cannot say either: it is also
+        # True for polls and commands, and still False just after a message was submitted.
+        self._turns_lock = threading.Lock()
+        self._waiting: list = []
+        self._current: Optional[_Turn] = None
+        # Whether the reply has a bubble on screen that grows: a note would split it.
+        self._bubble_open = False
         # Set while the app is tearing down, so no further queue work is claimed.
         # See begin_stopping(): the lane is FIFO, so a drain closure queued just
         # before the app exited still runs during teardown.
@@ -227,6 +273,7 @@ class AgentBridge(LocalCommands):
         def _wrapped():
             self._busy = True
             self._ended_in_success = False
+            work = self._work = object()
             try:
                 fn()
             except Exception as exc:               # a broken turn must not kill the app
@@ -238,9 +285,14 @@ class AgentBridge(LocalCommands):
             finally:
                 self._busy = False
                 if self._ended_in_success:
-                    # Let the avatar's success ring render, then settle to idle.
-                    timer = threading.Timer(1.6,
-                                            lambda: self.events.presence("idle", ""))
+                    # Let the avatar's success ring render, then settle to idle: on the lane,
+                    # which sends every state but a stop's, and only when it took nothing else
+                    # meanwhile. Later work ends with a state of its own, and an old timer's
+                    # would cover it.
+                    def _settle():
+                        if self._work is work:
+                            self.events.presence("idle", "")
+                    timer = threading.Timer(1.6, lambda: self._queue.put(_settle))
                     timer.daemon = True
                     timer.start()
                 else:
@@ -264,10 +316,93 @@ class AgentBridge(LocalCommands):
     def submit_turn(self, text: str) -> None:
         self.history.append((time.strftime("%H:%M"), text))
         self.events.turn_started(text)
-        self._submit(lambda: self._run_turn(text))
+        turn = _Turn()
+        with self._turns_lock:
+            self._waiting.append(turn)
+        self._submit(lambda: self._run_turn(text, turn=turn))
 
-    def _run_turn(self, text: str, *, inline_attachments: bool = True) -> None:
-        """One turn. `inline_attachments` is False for text nobody typed.
+    @contextlib.contextmanager
+    def _reply(self, turn: Optional[_Turn] = None):
+        """The lane writes a reply for the `with` body, which `stop_turn` can stop. `turn` is
+        the waiting typed message that starts now; the body gets False when a stop dropped it.
+        Inside another reply (the summary in front of a typed message) it joins that one.
+
+        The chat is declared running first and until the stop's call is over, so a stop finds
+        something to arm from the moment the reply can be stopped, and one that comes late can
+        never arm the flag for the next message."""
+        if self._current is not None:               # written by this thread only
+            yield True
+            return
+        from vaf.core.task_queue import TaskQueue
+        chat = str(getattr(self.agent, "current_session_id", None)
+                   or getattr(self.session, "id", "") or "")
+        with TaskQueue().turn_running(chat):
+            with self._turns_lock:
+                live = turn is None or not turn.dropped
+                if live:
+                    if turn is None:
+                        turn = _Turn()
+                    else:
+                        self._waiting.remove(turn)
+                    turn.chat = chat
+                    self._current = turn
+            if not live:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                self._end_reply(turn)
+
+    def _end_reply(self, turn: _Turn) -> None:
+        """The reply is over: nothing can stop it any more, and a stop says what it did, below
+        the closed bubble. The wait is bounded, so a call that hangs cannot hold the lane for
+        good."""
+        self._bubble_open = False                   # also when the turn broke in the middle
+        waited = None
+        while True:
+            with self._turns_lock:
+                stop = turn.stop            # None again when its call failed
+                if stop is None or stop is waited:
+                    self._current = None
+                    break
+            stop.done.wait(STOP_CALL_WAIT_S)
+            waited = stop
+        if stop is None:
+            return
+        self._ended_in_success = False
+        note = STOPPED_NOTE
+        if stop.dropped:
+            note += STOPPED_DROPPED_NOTE
+        if stop.result.get("dropped"):
+            note += STOPPED_WAKES_DROPPED_NOTE
+        if stop.result.get("subagents_kept"):
+            note += STOPPED_KEPT_NOTE
+        self.events.system_note(note)
+
+    def _being_stopped(self) -> bool:
+        with self._turns_lock:
+            return self._current is not None and self._current.stop is not None
+
+    def _presence(self, state: str, detail: str = "") -> None:
+        """The top bar during a reply. One that is being stopped says so (`stopping`) whatever
+        it still does. Asked again behind the event: a stop pressed in between has shown its
+        state first, and this one would cover it."""
+        if not self._being_stopped():
+            self.events.presence(state, detail)
+            if not self._being_stopped():
+                return
+        self.events.presence("stopping", "")
+
+    def _run_turn(self, text: str, *, inline_attachments: bool = True,
+                  turn: Optional[_Turn] = None) -> None:
+        """One turn, unless a stop dropped it while it waited (`turn`, a typed message)."""
+        with self._reply(turn) as live:
+            if live:
+                self._answer(text, inline_attachments=inline_attachments)
+
+    def _answer(self, text: str, *, inline_attachments: bool) -> None:
+        """The turn itself. `inline_attachments` is False for text nobody typed.
 
         The `@path` inliner is a PROMPT affordance: it reads arbitrary files off
         disk into the prompt, which is a fair bargain for text a human put in the
@@ -277,12 +412,18 @@ class AgentBridge(LocalCommands):
         """
         self._tools_ran = False
         self._streaming = False
-        self.events.presence("thinking", "")
+        self._presence("thinking")
         self._barge_in_stop()
 
         # Pre-turn drain, exactly where the classic loop does it: results that
         # arrived while the user typed are summarized BEFORE the new turn.
         self._drain_once()
+        if self._being_stopped():
+            # The stop was meant for the message too, and the summary may have used the flag
+            # up. Armed again, the turn below ends before it asks a model and keeps the message
+            # with the stop notice. `_reply` takes the flag away again when nothing uses it.
+            from vaf.core.task_queue import TaskQueue
+            TaskQueue().request_stop(self._current.chat)
 
         expanded = (
             inline_at_files(text, read_at_files(
@@ -304,13 +445,14 @@ class AgentBridge(LocalCommands):
         self.events.agent_message_start()
         _process_agent_message(self.agent, expanded, _StreamSurface(self), self.session,
                                typed=text)
+        self._bubble_open = False
         self.events.agent_message_done()
 
         self._refresh_context()
         self.events.turn_finished(self._tools_ran)
         if self._tools_ran:
-            self._ended_in_success = True
-            self.events.presence("success", "")
+            self._ended_in_success = True           # taken back when it was stopped
+            self._presence("success")
 
     # ── the drain (exactly-once territory - imported, never re-implemented) ─────────
     def drain_tick(self) -> None:
@@ -329,7 +471,8 @@ class AgentBridge(LocalCommands):
         surface = _DrainSurface(self)
         found = _check_subagent_results(surface, self.agent)
         if found:
-            self._summarize_results(found, surface)
+            with self._reply():
+                self._summarize_results(found, surface)
         return found
 
     # ── this process's task queue (its only producer is a fired timer) ──────────────
@@ -449,7 +592,7 @@ class AgentBridge(LocalCommands):
         the `if found_results:` block in run.py's interactive loop (directly
         after its `_check_subagent_results` call) - inline there, not
         importable."""
-        self.events.presence("talking", "")
+        self._presence("talking")
         try:
             user_lang = "auto"
             for msg in reversed(getattr(self.agent, "history", [])):
@@ -481,14 +624,26 @@ class AgentBridge(LocalCommands):
                     f"RESPOND EXCLUSIVELY IN {native_lang.upper()}."
                 )
 
+            from vaf.cli.cmd.run import stop_notice_after
+            streamed = []
+
+            def _show(text):
+                streamed.append(str(text))
+                self._bubble_open = True
+                self.events.agent_chunk(streamed[-1])
+
             self.events.agent_message_start()
             self.agent.chat_step(
                 instruction_prompt,
-                stream_callback=lambda t: self.events.agent_chunk(str(t)),
+                stream_callback=_show,
                 skip_input=False,
                 disable_workflows=True,
                 disable_tools=False,
             )
+            notice = stop_notice_after(self.agent, "".join(streamed))
+            if notice:
+                _show(notice)
+            self._bubble_open = False
             self.events.agent_message_done()
         except Exception as exc:
             self.events.event_note("Error", f"result summary failed: {exc}", "error")
@@ -500,16 +655,17 @@ class AgentBridge(LocalCommands):
             etype = evt.get("type", "")
             if etype == "tool_start":
                 self._tools_ran = True
+                self._bubble_open = False               # the tool's card closes the bubble
                 self.events.tool_start(str(evt.get("tool", "")),
                                        tool_args_preview(evt.get("args")))
-                self.events.presence("working", str(evt.get("tool", "")))
+                self._presence("working", str(evt.get("tool", "")))
             elif etype == "tool_end":
                 ms = evt.get("duration_ms")
                 duration = f"{ms / 1000:.1f}s" if isinstance(ms, (int, float)) else ""
                 self.events.tool_end(str(evt.get("tool", "")),
                                      bool(evt.get("ok", True)), duration,
                                      str(evt.get("result", "") or ""))
-                self.events.presence("thinking", "")
+                self._presence("thinking")
             elif etype == "gate_required":
                 show_gate_event(self.events, evt,
                                 getattr(self.agent, "current_session_id", None))
@@ -522,6 +678,7 @@ class AgentBridge(LocalCommands):
                 # call in between would otherwise grow the previous bubble).
                 n = evt.get("round")
                 if isinstance(n, int) and n > 1:
+                    self._bubble_open = False
                     self._emit("agent_round", n)
             # llm_start/llm_end: enrichment only (local providers emit none) - ignored.
         except Exception:
@@ -1098,19 +1255,75 @@ class AgentBridge(LocalCommands):
         threading.Thread(target=_run, daemon=True, name="vaf-tui-halt").start()
 
     def stop_turn(self, *, from_key: bool = False) -> None:
-        """esc / `interrupt`: this lane says what it cannot do and changes nothing.
+        """esc / `interrupt`: stop the reply being written and drop the typed messages waiting
+        behind it. Commands waiting on the lane still run, and the chat's sub-agents go on.
 
-        Named boundary: a reply in this process cannot be stopped yet. The engine is ready
-        for it: `chat_step` reads the chat's stop flag between stream chunks and before each
-        tool call, and the flag ends with the turn (`TaskQueue.stop_chat`). What is missing is
-        this lane's half: a stopped turn's end on screen and what happens to the messages and
-        commands waiting on the agent thread. Idle, the key says nothing (esc is pressed for
-        many reasons) and the command says nothing runs."""
-        from vaf.cli.tui_app.service_bridge import IN_PROCESS_STOP_NOTE, NOTHING_RUNNING_NOTE
-        if self._busy:
-            self.events.system_note(IN_PROCESS_STOP_NOTE)
-        elif not from_key:
-            self.events.system_note(NOTHING_RUNNING_NOTE)
+        The engine's own stop does the work (`vaf.stop_session`): the turn ends at its next
+        check, and `_end_reply` says "Stopped." below the closed bubble. Until then only the top
+        bar shows it: a note drawn now would seal the live bubble and split the reply. A second
+        press does nothing, it would drop a message typed after the first; the command says that
+        a stop is under way unless a bubble is open. With only waiting messages (a command holds
+        the lane) those are dropped and named, the command goes on. With nothing to stop, the key
+        says nothing (esc is pressed for many reasons) and the command says so.
+
+        The call runs on a short thread of its own: it reads the sub-agent queue file and may
+        wait for its lock, and this is the UI thread.
+
+        Named boundaries: a paused workflow that the result drain resumes cannot be stopped
+        (`WorkflowEngine.resume_workflow` asks for no stop, in the service neither), and a
+        local model that still reads the prompt stops at its first output. A stop call that hangs
+        for more than STOP_CALL_WAIT_S has stopped its reply and dropped the chat's queued turns
+        before it reads the sub-agent file, so it takes neither from the next reply; one that
+        hangs after it found no sub-agent can still end one the next reply has started."""
+        with self._turns_lock:
+            current = self._current
+            already = current is not None and current.stop is not None
+            if not already:
+                dropped, self._waiting = self._waiting, []
+                for turn in dropped:
+                    turn.dropped = True
+                if current is not None:
+                    stop = current.stop = _Stop(dropped)
+        if already:
+            if not from_key and not self._bubble_open:
+                self.events.system_note(ALREADY_STOPPING_NOTE)
+            return
+        if current is None:
+            if dropped:
+                self.events.system_note(WAITING_DROPPED_NOTE if len(dropped) == 1 else
+                                        WAITING_DROPPED_MANY_NOTE.format(n=len(dropped)))
+            elif not from_key:
+                self.events.system_note(NOTHING_RUNNING_NOTE)
+            return
+        self.events.presence("stopping", "")
+
+        def _run():
+            try:
+                from vaf import stop_session
+                stop.result = stop_session(current.chat, include_subagents=False) or {}
+            except Exception:
+                self._stop_failed(current, stop)
+            finally:
+                stop.done.set()
+
+        try:
+            threading.Thread(target=_run, daemon=True, name="vaf-tui-stop").start()
+        except RuntimeError:                        # the system gives no more threads
+            self._stop_failed(current, stop)
+            stop.done.set()
+
+    def _stop_failed(self, turn: _Turn, stop: _Stop) -> None:
+        """The call that stops `turn` did not happen: the stop is taken back whole, so the next
+        press works, the messages it dropped run after all, and nobody reads "Stopped."."""
+        with self._turns_lock:
+            if self._current is not turn or turn.stop is not stop:
+                return
+            turn.stop = None
+            for waiting in stop.dropped:
+                waiting.dropped = False
+            self._waiting += stop.dropped       # the lane's own queue keeps their order
+        self.events.presence("thinking", "")
+        self.events.event_note("Stop", STOP_FAILED_NOTE, "error")
 
     # ── chrome data ─────────────────────────────────────────────────────────────────
     def _refresh_context(self) -> None:
@@ -1180,7 +1393,7 @@ class AgentBridge(LocalCommands):
     def note_streaming_started(self) -> None:
         if not self._streaming:
             self._streaming = True
-            self.events.presence("talking", "")
+            self._presence("talking")
 
     def shutdown(self) -> None:
         """Ordered teardown after the app released the screen.

@@ -316,8 +316,8 @@ FILES_TOO_LARGE_NOTE = ("The files named in this message are too large to send t
 BACK_IN_BOX = "Your message is back in the input box."
 NOT_SENT = "Your message was not sent."
 CHAT_CHANGED_NOTE = "Another chat opened before your message went out."
-# Stopping a turn (module docstring, STOPPING A TURN). NOTHING_RUNNING_NOTE is the in-process
-# lane's too (agent_bridge.py).
+# Stopping a turn (module docstring, STOPPING A TURN). NOTHING_RUNNING_NOTE, ALREADY_STOPPING_NOTE
+# and the STOPPED_ notes are the in-process lane's too (agent_bridge.py).
 NOTHING_RUNNING_NOTE = "Nothing is running in this chat."
 ALREADY_STOPPING_NOTE = "Already stopping the reply."
 STOP_CHAT_CHANGED_NOTE = "Another chat opened before the stop went out; nothing was stopped."
@@ -326,8 +326,6 @@ STOPPED_DROPPED_NOTE = " Your messages sent after it were dropped too."
 STOPPED_KEPT_NOTE = " Its sub-agents keep running."
 DROPPED_ELSEWHERE_NOTE = ("Waiting messages were dropped by a stop elsewhere; send them again if "
                           "needed.")
-IN_PROCESS_STOP_NOTE = ("A reply in this terminal cannot be stopped yet; it ends on its own. "
-                        "In a terminal attached to the VAF service, esc stops it.")
 
 # How long the boot waits for the service to open the chosen chat, in seconds.
 OPEN_TIMEOUT_S = 10.0

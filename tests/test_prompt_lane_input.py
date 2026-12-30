@@ -25,6 +25,7 @@ import pytest
 import vaf.cli.cmd.run as run_mod
 from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES, MAIL_CHANNEL
 from vaf.core.channels import CHAT_CHANNELS
+from vaf.core.session import TurnStatus
 from vaf.core.task_queue import TaskQueue, enqueue_system_command
 from server_app import shared_app
 
@@ -94,7 +95,7 @@ class _FakeAgent:
         self._rec = rec
         self.config = {}
         self._session_id = "cli-start"
-        self.last_turn = types.SimpleNamespace(failed=False, failure="")
+        self.last_turn = TurnStatus()
         # The claim and the history, as Agent.load_session_context keeps them: a load of the
         # chat the agent already claims returns early and keeps what it holds.
         self.current_session_id = None

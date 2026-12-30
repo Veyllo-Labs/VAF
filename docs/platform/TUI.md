@@ -666,6 +666,34 @@ keeps every meaning it already has: it closes the completion menu, a modal scree
 focused sessions panel, and clears a text selection, and none of those presses stops the
 reply.
 
+The app with its own agent (`vaf run --local`, or `vaf run` when no service runs) stops a reply with
+the same keys and says the same (`AgentBridge.stop_turn`). There the terminal calls the engine's
+public `vaf.stop_session` itself, for the reply the agent's lane is writing: a typed message, the
+turn of a timer or a finished background command, or the summary of sub-agent results. The reply
+ends with "[Generation stopped by user]", also when the stop came before the model wrote anything.
+The chat keeps the answer to a typed message or a timer with that ending; it keeps no summary,
+stopped or not. A stop during a summary that runs in front of a typed message ends that message too,
+before a model is asked.
+
+Messages still waiting when esc is pressed are dropped; the chat does not keep them, the up arrow
+brings them back. When no reply is being written and messages only wait behind a command, they are
+dropped too, the command goes on, and a note says both that they will not run and how to get them
+back. Commands waiting behind the reply (`session`, `context`) still run, and sub-agents go on. A
+timer or a background result of this chat that was waiting for its turn is dropped as well, and the
+note says so. With nothing running, `/interrupt` says "Nothing is running in this chat." and esc
+says nothing. Until the reply has ended a second press changes nothing: esc is silent, and
+`/interrupt` says "Already stopping the reply." when no bubble is open.
+
+The next message starts only after the call that stops the reply has returned (ten seconds at most).
+A call that hangs longer, on the lock of the sub-agent file, has already stopped its own reply and
+dropped the timers waiting then, so it cannot stop the next reply or drop a later timer; if it hangs
+after it has looked for sub-agents and found none, it can still end one the next reply has started
+meanwhile (named boundary). When the call cannot be made at all, the terminal says so, the messages
+it would have dropped still run and esc can be pressed again. Named boundaries: a workflow that goes
+on after its sub-agent has finished cannot be stopped, here or in the service
+(`WorkflowEngine.resume_workflow` asks for no stop), and a local model that is still reading the
+prompt stops at its first output.
+
 **Which turn is whose.** The terminal names each message it sends, and the service answers
 with the turn the message became (`chat_queued`). "Busy" (the top bar's "working" and the note
 "queued, runs after the current turn") means that a message of this terminal has not ended. It
@@ -1038,16 +1066,10 @@ What it can change is decided by where a key is READ, not by how it looks:
   A task belonging to a DIFFERENT session is dropped with a note rather than
   swapping the transcript underneath the reader, and it is gone rather than
   deferred: the scheduler removed it from its in-memory store before firing.
-- Two things a timer turn can do that the app cannot yet answer, both
-  pre-existing and both worth knowing: a gated tool pushes the confirmation
-  screen over whatever you are doing, and this lane has no way to stop a turn
-  in flight: esc and `/interrupt` say "A reply in this terminal cannot be
-  stopped yet" and change nothing (idle, `/interrupt` says nothing runs and esc
-  says nothing). NAMED BOUNDARY: the engine could stop such a turn (it reads the
-  stop flag between stream chunks and before each tool call, and the flag ends
-  with the turn), but this lane does not ask it to yet
-  (`AgentBridge.stop_turn`). In the previous prompt
-  interface (`tui_mode` modern) and in `vaf run --classic`,
+- A timer turn whose tool needs a confirmation pushes that screen over whatever
+  you are doing. On that screen esc refuses the tool and the turn goes on; a second esc, with
+  the screen gone, stops the turn (see "Stopping the reply").
+  In the previous prompt interface (`tui_mode` modern) and in `vaf run --classic`,
   `interrupt` can only arrive while nothing runs and says so (never as a
   message to the model), and Ctrl+C during a reply does not stop it either:
   the agent's own SIGINT handler (`Agent.shutdown`) tears the agent down and

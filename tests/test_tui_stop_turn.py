@@ -9,9 +9,8 @@ service's `stop_generation` for the chat on screen, only while a turn runs there
 turn's own frames end it. The bridge knows the turn of each message it sent (`chat_queued`),
 so a message ends with ITS turn's `message_complete` or `turn_left_queue` and with no other's.
 What a turn is doing is read from the frames' types and ids, never from the text the model
-writes. In-process (`vaf run`) a reply cannot be stopped yet, and
-the bridge says so and changes nothing. `attach_harness.FakeService` plays the service; one
-test runs the real server. Each test names the mutation it catches.
+writes. The terminal's own agent: tests/test_tui_stop_in_process.py.
+`attach_harness.FakeService` plays the service; one test runs the real server. Each test names the mutation it catches.
 """
 import itertools
 import json
@@ -971,43 +970,6 @@ def test_escape_keeps_its_other_meanings(attached_app):
         assert await _settle(pilot, lambda: len(_stops(service)) == 1)
     _run(app, drive)
     assert answers and not answers[0]
-
-
-# ── the in-process lane ─────────────────────────────────────────────────────────────
-
-def test_in_process_stop_is_a_note(monkeypatch):
-    """`vaf run`: a running reply gets the note and nothing else (no stop flag, no
-    `stop_session`); idle, the command says nothing runs and the key says nothing.
-    MUTATION: call `vaf.stop_session` in-process; note on an idle esc - red."""
-    import vaf
-    import vaf.core.revocation as revocation
-    from vaf.cli.tui_app.agent_bridge import AgentBridge
-    from vaf.cli.tui_app.service_bridge import IN_PROCESS_STOP_NOTE, NOTHING_RUNNING_NOTE
-    from vaf.core.task_queue import TaskQueue
-    from attach_harness import Recorder
-
-    calls = []
-    monkeypatch.setitem(vars(vaf), "stop_session", lambda *a, **k: calls.append(("vaf", a)))
-    monkeypatch.setattr(revocation, "stop_session", lambda *a, **k: calls.append(("rev", a)))
-    for name in ("request_stop", "stop_chat"):
-        monkeypatch.setattr(TaskQueue, name, lambda self, *a: calls.append(("tq", a)))
-    events = Recorder()
-    bridge = AgentBridge(SimpleNamespace(), SimpleNamespace(id="sess-tui-test", messages=[]),
-                         None, events)
-    try:
-        bridge.stop_turn(from_key=True)
-        assert events.of("system_note") == []
-        bridge.stop_turn()
-        assert events.of("system_note") == [(NOTHING_RUNNING_NOTE,)]
-        bridge._busy = True
-        bridge.stop_turn(from_key=True)
-        bridge.stop_turn()
-        assert events.of("system_note")[1:] == [(IN_PROCESS_STOP_NOTE,)] * 2
-        assert calls == []
-    finally:
-        bridge._busy = False
-        bridge._queue.put(None)
-        bridge._worker.join(5)
 
 
 # ── the real server ─────────────────────────────────────────────────────────────────

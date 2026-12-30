@@ -731,7 +731,7 @@ class VafApp(App):
             state = "error"
         self._presence_state = state
         top.working = state in ("thinking", "working", "talking", "stopping")
-        # Attached, a stop the service has not finished (`ServiceBridge.stop_turn`): the bar
+        # A stop that is not over yet (`stop_turn` of both bridges): the bar
         # says so instead of a transcript note, which would seal the live reply's bubble.
         top.stopping = state == "stopping"
         if self._avatar_host is not None:

@@ -335,7 +335,7 @@ def test_a_typed_share_is_no_workspace(chat, monkeypatch):
     real = os.path.realpath
     monkeypatch.setattr(os.path, "realpath", lambda p, **k: asked.append(str(p)) or real(p, **k))
     _answer(ws.get_session_workspace(_request_as("admin"), sessionId="chat1", subpath=""))
-    assert not [p for p in asked if p.replace("\\", "/").startswith("//")]
+    assert not [p for p in asked if p[:2] in ("//", r"\\")]
 
 
 # ── the resolvers answer the real path ──────────────────────────────────────

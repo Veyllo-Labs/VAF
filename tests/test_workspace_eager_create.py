@@ -9,6 +9,7 @@ Workspace Window", and the workspace chip comment in web/app/page.tsx).
 create=False (the default, and every non-WebUI-open call site) keeps the old
 read-only behavior: no folder, no path.
 """
+import os
 import shutil
 
 import pytest
@@ -55,7 +56,7 @@ def test_create_true_makes_the_folder_and_returns_it(owned_session):
 
     result = ws._resolve_session_workspace(sess.id, request=None, create=True)
 
-    assert result == str(chat_dir)
+    assert result == os.path.realpath(chat_dir)
     assert chat_dir.is_dir()
 
 
@@ -66,7 +67,7 @@ def test_create_true_is_idempotent_and_does_not_touch_existing_content(owned_ses
 
     result = ws._resolve_session_workspace(sess.id, request=None, create=True)
 
-    assert result == str(chat_dir)
+    assert result == os.path.realpath(chat_dir)
     assert (chat_dir / "keep.txt").read_text() == "already here"
 
 
@@ -145,4 +146,4 @@ def test_owner_without_role_field_is_still_allowed(monkeypatch, owned_session):
 
     result = ws._resolve_session_workspace(sess.id, request=None, create=True)
 
-    assert result == str(chat_dir)
+    assert result == os.path.realpath(chat_dir)

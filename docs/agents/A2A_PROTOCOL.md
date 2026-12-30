@@ -670,10 +670,10 @@ and nothing syncs it: a peer on another machine shares files the way it shares
 anything - by saying so in the room. Members from other tenants do not reach it
 either; their file jail ends at their own projects root, and opening the folder
 across that line is a containment decision this protocol deliberately does not make.
-Deleting the room deletes the folder with it. When the folder cannot be removed, because its
-name is a link or a file in it is held open, the room is deleted all the same and the files stay:
-`Room.files_left` names the folder then, `vaf a2a delete` prints it as `files_left`, and the
-browser is told that the files were left. The remote list and fetch of a shared folder that is a
+Deleting the room deletes the folder with it. Everything in it that can be removed goes.
+When something cannot, because the folder's name is a link or a file in it is held open, the room
+is deleted all the same; the folder, or part of it, stays: `Room.files_left` names the folder
+then, `vaf a2a delete` prints it as `files_left`, and the browser is told. The remote list and fetch of a shared folder that is a
 link by then answer 404.
 
 ### The task board is derived, never sent

@@ -24,21 +24,21 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Security
 
 - An account's own folder and a room's shared folder below `VAF_Projects` count only where they
-  really lie: a link in the place of such a folder gives access to nothing. Affected is only who
-  keeps the folder of one account or room on another disk through a link: move `VAF_Projects` or
-  the Documents folder as a whole instead, those may be links. Administrators reach their files
-  as before; for a room's shared folder the rule holds for them too.
-- The workspace window, the list of all workspaces and a room's shared folder list, open, change
-  and delete files only in the folder they checked. Deleting a link removes the link and leaves
-  what it leads to.
-- Deleting a room says so when the files in its shared folder were left, for example because the
-  folder is a link. An interface of your own can read the new error code `room_files_left`
-  (wire contract `72f2b6d9760f`).
+  really lie: a link in the place of such a folder gives access to nothing. This affects you only
+  if you keep the folder of a single account or room on another disk through a link. Move
+  `VAF_Projects` or the whole Documents folder instead; those may be links. Administrators still
+  reach their files, but the workspace window and the list of all workspaces change nothing behind
+  such a link, and a room whose folder is behind one has no shared folder for them either.
+- In the workspace window, the list of all workspaces and a room's shared folder, files are
+  listed, opened, changed and deleted only in the folder that was checked. Deleting a link to
+  something in the same workspace removes the link and leaves what it leads to.
+- Deleting a room now says so when its shared folder could not be removed completely, for example
+  because the folder is a link. An interface of your own can read the new error code
+  `room_files_left` (wire contract `72f2b6d9760f`).
 - `read_file`, the librarian, the document viewer, mail attachments and single-file uploads over
   SSH and FTP open the file they checked. A file that changed in that moment is refused, and the
-  answer says to try again.
-- These tools refuse a file in a folder that you may enter but not list. Give the folder read
-  permission to open it.
+  answer says to try again. They also refuse a file in a folder that you may enter but not list;
+  give the folder read permission to open it.
 
 ## [0.1.0a39] - 2026-12-29
 

@@ -292,7 +292,7 @@
     "appRoomRateLimited": "Bir dakikada çok fazla mesaj. Biraz bekle ve yeniden yaz.",
     "appRoomFailed": "Mesaj gönderilemedi. Yeniden dene.",
     "roomClosedNote": "Bu oda kapalı. Buraya artık bir şey yazılamaz.",
-    "roomFilesLeft": "Oda silindi. Ortak klasöründeki dosyalar yerinde bırakıldı.",
+    "roomFilesLeft": "Oda silindi ancak ortak klasörü tamamen kaldırılamadı. Belgeler klasöründeki VAF_Projects içinde hâlâ dosyalar olabilir.",
     "roomWritePlaceholder": "Odaya yaz...",
     "roomMembersTitle": "Bu odada kimler var",
     "roomKindHuman": "kişi",

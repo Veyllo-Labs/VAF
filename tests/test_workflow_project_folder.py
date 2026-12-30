@@ -145,6 +145,31 @@ def test_a_run_makes_no_folder_behind_a_linked_chat_folder(home, monkeypatch):
     assert list(foreign.iterdir()) == []
 
 
+def test_a_chat_folder_replaced_after_the_question_gets_no_folder(home, monkeypatch):
+    """MUTATION: `os.makedirs` by path in `execute` - red."""
+    import vaf.tools.filesystem as fs
+    foreign = home / "Documents" / "VAF_Projects" / OTHER_UID8 / "chat"
+    foreign.mkdir(parents=True)
+    own = _own_root(home) / "green123456"
+    own.mkdir(parents=True)
+    asked = fs.account_reaches
+
+    def then_replaced(path, **kwargs):
+        answer = asked(path, **kwargs)
+        if own.is_dir() and not own.is_symlink():
+            own.rmdir()
+            try:
+                own.symlink_to(foreign, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                pytest.skip("no links on this host")
+        return answer
+    monkeypatch.setattr(fs, "account_reaches", then_replaced)
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "green123456")
+    _shell, result = _run({})
+    assert own.is_symlink() and result.project_path is None
+    assert list(foreign.iterdir()) == []
+
+
 def test_run_temp_cannot_choose_the_folder(home):
     from vaf.tools.agent_workflow_builder import AgentWorkflowBuilderTool
     shell = _Shell()

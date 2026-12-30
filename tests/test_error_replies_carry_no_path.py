@@ -575,7 +575,7 @@ def workspace(tmp_path, monkeypatch):
     root = tmp_path / "ws-ab12cd34"
     root.mkdir()
 
-    async def own_root(session_id, request, create=False):
+    async def own_root(session_id, request, create=False, write=False):
         return str(root)
 
     monkeypatch.setattr(web_server, "_workspace_root", own_root)

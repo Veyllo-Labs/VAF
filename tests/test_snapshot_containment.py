@@ -260,6 +260,28 @@ def test_remove_below_removes_one_file_or_link_and_no_folder(lab, branch):
 
 @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
                     reason="permission bits of an ordinary account")
+@pytest.mark.parametrize("keep_going", [True, False])
+def test_remove_below_leaves_only_what_cannot_be_removed(lab, branch, keep_going):
+    """MUTATION: stop at the first refusal with ``keep_going`` too, or never raise - red."""
+    top = lab.project / "one"
+    for name in ("a", "b", "held", "y", "z"):
+        (top / name).mkdir(parents=True)
+        (top / name / "f.txt").write_text("x", encoding="utf-8")
+    _link(top / "link", lab.out)
+    before = _outside(lab)
+    os.chmod(top / "held", 0o500)
+    try:
+        with pytest.raises(PermissionError):
+            remove_below(str(lab.project), "one", keep_going=keep_going)
+        left = sorted(p.relative_to(top).as_posix() for p in top.rglob("*"))
+    finally:
+        os.chmod(top / "held", 0o700)
+    assert (left == ["held", "held/f.txt"]) or not keep_going
+    assert {"held", "held/f.txt"} <= set(left) and _outside(lab) == before
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="permission bits of an ordinary account")
 def test_remove_below_removes_a_link_to_a_folder_it_cannot_read(lab, branch):
     """MUTATION: walk with `os.fwalk`, which opens what the link points at - red."""
     (lab.project / "one").mkdir()

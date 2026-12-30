@@ -978,11 +978,12 @@ def _entry_name(part) -> str:
     return name
 
 
-def remove_below(folder, name, *, file: bool = False) -> None:
+def remove_below(folder, name, *, file: bool = False, keep_going: bool = False) -> None:
     """Delete the folder ``name`` in ``folder`` (a REAL path) with everything in it, or raise
     `PathEscape` (either one is a link) or ``OSError``. Links inside are removed, not followed.
     With ``file``, ``name`` is a file or a link instead, and that entry alone is removed, never
-    what a link leads to.
+    what a link leads to. With ``keep_going`` an entry that cannot be removed is left and
+    everything else goes; the first reason is raised at the end.
 
     For a cleanup in a folder somebody else can change while it runs: every entry is removed
     relative to the handle of the folder it lies in, starting at the handle of ``folder``,
@@ -997,41 +998,56 @@ def remove_below(folder, name, *, file: bool = False) -> None:
     the two is not seen."""
     entry = _entry_name(name)
     if not _DIR_FD and file:
-        path = os.path.join(folder_below(folder, ()), entry)
-        (os.rmdir if os.name == "nt" and _is_linked_folder(path) else os.unlink)(path)
+        # `os.unlink` removes a linked folder and a junction as well: on Windows CPython asks
+        # `RemoveDirectoryW` for those two (Py_DeleteFileW, Modules/posixmodule.c).
+        os.unlink(os.path.join(folder_below(folder, ()), entry))
         return
     if not _DIR_FD:
-        shutil.rmtree(folder_below(folder, (entry,)))
+        failed = []
+        shutil.rmtree(folder_below(folder, (entry,)), **({"onerror": (
+            lambda _call, _path, info: failed.append(info[1]))} if keep_going else {}))
+        if failed:
+            raise failed[0]
         return
 
     import errno
+
+    def _reason(e):
+        # What a link, or a file, in a folder's place answers (see `open_folder`).
+        if e.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
+            return PathEscape(f"{entry} is or holds a link where a folder was")
+        return e
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     fd, _real = open_folder(folder, expect_folder=folder)
     # One handle per level, the entries of it still to remove, and the names of the levels.
     handles, todo, names = [fd], [[(entry, not file)]], []
+    first = None
     try:
         while todo[-1] or names:
-            if not todo[-1]:                        # this level is empty: remove it
-                todo.pop()
-                os.close(handles.pop())
-                os.rmdir(names.pop(), dir_fd=handles[-1])
-                continue
-            inner, is_folder = todo[-1].pop()
-            if not is_folder:
-                os.unlink(inner, dir_fd=handles[-1])
-                continue
-            handles.append(os.open(inner, flags, dir_fd=handles[-1]))
-            names.append(inner)
-            with os.scandir(handles[-1]) as entries:
-                todo.append([(e.name, e.is_dir(follow_symlinks=False)) for e in entries])
-    except OSError as e:
-        # What a link, or a file, in a folder's place answers (see `open_folder`).
-        if e.errno in (errno.ELOOP, errno.EMLINK, errno.ENOTDIR):
-            raise PathEscape(f"{entry} is or holds a link where a folder was") from None
-        raise
+            try:
+                if not todo[-1]:                    # done with this level: remove it
+                    todo.pop()
+                    os.close(handles.pop())
+                    os.rmdir(names.pop(), dir_fd=handles[-1])
+                    continue
+                inner, is_folder = todo[-1].pop()
+                if not is_folder:
+                    os.unlink(inner, dir_fd=handles[-1])
+                    continue
+                handles.append(os.open(inner, flags, dir_fd=handles[-1]))
+                names.append(inner)
+                todo.append([])
+                with os.scandir(handles[-1]) as entries:
+                    todo[-1] = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+            except OSError as e:
+                first = first or _reason(e)
+                if not keep_going:
+                    raise first from None
     finally:
         for handle in handles:
             os.close(handle)
+    if first is not None:
+        raise first
 
 
 def folder_below(root, parts, *, create: bool = False) -> str:

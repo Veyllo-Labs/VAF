@@ -630,7 +630,7 @@ name the snapshot's digest.
 | `access_denied` | the connection's account may not act on that chat, room or setting |
 | `room_rate` | too many room lines, reactions and ballots in a minute; `client_id` names the refused write |
 | `room_failed` | a room command failed on the server; the server logged why |
-| `room_files_left` | the room is deleted, the files in its shared folder were left where they are |
+| `room_files_left` | the room is deleted all the same; its shared folder, or part of it, stays |
 | `room_refused` | the room refused the action; the message is the room's own reason |
 | `app_not_paired` | no Veyllo App is paired with this account |
 | `invitation_closed` | the invitation is not open (any more) |
@@ -950,7 +950,7 @@ name the snapshot's digest.
   and membership check as `room_say`. `delete_room` closes the room first and then deletes
   it, the room deciding who may (its host only; anyone else is refused with `room_refused`);
   the answer is the `session_list` pushed to every connection of the account, not a
-  transcript. If the files of the shared folder were left, an `error` with the code
+  transcript. If the shared folder, or part of it, is still there, an `error` with the code
   `room_files_left` follows.
   `set_room_agent_mode` sets the mode of the caller's OWN agent in that room (one
   of the room's modes; the handle is derived from the caller's account, so another account's
@@ -1746,7 +1746,7 @@ name the snapshot's digest.
   the two `artifact_edit` answers; no `command` on the gate's two answers): a refused command
   or a frame the gate refused, to the asking socket only; the codes are in
   [Version, registry and errors](#version-registry-and-errors). The page reads `room_rate`,
-  says that a deleted room's files were left (`room_files_left`),
+  says that a deleted room's shared folder could not be removed completely (`room_files_left`),
   turns the artifact editor's "Saving…" of the chat named by an `artifact_edit` answer into "Not saved" (that
   frame passes its filter of other chats' frames, and for a chat that is not open nothing else
   runs), and runs its reconnect fallback for a chat it asked for again; it shows no other error

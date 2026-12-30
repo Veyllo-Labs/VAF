@@ -292,7 +292,7 @@
     "appRoomRateLimited": "一分钟内发送的消息太多。请稍等片刻再写。",
     "appRoomFailed": "这条消息未能发送。请再试一次。",
     "roomClosedNote": "这个群聊已关闭，不能再往里写内容了。",
-    "roomFilesLeft": "群聊已删除，共享文件夹里的文件仍留在原处。",
+    "roomFilesLeft": "群聊已删除，但共享文件夹未能完全移除。“文档”中的 VAF_Projects 里可能仍有文件。",
     "roomWritePlaceholder": "在群聊里发言…",
     "roomMembersTitle": "群聊里有谁",
     "roomKindHuman": "人",

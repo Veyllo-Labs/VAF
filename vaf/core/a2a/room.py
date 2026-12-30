@@ -804,7 +804,7 @@ class Identity:
 class Room:
     """One room: its manifest, its members, and the rules for what may be said."""
 
-    #: After `delete`: the shared folder when it is still there, else "".
+    #: After `delete`: the shared folder when it, or part of it, is still there, else "".
     files_left = ""
 
     def __init__(self, store: RoomStore) -> None:
@@ -2397,26 +2397,27 @@ class Room:
 
         The shared folder goes with it, the same way a chat's workspace goes with the
         chat (session.SessionManager.delete): deleting the conversation IS the
-        statement that its files are no longer wanted. A folder that could not be removed,
-        because its name is a link or an entry in it is held, is named by `files_left`
-        afterwards.
+        statement that its files are no longer wanted. Everything in it that can be removed
+        goes; a folder that is still there, because its name is a link or an entry in it cannot
+        be removed, is named by `files_left` afterwards. Nothing about the folder keeps the
+        room itself from being deleted.
         """
         if not self.is_host(identity):
             raise NotPermitted(
                 "only the machine hosting a room can delete it; leaving is `leave`")
         if not self.closed:
             self.close(identity, reason=reason or self.TERMINATED_BY_USER)
-        place = self._workspace_place()
-        if place is not None and os.path.lexists(place):
+        place = None
+        try:
             from vaf.core.path_jail import remove_below
             from vaf.core.session import folder_where_it_lies
-            try:
-                real = folder_where_it_lies(place)
-                if real is not None:
-                    remove_below(real.parent, real.name)
-            except Exception:
-                pass
-            self.files_left = str(place) if os.path.lexists(place) else ""
+            place = self._workspace_place()
+            real = place and folder_where_it_lies(place)
+            if real and os.path.lexists(place):
+                remove_below(real.parent, real.name, keep_going=True)
+        except Exception:
+            pass
+        self.files_left = str(place) if place and os.path.lexists(place) else ""
         return self.store.destroy()
 
     def _workspace_place(self) -> Optional[Path]:

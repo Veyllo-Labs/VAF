@@ -9,7 +9,9 @@ its place from one fixed moment on, right after the judgement or right after the
 so nothing depends on timing."""
 import asyncio
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -83,6 +85,7 @@ def _answer(call) -> str:
 
 SEAT = Room.SEAT_PREFIX + "x"
 SESSION = {"sessionId": "room-1"}
+CHAT = {"sessionId": "chat1"}
 ROUTES = {
     "fetch": lambda: ws.a2a_workspace_fetch("room-1", _request(), seat=SEAT, path="f.txt"),
     "list": lambda: ws.a2a_workspace_list("room-1", _request(), seat=SEAT),
@@ -201,3 +204,198 @@ def test_a_deleted_link_goes_and_what_it_leads_to_stays(folders):
             ws.WorkspaceDeleteRequest(**SESSION, name=name), _request()))
         assert "'ok': True" in said and not (mine / name).is_symlink()
     assert (mine / "f.txt").is_file() and (mine / "sub" / "g.txt").is_file()
+
+
+# ── a link that was there from the start ────────────────────────────────────
+
+def _request_as(role) -> Request:
+    req = _request()
+    req.state.user["role"] = role
+    return req
+
+
+WRITES = {
+    "upload": lambda r: ws.upload_session_workspace_file(ws.WorkspaceUploadRequest(
+        **CHAT, filename="f.txt", content_base64="eA=="), r),
+    "mkdir": lambda r: ws.create_session_workspace_folder(
+        ws.WorkspaceMkdirRequest(**CHAT, name="new"), r),
+    "delete": lambda r: ws.delete_session_workspace_entry(
+        ws.WorkspaceDeleteRequest(**CHAT, name="f.txt"), r),
+    "rename": lambda r: ws.rename_my_workspace(
+        ws.WorkspaceLabelRequest(**CHAT, label="new"), r),
+    "delete a workspace": lambda r: ws.delete_my_workspace(
+        ws.WorkspaceFolderDeleteRequest(**CHAT), r),
+}
+
+
+@pytest.fixture(params=[True, False], ids=["handles", "by path"])
+def chat(request, tmp_path, monkeypatch):
+    """``make(home, at, to)``: the folder the chat records, with a link ``at`` "chat" or
+    "account" leading "inside" the account's tree or "outside", and the folder it leads to."""
+    if request.param and not path_jail._DIR_FD:
+        pytest.skip("no folder handles on this host")
+    monkeypatch.setattr(path_jail, "_DIR_FD", request.param)
+
+    def make(home="home", at=None, to=None):
+        real = (tmp_path / "home").resolve()
+        real.mkdir(exist_ok=True)
+        try:
+            if home != "home":
+                (tmp_path / home).symlink_to(real, target_is_directory=True)
+            for var in ("HOME", "USERPROFILE"):
+                monkeypatch.setenv(var, str(tmp_path / home))
+            account = tmp_path / home / "Documents" / "VAF_Projects" / "ab12cd34"
+            folder = account / "chat1"
+            target = folder
+            if at:
+                base = tmp_path / "outside" if to == "outside" else account
+                target = base / "kept"
+                target.mkdir(parents=True)
+                account.mkdir(parents=True, exist_ok=True)
+                link = folder
+                if at == "account":
+                    target = target / "chat1"
+                    account.rmdir()
+                    link = account
+                link.symlink_to(base / "kept", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("no links on this host")
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "f.txt").write_text(MINE)
+        record = SimpleNamespace(id="chat1", name="chat", project_path=str(folder),
+                                 runtime_state={}, metadata={"user_scope_id": ALICE})
+        (tmp_path / "chat1.json").write_text("{}")
+        monkeypatch.setattr(ws, "session_mgr", SimpleNamespace(
+            storage_dir=tmp_path, load=lambda _sid: record, list=lambda **_kw: []))
+        monkeypatch.setattr("vaf.core.session.get_session_workspace_dir",
+                            lambda *_a, **_k: folder if folder.is_dir() else None)
+        return folder, target
+    return make
+
+
+@pytest.mark.parametrize("route", WRITES)
+@pytest.mark.parametrize("role, at, to", [("user", "chat", "inside"), ("admin", "chat", "outside"),
+                                          ("admin", "account", "outside")])
+def test_nothing_is_written_behind_a_link_in_the_folders_place(chat, route, role, at, to):
+    """MUTATION, one each - red: no `_written_where_it_lies` in the resolver, or in
+    `_own_workspace_path`; ``write=True`` left out at any of the five routes."""
+    folder, target = chat(at=at, to=to)
+    before = _tree(target)
+    said = _answer(WRITES[route](_request_as(role)))
+    # The rename and the delete of a workspace refuse a linked entry of the root themselves.
+    own = {"rename": "500", "delete a workspace": "400"}.get(route) if at == "chat" else None
+    assert said.startswith(own or "409"), said
+    assert _tree(target) == before and (folder / "f.txt").read_text() == MINE
+
+
+@pytest.mark.parametrize("route", WRITES)
+@pytest.mark.parametrize("home", ["home", "linked home", "two slashes"])
+def test_a_home_behind_a_link_takes_writes(chat, monkeypatch, route, home):
+    """MUTATION, one each - red: compare the name itself with the real path in
+    `_written_where_it_lies`; screen the folder VAF built like a typed one."""
+    folder, _target = chat(home="linked home" if home == "linked home" else "home")
+    if home == "two slashes":
+        if os.name == "nt":
+            pytest.skip("a share of that name does not exist")
+        for var in ("HOME", "USERPROFILE"):
+            monkeypatch.setenv(var, "/" + str(folder.parents[3]))
+        monkeypatch.setattr("vaf.core.session.get_session_workspace_dir",
+                            lambda *_a, **_k: "/" + str(folder))
+        ws.session_mgr.load("chat1").project_path = ""
+    assert "'ok': True" in _answer(WRITES[route](_request()))
+    if route == "upload":
+        assert (folder / "f.txt").read_text() == "x"
+
+
+@pytest.mark.parametrize("route", ["upload", "mkdir", "delete"])
+@pytest.mark.parametrize("role", ["user", "admin"])
+def test_a_home_that_resolves_to_a_share_takes_writes(chat, monkeypatch, route, role):
+    """A drive letter mapped to a share: only the real path is spelled like one.
+    MUTATION: judge the real path whatever its spelling - red."""
+    if path_jail._DIR_FD:
+        pytest.skip("the branch of a host with drive letters")
+    folder, _target = chat()
+    home, real = str(folder.parents[3]), os.path.realpath
+
+    def realpath(path, **kwargs):
+        found = real(path, **kwargs)
+        return "/" + found if found.startswith(home) else found
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    assert "'ok': True" in _answer(WRITES[route](_request_as(role)))
+
+
+def test_a_typed_share_is_no_workspace(chat, monkeypatch):
+    """MUTATION: no screen of the recorded folder's name - red."""
+    chat()
+    monkeypatch.setattr("vaf.core.session.get_session_workspace_dir", lambda *_a, **_k: None)
+    ws.session_mgr.load("chat1").project_path = "//server/share/x"
+    asked = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: asked.append(str(p)) or real(p, **k))
+    _answer(ws.get_session_workspace(_request_as("admin"), sessionId="chat1", subpath=""))
+    assert not [p for p in asked if p.startswith("//")]
+
+
+# ── the resolvers answer the real path ──────────────────────────────────────
+
+@pytest.mark.parametrize("which", ["chat", "room", "seat"])
+def test_each_resolver_answers_the_real_path(chat, tmp_path, monkeypatch, which):
+    """MUTATION, one each - red: answer the folder as it is named in
+    `_resolve_session_workspace`, `_resolve_room_workspace` or `_a2a_workspace_for_seat`."""
+    from vaf.core import session
+    folder, _target = chat(home="linked home")
+    if which == "chat":
+        got = ws._resolve_session_workspace("chat1", _request())
+    else:
+        folder = folder.with_name("room-1")
+        folder.mkdir()
+        room = Room.create(kind="round", owner_scope=ALICE, base=tmp_path / "rooms",
+                           room_id="room-1")
+        monkeypatch.setattr(Room, "open", staticmethod(lambda _id: room))
+        monkeypatch.setattr(Room, "redeem_seat", lambda *_a: None)
+        monkeypatch.setattr(session, "member_room_ids", lambda _scope: {"room-1"})
+        got = (ws._resolve_room_workspace("room-1", _request()) if which == "room"
+               else ws._a2a_workspace_for_seat("room-1", SEAT, _request())[1])
+    assert str(got) == os.path.realpath(folder) != str(folder)
+
+
+def test_the_answer_of_a_push_names_no_host_path(folders, monkeypatch):
+    """The folder is replaced right after the write. MUTATION: resolve the folder again for the
+    answer - red."""
+    mine, other = folders
+    before, real = _tree(other), ws.open_for_write
+
+    class Closing:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self.f.__enter__()
+
+        def __exit__(self, *exc):
+            done = self.f.__exit__(*exc)
+            _swap(mine, other)
+            return done
+    monkeypatch.setattr(ws, "open_for_write", lambda *a, **k: Closing(real(*a, **k)))
+    assert "'path': 'new.txt'" in _answer(ROUTES["push"]())
+    assert mine.is_symlink() and _tree(other) == before
+
+
+def test_a_junction_is_deleted_as_a_link(folders, monkeypatch):
+    """`islink` says no to a junction, its reparse tag tells it, simulated here on a link.
+    MUTATION: ask `os.path.islink` in the route - red."""
+    mine, _other = folders
+    try:
+        (mine / "again").symlink_to(mine / "sub", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    islink, lstat = os.path.islink, os.lstat
+    monkeypatch.setattr(os.path, "islink", lambda p: islink(p) and Path(p).name != "again")
+    monkeypatch.setattr(path_jail.os, "lstat", lambda p, **k: SimpleNamespace(
+        st_mode=0o40755, st_reparse_tag=path_jail._JUNCTION_TAG)
+        if Path(os.fspath(p)).name == "again" else lstat(p, **k))
+    said = _answer(ws.delete_session_workspace_entry(
+        ws.WorkspaceDeleteRequest(**SESSION, name="again"), _request()))
+    monkeypatch.undo()
+    assert "'ok': True" in said, said
+    assert not (mine / "again").is_symlink() and (mine / "sub" / "g.txt").is_file()

@@ -657,8 +657,8 @@ ERROR_CODES: Dict[str, str] = {
     "room_rate": "too many room lines, reactions and ballots in a minute; `client_id` names "
                  "the refused write",
     "room_failed": "a room command failed on the server; the server logged why",
-    "room_files_left": "the room is deleted, the files in its shared folder were left where "
-                       "they are",
+    "room_files_left": "the room is deleted all the same; its shared folder, or part of it, "
+                       "stays",
     "room_refused": "the room refused the action; the message is the room's own reason",
     "app_not_paired": "no Veyllo App is paired with this account",
     "invitation_closed": "the invitation is not open (any more)",

@@ -1075,10 +1075,14 @@ class WorkflowEngine:
                 _wf_dir = _re.sub(r'[^a-zA-Z0-9 _-]', '', _wf_label).strip()[:40] or "Workflow"
                 _workflow_project_path = os.path.join(_proj_root, _wf_dir)
             # The folder itself, not only the account's: a chat's folder on the way counts too.
+            # Its real path is taken once and judged as that text, and the folder is made there:
+            # `chat_folder_for_write` refuses one replaced since.
+            _workflow_project_path = os.path.realpath(_workflow_project_path)
             if not account_reaches(_workflow_project_path, user_scope_id=self.user_scope_id,
                                    user_role=self.user_role, mode="write"):
                 raise PermissionError("the project folder is not one this account may write")
-            os.makedirs(_workflow_project_path, exist_ok=True)
+            from vaf.core.session import chat_folder_for_write
+            _workflow_project_path = chat_folder_for_write(_workflow_project_path)
             outputs["workflow_project_path"] = _workflow_project_path
         except Exception:
             _workflow_project_path = None

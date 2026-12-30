@@ -292,7 +292,7 @@
     "appRoomRateLimited": "Zu viele Nachrichten in einer Minute. Warte kurz und schreib dann noch einmal.",
     "appRoomFailed": "Die Nachricht konnte nicht gesendet werden. Versuch es noch einmal.",
     "roomClosedNote": "Dieser Raum ist geschlossen. Hier kann nichts mehr geschrieben werden.",
-    "roomFilesLeft": "Der Raum ist gelöscht. Die Dateien in seinem gemeinsamen Ordner sind noch da.",
+    "roomFilesLeft": "Der Raum ist gelöscht, sein gemeinsamer Ordner ließ sich aber nicht vollständig entfernen. Vielleicht liegen dort noch Dateien, im Dokumente-Ordner unter VAF_Projects.",
     "roomWritePlaceholder": "In den Raum schreiben...",
     "roomMembersTitle": "Wer in diesem Raum ist",
     "roomKindHuman": "Mensch",

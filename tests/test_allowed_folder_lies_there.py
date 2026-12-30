@@ -342,6 +342,41 @@ def test_a_deleted_room_says_when_its_files_were_left(home, tmp_path, linked, mo
     assert (elsewhere / "diary.txt").exists()
 
 
+def _own_room(tmp_path):
+    from vaf.core.a2a.room import Room, derive_peer_id, participant_key
+    room = Room.create(kind="round", owner_scope=ALICE, base=tmp_path / "rooms", room_id="room-1")
+    return room, room.join(display="Alice", scope_id=ALICE,
+                           peer_id=derive_peer_id(participant_key("cli", ALICE), "room-1"))
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="permission bits of an ordinary account")
+def test_a_deleted_room_leaves_only_what_cannot_be_removed(home, tmp_path):
+    """MUTATION: `remove_below` without ``keep_going`` in `Room.delete` - red."""
+    room, host = _own_room(tmp_path)
+    folder = _projects(home) / "ab12cd34" / "room-1"
+    for name in ("a", "held", "z"):
+        (folder / name).mkdir()
+        (folder / name / "f.txt").write_text("x")
+    os.chmod(folder / "held", 0o500)
+    try:
+        assert room.delete(host) is True and room.files_left == str(folder)
+        assert sorted(p.name for p in folder.rglob("*")) == ["f.txt", "held"]
+    finally:
+        os.chmod(folder / "held", 0o700)
+
+
+@pytest.mark.parametrize("name", ["get_user_projects_root", "folder_where_it_lies"])
+def test_a_room_is_deleted_when_its_folder_cannot_be_asked(home, tmp_path, monkeypatch, name):
+    """MUTATION: ask for the folder outside the `try` in `Room.delete` - red."""
+    room, host = _own_room(tmp_path)
+
+    def fails(*_a, **_k):
+        raise RuntimeError("no home folder")
+    monkeypatch.setattr(f"vaf.core.session.{name}", fails)
+    assert room.delete(host) is True and not (tmp_path / "rooms" / "room-1").exists()
+
+
 @pytest.mark.parametrize("linked", [True, False])
 def test_the_command_line_names_the_files_a_deleted_room_left(tmp_path, linked, monkeypatch):
     """MUTATION: leave `files_left` out of the row - red."""
@@ -396,7 +431,8 @@ def test_the_page_is_told_that_a_deleted_room_left_its_files(tmp_path, linked, m
         answers = [f for f in _until(ws, "room_task_history") if f.get("type") == "error"]
     assert [(f["code"], f.get("command")) for f in answers] == (
         [("room_files_left", "delete_room")] if linked else [])
-    assert all("files" in f["message"] and "elsewhere" not in f["message"] for f in answers)
+    assert all("not be removed completely" in f["message"] and "elsewhere" not in f["message"]
+               for f in answers)
     assert not (rooms / "room-1").exists() and (elsewhere / "diary.txt").exists()
 
 

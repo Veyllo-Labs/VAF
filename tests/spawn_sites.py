@@ -113,7 +113,8 @@ def _learn_button(text, patch, work):
 
     import vaf.auth.crypto as crypto
     import vaf.auth.permissions as permissions
-    import vaf.core.session as session_mod
+    from vaf.core.platform import Platform
+    from vaf.core.session import get_session_attachments_dir
     import vaf.harness.web_server as server
     import vaf.tools.learn_job as learn_job
 
@@ -122,14 +123,15 @@ def _learn_button(text, patch, work):
 
     async def _not_learned(digest, scope):
         return None
-    source = work / "attachment.md"
+    # A stored attachment lies in the account's own folder: the file is judged for the account.
+    patch(Platform, "documents_dir", staticmethod(lambda: work))
+    source = get_session_attachments_dir(CHAT, SCOPE) / "attachment.md"
     source.write_text("notes", encoding="utf-8")
     chat = SimpleNamespace(runtime_state={"sidebar_documents": [
         {"name": text.strip(), "path": str(source)}]})
     patch(permissions, "account_standing_async", _unknown)
     patch(crypto, "get_jwt_secret", lambda: "s" * 32)
     patch(learn_job, "find_completed_learn", _not_learned)
-    patch(session_mod, "get_session_attachments_dir", lambda *a, **k: work)
     patch(server, "_ws_session_owner_ok", lambda *a, **k: (True, chat))
     token = jwt.encode({"sub": "alice", "user_scope_id": SCOPE, "username": "alice", "role": "user"},
                        "s" * 32, algorithm="HS256")

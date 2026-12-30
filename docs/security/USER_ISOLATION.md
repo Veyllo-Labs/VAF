@@ -526,6 +526,13 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   entered but not listed (mode 0711) is refused, because the folder itself is opened: give it
   read permission. Guarded by
   `tests/test_checked_file_is_opened.py`.
+- **A learning run reads for the account it learns for.** The document is judged for that account
+  and opened as the judged file at every read (`open_stored`): the first pages `learn_document`
+  looks at, the checksum and the page count, and each batch. A learn child installs the file jail
+  from the scope and the role it was started with, and the learn button judges the stored file
+  before it starts one. Both are the caller's, never a value of the process's environment. A
+  scope that is no UUID, unless it is the configured owner's, learns nothing, and neither does a
+  role other than `admin` without a scope. Guarded by `tests/test_learn_reads_for_the_account.py`.
 - **What is sent is the file that was judged.** `send_telegram`, `send_discord`, `send_whatsapp`,
   `send_veyllo_app`, `send_to_user`, `send_mail` and `cloud_storage` (`save`) take a file through
   the same entry, and the automation runner does so for its result with the rule of the task's

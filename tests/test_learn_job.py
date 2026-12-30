@@ -19,6 +19,7 @@ Pinned here, each against its failure mode:
   the per-session duplicate guard, and the child dispatcher hands the payload
   to run_learn_job.
 """
+import io
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -211,7 +212,7 @@ def test_crash_at_batch_three_keeps_the_first_two(pdf, rig, monkeypatch):
 def test_resume_skips_done_batches_and_cuts_orphans(pdf, rig):
     from vaf.core.learn_ledger import LearnBatch, file_sha256
     led = LearnLedger(doc_tag="doc-book", source_path=str(pdf),
-                      content_sha256=file_sha256(pdf), user_scope_id="",
+                      content_sha256=file_sha256(io.BytesIO(pdf.read_bytes())), user_scope_id="",
                       session_id="s1", total_pages=100, batch_pages=10, total_batches=10)
     led.record_batch(LearnBatch(index=0, first_page=1, pages=10, section_start=0, sections=3))
     led.record_batch(LearnBatch(index=1, first_page=11, pages=10, section_start=3, sections=3))
@@ -525,7 +526,7 @@ def test_resume_resets_the_ledger_status_to_running(pdf, rig):
     from vaf.core.learn_ledger import LearnBatch, file_sha256
 
     led = LearnLedger(doc_tag="doc-book", source_path=str(pdf),
-                      content_sha256=file_sha256(pdf), user_scope_id="",
+                      content_sha256=file_sha256(io.BytesIO(pdf.read_bytes())), user_scope_id="",
                       session_id="s1", total_pages=100, batch_pages=10,
                       total_batches=10, status="failed", last_error="db died")
     led.record_batch(LearnBatch(index=0, first_page=1, pages=10, section_start=0, sections=3))

@@ -228,7 +228,8 @@ NEWLY_IDENTIFIED = {
     # Its confirmed FTP servers belong to one account, in a workflow step as anywhere.
     "ftp": ('user_role', 'user_scope_id', 'username'),
     # session_id: the chat is a declared key now (None in a step, which has no chat).
-    "learn_attached_knowledge": ('session_id', 'user_scope_id'),
+    # user_role: the stored file is judged for the account, by learn_document.
+    "learn_attached_knowledge": ('session_id', 'user_role', 'user_scope_id'),
     # request_origin: who wrote a turn's request when that was another agent; the workflow
     # lane passes none, so a step always hands None (the memory row is not marked).
     # session_id: the chat its memory rows are labelled with; a workflow step has none and

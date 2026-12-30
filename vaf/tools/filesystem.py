@@ -921,17 +921,19 @@ def _stored_refusal(path: str) -> str:
 
 
 def open_stored(path):
-    """`open_allowed` for a path VAF wrote down itself, such as an image kept with a chat: the
-    same rule for the caller, and the file that was judged is the one that is opened. Only
-    where ``VAF_Projects`` lies is not held against a file in it (`_stored_refusal`).
+    """`open_allowed` for a path VAF wrote down itself, such as an image kept with a chat or the
+    document of a learning job: the same rule for the caller, and the file that was judged is
+    the one that is opened. Only where ``VAF_Projects`` lies is not held against a file in it
+    (`_stored_refusal`).
     ``FileNotFoundError`` when nothing is there any more.
 
     A path from a model, a request or a peer comes here only after its own screen
     (`is_safe_path`, the file routes' `_allowed_file_path`); one that was not screened is
     `open_allowed`'s.
 
-    NAMED BOUNDARY, the facade: not there. Its one caller is `vaf.core.vision_infer.load_image`;
-    an application reads a file on an account's behalf through ``vaf.walk_allowed``."""
+    NAMED BOUNDARY, the facade: not there. Its callers are `vaf.core.vision_infer.load_image` and
+    the learning of a document (`vaf.tools.learn_job`, `learn_document`, the learn button); an
+    application reads a file on an account's behalf through ``vaf.walk_allowed``."""
     path = os.fspath(path)
     entry = (JudgedWalk(path, _stored_refusal) if _below_projects(path)
              else walk_allowed(path)).start()

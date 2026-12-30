@@ -1041,7 +1041,6 @@ _READS_PAST_IT = {
                                         "staged for one transfer"),
     "vaf/core/browser_jar.py": ("_linux_start_ticks", "/proc"),
     "vaf/core/file_revision.py": ("revision_of", "the person's document"),
-    "vaf/core/learn_ledger.py": ("file_sha256", "the person's document"),
     "vaf/core/recovery_kit.py": ("renew_recovery_kit", "the note, written once per key"),
     "vaf/core/secure_store.py": ("ensure_pre_migration_backup", "an error keeps the old keys"),
     "vaf/core/service_stack.py": ("_retire_repo_env_file _dockerfile_bases",

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 from typing import Any, List, Tuple
-from uuid import UUID
 
 from vaf.tools.base import BaseTool
 from vaf.memory.attachment_rag import read_session_attachments_sync
@@ -72,7 +71,7 @@ def _drive_transfer(make_transfer) -> "int | str":
 class LearnAttachedKnowledgeTool(BaseTool):
     name = "learn_attached_knowledge"
     category    = "memory"
-    identity_kwargs = ("user_scope_id", "session_id")
+    identity_kwargs = ("user_scope_id", "user_role", "session_id")
     permission_level = "write"
     side_effect_class = "irreversible"
     description = (
@@ -110,12 +109,11 @@ class LearnAttachedKnowledgeTool(BaseTool):
         if not session_id:
             return "Error: No active session found. This tool needs a current Web UI session with attached documents."
 
-        user_scope_id = kwargs.get("user_scope_id")
-        if isinstance(user_scope_id, str):
-            try:
-                user_scope_id = UUID(user_scope_id)
-            except (ValueError, TypeError):
-                user_scope_id = None
+        from vaf.tools.learn_job import learn_scope
+        try:
+            user_scope_id = learn_scope(kwargs.get("user_scope_id"), kwargs.get("user_role"))
+        except ValueError as e:
+            return f"Error: {e}"
 
         max_items = int(kwargs.get("max_items", 3) or 3)
         max_items = max(1, min(10, max_items))
@@ -155,7 +153,9 @@ class LearnAttachedKnowledgeTool(BaseTool):
                 replies.append(LearnDocumentTool().run(
                     path=_pd["path"],
                     document_title=_clean_title(_pd["name"]),
-                    user_scope_id=str(user_scope_id) if user_scope_id else None,
+                    # The account as it came: learn_document judges the file for it.
+                    user_scope_id=kwargs.get("user_scope_id"),
+                    user_role=kwargs.get("user_role"),
                     session_id=session_id,
                     _agent=kwargs.get("_agent"),
                 ))

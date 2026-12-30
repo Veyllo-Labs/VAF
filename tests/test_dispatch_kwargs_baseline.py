@@ -153,7 +153,8 @@ KWARGS_BASELINE = {
     # Measured. The account's own confirmed FTP servers, and its stored credentials by name.
     "ftp":                       ("chat", ["user_role", "user_scope_id", "username"]),
     "label_mail":                ("chat", ["user_scope_id", "username"]),
-    "learn_attached_knowledge":  ("chat", ["_agent", "session_id", "user_scope_id"]),
+    # user_role: it hands the stored file to learn_document, which judges it for the account.
+    "learn_attached_knowledge":  ("chat", ["_agent", "session_id", "user_role", "user_scope_id"]),
     # request_origin: what the tool stores on another agent's request is marked, so it is
     # read back fenced (vaf/core/agent_origin.py). Same for memory_save and memory_update.
     # +session_id: the tool labels what it stores with its chat, and read the model's value

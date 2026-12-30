@@ -91,7 +91,7 @@ IDENTITY_BASELINE = {
     "github_search_files": ["user_scope_id", "username"],
     "github_update_file": ["user_scope_id", "username"],
     "label_mail": ["user_scope_id", "username"],
-    "learn_attached_knowledge": ["user_scope_id"],
+    "learn_attached_knowledge": ["user_role", "user_scope_id"],
     "learn_document": ["user_role", "user_scope_id"],
     "librarian_agent": ["user_role", "user_scope_id"],
     "list_automation_notes": ["user_scope_id"],

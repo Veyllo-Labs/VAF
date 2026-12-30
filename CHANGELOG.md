@@ -53,6 +53,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   instead of saying it could not be read.
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not
   read a Word or PowerPoint file attached before it, or a report it had opened there itself.
+- A second administrator can have the agent learn an attached document that lies outside their own
+  project folder.
 
 ### Security
 
@@ -66,6 +68,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   format before 2007 now say so, and what helps. An Office file attached to a chat that cannot be
   opened shows the reason instead of a preview.
 - An image in a chat is checked against what the account may read each time it is read.
+- A document is checked against what the account may read each time the learning run reads it.
 
 ## [0.1.0a40] - 2026-12-30
 

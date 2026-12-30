@@ -272,7 +272,7 @@ The agent can **learn a document** into long-term memory via the **`learn_docume
 - **Input:** File path (required) and optional `document_title` (e.g. "Tora"). Supported formats: PDF, TXT, MD.
 - **One tag per document:** All memories from that run share a single tag derived from the title (e.g. `doc-tora`). In the memory graph, one tag node is linked to many purple document nodes (one per section).
 - **One memory per section (contextual):** The document is extracted to Markdown and split into sections (by headings / page markers / paragraphs). For each section, one **LLM call** produces a contextual summary; that summary becomes the memory **title** - which drives the embedding/retrieval key in `RagPipeline.ingest` - and is prepended to the section text before storage. A single `document_index` root memory holds the document summary, so it is not repeated on every section.
-- **Scoping:** Uses the current user’s `user_scope_id` (same as `memory_save`). **Access** is decided by the shared `is_safe_path` rule, asked inside the per-user jail (`user_jail(..., mode="read")`) - the same rule every other file tool uses. `~/.vaf`, `.ssh`, `.env` and `id_rsa` are refused for everyone including the machine owner, and a non-admin caller sees only their own tree. Until 2026-07-30 this tool carried its own, weaker rule (anything under the home directory, the working directory or the VAF data dir) and never consulted the shared one; that function is deleted.
+- **Scoping:** Uses the current user’s `user_scope_id` (same as `memory_save`). **Access** is decided by the shared `is_safe_path` rule, asked inside the per-user jail (`user_jail(..., mode="read")`) - the same rule every other file tool uses. It is asked at every read, in the learn job as well, and the file that is read is the one that was judged (`open_stored`). `~/.vaf`, `.ssh`, `.env` and `id_rsa` are refused for everyone including the machine owner, and a non-admin caller sees only their own tree. A scope that is no UUID and not the configured owner's is refused, and nothing is stored (`learn_scope` in `vaf/tools/learn_job.py`).
 
 **Batched background learning.** A full learn is roughly one LLM call per page, so
 large documents can never fit one bounded tool call. With
@@ -283,8 +283,11 @@ returns immediately; the child learns the document in batches of
 
 - each batch extracts ONLY its page range (`extract_pdf_markdown(first_page=...)`
   streams and closes pages, so memory stays batch-sized regardless of document
-  size), ingests with a globally monotonic `section_offset`, and **commits in its
-  own transaction** - a crash loses at most one batch;
+  size) from the document as it is opened and judged for this batch, ingests with a
+  globally monotonic `section_offset`, and **commits in its own transaction** - a crash loses at most one batch;
+- a document the account may not read is refused before the ledger is written and
+  before `force_relearn` removes anything; one that is refused at a later batch ends
+  the job as `failed`, the finished batches stay and a new run continues there;
 - progress rides the child's heartbeat onto the IPC record (`progress_done/total`,
   rendered by the TUI TasksLine) and reaches the Web UI as `learn_state` frames
   (batch N of M, the learning banner);

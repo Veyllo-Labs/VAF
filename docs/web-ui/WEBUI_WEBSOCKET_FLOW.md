@@ -1031,8 +1031,9 @@ name the snapshot's digest.
   most, and asks after 300 ms without a key.
 - `learn_document_start` (`{ sessionId?, name }`): the learn button of the Document Viewer (see
   [WEB_UI.md](WEB_UI.md)). Ownership-gated. The file is the stored path of the
-  `sidebar_documents` entry called `name` and must lie inside the session's attachments
-  directory; a path from the client is never used. Spawns a `learn_agent` sub-agent and answers
+  `sidebar_documents` entry called `name`, must lie inside the session's attachments
+  directory and must be one the account may read (otherwise `no_persisted_file`); a path from
+  the client is never used. Spawns a `learn_agent` sub-agent and answers
   `learn_started` (`{ sessionId, name, taskId }`). A refusal answers `learn_denied`
   (`{ sessionId, name, reason }`, `reason` one of `missing_session_or_name`, `not_owned`,
   `no_persisted_file`, `already_learning`, `already_learned` with a `message`, `spawn_failed`).

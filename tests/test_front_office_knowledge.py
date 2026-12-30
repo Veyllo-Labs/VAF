@@ -366,7 +366,8 @@ def test_a_background_learn_runs_on_a_thread_refuses_a_double_start_and_can_be_c
     release = threading.Event()
     seen = {}
 
-    def _fake_batches(spec, *, generate_fn, user_scope_id, session_id, progress_cb=None, cancel_cb=None, max_batches=None):
+    def _fake_batches(spec, *, generate_fn, user_scope_id, session_id, progress_cb=None, cancel_cb=None, max_batches=None,
+                      open_document=None):
         seen["spec"] = spec
         seen["session"] = session_id
         started.set()

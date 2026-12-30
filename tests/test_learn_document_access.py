@@ -179,9 +179,8 @@ def test_the_static_rules_apply_without_an_identity_too(home, ingested):
 def test_the_inline_ingestion_runs_in_the_callers_context():
     """The inline ingestion is `learn_job._learn_batches`: one `asyncio.run` on the tool call's
     own worker, so it runs in the caller's context (its lane, account and background run, and
-    the jail with them). Nothing in the ingestion asks the jail (no file is read there through
-    `is_safe_path`), which is why the decision in `run()` is made once, up front, rather than
-    by widening the `with` block.
+    the jail with them). Every batch judges the document again for that jail (`open_stored`,
+    tests/test_learn_reads_for_the_account.py), so the jail has to reach it.
 
     MUTATION: drive `_learn_batches_async` on a bare `threading.Thread` and the jail is gone
     inside the ingestion.

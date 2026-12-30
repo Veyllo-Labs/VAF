@@ -8538,16 +8538,25 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     from vaf.tools.learn_document import _clean_title, _normalize_doc_tag
                     from vaf.tools.learn_job import LearnJobSpec
                     _title = _clean_title(doc_name)
+                    # Judged for the account and read as the file that was judged, before
+                    # anything is looked up or started. The child does the same at each read.
+                    from vaf.core.learn_ledger import file_sha256 as _fsha
+                    from vaf import user_jail
+                    from vaf.tools.filesystem import open_stored
+                    _role = manager.get_connection_user_role(websocket)
+                    try:
+                        with user_jail(user_scope_id, _role, mode="read"), \
+                                open_stored(_doc_path) as _doc:
+                            _digest = _fsha(_doc)
+                    except (PathEscape, OSError):
+                        await _deny("no_persisted_file")
+                        continue
                     # Already learned? Ask BEFORE spawning so the answer is a
                     # friendly frame instead of a spawned child's refusal. The
                     # child re-checks authoritatively via the same helper.
                     try:
-                        from uuid import UUID as _UUID
-
-                        from vaf.core.learn_ledger import file_sha256 as _fsha
-                        from vaf.tools.learn_job import find_completed_learn as _fcl
-                        _scope_uuid = _UUID(str(user_scope_id)) if user_scope_id else None
-                        _done = await _fcl(_fsha(Path(_doc_path)), _scope_uuid)
+                        from vaf.tools.learn_job import find_completed_learn as _fcl, learn_scope
+                        _done = await _fcl(_digest, learn_scope(user_scope_id, _role))
                     except Exception:
                         _done = None  # best-effort; the job is the authority
                     if _done:
@@ -8562,12 +8571,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         continue
                     _spec = LearnJobSpec(path=_doc_path, document_title=_title,
                                          doc_tag=_normalize_doc_tag(_title))
-                    _sub_env = {}
-                    if user_scope_id:
-                        _sub_env["VAF_USER_SCOPE_ID"] = str(user_scope_id)
-                    _role = manager.get_connection_user_role(websocket)
-                    if _role:
-                        _sub_env["VAF_USER_ROLE"] = str(_role)
+                    # Both also when empty, over a value this process inherited.
+                    _sub_env = {"VAF_USER_SCOPE_ID": str(user_scope_id or ""),
+                                "VAF_USER_ROLE": str(_role or "")}
                     spawned = spawn_subagent(
                         "learn_agent", f"Learn document: {_title}",
                         payload=_spec.to_json(),

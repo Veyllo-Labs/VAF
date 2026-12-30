@@ -109,7 +109,10 @@ def test_file_sha256_streams(tmp_path):
     f = tmp_path / "x.bin"
     f.write_bytes(b"a" * (2 * 1024 * 1024 + 17))
     import hashlib
-    assert file_sha256(f) == hashlib.sha256(b"a" * (2 * 1024 * 1024 + 17)).hexdigest()
+    with f.open("rb") as fh:
+        fh.seek(7)      # the checksum is of the whole file, wherever the handle stands
+        digest = file_sha256(fh)
+    assert digest == hashlib.sha256(b"a" * (2 * 1024 * 1024 + 17)).hexdigest()
 
 
 # ---------------------------------------------------------------------------

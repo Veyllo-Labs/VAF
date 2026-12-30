@@ -724,7 +724,9 @@ itself.
 
 `learn_agent` is the sixth dispatcher branch (`vaf/cli/cmd/subagent.py`): its stored text is a
 JSON job spec (`{path, document_title, doc_tag, resume, force_relearn}`), and it runs
-`vaf/tools/learn_job.run_learn_job`. Durable per-batch progress lives in a
+`vaf/tools/learn_job.run_learn_job`. The account crosses in `VAF_USER_SCOPE_ID` and
+`VAF_USER_ROLE`: the job installs that account's file jail and judges the document at every
+read; a scope that names no account learns nothing. Durable per-batch progress lives in a
 **LearnLedger** (`subagent_queue/learn_ledgers/<doc_tag>__<uid8>.json`, one file per
 document and user, single writer, atomic tmp+rename, written AFTER each batch's DB
 commit). Graceful cancel is a flag file under `subagent_queue/learn_cancel/<task_id>`

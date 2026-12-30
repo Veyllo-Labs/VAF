@@ -36,10 +36,22 @@ Two lanes share `_learn_batches`:
 - the sync in-process fallback in learn_document (`max_batches=1`): one honest
   batch per call inside the tool budget, cancellation via
   `bounded_run.cancel_requested`. Repeated calls genuinely finish a document.
+
+The document is judged at every read, for the account it is learned for: the job
+installs that account's file jail (the tool's own call has it already) and each
+read goes through `vaf.tools.filesystem.open_stored`, which opens the file it
+judged. `learn_scope` is the one reading of whose document it is.
+
+NAMED BOUNDARY: the document is opened once for the checksum and the page count
+and once per batch, not held for the whole job: Windows deletes no open file, and
+a chat or a document that is removed must go. A document its account replaces
+during a job is read as it is then; every batch is judged again.
+NAMED BOUNDARY: the account and the role are those the job started with.
 """
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import threading
@@ -54,6 +66,31 @@ from vaf.core.learn_ledger import LearnBatch, LearnLedger, file_sha256
 # record every 3 seconds and its guard degrades to an unlocked read-modify-write
 # under contention, so a second writer there is the lost-update failure mode.
 _CANCEL_DIR = ("subagent_queue", "learn_cancel")
+
+
+def learn_scope(raw, role=None):
+    """The account a document is learned for, as the UUID it is stored under, or None for no
+    account (``None`` or ``""``: the unscoped machine owner). The owner's configured scope may
+    be no UUID; that is None as well. Any other value that is no UUID is ``ValueError``, so
+    nothing is stored for an account nobody can name. So is no account with a ``role`` that is
+    not an administrator's: no account reads as the machine owner, and that role says it is
+    somebody else.
+
+    For what is stored only: the file jail and the child take the scope as it came, because
+    `is_admin_identity` compares the owner's as text."""
+    from vaf.core.config import get_local_admin_scope_id, is_admin_identity
+    from vaf.core.identity_binding import parse_user_scope
+    refusal = "Nothing was learned: the account this document would be stored for is not valid."
+    if raw is None or raw == "":
+        if str(role or "").strip() and not is_admin_identity(role, None):
+            raise ValueError(refusal)
+        return None
+    try:
+        return parse_user_scope(raw)
+    except ValueError:
+        if str(raw) == get_local_admin_scope_id():
+            return None
+        raise ValueError(refusal) from None
 
 
 def cancel_flag_path(task_id: str) -> Path:
@@ -202,26 +239,26 @@ async def find_completed_learn(content_sha256: str, user_scope_id, source: Optio
     }
 
 
-def _probe_document(path: Path):
-    """(total_pages, is_pdf). A PDF probe reads ZERO pages (max_pages=0 slices
-    empty) but still reports the true total."""
-    if path.suffix.lower() == ".pdf":
-        from vaf.core.pdf_extract import extract_pdf_markdown
-        res = extract_pdf_markdown(path, max_pages=0, ocr_fallback=False,
-                                   cancel=lambda: False)
-        return int(res.get("total_pages") or 0), True
-    return 1, False
+def _probe_document(fh, is_pdf: bool) -> int:
+    """The pages of the open document. A PDF probe reads ZERO pages (max_pages=0
+    slices empty) but still reports the true total."""
+    if not is_pdf:
+        return 1
+    from vaf.core.pdf_extract import extract_pdf_markdown
+    res = extract_pdf_markdown(fh, max_pages=0, ocr_fallback=False,
+                               cancel=lambda: False)
+    return int(res.get("total_pages") or 0)
 
 
-def _extract_batch(path: Path, first_page: int, pages: int, is_pdf: bool,
+def _extract_batch(fh, first_page: int, pages: int, is_pdf: bool,
                    cancel: Callable[[], bool]):
-    """(markdown, ocr_unavailable_reason) for one batch's page range."""
+    """(markdown, ocr_unavailable_reason) for one batch's page range of the open document."""
     if is_pdf:
         from vaf.core.pdf_extract import extract_pdf_markdown
-        res = extract_pdf_markdown(path, max_pages=pages, ocr_fallback=True,
+        res = extract_pdf_markdown(fh, max_pages=pages, ocr_fallback=True,
                                    first_page=first_page, cancel=cancel)
         return res.get("markdown") or "", res.get("ocr_unavailable_reason") or ""
-    return path.read_text(encoding="utf-8", errors="replace"), ""
+    return io.TextIOWrapper(fh, encoding="utf-8", errors="replace").read(), ""
 
 
 async def _collect_section_titles(db, doc_tag: str, user_scope_id) -> List[str]:
@@ -255,9 +292,15 @@ def _learn_batches(
     progress_cb: Optional[Callable[[int, int], None]] = None,
     cancel_cb: Optional[Callable[[], bool]] = None,
     max_batches: Optional[int] = None,
+    open_document: Optional[Callable[[Path], Any]] = None,
 ) -> LearnOutcome:
     """Run (or continue) one document's batched learn. Shared by the child and
     the sync one-batch fallback; never raises - failures become the outcome.
+
+    `open_document` gives the document as an open binary file, asked at every read; the
+    default is `open_stored`, which judges the path for the file jail in force. The caller
+    installs that jail: a second one in here would not know the role and lock out an
+    administrator whose scope is not the owner's.
 
     ONE event loop for the WHOLE job (this wrapper's single asyncio.run), so
     the job keeps one connection pool instead of reconnecting per batch (on the
@@ -277,6 +320,7 @@ def _learn_batches(
         progress_cb=progress_cb,
         cancel_cb=cancel_cb,
         max_batches=max_batches,
+        open_document=open_document,
     ))
 
 
@@ -289,15 +333,21 @@ async def _learn_batches_async(
     progress_cb: Optional[Callable[[int, int], None]] = None,
     cancel_cb: Optional[Callable[[], bool]] = None,
     max_batches: Optional[int] = None,
+    open_document: Optional[Callable[[Path], Any]] = None,
 ) -> LearnOutcome:
     from vaf.core.config import Config
+    from vaf.core.path_jail import PathEscape
     from vaf.tools.learn_document import (
         _clean_title,
         _normalize_doc_tag,
         ingest_document_knowledge,
     )
 
+    if open_document is None:
+        from vaf.tools.filesystem import open_stored as open_document
+
     path = Path(spec.path)
+    is_pdf = path.suffix.lower() == ".pdf"
     cancel = cancel_cb or (lambda: False)
     progress = progress_cb or (lambda done, total: None)
     doc_title = _clean_title(spec.document_title or path.stem or "document")
@@ -306,8 +356,16 @@ async def _learn_batches_async(
     outcome = LearnOutcome(status="failed", doc_tag=doc_tag, doc_title=doc_title)
     outcome._path_hint = str(path)
     try:
-        sha = file_sha256(path)
-        total_pages, is_pdf = _probe_document(path)
+        # Before the ledger and before force_relearn removes anything: a refused document
+        # changes nothing of what is stored.
+        try:
+            with open_document(path) as fh:
+                sha = file_sha256(fh)
+                total_pages = _probe_document(fh, is_pdf)
+        except PathEscape as e:
+            outcome.status = "refused"
+            outcome.error = f'"{doc_title}" was not learned: {e}'
+            return outcome
         if total_pages <= 0:
             outcome.error = "the document has no pages"
             return outcome
@@ -410,7 +468,8 @@ async def _learn_batches_async(
             first = b * ledger.batch_pages + 1
             pages = min(ledger.batch_pages, ledger.total_pages - first + 1)
             progress(len(done_set), ledger.total_batches)
-            md, _ocr_reason = _extract_batch(path, first, pages, is_pdf, cancel)
+            with open_document(path) as fh:
+                md, _ocr_reason = _extract_batch(fh, first, pages, is_pdf, cancel)
 
             async def _ingest_one(markdown: str):
                 from vaf.memory.database import get_db
@@ -574,7 +633,12 @@ def run_learn_job(spec_json: str) -> str:
     from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
 
     task_id = (os.environ.get("VAF_TASK_ID") or "").strip()
-    user_scope_id = _scope_from_env()
+    # Identity crosses the fork as DATA (VAF_USER_SCOPE_ID / VAF_USER_ROLE), the coder pattern.
+    scope, role = os.environ.get("VAF_USER_SCOPE_ID"), os.environ.get("VAF_USER_ROLE")
+    try:
+        user_scope_id = learn_scope(scope, role)
+    except ValueError as e:
+        return f"Error: {e}"
     session_id = resolve_ui_session_id() or None
     flag = cancel_flag_path(task_id) if task_id else None
     publisher = StatePublisher("learn_state", min_interval=0.5, dedupe=True)
@@ -597,14 +661,16 @@ def run_learn_job(spec_json: str) -> str:
             session_id=session_id or "")
 
     try:
-        outcome = _learn_batches(
-            spec,
-            generate_fn=_child_generate_fn(),
-            user_scope_id=user_scope_id,
-            session_id=session_id,
-            progress_cb=_progress,
-            cancel_cb=_cancel,
-        )
+        from vaf.tools.filesystem import user_jail
+        with user_jail(scope, role, mode="read"):
+            outcome = _learn_batches(
+                spec,
+                generate_fn=_child_generate_fn(),
+                user_scope_id=user_scope_id,
+                session_id=session_id,
+                progress_cb=_progress,
+                cancel_cb=_cancel,
+            )
         publisher.publish(
             {"docName": doc_name, "docTag": outcome.doc_tag,
              "batch": int(outcome.batches_done), "batchesTotal": int(outcome.batches_total),
@@ -655,7 +721,10 @@ def cancel_background_learn(doc_tag: str, user_scope_id) -> bool:
 def start_background_learn(spec: LearnJobSpec, *, user_scope_id,
                            on_done: Optional[Callable[[LearnOutcome], None]] = None) -> bool:
     """Run one document's batched learn on a daemon thread. False when the same document
-    (tag and scope) is already being learned; never raises, the outcome carries failures."""
+    (tag and scope) is already being learned; never raises, the outcome carries failures.
+
+    For a file VAF wrote below its own data folder, never for a path from outside: the
+    document is opened as it is, because that folder is closed to the file tools' rule."""
     key = _background_key(spec.doc_tag, user_scope_id)
     cancel = threading.Event()
     with _BACKGROUND_LOCK:
@@ -673,7 +742,8 @@ def start_background_learn(spec: LearnJobSpec, *, user_scope_id,
                 with usage_context(scope=user_scope_id):
                     outcome = _learn_batches(
                         spec, generate_fn=_child_generate_fn(), user_scope_id=user_scope_id,
-                        session_id=None, cancel_cb=cancel.is_set)
+                        session_id=None, cancel_cb=cancel.is_set,
+                        open_document=lambda p: open(p, "rb"))
             except Exception as e:  # _learn_batches never raises; belt and braces for the thread
                 outcome = LearnOutcome(status="failed", doc_tag=spec.doc_tag,
                                        doc_title=spec.document_title or "", error=str(e))
@@ -687,16 +757,3 @@ def start_background_learn(spec: LearnJobSpec, *, user_scope_id,
         _BACKGROUND_LEARNS[key] = {"thread": thread, "cancel": cancel}
         thread.start()
     return True
-
-
-def _scope_from_env():
-    """The child's caller scope as UUID, or None for the unscoped local admin.
-    Identity crosses the fork as DATA (VAF_USER_SCOPE_ID), the coder pattern."""
-    raw = (os.environ.get("VAF_USER_SCOPE_ID") or "").strip()
-    if not raw:
-        return None
-    try:
-        from uuid import UUID
-        return UUID(raw)
-    except Exception:
-        return None

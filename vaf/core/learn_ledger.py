@@ -42,12 +42,13 @@ LEDGER_VERSION = 1
 LEDGER_RETENTION_DAYS = 30
 
 
-def file_sha256(path) -> str:
-    """Streaming sha256 of a file (1 MiB chunks - the sources are big)."""
+def file_sha256(fh) -> str:
+    """Streaming sha256 of an open binary file, from its start (1 MiB chunks - the sources
+    are big). An open file, so that the checksum is of the file the caller judged and reads."""
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
+    fh.seek(0)
+    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+        h.update(chunk)
     return h.hexdigest()
 
 

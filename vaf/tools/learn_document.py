@@ -329,11 +329,22 @@ class LearnDocumentTool(BaseTool):
         if not path_str:
             return "Error: path is required."
         document_title = (kwargs.get("document_title") or "").strip() or None
-        user_scope_id = kwargs.get("user_scope_id")
         agent = kwargs.get("_agent")
 
         if agent is None:
             return "Error: learn_document requires the agent (internal error: _agent not set)."
+
+        # Function-local: learn_job imports THIS module's ingest helpers the
+        # same way - both directions stay off the module level, so neither
+        # import order can deadlock the pair.
+        from vaf.core.path_jail import PathEscape
+        from vaf.tools.learn_job import LearnJobSpec, _learn_batches, learn_scope
+        # The scope as it came stays the account (jail, child); its UUID is what is stored.
+        scope, role = kwargs.get("user_scope_id"), kwargs.get("user_role")
+        try:
+            user_scope_id = learn_scope(scope, role)
+        except ValueError as e:
+            return f"Error: {e}"
 
         path = _path_from_string(path_str)
 
@@ -354,23 +365,12 @@ class LearnDocumentTool(BaseTool):
         # inside the jail covers both. Asked BEFORE existence is probed, or the error message
         # tells the caller what lives in directories they may not read.
         #
-        # The jail is held for the DECISION ONLY, which is deliberately narrower than the same
-        # guard in `document_viewer`, where it wraps the whole body. The difference is not
-        # style, it is what sits downstream, and both halves were measured:
-        #
-        #   - the viewer's `_open_in_viewer` re-asks through `LibrarianTool._read_file`, which
-        #     calls `is_safe_path` itself. Holding the jail across it is what makes the second
-        #     asker get the same answer as the first.
-        #   - here nothing re-asks: `path.read_text()` and `extract_pdf_markdown` consult no
-        #     policy, and the ingestion (`learn_job._learn_batches`: inline, one asyncio.run on
-        #     this call's own worker and context; otherwise a learn child process) reads no
-        #     file through `is_safe_path`. Inline the jail reaches it with the rest of the
-        #     context, and there is nothing there for it to answer. So the decision is made
-        #     here, up front, and the resolved path is what the rest of the function uses: a
-        #     guard is only as wide as the one place that asks it.
-        from vaf.tools.filesystem import is_safe_path
+        # The jail comes from the file_access declaration and is held for the whole call. This
+        # is the first answer, not the only one: the probe below and the batches of
+        # `learn_job` judge the path again at every read (`open_stored`) and read the file
+        # they judged, and a learn child installs the same account's jail for itself.
+        from vaf.tools.filesystem import is_safe_path, open_stored
 
-        # Jail already installed via the file_access declaration; this is the decision only.
         safe, resolved = is_safe_path(str(path), read_only=True)
         if not safe:
             return f"[ERROR] {resolved}"
@@ -381,8 +381,6 @@ class LearnDocumentTool(BaseTool):
         if not path.is_file():
             return f"Error: Not a file: {path}"
 
-        from uuid import UUID
-
         suffix = path.suffix.lower()
         if suffix not in (".pdf", ".txt", ".md"):
             return f"Error: Unsupported format. Use .pdf, .txt, or .md (got {suffix})."
@@ -391,18 +389,7 @@ class LearnDocumentTool(BaseTool):
             document_title = _clean_title(path.stem or "document")
         doc_tag = _normalize_doc_tag(document_title)
 
-        if user_scope_id is not None and isinstance(user_scope_id, str):
-            try:
-                user_scope_id = UUID(user_scope_id)
-            except (ValueError, TypeError):
-                user_scope_id = None
-
         import os
-
-        # Function-local: learn_job imports THIS module's ingest helpers the
-        # same way - both directions stay off the module level, so neither
-        # import order can deadlock the pair.
-        from vaf.tools.learn_job import LearnJobSpec, _learn_batches
 
         # An empty PDF gets its honest diagnosis BEFORE any job is spawned: a
         # scanned document without OCR should refuse loudly here, not spawn a
@@ -411,7 +398,10 @@ class LearnDocumentTool(BaseTool):
         if suffix == ".pdf":
             try:
                 from vaf.core.pdf_extract import extract_pdf_markdown, _content_chars
-                probe = extract_pdf_markdown(path, max_pages=3, ocr_fallback=True)
+                with open_stored(path) as fh:
+                    probe = extract_pdf_markdown(fh, max_pages=3, ocr_fallback=True)
+            except PathEscape as e:
+                return f"[ERROR] {e}"
             except ImportError:
                 return "Error: PDF support not installed. Run: pip install pdfplumber PyPDF2"
             except Exception as e:
@@ -466,12 +456,10 @@ class LearnDocumentTool(BaseTool):
             except Exception:
                 pass
 
-            _sub_env = {}
-            if user_scope_id:
-                _sub_env["VAF_USER_SCOPE_ID"] = str(user_scope_id)
-            _role = kwargs.get("user_role") or os.environ.get("VAF_USER_ROLE")
-            if _role:
-                _sub_env["VAF_USER_ROLE"] = str(_role)
+            # The caller's account, which decides the child's file jail. Both are written also
+            # when empty: a child inherits this process's environment, and a value from there
+            # is not the caller's.
+            _sub_env = {"VAF_USER_SCOPE_ID": str(scope or ""), "VAF_USER_ROLE": str(role or "")}
 
             spawned = spawn_subagent(
                 "learn_agent",

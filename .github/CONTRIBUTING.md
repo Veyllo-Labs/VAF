@@ -100,6 +100,16 @@ For anything beyond a small fix, please open an issue first to discuss the chang
 
 ## Dependencies and the lock
 
+**Before you add a package**, check whether the standard library, a package VAF already has or
+code in this repository does the job. If you need only a few lines of a library, write them, with
+a test. Every package brings its own dependencies and has to be kept up to date on every machine
+VAF runs on. The exception is security-critical code: cryptography, sign-in, TLS, and parsers for
+complicated or untrusted formats (PDF, Office files, images, HTML) come from a maintained library.
+Say in the pull request why the package is needed, how many further packages it pulls in and what
+its licence is. The manifest, the lock with its hashes and the row in `docs/legal/THIRD_PARTY.md`
+change in the same commit. For the web app the lock is `web/package-lock.json`, for the WhatsApp
+bridge the one in `vaf/whatsapp_node/`.
+
 `requirements.txt` (which includes `requirements-headless.txt`) states the ranges VAF
 supports. `requirements.lock` is one hash-pinned resolution of it for every operating system
 and Python version CI tests (Linux, macOS and Windows, Python 3.10 to 3.13). Every push, the

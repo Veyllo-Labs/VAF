@@ -287,3 +287,89 @@ def test_they_are_the_engine_objects_themselves():
     assert vaf.stored_turn_copy is session.stored_turn_copy
     assert vaf.returned_turn_copy is session.returned_turn_copy
     assert vaf.model_text is session.model_text
+
+
+# ── a turn that a tool ended ───────────────────────────────────────────────────
+
+class _AskColour(vaf.BaseTool):
+    name = "zz_contract_ask_colour"
+    description = "Ask which colour."
+    permission_level = "read"
+    ends_turn = True
+    parameters = {"type": "object", "properties": {}}
+
+    def run(self, **kwargs):
+        return "Red or blue?"
+
+
+def test_closed_by_tool_is_a_field_outside_the_status_equality():
+    """MUTATION: let the field take part in equality - red."""
+    assert vaf.TurnStatus().closed_by_tool is False
+    assert vaf.TurnStatus(closed_by_tool=1).closed_by_tool is True
+    assert vaf.TurnStatus(closed_by_tool=True) == vaf.TurnStatus()
+    assert vaf.TurnStatus(False, "", (), False) == vaf.TurnStatus()     # appended last
+
+
+def test_a_turn_says_that_a_tool_ended_it(tmp_path, monkeypatch):
+    """A tool with `ends_turn` closes its own turn and no other. MUTATIONS: do not pass the
+    field in `CoreAgent.last_turn`; do not reset it at the start of a turn - red."""
+    monkeypatch.chdir(tmp_path)
+    SB = vaf.ScriptedBackend
+    agent = vaf.Agent(backend=SB([SB.tool_call(_AskColour.name, {}), _ANSWER,
+                                  SB.failure("no credit")]))
+    agent.add_tool(_AskColour())
+    assert agent.run("Paint it.") == "Red or blue?"
+    assert agent.last_turn.closed_by_tool is True and agent.last_turn == vaf.TurnStatus()
+    assert agent.run("When is my appointment?") == _ANSWER
+    assert agent.last_turn.closed_by_tool is False
+    agent.run("And now?")
+    assert agent.last_turn.failed is True and agent.last_turn.closed_by_tool is False
+
+
+# ── a reply the agent took back ────────────────────────────────────────────────
+
+# A model that puts its long reasoning into its reply once more has not answered.
+_REASONING = ("The person asks for an appointment, so I should look at which day it is before "
+              "I say anything about it at all. ") * 5
+_ECHO = f"<think>{_REASONING}</think>{_REASONING}"
+
+
+class _Transcript:
+    def __init__(self):
+        self.parts = []
+
+    def __call__(self, text):
+        self.parts.append(text)
+
+    def clear(self, keep=""):
+        self.parts[:] = [keep] if keep else []
+
+
+def _took_back(steps, on_token):
+    agent = vaf.Agent(backend=vaf.ScriptedBackend(steps))
+    heard = []
+    agent.add_event_listener(lambda e: heard.append(e.type))
+    answer = agent.run("When is my appointment?", on_token=on_token)
+    assert heard.count("clear_last_assistant") == 1, "the script's first reply was not taken back"
+    return answer
+
+
+def test_a_transcript_with_clear_holds_no_reply_that_was_taken_back(tmp_path, monkeypatch):
+    """MUTATIONS: remove the `clear` of `Agent.run`'s stream callback, or do not call the
+    application's - red. A plain function still gets every chunk."""
+    monkeypatch.chdir(tmp_path)
+    kept, plain = _Transcript(), []
+    assert _took_back([_ECHO, _ANSWER], kept) == _ANSWER
+    assert "".join(kept.parts).strip() == _ANSWER
+    assert _took_back([_ECHO, _ANSWER], plain.append) == _ANSWER
+    assert "".join(plain).startswith(_ECHO) and "".join(plain).rstrip().endswith(_ANSWER)
+
+
+@pytest.mark.parametrize("on_token", [None, lambda text: None], ids=["none", "function"])
+def test_run_never_returns_a_reply_that_was_taken_back(tmp_path, monkeypatch, on_token):
+    """The last answer cleans to nothing, so `run()` falls back to the stream; the filler the
+    agent took back is not in it. MUTATION: remove the `clear` of `Agent.run`'s stream
+    callback - "OK" comes back, red."""
+    monkeypatch.chdir(tmp_path)
+    answer = _took_back(["OK", "<think>a</think>Hello there<think>b</think>"], on_token)
+    assert "OK" not in answer

@@ -25,9 +25,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - For applications built on VAF: `vaf.document_text` gives the text of a Word or PowerPoint file
   (`docs/EMBEDDING.md`).
+- For applications built on VAF: `agent.last_turn.closed_by_tool` says that a tool ended the turn,
+  for example with a question to the person.
 
 ### Changed
 
+- For applications built on VAF: an object passed as `on_token` can carry `clear(keep="")`.
+  `Agent.run` calls it when the agent takes a reply back and before the text that follows a tool
+  call, so a transcript you store starts again from the answers given so far. Only a `clear` with
+  a parameter named `keep` is called; any other stays untouched.
 - Documents, reports, workbooks, pictures and downloads that VAF saves into a chat's folder need an
   ordinary folder there, for administrators too. If the folder of a single account or chat below
   `VAF_Projects` is a link, no file is saved behind it, no new chat folder is made in it, and the
@@ -54,6 +60,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- A reply the agent took back and tried again is no longer kept in a terminal chat or delivered
+  with an automation's result. What it wrote before a tool call stays in both.
+- For applications built on VAF: when the last answer of a turn is empty, `Agent.run` no longer
+  returns a reply the agent took back or the text before a tool call instead.
 - The document editor names what a Word file would lose on saving (unsupported content, pictures)
   instead of saying it could not be read.
 - Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not

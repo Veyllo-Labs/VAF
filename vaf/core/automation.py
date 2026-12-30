@@ -3053,6 +3053,7 @@ vaf automation delete <id>   # Delete task
                     prompt = prompt_with_trigger(prompt, trigger)
                 
                 # Import agent and run
+                from vaf.core import agent_events
                 from vaf.core.agent import Agent
 
                 agent = Agent(verbose=False, run_kind="automation")
@@ -3110,6 +3111,23 @@ vaf automation delete <id>   # Delete task
                     if callback:
                         callback(text)
 
+                # A reply the engine takes back leaves the result; what was written before a tool
+                # call stays, because a turn that ends without an answer round has no other text
+                # to deliver. The engine clears for both, and the round tells them apart: after a
+                # tool the new round has just begun and is empty, a withdrawal comes inside its
+                # round. Not `clear_last_assistant`, which a background run never sends. `keep`
+                # is unused: those answers are in the earlier rounds. The live callback showed
+                # the text already and is not cleared.
+                _round_begins = {"at": 0}
+
+                def _on_round(event):
+                    if event.type == "round_start":
+                        _round_begins["at"] = len(raw_parts)
+
+                def _drop_round(keep=""):
+                    del raw_parts[_round_begins["at"]:]
+                capture.clear = _drop_round
+
                 # What this account already knows, before the model answers.
                 memory_context = ""
                 try:
@@ -3153,6 +3171,7 @@ vaf automation delete <id>   # Delete task
                 _chat_done = {"done": False, "answer": None, "error": None}
 
                 def _do_chat():
+                    agent_events.add_agent_listener(agent, _on_round)
                     try:
                         _chat_done["answer"] = agent.chat_step(
                             prompt, stream_callback=capture, memory_context=memory_context or None)
@@ -3160,6 +3179,7 @@ vaf automation delete <id>   # Delete task
                         _chat_done["error"] = exc
                         raise
                     finally:
+                        agent_events.remove_agent_listener(agent, _on_round)
                         _chat_done["done"] = True
                     return True
 

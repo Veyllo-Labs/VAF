@@ -156,7 +156,9 @@ answers, joined, or "" when there are none: restart your buffer from it, because
 has already read that text. It is not streamed again; with `round_start` on the event sink
 you can still show it in the round that wrote it. A `clear()` that takes no argument still
 works: it is called, and the kept text then arrives as one ordinary chunk. A callback
-without `clear` (a plain function) never sees any of this.
+without `clear` (a plain function) never sees any of this. `Agent.run` passes the call on to
+the object given as `on_token`, but only to a `clear` with a parameter named `keep`
+([EMBEDDING.md](EMBEDDING.md), "Streaming").
 
 Runs one full turn: routing, system-prompt rebuild, context compression, the
 LLM/tool loop (with loop budgets), guardrails, persistence.
@@ -430,12 +432,15 @@ still runs a hidden tool, but never one outside the allowed set.
   `include_tools=False` leaves the tool schemas out (the agent's own counts before a turn's
   tools are routed use it).
 - `last_turn` - how the most recent `chat_step` ended, beside its text: a frozen
-  `vaf.TurnStatus(failed, failure, rounds, stopped)` (see the return contract above).
+  `vaf.TurnStatus(failed, failure, rounds, stopped, closed_by_tool)` (see the return
+  contract above).
   `stopped` is True when a stop, or an exception out of `stream_callback`, ended the turn
   before its own end; never together with `failed`. `rounds` is
   one `vaf.TurnRound(round, tool_call_ids, answer)` per generation of the turn, numbered
   as the `round_start` events were; it is outside equality, so `last_turn ==
-  vaf.TurnStatus()` still means "answered, nothing failed, not stopped". Reset at the start
+  vaf.TurnStatus()` still means "answered, nothing failed, not stopped". `closed_by_tool` is
+  True when a call ended the turn (a tool that declares `ends_turn`, a draft or a
+  confirmation that waits for the person), so the text is that closing; outside equality too. Reset at the start
   of every `chat_step` (the internal fresh retry keeps counting, it is the same turn); read it
   right after the turn, before another one runs on this agent. Before the first turn all
   fields are empty. The facade's `Agent.last_turn` is the same reading.

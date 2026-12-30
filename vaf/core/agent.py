@@ -11096,6 +11096,7 @@ class Agent:
         # True once a call of this turn ended it (_close_turn): the return value is then the
         # closing a tool declared, not text the model wrote, and a runner must not treat it as
         # a written answer (open it as a document, check it for an unfinished sub-agent).
+        # Hosts read it through `last_turn.closed_by_tool`.
         self._turn_closed_by_tool = False
         # True once this turn ended without an answer from the model: the backend failed or
         # loop protection stopped it. The return value (and the stream) is then the engine's
@@ -15754,7 +15755,7 @@ class Agent:
     @property
     def last_turn(self):
         """How this agent's most recent turn ended, beside its text: a frozen
-        ``vaf.TurnStatus(failed, failure, rounds, stopped)``.
+        ``vaf.TurnStatus(failed, failure, rounds, stopped, closed_by_tool)``.
 
         ``failed``: the turn produced no answer (the backend failed, there was none to run
         it on, or loop protection stopped it; a reply a guard had sent back for correction is
@@ -15766,7 +15767,9 @@ class Agent:
         tool_call_ids, answer)`` per generation of the turn, in order, the same numbers the
         ``round_start`` events carried (outside equality, see ``TurnStatus``). ``stopped``: a
         Stop, or an exception ``stream_callback`` raised, ended the turn before its own end;
-        never together with ``failed``. Before the first turn, all four are empty.
+        never together with ``failed``. ``closed_by_tool``: a call ended the turn (a tool with
+        ``ends_turn``, a draft or a confirmation that waits for the person), so its text is
+        that closing (outside equality). Before the first turn, all of them are empty.
 
         Read it right after the turn and before another one runs on this agent: every
         ``chat_step`` resets it at its start. A host that keeps the stream builds its stored
@@ -15780,7 +15783,8 @@ class Agent:
                           failure=getattr(self, "_turn_failure", ""),
                           rounds=rounds,
                           stopped=(getattr(self, "_turn_stopped", False)
-                                   and not getattr(self, "_turn_failed", False)))
+                                   and not getattr(self, "_turn_failed", False)),
+                          closed_by_tool=getattr(self, "_turn_closed_by_tool", False))
 
     def set_event_sink(self, sink):
         """Set an optional event sink for structured outputs (e.g. stream-json).

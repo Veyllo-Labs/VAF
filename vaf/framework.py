@@ -44,6 +44,7 @@ Design notes
 
 from __future__ import annotations
 
+import inspect
 import os
 from typing import Any, Callable, Optional
 
@@ -59,6 +60,23 @@ from vaf.core.identity_binding import (
 )
 
 __all__ = ["Agent", "CoreAgent"]
+
+
+def _clear_with_keep(on_token) -> Optional[Callable]:
+    """The ``clear`` of an ``on_token`` object that means "restart your copy from ``keep``",
+    else None. Recognised by a parameter of that name: any other ``clear`` (a text widget's, a
+    list's, one with an option of its own) belongs to the application and is not called.
+    Stricter than the engine's reading of a ``stream_callback``, which calls every ``clear``.
+    Never raises: the object is the application's, and one that cannot be asked has none."""
+    try:
+        clear = getattr(on_token, "clear", None)
+        if not callable(clear):
+            return None
+        signature = inspect.signature(clear)
+        signature.bind(keep="")
+        return clear if "keep" in signature.parameters else None
+    except Exception:
+        return None
 
 
 class Agent:
@@ -563,6 +581,12 @@ class Agent:
             turn: it is called no more, what was written so far stays in the
             conversation, no further tool or request starts, and ``run()``
             raises that same exception.
+            An object that stores what it receives may carry
+            ``clear(keep="")``: called when the agent takes a reply back and
+            before the text that follows a tool call, with the answers to
+            start again from. Only a ``clear`` whose parameter is named
+            ``keep`` is called, so one that means something else (a text
+            widget's) is left alone.
 
         Why we also capture the stream
         ------------------------------
@@ -570,6 +594,8 @@ class Agent:
         ended with no answer returns a placeholder ("...") although text may have
         streamed, so we accumulate the stream and, when the direct return is
         empty/degenerate, fall back to the reasoning-stripped streamed text.
+        What we keep follows the engine's ``clear``: a reply the engine took back
+        and narration before a tool call are not in it, whatever ``on_token`` is.
         A failure that a later round streamed after the answer (``last_turn.failure``)
         is taken off that fallback, so the return value is the answer either way.
         """
@@ -580,6 +606,17 @@ class Agent:
                 buf.append(s)
             if on_token is not None:
                 on_token(s)
+
+        host_clear = _clear_with_keep(on_token)
+
+        def _clear(keep=""):
+            # Our own copy first: the engine swallows an exception of the host's clear, and
+            # the return value must not hold the withdrawn text because of it.
+            buf[:] = [keep] if keep else []
+            if host_clear is not None:
+                host_clear(keep=keep)
+
+        _sink.clear = _clear
 
         # Declare the chat on THIS thread for the turn: the chat lives in a per-thread
         # context variable, and the thread that built or switched the agent is not always
@@ -649,7 +686,8 @@ class Agent:
     @property
     def last_turn(self):
         """How the most recent ``run()`` ended, beside its text: a frozen
-        ``vaf.TurnStatus(failed, failure, rounds, stopped)``. Same name on the engine.
+        ``vaf.TurnStatus(failed, failure, rounds, stopped, closed_by_tool)``. Same name on
+        the engine.
 
         ``failed`` is True when the turn produced no answer (a provider failed, there was no
         backend to run it on, or loop protection stopped it; a reply a guard had sent back for
@@ -665,7 +703,9 @@ class Agent:
         numbers the ``round_start`` events carried. ``stopped`` is True when a Stop
         (``vaf.stop_session``) or an exception of ``on_token`` ended the turn before its own
         end: what ``run()`` returned, or the conversation holds, is then a part and not a
-        finished answer. Before the first run (no engine yet)
+        finished answer. ``closed_by_tool`` is True when a tool ended the turn
+        (``BaseTool.ends_turn``, a draft or a confirmation waiting for the person): the answer
+        is then what the tool said, for example its question. Before the first run (no engine yet)
         nothing failed, and reading this builds no engine.
         """
         if self._agent is None:

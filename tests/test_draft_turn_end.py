@@ -90,6 +90,7 @@ def test_a_round_that_parks_a_draft_ends_the_turn(agent):
     rows = outbound_hold.chat_drafts(USER, SCOPE, SESSION)
     assert [(r["state"], r["recipient"], r["preview"]) for r in rows] == [("held", "+491700000000", "Hallo Anna")]
     assert agent._turn_closing is None, "the closing is spent with the turn"
+    assert agent.last_turn.closed_by_tool is True, "a host asks this, not the text"
 
 
 def test_a_round_without_a_draft_goes_on(agent):

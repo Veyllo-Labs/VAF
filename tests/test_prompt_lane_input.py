@@ -83,6 +83,7 @@ class _FakeTUI:
 
 class _FakeAgent:
     provider = "deepseek"
+    _event_listeners = ()      # `__getattr__` below would make it a function
     state_registry = None
     use_server = False
     api_backend = object()

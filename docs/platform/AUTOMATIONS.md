@@ -147,6 +147,10 @@ is an answer).
 | `failed` | the turn failed or raised; the workflow failed; the run raised | no | consumed | no | error, the failure text |
 | `timed_out` | the prompt run was still going after its time limit and the grace | no | consumed | no | error, the timeout note |
 
+A turn that ended without failing and without an answer of its own delivers what it streamed,
+for example the text written before a tool call when a local model gives no answer after it. A
+reply the agent took back is not in that copy.
+
 A paused workflow counts as done: the drain resumes its remaining steps without the
 automation's context, so nothing could stamp the run later, and a daily task would read
 "Due" forever. Nothing is retried automatically: a failed run may already have acted (sent a

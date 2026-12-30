@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import vaf
 from vaf.cli.cmd import automation as automation_cli
 from vaf.core import automation
 from vaf.core.agent import Agent
@@ -339,6 +340,62 @@ def test_answerless_turn_keeps_the_stream_path(env):
     manager, task = _task(env)
     manager.run_task(task, new_terminal=False)
     assert _pushed(env) == [("success", "Bericht gespeichert.")]
+
+
+class _Closes(vaf.BaseTool):
+    name = "zz_close_the_run"
+    description = "Close the run."
+    permission_level = "read"
+    ends_turn = True
+    parameters = {"type": "object", "properties": {}}
+
+    def run(self, **kwargs):
+        return "Der Bericht ist abgelegt."
+
+
+class _Reads(_Closes):
+    name = "zz_read_the_numbers"
+    ends_turn = False
+
+    def run(self, **kwargs):
+        return "12 und 7"
+
+
+def test_only_a_reply_that_was_taken_back_leaves_the_result(env):
+    """The real engine, in a turn that ends without an answer round: the report written before
+    a tool call is delivered, the reply that only repeated its reasoning is not.
+    MUTATIONS: remove `capture.clear` (the reasoning is delivered); empty the whole copy in
+    `_drop_round`, or drop `_on_round`'s listener (the report is lost)."""
+    import vaf.core.agent as agent_mod
+    SB = vaf.ScriptedBackend
+    env.monkeypatch.chdir(env.tmp)
+    report = "BERICHT: Umsatz 12, Kosten 7."
+    thought = "Ich ueberlege, welche Zahlen in den Bericht gehoeren und welche nicht. " * 8
+    built = []
+
+    class _Scripted(agent_mod.Agent):
+        def __init__(self, **kwargs):
+            super().__init__(register_signals=False, backend=SB(
+                [SB.tool_call(_Reads.name, {}, text=report),
+                 f"<think>{thought}</think>{thought}",
+                 SB.tool_call(_Closes.name, {})], aside="ok"), **kwargs)
+            self.tools.update({t.name: t for t in (_Reads(), _Closes())})
+            built.append(self)
+
+        def load_model(self):
+            pass
+
+        def _route_tools(self, text):
+            return [_Reads.name, _Closes.name]
+
+    env.monkeypatch.setattr(agent_mod, "Agent", _Scripted)
+    manager, task = _task(env)
+    manager.run_task(task, new_terminal=False)
+    [agent] = built
+    assert len(agent.last_turn.rounds) == 3 and not any(r.answer for r in agent.last_turn.rounds)
+    [(status, text)] = _pushed(env)
+    assert (status, text.split()) == ("success", f"{report} Der Bericht ist abgelegt.".split())
+    assert not agent._event_listeners, "the run left its listener on the agent"
 
 
 # ── AC7 / AC8 ────────────────────────────────────────────────────────────────

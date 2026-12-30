@@ -165,7 +165,22 @@ generation is taken back: when a model answers with nothing, or nothing but reas
 the agent retries it, and a listener (see "Showing what the agent does in your own UI") hears
 `clear_last_assistant` with that round's number before the retry's `round_start`; drop
 what you showed of that round, because `on_token` has already delivered it and does not
-take it back. To show each generation in its own place (a chat UI that puts text written before a
+take it back.
+
+**If you store what `on_token` received**, pass an object that carries `clear(keep="")`.
+`run()` calls it when the agent takes a reply back, and before the text that follows a tool
+call, so your copy ends up without the withdrawn reply and without the narration. `keep` is
+the answers the turn has given so far, joined, or "" when there are none: start your copy
+again from it. `on_token` has delivered that text already, so `clear` is for the copy you
+keep and not for clearing a screen. An exception `clear` raises is ignored.
+
+What makes a `clear` count is a parameter named `keep`, which `run()` passes by name. Every
+other `clear` belongs to your application and is never called: one without an argument (a
+list's, many text widgets'), and one with an option of its own such as `clear(all=False)`.
+The object itself has to carry it: with `on_token=transcript.append` nothing is called, and
+your copy holds every chunk. The collector is shown in "Your own transcript of the stream".
+
+To show each generation in its own place (a chat UI that puts text written before a
 tool call above that call, and a second round's reasoning in a block of its own),
 watch for `round_start` with `agent.on_event(...)` (or a listener, see "Showing what
 the agent does in your own UI"): it arrives before each round's first token and carries
@@ -797,7 +812,10 @@ failure, a loop-protection stop, or no backend to run it on, in which case `run(
 an empty text; a reply that a guard had sent back for correction is no answer yet), and
 whose `failure` is the failure text exactly as `on_token` received it, also for a turn that
 answered first. `stopped` is True when a stop, or an exception out of `on_token`, ended the
-turn before its own end; it is never True together with `failed`. If you store `run()`'s
+turn before its own end; it is never True together with `failed`. `closed_by_tool` is True
+when a tool ended the turn (see `ends_turn`, or a draft or a confirmation that waits for the
+person): the answer is then what the tool said, for example its question, and not a text the model wrote. Such a
+turn answered, so `agent.last_turn == vaf.TurnStatus()` holds for it too. If you store `run()`'s
 return value, `failed` is all you need: that value never holds a failure that followed an answer.
 If you keep a transcript of what `on_token` received, see "Your own transcript of the
 stream" after the notes below.
@@ -871,8 +889,11 @@ text). The lines of the Veyllo App room in an app chat read the same way: `kind=
 addressed to VAF's agent, `kind="app_room_in"` (that agent wrote it into the room) inside its
 own fence, and `kind="app_task"`/`"app_task_result"` (a task VAF's agent handed the app, and
 how it ended) not at all: None. The stored copy keeps the whole stream, failure included, so
-your record shows what happened. VAF's own runner and terminal store their transcripts
-exactly this way. With `agent` from the example above, and `reply` standing for however
+your record shows what happened. A reply the agent took back belongs in no such record: a
+model would read it as something it said. So collect the stream in an object with a
+`clear(keep="")` (see "Streaming"). VAF's own runner collects it that way; its terminal drops
+only the reply that was taken back and keeps what was written before a tool call. With `agent`
+from the example above, and `reply` standing for however
 your application answers the person (`run()` can still raise; wrap it as that example
 does):
 
@@ -884,10 +905,20 @@ import vaf
 log = logging.getLogger(__name__)
 transcript = []  # your own record of the conversation
 
+
+class Collector(list):
+    """What `on_token` received, without what the agent took back."""
+
+    __call__ = list.append
+
+    def clear(self, keep=""):
+        self[:] = [keep] if keep else []
+
+
 prompt = "When is my appointment?"
 transcript.append({"role": "user", "content": prompt, "metadata": None})
-streamed = []
-answer = agent.run(prompt, on_token=streamed.append)
+streamed = Collector()
+answer = agent.run(prompt, on_token=streamed)
 if agent.last_turn.failed:
     # No answer: `answer` is the failure, with internal detail in it.
     # Log it and send a fixed sentence; never hand the failure on.
@@ -2715,7 +2746,8 @@ other call of the round, makes no further model call, and streams
 never an error - the model has to see that and go on). Override `turn_closing`
 when only some results end the turn or when the person should read something
 other than what the model is told. The person's reply is simply your next
-`run()`; nothing is held open for it. VAF's own `ask_user` is built on it, and so
+`run()`; nothing is held open for it. `agent.last_turn.closed_by_tool` says that a turn
+ended this way. VAF's own `ask_user` is built on it, and so
 is `user_phone`, which ends the turn only at its second "not connected" in a chat
 (its `turn_closing` reads its own result). A loop of your own around `ToolCaller`
 reads the declaration itself.
@@ -5346,13 +5378,15 @@ Stable public surface (safe to build on):
   that is not the path, and every other character are kept as written; `None` gives `""`.
   See "Showing text on a terminal".
 - `last_turn` on both `Agent` and `CoreAgent`, a frozen `vaf.TurnStatus(failed, failure,
-  rounds, stopped)` with `rounds` a tuple of frozen `vaf.TurnRound(round, tool_call_ids, answer)`
-  (outside equality, see "Streaming"),
+  rounds, stopped, closed_by_tool)` with `rounds` a tuple of frozen `vaf.TurnRound(round,
+  tool_call_ids, answer)` (`rounds` and `closed_by_tool` are outside equality, see "Streaming"),
   with `vaf.stored_turn_copy(stream, turn, clean=None) -> (copy, metadata)`,
   `vaf.returned_turn_copy(answer, turn, clean=None) -> (copy, metadata)` and
   `vaf.model_text(message) -> Optional[str]` - how the most recent turn ended, beside its
   text, and the rule for a transcript kept from the stream or from the return value. The
-  promise: `failed`, `failure` and `stopped` and what they mean, an exception out of
+  promise: `failed`, `failure`, `stopped` and `closed_by_tool` and what they mean, `run()`
+  calls a `clear` of the `on_token` object when it has a parameter named `keep` and no other
+  `clear`, an exception out of
   `on_token` (`stream_callback`) comes out of `run()` (`chat_step`) unchanged after the turn is
   put away and is never a failure, `last_turn` is empty before the first turn and
   reset by every turn, the stream copy keeps the whole stream, the return-value copy takes

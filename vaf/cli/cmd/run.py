@@ -2366,6 +2366,27 @@ def _process_agent_message(agent, user_input: str, tui, session, *, typed: str =
                                  session_id=session_id)
             web_copy["shown"] = web_copy["streamed"]
     
+    # Where each generation round began in `response_parts`, so a reply the engine takes back
+    # leaves the stored and the browser's copy. Deliberately not a `clear` on the callback: the
+    # engine calls that before the text after a tool call too, and what was written before the
+    # call stays in this lane's copy, which has no rounds. Printed text is never taken back.
+    round_marks = {}
+
+    def _on_turn_event(event):
+        kind = getattr(event, "type", None)
+        if kind not in ("round_start", "clear_last_assistant"):
+            return
+        number = (event.data or {}).get("round")
+        if number is None:
+            return
+        if kind == "round_start":
+            round_marks[number] = len(response_parts)
+        elif number in round_marks:
+            del response_parts[round_marks[number]:]
+            # All three together: the count of what was shown belongs to a text that is gone,
+            # and kept it would let the start of a credential through in the next one.
+            web_copy.update(text="", streamed=0, shown=0)
+
     import re
 
     def stream_callback(text):
@@ -2485,8 +2506,12 @@ def _process_agent_message(agent, user_input: str, tui, session, *, typed: str =
         with tui.spinner("Thinking..."):
             pass  # Just show spinner briefly
         
-        result_text = agent.chat_step(user_input, stream_callback=stream_callback,
-                                      **_typed_line(user_input, typed))
+        agent_events.add_agent_listener(agent, _on_turn_event)
+        try:
+            result_text = agent.chat_step(user_input, stream_callback=stream_callback,
+                                          **_typed_line(user_input, typed))
+        finally:
+            agent_events.remove_agent_listener(agent, _on_turn_event)
         # The stream is over: what it held back is shown (the masking hides a whole value).
         _publish_rest()
         

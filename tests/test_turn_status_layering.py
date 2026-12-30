@@ -3,8 +3,8 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Nothing outside the engine reads how a turn ended through its private fields.
 
-`chat_step` records whether a turn failed and which streamed text was its failure in two
-turn-local fields of the engine. Every host that keeps the stream needs that answer, and
+`chat_step` records whether a turn failed, which streamed text was its failure and whether a
+tool ended the turn in turn-local fields of the engine. Every host that keeps the stream needs that answer, and
 three read the fields directly: the queue runner's chat lane (with its delivery and its room
 fallback) and its sub-agent drain, the interactive CLI and the TUI, and `vaf run -p`. An
 application built on VAF had no supported way to ask the same thing. That reach past the
@@ -22,14 +22,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-PRIVATE_TURN_FIELDS = frozenset({"_turn_failed", "_turn_failure"})
+PRIVATE_TURN_FIELDS = frozenset({"_turn_failed", "_turn_failure", "_turn_closed_by_tool"})
 ENGINE = "vaf/core/agent.py"
 ROOTS = ("vaf", "examples", "scripts", "tests/contract")
 
 
 def _state_census_keys(tree) -> set:
     """The key nodes of an `AGENT_STATE` dict. The turn binding names every attribute an
-    agent carries there, these two included, to say which turn resets them; naming a field
+    agent carries there, these included, to say which turn resets them; naming a field
     in that census reads nothing."""
     keys = set()
     for node in ast.walk(tree):
@@ -57,7 +57,8 @@ def _private_turn_reads(source: bytes):
 
 def test_no_host_reads_the_engines_private_turn_fields():
     """MUTATION: put `getattr(agent, "_turn_failed", False)` back into the runner's room
-    fallback - red, with the file and line named."""
+    fallback, or `getattr(agent, "_turn_closed_by_tool", False)` into its chat lane - red,
+    with the file and line named."""
     offenders = []
     for base in ROOTS:
         for path in sorted((ROOT / base).rglob("*.py")):

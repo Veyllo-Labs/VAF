@@ -290,6 +290,25 @@ def test_nothing_runs_or_opens_after_a_stop(world, monkeypatch, tq):
     assert opened == []
 
 
+@pytest.mark.parametrize("closes", [True, False])
+def test_nothing_runs_or_opens_after_a_turn_a_tool_ended(world, monkeypatch, tq, closes):
+    """The text is what the tool said: no text to edit and no claim of the model's to correct.
+    The same words of the model's own are both (the control). MUTATION: `_turn_closed = False`
+    in the runner - red."""
+    from vaf.core import headless_runner as hr
+    opened = []
+    monkeypatch.setattr(hr, "_maybe_open_draft_in_editor", lambda *a, **k: opened.append(a))
+    claim = "The coding agent is running now."
+    run = _Run(world, monkeypatch, tq, "api", [[call("c1")]] if closes else [[claim], ["Ok, gut."]])
+    tool = run.agent.tools[TASK]
+    tool.ends_turn = closes
+    tool.run = lambda **kwargs: claim
+    run.go()
+    assert run.agent.last_turn.closed_by_tool is closes
+    assert run.answers[-1].content == claim
+    assert (len(run.log.requests), len(opened)) == ((1, 0) if closes else (2, 1))
+
+
 def test_a_stop_in_the_correction_shows_no_error(world, monkeypatch, tq):
     """The second pass is stopped between the engine's check and its stream: it ends once,
     with the notice after its text, and the answer before it is stored and delivered once."""

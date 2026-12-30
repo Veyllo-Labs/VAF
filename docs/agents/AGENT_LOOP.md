@@ -557,7 +557,9 @@ auto-continue re-entered after it) has answered: it returns its answers and is n
 Any other turn failed, `_turn_failed` is set and the text is the return value; that
 includes a turn whose newest kept reply a guard (model health, result grounding) had sent
 back for correction, because that reply is an unchecked claim whose correction never came.
-Both flags are reset at the start of every `chat_step`, like `_turn_closed_by_tool`. A
+Both flags are reset at the start of every `chat_step`, like `_turn_closed_by_tool`, which
+hosts read as `last_turn.closed_by_tool` (a call ended the turn: the runner then opens no
+document editor and corrects no claim). A
 failed round's tool calls do not run: they are a stream cut off mid-way. The text is the
 engine's, not something the model said: in the next turn's context the model would repeat a
 provider's raw answer, a masked key or the owner's spend as its own words, to whoever the

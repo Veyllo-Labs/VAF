@@ -189,8 +189,9 @@ This is the contract. Treat it as a stable API.
 - `vaf.markers` - the special-return-value constants
 - `last_turn` on both `Agent` and `CoreAgent` (a frozen `vaf.TurnStatus`), with
   `vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` - whether the last
-  turn failed or was stopped and which streamed text was its failure, and the rule that keeps that failure
-  out of what a model reads from a transcript kept from the stream or from the return value
+  turn failed, was stopped or was ended by a tool and which streamed text was its failure, and
+  the rule that keeps that failure out of what a model reads from a transcript kept from the
+  stream or from the return value
   (whose leading `ASYNC_ACK`/`SYSTEM_LOG_ONLY` status comes off); `vaf.is_error_reply` asks the same of a
   text (contract in [EMBEDDING.md](EMBEDDING.md))
 - `vaf.add_event_listener`, `vaf.remove_event_listener` and `vaf.AgentEvent`, plus

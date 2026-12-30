@@ -172,16 +172,23 @@ class TurnStatus:
     button) or by an exception the host's stream callback raised. Its text is what the model
     had written by then, or the stop marker (`vaf.markers`); the history holds it. Never
     together with `failed`, and False for a stop that found the answer already finished. Read
-    this, not the text: an answer may quote the marker."""
+    this, not the text: an answer may quote the marker.
+
+    `closed_by_tool`: a call ended the turn, a tool that declares `BaseTool.ends_turn`, or a
+    draft or a confirmation that waits for the person. The turn's text is then that closing (a question, for
+    example) and not something the model wrote. Outside equality like `rounds`: such a turn
+    answered, so `last_turn == TurnStatus()` holds for it."""
     failed: bool = False
     failure: str = ""
     rounds: tuple = field(default=(), compare=False)
     stopped: bool = False
+    closed_by_tool: bool = field(default=False, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "failed", bool(self.failed))
         object.__setattr__(self, "failure", str(self.failure or ""))
         object.__setattr__(self, "stopped", bool(self.stopped))
+        object.__setattr__(self, "closed_by_tool", bool(self.closed_by_tool))
         object.__setattr__(self, "rounds", tuple(_as_turn_round(r) for r in (self.rounds or ())
                                                  if isinstance(r, (TurnRound, dict, list, tuple))))
 

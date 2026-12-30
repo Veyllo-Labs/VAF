@@ -750,9 +750,9 @@ class _ChatTurnStream:
     the room lane (the drain's stored copy has its reasoning removed, so there is nothing to
     show per round); a turn that ends at a draft, a delegation and a system note (one message
     by design, stored as one); and the runner's hallucination correction further
-    down, a second `chat_step` with its own callback that overwrites the newest bubble. That
-    one stays as it is because it does not run in practice: 0 fires in 122,840 lines of the
-    run log, against 3 model-health re-runs and 40 grounding detections.
+    down, a second `chat_step` with its own callback that overwrites the newest bubble and has
+    no `clear`. That one stays as it is because it does not run in practice: 0 fires in 122,840
+    lines of the run log, against 3 model-health re-runs and 40 grounding detections.
     """
 
     def __init__(self, session_id, emit=None, clock=None,
@@ -3381,14 +3381,14 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                     _is_system_log_only = response_text.startswith("[SYSTEM_LOG_ONLY]")
                     from vaf.core.outbound_hold import TURN_ENDS_AT_DRAFT as _DRAFT_END
                     _turn_ends_at_draft = response_text.strip() == _DRAFT_END
-                    # A call ended the turn (a question to the person, a draft): the answer is
-                    # what the tool declared, not a text the person asked to have written.
-                    _turn_closed = bool(getattr(agent, "_turn_closed_by_tool", False))
                     # The turn produced no answer (backend failure, loop-protection stop), or
                     # answered and then such a failure ended it (`failure`, the text as
                     # streamed): read NOW, before anything below runs another chat_step on the
                     # same agent.
                     _turn_status = agent.last_turn
+                    # A call ended the turn (a question to the person, a draft): the answer is
+                    # what the tool declared, not a text the person asked to have written.
+                    _turn_closed = _turn_status.closed_by_tool
                     # True once the answer was held back from a contact (_deliver_channel_reply).
                     _held_from_contact = False
                     # The turn per round for the stored answer (TURN_ROUNDS_KEY): set only on

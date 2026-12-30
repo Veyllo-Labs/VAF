@@ -34,7 +34,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   and the GPU memory, as in the browser. It asks first when that would cut off replies in other
   chats. Restart VAF once after the update.
 - For interfaces built on VAF: `GET /api/system/local-engine` has a new field `running_replies`, the
-  number of replies being written now.
+  number of replies the local model is writing now, automations included. Its `job` names the
+  installer's log file in `log`.
 
 ### Changed
 

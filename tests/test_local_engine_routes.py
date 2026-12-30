@@ -129,20 +129,51 @@ def test_routes_call_the_core(client, monkeypatch):
 
 
 def test_get_says_how_many_replies_run(client, monkeypatch):
-    """A number and nothing of whose they are, counting what the workers hold and not what
-    waits. MUTATION: count the waiting ones; add the chats - red."""
+    """What the switch cuts off, once each: turns the local model answers, of the queue's workers
+    and of the threads that never queue one (a scheduled automation has no chat id either). Not a
+    turn on an API, nor one that only waits. A number, and nothing of whose they are. MUTATION:
+    count the queue's; count every agent alive; count an API's; add the chats - red."""
+    import weakref
+
+    from vaf.core import agent as agent_mod
     from vaf.core.task_queue import TaskQueue
     monkeypatch.setattr(TaskQueue, "_instance", None)
-    queue = TaskQueue()
-    for chat in ("web_chat-a", "web_chat-b", "web_chat-c"):
-        queue.add(chat, "private words")
-    counts = [client.get("/api/system/local-engine").json()["running_replies"]]
-    for worker in ("one", "two"):
-        assert queue.get(timeout=1, worker_id=worker) is not None
-        counts.append(client.get("/api/system/local-engine").json()["running_replies"])
-    assert counts == [0, 1, 2]
-    answer = client.get("/api/system/local-engine").text
-    assert "web_chat" not in answer and "private" not in answer
+    monkeypatch.setattr(agent_mod, "_LIVE_AGENTS", weakref.WeakSet())
+    seen, kept = [], []
+
+    def look(self, *a, **k):
+        answer = client.get("/api/system/local-engine")
+        seen.append(answer.json()["running_replies"])
+        assert "private" not in answer.text and "web_chat" not in answer.text
+        return "done"
+    # Every `chat_step` is counted by this decorator, whoever calls it.
+    assert agent_mod.Agent.chat_step.__wrapped__
+    turn = agent_mod._host_stream_guarded(look)
+
+    def agent(provider="local", **attrs):
+        made = agent_mod.Agent.__new__(agent_mod.Agent)
+        made.__dict__.update({"provider": provider, "api_backend": None, "llm": None, **attrs})
+        agent_mod._register_live_agent(made)
+        kept.append(made)
+        return made
+    TaskQueue().add("web_chat-a", "private words")          # waits: nothing is cut off
+    look(None)
+    automation = agent(run_kind="automation", current_session_id=None)
+    turn(automation, "private words")
+    TaskQueue().get(timeout=1, worker_id="one")
+    agent(current_session_id="web_chat-a")._holds_local_file = True      # a worker with its turn
+    turn(automation, "private words")
+    turn(agent("openai", api_backend=object(), run_kind="thinking"), "private words")
+    look(None)
+    assert seen == [0, 1, 2, 1, 1]
+
+
+def test_the_job_names_its_log(client, monkeypatch):
+    """A client with folders of its own cannot know the server's. MUTATION: drop the field - red."""
+    monkeypatch.setattr(sr, "_start_job", lambda *a, **k: None)
+    monkeypatch.setattr(le, "validate", lambda engine, *a: engine)
+    assert client.post("/api/system/local-engine", json={"engine": "llama"}).status_code == 202
+    assert client.get("/api/system/local-engine").json()["job"]["log"] == sr._install_log()
 
 
 def test_bad_request_400_before_job(client, monkeypatch):

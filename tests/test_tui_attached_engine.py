@@ -16,17 +16,22 @@ import random
 import socket
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 
 import pytest
+from textual.widgets import Static
 
 from attach_harness import Recorder, press
+from test_tui_app_smoke import smoke_app  # noqa: F401
 from test_tui_attached_switch import (  # noqa: F401 (the fixtures)
     _saves, _toasts, config_file, key_check, missing)
 from test_tui_service_bridge import (  # noqa: F401 (the fixtures)
     CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
 from vaf.cli.tui_app import service_bridge as sb
-from vaf.cli.tui_app.screens import ConfirmScreen, SettingsScreen
+from vaf.cli.tui_app.screens import (
+    ENGINE_UNREADABLE, FOR_EVERYONE, ConfirmScreen, SettingsScreen, choose_local_model)
 from vaf.core import local_engine as le
 from vaf.core.config import Config
 from vaf.harness import ws_client
@@ -84,12 +89,15 @@ class Route:
 
     def __init__(self):
         self.state, self.asked, self.refuses = _state(), [], None
+        self.previews = []              # the `?model=` of each GET that had one
         self.jobs = [{"running": False, "result": DONE}]
         self.before = lambda: None      # called in a GET, on the asking thread
 
     def __call__(self, token, method, path, body=None, *, base=None, look=None, **_k):
         look()
+        path, _, query = path.partition("?")
         assert path == "/api/system/local-engine" and base == "http://127.0.0.1:8001"
+        self.previews += [query] if query else []
         self.asked.append((method, body, token))
         if self.refuses is not None:
             raise ServiceRefused(*self.refuses)
@@ -173,6 +181,59 @@ def test_a_switch_that_failed_says_so_and_moves_no_provider(boot, route, result,
     assert Config.get("provider") == "openai" and _saves(boot.service) == []
 
 
+@pytest.mark.parametrize("log, named", [("/srv/vaf/logs/vllm_install.log",) * 2,
+                                        (None, sb.SERVICE_LOG)])
+def test_a_failed_install_names_the_services_log(boot, route, log, named):  # noqa: F811
+    """The installer ran in the service, whose folders can be others; an older service does not
+    say where. MUTATION: this terminal's own path - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    route.jobs = [{"running": False, **({"log": log} if log else {}), "result": dict(
+        DONE, status="failed", code="install_failed", text="pip failed.")}]
+    bridge.apply_engine("vllm", install=True)
+    assert _idle(bridge) and _said(events) == [f"Engine: pip failed. Details: {named}"]
+
+
+def test_a_provider_that_did_not_follow_is_said_as_that(boot, route, monkeypatch):  # noqa: F811
+    """The engine did switch. MUTATION: the sentence of a failed engine switch - red."""
+    from vaf.core import provider_switch
+    Config.set("provider", "openai")
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+
+    def broken(*a, **k):
+        raise RuntimeError("boom-internal")
+    monkeypatch.setattr(provider_switch, "switch_provider", broken)
+    bridge.apply_engine("vllm", make_local=True)
+    assert _idle(bridge)
+    assert _said(events) == ["The local engine is vLLM.", "Provider: " + sb.PROVIDER_LEFT_NOTE]
+
+
+@pytest.mark.parametrize("engine_first", [True, False])
+def test_a_no_to_the_download_says_what_is_so(attached_app, route, missing,  # noqa: F811
+                                              engine_first):
+    """After an engine switch "nothing was switched" would be false. MUTATION: one note for both -
+    red."""
+    Config.set("provider", "openai")
+    missing.name = "Qwen/Qwen3-4B-AWQ"
+    app = attached_app.app
+    said = _toasts(app)
+
+    async def drive(pilot):
+        await pilot.pause()
+        if engine_first:
+            app._bridge.apply_engine("vllm", make_local=True)
+        else:
+            app._bridge.apply_provider_change("local")
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "downloads it now, 2.67 GB." in app.screen._question
+        await press(pilot, "n")
+        assert await _settle(pilot, lambda: said)
+    _run(app, drive)
+    assert said == [sb.ENGINE_ONLY_NOTE if engine_first else "Nothing was switched."]
+    assert Config.get("provider") == "openai"
+
+
 @pytest.mark.parametrize("make_local", [True, False])
 def test_the_chat_moves_after_a_done_switch(boot, route, make_local):  # noqa: F811
     """With an API provider an engine picked to run the chat on brings the provider along, by the
@@ -181,10 +242,8 @@ def test_the_chat_moves_after_a_done_switch(boot, route, make_local):  # noqa: F
     Config.set("provider", "openai")
     bridge, events = boot.run(CHAT)
     _start(bridge)
-    route.state = _state(running_replies=3)        # on the API provider nothing is cut off
     bridge.apply_engine("llama", make_local=make_local)
     assert _idle(bridge)
-    assert events.of("ask_yes") == []
     assert Config.get("provider") == ("local" if make_local else "openai")
     assert _saves(boot.service) == ([{"provider": "local"}] if make_local else [])
 
@@ -249,10 +308,9 @@ def test_one_switch_at_a_time(boot, route):  # noqa: F811
 
 @pytest.mark.parametrize("provider", ["local", "openai"])
 def test_a_model_file_is_saved_by_the_service(boot, route, provider):  # noqa: F811
-    """The one `model` key goes out, and it is said once the file has it. MUTATION: write it here;
-    ask about running replies on an API provider - red."""
+    """The one `model` key goes out, and it is said once the file has it. MUTATION: write it here
+    - red."""
     Config.set("provider", provider)
-    route.state = _state(running_replies=0 if provider == "local" else 4)
     boot.service.models = ["b.gguf", 7, "a.gguf"]
     bridge, events = boot.run(CHAT)
     _start(bridge)
@@ -266,26 +324,22 @@ def test_a_model_file_is_saved_by_the_service(boot, route, provider):  # noqa: F
         pass
     assert _idle(bridge) and Config.get("model") == "b.gguf"
     note = sb.MODEL_SET_NOTE if provider == "local" else sb.MODEL_KEPT_NOTE
-    assert _said(events) == [note.format(name="b.gguf")] and events.of("ask_yes") == []
-    assert bool(route.asked) is (provider == "local"), "an API provider's switch cuts nothing off"
+    assert _said(events) == [note.format(name="b.gguf")]
 
 
 @pytest.mark.parametrize("what, sentence", [
     ("drop", "Model: b.gguf: the VAF service did not take it over."),
     ("error", "Model: b.gguf: the VAF service did not take it over: disk full."),
     ("silence", "Model: b.gguf: the VAF service did not confirm it."),
-    ("route", "Model: no answer"), ("vllm", "Model: " + sb.GGUF_UNDER_VLLM_NOTE)])
+    ("vllm", "Model: " + sb.GGUF_UNDER_VLLM_NOTE)])
 def test_a_model_file_that_was_not_taken_is_said(boot, route, monkeypatch, what,  # noqa: F811
                                                  sentence):
-    """Without knowing whether replies run nothing is changed, and under vLLM a GGUF means
-    nothing. MUTATION: trust `success`; switch although the route gave no answer - red."""
+    """Under vLLM a GGUF means nothing. MUTATION: trust `success` - red."""
     boot.service.save_drops = what == "drop"
     boot.service.save_error = "disk full" if what == "error" else ""
     if what == "silence":
         monkeypatch.setattr(sb, "SAVE_TIMEOUT_S", 0.05)
         boot.service.silent.add("save_config")
-    elif what == "route":
-        route.refuses = ("no answer",)
     elif what == "vllm":
         Config.set("local_engine", "vllm")
     bridge, events = boot.run(CHAT)
@@ -293,7 +347,7 @@ def test_a_model_file_that_was_not_taken_is_said(boot, route, monkeypatch, what,
     bridge.apply_local_model("b.gguf")
     assert _idle(bridge) and _said(events) == [sentence]
     assert Config.get("model") != "b.gguf"
-    assert bool(_saves(boot.service)) is (what not in ("route", "vllm"))
+    assert bool(_saves(boot.service)) is (what != "vllm")
 
 
 def test_a_list_of_models_without_an_answer(boot, route, monkeypatch):  # noqa: F811
@@ -322,54 +376,294 @@ def test_a_list_of_models_without_an_answer(boot, route, monkeypatch):  # noqa: 
     assert len(raised) == 1 and bridge._model_lists == []
 
 
+def test_a_request_is_listed_with_the_connection_it_goes_out_on(boot, route):  # noqa: F811
+    """The connection ends and comes back between the call and the lock: the answer still finds
+    the request. MUTATION: take the list before the lock - red."""
+    boot.service.models = ["a.gguf"]
+    bridge, _events = boot.run(CHAT)
+    _start(bridge)
+    real, before = bridge._save_lock, bridge._model_lists
+
+    class Lock:
+        def __enter__(self):
+            real.acquire()
+            if bridge._model_lists is before:       # as `_connection_ended` does
+                bridge._model_lists = []
+
+        def __exit__(self, *_exc):
+            real.release()
+    bridge._save_lock = Lock()
+    assert bridge.list_local_models() == ["a.gguf"] and before == []
+
+
 # ── the replies being written ───────────────────────────────────────────────────────
+
+def _pick(app, what):
+    """What the engine's and the model file's rows call."""
+    if what == "engine":
+        app.switch_engine("vllm")
+    else:
+        choose_local_model(app, "b.gguf")
+
 
 @pytest.mark.parametrize("what", ["engine", "model"])
 @pytest.mark.parametrize("running, question, answer", [
-    (0, "", ""), (1, ASK_ONE, "n"), (2, ASK_TWO, "escape"), (2, ASK_TWO, "y"),
-    (None, "", ""), ("2", "", ""), (True, "", "")])
+    (0, "", ""), (1, ASK_ONE, "n"), (2, ASK_TWO, "escape"), (2, ASK_TWO, "enter"),
+    (2, ASK_TWO, "y"), (None, "", ""), ("2", "", ""), (True, "", "")])
 def test_other_replies_are_asked_about(attached_app, route, what, running, question,  # noqa: F811
                                        answer):
-    """Only a yes switches; a service that gives no number is switched as a browser does it.
-    MUTATION: take the first key for a yes; ignore the count; ask without a count - red."""
+    """Only `y` switches: the Enter that made the pick is easily pressed twice, and the window
+    names what it does here. A no is said. A service that gives no number is switched as a browser
+    does it. MUTATION: Enter answers yes; the old row of keys; no note after a no; ignore the
+    count; ask without a count - red."""
     app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
     route.state = _state(running_replies=running)
     if running is None:
         del route.state["running_replies"]
+    said = _toasts(app)
 
     def changed():
         return bool(route.posts or _saves(service))
 
     async def drive(pilot):
         await pilot.pause()
-        (bridge.apply_engine if what == "engine" else bridge.apply_local_model)("vllm")
+        _pick(app, what)
         if question:
             assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
             assert app.screen._question == question and not changed()
+            assert "n / enter / esc no" in str(app.screen._keys.render())
             await press(pilot, answer)
             assert await _settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
+        if answer in ("", "y"):
+            assert await _settle(pilot, changed)
         assert await _settle(pilot, lambda: not bridge._switching)
         assert not isinstance(app.screen, ConfirmScreen)
     _run(app, drive)
-    assert changed() is (answer not in ("n", "escape"))
+    assert changed() is (answer in ("", "y"))
+    assert (said[-1] == "Nothing was switched.") is (not changed())
+
+
+def test_enter_still_means_yes_elsewhere(attached_app):  # noqa: F811
+    """MUTATION: make no the answer of Enter for every question - red."""
+    app, answers = attached_app.app, []
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.ask_yes("Download several GB?", lambda: answers.append("yes"))
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "n / esc no" in str(app.screen._keys.render())
+        await press(pilot, "enter")
+        assert await _settle(pilot, lambda: answers)
+    _run(app, drive)
+
+
+def test_a_model_file_for_an_api_provider_is_not_asked_about(attached_app, route):  # noqa: F811
+    """It cuts off nothing. MUTATION: ask whatever the provider is - red."""
+    Config.set("provider", "openai")
+    route.state = _state(running_replies=4)
+
+    async def drive(pilot):
+        await pilot.pause()
+        _pick(attached_app.app, "model")
+        assert await _settle(pilot, lambda: Config.get("model") == "b.gguf")
+    _run(attached_app.app, drive)
+    assert route.asked == []
 
 
 @pytest.mark.parametrize("what", ["engine", "model"])
 @pytest.mark.parametrize("when", ["before", "meanwhile"])
-def test_an_own_reply_refuses_the_switch(boot, route, what, when):  # noqa: F811
-    """As for a provider switch, and again right before the switch goes out: the state takes a
-    moment. MUTATION: drop either look - red."""
+def test_an_own_reply_refuses_the_switch(attached_app, route, what, when):  # noqa: F811
+    """As for a provider switch, and again once the state is there, which takes a moment. The toast
+    can stand over Settings, where esc stops nothing. MUTATION: drop either look; the sentence with
+    esc in the toast - red."""
+    app, bridge = attached_app.app, attached_app.bridge
+    said = _toasts(app)
+
+    async def drive(pilot):
+        await pilot.pause()
+        if when == "before":
+            bridge.submit_turn("a question")
+        else:
+            route.before = lambda: bridge.busy or bridge.submit_turn("a question")
+        _pick(app, what)
+        assert await _settle(pilot, lambda: sb.REPLY_TOAST.format(what="switch") in said)
+        await pilot.pause()
+    _run(app, drive)
+    assert "esc" not in sb.REPLY_TOAST and not any("see the chat" in s for s in said)
+    assert route.posts == [] and _saves(attached_app.service) == []
+    assert bool(route.asked) is (when == "meanwhile")
+
+
+def test_a_setting_that_waits_for_a_reply_names_no_key(boot, route):  # noqa: F811
+    """The context limit is changed in Settings too. MUTATION: the chat's sentence - red."""
     bridge, events = boot.run(CHAT)
     _start(bridge)
-    if when == "before":
-        bridge.submit_turn("a question")
-    else:
-        route.before = lambda: bridge.busy or bridge.submit_turn("a question")
-    (bridge.apply_engine if what == "engine" else bridge.apply_local_model)("vllm")
-    assert _idle(bridge)
-    assert _said(events)[-1].endswith(sb.REPLY_NOTE.format(what="switch"))
-    assert route.posts == [] and _saves(boot.service) == []
-    assert bool(route.asked) is (when == "meanwhile")
+    bridge.submit_turn("a question")
+    bridge.save_service_setting("n_ctx", 4096)
+    assert events.of("setting_saved")[-1][-1] == sb.REPLY_TOAST.format(what="change it")
+
+
+# ── a pick that was replaced ────────────────────────────────────────────────────────
+
+class Held:
+    """The state requests of a bridge, each answered when the test says so."""
+
+    def __init__(self, monkeypatch, kind, answer):
+        self.asked, self.answer = [], answer
+
+        def engine_state(bridge, model=None):
+            go = threading.Event()
+            self.asked.append(go)
+            assert go.wait(60)
+            return answer
+        monkeypatch.setattr(kind, "engine_state", engine_state)
+
+    def release(self):
+        for go in self.asked:
+            go.set()
+
+
+@pytest.fixture(params=["attached", "own agent"])
+def terminal(request, monkeypatch, route):  # noqa: F811
+    """Either kind of terminal over a stand-in switch: `calls` is what was handed to its bridge."""
+    fixture = request.getfixturevalue(
+        "attached_app" if request.param == "attached" else "smoke_app")
+    app, bridge, calls = fixture.app, fixture.bridge, []
+    monkeypatch.setattr(type(bridge), "apply_engine",
+                        lambda self, engine, **kw: calls.append((engine, kw)))
+    monkeypatch.setattr(type(bridge), "apply_provider_change",
+                        lambda self, *a, **kw: calls.append(a))
+    monkeypatch.setattr(Config, "get_api_key", classmethod(lambda cls, provider: "a key"))
+    yield SimpleNamespace(app=app, bridge=bridge, calls=calls, said=_toasts(app),
+                          held=Held(monkeypatch, type(bridge), _state()))
+    if request.param != "attached":
+        bridge.shutdown()
+
+
+@pytest.mark.parametrize("then, wanted", [
+    (("local", "", False, "llama"), ("local",)),
+    (("openai", "gpt-x", False, None), ("openai", "gpt-x")),
+    (None, "vllm")])
+def test_a_newer_pick_replaces_one_whose_state_is_late(terminal, then, wanted):
+    """`local · vLLM` is picked and, while its state is on the way, something else: only that
+    counts. Leaving the picker without a choice changes nothing. MUTATION: act on every answer;
+    replace the pick for an engine only, or for a cancelled picker as well - red."""
+    app, held = terminal.app, terminal.held
+    Config.set("provider", "anthropic")
+
+    async def drive(pilot):
+        await pilot.pause()
+        app._model_chosen(("local", "", False, "vllm"))
+        assert await _settle(pilot, lambda: len(held.asked) == 1)
+        app._model_chosen(then)
+        held.release()
+        assert await _settle(pilot, lambda: not _querying())
+        await pilot.pause()
+    _run(app, drive)
+    assert [c if then else c[0] for c in terminal.calls] == [wanted]
+
+
+def _querying():
+    return [t for t in threading.enumerate() if t.name == "vaf-tui-query"]
+
+
+def test_two_picks_ask_one_question(terminal):
+    """MUTATION: act on every answer - red."""
+    app, held = terminal.app, terminal.held
+    Config.set("provider", "anthropic")
+    held.answer["vllm"].update(needs_install=True, download_gb_at_least=4.0)
+
+    async def drive(pilot):
+        await pilot.pause()
+        for asked in (1, 2):
+            app._model_chosen(("local", "", False, "vllm"))
+            assert await _settle(pilot, lambda: len(held.asked) == asked)
+        held.release()
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen)
+                             and not _querying())
+        await pilot.pause()
+        assert len([s for s in app.screen_stack if isinstance(s, ConfirmScreen)]) == 1
+        await press(pilot, "y")
+        assert await _settle(pilot, lambda: terminal.calls)
+        assert not isinstance(app.screen, ConfirmScreen)
+    _run(app, drive)
+    assert len(terminal.calls) == 1
+
+
+def test_a_question_waits_for_the_one_that_is_open(terminal):
+    """MUTATION: push it on top - red."""
+    app, held = terminal.app, terminal.held
+    Config.set("provider", "anthropic")
+    held.answer["vllm"].update(needs_install=True, download_gb_at_least=4.0)
+
+    async def drive(pilot):
+        await pilot.pause()
+        app._model_chosen(("local", "", False, "vllm"))
+        assert await _settle(pilot, lambda: held.asked)
+        app.push_screen(ConfirmScreen("Another one?"))
+        await pilot.pause()
+        held.release()
+        assert await _settle(pilot, lambda: not _querying())
+        await pilot.pause(0.5)
+        assert app.screen._question == "Another one?" and len(app.screen_stack) == 2
+        await press(pilot, "n")
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert "Install vLLM" in app.screen._question
+    _run(app, drive)
+
+
+def test_a_pick_of_closed_settings_still_counts(terminal):
+    """Settings are left while the state is on the way: the switch goes on and says so, and the
+    closed screen is not drawn again. MUTATION: draw it without the look - red."""
+    app = terminal.app
+    Config.set("provider", "local")
+
+    async def drive(pilot):
+        await pilot.pause()
+        screen = SettingsScreen()
+        app.push_screen(screen)
+        await pilot.pause()
+        # Another model than the shown state's, so that both kinds of terminal ask.
+        screen._switch_engine("vllm", model="a/b")
+        assert await _settle(pilot, lambda: terminal.held.asked)
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: app.screen is not screen)
+        Config.set("local_engine", "vllm")      # by a browser meanwhile: the menu has other rows
+        terminal.held.release()
+        assert await _settle(pilot, lambda: terminal.calls and not _querying())
+        await pilot.pause()
+    _run(app, drive)
+    assert len(terminal.calls) == 1
+    assert "see the chat for progress" in terminal.said[-1]
+
+
+# ── one question before a download ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("model, size", [("Qwen/Qwen3-4B-AWQ", "2.67 GB"),
+                                         ("some one/x&y", "several GB")])
+@pytest.mark.parametrize("running", [0, 2])
+def test_a_model_that_is_not_here_is_asked_about_once(attached_app, route, model,  # noqa: F811
+                                                      size, running):
+    """The state is asked for the chosen model, and its download and the replies are one question.
+    MUTATION: read the stored model's state; send the name unquoted; ask twice - red."""
+    app = attached_app.app
+    route.state = _state(running_replies=running,
+                         vllm=dict(_state()["vllm"], model_downloaded=False))
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.switch_engine("vllm", model=model)
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        assert app.screen._question == (
+            f"{model} ({size}) is not on this machine yet. "
+            + ("It is downloaded first. " + ASK_TWO if running else "Download it and switch?"))
+        assert route.posts == []
+        await press(pilot, "y")
+        assert await _settle(pilot, lambda: route.posts and not app._bridge._switching)
+        assert not isinstance(app.screen, ConfirmScreen)
+    _run(app, drive)
+    assert route.posts == [{"engine": "vllm", "install": False, "model": model}]
+    assert [parse_qs(q) for q in route.previews] == [{"model": [model]}]
 
 
 # ── where the token goes ────────────────────────────────────────────────────────────
@@ -655,28 +949,31 @@ def test_the_rows_switch_and_the_marker_follows(attached_app, route):  # noqa: F
         await pilot.pause()
         screen = await _open(pilot, app, "local_model")
         assert await _settle(pilot, lambda: "local_model" in _kinds(screen))
-        assert "▍" in screen._rows[0][2]
-        screen._activate(1)
-        assert await _settle(pilot, lambda: "▍" in str(screen._row_statics[1].render()))
-        assert "▍" not in str(screen._row_statics[0].render())
+        assert screen._rows[0] == ("note", None, FOR_EVERYONE) and "▍" in screen._rows[1][2]
+        screen._activate(2)
+        assert await _settle(pilot, lambda: "▍" in str(screen._row_statics[2].render()))
+        assert "▍" not in str(screen._row_statics[1].render())
         await pilot.press("escape")
         screen._activate([r[1] for r in screen._rows].index("engine"))
         assert await _settle(pilot, lambda: "engine_pick" in _kinds(screen))
+        assert screen._rows[0] == ("note", None, FOR_EVERYONE)
         screen._activate([r[1] for r in screen._rows].index("vllm"))
-        assert screen._stack == ["main"]
         assert await _settle(pilot, lambda: route.posts and not app._bridge._switching)
+        assert screen._stack == ["main"]
         route.state = _state(engine="vllm")
         screen._activate([r[1] for r in screen._rows].index("engine"))
         assert await _settle(pilot, lambda: ("submenu", "gpu_share") in
                              [r[:2] for r in screen._rows])
         screen._activate([r[1] for r in screen._rows].index("gpu_share"))
+        assert screen._rows[0] == ("note", None, FOR_EVERYONE)
         screen._activate([r[1] for r in screen._rows].index(0.7))
         assert await _settle(pilot, lambda: len(route.posts) == 2)
     _run(app, drive)
     assert _saves(service) == [{"model": "b.gguf"}]
     assert route.posts == [{"engine": "vllm", "install": False},
                            {"engine": "vllm", "install": False, "gpu_share": 0.7}]
-    assert said == ["asking the VAF service - see the chat for progress"] * 3
+    assert said == ["reading the local engine's state ...",
+                    "asking the VAF service - see the chat for progress"] * 3
 
 
 def test_the_picker_asks_the_service_before_the_install(attached_app, route):  # noqa: F811
@@ -730,7 +1027,92 @@ def test_a_running_switch_is_a_toast_in_settings(attached_app, route):  # noqa: 
         screen._activate([r[1] for r in screen._rows].index("vllm"))
         assert screen._stack == ["main", "engine"]
     _run(app, drive)
-    assert said == [sb.REPLY_NOTE.format(what="switch")] and route.posts == []
+    assert said == [sb.REPLY_TOAST.format(what="switch")] and route.posts == []
+
+
+@pytest.mark.parametrize("state", [
+    {}, _state(engine="other"), _state(support="x"), _state(vllm=None),
+    _state(engine="vllm", vllm=dict(_state()["vllm"], memory={"total_mb": 10240, "steps": [7]}))])
+def test_a_state_of_another_shape_is_said(attached_app, route, state):  # noqa: F811
+    """In the rows and at a pick, and the app goes on. MUTATION: take any answer; build the rows
+    without the look - red."""
+    app = attached_app.app
+    said = _toasts(app)
+    route.state = dict({"job": {"started_at": None}}, **state)
+
+    async def drive(pilot):
+        await pilot.pause()
+        if "memory" not in str(state):
+            app._model_chosen(("local", "", False, "vllm"))
+            assert await _settle(pilot, lambda: ENGINE_UNREADABLE in said)
+        screen = await _open(pilot, app, "engine")
+        assert await _settle(pilot, lambda: isinstance(screen._engine_state, dict)
+                             or ENGINE_UNREADABLE in screen._rows[0][2])
+        if ("submenu", "gpu_share") in [r[:2] for r in screen._rows]:
+            screen._activate([r[1] for r in screen._rows].index("gpu_share"))
+        assert screen._rows[0][2] == ENGINE_UNREADABLE and _kinds(screen) == ["note", "back"]
+        await pilot.press("escape")
+    _run(app, drive)
+    assert route.posts == []
+
+
+def _damaged(rnd, value):
+    """`value` with some of its parts gone or of another kind."""
+    if rnd.random() < 0.12:
+        return rnd.choice([None, 7, -1.5, "x", "[/] [b", [], {}, [7], {"repo": []}, True,
+                           float("nan"), 10 ** 400])
+    if isinstance(value, dict):
+        return {key: _damaged(rnd, part) for key, part in value.items() if rnd.random() > 0.08}
+    if isinstance(value, list):
+        return [_damaged(rnd, part) for part in value]
+    return value
+
+
+def _fuzz_states(app, pilot_drive, draws, seed):
+    """Every menu and every pick over damaged states: rows or the sentence, never an error."""
+    rnd, seen = random.Random(seed), {"rows": 0, "unreadable": 0}
+    screen = SettingsScreen()
+    memory = {"total_mb": 10240, "configured": 0.7, "auto_share": 0.8, "reserve_mb": 200,
+              "steps": [{"share": 0.7, "ok": True, "max_model_len": 4096},
+                        {"share": 0.5, "ok": False, "max_model_len": 0}]}
+    whole = _state(engine="vllm", running_replies=2, vllm=dict(
+        _state()["vllm"], memory=memory, model_downloaded=False, preview="a/b",
+        needs_install=True, installed_version="0.31.0", download_gb_at_least=4.0))
+
+    async def drive(pilot):
+        await pilot.pause()
+        await app.push_screen(screen)
+        app.off_thread = lambda work, done: done(work(), None)
+        app.push_screen = lambda *a, **k: None
+        for _ in range(draws):
+            state = _damaged(rnd, dict(whole, engine=rnd.choice(["llama", "vllm"])))
+            app._bridge.engine_state = lambda model=None: state
+            screen._engine_state = state if isinstance(state, dict) else "no answer"
+            for menu in ("engine", "gpu_share", "local_model"):
+                screen._local_models = []
+                screen._stack = ["main", menu]
+                screen._rebuild()
+                for row in screen._rows:
+                    str(Static(screen._row_markup(*row)).render())
+                unreadable = screen._rows[0][2] == ENGINE_UNREADABLE
+                seen["unreadable" if unreadable else "rows"] += 1
+            app.switch_engine("vllm", model=rnd.choice([None, "auto", "a/b"]))
+            app.choose_local_engine("vllm")
+            choose_local_model(app, "b.gguf")
+        await pilot.pause()
+        screen._stack = ["main"]
+        screen._rebuild()
+    pilot_drive(app, drive)
+    return seen
+
+
+def test_states_fuzz(attached_app, route, monkeypatch):  # noqa: F811
+    """MUTATION: build the rows without the look, or act on the state without it - red."""
+    monkeypatch.setattr(sb.ServiceBridge, "apply_engine", lambda self, *a, **k: None)
+    monkeypatch.setattr(sb.ServiceBridge, "apply_local_model", lambda self, *a, **k: None)
+    _toasts(attached_app.app)
+    seen = _fuzz_states(attached_app.app, _run, 60, 691)
+    assert seen["rows"] > 20 and seen["unreadable"] > 20
 
 
 # ── VAF's own app ───────────────────────────────────────────────────────────────────
@@ -830,9 +1212,15 @@ def test_real_app_lists_and_saves_the_model_file(real, monkeypatch):
     Config.set("provider", "local")
     queued = []
     monkeypatch.setattr(tq, "enqueue_system_command", lambda *a, **k: queued.append(a[0]))
-    monkeypatch.setattr(backend, "is_selectable_model", lambda name: False)
+    monkeypatch.setattr(backend, "is_selectable_model", lambda name: name == "b.gguf")
+    here = Path.glob
+    monkeypatch.setattr(Path, "glob", lambda self, pattern, **k: (
+        [self / "mmproj.gguf", self / "b.gguf"] if pattern == "*.gguf"
+        else here(self, pattern, **k)))
+    monkeypatch.setattr(Path, "exists", lambda self, _real=Path.exists, **k: (
+        self.name == "models" or _real(self, **k)))
     bridge, events = real.attach()
-    assert bridge.list_local_models() == []
+    assert bridge.list_local_models() == ["b.gguf"]
     queued.clear()
     bridge.apply_local_model("b.gguf")
     assert _idle(bridge)

@@ -257,6 +257,7 @@ def test_no_fit_reports_stopped_llama(config, monkeypatch):
     monkeypatch.setattr(le, "_stop_llama", lambda say: (True, ""))
     result = le.apply("vllm")
     assert result.code == "no_fit" and result.stopped_llama is True
+    assert result.detail.startswith("The local engine stays llama.cpp.")
     assert "stopped for the measurement" in result.detail
     assert result.to_dict()["stopped_llama"] is True and result.to_dict()["fit"]["code"] == "too_big"
 

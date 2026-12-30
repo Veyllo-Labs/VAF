@@ -200,13 +200,13 @@ its steps like the in-process lane. The job is the service's, so it goes on when
 closes. The request carries the same token as the socket and goes out under the same look at who
 listens there. A local model file is the `model` setting, saved by the service (`save_config`), so
 everything that follows a saved model does.
-With the local provider a switch cuts off every reply being written. One this terminal knows of
-refuses it, as for a provider switch; for the others (`running_replies` of the route, a number) the
-terminal asks first, and only a yes goes on. A service without that field is switched as a browser
-does it.
-Named boundaries: a sub-agent's process is in no count; a command of the service itself (a chat
-being opened, settings read again) counts as a reply for the moment it runs; a reply that starts
-between the question and the switch is cut off; and a browser does not ask yet.
+A switch cuts off every reply the local model is writing. One this terminal knows of refuses it, as
+for a provider switch; for the others (`running_replies` of the route, a number) the screens ask
+first (`screens.switch_engine`), in the one question that also names a download, and only a yes gets
+here. A service without that field is switched as a browser does it.
+Named boundaries: work in another process is in no count, so neither a sub-agent nor a terminal with
+an agent of its own; a reply that starts between the question and the switch is cut off; and a
+browser does not ask yet.
 
 WHEN THE CONNECTION ENDS (a restart, an update, a lost connection: they look alike), the reader
 thread connects again by itself (`_connect_again`): at once, then every second, after a minute
@@ -273,6 +273,8 @@ RESTORE_NOTE = ("Not from this terminal yet. The service keeps every message of 
 HALT_NOTE = "Nothing speaks in this terminal while it is attached to the VAF service."
 # Why an `undo`, a switch or a new context limit waits (`_reply_refusal`).
 REPLY_NOTE = "A reply is being written; {what} once it has ended (esc stops it)."
+# The same as a toast over Settings, where esc goes back one menu.
+REPLY_TOAST = "A reply is being written; {what} once it has ended."
 REPLY_ELSEWHERE_NOTE = ("A reply is being written in {chat}; {what} once it has ended (esc there "
                         "stops it).")
 # A switch of the provider, the model or a key (module docstring, WHAT THE SERVICE'S AGENTS TAKE
@@ -285,17 +287,17 @@ SAVED_BUT_NOTE = "The choice is saved, but the running VAF service {why}. `vaf r
 NOT_TAKEN = "did not take it over"
 NOT_CONFIRMED = "did not confirm it"
 NOT_ANSWERED = "did not answer; try again."
-DOWNLOAD_QUESTION = ("{model} is not on this machine. The VAF service downloads it now, several GB. "
+DOWNLOAD_QUESTION = ("{model} is not on this machine. The VAF service downloads it now, {size}. "
                      "Switch to the local model?")
 DOWNLOAD_STARTED_NOTE = ("The VAF service downloads {repo}. The browser shows the progress and can "
                          "cancel it.")
 DOWNLOADED_NOTE = "The local model is downloaded."
 NOT_DOWNLOADED_NOTE = ("The download of {repo} did not finish{why}. A message tries it again; `model` "
                        "switches back to an API.")
-CUT_OFF_QUESTION = ("1 reply is being written with the local model. It will be cut off. "
-                    "Switch anyway?")
-CUT_OFF_MANY_QUESTION = ("{n} replies are being written with the local model. They will be cut "
-                         "off. Switch anyway?")
+ENGINE_ONLY_NOTE = "The local engine is switched; the provider stays as it was."
+PROVIDER_LEFT_NOTE = ("The local engine is switched, but the provider did not move to it on an "
+                      "internal error; `model` tries it again.")
+SERVICE_LOG = "vllm_install.log in the VAF service's log folder"
 MODEL_SET_NOTE = ("The local model is {name}. The VAF service loads it now or with the next "
                   "message; that can take a few minutes.")
 MODEL_KEPT_NOTE = "The local model is {name}. It is used once the provider is local."
@@ -2674,20 +2676,20 @@ class ServiceBridge(LocalCommands):
     # ── what this terminal does not do ──────────────────────────────────────────────
     unavailable_commands = {"context": CONTEXT_NOTE, "restore": RESTORE_NOTE, "halt": HALT_NOTE}
 
-    def command_refusal(self, word: str) -> str:
+    def command_refusal(self, word: str, *, toast: bool = False) -> str:
         """Why the command `word` cannot run now, or "": asked by the app before anything
-        else, a confirmation question or a picker included."""
+        else, a confirmation question or a picker included. `toast`: it is read over Settings."""
         if self._closed and word in ("clear", "model"):
             return self._not_connected
         if word == "model":
-            return self._switching or self._reply_refusal("switch")
+            return self._switching or self._reply_refusal("switch", toast=toast)
         if word == "undo":
             if not start_folder():
                 return UNDO_FOLDER_GONE_NOTE
             return self._reply_refusal("undo")
         return self.unavailable_commands.get(word, "")
 
-    def _reply_refusal(self, what: str) -> str:
+    def _reply_refusal(self, what: str, *, toast: bool = False) -> str:
         """Why `what` waits for the end of a reply, or "". A reply of any chat this terminal
         sent a message in counts: one left by `clear` or a switch goes on in the service, in the
         same files and on the same model."""
@@ -2696,7 +2698,7 @@ class ServiceBridge(LocalCommands):
         if not writing:
             return ""
         if str(self.session.id) in writing:
-            return REPLY_NOTE.format(what=what)
+            return (REPLY_TOAST if toast else REPLY_NOTE).format(what=what)
         name = next((r["name"] for r in self._rows if r.get("id") == writing[0]), "")
         return REPLY_ELSEWHERE_NOTE.format(chat=_chat_label(name, writing[0]), what=what)
 
@@ -2724,13 +2726,13 @@ class ServiceBridge(LocalCommands):
         return ""
 
     # ── what the service's agents take over (module docstring) ──────────────────────
-    def _exchange(self, waiting: List[Dict[str, Any]], kind: str,
-                  **fields) -> Optional[Dict[str, Any]]:
+    def _exchange(self, open_requests: str, kind: str, **fields) -> Optional[Dict[str, Any]]:
         """Send a frame whose answer names no request, and wait for that answer: its frame, or
-        None when none came. `waiting`: the open requests of this kind, which the service answers
-        in the order it got them. Never on the UI thread."""
+        None when none came. `open_requests` names the list of the open requests of this kind,
+        which the service answers in the order it got them. Never on the UI thread."""
         request: Dict[str, Any] = {"done": threading.Event(), "answer": None}
         with self._save_lock:               # listed in the order the frames go out
+            waiting = getattr(self, open_requests)      # here: a lost connection replaces it
             waiting.append(request)
             if not self._send(kind, **fields):
                 waiting.remove(request)
@@ -2741,7 +2743,7 @@ class ServiceBridge(LocalCommands):
     def _save_config(self, values: Dict[str, Any]) -> str:
         """Send `values` as `save_config` and wait for the answer: "" once the service took
         them, else how the sentence "the VAF service ..." ends. Never on the UI thread."""
-        answer = self._exchange(self._saves, "save_config", config=values)
+        answer = self._exchange("_saves", "save_config", config=values)
         if answer is None:
             return NOT_CONFIRMED
         if answer.get("status") == "success":
@@ -2796,7 +2798,10 @@ class ServiceBridge(LocalCommands):
             from vaf.core.backend import missing_local_model
             missing = missing_local_model()
             if missing and ask:
-                return DOWNLOAD_QUESTION.format(model=missing), lambda: (
+                from vaf.core.local_engine import CURATED_MODELS
+                gb = dict(CURATED_MODELS).get(missing)
+                size = f"{gb:.2f} GB" if gb else "several GB"
+                return DOWNLOAD_QUESTION.format(model=missing, size=size), lambda: (
                     self.apply_provider_change(provider, model, new_key=new_key, ask=False))
         # Before the write: the service may start the download as soon as the file says `local`.
         awaited, self._awaited_model = self._awaited_model, missing
@@ -2876,7 +2881,7 @@ class ServiceBridge(LocalCommands):
         """Have the service write a setting its agents hold as a copy, and tell the app what
         became of it (`setting_saved`)."""
         problem = self._not_connected if self._closed else (
-            self._reply_refusal("change it") if key == "n_ctx" else "")
+            self._reply_refusal("change it", toast=True) if key == "n_ctx" else "")
         if problem:
             self.events.setting_saved(key, value, problem)
             return
@@ -2910,7 +2915,8 @@ class ServiceBridge(LocalCommands):
         look()
         return service, base, look
 
-    def _ask_engine(self, method: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def _ask_engine(self, method: str, body: Optional[Dict[str, Any]] = None,
+                    query: str = "") -> Dict[str, Any]:
         """The answer of the local engine's route. Raises `AttachedUnavailable` with the sentence
         that says why there is none. Never on the UI thread."""
         from vaf.harness import ws_client
@@ -2923,61 +2929,49 @@ class ServiceBridge(LocalCommands):
             if found is None:
                 raise AttachedUnavailable(NO_SERVICE_NOTE)
             _service, base, look = found
-            return ws_client.service_request(self._token, method, ENGINE_ROUTE, body, base=base,
-                                             look=look)
+            return ws_client.service_request(self._token, method, ENGINE_ROUTE + query, body,
+                                             base=base, look=look)
         except (AttachRefused, ws_client.ServiceRefused) as exc:    # the first is a SystemExit
             raise AttachedUnavailable(exc.reason) from None
 
-    def engine_state(self) -> Dict[str, Any]:
-        """What the engine and model submenus show (`local_engine.state` of the service)."""
-        return self._ask_engine("GET")
+    def engine_state(self, model: Optional[str] = None) -> Dict[str, Any]:
+        """What the engine and model submenus show (`local_engine.state` of the service, with
+        `model` for another vLLM model's download state). Raises ValueError for an answer without
+        its parts, as a service of another version may give."""
+        from urllib.parse import quote
+        state = self._ask_engine("GET", query="" if model is None else "?model=" + quote(model))
+        if not (state.get("engine") in ("llama", "vllm")
+                and all(isinstance(state.get(part), dict) for part in ("support", "vllm"))):
+            raise ValueError("the local engine's state has not its shape")
+        return state
 
     def list_local_models(self) -> List[str]:
         """The names of the local model files the service has."""
-        answer = self._exchange(self._model_lists, "get_models")
+        answer = self._exchange("_model_lists", "get_models")
         if answer is None:
             raise AttachedUnavailable(f"the VAF service {NOT_ANSWERED}")
         models = answer.get("models")
         return sorted(m for m in models if isinstance(m, str)) if isinstance(models, list) else []
 
-    def _cut_off_question(self, state: Dict[str, Any]) -> str:
-        """What to ask before a switch that cuts off replies this terminal does not know of, or
-        "". Only a number is known of them."""
-        from vaf.core.config import Config
-        running = state.get("running_replies")
-        if (type(running) is not int or running < 1
-                or str(Config.get("provider", "local") or "local") != "local"):
-            return ""
-        return CUT_OFF_QUESTION if running == 1 else CUT_OFF_MANY_QUESTION.format(n=running)
-
     def apply_engine(self, engine: str, model: Optional[str] = None, install: bool = False,
-                     gpu_share: Any = None, *, make_local: bool = False, ask: bool = True) -> None:
+                     gpu_share: Any = None, *, make_local: bool = False) -> None:
         """Have the service switch the local engine, its vLLM model or GPU memory, and say its
         steps and its end. `make_local`: a done switch also moves an API provider's chat to this
-        machine. `ask`: replies that would be cut off are asked about first."""
+        machine. What has to be asked first was asked (`screens.switch_engine`)."""
         body: Dict[str, Any] = {"engine": engine, "install": bool(install)}
         body.update({key: value for key, value in (("model", model), ("gpu_share", gpu_share))
                      if value is not None})
         self._start_switch(LOCAL_SWITCH_NOTE, self._engine_broke, lambda: self._switch_engine(
-            body, make_local, ask))
+            body, make_local))
 
     def _engine_broke(self) -> None:
         logger.warning("engine switch failed", exc_info=True)
         self.events.event_note("Engine", ENGINE_BROKE_NOTE, "error")
 
-    def _switch_engine(self, body: Dict[str, Any], make_local: bool,
-                       ask: bool) -> Optional[tuple]:
+    def _switch_engine(self, body: Dict[str, Any], make_local: bool) -> Optional[tuple]:
         """`apply_engine`'s work (`_start_switch`)."""
         from vaf.core.config import Config
         try:
-            question = self._cut_off_question(self.engine_state()) if ask else ""
-            if question:
-                return question, lambda: self.apply_engine(**body, make_local=make_local,
-                                                           ask=False)
-            # Again: the state takes a moment, and a message may have gone out meanwhile.
-            refusal = self._reply_refusal("switch")
-            if refusal:
-                raise AttachedUnavailable(refusal)
             started = self._ask_engine("POST", body).get("started_at")
         except AttachedUnavailable as exc:
             self.events.event_note("Engine", str(exc), "warning")
@@ -2989,10 +2983,16 @@ class ServiceBridge(LocalCommands):
             logger.warning("the service's engine switch failed: %s", job.get("error"))
             self.events.event_note("Engine", ENGINE_BROKE_NOTE, "error")
             return None
-        done = self._engine_done(job["result"])
+        done = self._engine_done(job["result"], str(job.get("log") or SERVICE_LOG))
         self.events.chrome_changed()
         if done and make_local and str(Config.get("provider", "local") or "local") != "local":
-            return self._switch_provider("local", "", "", True)
+            try:
+                question = self._switch_provider("local", "", "", True)
+            except Exception:       # its own sentence: the engine did switch
+                logger.warning("the provider did not follow the engine", exc_info=True)
+                self.events.event_note("Provider", PROVIDER_LEFT_NOTE, "error")
+                return None
+            return question and (*question, ENGINE_ONLY_NOTE)
         return None
 
     def _follow_engine_job(self, started: Any) -> Optional[Dict[str, Any]]:
@@ -3003,7 +3003,7 @@ class ServiceBridge(LocalCommands):
         said, answered = None, time.monotonic()
         while not self._stopping.wait(JOB_POLL_S):
             try:
-                job = self.engine_state().get("job")
+                job = self._ask_engine("GET").get("job")
             except AttachedUnavailable:
                 if self._ended_note or time.monotonic() - answered >= JOB_LOST_S:
                     break
@@ -3020,36 +3020,25 @@ class ServiceBridge(LocalCommands):
             self.events.event_note("Engine", JOB_LOST_NOTE, "warning")
         return None
 
-    def apply_local_model(self, filename: str, *, ask: bool = True) -> None:
+    def apply_local_model(self, filename: str) -> None:
         """Have the service save another local model file, which its engine and its agents then
-        follow. `ask`: as for `apply_engine`."""
+        follow. Replies that this cuts off were asked about (`screens.choose_local_model`)."""
         from vaf.core import local_engine
         if local_engine.is_vllm():
             self.events.event_note("Model", GGUF_UNDER_VLLM_NOTE, "warning")
             return
         self._start_switch(LOCAL_SWITCH_NOTE, self._model_broke,
-                           lambda: self._switch_model(filename, ask))
+                           lambda: self._switch_model(filename))
 
     def _model_broke(self) -> None:
         logger.warning("local model switch failed", exc_info=True)
         self.events.event_note("Model", "the local model switch failed on an internal error; "
                                         "try again", "error")
 
-    def _switch_model(self, filename: str, ask: bool) -> Optional[tuple]:
+    def _switch_model(self, filename: str) -> None:
         """`apply_local_model`'s work (`_start_switch`)."""
         from vaf.core.config import Config
         local = str(Config.get("provider", "local") or "local") == "local"
-        try:
-            question = self._cut_off_question(self.engine_state()) if ask and local else ""
-        except AttachedUnavailable as exc:
-            self.events.event_note("Model", str(exc), "warning")
-            return None
-        if question:
-            return question, lambda: self.apply_local_model(filename, ask=False)
-        refusal = self._reply_refusal("switch")
-        if refusal:
-            self.events.event_note("Model", refusal, "warning")
-            return None
         why = self._save_config({"model": filename})
         if not why and Config.get("model") != filename:
             why = NOT_TAKEN
@@ -3059,7 +3048,6 @@ class ServiceBridge(LocalCommands):
         else:
             self.events.system_note((MODEL_SET_NOTE if local else MODEL_KEPT_NOTE).format(
                 name=filename))
-        return None
 
     show_context = _says(CONTEXT_NOTE)
     restore_context = _says(RESTORE_NOTE)

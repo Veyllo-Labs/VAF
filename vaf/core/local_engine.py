@@ -1183,7 +1183,7 @@ def _apply_vllm(setting, repo, install, progress, output, say, share=None) -> En
                            "next use of the local model." if stopped_vllm else ""))
             if not result.ok:
                 return failed("no_fit", result.reason,
-                              f"The local engine stays {previous}." + restarts,
+                              f"The local engine stays {label(previous)}." + restarts,
                               fit=result, stopped_llama=stopped, stopped_vllm=stopped_vllm)
             say(f"{repo}: {result.reason}", "info")
             # The model starts and answers here before the engine changes: a start that dies
@@ -1193,7 +1193,7 @@ def _apply_vllm(setting, repo, install, progress, output, say, share=None) -> En
             first = vllm_server.first_start(repo, _n_ctx(), utilization=share)
             if not first.ok:
                 return failed("start_failed", f"vLLM did not start: {first.text}.",
-                              f"The local engine stays {previous}. Details in {first.log}."
+                              f"The local engine stays {label(previous)}. Details in {first.log}."
                               + restarts,
                               fit=result, stopped_llama=stopped, stopped_vllm=stopped_vllm,
                               params={"cause": first.cause})

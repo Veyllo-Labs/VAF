@@ -35,6 +35,7 @@ from vaf.cli.tui_app.screens import (
     HelpScreen,
     HistoryScreen,
     ModelScreen,
+    NOTHING_SWITCHED,
     PaletteScreen,
     RenameScreen,
     SessionsPanel,
@@ -42,8 +43,10 @@ from vaf.cli.tui_app.screens import (
     SettingsScreen,
     ToolsScreen,
     VoiceScreen,
+    ask_yes,
     choose_local_engine,
     fit_line,
+    new_pick,
     switch_engine,
 )
 from vaf.cli.tui_app.theme_bridge import (
@@ -233,7 +236,7 @@ class TuiEvents:
     def voice_level(self, phase, energy, threshold): self._ui(self._app_call, "voice_level", phase, energy, threshold)
     def voice_done(self, text, note):        self._ui(self._app_call, "voice_done", text, note)
     def tool_rows(self, rows):               self._ui(self._app_call, "show_tools", rows)
-    def ask_yes(self, question, on_yes):     self._ui(self._app_call, "ask_yes", question, on_yes)
+    def ask_yes(self, *question):            self._ui(self._app_call, "ask_yes", *question)
     def maintenance(self, snap, started):    self._ui(self._app_call, "maintenance_changed", snap, started)
     def setting_saved(self, key, value, problem=""): self._ui(self._app_call, "setting_saved", key, value, problem)
 
@@ -926,6 +929,7 @@ class VafApp(App):
         bridge refuses a keyless switch, and asking is the help."""
         if not choice:
             return
+        new_pick(self)                      # an earlier one that still waits does nothing now
         from vaf.core.api_keys import ApiKeyUnavailable
         from vaf.core.config import Config
         provider, model, want_key, engine = (tuple(choice) + (None,))[:4]
@@ -948,9 +952,10 @@ class VafApp(App):
             return
         self._bridge.apply_provider_change(provider, model)
 
-    def ask_yes(self, question: str, on_yes) -> None:
-        """A question of the bridge's lane; only a yes is answered."""
-        self.push_screen(ConfirmScreen(question), lambda yes: on_yes() if yes else None)
+    def ask_yes(self, question: str, on_yes, no_note: str = NOTHING_SWITCHED) -> None:
+        """A question of the bridge's lane, asked before it goes on; `no_note` is what a "no"
+        leaves (`screens.ask_yes`)."""
+        ask_yes(self, question, on_yes, no_note)
 
     def setting_saved(self, key: str, value, problem: str = "") -> None:
         """What became of a setting the VAF service writes, as a toast: Settings covers the
@@ -992,7 +997,7 @@ class VafApp(App):
 
     def switch_engine(self, engine: str, model=None, gpu_share=None, *,
                       make_local: bool = False, state=None, after=None) -> None:
-        """The engine switch with its install question (`screens.switch_engine`)."""
+        """The engine switch with its question (`screens.switch_engine`)."""
         switch_engine(self, engine, model=model, gpu_share=gpu_share,
                       make_local=make_local, state=state, after=after)
 

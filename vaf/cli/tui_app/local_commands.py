@@ -163,8 +163,9 @@ class LocalCommands:
             self.events.event_note("Engine", f"{step['step'] + 1}/{step['steps']} "
                                              f"{ENGINE_PHASES.get(phase, phase)}", "info")
 
-    def _engine_done(self, result) -> bool:
-        """Say how an engine switch ended (`EngineSwitch.to_dict()`); whether it is done."""
+    def _engine_done(self, result, log: str = "") -> bool:
+        """Say how an engine switch ended (`EngineSwitch.to_dict()`); whether it is done. `log`:
+        where the installer's output went when this process did not run it."""
         text = str(result.get("text") or "")
         if result.get("status") == "done":
             self.events.system_note(text)
@@ -174,7 +175,7 @@ class LocalCommands:
         text = " ".join(t for t in (text, str(result.get("detail") or "")) if t)
         if result.get("code") in ("install_failed", "cuda_probe_failed", "rocm_probe_failed",
                                   "vllm_libs_failed"):
-            text += f" Details: {install_log()}"
+            text += f" Details: {log or install_log()}"
         self.events.event_note("Engine", text, "error")
         return False
 

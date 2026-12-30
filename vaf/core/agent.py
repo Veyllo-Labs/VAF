@@ -1628,6 +1628,16 @@ def _others_replying_locally(agent) -> list:
             if a is not agent and _in_a_turn(a) and _uses_the_local_server(a)]
 
 
+def local_replies_running() -> int:
+    """How many replies of this process the one local server answers now: what a switch of the
+    engine or its model cuts off. Every agent in a turn counts once, whoever started the turn, so
+    a scheduled automation and a thinking run count like a chat's reply.
+
+    Named boundary: another process's work is not seen, a sub-agent's or a terminal's with an
+    agent of its own; neither is a call to the model outside a turn."""
+    return len(_others_replying_locally(None))
+
+
 def refresh_local_identity_all() -> int:
     """Recompute the local model identity (``_apply_local_model_identity``: the display name,
     the Gemma message handling and the tool-call parser) of every live agent on provider

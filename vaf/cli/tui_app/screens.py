@@ -295,19 +295,21 @@ class ConfirmScreen(QuestionScreen[bool]):
     The classic lane asked with `input()`, which owns the terminal - unusable
     here. Same shape as GateScreen: push it with a callback, answer with a key, once the
     question can have been read (`QuestionScreen`). "no" waits too: one typed ahead would take
-    a question away that nobody has seen.
+    a question away that nobody has seen. `enter_yes` False: Enter answers no, for a question whose
+    yes takes something from other people.
     """
 
     BINDINGS = [
         Binding("y", "answer(True)", "yes"),
-        Binding("enter", "answer(True)", "yes", show=False),
+        Binding("enter", "answer_enter", "yes", show=False),
         Binding("n", "answer(False)", "no"),
         Binding("escape", "answer(False)", "cancel"),
     ]
 
-    def __init__(self, question: str) -> None:
+    def __init__(self, question: str, *, enter_yes: bool = True) -> None:
         super().__init__()
         self._question = question
+        self._enter_yes = enter_yes
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box", classes="modal-box"):
@@ -315,16 +317,22 @@ class ConfirmScreen(QuestionScreen[bool]):
             yield Static(f"[$text]{_esc(self._question)}[/]", classes="modal-body")
             self._keys.update(
                 "[$text][bold]y[/bold][/] [$vaf-muted]yes[/]   "
-                "[$text][bold]n[/bold] / [bold]esc[/bold][/] [$vaf-muted]no[/]")
+                "[$text][bold]n[/bold] / " + ("" if self._enter_yes else "[bold]enter[/bold] / ")
+                + "[bold]esc[/bold][/] [$vaf-muted]no[/]")
             yield self._keys
             yield self._hint
 
     def action_answer(self, yes: bool) -> None:
         self._answer(bool(yes))
 
+    def action_answer_enter(self) -> None:
+        self._answer(self._enter_yes)
+
 
 ENGINE_UNREADABLE = "could not read the local engine's state; try again"
 MODELS_UNREADABLE = "could not read the local models; try again"
+NOTHING_SWITCHED = "Nothing was switched."
+FOR_EVERYONE = "Applies to everyone who uses this VAF."
 
 
 def _why_unread(error, unreadable: str) -> str:
@@ -337,12 +345,67 @@ def _why_unread(error, unreadable: str) -> str:
     return unreadable
 
 
+def ask_yes(app, question: str, on_yes, no_note: str = NOTHING_SWITCHED, *,
+            enter_yes: bool = True, wanted=lambda: True) -> None:
+    """Ask before a switch goes on. A "no" says `no_note` as a toast. While another such window is
+    open this one waits for its end: two would stand on top of each other. `wanted` is asked
+    before the question shows, which may have waited."""
+    if not wanted():
+        return
+    if any(isinstance(screen, ConfirmScreen) for screen in getattr(app, "screen_stack", ())):
+        app.set_timer(0.2, lambda: ask_yes(app, question, on_yes, no_note, enter_yes=enter_yes,
+                                           wanted=wanted))
+        return
+
+    def _answered(yes) -> None:
+        if yes:
+            on_yes()
+        else:
+            app.notify(no_note, timeout=4.0)
+    app.push_screen(ConfirmScreen(question, enter_yes=enter_yes), _answered)
+
+
+def new_pick(app):
+    """A new pick of the provider, the engine or a local model. Returns whether it is still the
+    newest: the local engine's state is read off the UI thread, and an answer for a pick the
+    person has replaced meanwhile must do nothing."""
+    pick = app.newest_pick = object()
+    return lambda: app.newest_pick is pick
+
+
+def _with_state(app, newest, query, then) -> None:
+    """Ask `query` about the local engine off the UI thread, then `then(answer)` while `newest`."""
+    def _read(answer, error) -> None:
+        if not newest():
+            return
+        if error is None:
+            try:
+                then(answer)
+                return
+            except Exception as exc:    # a state without its parts must not end the app
+                error = exc
+        app.notify(_why_unread(error, ENGINE_UNREADABLE), severity="warning", timeout=5.0)
+    app.notify("reading the local engine's state ...", timeout=2.5)
+    app.off_thread(query, _read)
+
+
+def _cut_off_text(state: dict) -> str:
+    """What a switch now does to the replies the service counts, or "". Only a number is known of
+    them; a service of an older version gives none and is switched without a question."""
+    running = state.get("running_replies")
+    if type(running) is not int or running < 1:
+        return ""
+    return (f"{running} replies are being written with the local model. They will be cut off."
+            if running > 1 else
+            "1 reply is being written with the local model. It will be cut off.")
+
+
 def _switch_refused(app) -> bool:
     """Whether the bridge would refuse a switch of the local engine or model now, said as a toast:
     Settings covers the chat, and a toast that promises progress would be false."""
     bridge = app._bridge
     if getattr(bridge, "attached", False):
-        why, seconds = bridge.command_refusal("model"), 5.0
+        why, seconds = bridge.command_refusal("model", toast=True), 5.0
     else:
         why = "not while a turn is running" if getattr(bridge, "busy", False) else ""
         seconds = 2.5
@@ -352,28 +415,67 @@ def _switch_refused(app) -> bool:
 
 
 def _switch_toast(app, what: str) -> None:
-    """The switch was handed over. Attached, the service may still refuse it, and the bridge may
-    ask first."""
+    """The switch was handed over. Attached, the service may still refuse it."""
     if getattr(app._bridge, "attached", False):
         what = "asking the VAF service"
     app.notify(f"{what} - see the chat for progress", timeout=2.5)
 
 
+def _setup_question(state: dict, model) -> str:
+    """What a switch to vLLM with `model` (None: the stored one) has to fetch first, or ""."""
+    vllm = state.get("vllm") or {}
+    repo = model if model and model != "auto" else (
+        vllm.get("auto_model") if model == "auto" else vllm.get("model"))
+    gb = {c["repo"]: c["weights_gb"] for c in vllm.get("curated") or []}.get(repo)
+    size = f" ({gb:.2f} GB)" if gb else ""
+    if vllm.get("needs_install"):
+        old = vllm.get("installed_version")
+        # An environment of an earlier VAF that cannot start is replaced: say so.
+        replaces = (f"vLLM {old} was set up by an earlier VAF and cannot start; it is "
+                    "replaced. ") if old else ""
+        return (f"{replaces}Install vLLM {vllm.get('pin')}: at least "
+                f"{float(vllm.get('download_gb_at_least') or 0):.1f} GB to download, "
+                f"more on disk, plus {repo}{size}?")
+    if vllm.get("model_downloaded") is False:
+        return _download_text(repo, gb)
+    return ""
+
+
+def _download_text(repo, gb) -> str:
+    return f"{repo} ({f'{gb:.2f} GB' if gb else 'several GB'}) is not on this machine yet."
+
+
 def switch_engine(app, engine: str, model=None, gpu_share=None, *, make_local: bool = False,
-                  state=None, after=None) -> None:
-    """Hand an engine switch to the bridge's lane; ask first when vLLM is to be installed.
+                  state=None, after=None, newest=None) -> None:
+    """Hand an engine switch to the bridge's lane, after one question when vLLM or its model has
+    to be downloaded, or replies would be cut off.
 
     The one copy of this flow: the Engine submenu, its vLLM model and GPU memory rows and
     the model picker's local rows all come here. ``state`` is ``local_engine.state()`` as the
-    caller loaded it (the install question reads its sizes); ``gpu_share`` is vLLM's GPU
-    memory share (0 = automatic, None keeps it); ``make_local`` also moves an API provider's
-    chat to this machine once the switch is done; ``after`` runs once the switch is handed
-    over (the settings screen goes back to its main menu)."""
-    state = state if isinstance(state, dict) else {}
-    vllm = state.get("vllm") or {}
-
-    def _go(install: bool) -> None:
+    caller loaded it, for the question; another model's download state is read here, and attached
+    to the service everything is, because replies start and end. ``newest`` comes with a state the
+    caller read for this very pick. ``gpu_share`` is vLLM's GPU memory share (0 = automatic, None
+    keeps it); ``make_local`` also moves an API provider's chat to this machine once the switch is
+    done; ``after`` runs once the switch is handed over (the settings screen goes back to its main
+    menu)."""
+    if newest is None:
         if _switch_refused(app):
+            return
+        newest = new_pick(app)
+        vllm = (state.get("vllm") or {}) if isinstance(state, dict) else {}
+        if (getattr(app._bridge, "attached", False) or not vllm
+                or model is not None and model != vllm.get("preview")
+                and not vllm.get("needs_install")):
+            read = app._bridge.engine_state
+            _with_state(app, newest, read if model is None else lambda: read(model),
+                        lambda answer: switch_engine(app, engine, model, gpu_share,
+                                                     make_local=make_local, state=answer,
+                                                     after=after, newest=newest))
+            return
+    install = engine == "vllm" and bool(state["vllm"].get("needs_install"))
+
+    def _go() -> None:
+        if not newest() or _switch_refused(app):
             return
         app._bridge.apply_engine(engine, model=model, install=install,
                                  gpu_share=gpu_share, make_local=make_local)
@@ -381,44 +483,66 @@ def switch_engine(app, engine: str, model=None, gpu_share=None, *, make_local: b
         if after is not None:
             after()
 
-    if engine == "vllm" and vllm.get("needs_install"):
-        repo = model if model and model != "auto" else (
-            vllm.get("auto_model") if model == "auto" else vllm.get("model"))
-        gb = {c["repo"]: c["weights_gb"] for c in vllm.get("curated") or []}.get(repo)
-        size = f" ({gb:.2f} GB)" if gb else ""
-        old = vllm.get("installed_version")
-        # An environment of an earlier VAF that cannot start is replaced: say so.
-        replaces = (f"vLLM {old} was set up by an earlier VAF and cannot start; it is "
-                    "replaced. ") if old else ""
-        question = (f"{replaces}Install vLLM {vllm.get('pin')}: at least "
-                    f"{float(vllm.get('download_gb_at_least') or 0):.1f} GB to download, "
-                    f"more on disk, plus {repo}{size}?")
-        if make_local:
-            from vaf.core.config import Config
-            if str(Config.get("provider", "local") or "local").strip().lower() != "local":
-                question += " The main chat then runs on this machine."
+    setup = _setup_question(state, model) if engine == "vllm" else ""
+    if setup and make_local:
+        from vaf.core.config import Config
+        if str(Config.get("provider", "local") or "local").strip().lower() != "local":
+            setup += " The main chat then runs on this machine."
+    cut_off = _cut_off_text(state)
+    if setup or cut_off:
+        fetch = "" if install or not setup else (
+            "It is downloaded first." if cut_off else "Download it and switch?")
+        end = "Switch anyway?" if cut_off else ""
+        question = " ".join(part for part in (setup, fetch, cut_off, end) if part)
+        ask_yes(app, question, _go, enter_yes=not cut_off, wanted=newest)
+    else:
+        _go()
 
-        def _answered(yes) -> None:
-            if yes:
-                _go(True)
-        app.push_screen(ConfirmScreen(question), _answered)
+
+def choose_local_model(app, filename: str, *, after=None) -> None:
+    """Run the local model on another GGUF file. Attached to the service, replies that the change
+    would cut off are asked about first; with an API provider it cuts off none."""
+    from vaf.core.config import Config
+    if _switch_refused(app):
         return
-    _go(False)
+    newest = new_pick(app)
+
+    def _go() -> None:
+        if not newest() or _switch_refused(app):
+            return
+        app._bridge.apply_local_model(filename)
+        _switch_toast(app, f"switching to {filename}")
+        if after is not None:
+            after()
+
+    def _asked(state: dict) -> None:
+        cut_off = _cut_off_text(state)
+        if cut_off:
+            ask_yes(app, f"{cut_off} Switch anyway?", _go, enter_yes=False, wanted=newest)
+        else:
+            _go()
+    if (getattr(app._bridge, "attached", False)
+            and str(Config.get("provider", "local") or "local") == "local"):
+        _with_state(app, newest, app._bridge.engine_state, _asked)
+    else:
+        _go()
 
 
 def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=None,
-                        after=None) -> None:
+                        after=None, newest=None) -> None:
     """Run the main chat on this machine's ``engine``: the picker's ``local`` rows and the
     Engine submenu's engine rows.
 
     - a running turn: refused, nothing else;
     - an API provider and ``engine`` is already the engine: only the provider moves, also
       attached to the service, where the bridge says what follows (it may ask first);
-    - another engine: the engine switch (with its install question), then the provider;
+    - another engine: the engine switch (with its one question), then the provider;
       refused first under the ``api`` profile and for a vLLM this machine cannot run;
     - provider ``local`` and the same engine: from the picker the provider switch, which
       loads the model when nothing serves; from the Engine submenu the switch itself, the
       re-pick that clears a remembered start failure.
+
+    ``newest`` comes with a ``state`` that was read for this pick.
     """
     from vaf.core import local_engine
     from vaf.core.config import Config
@@ -428,10 +552,19 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     provider = str(Config.get("provider", "local") or "local").strip().lower()
     name = local_engine.label(engine)
 
-    def _provider_only() -> None:
+    def _provider_only(asked: bool = False) -> None:
         attached = getattr(bridge, "attached", False)
         if not attached and getattr(bridge, "busy", False):
             app.notify("not while a turn is running", severity="warning", timeout=2.5)
+            return
+        if not attached and engine == local_engine.VLLM and not asked:
+            # Attached, the bridge asks this itself.
+            from vaf.core.backend import missing_local_model
+            sizes = dict(local_engine.CURATED_MODELS)
+            latest = new_pick(app)
+            _with_state(app, latest, missing_local_model, lambda repo: ask_yes(
+                app, _download_text(repo, sizes.get(repo)) + " Download it and switch?",
+                lambda: _provider_only(True), wanted=latest) if repo else _provider_only(True))
             return
         bridge.apply_provider_change("local")
         if after is not None or not attached:
@@ -441,6 +574,7 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
             after()
 
     if engine == current and (provider != "local" or not from_settings):
+        new_pick(app)
         _provider_only()
         return
     if engine == current:
@@ -448,15 +582,10 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
         return
     if _switch_refused(app):
         return
-    if not isinstance(state, dict):
-        def _read(answer, error) -> None:
-            if isinstance(answer, dict):
-                choose_local_engine(app, engine, from_settings=from_settings, state=answer,
-                                    after=after)
-                return
-            app.notify(_why_unread(error, ENGINE_UNREADABLE), severity="warning", timeout=5.0)
-        app.notify("reading the local engine's state ...", timeout=2.5)
-        app.off_thread(bridge.engine_state, _read)
+    if newest is None and (getattr(bridge, "attached", False) or not isinstance(state, dict)):
+        newest = new_pick(app)
+        _with_state(app, newest, bridge.engine_state, lambda answer: choose_local_engine(
+            app, engine, from_settings=from_settings, state=answer, after=after, newest=newest))
         return
     if state.get("profile") == "api":
         from vaf.core import inference_profile
@@ -468,7 +597,7 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
         app.notify(str(support.get("reason") or "vLLM does not run on this machine"),
                    severity="warning", timeout=4.0)
         return
-    switch_engine(app, engine, state=state, make_local=True, after=after)
+    switch_engine(app, engine, state=state, make_local=True, after=after, newest=newest)
 
 
 class ToolsScreen(ModalScreen[None]):
@@ -755,11 +884,11 @@ class SettingsScreen(ModalScreen[None]):
         if menu.startswith("choice:"):
             return self._choice_rows(menu.split(":", 1)[1])
         if menu == "engine":
-            return self._engine_rows()
+            return self._from_state(self._engine_rows)
         if menu == "gpu_share":
-            return self._gpu_share_rows()
+            return self._from_state(self._gpu_share_rows)
         if menu == "local_model" and self._engine_is_vllm():
-            return self._vllm_model_rows()
+            return self._from_state(self._vllm_model_rows)
         if menu == "local_model":
             files, current_name = self._local_models, self._active_gguf()
             if isinstance(files, str):
@@ -773,7 +902,7 @@ class SettingsScreen(ModalScreen[None]):
                 marker = "▍" if active else " "
                 rows.append(("local_model", f,
                              f"[$primary]{marker}[/][$text]{_esc(f)}[/]"))
-            return rows + [("back", None, "Back")]
+            return self._for_everyone(rows + [("back", None, "Back")])
         if menu == "automations":
             state = self._automations
             rows = []
@@ -901,6 +1030,23 @@ class SettingsScreen(ModalScreen[None]):
         """The next entry of a submenu asks again; an answer still on its way is dropped."""
         self._waits.clear()
         self._engine_state = self._local_models = None
+
+    def _for_everyone(self, rows: list) -> list:
+        """Attached, a row above the picks says that they are not this terminal's own setting."""
+        if getattr(self.app._bridge, "attached", False) and any(
+                row[0] in ("engine_pick", "gpu_share", "vllm_model", "local_model")
+                for row in rows):
+            return [("note", None, FOR_EVERYONE), *rows]
+        return rows
+
+    def _from_state(self, build) -> list:
+        """The rows `build` makes of the engine's state. Attached, that state is another
+        program's, perhaps of another version: one that is damaged is said and never ends the
+        app."""
+        try:
+            return self._for_everyone(build())
+        except Exception as exc:
+            return [("note", None, _why_unread(exc, ENGINE_UNREADABLE)), ("back", None, "Back")]
 
     def _engine_line(self, engine: str, active: bool, *, serving: bool = True) -> str:
         """The engine's name (with "in use" on the active one, "selected" while the main chat
@@ -1033,10 +1179,23 @@ class SettingsScreen(ModalScreen[None]):
         return rows + [("back", None, "Back")]
 
     def _after_engine_switch(self) -> None:
-        """Back to the main menu once a switch is handed to the lane; its label follows."""
-        self._forget_loaded()
-        self._stack = ["main"]
-        self._rebuild()
+        """Back to the main menu once a switch is handed to the lane; its label follows. Settings
+        may be closed by then, or show another menu: the state takes a moment."""
+        if not self.is_attached:
+            return
+        if self._stack[-1] in ("engine", "gpu_share", "local_model"):
+            self._forget_loaded()
+            self._stack = ["main"]
+            self._rebuild()
+        else:
+            self._refresh_labels()
+        self.app.post_message(SettingsChanged())
+
+    def _after_model_pick(self) -> None:
+        """The list stays open; its marker follows once the file is stored."""
+        if not self.is_attached:
+            return
+        self._refresh_labels()
         self.app.post_message(SettingsChanged())
 
     def _switch_engine(self, engine: str, model=None, gpu_share=None) -> None:
@@ -1274,12 +1433,7 @@ class SettingsScreen(ModalScreen[None]):
             # The swap itself runs on the bridge's lane (the new weights have
             # to load, which blocks for a while) - the row only hands the file
             # over and points at the transcript, where the progress notes land.
-            if _switch_refused(self.app):
-                return
-            self.app._bridge.apply_local_model(str(arg))
-            _switch_toast(self.app, f"switching to {arg}")
-            self._refresh_labels()
-            self.app.post_message(SettingsChanged())
+            choose_local_model(self.app, str(arg), after=self._after_model_pick)
             return
         if kind == "mic":
             try:

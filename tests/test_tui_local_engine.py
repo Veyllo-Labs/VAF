@@ -64,6 +64,7 @@ def _screen(monkeypatch, *, engine="llama", state=None):
     fake_app = SimpleNamespace(
         _bridge=bridge,
         notify=lambda msg, **kw: notified.append(msg),
+        said=lambda: notified[-1],
         post_message=lambda msg: None,
         off_thread=at_once,
         push_screen=lambda screen, callback=None: pushed.append((screen, callback)),
@@ -71,6 +72,7 @@ def _screen(monkeypatch, *, engine="llama", state=None):
 
     class _Detached(SettingsScreen):
         app = property(lambda s: fake_app)
+        is_attached = True
 
     s = _Detached.__new__(_Detached)
     s._cfg = lambda key, default=None: {"provider": "local"}.get(key, default)
@@ -152,7 +154,7 @@ def test_install_asks_first(monkeypatch):
     assert "Qwen/Qwen3-4B-AWQ (2.67 GB)" in screen._question
     assert "earlier VAF" not in screen._question
     callback(False)
-    assert calls == []
+    assert calls == [] and s.app.said() == "Nothing was switched."
     callback(True)
     assert calls == [("vllm", None, True)]
     # Installed: no question, the switch runs straight away.
@@ -176,6 +178,67 @@ def test_install_question_says_an_old_environment_is_replaced(monkeypatch):
     assert question.startswith("vLLM 0.32.0 was set up by an earlier VAF and cannot start; it "
                                "is replaced. Install vLLM 0.32.0"), question
     assert calls == []
+
+
+@pytest.mark.parametrize("arg, repo, size", [
+    ("Qwen/Qwen3-8B-AWQ", "Qwen/Qwen3-8B-AWQ", "6.10 GB"),
+    ("auto", "Qwen/Qwen3-4B-AWQ", "2.67 GB"), ("a/b", "a/b", "several GB")])
+def test_a_model_download_asks_first(monkeypatch, arg, repo, size):
+    """vLLM is there, the picked model is not: its own download state is read, not the one of the
+    model in use. MUTATION: ask for an install only; read the state of the stored model - red."""
+    here = _state(engine="vllm")
+    here["vllm"].update(model_downloaded=True, preview="Qwen/Qwen3-4B-AWQ")
+    s, calls, pushed, _ = _screen(monkeypatch, engine="vllm", state=here)
+    s._load_engine_state()
+    asked = []
+
+    def engine_state(model=None):
+        asked.append(model)
+        return dict(here, vllm=dict(here["vllm"], preview=repo, model_downloaded=False))
+    s.app._bridge.engine_state = engine_state
+    s._stack = ["main", "local_model"]
+    s._switch_engine("vllm", model=arg)
+    assert asked == [arg] and calls == []
+    assert pushed[-1][0]._question == (f"{repo} ({size}) is not on this machine yet. "
+                                       "Download it and switch?")
+    pushed[-1][1](True)
+    assert calls == [("vllm", arg, False)]
+    # The model in use, whose state the menu has: nothing to read, nothing to ask.
+    s._engine_state = here
+    s._switch_engine("vllm", gpu_share=0.7)
+    assert asked == [arg] and len(pushed) == 1 and calls[-1] == ("vllm", None, False, 0.7)
+
+
+def test_a_chat_moved_to_vllm_asks_before_its_download(monkeypatch):
+    """The engine is vLLM already and only the provider moves; the load would fetch the model.
+    MUTATION: move without the look - red."""
+    from vaf.cli.tui_app import screens as screens_mod
+    from vaf.core import backend
+    s, _calls, pushed, notified = _screen(monkeypatch, engine="vllm", state=_state(engine="vllm"))
+    moved, missing = [], ["Qwen/Qwen3-4B-AWQ"]
+    monkeypatch.setattr(backend, "missing_local_model", lambda: missing[0])
+    s.app._bridge.apply_provider_change = lambda *a: moved.append(a)
+    screens_mod.choose_local_engine(s.app, "vllm")
+    assert moved == [] and "(2.67 GB) is not on this machine yet" in pushed[-1][0]._question
+    pushed[-1][1](False)
+    assert moved == [] and notified[-1] == "Nothing was switched."
+    pushed[-1][1](True)
+    assert moved == [("local",)] and len(pushed) == 1
+    missing[0] = ""
+    screens_mod.choose_local_engine(s.app, "vllm")
+    assert moved == [("local",)] * 2 and len(pushed) == 1
+
+
+def test_no_note_for_everyone_in_a_terminal_of_its_own(monkeypatch):
+    """MUTATION: show it without asking which terminal this is - red."""
+    from vaf.cli.tui_app.screens import FOR_EVERYONE
+    s, *_ = _screen(monkeypatch, state=_state())
+    s._load_engine_state()
+    assert FOR_EVERYONE not in str(s._menu_rows("engine"))
+    s.app._bridge.attached = True
+    assert s._menu_rows("engine")[0] == ("note", None, FOR_EVERYONE)
+    s._engine_state = "loading ..."
+    assert FOR_EVERYONE not in str(s._menu_rows("engine"))
 
 
 def test_vllm_model_rows(monkeypatch):
@@ -325,8 +388,12 @@ def test_no_switch_notice_while_the_bridge_is_busy(monkeypatch):
     s._load_engine_state()
     s._rows = s._menu_rows("local_model")
     s._activate([r[1] for r in s._rows].index("Qwen/Qwen3-8B-AWQ"))
+    assert pushed == [], "an install was asked about that would be refused"
+    s.app._bridge.busy = False
+    s._activate([r[1] for r in s._rows].index("Qwen/Qwen3-8B-AWQ"))
+    s.app._bridge.busy = True
     pushed[-1][1](True)
-    assert calls == [] and notified == ["not while a turn is running"]
+    assert calls == [] and notified == ["not while a turn is running"] * 2
     assert s._stack == ["main", "local_model"], "the menu was reset for a switch that never ran"
     s._stack = ["main", "engine"]
     s._rows = s._menu_rows("engine")

@@ -612,18 +612,29 @@ Another local model file is the `model` setting, which the service saves. Its en
 follow a saved model as they do when it is changed in the browser: the model loads right away or
 with the next message.
 
-With the local provider both switches cut off every reply being written. One in a chat this terminal
-follows refuses the switch, as for a provider. For any other, of whatever chat or account, the
-service tells only how many there are (`running_replies`), and the terminal asks: "2 replies are
-being written with the local model. They will be cut off. Switch anyway?". Only a yes switches. A
-service from before that number is switched without the question.
+Both switches apply to everyone who uses this VAF, which a line above the rows says, and they cut
+off every reply the local model is writing. One in a chat this terminal follows refuses the switch,
+as for a provider. For any other, of whatever chat or account, automations and thinking runs
+included, the service tells only how many there are (`running_replies`), and the terminal asks: "2
+replies are being written with the local model. They will be cut off. Switch anyway?". Only `y`
+switches; Enter answers no here. A service from before that number is switched without the question.
 
-Named boundaries of that question: a sub-agent at work is not counted, a chat being opened in a
-browser counts for that moment, a reply that starts between the question and the switch is cut off,
-and the browser does not ask. When an installation took so long that a reply is being written in
-this terminal at its end, the engine is switched and the provider stays; pick the engine again.
-With the local network off, every program on this machine counts as the local admin for this route,
-as for all others; with it on, only an administrator's sign-in is answered.
+Named boundaries of that question: work in another process is not counted, so neither a sub-agent
+nor a terminal with an agent of its own; a reply that starts between the question and the switch is
+cut off; and the browser does not ask. When an installation took so long that a reply is being
+written in this terminal at its end, the engine is switched and the provider stays; pick the engine
+again. With the local network off, every program on this machine counts as the local admin for this
+route, as for all others. With it on, a valid sign-in of a user account is refused, and a program on
+this machine without a valid sign-in still counts as the owner ("Localhost Bypass" in
+[NETWORK_FEATURES.md](../setup/NETWORK_FEATURES.md)).
+
+**One question before a switch,** in both kinds of terminal: what has to be downloaded first, with
+its size where VAF knows it (vLLM itself, a vLLM model that is not on this machine yet), and, when
+attached, the replies that would be cut off. A "no" is answered with "Nothing was switched.". The
+state behind it is read in the background, so a pick or a provider change made meanwhile replaces
+the earlier pick, whose answer then does nothing (`new_pick` in `screens.py`), and a question waits
+until another open one is answered. A state without its parts, as a service of another version may
+send, is "could not read the local engine's state; try again", in the menus and at a pick.
 
 Settings writes the configuration file the service shares, and the service reads most keys at
 every use. Three it keeps a copy of: server persistence, the context limit and the input
@@ -917,10 +928,12 @@ are deliberately NOT rebuilt on top of it - almost every session is two speakers
 and sharing a base would risk that path to save a dozen lines.
 
 Destructive commands (`clear`, `undo`, `restart`, `repair`) ask first, in a modal that
-does not block (`ConfirmScreen`); so do deleting a chat, installing vLLM and a download that a
-switch to `local` starts. It takes a key by the rule of the confirmation window (above, both are
-a `QuestionScreen`): only once it stood there for about a second without one. All of these
-questions but the delete follow an Enter, which means yes in this window, so a second Enter or
+does not block (`ConfirmScreen`); so do deleting a chat, installing vLLM, a download that a
+switch to `local` or to another vLLM model starts, and a switch that cuts off other replies.
+Enter means yes in this window, with one exception: before a switch that cuts off other people's
+replies it means no, and the row of keys says so (`enter_yes`). The window takes a key by the rule
+of the confirmation window (above, both are a `QuestionScreen`): only once it stood there for about
+a second without one. All of these questions but the delete follow an Enter, so a second Enter or
 a held one would answer a question nobody has read; and the download question opens a moment
 after the pick, when a person may be typing a message. The pause is the same for a question the
 person has just asked for: by default a held key repeats for the first time after up to 0.66 s,

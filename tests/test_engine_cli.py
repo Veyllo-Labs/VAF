@@ -393,7 +393,7 @@ def test_no_below_reserve_warning_for_a_switch_that_failed(config, monkeypatch):
                        leaves_mb=2253, below_reserve=True)
     monkeypatch.setattr(le, "apply", lambda engine, **kw: le.EngineSwitch(
         "failed", "start_failed", "vLLM did not start: it stopped during its start.", "vllm",
-        fit=fit, detail="The local engine stays llama."))
+        fit=fit, detail="The local engine stays llama.cpp."))
     result = _invoke("vllm", "--gpu-share", "0.78")
     assert result.exit_code == 1
     assert "screen can freeze" not in result.output and "did not start" in result.output

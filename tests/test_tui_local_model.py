@@ -163,6 +163,7 @@ def _screen(bridge, model=""):
 
     class _S(SettingsScreen):
         app = property(lambda s: fake_app)
+        is_attached = True
 
     s = _S.__new__(_S)
     s._cfg = lambda key, default=None: model if key == "model" else default

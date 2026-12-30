@@ -394,6 +394,7 @@ def test_choose_local_engine_table(monkeypatch):
 
     # 4. provider local, same engine, from the picker: the provider switch (loads if idle)
     app, calls, pushed, _ = _rig(monkeypatch, provider="local", engine="vllm")
+    monkeypatch.setattr("vaf.core.backend.missing_local_model", lambda: "")
     choose(app, "vllm")
     assert calls == [("provider", ("local",))]
 

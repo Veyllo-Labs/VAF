@@ -282,9 +282,9 @@ Agent: [INFO] File is large (2.1 MB, max 500 KB direct read)
 The system automatically detects file types based on file extensions and uses the appropriate parser:
 
 - `.pdf` → pdfplumber, returning Markdown. Headings are inferred from font size and tables are rendered as Markdown tables. Falls back to PyPDF2 if pdfplumber fails, and to OCR for scanned/image-only PDFs - engine per `ocr_engine`: Tesseract (free, local) or the vision model (one call per page); page images come from the embedded streams or a pypdfium2 render, no poppler. Implemented in `vaf/core/pdf_extract.py` and shared by the document reader and the Web UI attachment lane.
-- `.docx` → python-docx Word reader
+- `.docx` → python-docx Word reader, after the package checks (at most 256 MB unpacked, 4,000,000 elements, attributes and texts, 10,000 parts, 100,000 links)
 - `.xlsx`, `.xlsm` → the Excel reader: `vaf.workbook_text` (`vaf/core/workbook_model.py`), which opens the workbook from its bytes in the workbook worker and checks every part of the package first (at most 128 MB unpacked, 500,000 cells for formatted reading, 1,000,000 shared texts, 1,500,000 values, 100,000 styles and other entries, no document type), then renders every sheet as Excel shows it. A workbook over 500,000 cells (up to 2,000,000) is read streamed instead, its values without their number formats. An `.xls` file is recognised but not read: an Excel 97-2003 file is answered with the sentence to save it as `.xlsx`. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md#text-for-a-model-workbook_text).
-- `.pptx` → python-pptx PowerPoint reader
+- `.pptx` → python-pptx PowerPoint reader, after the same package checks as Word
 - Others → Plain text reader (UTF-8 with error handling)
 
 ### Smart Content Limiting & Auto-Chunking
@@ -619,13 +619,53 @@ pip install python-pptx   # For PowerPoint
 
 See [Librarian Configuration](LIBRARIAN_CONFIGURATION.md) for details.
 
+### Word and PowerPoint: "too large to open here"
+
+**Problem:** "too large to open here (over 256 MB unpacked)", "(over 4,000,000 elements,
+attributes and texts)", "(over 10,000 parts)" or "(too many links between its parts)", for a `.docx` or
+`.pptx` in the file reader, the librarian, an upload or the editor. A `.docx` or `.pptx` is a
+zip, and these limits hold what is inside it before anything opens it. An OpenDocument file
+(`.odt`, `.ods`, `.odp`) attached to a chat has the limits on its unpacked size and its number
+of parts before it is converted for the document viewer.
+
+An ordinary document stays far below them: 2,000 pages of plain text unpack to about 8 MB with
+230,000 elements, attributes and texts, 10,000 paragraphs of nine formatted runs each to 17 MB
+with 1,900,000, and a deck of 200 slides with tables has about 440 parts. Every picture, slide
+and hyperlink is a link; a file may have 100,000 of them (fewer beside many parts: 20,000 in a
+file of 10,000 parts).
+
+**Solution:** What helps depends on the message:
+
+- **Over 256 MB unpacked:** usually uncompressed or vector pictures. Compress the pictures in
+  Word or PowerPoint, or link them instead of embedding them.
+- **Over 4,000,000 elements, attributes and texts:** split the document into parts.
+- **Over 10,000 parts, or too many links between them:** split the document, and save a fresh
+  copy from Word, PowerPoint or LibreOffice, which leaves out parts nothing uses.
+
+**Problem:** "not a valid Word file", "not a valid PowerPoint file" or "not a valid
+OpenDocument file"
+
+**Solution:** The file is damaged or of another kind than its name says (a template saved as
+`.docx`, for example), or another program packed it in a way Office does not: a part compressed
+other than stored or deflated, two parts with one name, a part name of more than 255 characters,
+or, in a Word or PowerPoint file, XML with a document type or in an unusual encoding (UTF-8,
+UTF-16, the ISO-8859 and Windows code pages and the common East Asian ones are read). Open it in
+Word, PowerPoint or LibreOffice and save a fresh copy in the format of its name.
+
+**Problem:** "a password-protected Word file, which cannot be opened here", "a Word 97-2003 file
+(.doc), which cannot be opened here", or the same for PowerPoint
+
+**Solution:** Open it in Word, PowerPoint or LibreOffice and save a copy without a password, or
+as `.docx` or `.pptx`.
+
 ### Excel: "too large to open here", ".xls" or "password-protected"
 
 The sentence after the colon is the same everywhere; the start depends on who read the
 file: "Error reading Excel file: ..." in the file reader, "[ERROR] Failed to read Excel
 file: ..." in the librarian, "Failed to convert to HTML: ..." in the document view.
 
-**Problem:** "too large to open here (over 128 MB unpacked)", "(over 128 MB of text)",
+**Problem:** "too large to open here (over 128 MB unpacked)", "(over 10,000 parts)",
+"(over 128 MB of text)",
 "(over 2,000,000 cells)", "(over 1,000,000 different texts)", "(over 1,500,000 values and
 formulas)", "(over 100,000 styles, names and other entries)", "(over 1,000,000 attributes
 of styles, names and other entries)", "(one row or one cell's text has over 200,000
@@ -636,7 +676,7 @@ parts)", "(one text in over 100,000 pieces)", "(one part uses too many different
 **Solution:** The workbook is small on disk but holds far more than it shows (a zip
 compresses repeated content very well). What helps depends on the message:
 
-- **Unpacked size, text, cells, texts or values:** split the workbook, or save the sheets
+- **Unpacked size, parts, text, cells, texts or values:** split the workbook, or save the sheets
   you need into a smaller workbook.
 - **Over 2,000,000 cells:** the sheet is refused even though the readers would page
   through it. Copy the rows, or the range you need, into a new workbook. Between 500,000

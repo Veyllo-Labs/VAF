@@ -25,14 +25,45 @@ upload; a larger file is refused as too large to open here. The librarian refuse
 files over 20 MB before it gets here (``librarian_max_doc_size_mb``); the editor's conversion
 routes had no bound of their own.
 
+What a document costs to open is not its file size either: the libraries unpack its parts
+whole and build a tree of every XML part. So `checked_office_bytes` checks the package before
+the library sees it, for Word, PowerPoint and the upload preview (vaf/harness/web_server.py):
+
+1. at most `OFFICE_OPEN_MAX_BYTES` of a regular file is read (`_package_bytes`); an OLE2
+   container is named, a password-protected file or one of the format before 2007;
+2. the package has at most 10,000 parts, each under a name of its own of at most 255
+   characters (`_open_zip`), all stored or deflated (`_check_members`, before any is read);
+3. its parts declare at most `OFFICE_MAX_UNPACKED_BYTES` in all (`_check_unpacked`);
+4. `_check_members` reads every part once, in pieces that are not kept: a part holding more
+   than it declares is refused, and in the parts a library may parse as XML so are more than
+   `OFFICE_MAX_MARKUP` tags, attributes and texts, a document type, an encoding that could
+   spell a tag without the byte it is counted by, and more relationships than `_MAX_LINKS`,
+   `_MAX_LINK_BYTES` and `_MAX_LINK_STEPS` allow.
+
+Each of these limits bounds something the libraries (python-docx, python-pptx, lxml) keep in
+memory or search per unit: a part (`_MAX_MEMBERS`), its name (`_MAX_MEMBER_NAME`; a name given
+twice is refused), the directory's extra fields (`_MAX_EXTRA_BYTES`), an entry of the content
+types (`_MAX_CONTENT_TYPES`), a relationship (`_MAX_LINKS`), its target (`_MAX_LINK_BYTES`), the
+parts searched for it (`_MAX_LINK_STEPS`), a tag, text or attribute (`OFFICE_MAX_MARKUP`) and a
+byte of a part (`OFFICE_MAX_UNPACKED_BYTES`). They were set by measuring, so that an accepted
+file opens with ordinary memory in a few seconds; measure again before raising one. Parts that lead to one another in a chain end as "not a valid file". For a workbook
+the first three hold as well; the rest is the inspection's and the worker's, below.
+
+The unpacked cap is twice the workbook's and there is no ratio rule: 2,000 pages with 60 MB
+of photos and 144 MB of vector pictures unpack to 212 MB, and a white bitmap packs 1,027:1.
+The markup cap is 2.1 times the heaviest document measured (10,000 paragraphs of nine
+formatted runs, 1.9 million).
+
 Excel: `open_workbook` opens an .xlsx or .xlsm the same way, from its bytes, and checks the
 package before openpyxl sees any of it, because what a workbook costs is not its file size
 (a 401 KB file once peaked at 857 MB). In order:
 
 1. at most `OFFICE_OPEN_MAX_BYTES` of file is read; an OLE2 container is named, a
    password-protected workbook or an Excel 97-2003 .xls;
-2. the zip members may declare `XLSX_MAX_UNPACKED_BYTES` in all, and a member over 1 MiB at
-   most 200 times its compressed size (real workbooks measured at most 28:1);
+2. the package may have 10,000 members, each under a name of its own (`_open_zip`), which may
+   declare `XLSX_MAX_UNPACKED_BYTES` in all, a member over 1 MiB at most 200 times its
+   compressed size (real workbooks measured at most 28:1), and none may hold more than it
+   declares (`_check_members`);
 3. `_Inspection` reads every member with expat, whatever its name or the relationships
    naming it say: it refuses a document type (no entity is expanded), XML in any encoding
    but UTF-8, a row past 16,384 cells, a row or a text of more than 200,000 tokens, a
@@ -73,22 +104,33 @@ NAMED BOUNDARY, the facade: the Excel half is exported (`vaf.open_workbook`,
 uncapped openpyxl opener and every embedder showing a workbook would do the same. The Word
 and PowerPoint openers stay internal: their callers are all VAF's own lanes, and what an
 embedder needs to know about them (open from bytes, answer the library's error with words of
-your own) is said where `vaf.describe_error` is documented in docs/EMBEDDING.md.
+your own, check first what the package unpacks to and how many names, links and tags it has) is
+said where `vaf.describe_error` is
+documented in docs/EMBEDDING.md.
 """
+import copy
 import functools
 import io
+import re
+import struct
 import zipfile
+import zlib
 from collections import Counter, namedtuple
-from pathlib import Path
 from typing import Optional
 from xml.parsers import expat
 
-__all__ = ["OFFICE_OPEN_MAX_BYTES", "OfficeFileUnreadable", "XLSX_MAX_ATTRIBUTES",
-           "XLSX_MAX_CELLS", "XLSX_MAX_ELEMENTS", "XLSX_MAX_STREAM_CELLS", "XLSX_MAX_STRINGS",
-           "XLSX_MAX_UNPACKED_BYTES", "XLSX_MAX_VALUES", "open_powerpoint", "open_word",
-           "open_workbook"]
+__all__ = ["OFFICE_MAX_MARKUP", "OFFICE_MAX_UNPACKED_BYTES", "OFFICE_OPEN_MAX_BYTES",
+           "OfficeFileUnreadable", "XLSX_MAX_ATTRIBUTES", "XLSX_MAX_CELLS",
+           "XLSX_MAX_ELEMENTS", "XLSX_MAX_STREAM_CELLS", "XLSX_MAX_STRINGS",
+           "XLSX_MAX_UNPACKED_BYTES", "XLSX_MAX_VALUES", "checked_office_bytes",
+           "open_powerpoint", "open_word", "open_workbook"]
 
 OFFICE_OPEN_MAX_BYTES = 100 * 1024 * 1024
+# Word and PowerPoint: what the parts unpack to in all, and the tags, attributes and texts of
+# the XML among them (a start tag, an end tag and a text between two tags one each, an
+# attribute or namespace declaration two).
+OFFICE_MAX_UNPACKED_BYTES = 256 * 1024 * 1024
+OFFICE_MAX_MARKUP = 4_000_000
 XLSX_MAX_UNPACKED_BYTES = 128 * 1024 * 1024
 XLSX_MAX_CELLS = 500_000
 XLSX_MAX_STREAM_CELLS = 2_000_000
@@ -130,6 +172,56 @@ _NOT_UTF8 = (b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff", b"<\x00", b"\x00<",
              b"\x00\x00\x00<", b"\x4c\x6f\xa7\x94")
 _UTF8_BOM = b"\xef\xbb\xbf"
 _XML_ENCODINGS = frozenset(("utf-8", "utf8", "us-ascii", "ascii"))
+# The parts of any Office package; python-docx searches a list for every part. 436 were the
+# most in the documents measured, a real workbook has under 1,000.
+_MAX_MEMBERS = 10_000
+# That search runs for every relationship too, over the parts seen so far: the entries of the
+# relationship parts times the number of parts stay under this (a document with one
+# relationship to each of 10,000 pictures is at half of it).
+_MAX_LINK_STEPS = 200_000_000
+# The relationships of a Word or PowerPoint file in all. Every picture, slide, note and
+# hyperlink is one, so a long reference document has tens of thousands (60,000 hyperlinks open
+# in 0.3 s) and a deck of 1,000 slides with ten pictures each about 13,000.
+_MAX_LINKS = 100_000
+# The bytes of the relationship parts in all, because the libraries keep each target as text;
+# _MAX_LINKS ordinary ones are about 20 MB.
+_MAX_LINK_BYTES = 32 * 1024 * 1024
+# The libraries build a name of every part, and for every relationship its target's from the
+# folder of the part it belongs to. 53 characters were the most in 481 documents.
+_MAX_MEMBER_NAME = 255
+# The directory's extra fields in all, which zipfile walks record by record; a writer puts at
+# most a few dozen bytes on an entry.
+_MAX_EXTRA_BYTES = 1024 * 1024
+_DIRECTORY_ENTRY = b"PK\x01\x02"
+# What may stand before the first "<" of an XML part: byte order marks, white space, and the
+# NULs of UTF-16 and UTF-32.
+_BEFORE_XML = b"\xef\xbb\xbf\xfe\xff\x00 \t\r\n"
+_EBCDIC_XML = b"\x4c\x6f\xa7\x94"
+# An XML declaration ends within this many bytes: one that names its encoding further on
+# would be read by the library and missed here.
+_MAX_DECLARATION = 1_024
+_DECLARATION = re.compile(rb"<\?xml[ \t\r\n](.*?)\?>", re.DOTALL)
+_DECLARED_ENCODING = re.compile(rb"encoding[ \t\r\n]*=[ \t\r\n]*[\"']([^\"']*)[\"']")
+# The encodings in which "<", "=" and ">" are always the bytes counted. Not UTF-7 or a stateful
+# one: there a tag can be written without them. The East Asian ones pair a lead byte over 0x7F
+# with a second one, and libxml2 reads no such sequence as one of the three.
+_COUNTABLE_ENCODING = re.compile(
+    rb"(?i:utf-?8|utf-?16(?:le|be)?|(?:us-)?ascii|iso-8859-[0-9]{1,2}|windows-125[0-9]"
+    rb"|gb2312|gbk|gb18030|big5|shift_jis|euc-jp|euc-kr|koi8-r|tis-620)")
+# Parts python-docx and python-pptx keep as bytes: an SVG picture, an embedded web page. Both
+# may carry a document type of their own. Neither library has a parser for these types, which
+# tests/test_office_package_word_powerpoint.py holds against their registries.
+_KEPT_AS_BYTES = frozenset(("image/svg+xml", "text/html", "application/xhtml+xml"))
+# lxml holds text as UTF-8, where a character of any other encoding of one or two bytes takes
+# up to three times the room (250 MB of Thai: 750). What it grows by counts against the markup
+# cap, one for each _MARKUP_BYTES.
+_UTF8_SIZED = re.compile(rb"(?i:utf-?8|utf-?16(?:le|be)?|(?:us-)?ascii)")
+_MARKUP_BYTES = 136
+_CONTENT_TYPES = "[Content_Types].xml"
+# The libraries keep every entry of it; an entry for each of _MAX_MEMBERS parts is under 2 MB.
+_MAX_CONTENT_TYPES = 8 * 1024 * 1024
+# How a damaged, encrypted or cut-off member fails to read.
+_DAMAGED = (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, struct.error)
 _REL_NAMESPACES = frozenset((
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "http://purl.oclc.org/ooxml/officeDocument/relationships"))
@@ -270,18 +362,41 @@ def _is_open_file(source) -> bool:
 def _package_bytes(path, max_bytes: int) -> io.BytesIO:
     if _is_open_file(path):
         return io.BytesIO(_PackageFile(path, max_bytes).data())
-    # Read once, up to one byte past the bound: a size asked before the read could change
-    # before it. An OSError (missing, no permission) is the caller's to answer, through
-    # describe_error, which keeps only its reason.
-    with open(Path(path), "rb") as fh:
-        data = read_at_most(fh, max_bytes)
-    if len(data) > max_bytes:
-        raise _file_too_large(max_bytes)
-    return io.BytesIO(data)
+    # Resolved first: a link to a document opens as it always did, and what it leads to must
+    # be a regular file. An OSError (missing, no permission) is the caller's to answer,
+    # through describe_error, which keeps only its reason.
+    import os
+    with _PackageFile(os.path.realpath(path), max_bytes) as package:
+        return io.BytesIO(package.data())
 
 
 _NOT_A_REGULAR_FILE = ("not a regular file (a link, a pipe or a device, or a folder that "
                        "moved while it was opened), which is not opened here")
+
+
+def _folder_on_disk(folder: str) -> str:
+    """``folder`` without links, spelled as the kernel names it. A file system that ignores
+    letter case or the Unicode form opens a folder under a spelling that is not the one the
+    handle is compared by. Only the spelling is taken over: a folder that is another one by
+    now keeps the path that was asked for, and the comparison refuses it."""
+    import os
+    import unicodedata
+    from vaf.core import path_jail
+    real = os.path.realpath(folder)
+    if not path_jail._DIR_FD:
+        return real
+    fd, named = path_jail.open_folder(real)
+    try:
+        # A neighbour whose name differs only in letter case is another folder, reached
+        # through a link put in the place of this one: `lstat` then sees the link.
+        there = os.path.samestat(os.fstat(fd), os.lstat(real))
+    except OSError:
+        there = False
+    finally:
+        os.close(fd)
+    same = [unicodedata.normalize("NFC", unicodedata.normalize("NFC", path).casefold())
+            for path in (real, named)]
+    return named if there and same[0] == same[1] else real
 
 
 class _PackageFile:
@@ -319,7 +434,7 @@ class _PackageFile:
         from vaf.core.path_jail import PathEscape, open_for_read
         raw = os.path.abspath(os.fspath(path))
         try:
-            self._fh = open_for_read(raw, expect_folder=os.path.realpath(os.path.dirname(raw)))
+            self._fh = open_for_read(raw, expect_folder=_folder_on_disk(os.path.dirname(raw)))
         except PathEscape:
             raise OfficeFileUnreadable(_NOT_A_REGULAR_FILE, "invalid") from None
         try:
@@ -393,41 +508,309 @@ def _package_reader(path, max_bytes: int) -> _PackageFile:
     return _PackageFile(path, max_bytes)
 
 
-def _open(path, max_bytes: int, label: str, opener, not_found):
+def checked_office_bytes(path, label: str, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
+                         max_unpacked_bytes: int = OFFICE_MAX_UNPACKED_BYTES,
+                         max_markup: Optional[int] = OFFICE_MAX_MARKUP) -> io.BytesIO:
+    """The bytes of the Office package at ``path`` (or of an open binary file), after the
+    package checks of the module docstring, or `OfficeFileUnreadable`. ``label`` names the
+    kind in a refusal ("Word", "OpenDocument"); ``max_markup`` None leaves the XML rules out.
+    An ``OSError`` of the file itself is the caller's."""
     package = _package_bytes(path, max_bytes)
+    _refuse_ole2(package.getvalue(), label)
+    try:
+        with _open_zip(package.getvalue(), label) as zf:
+            _check_unpacked(zf, max_unpacked_bytes, ratio=None)
+            _check_members(zf, label, max_markup)
+    except (MemoryError, OfficeFileUnreadable):
+        raise
+    except Exception as e:
+        raise _not_valid(label) from e
+    package.seek(0)
+    return package
+
+
+def _not_valid(label: str) -> OfficeFileUnreadable:
+    return OfficeFileUnreadable(f"not a valid {label} file")
+
+
+def _open(path, label: str, opener, **limits):
+    package = checked_office_bytes(path, label, **limits)
     try:
         return opener(package)
-    except (ValueError, KeyError, zipfile.BadZipFile, not_found) as e:
-        raise OfficeFileUnreadable(f"not a valid {label} file") from e
+    except (MemoryError, ImportError):
+        raise
+    except Exception as e:
+        raise _not_valid(label) from e
 
 
-def open_word(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES):
-    """The python-docx ``Document`` of the file at ``path``, opened from its bytes. ``path``
-    may be an open binary file: read from its start and left open."""
+def open_word(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
+              max_unpacked_bytes: int = OFFICE_MAX_UNPACKED_BYTES,
+              max_markup: int = OFFICE_MAX_MARKUP):
+    """The python-docx ``Document`` of the file at ``path``, opened from its bytes after the
+    package checks. ``path`` may be an open binary file: read from its start and left open."""
     from docx import Document
-    from docx.opc.exceptions import PackageNotFoundError
-    return _open(path, max_bytes, "Word", Document, PackageNotFoundError)
+    return _open(path, "Word", Document, max_bytes=max_bytes,
+                 max_unpacked_bytes=max_unpacked_bytes, max_markup=max_markup)
 
 
-def open_powerpoint(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES):
-    """The python-pptx ``Presentation`` of the file at ``path``, opened from its bytes.
-    ``path`` may be an open binary file: read from its start and left open."""
+def open_powerpoint(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
+                    max_unpacked_bytes: int = OFFICE_MAX_UNPACKED_BYTES,
+                    max_markup: int = OFFICE_MAX_MARKUP):
+    """The python-pptx ``Presentation`` of the file at ``path``, opened from its bytes after
+    the package checks. ``path`` may be an open binary file: read from its start and left
+    open."""
     from pptx import Presentation
-    from pptx.exc import PackageNotFoundError
-    return _open(path, max_bytes, "PowerPoint", Presentation, PackageNotFoundError)
+    return _open(path, "PowerPoint", Presentation, max_bytes=max_bytes,
+                 max_unpacked_bytes=max_unpacked_bytes, max_markup=max_markup)
 
 
-def _check_unpacked(zf: zipfile.ZipFile, max_unpacked: int) -> None:
+def _too_many_members() -> OfficeFileUnreadable:
+    return OfficeFileUnreadable(f"too large to open here (over {_MAX_MEMBERS:,} parts)",
+                                "too_large")
+
+
+def _extra_bytes(data: bytes) -> int:
+    """The extra fields of the zip's directory in all, from the bytes. First of everything in
+    ``data`` that looks like a directory entry, which is never less; a member or the archive
+    comment can hold such bytes too, so a sum over the cap is taken again from the directory
+    alone, where zipfile finds it: it ends at the end record. If it cannot be followed there,
+    the first sum stands."""
+    total = at = 0
+    while (at := data.find(_DIRECTORY_ENTRY, at)) >= 0:
+        total += int.from_bytes(data[at + 30:at + 32], "little")
+        at += len(_DIRECTORY_ENTRY)
+    if total <= _MAX_EXTRA_BYTES:
+        return total
+    try:
+        # zipfile's own search for the record, so that both mean the same one.
+        end = zipfile._EndRecData(io.BytesIO(data))
+        signature, size, stop = end[0], end[5], end[9]
+    except Exception:
+        return total
+    at, extra = stop - size, 0
+    if signature != b"PK\x05\x06" or at < 0:      # zip64 keeps further records in between
+        return total
+    while at < stop:
+        if data[at:at + 4] != _DIRECTORY_ENTRY or at + 46 > stop:
+            return total
+        name, field, comment = struct.unpack_from("<HHH", data, at + 28)
+        extra += field
+        at += 46 + name + field + comment
+    return extra if at == stop else total
+
+
+def _open_zip(data: bytes, label: str) -> zipfile.ZipFile:
+    """The zip in ``data``, with at most `_MAX_MEMBERS` members, each under a name of its own
+    of at most `_MAX_MEMBER_NAME` characters: the libraries read a part by its name, so of two
+    with one name the last is read twice. zipfile builds an object of every directory entry
+    before it answers how many there are, so the entries' signature is counted first, and their
+    extra fields; the factor leaves room for the packages a document embeds."""
+    if data.count(_DIRECTORY_ENTRY) > 10 * _MAX_MEMBERS:
+        raise _too_many_members()
+    if _extra_bytes(data) > _MAX_EXTRA_BYTES:
+        raise _not_valid(label)
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except MemoryError:
+        raise
+    except Exception as e:
+        raise _not_valid(label) from e
+    names = zf.namelist()
+    if len(names) > _MAX_MEMBERS:
+        raise _too_many_members()
+    if len(set(names)) < len(names) or max(map(len, names), default=0) > _MAX_MEMBER_NAME:
+        raise _not_valid(label)
+    return zf
+
+
+def _check_unpacked(zf: zipfile.ZipFile, max_unpacked: int,
+                    ratio: Optional[int] = _MAX_RATIO) -> None:
     """Refuse a package whose members declare more than ``max_unpacked`` bytes in all, or a
-    member over 1 MiB that declares more than 200 times its compressed size. Format-neutral:
-    any zip-based Office package can be held to it."""
+    member over 1 MiB that declares more than ``ratio`` times its compressed size (None: no
+    such rule). Format-neutral: any zip-based Office package can be held to it. What a member
+    declares is what it holds only after `_check_members`."""
     for info in zf.infolist():
-        if (info.file_size > _RATIO_FREE_BYTES
-                and info.file_size > _MAX_RATIO * max(1, info.compress_size)):
+        if (ratio is not None and info.file_size > _RATIO_FREE_BYTES
+                and info.file_size > ratio * max(1, info.compress_size)):
             raise OfficeFileUnreadable(
-                f"too large to open here (a part unpacks to over {_MAX_RATIO} times its "
+                f"too large to open here (a part unpacks to over {ratio} times its "
                 "size)", "too_large")
     _refuse_unpacked(sum(info.file_size for info in zf.infolist()), max_unpacked)
+
+
+def _member_pieces(zf: zipfile.ZipFile, info: zipfile.ZipInfo, label: str):
+    """A member's bytes in pieces, refused once it holds more than it declares. zipfile cuts
+    a member at its declared size only after it unpacked it, so the read asks for one byte
+    more, and leaves the checksum to the library's own read."""
+    probe = copy.copy(info)
+    probe.file_size += 1
+    del probe.CRC
+    size = 0
+    with zf.open(probe) as fh:
+        while piece := fh.read(_CHUNK):
+            size += len(piece)
+            if size > info.file_size:
+                raise _not_valid(label)
+            yield piece
+
+
+def _too_many_links() -> OfficeFileUnreadable:
+    return OfficeFileUnreadable("too large to open here (too many links between its parts)",
+                                "too_large")
+
+
+def _check_members(zf: zipfile.ZipFile, label: str, max_markup: Optional[int] = None) -> None:
+    """Read every member once, without keeping it: one that holds more than it declares is
+    refused. With ``max_markup`` the members a library may parse as XML are held to it
+    (`_Markup`), and the relationships to `_MAX_LINKS`, `_MAX_LINK_BYTES` and
+    `_MAX_LINK_STEPS`. A damaged or encrypted member is left to the library, which fails on it
+    only if the document uses it.
+
+    Office packs a member in two ways, and only those are read: every member's is looked at
+    before the first byte of any, because zipfile's bzip2 and lzma readers, in Python versions
+    this runs on, unpack a member whole whatever size was asked for."""
+    infos = zf.infolist()
+    if any(info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+           for info in infos):
+        raise _not_valid(label)
+    if max_markup is not None and sum(
+            info.file_size for info in infos
+            if info.filename.lower().endswith(".rels")) > _MAX_LINK_BYTES:
+        raise _too_many_links()
+    kept = _kept_as_bytes(zf, label) if max_markup is not None else (lambda name: True)
+    total = links = 0
+    for info in infos:
+        markup = None if kept(info.filename) else _Markup(label)
+        relationships = info.filename.lower().endswith(".rels")
+        try:
+            for piece in _member_pieces(zf, info, label):
+                if markup is not None:
+                    links -= markup.elements if relationships else 0
+                    total += markup.feed(piece)
+                    links += markup.elements if relationships else 0
+                    if total > max_markup:
+                        raise OfficeFileUnreadable(
+                            f"too large to open here (over {max_markup:,} elements, "
+                            "attributes and texts)", "too_large")
+                    if links > _MAX_LINKS or links * len(infos) > _MAX_LINK_STEPS:
+                        raise _too_many_links()
+        except _DAMAGED:
+            continue
+        if markup is not None:
+            markup.close()
+
+
+class _Markup:
+    """Counts the tags, attributes and texts of one member, fed in pieces, without parsing it,
+    so it costs no memory. A member whose first byte after `_BEFORE_XML` is not "<" is no XML
+    and counts nothing. Every "<" counts one, every "=" two, and every ">" that another byte
+    than "<" follows one more, for the text between two tags. That is at least one for each
+    `_MARKUP_BYTES` lxml builds (an element 133, a text 128, an attribute 236) beside the
+    characters themselves, as long as three things hold, so a member that breaks one is refused: no
+    document type (its entities and defaults build what is not written in the tags, and no
+    Office part has one), an encoding in which those bytes are always written, and no EBCDIC.
+
+    ``elements`` is at least the number of start tags so far: every "<" but those of "</", and
+    in UTF-16 every "<"."""
+
+    def __init__(self, label: str):
+        self._label = label
+        self._xml: Optional[bool] = None
+        # The start of an XML member until its declaration is judged, then None.
+        self._head: Optional[bytes] = b""
+        self._tail = b""
+        self._grows = False
+        self._wide = False
+        self.elements = 0
+
+    def feed(self, piece: bytes) -> int:
+        if self._xml is None:
+            if piece.startswith(_EBCDIC_XML):
+                raise _not_valid(self._label)
+            start = piece.lstrip(_BEFORE_XML)
+            if not start:
+                return 0
+            self._xml = start.startswith(b"<")
+            piece = start
+        if not self._xml:
+            return 0
+        text = piece.replace(b"\x00", b"")
+        if b"<!DOCTYPE" in self._tail + text:
+            raise _not_valid(self._label)
+        # A "<" or ">" that ends the piece before is judged with the byte that follows it.
+        joined = self._tail[-1:] + text
+        self.elements += joined[:-1].count(b"<")
+        # In UTF-16 the byte after a "<" can be half of a letter that begins a name, so with
+        # NULs in the member its end tags are not told apart and count as well.
+        self._wide = self._wide or b"\x00" in piece
+        if not self._wide:
+            self.elements -= joined.count(b"</")
+        texts = joined[:-1].count(b">") - joined.count(b"><")
+        self._tail = (self._tail + text)[-8:]
+        if self._head is not None:
+            self._head += text[:_MAX_DECLARATION]
+            if len(self._head) >= _MAX_DECLARATION:
+                self.close()
+        grown = 2 * len(text) // _MARKUP_BYTES if self._grows else 0
+        return text.count(b"<") + 2 * text.count(b"=") + texts + grown
+
+    def close(self) -> None:
+        """Judge the XML declaration, once enough of the member or all of it was read."""
+        head, self._head = self._head, None
+        if not head or not re.match(rb"<\?xml[ \t\r\n]", head):
+            return
+        declaration = _DECLARATION.match(head[:_MAX_DECLARATION])
+        if declaration is None:
+            raise _not_valid(self._label)
+        named = _DECLARED_ENCODING.findall(declaration[1])
+        if (len(named) != declaration[1].count(b"encoding")
+                or not all(_COUNTABLE_ENCODING.fullmatch(name) for name in named)):
+            raise _not_valid(self._label)
+        self._grows = not all(_UTF8_SIZED.fullmatch(name) for name in named)
+
+
+def _kept_as_bytes(zf: zipfile.ZipFile, label: str):
+    """Whether the libraries keep a member as bytes whatever is in it, as a function of its
+    name: every content type the package gives that name, by its own entry and by its
+    extension, is one of `_KEPT_AS_BYTES`. The libraries pick the parser by exactly that
+    type. Relationships and the content types themselves are parsed by name, so never those.
+    In doubt (no content types, not plain ASCII, damaged) no member is."""
+    types: dict = {}
+
+    def element(_name, attributes):
+        kind = attributes.get("ContentType", "") in _KEPT_AS_BYTES
+        for key in (attributes.get("PartName"), attributes.get("Extension")):
+            if key is not None:
+                types[key.lower()] = types.get(key.lower(), True) and kind
+
+    def refuse(*_args):
+        raise ValueError("a document type")
+
+    try:
+        info = zf.getinfo(_CONTENT_TYPES)
+        if info.file_size > _MAX_CONTENT_TYPES:
+            raise _not_valid(label)
+        data = b"".join(_member_pieces(zf, info, label))
+        if not data.isascii() or zlib.crc32(data) != info.CRC:
+            return lambda name: False
+        parser = expat.ParserCreate()
+        parser.StartElementHandler = element
+        parser.StartDoctypeDeclHandler = refuse
+        parser.Parse(data, True)
+    except OfficeFileUnreadable:
+        raise
+    except (KeyError, ValueError, expat.ExpatError, *_DAMAGED):
+        return lambda name: False
+
+    def kept(name: str) -> bool:
+        import posixpath
+        part = f"/{name}".lower()
+        if part.endswith(".rels") or name == _CONTENT_TYPES:
+            return False
+        given = [types[key] for key in (part, posixpath.splitext(part)[1][1:]) if key in types]
+        return bool(given) and all(given)
+
+    return kept
 
 
 def _refuse_unpacked(total: int, max_unpacked: int) -> None:
@@ -997,35 +1380,45 @@ def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) 
     return total
 
 
-def _refuse_ole2(data: bytes) -> None:
-    """Name an OLE2 container: a password-protected workbook or an Excel 97-2003 file. A
-    byte compare and one search, no allocation; both sides of the worker run it."""
-    if data[:len(_OLE2_SIGNATURE)] == _OLE2_SIGNATURE:
-        if _ENCRYPTED_STREAM in data:
-            raise OfficeFileUnreadable(
-                "a password-protected workbook, which cannot be opened here; save a copy "
-                "without a password", "encrypted")
+# What an OLE2 container is told by, for the kinds that had such a format: the kind it is
+# called, the old format, the stream that proves it (None: any other container is one), the
+# suffix to save it as, and the refusal's reason.
+_OLE2_KINDS = {
+    "Excel": ("workbook", "an Excel 97-2003 file (.xls)", None, ".xlsx", "xls"),
+    "Word": ("Word file", "a Word 97-2003 file (.doc)", "WordDocument", ".docx", "invalid"),
+    "PowerPoint": ("PowerPoint file", "a PowerPoint 97-2003 file (.ppt)",
+                   "PowerPoint Document", ".pptx", "invalid"),
+}
+
+
+def _refuse_ole2(data: bytes, label: str = "Excel") -> None:
+    """Name an OLE2 container and what helps: a password-protected file of the kind ``label``,
+    or one of the format before 2007. A byte compare and two searches, no allocation; both
+    sides of the worker run it."""
+    if data[:len(_OLE2_SIGNATURE)] != _OLE2_SIGNATURE or label not in _OLE2_KINDS:
+        return
+    kind, old_format, stream, suffix, reason = _OLE2_KINDS[label]
+    if _ENCRYPTED_STREAM in data:
         raise OfficeFileUnreadable(
-            "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx",
-            "xls")
+            f"a password-protected {kind}, which cannot be opened here; save a copy "
+            "without a password", "encrypted")
+    if stream is None or stream.encode("utf-16-le") in data:
+        raise OfficeFileUnreadable(
+            f"{old_format}, which cannot be opened here; save it as {suffix}", reason)
 
 
 def _checked_package(data: bytes, mode: str, max_unpacked_bytes: int,
                      max_cells: int) -> frozenset:
-    """The member names of the package in ``data``, after the pre-filter: the zip, the
-    unpacked size and ratio, and the inspection. Raises OfficeFileUnreadable for anything
+    """The member names of the package in ``data``, after the pre-filter: the zip and its
+    number of members, the unpacked size and ratio, each member's size against what it
+    declares, and the inspection. Raises OfficeFileUnreadable for anything
     over a cap or not a workbook, before openpyxl loads any of it. With the worker on, this
     runs in the worker (vaf/core/workbook_pool.py), never in the VAF process."""
     _refuse_ole2(data)
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except MemoryError:
-        raise
-    except Exception as e:
-        raise OfficeFileUnreadable("not a valid Excel file") from e
-    with zf:
+    with _open_zip(data, "Excel") as zf:
         _check_unpacked(zf, max_unpacked_bytes)
         try:
+            _check_members(zf, "Excel")
             _inspect(zf, mode, max_cells, max_unpacked_bytes)
         except _Refused as e:
             raise OfficeFileUnreadable(str(e), e.reason) from None

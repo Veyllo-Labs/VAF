@@ -11,6 +11,21 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Fixed
+
+- Attaching a second file to a chat no longer breaks the first one: afterwards the agent could not
+  read a Word or PowerPoint file attached before it, or a report it had opened there itself.
+
+### Security
+
+- Word, PowerPoint and OpenDocument files now have limits on what is inside them, as Excel
+  workbooks already had: at most 256 MB unpacked and 10,000 parts, and for Word and PowerPoint at
+  most 4,000,000 elements, attributes and texts and 100,000 links. Excel workbooks have the limit
+  of 10,000 parts too. A file over a limit is refused with a message that says which; ordinary
+  large documents open as before. A password-protected Word or PowerPoint file and one in the
+  format before 2007 now say so, and what helps. An Office file attached to a chat that cannot be
+  opened shows the reason instead of a preview.
+
 ## [0.1.0a40] - 2026-12-30
 
 ### Added

@@ -10,8 +10,10 @@ from fastapi import HTTPException, Query
 from starlette.requests import Request
 import asyncio
 import errno
+import hashlib
 import threading
 import inspect
+import io
 import html
 import os
 import time
@@ -5096,6 +5098,40 @@ def _pptx_to_html(target) -> str:
     return "".join(parts) if parts else "<p></p>"
 
 
+# What a preview is converted from, by suffix, and the name a refusal gives it.
+_PREVIEW_KINDS = {".docx": "Word", ".pptx": "PowerPoint", ".xlsx": "Excel",
+                  ".odt": "OpenDocument", ".ods": "OpenDocument", ".odp": "OpenDocument"}
+
+
+def _preview_refusal(path, suffix: str) -> str:
+    """Why an uploaded Office file is not converted for its preview, "" when it is: the
+    package checks the readers run (`checked_office_bytes`), before a converter unpacks the
+    file. A workbook is held to the workbook reader's own unpacked size. A file that cannot be
+    read here is not converted either. Blocking."""
+    from vaf import OfficeFileUnreadable
+    from vaf.core.office_package import (OFFICE_MAX_MARKUP, OFFICE_MAX_UNPACKED_BYTES,
+                                         XLSX_MAX_UNPACKED_BYTES, checked_office_bytes)
+    try:
+        checked_office_bytes(
+            path, _PREVIEW_KINDS[suffix],
+            max_unpacked_bytes=(XLSX_MAX_UNPACKED_BYTES if suffix == ".xlsx"
+                                else OFFICE_MAX_UNPACKED_BYTES),
+            max_markup=OFFICE_MAX_MARKUP if suffix in (".docx", ".pptx") else None)
+    except OfficeFileUnreadable as e:
+        return str(e)
+    except OSError as e:
+        return describe_error(e)
+    return ""
+
+
+def _preview_html(body: str) -> str:
+    """The page the viewer shows of an Office attachment that has no PDF."""
+    return ("<!DOCTYPE html><html><head><meta charset=\"utf-8\"/>"
+            "<style>body{font-family:system-ui,sans-serif;padding:1.5rem;max-width:80ch;}"
+            "table{border-collapse:collapse;}td,th{border:1px solid #ccc;padding:6px;}</style>"
+            "</head><body>" + body + "</body></html>")
+
+
 def _reader_unavailable() -> tuple:
     """The two failures that say nothing about a file: a busy workbook queue and a worker
     that cannot start (or answered out of protocol). Imported on use: both modules load
@@ -5152,8 +5188,9 @@ def _office_loss_report(target) -> list:
         elif suf == ".docx":
             import zipfile
             from vaf.core.docx_import import import_docx_to_native_model
+            from vaf.core.office_package import checked_office_bytes
             reasons.extend(w.kind for w in import_docx_to_native_model(target).warnings)
-            with zipfile.ZipFile(target) as z:
+            with zipfile.ZipFile(checked_office_bytes(target, "Word")) as z:
                 names = set(z.namelist())
                 if "word/comments.xml" in names:
                     reasons.append("comments")
@@ -8313,10 +8350,16 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             try:
                                 has_data = any(doc.get("data") for doc in sidebar_docs_payload)
                                 if has_data:
+                                    try:
+                                        _chat = session_mgr.load(session_id, restore_state=False,
+                                                                 repoint=False)
+                                    except FileNotFoundError:
+                                        _chat = None
                                     contents = await process_files_to_sidebar_list(
                                         sidebar_docs_payload, session_id=session_id,
                                         user_scope_id=user_scope_id,
-                                        notify=_recording_notify(websocket.send_json, session_id))
+                                        notify=_recording_notify(websocket.send_json, session_id),
+                                        stored=_stored_sidebar_documents(_chat))
                                     manager.record_live(session_id, {"type": "sidebar_documents_set"})
                                     if contents:
                                         _slim = [{k: v for k, v in doc.items() if k != "data"} for doc in contents]
@@ -8670,7 +8713,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             log_attachment("PROCESS_START", session=session_id, doc_count=len(documents))
                             contents = await process_files_to_sidebar_list(
                                 documents, session_id=session_id, user_scope_id=user_scope_id,
-                                notify=_recording_notify(websocket.send_json, session_id))
+                                notify=_recording_notify(websocket.send_json, session_id),
+                                stored=_stored_sidebar_documents(_first))
                             # The preview is done either way: its place is no longer news.
                             manager.record_live(session_id, {"type": "sidebar_documents_set"})
                             log_attachment("PROCESS_DONE", session=session_id, results=len(contents),
@@ -8693,7 +8737,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             loaded, _reason = _sidebar_documents_chat(
                                 websocket, session_id, user_scope_id, had_file=_had_file)
                             if loaded is None:
-                                _discard_sidebar_uploads(contents, session_id, user_scope_id)
+                                # Not the files of entries the chat already had: those are
+                                # not this attempt's.
+                                _kept = {d.get("path") for d in _stored_sidebar_documents(_first)}
+                                _discard_sidebar_uploads(
+                                    [c for c in contents if c.get("path") not in _kept],
+                                    session_id, user_scope_id)
                                 await websocket.send_json(_refusal(_reason))
                                 continue
                             if not getattr(loaded, "runtime_state", None):
@@ -12171,12 +12220,33 @@ def _discard_sidebar_uploads(contents, session_id, user_scope_id) -> int:
     return removed
 
 
+def _stored_sidebar_documents(chat) -> list:
+    """The attachments a chat has saved, or none."""
+    return list((getattr(chat, "runtime_state", None) or {}).get("sidebar_documents") or [])
+
+
+def _is_pdf_named_office(data: bytes, suffix: str) -> bool:
+    """Whether a file with an Office name is a PDF and nothing else. A zip reader finds a zip
+    behind any leading bytes, so one that is both goes through the package checks."""
+    import zipfile
+    return (suffix.lower() in _PREVIEW_KINDS and data.startswith(b"%PDF-")
+            and not zipfile.is_zipfile(io.BytesIO(data)))
+
+
 async def process_files_to_sidebar_list(files: list, session_id: str = None,
-                                        *, user_scope_id, notify=None) -> list:
+                                        *, user_scope_id, notify=None, stored=()) -> list:
     """
     Process uploaded files and return a list of {name, content, data?, mimeType?, path?} for sidebar_documents.
     Uses same Librarian extraction as process_uploaded_files.
     Passes through data (base64) and mimeType for PDF display.
+
+    A client sends the whole list again when it changes, each document as it was answered. An
+    Office file shown as the PDF made of it so comes back as that PDF under its Office name.
+    `stored` is the chat's own list as saved, handed over by a caller that opened the chat for
+    this account: an entry of the same name whose `previewSha256` is the digest of these bytes
+    is answered with its stored text and path, nothing read, converted or saved again. The
+    digest, not the name, decides, so of two files of one name neither gets the other's text.
+    A PDF under an Office name that matches no entry is taken for the PDF it is.
 
     An Office document's preview waits in the `gotenberg` queue under `user_scope_id`, and
     every document is read under it too. It is required and keyword-only: None is the local
@@ -12214,6 +12284,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
             attach_dir = None
 
     results = []
+    renderings = [doc for doc in stored if isinstance(doc, dict) and doc.get("previewSha256")]
     for file_obj in files:
         try:
             filename = file_obj.get("name", "unknown")
@@ -12264,6 +12335,16 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     "path": "Blocked by the security scanner (not saved)",
                 })
                 continue
+
+            if _is_pdf_named_office(decoded_data, file_ext):
+                digest = hashlib.sha256(decoded_data).hexdigest()
+                own = next((doc for doc in renderings if doc.get("name") == filename
+                            and doc["previewSha256"] == digest), None)
+                if own is not None:
+                    renderings.remove(own)
+                    results.append({**own, "data": base64_part, "mimeType": "application/pdf"})
+                    continue
+                file_ext, mime_type = ".pdf", "application/pdf"
 
             with tempfile.NamedTemporaryFile(prefix="vaf_", suffix=file_ext, delete=False) as temp_file:
                 temp_file.write(decoded_data)
@@ -12333,7 +12414,20 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                 # Gotenberg slot and seconds per upload for a picture nobody would see.
                 # Without a path the preview chain below stays its only view.
                 viewer_workbook = suf in (".xlsx", ".xlsm") and persisted_path is not None
-                if suf in (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp") and not viewer_workbook:
+                converted = suf in _PREVIEW_KINDS and not viewer_workbook
+                refusal = (await asyncio.to_thread(_preview_refusal, temp_path, suf)
+                           if converted else "")
+                if refusal:
+                    # Nothing here unpacks it, and the answer brings no `data` to draw.
+                    entry.pop("data", None)
+                    entry.pop("mimeType", None)
+                    entry["htmlContent"] = _preview_html(
+                        f"<p>{_escape_html(filename)}: {_escape_html(refusal)}</p>")
+                    if _PREVIEW_KINDS[suf] == "OpenDocument":
+                        # No reader of its own: the text above is the package read as text.
+                        entry["content"] = (f"[ERROR] {filename}: {refusal}"
+                                            + _advisory_note(_verdict))
+                elif converted:
                     # Prefer Gotenberg (LibreOffice in Docker): full design fidelity, DOCX/XLSX/PPTX → PDF.
                     # It waits its turn in the preview queue; the event fields are built
                     # here, per file, and handed over as arguments.
@@ -12376,30 +12470,28 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     if pdf_bytes:
                         entry["data"] = base64.b64encode(pdf_bytes).decode("ascii")
                         entry["mimeType"] = "application/pdf"
+                        entry["previewSha256"] = hashlib.sha256(pdf_bytes).hexdigest()
                     else:
                         try:
                             if suf == ".docx":
-                                html_body = _docx_to_html(temp_path)
+                                html_body = await asyncio.to_thread(_docx_to_html, temp_path)
                             elif suf == ".xlsx":
                                 # Off the event loop: the load waits its turn in the
                                 # workbook queue and is read by a worker.
                                 html_body = await asyncio.to_thread(functools.partial(
                                     _xlsx_to_html, temp_path, queue_key=user_scope_id))
                             elif suf == ".pptx":
-                                html_body = _pptx_to_html(temp_path)
+                                html_body = await asyncio.to_thread(_pptx_to_html, temp_path)
                             elif preview_busy:
                                 # No HTML converter of its own: the viewer shows the
                                 # extracted text. "Not reachable" would not be true here.
                                 html_body = None
                             else:
-                                html_body = "<p>[ODT/ODS/ODP: Gotenberg nicht erreichbar. Bitte starten Sie den Docker-Stack.]</p>"
+                                html_body = ("<p>No preview: the document converter gave none. "
+                                             "Open Update and Repair, or run vaf repair, then attach "
+                                             "the file again.</p>")
                             if html_body is not None:
-                                entry["htmlContent"] = (
-                                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/>"
-                                    "<style>body{font-family:system-ui,sans-serif;padding:1.5rem;max-width:80ch;}"
-                                    "table{border-collapse:collapse;}td,th{border:1px solid #ccc;padding:6px;}</style>"
-                                    "</head><body>" + html_body + "</body></html>"
-                                )
+                                entry["htmlContent"] = _preview_html(html_body)
                         except Exception as e:
                             log("WebServer", f"Office to HTML failed for {filename}: {e}")
                 results.append(entry)

@@ -290,7 +290,8 @@ frees (a 10.7 MB file: +283 MB, refused in 1.7 s), rows held in the content type
 the caps and the CPU of long-namespace attributes are bounded the same way; no depth bound
 was added to the pre-filter. Two time costs named before are bounded by the timeout now:
 `zipfile` listing 300,000 empty entries in 25 MB took 1.3 s and +169 MB, and 20,000
-drawing relationships by 100,000 members took 88.6 s in a 9.2 MB file at a flat 210 MB.
+drawing relationships by 100,000 members took 88.6 s in a 9.2 MB file at a flat 210 MB. Both
+packages are over the cap of 10,000 parts as well.
 
 **Named boundaries.**
 - One pool per process: the server, a `vaf run` session and every sub-agent each admit up
@@ -345,11 +346,17 @@ with words of their own; it is not the guarantee, the worker's limits are:
    (it holds an `EncryptedPackage` stream), "a password-protected workbook, which cannot be
    opened here; save a copy without a password", otherwise an Excel 97-2003 file, "an
    Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx".
-3. The bytes must be a zip; otherwise "not a valid Excel file".
+3. The bytes must be a zip; otherwise "not a valid Excel file". It may have at most 10,000
+   parts ("over 10,000 parts"; real workbooks have under 1,000). The directory entries are
+   counted in the bytes first, since zipfile builds an object of each before it answers.
+   Each part has a name of its own of at most 255 characters ("not a valid Excel file"
+   otherwise).
 4. The sizes the zip members declare must add up to at most `XLSX_MAX_UNPACKED_BYTES`
    (128 MB), and a member over 1 MiB may declare at most 200 times its compressed size.
-   zipfile stops a member's output at its declared size, so the declared sizes bound the
-   raw bytes the load can unpack. Text is held to the same 128 MB at its decoded width
+   `_check_members` reads every member once, in pieces that are not kept, and holds it to
+   the size it declares and to the two ways Office packs a part, stored or deflated ("not a
+   valid Excel file" otherwise), so the declared sizes bound the raw bytes the load can
+   unpack. Text is held to the same 128 MB at its decoded width
    (step 5). Real workbooks measured far below the ratio: a grid
    written by openpyxl 7:1, one uniform column of 300,000 numbers 11:1, a uniform text
    column 15:1, LibreOffice's files up to 28:1; the 401 KB file with one 400 MB string is
@@ -2279,8 +2286,8 @@ reads: the CLI reads a workbook only through the agent's `read_file`, which pass
 
 - **Bytes only.** openpyxl is handed an `io.BytesIO` in every mode, never a path or an open
   file, so no error it raises can carry a folder.
-- **The caps run before openpyxl parses anything:** the file size, the declared unpacked
-  size, and the inspection's counts of cells, shared strings, values and other elements,
+- **The caps run before openpyxl parses anything:** the file size, the number of parts, the
+  unpacked size, each part held to what it declares, and the inspection's counts of cells, shared strings, values and other elements,
   over every member and every tag, each part as often as openpyxl's load opens it, in
   every mode. No member is skipped by its name, a relationship's type or its root element,
   and no tag moves to a cheaper budget by its name: a child openpyxl builds whatever its
@@ -2351,12 +2358,6 @@ extra the calls raise an `ImportError` naming `vaf[docs]` before touching the fi
   ten numeric columns at the lowest priority on four cores; no real export of that size
   was at hand. With formulas the values cap refuses a streamed sheet sooner: a formula
   cell holds an `f` and a `v`, so about 1,000,000 of them.
-- The Word and PowerPoint openers (`open_word`, `open_powerpoint`) do not run the unpacked
-  size check yet; python-docx and python-pptx load parts eagerly, which needs its own
-  measurement.
-- `_package_bytes` opens whatever path it is handed: a FIFO blocks the open, and
-  `/dev/zero` reads 100 MB before it is refused. Callers contain the path first.
-- The other zip readers (EPUB, OpenDocument) have none of these caps.
 - Editing (`edit_workbook`): deleting rows, inserting or deleting columns, moving chart and
   picture anchors with inserted rows, pivot table sources, moving a 3D reference on an
   insert (it is named in the warnings), writing `LET` and `LAMBDA`, page breaks moving with

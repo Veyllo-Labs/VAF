@@ -1391,13 +1391,15 @@ def test_a_part_named_by_many_relationships_costs_no_more_than_the_package(tmp_p
         open_workbook(_write(tmp_path, _drawing_named_by(400, 40_000)), mode="read")
 
 
-def test_many_empty_members_cost_little(tmp_path):
+def test_many_empty_members_cost_little(tmp_path, monkeypatch):
     """Each member is inspected once with no scan over the others: 30,000 empty
     relationship parts took 6.5 s while each was looked up in a list of all members, 0.6 s
     now. Pinned by growth, not wall time: 30,000 members cost at most 8 times 7,500
     (measured 4.1x; looked up in the list of all members 15.7x,
-    2.1 s against 33.5 s). MUTATION: look each member up in the list of all
-    members again - red."""
+    2.1 s against 33.5 s). The cap on a package's parts is lifted for it: this is about the
+    inspection's own growth. MUTATION: look each member up in the list of all members
+    again - red."""
+    monkeypatch.setattr(office_package, "_MAX_MEMBERS", 100_000)
     def package(count: int) -> bytes:
         return rewrite(_small(), add={f"xl/e{k}/_rels/p.xml.rels": b"" for k in range(count)})
     short_data, long_data = package(7_500), package(30_000)

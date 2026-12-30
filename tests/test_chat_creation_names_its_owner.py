@@ -287,6 +287,29 @@ def test_a_first_message_with_side_context_creates_the_accounts_chat(web, monkey
     _assert_owned_by(web.store, FRESH, ALICE)
 
 
+def test_a_document_in_a_message_is_looked_up_in_the_chats_own_list(web, monkeypatch):
+    """MUTATION: hand over no stored list in the chat branch - red."""
+    import vaf.harness.web_server as server
+    seen = []
+
+    async def _contents(docs, *, stored=(), **kwargs):
+        seen.append(stored)
+        return []
+    monkeypatch.setattr(server, "process_files_to_sidebar_list", _contents)
+    own = {"name": "a.docx", "content": "its text", "path": "/x/a.docx", "previewSha256": "0" * 64}
+    chat = web.store.load_or_new(FRESH, user_scope_id=ALICE, name="Chat")
+    chat.runtime_state["sidebar_documents"] = [own]
+    web.store.save(chat)
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        ws.send_text(json.dumps({"type": "chat", "content": "read it", "sessionId": FRESH,
+                                 "sidebarDocuments": [{"name": "a.docx", "data": "aGk="}]}))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not web.tq.is_busy_for_session(FRESH):
+            time.sleep(0.02)
+    assert seen == [[own]]
+
+
 # ── T3: the tools ─────────────────────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -468,10 +491,13 @@ def panel(web, monkeypatch, tmp_path):
 
     converted, during, indexed = [], {}, []
 
-    async def _contents(docs, *, session_id=None, user_scope_id, notify=None):
+    async def _contents(docs, *, session_id=None, user_scope_id, notify=None, stored=()):
         converted.append(session_id)
         out = []
         for doc in docs:
+            if doc["name"] in [d["name"] for d in stored]:
+                out += [d for d in stored if d["name"] == doc["name"]]
+                continue
             path = _folder(session_id, user_scope_id) / f"1_ab12cd34_{doc['name']}"
             path.write_bytes(b"hi")
             out.append({"name": doc["name"], "content": "notes as text", "data": "aGk=",
@@ -497,6 +523,25 @@ def _attach(ws, sid, name="notes.txt", timeout=10.0):
     in order, so whatever the first command answers (also a second frame after a refusal)
     arrives before it."""
     return _ask(ws, sid, [{"name": name, "data": "aGk=", "mimeType": "text/plain"}], timeout)
+
+
+def test_a_refused_list_takes_no_file_the_chat_already_had(panel):
+    """A document sent again is answered with its stored path. When the list is then not
+    stored, only this attempt's own upload is removed. MUTATION: remove the file of every
+    answer - red."""
+    _stored_chat(panel.store, FRESH, ALICE)
+
+    def _break():
+        _file(panel.store, FRESH).write_bytes(b"")
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        _attach(ws, FRESH, "first.txt")
+        assert _uploads(panel, FRESH, ALICE) == ["1_ab12cd34_first.txt"]
+        panel.during[FRESH] = _break
+        frames = _ask(ws, FRESH, [{"name": name, "data": "aGk=", "mimeType": "text/plain"}
+                                  for name in ("first.txt", "second.txt")])
+    _assert_refused(frames, FRESH, "unreadable")
+    assert _uploads(panel, FRESH, ALICE) == ["1_ab12cd34_first.txt"]
 
 
 def _clear(ws, sid, timeout=10.0):

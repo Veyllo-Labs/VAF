@@ -932,13 +932,14 @@ def test_the_office_opener_hands_the_libraries_bytes_never_a_path(tmp_path, monk
 
     target = tmp_path / "home-ab12cd34" / "x.docx"
     target.parent.mkdir()
-    target.write_bytes(b"anything")
+    data = _office_package(tmp_path, "docx")
+    target.write_bytes(data)
     handed = []
     monkeypatch.setattr(docx, "Document", lambda arg: handed.append(arg) or "doc")
     monkeypatch.setattr(pptx, "Presentation", lambda arg: handed.append(arg) or "deck")
     assert open_word(target) == "doc" and open_powerpoint(target) == "deck"
     assert [type(arg) for arg in handed] == [io.BytesIO, io.BytesIO]
-    assert all(arg.getvalue() == b"anything" for arg in handed)
+    assert all(arg.getvalue() == data for arg in handed)
 
 
 def test_the_office_opener_reads_a_bounded_size(tmp_path):

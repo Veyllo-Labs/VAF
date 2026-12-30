@@ -1843,10 +1843,10 @@ To work with the openpyxl workbook itself, open it with `vaf.open_workbook`:
 
 Both read the file's bytes once and check every member of the package before openpyxl
 parses any of it, whatever its name or the relationships naming it say: at most 100 MB of
-file (`max_bytes`), at most 128 MB unpacked (`max_unpacked_bytes`) with no part over
-1 MiB unpacking to more than 200 times its compressed size, for `read` and `edit` at
-most 500,000 cells, rows (each counting twice) and merged or linked range cells
-(`max_cells`), and in every mode at most 1,000,000 shared strings, 1,500,000 values,
+file (`max_bytes`), at most 10,000 parts, at most 128 MB unpacked (`max_unpacked_bytes`) with
+no part holding more than it declares and none over 1 MiB unpacking to more than 200 times
+its compressed size, for `read` and `edit` at most 500,000 cells, rows (each counting twice)
+and merged or linked range cells (`max_cells`), and in every mode at most 1,000,000 shared strings, 1,500,000 values,
 formulas and texts (the runs and formats of rich text among them, which openpyxl flattens
 to plain text), 100,000 other entries (styles, names, rules, comments) and 1,000,000
 attributes. Every token counts, at any depth (tags, attributes, namespace declarations, XML
@@ -5115,7 +5115,16 @@ Stable public surface (safe to build on):
   with the full path of a file that is not a valid document of their type), so a route that
   hands a caller's file to such a library opens it from its bytes (`io.BytesIO`, never an
   open file, whose repr carries the name) and answers those errors with words of its own.
-  For a spreadsheet `vaf.open_workbook` does both for you: it opens from the bytes and
+  Check first what the package unpacks to, since these libraries hold its parts in memory:
+  refuse a package with a member that is neither stored nor deflated
+  (`zipfile.ZipInfo.compress_type`) before you read any, add up `zipfile.ZipInfo.file_size`,
+  then hold every member to it. `zipfile` cuts what it returns at the declared size, so read
+  each member in pieces through a copy of its `ZipInfo` with `file_size + 1` and without `CRC`,
+  and refuse the package when more than the declared size comes out. The libraries also build
+  something for every part, name, relationship and tag, so put a limit of your own on the
+  number of members, the length of a name, the entries of the `.rels` members and the tags,
+  attributes and texts of the XML, and refuse a name that occurs twice and a document type.
+  For a spreadsheet `vaf.open_workbook` does all of this for you: it checks the package and
   answers with `vaf.OfficeFileUnreadable`, whose text names no path.
   Wrapping the caught error in an exception of your own (`raise MyError(e)`) carries its
   text past this rule as well.

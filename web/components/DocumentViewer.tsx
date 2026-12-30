@@ -162,11 +162,11 @@ function isPdfWithData(doc: DocumentViewerDocument): boolean {
     return name.endsWith('.pdf') || mime === 'application/pdf';
 }
 
-/** Check if document has pre-rendered HTML (docx/xlsx/pptx from backend). */
+/** Check if an Office document came with HTML from the backend: a preview, or why it has none. */
 function isOfficeWithHtml(doc: DocumentViewerDocument): boolean {
     if (!doc.htmlContent) return false;
     const name = (doc.name || '').toLowerCase();
-    return name.endsWith('.docx') || name.endsWith('.xlsx') || name.endsWith('.pptx');
+    return ['.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp'].some(suffix => name.endsWith(suffix));
 }
 
 /**

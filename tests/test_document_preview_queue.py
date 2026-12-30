@@ -13,11 +13,13 @@ real `requests.post` untouched (other tests' heartbeat threads post too).
 import asyncio
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import re
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -219,6 +221,14 @@ def test_busy_keeps_the_upload_and_skips_the_host_converter(upload, monkeypatch)
                      "sessionId": SID, "reason": "timeout"}], upload["events"]
 
 
+def _odt_bytes():
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/vnd.oasis.opendocument.text", zipfile.ZIP_STORED)
+        zf.writestr("content.xml", "<office:document-content xmlns:office='urn:o'/>")
+    return buf.getvalue()
+
+
 def test_busy_odt_shows_its_text(upload, monkeypatch):
     """An ODT has no HTML converter of its own: on busy it carries no htmlContent, so
     the viewer shows its extracted text, and never the "not reachable" literal, which
@@ -228,7 +238,7 @@ def test_busy_odt_shows_its_text(upload, monkeypatch):
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
     _Converter(monkeypatch)
     with _held():
-        out = upload["run"]("notes.odt", b"PK\x03\x04 not really an odt",
+        out = upload["run"]("notes.odt", _odt_bytes(),
                             "application/vnd.oasis.opendocument.text")
     entry = out[0]
     assert "htmlContent" not in entry, entry.get("htmlContent")
@@ -646,3 +656,260 @@ def test_the_upload_helpers_take_the_scope_as_a_required_keyword():
         param = inspect.signature(helper).parameters["user_scope_id"]
         assert param.kind is inspect.Parameter.KEYWORD_ONLY, helper.__name__
         assert param.default is inspect.Parameter.empty, helper.__name__
+
+
+# ── a file the readers refuse is not converted ────────────────────────────────
+
+def _docx_of(document_type: bool) -> bytes:
+    data = _docx_bytes()
+    if not document_type:
+        return data
+    out = io.BytesIO(data)
+    with zipfile.ZipFile(out, "a") as zf:
+        zf.writestr("extra.xml", "<!DOCTYPE a><a/>")
+    return out.getvalue()
+
+
+def _many_parts(data: bytes) -> bytes:
+    out = io.BytesIO(data)
+    with zipfile.ZipFile(out, "a") as zf:
+        for k in range(10_001):
+            zf.writestr(f"e{k}", b"")
+    return out.getvalue()
+
+
+def _pptx_bytes():
+    pptx = pytest.importorskip("pptx")
+    buf = io.BytesIO()
+    pptx.Presentation().save(buf)
+    return buf.getvalue()
+
+
+def _xlsx_bytes():
+    openpyxl = pytest.importorskip("openpyxl")
+    buf = io.BytesIO()
+    openpyxl.Workbook().save(buf)
+    return buf.getvalue()
+
+
+_PARTS = "too large to open here (over 10,000 parts)"
+
+
+@pytest.mark.parametrize("name, make, refusal", [
+    ("a<b>.docx", lambda: _many_parts(_docx_bytes()), _PARTS),
+    ("letter.docx", lambda: _docx_of(document_type=True), "not a valid Word file"),
+    ("deck.pptx", lambda: _many_parts(_pptx_bytes()), _PARTS),
+    ("notes.odt", lambda: _many_parts(_odt_bytes()), _PARTS),
+    ("table.ods", lambda: _many_parts(_odt_bytes()), _PARTS),
+    ("talk.odp", lambda: b"no package", "not a valid OpenDocument file"),
+    ("book.xlsx", lambda: _many_parts(_xlsx_bytes()), _PARTS),
+], ids=["docx", "docx_invalid", "pptx", "odt", "ods", "odp", "xlsx_without_a_path"])
+def test_a_refused_file_reaches_no_converter(upload, monkeypatch, name, make, refusal):
+    """Neither Gotenberg nor the host LibreOffice unpacks a file the package checks refuse; its
+    entry shows why and carries no `data`, from which the viewer would convert a .docx itself.
+    An OpenDocument file has no reader of its own, so its text for the model is the refusal
+    too. MUTATIONS: check after the Gotenberg call (red); keep `data` (red); keep the text of
+    an .odt (red)."""
+    if name.endswith(".xlsx"):       # with a saved path the grid shows it, without a preview
+        def no_folder(*a, **k):
+            raise OSError("no folder")
+        monkeypatch.setattr("vaf.core.session.get_session_attachments_dir", no_folder)
+    converter = _Converter(monkeypatch, delay=0)
+    (entry,) = upload["run"](name, make(), "application/octet-stream")
+    assert converter.calls == 0 and upload["host"] == []
+    assert "data" not in entry and "mimeType" not in entry
+    assert refusal in entry["htmlContent"] and "<b>" not in entry["htmlContent"]
+    if name.endswith((".odt", ".ods", ".odp")):
+        assert entry["content"] == f"[ERROR] {name}: {refusal}"
+    else:
+        assert entry["content"].startswith("extracted text of the document")
+
+
+# ── the list sent again ────────────────────────────────────────────────────────
+
+class _Renderings:
+    """A converter that makes another PDF at every call, and a reader that says what it read."""
+
+    def __init__(self, monkeypatch):
+        from vaf.harness import web_server as ws
+        self.converted, self.read = [], []
+
+        def convert(path, name, **_kwargs):
+            self.converted.append(name)
+            return b"%PDF-1.4 rendering " + str(len(self.converted)).encode()
+
+        def read(tool, path, *_args, **_kwargs):
+            data = Path(path).read_bytes()
+            self.read.append(Path(path).suffix)
+            return f"text of {data.decode()}" if data.startswith(b"%PDF") else (
+                f"text {len(self.read)}")
+        monkeypatch.setattr(ws, "_office_to_pdf_via_gotenberg", convert)
+        monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file", read)
+
+
+def _again(entries, stored):
+    """The list as the page sends it when it changes: each document as it was answered."""
+    from vaf.harness import web_server as ws
+    return asyncio.run(ws.process_files_to_sidebar_list(
+        [{k: entry[k] for k in ("name", "data", "mimeType")} for entry in entries],
+        session_id=SID, user_scope_id=SCOPE,
+        stored=[{k: v for k, v in entry.items() if k != "data"} for entry in stored]))
+
+
+def _files(tmp_path):
+    return sorted(p.name for p in (tmp_path / "attachments").iterdir())
+
+
+def test_a_rendering_sent_again_is_the_document_it_was_made_of(upload, monkeypatch, tmp_path):
+    """Its text and its file stay; nothing is read, converted or saved again. MUTATIONS: take
+    no notice of the stored list - red; save it again - red; forget the digest at the
+    conversion - red."""
+    work = _Renderings(monkeypatch)
+    first = upload["run"]("report.docx", _docx_bytes(), DOCX_MIME)
+    saved = _files(tmp_path)
+    for _ in range(2):
+        again = _again(first, first)
+        assert again == first and again[0]["mimeType"] == "application/pdf"
+        first = again
+    assert work.converted == ["report.docx"] and work.read == [".docx"]
+    assert _files(tmp_path) == saved == [Path(first[0]["path"]).name]
+
+
+def test_of_two_files_of_one_name_each_keeps_its_own_text(upload, monkeypatch, tmp_path):
+    """Also when the first is removed, or the order changes. The same file attached twice can
+    give the same PDF: each answer then takes the next entry. MUTATIONS: match by the name
+    alone - red; use an entry twice - red."""
+    _Renderings(monkeypatch)
+    one, = upload["run"]("report.docx", _docx_bytes(), DOCX_MIME)
+    two, = upload["run"]("report.docx", _docx_bytes(), DOCX_MIME)
+    assert one["content"] != two["content"] and one["path"] != two["path"]
+    assert _again([one, two], [one, two]) == [one, two]
+    assert _again([two], [one, two]) == [two]
+    assert _again([two, one], [one, two]) == [two, one]
+    twin = {**one, "path": two["path"]}
+    assert _again([one, twin], [one, twin]) == [one, twin]
+
+
+def test_a_pdf_that_is_not_the_chats_own_rendering_is_read_as_a_pdf(upload, monkeypatch,
+                                                                   tmp_path):
+    """No entry of the chat, or one of the same name made of another file: never that file's
+    text, and no "not a valid Word file". MUTATIONS: take the entry of the same name - red; or
+    of the same digest - red; leave it under its Office suffix - red."""
+    work = _Renderings(monkeypatch)
+    other, = upload["run"]("report.docx", _docx_bytes(), DOCX_MIME)
+    sent = {"name": "report.docx", "data": base64.b64encode(b"%PDF-1.7 older").decode(),
+            "mimeType": "application/pdf"}
+    digest = hashlib.sha256(b"%PDF-1.7 older").hexdigest()
+    renamed = {**other, "name": "other.docx", "previewSha256": digest}
+    for stored in ([], [other], [renamed]):
+        entry, = _again([sent], stored)
+        assert entry["content"] == "text of %PDF-1.7 older" and entry["data"] == sent["data"]
+        assert entry["mimeType"] == "application/pdf" and "htmlContent" not in entry
+        assert entry["path"] != other["path"] and entry["path"].endswith("_report.pdf")
+    assert work.converted == ["report.docx"]
+
+
+def test_a_package_that_starts_like_a_pdf_is_checked_as_a_package(upload, monkeypatch):
+    """MUTATION: go by the first bytes alone - red."""
+    converter = _Converter(monkeypatch, delay=0)
+    out = io.BytesIO(b"%PDF-1.4\n" + _over_the_parts(_docx_bytes))
+    entry, = upload["run"]("report.docx", out.getvalue(), DOCX_MIME)
+    assert "too large to open here (over 10,000 parts)" in entry["htmlContent"]
+    assert converter.calls == 0 and "data" not in entry
+
+
+def _over_the_parts(make) -> bytes:
+    out = io.BytesIO(make())
+    with zipfile.ZipFile(out, "a") as zf:
+        for k in range(10_001):
+            zf.writestr(f"e{k}", b"")
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("opened_by", ["person", "agent"])
+def test_a_second_attachment_leaves_the_first_as_it_was(monkeypatch, tmp_path, opened_by):
+    """Over the real socket and the chat on disk, for a file the person attached and a report
+    the agent opened. MUTATIONS: hand over no stored list in the handler - red; drop the digest
+    from what is stored - red."""
+    with _bob(monkeypatch, tmp_path) as (ws, server):
+        work = _Renderings(monkeypatch)
+        if opened_by == "person":
+            ws.send_text(_upload_frame())
+        else:
+            report = tmp_path / "report.docx"
+            report.write_bytes(_docx_bytes())
+            asyncio.run(server._open_report_in_viewer(SID, str(report), "report.docx"))
+        first = _until(ws, "sidebar_documents_set")[-1]["contents"][0]
+        ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": SID, "documents": [
+            {k: first[k] for k in ("name", "data", "mimeType")},
+            {"name": "notes.txt", "data": "aGk=", "mimeType": "text/plain"}]}))
+        frames = _until(ws, "sidebar_documents_set")[-1]["contents"]
+        stored = server.session_mgr.load(SID, restore_state=False, repoint=False)
+        stored = stored.runtime_state["sidebar_documents"]
+    assert frames[0] == first and frames[1]["name"] == "notes.txt"
+    assert stored[0] == {k: v for k, v in first.items() if k != "data"}
+    assert work.converted == ["report.docx"]
+
+
+def test_the_viewer_shows_the_reason_for_every_kind_of_preview():
+    """`htmlContent` is a preview or why there is none. MUTATION: drop one suffix in the
+    viewer - red."""
+    from vaf.harness import web_server as ws
+    source = (PAGE.parents[1] / "components" / "DocumentViewer.tsx").read_text(encoding="utf-8")
+    body = source[source.index("function isOfficeWithHtml("):]
+    body = body[:body.index("\n}")]
+    assert set(re.findall(r"'(\.[a-z]+)'", body)) == set(ws._PREVIEW_KINDS)
+
+
+def test_an_open_document_without_a_converter_says_what_helps(upload, monkeypatch):
+    """MUTATION: the German sentence again - red."""
+    _Converter(monkeypatch, delay=0, status=503)
+    entry, = upload["run"]("notes.odt", _odt_bytes(), "application/vnd.oasis.opendocument.text")
+    assert ("No preview: the document converter gave none. Open Update and Repair, or run "
+            "vaf repair, then attach the file again.") in entry["htmlContent"]
+
+
+def test_an_ordinary_open_document_is_converted(upload, monkeypatch):
+    """Older office programs wrote the manifest with a document type. No Python library parses
+    it, so the XML rules of Word and PowerPoint do not apply. MUTATION: apply them - red."""
+    converter = _Converter(monkeypatch, delay=0)
+    out = io.BytesIO(_odt_bytes())
+    with zipfile.ZipFile(out, "a") as zf:
+        zf.writestr("META-INF/manifest.xml", '<!DOCTYPE manifest:manifest PUBLIC "-//OpenOffice'
+                    '.org//DTD Manifest 1.0//EN" "Manifest.dtd"><manifest:manifest/>')
+    (entry,) = upload["run"]("notes.odt", out.getvalue(),
+                             "application/vnd.oasis.opendocument.text")
+    assert converter.calls == 1 and entry["mimeType"] == "application/pdf"
+
+
+def test_a_workbook_is_held_to_the_workbooks_size(upload, monkeypatch):
+    """128 MB unpacked, as the workbook reader refuses it, not the 256 MB of a document.
+    MUTATION: one cap for every kind - red."""
+    def no_folder(*a, **k):
+        raise OSError("no folder")
+    monkeypatch.setattr("vaf.core.session.get_session_attachments_dir", no_folder)
+    converter = _Converter(monkeypatch, delay=0)
+    out = io.BytesIO(_xlsx_bytes())
+    with zipfile.ZipFile(out, "a", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        with zf.open("xl/media/plain.bin", "w") as part:
+            for _ in range(129):
+                part.write(bytes(1 << 20))
+    (entry,) = upload["run"]("book.xlsx", out.getvalue(), "application/octet-stream")
+    assert converter.calls == 0
+    assert "over 128 MB unpacked" in entry["htmlContent"]
+
+
+def test_the_check_and_the_simple_layout_run_off_the_event_loop(upload, monkeypatch):
+    """Unpacking and reading a large file takes seconds, in which every other user's stream
+    would stand still. MUTATION: call `_preview_refusal` or `_docx_to_html` directly - red."""
+    from vaf.harness import web_server as ws
+
+    _config(monkeypatch, url="")
+    threads = []
+    for name in ("_preview_refusal", "_docx_to_html", "_pptx_to_html"):
+        monkeypatch.setattr(ws, name, lambda *a, _real=getattr(ws, name): (
+            threads.append(threading.current_thread()) or _real(*a)))
+    for name, data in (("a.docx", _docx_bytes()), ("a.pptx", _pptx_bytes())):
+        (entry,) = upload["run"](name, data, DOCX_MIME)
+        assert "htmlContent" in entry
+    assert len(threads) == 4 and threading.main_thread() not in threads

@@ -307,9 +307,10 @@ in the same function: the claim itself is `os.open(..., O_CREAT | O_EXCL)`.
 ## 25. An os function that Windows gained inside the supported range is not a POSIX probe.
 `os.set_blocking` exists on Windows only from Python 3.12, `os.fchmod` from 3.13, where it
 sets only the read-only flag. Neither is POSIX-only, so neither is in section 3's list:
-`hasattr(os, "fchmod")` is true on a Windows 3.13 runner, `os.chmod` is in `os.supports_fd` there, and `_true_on_windows` must keep
-answering None for these names, never False. Two nightly classes came from reading them
-as POSIX probes, both green here, where Linux has every one of them:
+`hasattr(os, "fchmod")` is true on a Windows 3.13 runner, `os.chmod` is in `os.supports_fd`
+there, and `_true_on_windows` must keep answering None for these names, never False. Two
+nightly classes came from reading them as POSIX probes, both green here, where Linux has every
+one of them:
 `folder_mount.run_guarded` calls `os.set_blocking`, its lane runs on Linux only, and tests
 that turned the lane on by hand died on Windows 3.10 and 3.11 with an AttributeError (five
 tests); a test that skipped only `if not hasattr(os, "fchmod")` asserted mode 0o600 on

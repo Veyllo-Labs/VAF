@@ -29,7 +29,7 @@ from types import SimpleNamespace
 import pytest
 
 from fd_window import DescriptorWindow
-from vaf.core import path_jail
+from vaf.core import git_runner, path_jail
 from vaf.core import snapshot as snapshot_mod
 from vaf.core.path_jail import (FolderMoved, JudgedRoot, PathEscape, WriteRefused,
                                 folder_below, open_for_write, remove_below,
@@ -72,6 +72,10 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setattr(snapshot_mod, "_snapshot", None)
+    # VAF's empty hooks folder is made once per process, at the first use of git: made here, a
+    # test run alone does not find it new in its lab.
+    monkeypatch.setattr(git_runner, "_HOOKS_DIR", "")
+    git_runner.empty_hooks_dir()
     project, out = base / "proj", base / "out"
     project.mkdir()
     out.mkdir()
@@ -1129,8 +1133,8 @@ def test_no_name_of_a_commit_is_looked_up(lab, monkeypatch, parts):
     """A commit of the folder is input like the rest of it. Only git touches the paths it
     names, and git refuses a rooted name and "..". The questions of os.path are recorded by name: on
     Windows they do not go through os. MUTATIONS: `lstat` the names of the commit, for a count;
-    ask os.path.lexists of them; leave a question out of the recorder (red on Windows and under
-    scripts/hostile_env.py) - red."""
+    ask os.path.lexists of them; do not wrap one of the `questions` (red on Windows and
+    under scripts/hostile_env.py) - red."""
     _git_project(lab.project)
     entry, mode = _git_object(lab.project, b"blob", b"theirs"), b"100644"
     for part in reversed(parts):

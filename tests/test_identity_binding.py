@@ -166,11 +166,11 @@ def test_the_owner_scope_is_bound_exactly_as_configured(monkeypatch) -> None:
 
     odd = "  ABCDEF01-0000-4000-8000-000000000009  ".strip().upper()
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: odd)
-    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "mert")
+    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "carol")
 
     identity = resolve_owner_identity()
     assert identity.scope == odd
-    assert identity.username == "mert"
+    assert identity.username == "carol"
     assert cfg.is_admin_identity(None, identity.scope) is True, (
         "the owner no longer matches their own configured scope"
     )
@@ -181,7 +181,7 @@ def test_an_unconfigured_owner_scope_binds_nothing(monkeypatch, blank) -> None:
     import vaf.core.config as cfg
 
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: blank)
-    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "mert")
+    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "carol")
     assert resolve_owner_identity().scope is None
 
 
@@ -191,7 +191,7 @@ def test_a_foreign_scope_never_resolves_to_the_owner(monkeypatch) -> None:
     import vaf.core.config as cfg
 
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER_SCOPE)
-    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "mert")
+    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "carol")
 
     import vaf.core.thinking_mode as tm
 
@@ -201,7 +201,7 @@ def test_a_foreign_scope_never_resolves_to_the_owner(monkeypatch) -> None:
     monkeypatch.setattr(tm, "_resolve_username_for_scope", _boom)
 
     identity = resolve_scope_identity(TENANT_SCOPE)
-    assert identity.username not in ("admin", "mert")
+    assert identity.username not in ("admin", "carol")
     assert identity.username.startswith("scope_")
     assert identity.scope == TENANT_SCOPE
 
@@ -212,7 +212,7 @@ def test_a_whitespace_only_scope_is_isolated_not_owned(monkeypatch) -> None:
     from a hand-edited or restored task file."""
     import vaf.core.config as cfg
 
-    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "mert")
+    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "carol")
     identity = resolve_scope_identity("   ")
     assert identity.username == "scope_unknown"
     assert identity.scope == "   ", "the scope itself must survive; only the NAME is resolved"
@@ -222,8 +222,8 @@ def test_the_owners_own_scope_still_resolves_to_the_owner(monkeypatch) -> None:
     import vaf.core.config as cfg
 
     monkeypatch.setattr(cfg, "get_local_admin_scope_id", lambda: OWNER_SCOPE)
-    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "mert")
-    assert resolve_scope_identity(OWNER_SCOPE).username == "mert"
+    monkeypatch.setattr(cfg, "get_local_admin_username", lambda: "carol")
+    assert resolve_scope_identity(OWNER_SCOPE).username == "carol"
 
 
 # ── the ratchet: no eleventh hand-rolled binder ──────────────────────────────

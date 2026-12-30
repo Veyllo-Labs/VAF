@@ -770,11 +770,15 @@ note says so. With nothing running, `/interrupt` says "Nothing is running in thi
 says nothing. Until the reply has ended a second press changes nothing: esc is silent, and
 `/interrupt` says "Already stopping the reply." when no bubble is open.
 
-The next message starts only after the call that stops the reply has returned (ten seconds at most).
-A call that hangs longer, on the lock of the sub-agent file, has already stopped its own reply and
-dropped the timers waiting then, so it cannot stop the next reply or drop a later timer; if it hangs
-after it has looked for sub-agents and found none, it can still end one the next reply has started
-meanwhile (named boundary). When the call cannot be made at all, the terminal says so, the messages
+The next message starts only after the call that stops the reply has returned. The terminal waits
+ten seconds for it, and ten more when the call could only be made during that wait. A call that has
+not been made by then is not made any more, so a late one never reaches the next reply. What a call
+does in memory comes first (it stops the reply, drops the waiting timers and answers an open
+question); the sub-agent file, whose lock can keep it waiting, comes last. So a call that hangs on
+that file for longer takes nothing of this from the next reply. Named boundary: if it hangs after
+it has looked for sub-agents and found none, it can still end one the next reply has started
+meanwhile. If its thread gets no processor for ten seconds in front of one of the steps in memory, it
+does that step to the next reply, because `vaf.stop_session` names a chat and not a reply. When the call cannot be made at all, the terminal says so, the messages
 it would have dropped still run and esc can be pressed again. Named boundaries: a workflow that goes
 on after its sub-agent has finished cannot be stopped, here or in the service
 (`WorkflowEngine.resume_workflow` asks for no stop), and a local model that is still reading the

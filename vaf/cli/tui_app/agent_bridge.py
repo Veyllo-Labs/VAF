@@ -57,11 +57,13 @@ STOP_CALL_WAIT_S = 10.0
 
 class _Stop:
     """One stop of the reply being written: the typed messages waiting behind it that it
-    dropped, what `vaf.stop_session` answered, and whether that call is over."""
+    dropped, what `vaf.stop_session` answered, whether that call was made and whether it is
+    over."""
 
     def __init__(self, dropped: list) -> None:
         self.dropped = dropped
         self.result: dict = {}
+        self.called = False                     # its reply was still the current one
         self.done = threading.Event()
 
 
@@ -358,17 +360,18 @@ class AgentBridge(LocalCommands):
     def _end_reply(self, turn: _Turn) -> None:
         """The reply is over: nothing can stop it any more, and a stop says what it did, below
         the closed bubble. The wait is bounded, so a call that hangs cannot hold the lane for
-        good."""
+        good; it starts anew when the call was made only while the lane waited, and a call not
+        made by its end is never made (`stop_turn`)."""
         self._bubble_open = False                   # also when the turn broke in the middle
         waited = None
         while True:
             with self._turns_lock:
                 stop = turn.stop            # None again when its call failed
-                if stop is None or stop is waited:
+                if stop is None or (stop, stop.called) == waited:
                     self._current = None
                     break
+                waited = (stop, stop.called)
             stop.done.wait(STOP_CALL_WAIT_S)
-            waited = stop
         if stop is None:
             return
         self._ended_in_success = False
@@ -1231,10 +1234,16 @@ class AgentBridge(LocalCommands):
 
         Named boundaries: a paused workflow that the result drain resumes cannot be stopped
         (`WorkflowEngine.resume_workflow` asks for no stop, in the service neither), and a
-        local model that still reads the prompt stops at its first output. A stop call that hangs
-        for more than STOP_CALL_WAIT_S has stopped its reply and dropped the chat's queued turns
-        before it reads the sub-agent file, so it takes neither from the next reply; one that
-        hangs after it found no sub-agent can still end one the next reply has started."""
+        local model that still reads the prompt stops at its first output.
+
+        A call that is late cannot reach the next reply: it is made only while its own reply is
+        the current one, and the lane gives it STOP_CALL_WAIT_S from there. It arms the flag,
+        drops the chat's queued turns and answers an open question first, all in memory, and
+        reads the sub-agent file last, the one step that waits for others. Left over is a call
+        that stands still for longer than that: on the file it takes none of the three from the
+        next reply, but one that found no sub-agent can end one the next reply has started; in
+        front of a step in memory (its thread gets no processor) it does that step to the next
+        reply, because the engine's stop names a chat, not a reply."""
         with self._turns_lock:
             current = self._current
             already = current is not None and current.stop is not None
@@ -1260,6 +1269,10 @@ class AgentBridge(LocalCommands):
         def _run():
             try:
                 from vaf import stop_session
+                with self._turns_lock:
+                    stop.called = self._current is current
+                if not stop.called:                 # the lane has gone on without it
+                    return
                 stop.result = stop_session(current.chat, include_subagents=False) or {}
             except Exception:
                 self._stop_failed(current, stop)
@@ -1282,7 +1295,7 @@ class AgentBridge(LocalCommands):
             for waiting in stop.dropped:
                 waiting.dropped = False
             self._waiting += stop.dropped       # the lane's own queue keeps their order
-        self.events.presence("thinking", "")
+        self._presence("thinking")              # a new press may have come already
         self.events.event_note("Stop", STOP_FAILED_NOTE, "error")
 
     # ── chrome data ─────────────────────────────────────────────────────────────────

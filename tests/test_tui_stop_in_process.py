@@ -760,6 +760,116 @@ def test_a_call_that_hangs_on_the_sub_agent_file_takes_nothing_from_the_next_rep
     a.tq.task_done(task=timer)
 
 
+@pytest.mark.parametrize("stands", ["for good", "until the lane has waited"])
+def test_a_stop_thread_that_is_late_cannot_reach_the_next_reply(lane, monkeypatch, stands):
+    """The thread stands still in front of the call. When the lane has gone on, the call is not
+    made at all; when it is made at the end of the wait, the lane waits for it anew. MUTATION:
+    call without asking for the current reply; do not wait anew - red."""
+    monkeypatch.setattr(agent_bridge, "STOP_CALL_WAIT_S", 0.01)
+    real, thread = vaf.stop_session, threading.Thread
+    run, made, go_on = threading.Event(), threading.Event(), threading.Event()
+
+    def _late_thread(*args, **kwargs):
+        if kwargs.get("name") == "vaf-tui-stop":
+            target = kwargs["target"]
+            kwargs["target"] = lambda: run.wait(WAIT_S) and target()
+        return thread(*args, **kwargs)
+
+    def _spy(*args, **kwargs):
+        made.set()
+        assert go_on.wait(WAIT_S)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(agent_bridge.threading, "Thread", _late_thread)
+    monkeypatch.setitem(vars(vaf), "stop_session", _spy)
+    a = lane(["First answer.", LONG])
+    held = a.events.hold("agent_chunk")
+    a.bridge.submit_turn("the sea")
+    _reached(held)
+    a.bridge.stop_turn(from_key=True)
+    stop, waits = a.bridge._current.stop, []
+    wait = stop.done.wait
+
+    def _times_out(timeout=None):
+        waits.append(timeout)
+        if stands == "for good":
+            return wait(timeout)
+        if len(waits) == 1:                     # over just as the call begins
+            run.set()
+            assert made.wait(WAIT_S)
+            return False
+        go_on.set()
+        return wait(WAIT_S)
+    stop.done.wait = _times_out
+    second = a.events.hold("agent_message_start")
+    a.bridge.submit_turn("the land")
+    held.go.set()
+    _reached(second)
+    run.set()
+    go_on.set()
+    assert wait(WAIT_S)
+    second.go.set()
+    _idle(a.bridge)
+    assert a.stored()[-1] == ("assistant", LONG)
+    assert made.is_set() == (stands != "for good")
+    assert a.events.notes() == [STOPPED_NOTE]
+
+
+def test_a_press_right_after_a_failed_stop_keeps_the_bar_on_stopping(lane, monkeypatch):
+    """The failed stop is taken back, the next press comes in front of its "thinking". MUTATION:
+    send "thinking" past `_presence` in `_stop_failed` - red."""
+    a = lane([LONG])
+    real, stops = vaf.stop_session, []
+
+    def _fails_once(*args, **kwargs):
+        stops.append(a.bridge._current.stop)
+        if len(stops) == 1:
+            raise RuntimeError("no queue")
+        return real(*args, **kwargs)
+    monkeypatch.setitem(vars(vaf), "stop_session", _fails_once)
+    held = a.events.hold("agent_chunk")
+    a.bridge.submit_turn("the sea")
+    _reached(held)
+
+    def _press_again(state, detail=""):
+        if state == "thinking":
+            a.events.hooks.clear()
+            a.bridge.stop_turn(from_key=True)
+    a.events.on("presence", _press_again)
+    a.bridge.stop_turn(from_key=True)
+    assert _until(lambda: a.events.of("event_note"))
+    assert _until(lambda: len(stops) == 2) and stops[1].done.wait(WAIT_S)
+    assert a.events.of("presence")[-1][0] == "stopping"
+    held.go.set()
+    _idle(a.bridge)
+    assert a.events.notes() == [STOPPED_NOTE]
+
+
+@pytest.mark.parametrize("broken", ["vaf.core.subagent_ipc.get_ipc",
+                                    "vaf.core.confirmation_store.cancel_gate"])
+def test_a_stop_that_breaks_after_it_dropped_a_timer_still_says_so(lane, monkeypatch, broken):
+    """`vaf.stop_session` never raises, so a step that fails behind the first is no failed stop:
+    nobody reads "nothing was dropped". MUTATION: let either step raise in `stop_session` -
+    red."""
+    a = lane([LONG])
+    held = a.events.hold("agent_chunk")
+    a.bridge.submit_turn("the sea")
+    _reached(held)
+    a.tq.add(a.chat, "wake up", source="web", metadata={"timer": True})
+    broke = []
+
+    def _breaks(*args, **kwargs):
+        broke.append(1)
+        raise OSError("unreadable")
+    with monkeypatch.context() as patch:
+        patch.setattr(broken, _breaks)
+        _press(a.bridge)
+    held.go.set()
+    _idle(a.bridge)
+    assert broke and _errors(a.events) == []
+    assert a.events.notes() == [STOPPED_NOTE + STOPPED_WAKES_DROPPED_NOTE]
+    assert LONG not in a.events.said()
+
+
 def test_a_stop_call_that_hangs_does_not_hold_the_lane(lane, monkeypatch):
     """MUTATION: wait without a bound in `_end_reply` - red (the lane never comes to rest)."""
     monkeypatch.setattr(agent_bridge, "STOP_CALL_WAIT_S", 0.01)

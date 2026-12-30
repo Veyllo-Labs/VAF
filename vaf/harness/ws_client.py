@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""A program's connection to the running VAF service over its versioned `/ws`.
+"""A program's connection to the running VAF service: its versioned `/ws`, and one request to a
+route of it (`service_request`).
 
 The terminal app attached to the service (`vaf/cli/tui_app/service_bridge.py`) is the first
 client of it that is not a browser. `ServiceSocket.connect` opens the socket on this machine's
@@ -18,6 +19,12 @@ websockets client logs to a logger of its own here that writes nowhere, since at
 it also logs the request headers. No message this module raises names the token or the
 address it was sent with.
 
+A ROUTE (`service_request`) is asked the same way: at this machine's own address, the token as the
+cookie and nowhere else, on a connection of its own that knows no proxy, follows no redirect and
+goes out only after `look` was asked on the open port. The answer is read up to MAX_ANSWER_BYTES
+and until one deadline for the whole call, however slowly it arrives; one that repeats the token
+is not used.
+
 THE GREETING decides whether this is a VAF it can talk to: the first frame must be
 `auth_state`, `authenticated` must be true, and `protocolVersion` must equal this side's
 `PROTOCOL_VERSION`. Anything else closes the socket and raises `ServiceRefused`, as does a port
@@ -32,6 +39,7 @@ module needs no fastapi.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import socket
@@ -43,7 +51,7 @@ from urllib.parse import urlsplit
 from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
 
 __all__ = ["NO_GREETING", "OTHER_VERSION", "SIGNED_OUT", "ServiceRefused", "ServiceSocket",
-           "check_greeting", "service_ws_url"]
+           "check_greeting", "service_request", "service_ws_url"]
 
 # The cookie the server reads the token from (`VAF_TOKEN_COOKIE` in vaf/harness/web_server.py,
 # which this module may not import: that one needs fastapi).
@@ -63,6 +71,16 @@ CLOSE_REASONS = {
 
 NO_ANSWER = "VAF's web server does not answer at {address}. `vaf health` shows why."
 
+# What `service_request` says when there is no sentence of the service's own.
+NO_ROUTE_ANSWER = "VAF's web server does not answer. `vaf health` shows why."
+LATE_ANSWER = "The VAF service did not answer in time. `vaf health` shows why."
+UNREADABLE_ANSWER = "The VAF service answered in a way this terminal does not understand."
+ANSWERED_ERROR = "The VAF service answered with an error (HTTP {status}). `vaf health` shows why."
+
+# The largest answer of a route that is read, and the longest sentence of it that is shown.
+MAX_ANSWER_BYTES = 4 * 1024 * 1024
+MAX_SENTENCE_CHARS = 500
+
 # Why a refusal is final (`ServiceRefused.final`).
 SIGNED_OUT = "signed out"
 OTHER_VERSION = "other version"
@@ -71,7 +89,8 @@ NO_GREETING = "no greeting"
 
 class ServiceRefused(Exception):
     """The service could not be reached, or refused this client. `reason` is a sentence for a
-    person; `code` the close code (0 when there was none). Neither ever names the token.
+    person; `code` the close code, or the HTTP status of a route's answer (0 when there was none).
+    Neither ever names the token.
     `final`: why another try with the same token changes nothing (SIGNED_OUT: the sign-in is not
     accepted; OTHER_VERSION: the two speak no common protocol; NO_GREETING: its first frame is
     none this side knows), "" when it may help."""
@@ -280,3 +299,77 @@ def _close_quietly(connection) -> None:
         connection.close()
     except Exception:
         pass
+
+
+class _DeadlineSocket(socket.socket):
+    """A socket whose every read ends at one `deadline`. A plain timeout starts anew with each
+    byte, so an answer that trickles would hold its reader as long as it likes."""
+
+    deadline = 0.0
+
+    def recv_into(self, *args, **kwargs):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        self.settimeout(left)
+        return super().recv_into(*args, **kwargs)
+
+
+def service_request(token: str, method: str, path: str, body: Optional[Dict[str, Any]] = None, *,
+                    base: Optional[str] = None, timeout: float = 30.0,
+                    look: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+    """One request to a route of this machine's VAF server (`base`, else
+    `parent_relay.internal_api_base()`), and its answer, a JSON object. `body` goes out as JSON.
+    `look` is asked once the port has answered and before anything is sent, the token included:
+    it raises when the port is not the service's any more. Everything else that keeps the answer
+    away raises `ServiceRefused`: a refusal carries the route's own sentence (`detail`) and its
+    status. Never on a UI thread."""
+    if base is None:
+        from vaf.core.parent_relay import internal_api_base
+        base = internal_api_base()
+    where = urlsplit(base)
+    deadline = time.monotonic() + timeout
+    opened = _DeadlineSocket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        opened.settimeout(timeout)
+        try:
+            opened.connect((where.hostname, where.port or 80))
+        except OSError:
+            raise ServiceRefused(NO_ROUTE_ANSWER) from None
+        if look is not None:
+            look()
+        opened.deadline = deadline
+        opened.settimeout(max(0.001, deadline - time.monotonic()))
+        connection = http.client.HTTPConnection(where.hostname, where.port or 80)
+        connection.sock = opened            # the connection just looked at, and no other
+        connection.auto_open = 0
+        headers = {"Cookie": f"{TOKEN_COOKIE}={token}", "Accept": "application/json",
+                   "Connection": "close"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        try:
+            connection.request(method, path, headers=headers,
+                               body=None if body is None else json.dumps(body).encode("utf-8"))
+            with connection.getresponse() as response:
+                status = response.status
+                raw = response.read(MAX_ANSWER_BYTES + 1)
+        except TimeoutError:
+            raise ServiceRefused(LATE_ANSWER) from None
+        except (OSError, http.client.HTTPException, ValueError):
+            # `from None`: http.client's own errors quote the header they stumbled over.
+            raise ServiceRefused(NO_ROUTE_ANSWER) from None
+    finally:
+        opened.close()
+    try:
+        answer = json.loads(raw) if len(raw) <= MAX_ANSWER_BYTES else None
+        usable = isinstance(answer, dict) and not (
+            token and token in json.dumps(answer, ensure_ascii=False))
+    except (ValueError, RecursionError):
+        usable = False
+    if usable and 200 <= status < 300:
+        return answer
+    said = answer.get("detail") if usable and 400 <= status < 500 else None
+    if isinstance(said, str) and said.strip():
+        raise ServiceRefused(said.strip()[:MAX_SENTENCE_CHARS], code=status)
+    raise ServiceRefused(UNREADABLE_ANSWER if status < 400
+                         else ANSWERED_ERROR.format(status=status), code=status)

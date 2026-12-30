@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from attach_harness import at_once
 from vaf.cli.tui_app.agent_bridge import AgentBridge
 
 
@@ -139,25 +140,24 @@ def test_the_active_marker_normalizes_like_the_classic_menu(
     (tmp_path / "other.gguf").write_bytes(b"x")
     b, events, written, reloads = _bridge(
         monkeypatch, models_dir=str(tmp_path), config={"model": stored})
-    files, current = b.list_local_models()
-    assert files == ["other.gguf", "qwen-test.gguf"]
-    assert current == expected
+    assert b.list_local_models() == ["other.gguf", "qwen-test.gguf"]
+    s, _ = _screen(b, stored)
+    assert s._active_gguf() == expected
     b.shutdown()
 
 
 def test_a_missing_models_dir_is_an_empty_list(monkeypatch):
     b, events, written, reloads = _bridge(monkeypatch, models_dir="/nonexistent")
-    files, current = b.list_local_models()
-    assert files == []
+    assert b.list_local_models() == []
     b.shutdown()
 
 
 # ── the screen half ─────────────────────────────────────────────────────────────────
 
-def _screen(bridge):
+def _screen(bridge, model=""):
     from vaf.cli.tui_app.screens import SettingsScreen
 
-    fake_app = SimpleNamespace(_bridge=bridge, notified=[], posted=[])
+    fake_app = SimpleNamespace(_bridge=bridge, notified=[], posted=[], off_thread=at_once)
     fake_app.notify = lambda msg, **kw: fake_app.notified.append(msg)
     fake_app.post_message = lambda m: fake_app.posted.append(m)
 
@@ -165,16 +165,17 @@ def _screen(bridge):
         app = property(lambda s: fake_app)
 
     s = _S.__new__(_S)
-    s._cfg = lambda key, default=None: default
-    s._refresh_labels = lambda: None
+    s._cfg = lambda key, default=None: model if key == "model" else default
+    s._refresh_labels = s._rebuild = lambda: None
     s._stack = ["main", "local_model"]
+    s._waits = {}
+    s._load_local_models()
     return s, fake_app
 
 
 def test_the_submenu_marks_the_active_file():
-    bridge = SimpleNamespace(
-        list_local_models=lambda: (["a.gguf", "b.gguf"], "b.gguf"))
-    s, _ = _screen(bridge)
+    bridge = SimpleNamespace(list_local_models=lambda: ["a.gguf", "b.gguf"])
+    s, _ = _screen(bridge, "b.gguf")
     rows = s._menu_rows("local_model")
     kinds = [(k, a) for k, a, _ in rows]
     assert ("local_model", "a.gguf") in kinds and ("local_model", "b.gguf") in kinds
@@ -184,7 +185,7 @@ def test_the_submenu_marks_the_active_file():
 
 
 def test_an_empty_models_dir_is_an_honest_note():
-    bridge = SimpleNamespace(list_local_models=lambda: ([], ""))
+    bridge = SimpleNamespace(list_local_models=lambda: [])
     s, _ = _screen(bridge)
     rows = s._menu_rows("local_model")
     assert rows[0][0] == "note" and "no models" in rows[0][2]
@@ -193,7 +194,7 @@ def test_an_empty_models_dir_is_an_honest_note():
 def test_a_pick_hands_the_file_to_the_bridge():
     picked = []
     bridge = SimpleNamespace(
-        list_local_models=lambda: (["a.gguf"], ""),
+        list_local_models=lambda: ["a.gguf"],
         apply_local_model=lambda f: picked.append(f))
     s, fake_app = _screen(bridge)
     s._rows = [("local_model", "a.gguf", "")]

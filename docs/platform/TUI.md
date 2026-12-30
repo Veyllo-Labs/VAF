@@ -593,8 +593,37 @@ a switch is refused with a sentence, and so is a second switch while one runs.
 A switch to `local` keeps the engine in use, and the service loads the model, not the terminal.
 When the model is not on this machine (`backend.missing_local_model`), the terminal asks first,
 because the service then downloads several GB; "no" changes nothing. That download gives one line
-at its start and one at its end; the browser shows its progress and can cancel it. Another
-engine, another local model file and vLLM's settings are still changed in the browser.
+at its start and one at its end; the browser shows its progress and can cancel it.
+
+**The local engine, its model and GPU memory** are switched from the same rows as in process: the
+picker, and Engine and Select Active Model in Settings. What those menus show is the service's, so
+it is asked for in the background and the menu says "loading ..." until it is there; an answer for
+a menu that was left is dropped, and when there is none the row says why. The terminal asks the
+route the web interface uses, `/api/system/local-engine`
+([VLLM_ENGINE.md](../llm/VLLM_ENGINE.md)), and sends the token only as the cookie, to this
+machine's own address and after the same look at who listens there as before the connection
+(`ws_client.service_request`). The switch is a job of the service. The transcript names its steps
+and its end, and the job goes on when the terminal quits. When the service is restarted or stays
+away for a minute meanwhile, the terminal says that it cannot tell how the switch ended. A pick in
+the picker or an engine row also moves an API provider's chat to this machine, once the switch is
+done.
+
+Another local model file is the `model` setting, which the service saves. Its engine and its agents
+follow a saved model as they do when it is changed in the browser: the model loads right away or
+with the next message.
+
+With the local provider both switches cut off every reply being written. One in a chat this terminal
+follows refuses the switch, as for a provider. For any other, of whatever chat or account, the
+service tells only how many there are (`running_replies`), and the terminal asks: "2 replies are
+being written with the local model. They will be cut off. Switch anyway?". Only a yes switches. A
+service from before that number is switched without the question.
+
+Named boundaries of that question: a sub-agent at work is not counted, a chat being opened in a
+browser counts for that moment, a reply that starts between the question and the switch is cut off,
+and the browser does not ask. When an installation took so long that a reply is being written in
+this terminal at its end, the engine is switched and the provider stays; pick the engine again.
+With the local network off, every program on this machine counts as the local admin for this route,
+as for all others; with it on, only an administrator's sign-in is answered.
 
 Settings writes the configuration file the service shares, and the service reads most keys at
 every use. Three it keeps a copy of: server persistence, the context limit and the input
@@ -805,8 +834,7 @@ answers its own sentence before anything else, a picker or a confirmation questi
 | `restore` | Not from this terminal yet. The service keeps every message of this chat, but once the context was shortened, the agent goes on with the shortened one. |
 | `halt` | Nothing speaks in this terminal while it is attached to the VAF service. |
 
-The engine and local-model rows of Settings say "Not from this terminal yet. Switch the engine
-or the local model in the browser: Settings, AI & Model.". `repair` does not see a backup or a
+`repair` does not see a backup or a
 repair started in the browser: the lock that keeps two container jobs apart is per process
 (`vaf/core/container_jobs.py`), as for `vaf repair`. From
 a service started before refusals named their request, a message refused while a chat load,
@@ -827,7 +855,6 @@ of it in the terminal:
 
 | Not while attached | Instead |
 |---|---|
-| Switch between llama.cpp and vLLM, change the local model file or vLLM's settings | in the browser: Settings, AI & Model |
 | `/context` | in the browser, the tokens line at the message box |
 | `/restore` | none for this chat; the service keeps every message of it |
 | Work in the terminal's folder in a turn VAF starts itself (a timer, a sub-agent's summary) | send a message |

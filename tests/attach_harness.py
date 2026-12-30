@@ -10,7 +10,8 @@ stored at once, a chat list and an empty `history_update`, `load_session` with t
 waiting messages with their turns, and whether any is left; or an `error`: `access_denied`, `not_found`,
 `failed`), `get_sessions` with the list, `chat` with `chat_queued` (the turn the message
 became), `stop_generation` with `generation_stopped` and one `turn_left_queue` per turn it
-dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`). A refusal names the client type it answers (`command`), as the
+dropped (or `access_denied`), `get_tools` with `tools_list` (`tools`), `get_models` with
+`models_list` (`models`). A refusal names the client type it answers (`command`), as the
 server does; `legacy=True` plays a service started before that field, before `chat_queued` and
 before the `turn_left_queue` frame: it sends none of the three, and no `live` with a chat. A test pushes any other frame
 with `push`, which names a turn frame's turn as the server does (`turnId`): the chat's oldest
@@ -72,6 +73,8 @@ class FakeService:
         # The answer to `get_tools`: `tool_list_entry` dicts, and an error when set.
         self.tools: List[Dict[str, Any]] = []
         self.tools_error = ""
+        # The answer to `get_models`.
+        self.models: List[Any] = []
         # The files of the chats `new_session` stored, removed with the connection.
         self._stored: list = []
         # Called with every frame sent, after the service's answer was queued: a test plays
@@ -327,6 +330,8 @@ class FakeService:
         elif kind == "get_tools":
             self.push({"type": "tools_list", "tools": list(self.tools),
                        **({"error": self.tools_error} if self.tools_error else {})})
+        elif kind == "get_models":
+            self.push({"type": "models_list", "models": list(self.models)})
         elif kind == "get_maintenance_status":
             self.push({"type": "maintenance_progress", "kind": "", "active": False, "done": 0,
                        "total": 0, "pct": 0.0, "phase": "", "error": "", **self.job})
@@ -363,6 +368,16 @@ class FakeService:
 
     def sent_types(self) -> List[str]:
         return [f["type"] for f in self.sent]
+
+
+def at_once(work, done) -> None:
+    """`VafApp.off_thread` for a stand-in app: the answer is there before the call returns."""
+    answer = error = None
+    try:
+        answer = work()
+    except Exception as exc:
+        error = exc
+    done(answer, error)
 
 
 async def arm(pilot) -> None:

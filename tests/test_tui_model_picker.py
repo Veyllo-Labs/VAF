@@ -32,6 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from attach_harness import at_once
 from test_tui_app_smoke import _settle, smoke_app  # noqa: F401
 from vaf.cli.tui_app import screens as screens_mod
 from vaf.cli.tui_app.screens import ConfirmScreen, ModelScreen, SettingsScreen
@@ -351,7 +352,8 @@ def _rig(monkeypatch, *, provider, engine, state=None, busy=False):
         apply_engine=lambda engine, **kw: calls.append(("apply_engine", engine, kw)),
         apply_provider_change=lambda *a, **k: calls.append(("provider", a)))
     app = SimpleNamespace(_bridge=bridge, notify=lambda m, **kw: notified.append(m),
-                          push_screen=lambda s, cb=None: pushed.append((s, cb)))
+                          push_screen=lambda s, cb=None: pushed.append((s, cb)),
+                          off_thread=at_once)
     return app, calls, pushed, notified
 
 

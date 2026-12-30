@@ -66,9 +66,8 @@ def test_the_terminal_app_picker_filters(tmp_path, monkeypatch):
 
     b = AgentBridge.__new__(AgentBridge)
     b.agent = SimpleNamespace(models_dir=str(tmp_path))
-    files, current = b.list_local_models()
+    files = b.list_local_models()
     assert files == ["Qwen3.5-4B.gguf"], files
-    assert current == "Qwen3.5-4B.gguf"
 
 
 def test_the_classic_menu_and_the_web_listing_filter_too():

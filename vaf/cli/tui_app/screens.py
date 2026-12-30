@@ -12,9 +12,9 @@ open the model overlay, which applies them to the RUNNING agent and asks for an
 API key when one is missing. The context limit and the numeric choices take a
 free value through NumberScreen, the microphone submenu enumerates real devices
 (once per entry, behind an fd-2 guard), and About renders the shared facts.
-Rows that still need a genuinely new agent (the local GGUF, the model download)
-display live values but route to `vaf settings`; each says so instead of
-pretending.
+The engine and the local model go to the bridge, which asks the running service
+for them when attached; their submenus load off the UI thread. A row that has no
+way here yet (the model download) says `vaf settings` instead of pretending.
 """
 import logging
 import os
@@ -323,15 +323,40 @@ class ConfirmScreen(QuestionScreen[bool]):
         self._answer(bool(yes))
 
 
-def _attached_refusal(app) -> bool:
-    """Attached to the service: a switch to another engine or local model has nothing to
-    act on here. It is said once, and no toast promises progress, no install
-    question is asked and no `after` runs."""
-    if not getattr(app._bridge, "attached", False):
-        return False
-    from vaf.cli.tui_app.service_bridge import ENGINE_NOTE
-    app.add_system_note(ENGINE_NOTE)
-    return True
+ENGINE_UNREADABLE = "could not read the local engine's state; try again"
+MODELS_UNREADABLE = "could not read the local models; try again"
+
+
+def _why_unread(error, unreadable: str) -> str:
+    """The sentence for a query of the bridge that failed: the service's own reason, else
+    `unreadable`, and the detail in the log."""
+    from vaf.cli.tui_app.service_bridge import AttachedUnavailable
+    if isinstance(error, AttachedUnavailable):
+        return str(error)
+    logging.getLogger(__name__).warning("%s", unreadable, exc_info=error)
+    return unreadable
+
+
+def _switch_refused(app) -> bool:
+    """Whether the bridge would refuse a switch of the local engine or model now, said as a toast:
+    Settings covers the chat, and a toast that promises progress would be false."""
+    bridge = app._bridge
+    if getattr(bridge, "attached", False):
+        why, seconds = bridge.command_refusal("model"), 5.0
+    else:
+        why = "not while a turn is running" if getattr(bridge, "busy", False) else ""
+        seconds = 2.5
+    if why:
+        app.notify(why, severity="warning", timeout=seconds)
+    return bool(why)
+
+
+def _switch_toast(app, what: str) -> None:
+    """The switch was handed over. Attached, the service may still refuse it, and the bridge may
+    ask first."""
+    if getattr(app._bridge, "attached", False):
+        what = "asking the VAF service"
+    app.notify(f"{what} - see the chat for progress", timeout=2.5)
 
 
 def switch_engine(app, engine: str, model=None, gpu_share=None, *, make_local: bool = False,
@@ -344,19 +369,15 @@ def switch_engine(app, engine: str, model=None, gpu_share=None, *, make_local: b
     memory share (0 = automatic, None keeps it); ``make_local`` also moves an API provider's
     chat to this machine once the switch is done; ``after`` runs once the switch is handed
     over (the settings screen goes back to its main menu)."""
-    if _attached_refusal(app):
-        return
     state = state if isinstance(state, dict) else {}
     vllm = state.get("vllm") or {}
 
     def _go(install: bool) -> None:
-        if getattr(app._bridge, "busy", False):
-            # The bridge would refuse it with a note; saying "switching" would be false.
-            app.notify("not while a turn is running", severity="warning", timeout=2.5)
+        if _switch_refused(app):
             return
         app._bridge.apply_engine(engine, model=model, install=install,
                                  gpu_share=gpu_share, make_local=make_local)
-        app.notify("switching the local engine - see the chat for progress", timeout=2.5)
+        _switch_toast(app, "switching the local engine")
         if after is not None:
             after()
 
@@ -393,7 +414,7 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     - a running turn: refused, nothing else;
     - an API provider and ``engine`` is already the engine: only the provider moves, also
       attached to the service, where the bridge says what follows (it may ask first);
-    - another engine (refused while attached): the engine switch (with its install question), then the provider;
+    - another engine: the engine switch (with its install question), then the provider;
       refused first under the ``api`` profile and for a vLLM this machine cannot run;
     - provider ``local`` and the same engine: from the picker the provider switch, which
       loads the model when nothing serves; from the Engine submenu the switch itself, the
@@ -425,20 +446,18 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     if engine == current:
         switch_engine(app, engine, state=state, after=after)
         return
-    if _attached_refusal(app):
-        return
-    if getattr(bridge, "busy", False):
-        app.notify("not while a turn is running", severity="warning", timeout=2.5)
+    if _switch_refused(app):
         return
     if not isinstance(state, dict):
-        try:
-            state = bridge.engine_state()
-        except Exception:
-            # The detail is for the log; the person gets what to do.
-            logging.getLogger(__name__).warning("engine state unavailable", exc_info=True)
-            app.notify("could not read the local engine's state; try again", severity="warning",
-                       timeout=3.0)
-            return
+        def _read(answer, error) -> None:
+            if isinstance(answer, dict):
+                choose_local_engine(app, engine, from_settings=from_settings, state=answer,
+                                    after=after)
+                return
+            app.notify(_why_unread(error, ENGINE_UNREADABLE), severity="warning", timeout=5.0)
+        app.notify("reading the local engine's state ...", timeout=2.5)
+        app.off_thread(bridge.engine_state, _read)
+        return
     if state.get("profile") == "api":
         from vaf.core import inference_profile
         app.notify(inference_profile.refusal("a local engine"), severity="warning",
@@ -633,8 +652,13 @@ class SettingsScreen(ModalScreen[None]):
         # reads), invalidated on back and after every toggle.
         self._automations = None
         # The engine and vLLM model submenus' state (local_engine.state: nvidia-smi, the
-        # Hugging Face cache, the server's /health), loaded on entry like the microphones.
+        # Hugging Face cache, the server's /health) and the GGUF files, asked for on entry, off
+        # the UI thread: a str until the answer is there (`_load`), then the dict or the list.
         self._engine_state = None
+        self._local_models = None
+        # The query each of the two waits for. An answer nobody waits for any more is dropped: the
+        # submenu was left, as it is on every way out of Settings.
+        self._waits: dict = {}
 
     # menu definitions ---------------------------------------------------------------
     def _cfg(self, key, default=None):
@@ -737,14 +761,9 @@ class SettingsScreen(ModalScreen[None]):
         if menu == "local_model" and self._engine_is_vllm():
             return self._vllm_model_rows()
         if menu == "local_model":
-            # Rendered straight from disk, no cache: a directory listing is
-            # cheap (unlike the microphone enumeration) and the active marker
-            # must follow the config the moment a pick lands.
-            try:
-                files, current_name = self.app._bridge.list_local_models()
-            except Exception as exc:
-                return [("note", None, f"models unavailable: {exc}"),
-                        ("back", None, "Back")]
+            files, current_name = self._local_models, self._active_gguf()
+            if isinstance(files, str):
+                return [("note", None, files), ("back", None, "Back")]
             if not files:
                 return [("note", None, "no models in the models/ directory"),
                         ("back", None, "Back")]
@@ -849,17 +868,39 @@ class SettingsScreen(ModalScreen[None]):
         from vaf.core import local_engine
         return local_engine.is_vllm()
 
+    def _active_gguf(self) -> str:
+        """The file name of the `model` setting, which may hold a bare name, a `repo/file.gguf`
+        ref or a name without the extension."""
+        name = str(self._cfg("model", "") or "").split("/")[-1]
+        return name if not name or name.endswith(".gguf") else name + ".gguf"
+
     def _load_engine_state(self) -> None:
-        from vaf.cli.tui_app.service_bridge import AttachedUnavailable
-        try:
-            self._engine_state = self.app._bridge.engine_state()
-        except AttachedUnavailable as exc:
-            # The reason, not "try again": attached, the state is the service's.
-            self._engine_state = str(exc)
-        except Exception:
-            # The detail is for the log; the row says what to do.
-            logging.getLogger(__name__).warning("engine state unavailable", exc_info=True)
-            self._engine_state = "could not read the local engine's state; try again"
+        self._load("_engine_state", "loading the local engine's state ...",
+                   self.app._bridge.engine_state, ENGINE_UNREADABLE)
+
+    def _load_local_models(self) -> None:
+        self._load("_local_models", "loading the local models ...",
+                   self.app._bridge.list_local_models, MODELS_UNREADABLE)
+
+    def _load(self, name: str, loading: str, query, unreadable: str) -> None:
+        """Ask the bridge off the UI thread. The attribute `name` holds `loading` until the
+        answer, or why there is none, is there; an open submenu then shows it."""
+        asked = self._waits[name] = object()
+        setattr(self, name, loading)
+
+        def _read(answer, error) -> None:
+            if self._waits.get(name) is not asked:
+                return
+            del self._waits[name]
+            setattr(self, name, answer if error is None else _why_unread(error, unreadable))
+            if self._stack[-1] in ("engine", "local_model"):
+                self._rebuild()
+        self.app.off_thread(query, _read)
+
+    def _forget_loaded(self) -> None:
+        """The next entry of a submenu asks again; an answer still on its way is dropped."""
+        self._waits.clear()
+        self._engine_state = self._local_models = None
 
     def _engine_line(self, engine: str, active: bool, *, serving: bool = True) -> str:
         """The engine's name (with "in use" on the active one, "selected" while the main chat
@@ -993,7 +1034,7 @@ class SettingsScreen(ModalScreen[None]):
 
     def _after_engine_switch(self) -> None:
         """Back to the main menu once a switch is handed to the lane; its label follows."""
-        self._engine_state = None
+        self._forget_loaded()
         self._stack = ["main"]
         self._rebuild()
         self.app.post_message(SettingsChanged())
@@ -1131,6 +1172,8 @@ class SettingsScreen(ModalScreen[None]):
                 from vaf.core import local_engine
                 if local_engine.is_vllm():
                     self._load_engine_state()
+                else:
+                    self._load_local_models()
             self._stack.append(arg)
             self._rebuild()
             return
@@ -1231,9 +1274,10 @@ class SettingsScreen(ModalScreen[None]):
             # The swap itself runs on the bridge's lane (the new weights have
             # to load, which blocks for a while) - the row only hands the file
             # over and points at the transcript, where the progress notes land.
+            if _switch_refused(self.app):
+                return
             self.app._bridge.apply_local_model(str(arg))
-            self.app.notify(f"switching to {arg} - see the chat for progress",
-                            timeout=2.5)
+            _switch_toast(self.app, f"switching to {arg}")
             self._refresh_labels()
             self.app.post_message(SettingsChanged())
             return
@@ -1303,7 +1347,7 @@ class SettingsScreen(ModalScreen[None]):
             elif left == "automations":
                 self._automations = None      # re-read on next entry
             elif left in ("engine", "local_model"):
-                self._engine_state = None     # re-read on next entry
+                self._forget_loaded()
             self._rebuild()
         else:
             self.dismiss(None)

@@ -30,6 +30,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The terminal app can stop a reply when it runs its own agent too (`vaf run` without the VAF
   service, or `vaf run --local`): press esc or type `interrupt`. Messages still waiting behind the
   reply are dropped, as with Stop in the browser.
+- In the terminal that is connected to the running VAF you can switch the engine, the local model
+  and the GPU memory, as in the browser. It asks first when that would cut off replies in other
+  chats. Restart VAF once after the update.
+- For interfaces built on VAF: `GET /api/system/local-engine` has a new field `running_replies`, the
+  number of replies being written now.
 
 ### Changed
 

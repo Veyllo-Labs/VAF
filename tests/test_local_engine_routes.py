@@ -53,6 +53,10 @@ def client(monkeypatch):
     app.include_router(sr.router)
     app.dependency_overrides[sr.require_admin] = lambda: {"username": "u", "role": "admin"}
     monkeypatch.setattr(le, "state", lambda model=None: {"engine": "llama", "preview": model})
+    # A test names its own `apply`; the thread of a job (`_start_job`) runs that one for real.
+    for owner, name in ((le, "apply"), (sr, "repair_service_stack"),
+                        (sr, "spawn_update_process")):
+        monkeypatch.setattr(owner, name, lambda *a, _n=name, **k: pytest.fail(f"real {_n}"))
     return TestClient(app)
 
 
@@ -122,6 +126,23 @@ def test_routes_call_the_core(client, monkeypatch):
     refused = client.delete("/api/system/local-engine/vllm")
     assert refused.status_code == 400 and refused.json()["code"] == "engine_active"
     assert container_jobs.running() is None, "the uninstall gave its slot back"
+
+
+def test_get_says_how_many_replies_run(client, monkeypatch):
+    """A number and nothing of whose they are, counting what the workers hold and not what
+    waits. MUTATION: count the waiting ones; add the chats - red."""
+    from vaf.core.task_queue import TaskQueue
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    queue = TaskQueue()
+    for chat in ("web_chat-a", "web_chat-b", "web_chat-c"):
+        queue.add(chat, "private words")
+    counts = [client.get("/api/system/local-engine").json()["running_replies"]]
+    for worker in ("one", "two"):
+        assert queue.get(timeout=1, worker_id=worker) is not None
+        counts.append(client.get("/api/system/local-engine").json()["running_replies"])
+    assert counts == [0, 1, 2]
+    answer = client.get("/api/system/local-engine").text
+    assert "web_chat" not in answer and "private" not in answer
 
 
 def test_bad_request_400_before_job(client, monkeypatch):

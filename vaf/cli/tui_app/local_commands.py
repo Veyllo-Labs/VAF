@@ -87,6 +87,28 @@ def check_microphone(ui, config=None) -> None:
         ui.warning(f"STT check failed: {exc}")
 
 
+# The phases of an engine switch (`local_engine.PHASES`), as the chat names them.
+ENGINE_PHASES = {
+    "install_env": "creating the vLLM environment",
+    "install_vllm": "installing vLLM (several GB, this takes minutes)",
+    "install_probe": "checking that vLLM loads on the GPU",
+    "download_model": "downloading the model",
+    "handover": "stopping the llama server",
+    "fit_check": "checking that the model fits",
+    "first_start": "starting vLLM once to check that it runs",
+    "stop_vllm": "stopping vLLM",
+}
+ENGINE_BROKE_NOTE = "the engine switch failed on an internal error; try again"
+# The GGUF setting is llama.cpp's; under vLLM it would be stored and not run.
+GGUF_UNDER_VLLM_NOTE = ("the local engine is vLLM; choose its model under Select Active Model")
+
+
+def install_log() -> str:
+    """Where pip's output of a vLLM installation goes: the app's screen has no room for it."""
+    from vaf.core.log_helper import get_app_log_dir
+    return str(get_app_log_dir() / "vllm_install.log")
+
+
 # `--session` named a chat the store does not hold; both kinds of start open a new one.
 SESSION_MISSING_NOTE = "Session {id} not found; this is a new one."
 
@@ -132,6 +154,29 @@ class LocalCommands:
         logger.warning("provider switch failed", exc_info=True)
         self.events.event_note("Provider", "the provider switch failed on an internal "
                                            "error; try again", "error")
+
+    def _engine_step(self, step) -> None:
+        """One step of an engine switch, as a note: `step` is what `local_engine.apply` reports,
+        and what the service's job carries."""
+        phase = step.get("phase")
+        if phase and not step.get("error") and step.get("step", 0) < step.get("steps", 0):
+            self.events.event_note("Engine", f"{step['step'] + 1}/{step['steps']} "
+                                             f"{ENGINE_PHASES.get(phase, phase)}", "info")
+
+    def _engine_done(self, result) -> bool:
+        """Say how an engine switch ended (`EngineSwitch.to_dict()`); whether it is done."""
+        text = str(result.get("text") or "")
+        if result.get("status") == "done":
+            self.events.system_note(text)
+            return True
+        if result.get("note"):
+            self.events.system_note(str(result["note"]))
+        text = " ".join(t for t in (text, str(result.get("detail") or "")) if t)
+        if result.get("code") in ("install_failed", "cuda_probe_failed", "rocm_probe_failed",
+                                  "vllm_libs_failed"):
+            text += f" Details: {install_log()}"
+        self.events.event_note("Engine", text, "error")
+        return False
 
     def on_console_event(self, event) -> None:
         """A listener of the event port (`vaf.add_event_listener`, added by `run_tui`): the

@@ -158,7 +158,7 @@ def test_the_switch_over_the_real_server(live_service, monkeypatch):  # noqa: F8
     assert Config.get("provider") == "anthropic"
     assert Config.get("api_model_anthropic") == MODEL
     assert {thread for key, thread in heard if key in ("provider", "api_model_anthropic")} == {
-        "vaf-attach-provider"}
+        "vaf-attach-switch"}
 
 
 def test_the_key_reaches_no_frame_note_or_log(attached_app, config_file, key_check,  # noqa: F811
@@ -438,24 +438,6 @@ def test_the_enter_of_the_pick_does_not_start_the_download(attached_app, missing
         assert await _settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
     _run(app, drive)
     assert Config.get("provider") == "openai" and _saves(service) == []
-
-
-def test_another_engine_stays_refused(attached_app, monkeypatch):  # noqa: F811
-    """One sentence, and no toast or question of the engine switch. MUTATION: move the refusal
-    below the engine switch - red."""
-    app, bridge = attached_app.app, attached_app.bridge
-    asked, toasts = [], _toasts(app)
-    monkeypatch.setattr(type(bridge), "apply_provider_change", lambda self, *a, **k: asked.append(a))
-
-    async def drive(pilot):
-        await pilot.pause()
-        app._model_chosen(("local", "", False, "vllm"))
-        assert await _settle(pilot, lambda: any(sb.ENGINE_NOTE in n for n in _notes(app)))
-        assert sum(sb.ENGINE_NOTE in n for n in _notes(app)) == 1
-        assert not isinstance(app.screen, ConfirmScreen)
-    _run(app, drive)
-    assert asked == [] and toasts == [] and Config.get("provider") == "openai"
-    assert Config.get("local_engine", "llama") != "vllm"
 
 
 @pytest.mark.parametrize("after", [False, True])

@@ -22,6 +22,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from attach_harness import at_once
+
 from vaf.cli.tui_app.screens import ConfirmScreen, RenameScreen, SettingsScreen
 from vaf.core import local_engine as le
 from vaf.core import vllm_server as vs
@@ -57,12 +59,13 @@ def _screen(monkeypatch, *, engine="llama", state=None):
         engine_state=lambda model=None: state,
         apply_engine=lambda engine, model=None, install=False, gpu_share=None, **kw: calls.append(
             (engine, model, install) if gpu_share is None else (engine, model, install, gpu_share)),
-        list_local_models=lambda: (["a.gguf", "b.gguf"], "a.gguf"),
+        list_local_models=lambda: ["a.gguf", "b.gguf"],
     )
     fake_app = SimpleNamespace(
         _bridge=bridge,
         notify=lambda msg, **kw: notified.append(msg),
         post_message=lambda msg: None,
+        off_thread=at_once,
         push_screen=lambda screen, callback=None: pushed.append((screen, callback)),
     )
 
@@ -75,7 +78,8 @@ def _screen(monkeypatch, *, engine="llama", state=None):
     s._rebuild = lambda: setattr(s, "_rows", s._menu_rows(s._stack[-1]))
     s._stack = ["main"]
     s._rows = []
-    s._engine_state = None
+    s._engine_state = s._local_models = None
+    s._waits = {}
     s._mic_devices = None
     s._automations = None
     monkeypatch.setattr(le, "is_vllm", lambda config=None: engine == "vllm")
@@ -247,7 +251,8 @@ def test_rename_screen_default_unchanged():
 
 def test_apply_engine_runs_on_the_lane_and_reloads(monkeypatch, tmp_path):
     """The switch runs on the bridge's lane with pip's output in logs/vllm_install.log, and a
-    local agent follows the new engine afterwards; a running turn refuses it."""
+    local agent follows the new engine afterwards; a running turn refuses it. The end of the last
+    step is no step of its own. MUTATION: say it too - red."""
     from vaf.cli.tui_app.agent_bridge import AgentBridge
     from vaf.core import log_helper
     monkeypatch.setattr(log_helper, "get_app_log_dir", lambda: tmp_path)
@@ -256,6 +261,7 @@ def test_apply_engine_runs_on_the_lane_and_reloads(monkeypatch, tmp_path):
     def apply(engine, model=None, install=False, gpu_share=None, progress=None, output=None):
         seen.append((engine, model, install, output))
         progress({"phase": "install_vllm", "step": 1, "steps": 6, "error": ""})
+        progress({"phase": "first_start", "step": 6, "steps": 6, "error": ""})
         return le.EngineSwitch("done", "switched_vllm", "The local engine is vLLM.", "vllm")
     monkeypatch.setattr(le, "apply", apply)
     bridge = AgentBridge.__new__(AgentBridge)
@@ -274,10 +280,12 @@ def test_apply_engine_runs_on_the_lane_and_reloads(monkeypatch, tmp_path):
     lane[0]()
     assert seen == [("vllm", None, True, str(tmp_path / "vllm_install.log"))]
     assert reloads == [1]
-    assert any("2/6" in str(n) for n in notes)
+    assert [n[1] for n in notes if n[0] == "Engine" and "/6 " in n[1]] == [
+        "2/6 installing vLLM (several GB, this takes minutes)"]
 
 
-@pytest.mark.parametrize("code", ["install_failed", "cuda_probe_failed", "vllm_libs_failed"])
+@pytest.mark.parametrize("code", ["install_failed", "cuda_probe_failed", "rocm_probe_failed",
+                                  "vllm_libs_failed"])
 def test_install_failures_name_the_install_log(monkeypatch, tmp_path, code):
     """Every install failure, the two probe verdicts included, points at pip's log; the probe
     step is named for what it checks. MUTATION: drop vllm_libs_failed from the bridge's tuple

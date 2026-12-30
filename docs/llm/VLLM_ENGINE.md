@@ -17,8 +17,9 @@ two wire-format differences, and the switch itself: `validate`, `apply`, `uninst
 the switch: `vaf/cli/cmd/engine.py`, the routes `/api/system/local-engine`
 (`vaf/api/system_routes.py`) behind `web/components/settings/LocalEngineSection.tsx`, and the
 full-screen TUI (`vaf/cli/tui_app/agent_bridge.py` `apply_engine`, the Engine row and the
-picker's `local · llama.cpp` / `local · vLLM` rows in `screens.py`). The `engine` row of `vaf health` and the Local engine node of Update and Repair
-read `local_engine.status_row`.
+picker's `local · llama.cpp` / `local · vLLM` rows in `screens.py`). Attached to the running
+service, the TUI asks the routes instead (`service_bridge.py` `apply_engine`). The `engine` row of
+`vaf health` and the Local engine node of Update and Repair read `local_engine.status_row`.
 
 ## Why an engine of `local`, not a provider
 
@@ -579,7 +580,8 @@ the old engine back. Both save lanes (the WebSocket `save_config` and `PATCH /ap
 only through `local_engine.apply`.
 
 **The routes** (admin-only): `GET /api/system/local-engine[?model=owner/name]` is
-`local_engine.state()` plus the job; `POST /api/system/local-engine {engine, model?, install?,
+`local_engine.state()` plus the job and `running_replies`, how many turns of every chat and account
+the service runs now (a number, so an interface can ask before a switch cuts them off); `POST /api/system/local-engine {engine, model?, install?,
 gpu_share?}` (`gpu_share` 0 = automatic, 0.30 to 0.95 by hand, vLLM only; any other value is
 `bad_share`) refuses a wrong request with 400 and its code (`validate`), then runs `apply` as a job (202,
 GET follows `job`), because pip plus a model download outlasts any proxy; `DELETE
@@ -646,6 +648,9 @@ in steps of 5 and a stored value off that grid, each with its size and "fits, co
 "too small" from the share table, under the note that vLLM restarts to apply it; a pick is the
 switch with that share. `vaf models set` under vLLM warns
 that the GGUF applies to llama.cpp only.
+Attached to the running VAF, the same rows show the service's state and start its job, and the
+terminal asks before other replies are cut off
+([TUI.md](../platform/TUI.md#attached-to-the-vaf-service)).
 
 **Update and Repair** shows a "Local engine" node: llama.cpp running or idle, vLLM with its
 version and model running, loading or idle, amber when vLLM is chosen but not installed, set up

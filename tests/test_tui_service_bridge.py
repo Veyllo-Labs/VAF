@@ -496,17 +496,16 @@ def test_an_untouched_chat_it_created_is_left_to_the_service_to_remove(boot):
 # ── what this terminal does not do ─────────────────────────────────────────────────
 
 _IMPLEMENTED = {
-    "agent", "answer_gate", "apply_provider_change", "begin_stopping", "busy", "cancel_listen",
+    "agent", "answer_gate", "apply_engine", "apply_local_model", "apply_provider_change",
+    "begin_stopping", "busy", "cancel_listen",
     "clear_conversation",
-    "delete_session", "describe_session", "drain_tick", "export_session", "farewell",
-    "history", "list_sessions", "listen_voice", "load_session", "new_session", "on_console_event",
+    "delete_session", "describe_session", "drain_tick", "engine_state", "export_session",
+    "farewell", "history", "list_local_models", "list_sessions", "listen_voice", "load_session", "new_session", "on_console_event",
     "command_question", "command_refusal", "queue_tick", "refresh_context", "rename_session",
     "repair_stack",
     "request_session_list", "request_transcript_replay", "save_service_setting", "session",
     "show_tools", "shutdown", "start_notes", "stop_turn", "submit_turn", "tasks_snapshot", "undo_last_change",
 }
-_ENGINE = ("Not from this terminal yet. Switch the engine or the local model in the browser: "
-           "Settings, AI & Model.")
 _CONTEXT = ("Not from this terminal yet. The browser shows it: open this chat there and click "
             "the tokens line at the message box.")
 _RESTORE = ("Not from this terminal yet. The service keeps every message of this chat, but once "
@@ -514,9 +513,7 @@ _RESTORE = ("Not from this terminal yet. The service keeps every message of this
 _HALT = "Nothing speaks in this terminal while it is attached to the VAF service."
 # The member, a call of it, and the sentence it answers.
 _UNPORTED = {
-    "apply_engine": (("vllm",), _ENGINE),
-    "apply_local_model": (("model.gguf",), _ENGINE), "engine_state": ((), _ENGINE),
-    "list_local_models": ((), _ENGINE), "restore_context": ((), _RESTORE),
+    "restore_context": ((), _RESTORE),
     "show_context": ((), _CONTEXT), "stop_speech": ((), _HALT),
 }
 _REFUSED_WORDS = {"context": _CONTEXT, "restore": _RESTORE, "halt": _HALT}
@@ -539,25 +536,13 @@ def test_every_member_the_app_calls_is_classified():
     assert unknown == set(), f"classify these bridge members: {sorted(unknown)}"
 
 
-# The queries whose callers render the answer and catch `AttachedUnavailable` (the Settings
-# engine menu, the local model menu); every other member is called with no handler around it
-# and must return normally.
-_RAISES = {"engine_state", "list_local_models"}
-
-
 @pytest.mark.parametrize("member", sorted(_UNPORTED))
 def test_unported_members_answer_their_sentence(boot, member):
     """MUTATION: let one member raise, or do nothing silently; swap two sentences - red."""
-    from vaf.cli.tui_app.service_bridge import AttachedUnavailable
     bridge, events = boot.run(CHAT)
     sent_before = list(boot.service.sent)
     args, sentence = _UNPORTED[member]
-    if member in _RAISES:
-        with pytest.raises(AttachedUnavailable) as caught:
-            getattr(bridge, member)(*args)
-        assert str(caught.value) == sentence
-    else:
-        getattr(bridge, member)(*args)
+    getattr(bridge, member)(*args)
     assert events.of("system_note") == [(sentence,)]
     assert boot.service.sent == sent_before
 
@@ -745,28 +730,6 @@ def test_a_message_that_cannot_go_out_is_not_shown_as_sent(attached_app):
         assert app.query_one("#promptbox", PromptBox).text == "are you there?"
         assert "connecting" in app.query_one("#topbar", TopBar)._shown_left
     _run(app, drive)
-
-
-def test_the_engine_menus_show_the_reason_and_promise_nothing(attached_app, monkeypatch):
-    """No toast promising progress, no `after`, and the Settings engine menu shows the reason
-    rather than "try again". MUTATION: drop the attached check in `switch_engine` /
-    `choose_local_engine`; catch only Exception in `_load_engine_state` - red."""
-    from vaf.cli.tui_app import screens
-    app = attached_app.app
-    toasts, after = [], []
-    monkeypatch.setattr(type(app), "notify", lambda self, message, **k: toasts.append(message))
-
-    async def drive(pilot):
-        await pilot.pause()
-        screens.switch_engine(app, "llama", state={"engine": "llama"},
-                              after=lambda: after.append(1))
-        screens.choose_local_engine(app, "vllm", after=lambda: after.append(1))
-        holder = SimpleNamespace(app=app, _engine_state=None)
-        screens.SettingsScreen._load_engine_state(holder)
-        assert holder._engine_state == _ENGINE
-        assert await _settle(pilot, lambda: sum(_ENGINE in n for n in _notes(app)) == 3)
-    _run(app, drive)
-    assert toasts == [] and after == []
 
 
 # ── the real server ─────────────────────────────────────────────────────────────────

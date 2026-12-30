@@ -227,7 +227,7 @@ class TuiEvents:
     def context_status(self, status):       self._ui(self._app_call, "add_context_note", status)
     def session_switched(self, sid, count): self._ui(self._app_call, "session_switched", sid, count)
     def session_list(self, sessions):       self._ui(self._app_call, "show_session_list", sessions)
-    def chrome_changed(self):               self._ui(self._app_call, "_refresh_chrome")
+    def chrome_changed(self):               self._ui(self._app_call, "chrome_changed")
     def wake_message(self, text, kind):      self._ui(self._app_call, "add_wake_message", text, kind)
     def transcript_replay(self, entries, fresh): self._ui(self._app_call, "replay_transcript", entries, fresh)
     def voice_level(self, phase, energy, threshold): self._ui(self._app_call, "voice_level", phase, energy, threshold)
@@ -966,9 +966,29 @@ class VafApp(App):
                         if Config.get("provider", "local") == "local" else "for the local engine")
             self.notify(SettingsScreen.saved_toast(key, value, note),
                         timeout=4.0 if note else 1.5)
+        self._relabel_settings()
+
+    def _relabel_settings(self) -> None:
         for screen in self.screen_stack:
             if isinstance(screen, SettingsScreen):
                 screen._refresh_labels()
+
+    def off_thread(self, work, done) -> None:
+        """Run `work()` on a thread of its own, then `done(answer, error)` on the app's: `error`
+        is the exception it raised, None without one. An app that has ended gets no answer."""
+        def _run() -> None:
+            answer = error = None
+            try:
+                answer = work()
+            except Exception as exc:
+                error = exc
+            back = TuiEvents()
+            back.bind(self)
+            back._ui(done, answer, error)
+        try:
+            threading.Thread(target=_run, daemon=True, name="vaf-tui-query").start()
+        except Exception as exc:            # no thread left: raised here it ends the app
+            done(None, exc)
 
     def switch_engine(self, engine: str, model=None, gpu_share=None, *,
                       make_local: bool = False, state=None, after=None) -> None:
@@ -1202,6 +1222,11 @@ class VafApp(App):
         self.push_screen(
             ConfirmScreen(f"Delete session {label}? The file is removed."),
             _answered)
+
+    def chrome_changed(self) -> None:
+        """What the main chat runs on may have changed: the top bar, and an open Settings."""
+        self._refresh_chrome()
+        self._relabel_settings()
 
     @on(SettingsChanged)
     def _settings_changed(self, _msg: SettingsChanged) -> None:

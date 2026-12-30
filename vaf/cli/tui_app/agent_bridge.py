@@ -33,7 +33,8 @@ import time
 from typing import Optional
 
 from vaf.cli.tui_app.local_commands import (
-    SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands, check_microphone)
+    ENGINE_BROKE_NOTE, GGUF_UNDER_VLLM_NOTE, SESSION_MISSING_NOTE, SUCCESS_RING_S, LocalCommands,
+    check_microphone, install_log)
 from vaf.cli.tui_app.service_bridge import (
     ALREADY_STOPPING_NOTE, NOTHING_RUNNING_NOTE, STOPPED_DROPPED_NOTE, STOPPED_KEPT_NOTE,
     STOPPED_NOTE)
@@ -1065,25 +1066,14 @@ class AgentBridge(LocalCommands):
                             f"try again once it is fixed", "warning")
 
     def list_local_models(self):
-        """`models/*.gguf` plus the active file name, for the settings submenu.
-
-        The active marker uses the same normalization the classic menu used:
-        the config may hold a bare name, a `repo/file.gguf` ref or a name
-        without the extension.
-        """
+        """`models/*.gguf`, for the settings submenu."""
         import os
-        from vaf.core.config import Config
         try:
             from vaf.core.backend import is_selectable_model
-            files = sorted(f for f in os.listdir(getattr(self.agent, "models_dir", ""))
-                           if is_selectable_model(f))
+            return sorted(f for f in os.listdir(getattr(self.agent, "models_dir", ""))
+                          if is_selectable_model(f))
         except Exception:
-            files = []
-        current = str(Config.get("model") or "")
-        current_name = current.split("/")[-1]
-        if current_name and not current_name.endswith(".gguf"):
-            current_name += ".gguf"
-        return files, current_name
+            return []
 
     def apply_local_model(self, filename: str) -> None:
         """Move the RUNNING local agent onto a different GGUF, live.
@@ -1099,10 +1089,7 @@ class AgentBridge(LocalCommands):
         """
         from vaf.core import local_engine
         if local_engine.is_vllm():
-            # The GGUF setting is llama.cpp's; under vLLM it would be stored and not run.
-            self.events.event_note(
-                "Model", "the local engine is vLLM; choose its model under Select Active "
-                         "Model", "warning")
+            self.events.event_note("Model", GGUF_UNDER_VLLM_NOTE, "warning")
             return
 
         def _run():
@@ -1160,36 +1147,15 @@ class AgentBridge(LocalCommands):
         must not move onto an engine that is not there."""
         def _run():
             from vaf.core import local_engine
-            from vaf.core.log_helper import get_app_log_dir
-            output = str(get_app_log_dir() / "vllm_install.log")
-            labels = {
-                "install_env": "creating the vLLM environment",
-                "install_vllm": "installing vLLM (several GB, this takes minutes)",
-                "install_probe": "checking that vLLM loads on the GPU",
-                "download_model": "downloading the model",
-                "handover": "stopping the llama server",
-                "fit_check": "checking that the model fits",
-                "first_start": "starting vLLM once to check that it runs",
-                "stop_vllm": "stopping vLLM",
-            }
-
-            def progress(step) -> None:
-                phase = step.get("phase")
-                if phase and not step.get("error") and step.get("step", 0) < step.get("steps", 0):
-                    self.events.event_note(
-                        "Engine", f"{step['step'] + 1}/{step['steps']} "
-                                  f"{labels.get(phase, phase)}", "info")
             try:
                 result = local_engine.apply(engine, model=model, install=install,
-                                            gpu_share=gpu_share, progress=progress,
-                                            output=output)
+                                            gpu_share=gpu_share, progress=self._engine_step,
+                                            output=install_log())
             except Exception:
                 self._log_failure("engine switch failed")
-                self.events.event_note("Engine", "the engine switch failed on an internal "
-                                                 "error; try again", "error")
+                self.events.event_note("Engine", ENGINE_BROKE_NOTE, "error")
                 return
-            if result.status == "done":
-                self.events.system_note(result.text)
+            if self._engine_done(result.to_dict()):
                 moved = False
                 if make_local and getattr(self.agent, "provider", "local") != "local":
                     from vaf.core import provider_switch
@@ -1218,13 +1184,6 @@ class AgentBridge(LocalCommands):
                         self.events.event_note(
                             "Engine", f"the running agent did not move to the new engine; "
                                       f"what happened is in {self._server_log()}", "warning")
-            else:
-                if result.note:
-                    self.events.system_note(result.note)
-                text = " ".join(t for t in (result.text, result.detail) if t)
-                if result.code in ("install_failed", "cuda_probe_failed", "vllm_libs_failed"):
-                    text += f" Details: {output}"
-                self.events.event_note("Engine", text, "error")
             self._emit("chrome_changed")
             self._refresh_context()
 

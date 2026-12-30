@@ -114,7 +114,7 @@ An update installs exactly the package versions of the target release. The order
    same folder and its download cache, so no file is loaded twice. pip still asks the package index
    for its lists, so this step needs the connection too; without it the run goes back. The folder is removed at the end,
    also after a failure; one that a killed run left behind goes a day later.
-5. Web packages (`npm ci`), migrations, start and version check.
+5. Web packages (`npm ci`), migrations, version check and start.
 
 A failure in the first two steps ends the run with the outcome `failed`: VAF was never stopped
 and nothing changed. A downloaded archive that was becoming a git checkout loses the `.git` folder

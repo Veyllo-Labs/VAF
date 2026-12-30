@@ -8,7 +8,7 @@ VAF self-update.
 and updates the in-place git checkout: check that the new version supports this
 Python -> fetch the tag, download and check its Python packages -> stop service ->
 checkout tag -> install the packages -> invalidate web build -> run migrations ->
-restart -> verify. A failure before the stop changes nothing, one after it rolls back
+verify -> restart. A failure before the stop changes nothing, one after it rolls back
 to the previous commit and its packages. See docs/setup/RELEASING.md.
 
 Safety rests on a verified fact: build artifacts (bin/, web/.next, node_modules,

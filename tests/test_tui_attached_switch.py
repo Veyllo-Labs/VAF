@@ -326,7 +326,8 @@ def test_no_switch_while_a_reply_runs(attached_app, place):  # noqa: F811
         assert bridge.submit_turn("a long question")
         if place != "on screen":
             bridge.new_session(cleared=True)
-            assert await _settle(pilot, lambda: bridge.session.id != CHAT)
+            # Until the new chat is drawn: the redraw takes away a note that came before it.
+            assert await _settle(pilot, lambda: any(sb.CLEARED_NOTE in n for n in _notes(app)))
             where = "A reply is being written in "
         else:
             where = "A reply is being written; "

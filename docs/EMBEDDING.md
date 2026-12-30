@@ -4948,9 +4948,11 @@ Stable public surface (safe to build on):
   and the file relative to it, refuses a link as the last component instead of following
   it, refuses VAF's own code, asks `is_vaf_state` and `is_host_config` again on the folder's real path (the kernel's
   answer for the open handle), writes only a regular file (a pipe or a device is refused without blocking) and
-  truncates an existing file only after all of that, so a refusal changes nothing. A file below
-  `Documents/VAF_Projects` is also held to the account's and the chat's folder its path names: each
-  must be an ordinary folder, and a link further in may not lead out of the chat's. `mode` is
+  truncates an existing file only after all of that, so a refusal changes nothing. Without
+  `expect_folder` and `dir_fd`, a file below `Documents/VAF_Projects` is also held to the
+  account's and the chat's (or the project's) folder its path names: each must be an ordinary
+  folder, and a link further in may not lead out of it. To save where such a link leads, pass that
+  folder's own path. A path with a NUL character is refused. `mode` is
   `"w"` or `"wb"`, or `"a"` or `"ab"` to append (the same checks, `O_APPEND`, never
   truncated); `exclusive=True` refuses an existing file. `dir_fd` is a handle of the
   file's folder that you already hold (where folder handles exist; elsewhere `ValueError`):

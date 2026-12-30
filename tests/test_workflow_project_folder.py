@@ -571,6 +571,7 @@ def test_a_relative_file_needs_the_runs_folder(home, monkeypatch, role, tool, ar
 
     class Recorder:
         parameters = {"type": "object", "properties": {k: {"type": "string"} for k in args}}
+        failure_openers = ("Write Error:",)      # the engine's own refusal still counts
         calls = []
 
         def run(self, **kwargs):

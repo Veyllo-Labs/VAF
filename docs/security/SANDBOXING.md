@@ -544,7 +544,7 @@ What VAF itself saves into a chat's or an account's folder goes the same way. A 
 folder from `chat_output_dir` (`vaf/core/session.py`), which answers with an ordinary folder or
 refuses with the reason, and `open_for_write` holds every file below `VAF_Projects` to the
 account's and the chat's folder its path names (`own_folder_for_write`), without the tool having to
-say so. A writer that adds a folder of its own asks `chat_folder_for_write` right before it opens
+say so. That is decided by the folders themselves, not by how the path is spelled. A writer that adds a folder of its own asks `chat_folder_for_write` right before it opens
 its file: the account's folder, the chat's and the added one have to be ordinary folders
 (`folder_below`), and the open is held to that answer (`expect_folder`). Where one of them is a
 link nothing is saved, and the caller is told so where the writer has an answer. `VAF_Projects`

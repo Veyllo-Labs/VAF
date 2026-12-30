@@ -275,3 +275,28 @@ def test_tool_uses_the_shared_rule():
                    server.index('@router.post("/api/file/save-pptx")')]
     assert "chat_attachment_workspace(target, session_id, user_scope_id=scope)" in route
     assert "workspace_copy_path(target, workspace)" in route
+
+
+def test_an_attachment_is_not_copied_into_a_linked_chat_folder(chat, tmp_path):
+    """The attachment of one chat, saved from another whose folder is a link: the grid editor says
+    so and nothing is written there. MUTATION, one each - red: None instead of the refusal in
+    `chat_attachment_workspace`; no answer for it in the route."""
+    from vaf.core.path_jail import PathEscape
+    from vaf.core.session import chat_attachment_workspace
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    moved = chat["workspace"].with_name("first")
+    chat["workspace"].rename(moved)
+    try:
+        chat["workspace"].symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    attachment = moved / "attachments" / "budget.xlsx"
+    before = attachment.read_bytes()
+    with pytest.raises(PathEscape):
+        chat_attachment_workspace(attachment, SESSION, user_scope_id=TENANT)
+    refusal = _refused(path=str(attachment), operations=_EDITS, session_id=SESSION,
+                       base_revision=_rev(attachment))
+    assert refusal.status_code == 409 and "is a link" in str(refusal.detail)
+    assert attachment.read_bytes() == before and not list(elsewhere.iterdir())
+    assert chat["chips"] == []

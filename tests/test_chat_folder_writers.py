@@ -8,6 +8,7 @@ An ordinary folder takes the file. With a link in the place of the chat's or the
 folder nothing changes behind it, for a user and for an administrator, and the same holds for a
 folder that is replaced after the tool asked for it."""
 import base64
+import os
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -368,3 +369,119 @@ def test_a_word_document_makes_no_folder_behind_a_link(chat):
     with pytest.raises(PathEscape):
         save_document_model_as_docx(model, chat.folder / "new" / "d.docx")
     assert _tree(chat.other) == before
+
+
+def _spellings(chat):
+    """The chat's folder under other names of the same folder, as far as this host has them."""
+    plain = str(chat.folder)
+    found = {}
+    if os.path.exists("//" + plain.lstrip("/")) and os.sep == "/":
+        found["two slashes"] = "/" + plain
+    if os.path.isdir("/proc/self/root"):
+        found["the process's root"] = "/proc/self/root" + plain
+    second = chat.docs.parent / "second"
+    _link(second, chat.docs / "VAF_Projects")
+    found["a second way"] = str(second / chat.folder.parent.name / chat.folder.name)
+    upper = chat.folder.parent.with_name("AB12CD34") / "CHAT1"
+    # A volume that ignores case. By path only on Windows itself, whose `normcase` folds it: no
+    # other host is without folder handles.
+    if upper.parent.exists() and (path_jail._DIR_FD or os.name == "nt"):
+        found["another case"] = str(upper)
+        found["another case above"] = str(
+            chat.docs.with_name("DOCUMENTS") / "vaf_projects" / "ab12cd34" / "Chat1")
+    return found
+
+
+def test_another_spelling_of_the_folder_is_the_same_folder(chat):
+    """A file lands under every spelling while the folders are ordinary, and under none while the
+    chat's folder is a link. On a volume that ignores case (macOS's default, the CASELESS TEMP run
+    of ``scripts/hostile_env.py``) another case is one of them.
+
+    MUTATION, one each - red: the parts by ``relative_to`` in `own_folder_for_write`; the folder
+    nearest to the file first in `_relative_in`; on a volume that ignores case: names compared as
+    text in `_same_entry`; ``os.path.realpath`` in `real_folder`."""
+    chat.folder.mkdir()
+    (chat.folder / "Drafts").mkdir()
+    spellings = _spellings(chat)
+    for number, folder in enumerate(spellings.values()):
+        for inner in ("", "Drafts") + (("dRAFTS",) if "another case" in spellings else ()):
+            with path_jail.open_for_write(os.path.join(folder, inner, f"{number}.txt"), "w") as f:
+                f.write("mine")
+            assert (chat.folder / inner / f"{number}.txt").read_text() == "mine"
+    chat.folder.rename(chat.folder.with_name("moved"))
+    _link(chat.folder, chat.other)
+    # Leads back to the top: the way to the file passes VAF_Projects twice.
+    _link(chat.other / "top", chat.docs / "VAF_Projects")
+    before = sorted(p.name for p in chat.other.iterdir())
+    for name, folder in spellings.items():
+        for inner in ("", "top/cafe1234/chat1"):
+            with pytest.raises(path_jail.WriteRefused, match="is a link or no folder"):
+                path_jail.open_for_write(os.path.join(folder, inner, "d.md"), "w")
+                pytest.fail(name)
+    assert sorted(p.name for p in chat.other.iterdir()) == before
+
+
+def test_another_unicode_form_is_the_same_folder(chat):
+    """MUTATION: no ``unicodedata.normalize`` in `_same_entry` - red on a volume that ignores the
+    form."""
+    composed, split = "caf\u00e9", "cafe\u0301"
+    folder = chat.docs / "VAF_Projects" / composed
+    folder.mkdir()
+    other = folder.with_name(split)
+    if not other.exists():
+        pytest.skip("this volume keeps the two forms apart")
+    with path_jail.open_for_write(other / "a.txt", "w") as f:
+        f.write("mine")
+    assert (folder / "a.txt").read_text() == "mine"
+
+
+def test_the_refusal_names_the_link_and_what_to_do(chat):
+    """MUTATION: the message without the folder's name - red."""
+    site = chat.docs / "site"
+    site.mkdir()
+    project = chat.docs / "VAF_Projects" / "Website"
+    _link(project, site)
+    with pytest.raises(path_jail.WriteRefused) as refused:
+        path_jail.open_for_write(project / "a.txt", "w")
+    assert f"{project} is a link" in str(refused.value)
+    assert "by its own path" in str(refused.value)
+    with path_jail.open_for_write(site / "a.txt", "w") as f:
+        f.write("mine")
+
+
+@pytest.mark.parametrize("below", ["VAF_Projects/ab12cd34/a\0b", "a\0b"])
+def test_a_nul_character_is_refused(chat, below):
+    """MUTATION: no question for it in `open_for_write` - red."""
+    with pytest.raises(path_jail.WriteRefused, match="NUL"):
+        path_jail.open_for_write(os.path.join(str(chat.docs), below, "x.txt"), "w")
+
+
+def test_an_upload_reads_from_a_linked_folder(chat, monkeypatch):
+    """An administrator may read there; the user's jail refuses it, and a download is refused for
+    both (`test_nothing_is_saved_behind_a_link`). MUTATION: one question for both directions in
+    `transfer_local_path` - red."""
+    from vaf.tools.filesystem import user_jail
+    from vaf.tools.ssh import transfer_local_path
+    _link(chat.folder, chat.other)
+    with user_jail(ALICE, "admin", mode="read"):
+        path = transfer_local_path({"local_path": "d.md"}, download=False)
+    assert path.read_bytes() == b"theirs"
+    with user_jail(ALICE, "user", mode="read"), pytest.raises(ValueError):
+        transfer_local_path({"local_path": "d.md"}, download=False)
+
+
+def test_a_folder_moved_while_it_is_looked_up_is_refused(chat, monkeypatch):
+    """MUTATION: no comparison of the opened folder's path in `folder_below` - red."""
+    if not path_jail._DIR_FD:
+        pytest.skip("no folder handles in this branch")
+    chat.folder.mkdir()
+    real = path_jail._fd_path
+
+    def moved(fd, fallback):
+        if os.path.basename(fallback) == chat.folder.name and chat.folder.exists():
+            chat.folder.rename(chat.docs / chat.folder.name)
+        return real(fd, fallback)
+    monkeypatch.setattr(path_jail, "_fd_path", moved)
+    with pytest.raises(path_jail.FolderMoved):
+        path_jail.folder_below(path_jail.real_folder(chat.docs / "VAF_Projects"),
+                               (chat.folder.parent.name, chat.folder.name))

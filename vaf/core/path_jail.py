@@ -762,10 +762,10 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     a kernel answer (no /proc, no F_GETPATH) the resolved path is accepted only when it is
     the same directory as the handle.
 
-    Without it, a file below ``VAF_Projects`` is still held to the account's and the chat's
-    folder its path names (`vaf.core.session.own_folder_for_write`): a link in the place of
-    either is refused, and so is a folder that leads out of the chat's. Every writer of a file
-    there has that rule by calling this function.
+    Without it and without ``dir_fd``, a file below ``VAF_Projects`` is still held to the
+    account's and the chat's folder its path names (`vaf.core.session.own_folder_for_write`): a
+    link in the place of either is refused, and so is a folder that leads out of the chat's.
+    Every writer of a file there has that rule by calling this function.
 
     ``dir_fd`` is a handle of the file's folder that the caller already holds: the file is
     opened relative to it, and the folder is not opened again by ``path`` (which still names
@@ -794,6 +794,8 @@ def open_for_write(path, mode: str = "wb", *, exclusive: bool = False,
     name of the same file and is not seen on any platform; making one needs a process on the
     host with access to both folders (a sandbox environment cannot link to a file outside its
     mount)."""
+    if "\0" in os.fsdecode(path):
+        raise WriteRefused("refusing to write a path with a NUL character in it")
     if expect_folder is None and dir_fd is None:
         from vaf.core.session import own_folder_for_write
         raw = os.path.abspath(os.path.expanduser(os.fspath(path)))
@@ -1114,6 +1116,25 @@ def replace_below(folder, name, data: bytes) -> None:
         os.close(fd)
 
 
+def real_folder(path) -> str:
+    """The REAL path of the folder ``path`` as the disk spells it: ``os.path.realpath`` keeps
+    another case or Unicode form as it was typed, the kernel's answer for the open folder does
+    not. ``OSError`` for a missing folder."""
+    if not _DIR_FD:
+        return os.path.realpath(path, strict=True)
+    fd, real = open_folder(path)
+    os.close(fd)
+    return real
+
+
+def _same_entry(found: str, name: str) -> bool:
+    """Whether the disk's ``found`` is the entry opened as ``name``, on a volume that ignores
+    case and Unicode form too."""
+    def fold(text):
+        return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+    return found == name or fold(found) == fold(name)
+
+
 def folder_below(root, parts, *, create: bool = False) -> str:
     """The REAL path of the folder ``parts`` (entry names, one per level) names below
     ``root``, itself a REAL path (no links on the way); with ``create`` every missing level
@@ -1124,8 +1145,8 @@ def folder_below(root, parts, *, create: bool = False) -> str:
     compares again, so a folder swapped for a link in between is refused.
 
     Every level is opened relative to the handle of the one above it (`open_folder` with
-    ``follow=False``), and its kernel path must be the level's own name below the one before.
-    So a link at any level is refused, and nothing is ever made behind one. Raises
+    ``follow=False``), and its kernel path must be the level's own name below the one before
+    (`_same_entry`; the answer spells it as the disk does). So a link at any level is refused, and nothing is ever made behind one. Raises
     `PathEscape` for a link, for an entry that is no folder and for a part that is not one
     entry name; `FolderMoved` when ``root`` is not the real path it was given as;
     ``FileNotFoundError`` for a missing level without ``create``; any other ``OSError`` as it is.
@@ -1149,7 +1170,12 @@ def folder_below(root, parts, *, create: bool = False) -> str:
     try:
         for name in names:
             child, child_real = open_folder(name, dir_fd=fd, follow=False, create=create,
-                                            expect_folder=os.path.join(real, name))
+                                            path_hint=os.path.join(real, name))
+            above, found = os.path.split(child_real)
+            if above != real or not _same_entry(found, name):
+                os.close(child)
+                raise FolderMoved(f"its folder is {child_real}, not {os.path.join(real, name)} "
+                                  "(a link on the way)")
             os.close(fd)
             fd, real = child, child_real
         return real

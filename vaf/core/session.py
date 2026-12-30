@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, asdict, fields
 
 from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS, CHAT_SESSION_PREFIXES
 from vaf.core.path_jail import (PathEscape, contained_path, folder_below, is_rooted,
-                                remove_below, replace_below, safe_entry_name)
+                                real_folder, remove_below, replace_below, safe_entry_name)
 
 #: One lock per session, so two background lanes appending to the SAME chat cannot
 #: lose a message. The sequence is read-modify-write against a whole file: both callers
@@ -2806,36 +2806,50 @@ def own_folder_for_write(folder) -> Optional[str]:
     ``VAF_Projects``, which has no such rule. `path_jail.open_for_write` asks it for every file
     whose writer passed no ``expect_folder``.
 
-    Below ``VAF_Projects`` the account's and the chat's folder count only where they lie
-    (`folder_where_it_lies`), and a folder further in must stay in them: a link there may lead
-    to another place in the same chat's folder, as for an upload (`chat_folder_for_write`).
-    Raises `PathEscape` otherwise. In a flat folder from before the per-account level the first
-    name is the chat's. Asks and makes nothing on the disk but the paths.
+    Below ``VAF_Projects`` the account's and the chat's folder (or the project folder that lies
+    in their place) must be ordinary folders, and a folder further in must stay in them: a link
+    there may lead to another place in the same chat's folder, as for an upload
+    (`chat_folder_for_write`). Raises `PathEscape` otherwise, saying which folder and what to do.
+    In a flat folder from before the per-account level the first name is the chat's.
 
-    NAMED BOUNDARY: decided by the name, as `folder_where_it_lies` is: a real path that lies
-    outside ``VAF_Projects`` (a project somebody keeps elsewhere) is not such a folder."""
+    Decided by the folders themselves (`_relative_in`, `folder_below`), not by the spelling:
+    another case or Unicode form on a volume that ignores them, ``//home`` or a second way to
+    ``VAF_Projects`` names the same folder, and the answer is spelled as it is on the disk.
+
+    NAMED BOUNDARIES: a path that never passes ``VAF_Projects`` (a link the person keeps
+    elsewhere, the real path of a project outside) is not such a folder. A flat folder whose name
+    is eight hex digits is read as an account's: nothing on the disk tells the two apart, and
+    the account's reading is the stricter one."""
     import os
     import re
+    from vaf.core.path_jail import _within
     from vaf.core.platform import Platform
-    named = Path(os.path.abspath(folder))
     projects = Platform.documents_dir() / "VAF_Projects"
-    for base in (Path(os.path.abspath(projects)), Path(os.path.realpath(projects))):
-        if named.is_relative_to(base):
-            break
-    else:
+    parts = _relative_in(Path(os.path.abspath(folder)), projects)
+    if parts is None:
         return None
-    parts = named.relative_to(base).parts
-    own = parts[:2 if parts and re.fullmatch(r"[0-9a-f]{8}", parts[0]) else 1]
-    lies = folder_where_it_lies(base.joinpath(*own))
-    if lies is None:
-        raise PathEscape("the folder of the account or the chat is a link. Replace the link with "
-                         "an ordinary folder")
+    base = real_folder(projects)
+
+    def ordinary(*names) -> str:
+        try:
+            return folder_below(base, names)
+        except PathEscape:
+            raise PathEscape(
+                f"{projects.joinpath(*names)} is a link or no folder, and files below "
+                "VAF_Projects are saved only in ordinary folders. Replace it with an ordinary "
+                "folder, or name the folder it leads to by its own path") from None
+    own = parts[:1]
+    lies = ordinary(*own)
+    if own and re.fullmatch(r"[0-9a-f]{8}", os.path.basename(lies)):
+        own = parts[:2]
+        lies = ordinary(*own)
     if parts == own:
-        return str(lies)
-    real = Path(os.path.realpath(named))
-    if not real.is_relative_to(lies):
-        raise PathEscape("a link in it leads out of the chat's folder")
-    return str(real)
+        return lies
+    real = real_folder(os.path.join(lies, *parts[len(own):]))
+    if not _within(Path(real), Path(lies)):
+        raise PathEscape(f"a link in it leads out of {lies}. Save into an ordinary folder, or "
+                         "name the folder the link leads to by its own path")
+    return real
 
 
 def chat_folder_for_write(folder, subpath: str = "") -> str:
@@ -2868,7 +2882,7 @@ def chat_folder_for_write(folder, subpath: str = "") -> str:
         real = os.path.realpath(folder)
     else:
         os.makedirs(projects, exist_ok=True)
-        real = folder_below(os.path.realpath(projects), parts, create=True)
+        real = folder_below(real_folder(projects), parts, create=True)
     if not str(subpath or "").strip():
         return real
     inner = contained_path(real, subpath, must_exist=True)
@@ -2931,7 +2945,8 @@ def _relative_in(path: Path, folder: Path) -> Optional[Tuple[str, ...]]:
     try:
         if not folder.is_dir():
             return None
-        for parent in path.parents:
+        # From the top: a link further down may lead back to ``folder``.
+        for parent in reversed(path.parents):
             if parent.is_dir() and os.path.samefile(parent, folder):
                 return path.parts[len(parent.parts):]
     except OSError:

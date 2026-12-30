@@ -15,10 +15,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - Documents, reports, workbooks, pictures and downloads that VAF saves into a chat's folder need an
   ordinary folder there, for administrators too. If the folder of a single account or chat below
-  `VAF_Projects` is a link, nothing is saved behind it, no new folder is made in it, and the answer
-  says why. A workflow run has no project folder there, and a step that names a file without a full
-  path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead; those
-  may be links. A file that `write_file` is given with its full path is not affected.
+  `VAF_Projects` is a link, no file is saved behind it, no new chat folder is made in it, and the
+  answer says why. A workflow run has no project folder there, and a step that names a file without
+  a full path stops with the same answer. Move `VAF_Projects` or the whole Documents folder instead;
+  those may be links. A file that `write_file` is given with its full path is not affected.
+- The same holds for links you set up yourself below `VAF_Projects`: a project folder that is a link,
+  and a link inside a chat's folder that leads out of it, take no documents, downloads, screenshots
+  or automation output any more, for administrators too. To save where such a link leads, name that
+  folder by its own path. If you build on VAF: `vaf.open_for_write` without `expect_folder` or
+  `dir_fd` refuses these with `vaf.WriteRefused`; pass the real path of your folder instead.
 
 ### Fixed
 

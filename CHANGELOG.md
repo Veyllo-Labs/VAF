@@ -42,6 +42,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   SSH and FTP open the file they checked. A file that changed in that moment is refused, and the
   answer says to try again. They also refuse a file in a folder that you may enter but not list;
   give the folder read permission to open it.
+- Moving and renaming files keeps to the same limits as reading and writing them: an account
+  without administrator rights moves files only within its own folder and the shared folders of
+  its rooms.
 
 ## [0.1.0a39] - 2026-12-29
 

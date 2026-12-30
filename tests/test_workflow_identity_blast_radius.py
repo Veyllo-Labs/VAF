@@ -206,6 +206,8 @@ NEWLY_IDENTIFIED = {
     "find_files": ('user_role', 'user_scope_id'),
     "find_telegram_messages": ('user_scope_id', 'username'),
     "folder_size": ('user_role', 'user_scope_id'),
+    # A step moves files under the workflow owner's write jail, the same one write_file has.
+    "move_file": ('user_role', 'user_scope_id'),
     "github_create_issue": ('user_scope_id', 'username'),
     "github_get_file": ('user_scope_id', 'username'),
     "github_get_file_structure": ('user_scope_id', 'username'),
@@ -327,7 +329,7 @@ def test_the_switch_reaches_the_file_tools():
     """Named separately because it is the half with teeth: without a scope AND a role the
     per-user file jail cannot form, so before this switch a workflow step could write
     anywhere the machine owner could."""
-    for tool in ("read_file", "write_file", "edit_file", "list_files", "tree"):
+    for tool in ("read_file", "write_file", "edit_file", "move_file", "list_files", "tree"):
         assert {"user_role", "user_scope_id"} <= set(NEWLY_IDENTIFIED.get(tool, ())), (
             tool + " no longer gains both halves of the jail identity in workflows"
         )

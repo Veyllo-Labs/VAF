@@ -31,8 +31,17 @@ see. Stated at its true size: those extra roots are skills the caller IS separat
 to, decided by another authority - it widened onto the caller's own data, not onto someone
 else's. The mechanism is the forbidden one all the same, and the next widening will not be
 that harmless.
+
+The last part asks the question the two properties cannot: does every tool that takes a path
+DECLARE it? The mechanism was proven on classes this file writes itself, and the guard on the
+shared path rule (test_path_tools_ask_the_shared_rule.py) counts a tool as fine once it asks
+`is_safe_path`. That rule knows the caller only while a jail is installed, so a tool that asks
+without declaring passes both and is confined by neither.
 """
+import importlib
 import pathlib
+import pkgutil
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -169,3 +178,145 @@ def test_narrowing_does_not_fire_without_an_outer_jail():
         with user_jail(SCOPE, "user", mode="read"):
             roots = {str(r) for r in _librarian_scope_ctx.get()["allowed_roots"]}
     assert str(fake) in roots
+
+
+# ── the class guard: a tool that takes a path declares its mode, or says why not ─────────────
+
+#: The last word of a parameter name that may name a file or folder (`project_path`, `base_dir`).
+_PATH_WORDS = frozenset(
+    "path paths file files filename filepath dir directory folder folders src dst dest "
+    "destination source target cwd attachment attachments workspace root output".split())
+
+_PROJECT_FOLDER = ("the folder is judged for the caller by project_dir_refusal before the work; "
+                   "that work is git subprocesses, which an in-process jail cannot see")
+_NOTES_FOLDER = ("the folder is judged for the caller by tool_work_folder and its .vaf by "
+                 "jail_allows, before anything is created")
+
+#: Tools with such a parameter, or that ask `is_safe_path`, and no `file_access`. Each with the
+#: technical reason. The IMAP mailboxes and the paths inside a GitHub repository or a sandbox
+#: container are named once, in NOT_A_LOCAL_PATH of the sibling guard.
+NO_FILE_ACCESS = {
+    # Another boundary, asked for the caller.
+    "librarian_agent": "its identity may arrive through the environment of a child process, which "
+                       "the declaration cannot see; it installs the same jail by hand around its run",
+    "cloud_storage": "save installs the read jail around the one path the model names; around the "
+                     "whole run it would refuse the tool's own temporary downloads",
+    "render_check": "render_page renders only files below the caller's own project root "
+                    "(account_reaches)",
+    "coding_agent": "project_path is judged for the caller (jail_allows, write) before a run "
+                    "starts; the tools inside carry their own declaration",
+    "git_init": _PROJECT_FOLDER,
+    "git_add_commit": _PROJECT_FOLDER,
+    "git_status": _PROJECT_FOLDER,
+    "git_log": _PROJECT_FOLDER,
+    "project_history": _PROJECT_FOLDER,
+    "project_rollback": _PROJECT_FOLDER,
+    "update_codex": _NOTES_FOLDER,
+    "add_memory": _NOTES_FOLDER,
+    "bash": "the folder it runs in is bound by trusted code and judged for the caller "
+            "(run_in_workspace); cwd is a folder inside that jailed shell",
+    "thinking_workspace_read": "contained_path holds the path inside the caller's own workspace",
+    "thinking_workspace_write": "contained_path holds the path inside the caller's own workspace; "
+                                "source is a label of the task",
+    # No file of this computer.
+    "python_sandbox": "export_files names files inside the run's own container folder; the target "
+                      "is always the chat's workspace",
+    "sandbox_exec": "cwd is a folder inside the caller's own sandbox container",
+    "room_send": "names of files in the room's shared folder, cleaned to relative names and only "
+                 "written into the message; nothing is opened",
+    "create_agent_workflow": "keep_files only exempts files of the run's own folder from its "
+                             "clean-up; output is the name of a step's result",
+    "document_editor": "opens nothing: it announces the path to the interface, and the file route "
+                       "that serves it asks the caller's jail",
+    "repair_report": "min_words_target is a number of words",
+    "research_agent": "min_words_target is a number of words",
+    # Written after the tool returned, where a declaration here does not reach. Counted in
+    # UNGUARDED of the sibling guard.
+    "create_automation": "the runner writes the result file later (vaf/core/automation.py)",
+    "update_automation": "edits the value create_automation stored, for the same runner",
+}
+
+
+def _parameter_names(schema):
+    """Every parameter name of a JSON schema, those of nested objects included."""
+    if not isinstance(schema, dict):
+        return
+    for name, inner in (schema.get("properties") or {}).items():
+        yield name
+        yield from _parameter_names(inner)
+    for key in ("items", "allOf", "anyOf", "oneOf"):
+        value = schema.get(key)
+        for inner in (value if isinstance(value, list) else [value]):
+            yield from _parameter_names(inner)
+
+
+def _path_parameters(cls):
+    from test_path_tools_ask_the_shared_rule import NOT_A_LOCAL_PATH
+    return sorted({n for n in _parameter_names(getattr(cls, "parameters", None))
+                   if n.lower().rsplit("_", 1)[-1] in _PATH_WORDS
+                   and (cls.name, n) not in NOT_A_LOCAL_PATH})
+
+
+def _touches_paths(cls):
+    """The path parameters, or the shared rule asked in the class's own body."""
+    import inspect
+    asks = ["is_safe_path"] if "is_safe_path(" in inspect.getsource(cls) else []
+    return _path_parameters(cls) + asks
+
+
+def _shipped_tools():
+    """Every tool class defined in vaf/tools. An import that fails fails the guard: a module
+    skipped in silence would be a tool nobody looked at."""
+    import vaf.tools
+    modules = {f"vaf.tools.{mod.name}" for mod in pkgutil.iter_modules(vaf.tools.__path__)}
+    for name in sorted(modules):
+        importlib.import_module(name)
+
+    def below(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from below(sub)
+    # The class the module itself holds: other tests build stand-ins, some of which claim the
+    # module of a shipped tool.
+    return {c for c in below(BaseTool)
+            if c.__module__ in modules and getattr(c, "name", None)
+            and getattr(sys.modules[c.__module__], c.__name__, None) is c}
+
+
+def test_every_tool_that_takes_a_path_declares_its_file_access():
+    """A new tool with a path and no declaration is red on the day it is written.
+
+    NAMED BOUNDARY: a path is recognised by its parameter's name. A tool that hides one in a
+    free text or under another word is seen only when it asks `is_safe_path` itself."""
+    tools = _shipped_tools()
+    assert len(tools) > 100, "the collector lost most of the tools"
+    undeclared = {c.name: _touches_paths(c) for c in tools
+                  if not c.file_access and _touches_paths(c) and c.name not in NO_FILE_ACCESS}
+    assert not undeclared, (
+        f"tool(s) take a path without declaring file_access: {undeclared}. Without it no "
+        "account's boundary is installed around run(), and is_safe_path answers for every "
+        'caller alike. Declare identity_kwargs = ("user_role", "user_scope_id") and '
+        'file_access = "read" or "write", or name the tool in NO_FILE_ACCESS with the '
+        "technical reason."
+    )
+
+
+def test_the_tools_without_a_declaration_are_still_that():
+    """The list only shrinks: a tool that declares, lost its path or is gone leaves it."""
+    left = {c.name for c in _shipped_tools() if not c.file_access and _touches_paths(c)}
+    assert sorted(set(NO_FILE_ACCESS) - left) == []
+    for name, reason in NO_FILE_ACCESS.items():
+        assert len(reason) > 25, f"{name} is listed without a usable reason"
+
+
+@pytest.mark.parametrize("schema,found", [
+    ({"local_path": {}}, ["local_path"]),
+    ({"items": {"type": "array", "items": {"type": "object", "properties": {"src": {}}}}},
+     ["src"]),
+    ({"file_id": {}, "text": {}}, []),
+])
+def test_the_guard_recognises_a_path_parameter(schema, found):
+    class Probe:
+        name = "zz_probe"
+        parameters = {"type": "object", "properties": schema}
+    assert _path_parameters(Probe) == found

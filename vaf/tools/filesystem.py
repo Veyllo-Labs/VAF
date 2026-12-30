@@ -75,7 +75,8 @@ def _is_blocked_name(blocked: str, folded: Tuple[str, ...]) -> bool:
 # which cannot use the declaration and installs it by hand. An earlier version of this comment
 # listed the declaring tools by name and was stale within two rounds - the guards are
 # `tests/test_path_tools_ask_the_shared_rule.py` (a new path-taking tool cannot quietly skip
-# asking) and `tests/test_file_access_declaration.py` (the declaration wires the jail).
+# asking) and `tests/test_file_access_declaration.py` (the declaration wires the jail, and a
+# path-taking tool declares it or is named there with a reason).
 import contextlib as _contextlib
 import contextvars as _contextvars
 _librarian_scope_ctx = _contextvars.ContextVar("vaf_librarian_scope", default=None)
@@ -1982,6 +1983,10 @@ class EditFileTool(BaseTool):
 class MoveFileTool(BaseTool):
     name = "move_file"
     category    = "files"
+    # "write" for the source too: a move takes the file away from where it lies, so reading
+    # it is not enough. The jail around run() then holds for every path asked below.
+    identity_kwargs = ("user_role", "user_scope_id")
+    file_access = "write"
     permission_level = "write"
     side_effect_class = "reversible"
     description = "Moves or renames a file. Use for renaming: src=current_path, dst=same_folder/new_name.ext"

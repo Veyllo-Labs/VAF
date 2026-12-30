@@ -8,7 +8,10 @@ The round that produced it found problems on three separate axes, and only the f
 mechanically countable:
 
   1. PATH     does a tool that takes a filesystem path ask `is_safe_path`?   <- this file
-  2. IDENTITY on whose behalf is it acting?  No guard exists. The source itself is empty:
+  2. IDENTITY on whose behalf is it acting?  Half guarded: that a tool with a path DECLARES the
+              account's boundary (`file_access`) is held by test_file_access_declaration.py -
+              asking `is_safe_path` alone names no caller. That the identity which arrives is the
+              right one has no guard. The source itself is empty:
               of 3178 stored sessions, 3172 carry a `user_scope_id` and 24 carry a
               `username`, so the dispatcher's nameless-caller fallback decides the name for
               almost every session. That fallback used to be the literal "admin" and now

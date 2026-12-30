@@ -192,7 +192,8 @@ KWARGS_BASELINE = {
     # chats, and the contact lookup that keeps other people's conversations out of that
     # answer is keyed on the caller's account.
     "memory_search":             ("chat", ["user_scope_id", "username"]),
-    "move_file":                 ("chat", []),
+    # The identity its file_access="write" declaration needs.
+    "move_file":                 ("chat", ["user_role", "user_scope_id"]),
     # DELIBERATE change: both project_git tools declare the caller, because the folder they
     # open must be one that account may write (a tenant read and rolled back another
     # account's repository through them). Re-measured, not typed.

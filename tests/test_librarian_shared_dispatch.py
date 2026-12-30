@@ -269,8 +269,9 @@ FILE_TOOLS_WITH_BOTH_KEYS = (
     # applied narrowly in `_action_save`, because `read`/`show_in_viewer` hand the tool's
     # OWN temp download to LibrarianTool._read_file, which asks is_safe_path and would
     # refuse a temp path inside a tenant jail.
+    # Nine with move_file, which declares `file_access` like the other file tools.
     "cloud_storage", "document_viewer", "find_files", "folder_size", "list_files",
-    "read_file", "tree", "write_file",
+    "move_file", "read_file", "tree", "write_file",
 )
 
 # Carry both keys and form NO file jail from them. python_sandbox gained user_role (and

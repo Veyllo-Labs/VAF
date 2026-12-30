@@ -4,8 +4,9 @@ The tools the **main agent** loads by default, grouped by area. Generated from t
 tool registry (`Agent.tools`, populated by `_load_tools()` in
 [vaf/core/agent.py](../../vaf/core/agent.py)); 141 tools, counted from a freshly
 constructed chat agent rather than from this list's own history. The **Coder sub-agent**
-additionally loads `coder_only` file/shell tools (e.g. `bash`, `move_file`,
-`codesearch`) that are not in this list. Some tools only do anything once their
+additionally loads `coder_only` file/shell tools (e.g. `bash`, `codesearch`) that are
+not in this list; `move_file` belongs to the librarian and to workflow steps, and keeps to
+the caller's own files like `write_file`. Some tools only do anything once their
 integration is connected (GitHub, email, calendar, WhatsApp, …).
 
 The coder does **not** get this whole catalogue. It is offered the whitelist in

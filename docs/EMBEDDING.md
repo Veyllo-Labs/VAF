@@ -992,7 +992,7 @@ VAF gates its dangerous tools behind a confirmation prompt: anything declaring
 `permission_level = "dangerous"`, plus the by-name legacy set `bash`,
 `run_command`, `move_file` and `python_exec`. Ordinary file writes are **not**
 among them - `write_file` and `edit_file` are `"write"`, and what confines them
-is the per-user jail, not the gate. An embedded library must never block waiting for a human,
+is the per-user jail, not the gate. `move_file` has both. An embedded library must never block waiting for a human,
 so the façade sets `VAF_NONINTERACTIVE=1` by default: gated tools return an
 error instead of hanging. To ask a person instead, register a confirmation
 responder on the agent (next section): an agent with one asks it, whatever

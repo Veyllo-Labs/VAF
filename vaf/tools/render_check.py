@@ -99,7 +99,7 @@ def report_has_no_page_errors(report: str) -> bool:
 class RenderCheckTool(BaseTool):
     """Render a URL or workspace file in the sandbox browser and report on it."""
 
-    identity_kwargs = ("user_scope_id",)
+    identity_kwargs = ("user_scope_id", "user_role")
     name = "render_check"
     category = "web"
     permission_level = "write"
@@ -198,6 +198,7 @@ class RenderCheckTool(BaseTool):
         # the error/console lines above it keeps the text from being the part
         # that falls off.
         result = render_page(target, user_scope_id=kwargs.get("user_scope_id"),
+                             user_role=kwargs.get("user_role"),
                              wait_ms=wait_ms, max_text=6000)
         return self._format(result)
 

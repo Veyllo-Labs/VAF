@@ -292,6 +292,7 @@
     "appRoomRateLimited": "1分間のメッセージが多すぎます。少し待ってからもう一度書き込んでください。",
     "appRoomFailed": "メッセージを送信できませんでした。もう一度お試しください。",
     "roomClosedNote": "このルームは閉じています。これ以上書き込めません。",
+    "roomFilesLeft": "ルームは削除されました。共有フォルダーのファイルは元の場所に残っています。",
     "roomWritePlaceholder": "ルームに書き込む…",
     "roomMembersTitle": "このルームの参加者",
     "roomKindHuman": "人",

@@ -373,12 +373,27 @@ def jail_allows(path, *, user_scope_id, user_role=None, mode="read") -> bool:
             return False
         if is_remote_path(str(path or "")):
             return False
+        return account_reaches(os.path.expanduser(str(path)), user_scope_id=user_scope_id,
+                               user_role=user_role, mode=mode)
+    except Exception:
+        return False
+
+
+def account_reaches(path, *, user_scope_id, user_role=None, mode="read") -> bool:
+    """`jail_allows` for a path VAF built itself, from the Documents folder and ids it cleaned:
+    the account's rule alone, without the screens for text somebody typed. A home folder may lie
+    on a share (a roaming profile, ``\\\\server\\home``), and there every path of VAF's own is
+    spelled like one.
+
+    Never for a path from a model, a request or a peer: that is `jail_allows`.
+
+    NAMED BOUNDARY: not on the facade. The folders it is for are VAF's own layout; its callers
+    are the workspace routes, the page renderer and the workflow engine."""
+    try:
         if not str(user_scope_id or ""):
             return True
         info = compute_user_jail(user_scope_id, user_role, mode=mode)
-        if info.get("is_admin"):
-            return True
-        return _jail_info_allows(info, os.path.abspath(os.path.expanduser(str(path))))
+        return bool(info.get("is_admin")) or _jail_info_allows(info, os.path.abspath(str(path)))
     except Exception:
         return False
 

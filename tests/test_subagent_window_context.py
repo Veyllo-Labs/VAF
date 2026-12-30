@@ -630,24 +630,31 @@ def test_a_bad_name_is_a_refusal_not_an_internal_error(tmp_path, monkeypatch):
 def test_a_workspace_reached_through_a_linked_home_still_works(tmp_path, monkeypatch):
     """The root itself may lie under a link, and that is ordinary, not an
     attack: a documents directory reached through a symlinked home is the
-    normal shape on more than one platform. Containment resolves both sides, so
-    such a workspace must behave exactly like a plain one - a delete inside it
-    is a delete, not an escape. A containment that mixes a resolved folder with
-    an unresolved root reports an upward walk here and refuses the lot."""
+    normal shape on more than one platform. `_resolve_session_workspace` answers
+    the real path, so such a workspace must behave exactly like a plain one - a
+    delete inside it is a delete, not an escape. MUTATION: let it answer the path
+    as it was spelled - red."""
     import asyncio
     from types import SimpleNamespace
     ws = _ws_module()
-    real = tmp_path / "real_home" / "workspace"
+    scope = "ab12cd34-0000-0000-0000-000000000000"
+    below = Path("Documents") / "VAF_Projects" / "ab12cd34" / "workspace"
+    real = tmp_path / "real_home" / below
     real.mkdir(parents=True)
     (real / "sub").mkdir()
     (real / "sub" / "note.txt").write_text("keep")
     linked_home = tmp_path / "home"
     os.symlink(tmp_path / "real_home", linked_home)
-    root_through_link = str(linked_home / "workspace")
-
-    monkeypatch.setattr(ws, "_resolve_session_workspace", lambda *a, **k: root_through_link)
-    monkeypatch.setattr(ws, "_requester_name", lambda request: "admin")
-    stub = SimpleNamespace(client=None)
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(linked_home))
+    (tmp_path / "s.json").write_text("{}")
+    chat = SimpleNamespace(id="s", project_path=str(linked_home / below), runtime_state={},
+                           metadata={"user_scope_id": scope})
+    monkeypatch.setattr(ws, "session_mgr", SimpleNamespace(storage_dir=tmp_path,
+                                                           load=lambda _sid: chat))
+    monkeypatch.setattr(ws, "_requester_name", lambda request: "alice")
+    stub = SimpleNamespace(client=None, state=SimpleNamespace(user={
+        "username": "alice", "role": "user", "user_scope_id": scope}))
 
     listing = asyncio.run(ws.get_session_workspace(stub, sessionId="s", subpath="sub"))
     assert [f["name"] for f in listing["files"]] == ["note.txt"]

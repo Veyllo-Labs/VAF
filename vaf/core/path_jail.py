@@ -978,9 +978,11 @@ def _entry_name(part) -> str:
     return name
 
 
-def remove_below(folder, name) -> None:
+def remove_below(folder, name, *, file: bool = False) -> None:
     """Delete the folder ``name`` in ``folder`` (a REAL path) with everything in it, or raise
     `PathEscape` (either one is a link) or ``OSError``. Links inside are removed, not followed.
+    With ``file``, ``name`` is a file or a link instead, and that entry alone is removed, never
+    what a link leads to.
 
     For a cleanup in a folder somebody else can change while it runs: every entry is removed
     relative to the handle of the folder it lies in, starting at the handle of ``folder``,
@@ -990,9 +992,14 @@ def remove_below(folder, name) -> None:
     (measured with 3.10, 3.12 and 3.13). A loop and not a recursion, so a deep tree is no
     `RecursionError`.
 
-    NAMED BOUNDARY, Windows (no folder handles): ``name`` is judged by `folder_below` and then
-    deleted by its path, so only what is swapped in between the two is not seen."""
+    NAMED BOUNDARY, Windows (no folder handles): ``name``, or ``folder`` with ``file``, is
+    judged by `folder_below` and then deleted by its path, so only what is swapped in between
+    the two is not seen."""
     entry = _entry_name(name)
+    if not _DIR_FD and file:
+        path = os.path.join(folder_below(folder, ()), entry)
+        (os.rmdir if os.name == "nt" and _is_linked_folder(path) else os.unlink)(path)
+        return
     if not _DIR_FD:
         shutil.rmtree(folder_below(folder, (entry,)))
         return
@@ -1001,7 +1008,7 @@ def remove_below(folder, name) -> None:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     fd, _real = open_folder(folder, expect_folder=folder)
     # One handle per level, the entries of it still to remove, and the names of the levels.
-    handles, todo, names = [fd], [[(entry, True)]], []
+    handles, todo, names = [fd], [[(entry, not file)]], []
     try:
         while todo[-1] or names:
             if not todo[-1]:                        # this level is empty: remove it

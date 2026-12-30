@@ -8024,6 +8024,8 @@ function VAFDashboardContent() {
                             return;
                         }
                     }
+                    // The one part of a deletion the person cannot see in the room list.
+                    if (code === 'room_files_left') alert(tMain('roomFilesLeft'));
                     if (code === 'room_rate') {
                         // Only in the room it was written in: a refusal that arrives after a
                         // switch drops the pending copy and puts nothing into the other room's

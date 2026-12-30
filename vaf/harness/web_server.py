@@ -44,7 +44,9 @@ from vaf.core.log_helper import append_domain_log, get_dated_log_path, is_debug_
 from pathlib import Path
 from vaf import (PathEscape, WriteRefused, contained_path, describe_error, open_for_write,
                  safe_entry_name)
-from vaf.core.path_jail import FolderMoved, JudgedWalk, open_for_read
+from vaf.core import path_jail as _path_jail
+from vaf.core.path_jail import (FolderMoved, JudgedWalk, open_folder, open_for_read,
+                                remove_below)
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
 from typing import Any, Dict, NamedTuple, Optional, List
@@ -3854,16 +3856,19 @@ def _resolve_room_workspace(room_id: str, request: Request, create: bool = False
     commands ask (_room_rows): the requester must be IN the room through one of
     their lanes - merely being logged in on the host is not enough, because a room
     holds other people's words and its folder holds their files.
+
+    The answer is the folder's real path, as `_resolve_session_workspace`'s is.
     """
     try:
         from vaf.api.config_routes import get_current_user_or_local_admin
         from vaf import Room
-        from vaf.core.session import member_room_ids
+        from vaf.core.session import folder_where_it_lies, member_room_ids
         user = get_current_user_or_local_admin(request) or {}
         user_scope_id = user.get("user_scope_id")
         if room_id not in member_room_ids(user_scope_id):
             return ""
         path = Room.open(room_id).workspace_dir(create=create)
+        path = path and folder_where_it_lies(path)
         if path is None or not path.is_dir():
             return ""
         return str(path)
@@ -3946,6 +3951,10 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
     used is cleaned up again when the chat is deleted, see
     SessionManager.delete). Endpoints that only ever READ an existing
     workspace (e.g. deleting a file inside it) leave this False.
+
+    The answer is the folder's REAL path, the text that was judged. Callers carry it as it
+    is: `_in_workspace`, `_workspace_walk` and the opens compare with it and never resolve it
+    again, so a folder replaced after the judgement is refused.
     """
     try:
         sess = session_mgr.load(session_id)
@@ -3980,37 +3989,53 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
     from vaf import project_dir_refusal
     _sid_folder = _re_ws.sub(r'[^a-zA-Z0-9_-]', '', str(session_id))[:32]
 
-    def _usable(candidate: str) -> bool:
+    def _usable(candidate: str) -> str:
+        """The candidate's real path, resolved once and judged as that text, or ""."""
         try:
-            return bool(candidate) and os.path.isdir(candidate) and project_dir_refusal(
-                candidate, user_scope_id=user_scope_id, user_role=role) is None
+            real = os.path.realpath(candidate) if candidate else ""
+            return real if real and os.path.isdir(real) and project_dir_refusal(
+                real, user_scope_id=user_scope_id, user_role=role) is None else ""
         except Exception:
-            return False
+            return ""
 
     try:
         from vaf.core.session import get_session_workspace_dir
         _ws = get_session_workspace_dir(session_id)
-        if _ws and _usable(str(_ws)):
-            return str(_ws)
+        _real = _usable(str(_ws or ""))
+        if _real:
+            return _real
     except Exception:
         pass
     path = getattr(sess, "project_path", "") or ""
     if path and os.path.isdir(path) and _sid_folder and os.path.basename(os.path.dirname(path)) == _sid_folder:
         path = os.path.dirname(path)
-    if _usable(path):
-        return path
+    _real = _usable(path)
+    if _real:
+        return _real
     path = (getattr(sess, "runtime_state", None) or {}).get("last_project_path", "") or ""
-    if _usable(path):
-        return path
+    _real = _usable(path)
+    if _real:
+        return _real
     if create:
         try:
             from vaf.core.session import get_session_workspace_dir as _gwd_create
             _created = _gwd_create(session_id, create=True)
-            if _created and _usable(str(_created)):
-                return str(_created)
+            _real = _usable(str(_created or ""))
+            if _real:
+                return _real
         except Exception:
             pass
     return ""
+
+
+def _in_workspace(root, relative: str, *, must_exist: bool = False) -> Path:
+    """`contained_path` in the workspace ``root``, the real path its judgement answered. That
+    function resolves the root once more, so its answer must still lie under this text: a root
+    replaced since is refused (`FolderMoved`, a `PathEscape`)."""
+    target = contained_path(root, relative, must_exist=must_exist)
+    if not target.is_relative_to(root):
+        raise FolderMoved("the folder was replaced while it was looked up")
+    return target
 
 
 def _resolve_workspace_subdir(root: str, subpath: str) -> str:
@@ -4022,7 +4047,10 @@ def _resolve_workspace_subdir(root: str, subpath: str) -> str:
     delete, mkdir - to the link's target.
     """
     try:
-        return str(contained_path(root, subpath, must_exist=True))
+        return str(_in_workspace(root, subpath, must_exist=True))
+    except FolderMoved:
+        raise HTTPException(status_code=409, detail=(
+            "The workspace folder is a link. Replace it with an ordinary folder."))
     except PathEscape as e:
         if "not found" in str(e):
             raise HTTPException(status_code=404, detail="Folder not found")
@@ -4032,8 +4060,9 @@ def _resolve_workspace_subdir(root: str, subpath: str) -> str:
 def _workspace_walk(folder, root=None):
     """`JudgedWalk` over ``folder`` for a list of the workspace ``root`` (default: ``folder``):
     what leads out of it is not there, neither its size nor its date nor how much it holds. The
-    question `contained_path` asks before anything there is opened."""
-    root = Path(root or folder).resolve()
+    question `_in_workspace` asks before anything there is opened: ``root`` is the real path
+    that was judged, and it is not resolved again."""
+    root = Path(root or folder)
 
     def _outside(path):
         real = Path(path).resolve()
@@ -4191,8 +4220,13 @@ async def create_session_workspace_folder(req: WorkspaceMkdirRequest, request: R
     target = os.path.join(path, name)
     if os.path.exists(target):
         raise HTTPException(status_code=409, detail="A file or folder with this name exists")
+    from vaf.core.session import chat_folder_for_write
     try:
-        os.mkdir(target)
+        chat_folder_for_write(target)
+    except PathEscape as e:
+        log("WebServer", f"workspace folder not created: {e}")
+        raise HTTPException(status_code=409, detail=(
+            "Not created: this folder is a link. Replace it with an ordinary folder."))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Create failed: {describe_error(e)}")
     return {"ok": True, "name": name}
@@ -4224,20 +4258,19 @@ async def delete_session_workspace_entry(req: WorkspaceDeleteRequest, request: R
         # unresolved root, which produces an upward walk on any host whose
         # home or documents directory is itself a link.
         name = safe_entry_name(req.name)
-        resolved = contained_path(folder, name)
+        resolved = _in_workspace(folder, name)
     except PathEscape:
         raise HTTPException(status_code=400, detail="Invalid target")
-    target = str(resolved)
-    if resolved == Path(root).resolve():
+    if resolved == Path(folder):
         raise HTTPException(status_code=400, detail="Invalid target")
-    if not os.path.exists(target):
+    if not os.path.exists(resolved):
         raise HTTPException(status_code=404, detail="Not found")
     try:
-        if os.path.isdir(target):
-            import shutil as _sh
-            _sh.rmtree(target)
-        else:
-            os.remove(target)
+        # The entry itself, through the handle of the judged folder: of a link the link.
+        entry = os.path.join(folder, name)
+        remove_below(folder, name, file=os.path.islink(entry) or not os.path.isdir(entry))
+    except PathEscape:
+        raise HTTPException(status_code=400, detail="Invalid target")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Delete failed: {describe_error(e)}")
     return {"ok": True, "name": name}
@@ -4362,18 +4395,19 @@ async def speaker_recognition_feedback(request: Request):
 
 
 def _own_workspace_path(request: Request, name: str = "") -> tuple:
-    """``(scope, path)``: the caller's own workspace root, or the folder ``name`` in it. The path
-    is None without a scope and where the caller's own file tools may not go (`vaf.jail_allows`),
-    so the root counts only where it really lies."""
-    from vaf import jail_allows
+    """``(scope, path)``: the caller's own workspace root, or the folder ``name`` in it, as the
+    real path that was judged (carried on like `_resolve_session_workspace`'s answer). The path
+    is None without a scope and where the caller's own file tools may not go
+    (`account_reaches`), so the root counts only where it really lies."""
+    from vaf.tools.filesystem import account_reaches
     from vaf.api.config_routes import get_current_user_or_local_admin
     from vaf.core.session import get_user_projects_root
     user = get_current_user_or_local_admin(request) or {}
     scope = str(user.get("user_scope_id") or "")
     root = get_user_projects_root(scope)
-    path = root / name if root else None
-    if path is not None and not jail_allows(path, user_scope_id=scope, user_role=user.get("role"),
-                                            mode="write"):
+    path = Path(os.path.realpath(root / name)) if root else None
+    if path is not None and not account_reaches(path, user_scope_id=scope,
+                                                user_role=user.get("role"), mode="write"):
         path = None
     return scope, path
 
@@ -4394,12 +4428,8 @@ async def list_my_workspaces(request: Request):
         live = {}
     out = []
     try:
-        for child in sorted(root.iterdir()):
-            if not child.is_dir() or child.name.startswith('.'):
-                continue
-            if not child.resolve().is_relative_to(root.resolve()):
-                continue                    # a link out of this account's own folder
-            sid = child.name
+        for entry in sorted(_workspace_entries(root)[0], key=lambda e: e.name):
+            child, sid = Path(entry.real), entry.name
             live_sess = live.get(sid)
             live_title = (live_sess or {}).get("name") if live_sess else None
             fcount = dcount = 0
@@ -4461,6 +4491,24 @@ class _SearchBudget:
                 or (self.deadline is not None and time.monotonic() >= self.deadline))
 
 
+def _names_below(real: str):
+    """`os.walk` of the REAL path ``real``, listed through folder handles where the host has
+    them, so a folder replaced on the way is not listed. A name search shows links by name,
+    which `_workspace_walk` leaves out."""
+    if not _path_jail._DIR_FD:
+        for here, dirs, files in os.walk(real):
+            if os.path.normcase(os.path.realpath(here)) != os.path.normcase(here):
+                return                          # replaced since it was judged
+            yield here, dirs, files
+        return
+    fd, _real = open_folder(real, expect_folder=real)
+    try:
+        for here, dirs, files, _fd in os.fwalk(".", dir_fd=fd):
+            yield os.path.normpath(os.path.join(real, here)), dirs, files
+    finally:
+        os.close(fd)
+
+
 def _search_one_workspace(child, q: str, per_ws_hits: int = 5, max_files: int = 400,
                           max_depth: int = 6, max_bytes: int = 1_000_000,
                           budget: "_SearchBudget" = None, root_real: str = None):
@@ -4475,8 +4523,9 @@ def _search_one_workspace(child, q: str, per_ws_hits: int = 5, max_files: int = 
     file's real path stays inside `root_real` (the resolved workspace root). A symlink
     planted in the workspace that points at another user's VAF_Projects file or any host
     file (agent/coder can create files here) is therefore never opened for content - it
-    can still match by NAME (its name genuinely lives in this workspace, no leak). os.walk
-    runs with followlinks=False so symlinked directories are never descended."""
+    can still match by NAME (its name genuinely lives in this workspace, no leak). Linked
+    directories are never descended, and every folder is listed through the handle of
+    `root_real` (`_names_below`), so the names are this workspace's as well."""
     ql = q.lower()
     hits = []
     scanned = 0          # files whose content we considered (per-workspace cap)
@@ -4490,8 +4539,9 @@ def _search_one_workspace(child, q: str, per_ws_hits: int = 5, max_files: int = 
             root_real = str(child)
     _root_prefix = root_real.rstrip(os.sep) + os.sep
     try:
+        child = Path(root_real)
         base_depth = len(child.parts)
-        for dirpath, dirnames, filenames in os.walk(child):  # followlinks=False (default): symlink dirs not descended
+        for dirpath, dirnames, filenames in _names_below(root_real):
             # Stop before doing any work in this directory if the walk is already
             # over its per-workspace entry cap or the whole-request budget - so a
             # crafted tree cannot accumulate work directory by directory.
@@ -4584,17 +4634,11 @@ async def search_my_workspaces(request: Request, q: str = ""):
         try:
             # Only real subdirectories that stay inside the user's root - never follow a
             # top-level symlink pointing at another user's tree (user-isolation critical).
-            root_canon = os.path.realpath(str(root))
-            root_prefix = root_canon.rstrip(os.sep) + os.sep
-            for child in sorted(root.iterdir()):
+            for child in sorted(_workspace_entries(root)[0], key=lambda e: e.name):
                 if budget.exhausted():
                     break
-                if not child.is_dir() or child.name.startswith("."):
-                    continue
-                child_real = os.path.realpath(str(child))
-                if child_real != root_canon and not child_real.startswith(root_prefix):
-                    continue  # symlink escaping the user's root
-                found = _search_one_workspace(child, q, budget=budget, root_real=child_real)
+                found = _search_one_workspace(Path(child.real), q, budget=budget,
+                                              root_real=child.real)
                 if found:
                     results[child.name] = found
         except Exception:
@@ -4633,21 +4677,19 @@ class WorkspaceFolderDeleteRequest(BaseModel):
 @router.post("/api/workspaces/delete")
 async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Request):
     """Delete a WHOLE workspace folder (orphans + manual cleanup). Boundary-guarded to the caller's own root."""
-    import re as _re_wd, shutil as _sh
+    import re as _re_wd
     root = _own_workspace_path(request)[1]
     if not root:
         raise HTTPException(status_code=404, detail="No workspace store for this user")
     sid = _re_wd.sub(r'[^a-zA-Z0-9_-]', '', str(req.sessionId))[:32]
     if not sid:
         raise HTTPException(status_code=400, detail="Invalid sessionId")
-    root_norm = os.path.normpath(str(root))
-    target = os.path.normpath(os.path.join(root_norm, sid))
-    if target == root_norm or not target.startswith(root_norm + os.sep):
-        raise HTTPException(status_code=400, detail="Invalid target")
-    if not os.path.isdir(target):
+    if not os.path.isdir(root / sid):
         raise HTTPException(status_code=404, detail="Workspace not found")
     try:
-        _sh.rmtree(target)
+        remove_below(root, sid)
+    except PathEscape:
+        raise HTTPException(status_code=400, detail="Invalid target")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Delete failed: {describe_error(e)}")
     return {"ok": True, "sessionId": sid}
@@ -6627,6 +6669,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # was carried out, the message of a refusal, `not_member` for a caller
                         # outside the room, or "" for a command that does nothing.
                         not_member = object()
+                        files_left: list = []
 
                         def _act():
                             # Members only. An INVITED person has a row in the sidebar
@@ -6672,6 +6715,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 # told WHY its access ended rather than finding a
                                 # conversation that is simply not there any more.
                                 room.delete(identity, reason=Room.TERMINATED_BY_USER)
+                                files_left.append(room.files_left)
                             elif type == "close_room":
                                 room.close(identity, reason=Room.TERMINATED_BY_USER)
                             elif type == "kick_peer":
@@ -6781,6 +6825,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "sessions": session_list_payload(
                                     await _sidebar_sessions(user_scope_id)),
                             })
+                        if any(files_left):
+                            await websocket.send_json(error_frame(
+                                "room_files_left", "The room is deleted. The files in its shared "
+                                "folder were left where they are.", command=type))
                     except RoomError as e:
                         await websocket.send_json(error_frame("room_refused", str(e), command=type))
                     except Exception as e:
@@ -11528,7 +11576,7 @@ _A2A_WORKSPACE_UPLOAD_CAP = 25 * 1024 * 1024
 
 
 def _a2a_workspace_for_seat(room_id: str, seat: str, request: Request):
-    """(room, workspace_dir) for a valid seat, or an HTTPException.
+    """(room, the real path of its shared folder) for a valid seat, or an HTTPException.
 
     Only a SEAT opens this door. A ticket is single-use and redeeming it here
     would burn the join a guest still needs; an account token has the whole
@@ -11556,7 +11604,9 @@ def _a2a_workspace_for_seat(room_id: str, seat: str, request: Request):
         room.redeem_seat(seat)
     except Exception:
         raise _refuse() from None
+    from vaf.core.session import folder_where_it_lies
     workspace = room.workspace_dir(create=True)
+    workspace = workspace and folder_where_it_lies(workspace)
     if workspace is None:
         raise HTTPException(status_code=404, detail="this room has no workspace")
     return room, workspace
@@ -11566,12 +11616,13 @@ def _a2a_workspace_member_path(workspace, relative: str):
     """The absolute path a relative name may touch, or an HTTPException.
 
     Relative, no leading slash, no `..`, and the RESOLVED path must stay under
-    the resolved workspace - which also catches a symlink pointing out.
+    the workspace's real path as it was judged (`_in_workspace`) - which also
+    catches a symlink pointing out.
     """
     if not str(relative or "").strip():
         raise HTTPException(status_code=400, detail="path must be relative, without ..")
     try:
-        return contained_path(workspace, relative)
+        return _in_workspace(workspace, relative)
     except PathEscape as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -11584,7 +11635,11 @@ async def a2a_workspace_list(room_id: str, request: Request,
         _room, workspace = _a2a_workspace_for_seat(room_id, seat, request)
         rows = []
         # What the fetch refuses is not listed either.
-        for rel, entry in _workspace_walk(Path(workspace).resolve()).tree(links=True):
+        try:
+            entries = _workspace_walk(workspace).tree(links=True)
+        except PathEscape:
+            raise HTTPException(status_code=404, detail="this room has no workspace")
+        for rel, entry in entries:
             if not entry.is_file:
                 continue
             # POSIX on the wire, whatever this host's OS: the listed path is
@@ -11612,12 +11667,10 @@ async def a2a_workspace_fetch(room_id: str, request: Request,
         # A path the OS cannot look at (a name too long for it) is no file in this workspace,
         # and its OSError would quote the host's absolute workspace path to a remote peer.
         try:
-            is_file = target.is_file()
-        except OSError:
-            is_file = False
-        if not is_file:
+            with open_for_read(target, expect_folder=target.parent) as f:
+                return f.read(), target.name
+        except (OSError, PathEscape):
             raise HTTPException(status_code=404, detail="no such file in this workspace")
-        return target.read_bytes(), target.name
 
     content, name = await asyncio.to_thread(_fetch)
     return _Response(content=content, media_type="application/octet-stream",

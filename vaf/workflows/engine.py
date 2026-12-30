@@ -428,7 +428,8 @@ def snapshot_intermediates(project_path: Optional[str]) -> Optional[tuple]:
 
 
 def remove_temp_intermediates(project_path: str, *, keep_files=(), final_output=None,
-                              user_scope_id: Optional[str] = None, preexisting=()) -> int:
+                              user_scope_id: Optional[str] = None,
+                              user_role: Optional[str] = None, preexisting=()) -> int:
     """After a temporary workflow: remove the throwaway scripts and scratch it created in its
     shared project path, KEEP the deliverable, and return how many files went.
 
@@ -467,11 +468,12 @@ def remove_temp_intermediates(project_path: str, *, keep_files=(), final_output=
     if not project_path or not os.path.isdir(project_path):
         return 0
     try:
-        from vaf.tools.filesystem import jail_allows
+        from vaf.tools.filesystem import account_reaches
         root = _projects_root()
         if user_scope_id:
             root = os.path.join(root, str(user_scope_id)[:8])
-        if not (jail_allows(root, user_scope_id=user_scope_id, mode="write")
+        if not (account_reaches(root, user_scope_id=user_scope_id, user_role=user_role,
+                                mode="write")
                 and _strictly_inside(root, project_path)):
             return 0
         base = os.path.realpath(project_path)
@@ -1036,7 +1038,7 @@ class WorkflowEngine:
         _supplied_path = outputs.pop("workflow_project_path", None)
         try:
             import re as _re
-            from vaf.tools.filesystem import jail_allows
+            from vaf.tools.filesystem import account_reaches
             _docs = os.path.dirname(_projects_root())
 
             # User-scope prefix + per-chat folder, the same logic as
@@ -1059,9 +1061,6 @@ class WorkflowEngine:
                 _user_prefix = self.user_scope_id[:8]
 
             _user_root = os.path.join(_docs, "VAF_Projects", *(p for p in (_user_prefix,) if p))
-            if not jail_allows(_user_root, user_scope_id=self.user_scope_id,
-                               user_role=self.user_role, mode="write"):
-                raise PermissionError("the account's project folder is not one it may write")
             if (isinstance(_supplied_path, str) and _supplied_path.strip()
                     and _strictly_inside(_user_root, _supplied_path)):
                 _workflow_project_path = str(Path(os.path.expanduser(_supplied_path)).resolve())
@@ -1075,6 +1074,10 @@ class WorkflowEngine:
                 _wf_label = getattr(self, "_workflow_name", "") or "Workflow"
                 _wf_dir = _re.sub(r'[^a-zA-Z0-9 _-]', '', _wf_label).strip()[:40] or "Workflow"
                 _workflow_project_path = os.path.join(_proj_root, _wf_dir)
+            # The folder itself, not only the account's: a chat's folder on the way counts too.
+            if not account_reaches(_workflow_project_path, user_scope_id=self.user_scope_id,
+                                   user_role=self.user_role, mode="write"):
+                raise PermissionError("the project folder is not one this account may write")
             os.makedirs(_workflow_project_path, exist_ok=True)
             outputs["workflow_project_path"] = _workflow_project_path
         except Exception:

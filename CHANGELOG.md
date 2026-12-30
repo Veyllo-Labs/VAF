@@ -28,6 +28,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   keeps the folder of one account or room on another disk through a link: move `VAF_Projects` or
   the Documents folder as a whole instead, those may be links. Administrators reach their files
   as before; for a room's shared folder the rule holds for them too.
+- The workspace window, the list of all workspaces and a room's shared folder list, open, change
+  and delete files only in the folder they checked. Deleting a link removes the link and leaves
+  what it leads to.
+- Deleting a room says so when the files in its shared folder were left, for example because the
+  folder is a link. An interface of your own can read the new error code `room_files_left`
+  (wire contract `72f2b6d9760f`).
 - `read_file`, the librarian, the document viewer, mail attachments and single-file uploads over
   SSH and FTP open the file they checked. A file that changed in that moment is refused, and the
   answer says to try again.

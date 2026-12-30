@@ -618,7 +618,7 @@ def test_the_workspace_routes_answer_the_reason_without_the_path(workspace, monk
 
     (workspace / "old.txt").write_text("x", encoding="utf-8")
     with monkeypatch.context() as patch:
-        patch.setattr(web_server.os, "remove", _too_long)
+        patch.setattr(web_server.os, "unlink", _too_long)
         detail = _detail_of(web_server.delete_session_workspace_entry(
             web_server.WorkspaceDeleteRequest(sessionId="s1", name="old.txt"), _request()))
     assert detail == f"Delete failed: {os.strerror(errno.ENAMETOOLONG)}"

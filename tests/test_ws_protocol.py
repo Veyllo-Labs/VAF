@@ -422,11 +422,11 @@ def test_error_frames_carry_a_registered_code():
         used ^ (set(ERROR_CODES) - {"unknown_type", "bad_frame"}))
 
 
-def test_the_registry_holds_the_eighteen_codes():
+def test_the_registry_holds_the_nineteen_codes():
     """One table for error frames and answer frames, each code with its meaning. MUTATION: drop
     `blocked` from ERROR_CODES - red (here, and in the doc table test)."""
     assert set(ERROR_CODES) == {
-        "access_denied", "room_rate", "room_failed", "room_refused", "app_not_paired",
+        "access_denied", "room_rate", "room_failed", "room_files_left", "room_refused", "app_not_paired",
         "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame",
         "admin_required", "invalid_command", "not_found", "conflict", "busy", "unavailable",
         "blocked", "failed"}

@@ -292,6 +292,7 @@
     "appRoomRateLimited": "Too many messages in a minute. Wait a moment and write again.",
     "appRoomFailed": "The message could not be sent. Try again.",
     "roomClosedNote": "This room is closed. Nothing more can be written here.",
+    "roomFilesLeft": "The room is deleted. The files in its shared folder were left where they are.",
     "roomWritePlaceholder": "Write to the room...",
     "roomMembersTitle": "Who is in this room",
     "roomKindHuman": "person",

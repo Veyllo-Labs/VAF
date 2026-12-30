@@ -1382,7 +1382,10 @@ def delete(room_id: str = typer.Argument(...),
         gone = room.delete(identity)
     except RoomError as e:
         _fail(str(e), EXIT_REFUSED)
-    _emit({"ok": True, "room": room_id, "deleted": bool(gone)})
+    row = {"ok": True, "room": room_id, "deleted": bool(gone)}
+    if room.files_left:
+        row["files_left"] = room.files_left     # the shared folder is still there
+    _emit(row)
 
 
 @app.command()

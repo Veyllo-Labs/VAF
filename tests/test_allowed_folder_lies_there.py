@@ -247,6 +247,159 @@ def test_the_explorer_of_an_administrator_follows_the_link(web, home):
     assert [w["sessionId"] for w in got["workspaces"]] == ["chat2"]
 
 
+def _lanes(ws, home, role):
+    """What the four lanes that start at a folder VAF built itself do with it."""
+    from vaf.core.browser_render import _file_target_relpath
+    from vaf.workflows.engine import WorkflowEngine, remove_temp_intermediates
+    own = os.path.join(str(home), "Documents", "VAF_Projects", "ab12cd34", "chat1")
+    with open(os.path.join(own, "step.py"), "w") as f:
+        f.write("x")
+    engine = WorkflowEngine(tools={}, callback=lambda *a, **k: None, user_scope_id=ALICE,
+                            user_role=role, username="alice")
+    listed = asyncio.run(ws.list_my_workspaces(_request(role=role)))["workspaces"]
+    return {"explorer": sorted(w["sessionId"] for w in listed),
+            "rendered": _file_target_relpath(os.path.join(own, "own.txt"), ALICE, role),
+            "workflow": bool(engine.execute([], variables={}).project_path),
+            "cleaned": remove_temp_intermediates(own, user_scope_id=ALICE, user_role=role)}
+
+
+@pytest.mark.parametrize("role", ["user", "admin"])
+@pytest.mark.parametrize("spelled", ["two slashes", "a share"])
+def test_vafs_own_folders_work_under_a_home_spelled_like_a_share(web, home, monkeypatch, role,
+                                                                 spelled):
+    """A profile on a server: every path VAF builds below the home looks like one somebody could
+    have typed to reach a share. MUTATION: `jail_allows` in any of the four lanes - red."""
+    from vaf.core import path_jail
+    root = home
+    if spelled == "two slashes":
+        if os.name == "nt":
+            pytest.skip("a share of that name does not exist")
+        root = "/" + str(home)
+        monkeypatch.setenv("HOME", root)
+        monkeypatch.setenv("USERPROFILE", root)
+    else:
+        real = path_jail.is_remote_path
+        monkeypatch.setattr(path_jail, "is_remote_path",
+                            lambda p: str(p).startswith(str(home)) or real(p))
+    typed = os.path.join(str(root), "Documents", "VAF_Projects", "ab12cd34")
+    assert not fs.jail_allows(typed, user_scope_id=ALICE, user_role=role)
+    assert _lanes(web, root, role) == {"explorer": ["chat1", "room-1"], "cleaned": 1,
+                                       "rendered": "chat1/own.txt", "workflow": True}
+
+
+def test_a_second_administrators_linked_folder_is_rendered_and_cleaned(web, home):
+    """The role reaches both lanes. MUTATION: leave `user_role` out of either - red."""
+    own = _projects(home) / "ab12cd34"
+    _link(own, home / "private")
+    (own / "chat1").mkdir()
+    (own / "chat1" / "own.txt").write_text("x")
+    assert _lanes(web, home, "admin") == {"explorer": ["chat1"], "rendered": "chat1/own.txt",
+                                          "workflow": True, "cleaned": 1}
+    assert _lanes(web, home, "user") == {"explorer": [], "rendered": None, "workflow": False,
+                                         "cleaned": 0}
+
+
+def test_the_role_reaches_the_renderer(home, monkeypatch):
+    """MUTATION: `user_role` out of render_check's declaration or its call - red."""
+    import vaf.core.browser_render as render
+    from vaf.tools.render_check import RenderCheckTool
+    seen = {}
+    monkeypatch.setattr(render, "render_page", lambda *_a, **k: seen.update(k) or {"ok": False})
+    assert "user_role" in RenderCheckTool.identity_kwargs
+    RenderCheckTool().run(target="http://localhost:1/", user_scope_id=ALICE, user_role="admin")
+    assert seen["user_role"] == "admin"
+
+
+def test_every_caller_of_these_lanes_passes_the_role():
+    """MUTATION: leave `user_role` out of any of the calls - red."""
+    import ast
+    vaf, calls = Path(__file__).resolve().parents[1] / "vaf", []
+    for name in ("cli/cmd/workflow.py", "tools/agent_workflow_builder.py",
+                 "tools/render_check.py", "core/browser_render.py"):
+        for node in ast.walk(ast.parse((vaf / name).read_text(encoding="utf-8"))):
+            called = getattr(node, "func", None)
+            called = getattr(called, "id", getattr(called, "attr", ""))
+            if called in ("remove_temp_intermediates", "render_page", "_file_target_relpath"):
+                calls.append((name, "user_role" in ast.unparse(node)))
+    assert sorted(calls) == [("cli/cmd/workflow.py", True), ("core/browser_render.py", True),
+                             ("tools/agent_workflow_builder.py", True),
+                             ("tools/render_check.py", True)]
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_deleted_room_says_when_its_files_were_left(home, tmp_path, linked, monkeypatch):
+    """MUTATION: say nothing in `Room.delete` - red."""
+    from vaf.core.a2a.room import Room, derive_peer_id, participant_key
+    room = Room.create(kind="round", owner_scope=ALICE, base=tmp_path / "rooms", room_id="room-1")
+    host = room.join(display="Alice", scope_id=ALICE,
+                     peer_id=derive_peer_id(participant_key("cli", ALICE), "room-1"))
+    folder, elsewhere = _projects(home) / "ab12cd34" / "room-1", home / "private"
+    if linked:
+        _link(folder, elsewhere)
+    assert room.files_left == "" and room.delete(host) is True
+    assert room.files_left == (str(folder) if linked else "")
+    assert os.path.lexists(folder) == linked
+    assert (elsewhere / "diary.txt").exists()
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_the_command_line_names_the_files_a_deleted_room_left(tmp_path, linked, monkeypatch):
+    """MUTATION: leave `files_left` out of the row - red."""
+    import json
+    from typer.testing import CliRunner
+
+    import vaf.cli.cmd.a2a as a2a
+    left = str(tmp_path / "room-1") if linked else ""
+
+    class Deleted:
+        files_left = left
+
+        def delete(self, _identity):
+            return True
+    monkeypatch.setattr(a2a, "_room", lambda _id: Deleted())
+    monkeypatch.setattr(a2a, "_me", lambda *_a, **_k: None)
+    row = json.loads(CliRunner().invoke(a2a.app, ["delete", "room-1"]).output)
+    expected = {"ok": True, "room": "room-1", "deleted": True}
+    assert row == ({**expected, "files_left": left} if linked else expected)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_the_page_is_told_that_a_deleted_room_left_its_files(tmp_path, linked, monkeypatch):
+    """Through the real handler. MUTATION: no answer about the files - red with a link; an
+    answer every time - red without one."""
+    import vaf.core.a2a.store as store_mod
+    from test_live_view_server import BOB, _connect, _send, _until
+    from test_live_view_server import world as _world
+    from vaf.core.a2a.room import Room, derive_peer_id, participant_key
+    server = _world.__wrapped__(monkeypatch, tmp_path)
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(tmp_path / "home"))
+    rooms, elsewhere = tmp_path / "rooms", tmp_path / "elsewhere"
+    rooms.mkdir()
+    elsewhere.mkdir()
+    (elsewhere / "diary.txt").write_text("the owner's words")
+    monkeypatch.setattr(store_mod, "rooms_root", lambda base=None: Path(base) if base else rooms)
+    key = participant_key("cli", BOB)
+    for name in ("room-1", "room-2"):
+        room = Room.create(kind="round", owner_scope=BOB, base=rooms, room_id=name)
+        room.join(display="bob", scope_id=BOB, peer_id=derive_peer_id(key, name),
+                  participant_key=key)
+    folder = room._workspace_place().parent / "room-1"
+    assert str(folder).startswith(str(tmp_path))
+    folder.mkdir(parents=True)
+    if linked:
+        _link(folder, elsewhere)
+    with _connect(server, BOB, "bob") as ws:
+        _until(ws, "history_update")
+        _send(ws, {"type": "delete_room", "room_id": "room-1"})
+        _send(ws, {"type": "room_task_history", "room_id": "room-2"})
+        answers = [f for f in _until(ws, "room_task_history") if f.get("type") == "error"]
+    assert [(f["code"], f.get("command")) for f in answers] == (
+        [("room_files_left", "delete_room")] if linked else [])
+    assert all("files" in f["message"] and "elsewhere" not in f["message"] for f in answers)
+    assert not (rooms / "room-1").exists() and (elsewhere / "diary.txt").exists()
+
+
 def test_a_workflows_cleanup_stays_in_the_own_folder(home):
     from vaf.workflows.engine import remove_temp_intermediates
     own = _projects(home) / "ab12cd34"

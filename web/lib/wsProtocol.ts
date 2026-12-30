@@ -286,6 +286,7 @@ export const WS_ERROR_CODES = [
     'not_found',
     'own_account',
     'room_failed',
+    'room_files_left',
     'room_rate',
     'room_refused',
     'unavailable',

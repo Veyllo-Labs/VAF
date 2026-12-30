@@ -817,6 +817,17 @@ def test_the_bin_deletes_the_room_the_way_it_deletes_a_chat():
     assert "close_room" not in dialog
 
 
+def test_the_page_says_when_a_deleted_rooms_files_were_left():
+    """MUTATION: do not read the code in the page, or leave the sentence out of one catalogue
+    - red."""
+    import json
+    source = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    branch = source.split("else if (data.type === 'error') {")[1].split("if (code === 'room_rate') {")[0]
+    assert "if (code === 'room_files_left') alert(tMain('roomFilesLeft'));" in branch
+    for path in sorted((ROOT / "web" / "messages").glob("*.json")):
+        assert json.loads(path.read_text(encoding="utf-8"))["main"].get("roomFilesLeft"), path.name
+
+
 def test_the_confirmation_says_it_cannot_be_undone():
     """Deleting a room removes somebody else's transcript as well as your own, so the
     sentence in front of it has to say what it costs and where to keep a copy."""

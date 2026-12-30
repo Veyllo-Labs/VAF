@@ -129,6 +129,22 @@ def test_a_run_has_no_folder_where_the_accounts_folder_leads_elsewhere(home):
     assert [p.name for p in elsewhere.iterdir()] == ["Probe"]
 
 
+def test_a_run_makes_no_folder_behind_a_linked_chat_folder(home, monkeypatch):
+    """MUTATION: ask about the account's folder instead of the project folder in `execute`."""
+    foreign = home / "Documents" / "VAF_Projects" / OTHER_UID8 / "chat"
+    foreign.mkdir(parents=True)
+    own = _own_root(home)
+    own.mkdir()
+    try:
+        (own / "green123456").symlink_to(foreign, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("no links on this host")
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "green123456")
+    shell, result = _run({})
+    assert result.project_path is None and not any(shell.workspaces)
+    assert list(foreign.iterdir()) == []
+
+
 def test_run_temp_cannot_choose_the_folder(home):
     from vaf.tools.agent_workflow_builder import AgentWorkflowBuilderTool
     shell = _Shell()

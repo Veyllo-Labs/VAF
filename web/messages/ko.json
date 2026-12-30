@@ -292,6 +292,7 @@
     "appRoomRateLimited": "1분 동안 메시지가 너무 많아요. 잠시 기다린 뒤 다시 써 주세요.",
     "appRoomFailed": "메시지를 보내지 못했어요. 다시 시도해 주세요.",
     "roomClosedNote": "이 대화방은 닫혔어요. 더 이상 글을 쓸 수 없어요.",
+    "roomFilesLeft": "대화방은 지워졌어요. 공유 폴더에 있던 파일은 원래 자리에 그대로 남아 있어요.",
     "roomWritePlaceholder": "대화방에 쓰기…",
     "roomMembersTitle": "이 대화방의 참여자",
     "roomKindHuman": "사람",

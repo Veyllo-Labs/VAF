@@ -240,6 +240,24 @@ def test_remove_below_deletes_a_tree_and_follows_no_link(lab, branch):
     assert _outside(lab) == before
 
 
+def test_remove_below_removes_one_file_or_link_and_no_folder(lab, branch):
+    """MUTATION: treat the entry as a folder with ``file`` too, or do not judge the folder
+    first - red."""
+    (lab.project / "a.txt").write_text("x", encoding="utf-8")
+    (lab.project / "sub").mkdir()
+    _link(lab.project / "file", lab.out / "victim.txt")
+    _link(lab.project / "two", lab.out)
+    before = _outside(lab)
+    with pytest.raises(PathEscape):
+        remove_below(str(lab.project / "two"), "victim.txt", file=True)
+    with pytest.raises(OSError):
+        remove_below(str(lab.project), "sub", file=True)
+    for name in ("a.txt", "file", "two"):
+        remove_below(str(lab.project), name, file=True)
+    assert [p.name for p in lab.project.iterdir()] == ["sub"]
+    assert _outside(lab) == before
+
+
 @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
                     reason="permission bits of an ordinary account")
 def test_remove_below_removes_a_link_to_a_folder_it_cannot_read(lab, branch):

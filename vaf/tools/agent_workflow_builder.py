@@ -1144,6 +1144,7 @@ class AgentWorkflowBuilderTool(BaseTool):
                                   keep_files=kwargs.get("keep_files") or [],
                                   final_output=result.final_output,
                                   user_scope_id=user_scope_id,
+                                  user_role=getattr(agent, "_current_user_role", None),
                                   preexisting=getattr(result, "preexisting_files", ()))
 
         if result.success:

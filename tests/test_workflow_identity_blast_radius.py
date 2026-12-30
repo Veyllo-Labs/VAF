@@ -114,8 +114,9 @@ NEWLY_IDENTIFIED = {
     "user_phone": ('session_id', 'user_scope_id', 'username'),
     # Added 2026-08-22 with the tool itself. In the workflow lane a step renders
     # into the WORKFLOW OWNER's browser (pool instance, projects-root jail,
-    # workspace mirror) instead of resolving to the machine owner via env.
-    "render_check": ('user_scope_id',),
+    # workspace mirror) instead of resolving to the machine owner via env. The role decides
+    # with the scope whether a projects folder that is a link may be read there.
+    "render_check": ('user_role', 'user_scope_id'),
     # Added with the per-person sandbox environments. In the workflow lane a test run goes
     # into the WORKFLOW OWNER's scratch environment instead of a container shared by every
     # account. The role decides with the scope whether a file jail judges what is copied there.

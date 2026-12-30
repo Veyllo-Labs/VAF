@@ -117,7 +117,7 @@ def test_the_snapshot_carries_the_registrys_version_and_codes(built):
     ws = built["ws_types.json"]
     assert ws["protocol_version"] == 1
     assert ws["error_codes"] == sorted([
-        "access_denied", "room_rate", "room_failed", "room_refused", "app_not_paired",
+        "access_denied", "room_rate", "room_failed", "room_files_left", "room_refused", "app_not_paired",
         "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame",
         "admin_required", "invalid_command", "not_found", "conflict", "busy", "unavailable",
         "blocked", "failed"])

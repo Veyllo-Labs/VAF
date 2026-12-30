@@ -2918,13 +2918,20 @@ def chat_attachment_workspace(path, session_id: Optional[str], *,
         return None
 
 def read_workspace_label(folder: Path) -> Optional[str]:
-    """User-set display label from <folder>/.vaf_workspace.json, or None. Fully exception-guarded."""
+    """User-set display label from <folder>/.vaf_workspace.json, or None. Fully exception-guarded.
+    Read in the folder itself (`folder_where_it_lies`), never through a link."""
+    from vaf.core.path_jail import open_for_read
     from vaf.core.secure_store import read_past_a_writer
     try:
-        p = Path(folder) / WORKSPACE_LABEL_FILE
-        if not p.is_file():
+        real = folder_where_it_lies(folder)
+        if real is None or not (real / WORKSPACE_LABEL_FILE).is_file():
             return None
-        label = str((json.loads(read_past_a_writer(p)) or {}).get("label") or "").strip()
+        p = real / WORKSPACE_LABEL_FILE
+
+        def _read() -> bytes:
+            with open_for_read(p, expect_folder=real) as f:
+                return f.read()
+        label = str((json.loads(read_past_a_writer(p, _read)) or {}).get("label") or "").strip()
         return label or None
     except Exception:
         return None

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 import secrets
 import time
@@ -802,6 +803,9 @@ class Identity:
 
 class Room:
     """One room: its manifest, its members, and the rules for what may be said."""
+
+    #: After `delete`: the shared folder when it is still there, else "".
+    files_left = ""
 
     def __init__(self, store: RoomStore) -> None:
         self.store = store
@@ -2393,21 +2397,36 @@ class Room:
 
         The shared folder goes with it, the same way a chat's workspace goes with the
         chat (session.SessionManager.delete): deleting the conversation IS the
-        statement that its files are no longer wanted.
+        statement that its files are no longer wanted. A folder that could not be removed,
+        because its name is a link or an entry in it is held, is named by `files_left`
+        afterwards.
         """
         if not self.is_host(identity):
             raise NotPermitted(
                 "only the machine hosting a room can delete it; leaving is `leave`")
         if not self.closed:
             self.close(identity, reason=reason or self.TERMINATED_BY_USER)
-        try:
-            ws = self.workspace_dir(create=False)
-            if ws is not None and ws.is_dir():
-                import shutil
-                shutil.rmtree(ws, ignore_errors=True)
-        except Exception:
-            pass
+        place = self._workspace_place()
+        if place is not None and os.path.lexists(place):
+            from vaf.core.path_jail import remove_below
+            from vaf.core.session import folder_where_it_lies
+            try:
+                real = folder_where_it_lies(place)
+                if real is not None:
+                    remove_below(real.parent, real.name)
+            except Exception:
+                pass
+            self.files_left = str(place) if os.path.lexists(place) else ""
         return self.store.destroy()
+
+    def _workspace_place(self) -> Optional[Path]:
+        """Where the shared folder belongs, there or not; None without an owner tenant."""
+        owner = owner_tenant(self.manifest.get("owner_scope"))
+        if not owner:
+            return None
+        from vaf.core.session import get_user_projects_root
+        root = get_user_projects_root(owner)
+        return None if root is None else root / self.room_id
 
     def workspace_dir(self, *, create: bool = False) -> Optional[Path]:
         """The room's shared folder on the HOST machine: VAF_Projects/<uid8>/<room_id>/.
@@ -2430,15 +2449,9 @@ class Room:
         folder is not where its name says (`vaf.core.session.folder_where_it_lies`): what a
         link leads to is not the room's, for nobody who asks.
         """
-        owner = owner_tenant(self.manifest.get("owner_scope"))
-        if not owner:
-            return None
-        from vaf.core.session import folder_where_it_lies, get_user_projects_root
-        root = get_user_projects_root(owner)
-        if root is None:
-            return None
-        path = root / self.room_id
-        if folder_where_it_lies(path) is None:
+        from vaf.core.session import folder_where_it_lies
+        path = self._workspace_place()
+        if path is None or folder_where_it_lies(path) is None:
             return None
         if create and not path.is_dir():
             path.mkdir(parents=True, exist_ok=True)

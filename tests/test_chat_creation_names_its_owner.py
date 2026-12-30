@@ -429,18 +429,19 @@ def report(store, monkeypatch, tmp_path):
     async def _quiet(*args, **kwargs):
         return None
     monkeypatch.setattr(server, "_notify_attachment_index", _quiet)
-    path = tmp_path / "report.md"
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: tmp_path / "Documents"))
+    path = tmp_path / "Documents" / "VAF_Projects" / ALICE[:8] / "report.md"
+    path.parent.mkdir(parents=True)
     path.write_bytes(b"# Report")
     return SimpleNamespace(server=server, sent=sent, path=str(path))
 
 
-def test_the_report_viewer_shows_a_report_for_a_missing_chat_without_creating_it(store, report):
+def test_the_report_viewer_shows_nothing_for_a_missing_chat_and_creates_none(store, report):
     """MUTATION: create the chat with load_or_new(..., user_scope_id=None) - red."""
     asyncio.run(report.server._open_report_in_viewer(FRESH, report.path, "report.md"))
     assert not _has_file(store, FRESH), "the report viewer created a chat it cannot attribute"
-    shown = [m for sid, m in report.sent if m.get("type") == "sidebar_documents_set"]
-    assert len(shown) == 1 and all(sid == FRESH for sid, _ in report.sent)
-    assert [d["name"] for d in shown[0]["contents"]] == ["report.md"]
+    assert report.sent == []
 
 
 def test_the_report_viewer_leaves_an_unreadable_chat_alone(store, report):
@@ -448,6 +449,7 @@ def test_the_report_viewer_leaves_an_unreadable_chat_alone(store, report):
     raw = _unreadable(store, "red654321")
     asyncio.run(report.server._open_report_in_viewer("red654321", report.path, "report.md"))
     assert _file(store, "red654321").read_bytes() == raw
+    assert report.sent == []
 
 
 def test_the_report_viewer_still_stores_into_an_existing_chat(store, report):

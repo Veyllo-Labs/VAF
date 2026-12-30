@@ -43,13 +43,21 @@ FORBIDDEN_ROOTS = ("Platform.home()", "Path.home()", "expanduser", "vaf_dir()")
 
 
 def _decision_source() -> str:
-    """The one file decision (`_allowed_file_path`) as source, up to the next top-level line.
-    Every read and save route calls it, so its roots are the roots of all of them."""
+    """The one file decision as source: the rule (`_may_have_file`), then `_allowed_file_path`,
+    which asks it before it looks at the disk; each up to the next top-level line. Every read
+    and save route calls it, so its roots are the roots of all of them."""
     import vaf.harness.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
-    body = src[src.index("def _allowed_file_path("):]
-    return body[:re.search(r"\n(?=\S)", body[1:]).start() + 1]
+
+    def function(name: str) -> str:
+        body = src[src.index(f"def {name}("):]
+        return body[:re.search(r"\n(?=\S)", body[1:]).start() + 1]
+
+    decision = function("_allowed_file_path")
+    assert decision.index("if not _may_have_file(target, request, mode):") < decision.index(
+        "is_file()"), "existence is checked before the caller is refused"
+    return function("_may_have_file") + decision
 
 
 def _allowlist_source() -> str:

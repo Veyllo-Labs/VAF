@@ -883,9 +883,10 @@ grid editor (next section) is the same grid with cells to type into.
 1. `_allowed_file_path(path, request)`, the one decision every file route asks (served
    roots, then the account's jail, then existence);
 2. `.xlsx` or `.xlsm` only, otherwise 400;
-3. in a worker thread, `read_workbook(target, sheet=..., first_row=..., max_rows=250,
-   max_cols=100, locale=..., queue_key=<the caller's scope>, calculate=...)`, so the load
-   waits in the `workbook` queue as that person and runs in the workbook worker;
+3. in a worker thread, `read_workbook(fh, sheet=..., first_row=..., max_rows=250,
+   max_cols=100, locale=..., queue_key=<the caller's scope>, calculate=...)` on the file that
+   was judged (`_open_allowed_file`, 404 when there is none), so the load waits in the
+   `workbook` queue as that person and runs in the workbook worker;
 4. the model's `to_dict()` (with its `calculation`) with `Cache-Control: no-store` (the
    agent can rewrite the file while it is on screen), `X-VAF-Page-Rows: 250`, the page size,
    so the viewer keeps no copy of it, and `X-VAF-Revision`, the SHA-256 of the file read
@@ -1095,10 +1096,11 @@ language types as English, as `resolve_locale` renders it.
    announced into it.
 4. The file must exist (404). Unless `as_copy`, it must still be at `base_revision`, a chat
    attachment too; a file changed since answers 409 `conflict` before any worker runs.
-5. One `edit_workbook` request: the operation check, the edit load, the operations, the save
+5. One `edit_workbook` request on the file whose revision was compared, held open for both:
+   the operation check, the edit load, the operations, the save
    and the recalculation (`readback_chars=0`, the same recalculation the agent's tool gets).
-   The revision it read must still be `base_revision`, otherwise 409 (the revision-safe
-   write behind it would refuse the same race).
+   The revision it read must still be `base_revision`, otherwise 409; a file replaced
+   meanwhile is refused by the revision-safe write behind it.
 6. A chat attachment (`is_chat_attachment`: a file in the `attachments` folder of a chat
    folder of the caller's own root, or of a chat from before the per-account folders,
    `VAF_Projects/<chat>/attachments/`) is never written: the edit goes to the chat's copy,

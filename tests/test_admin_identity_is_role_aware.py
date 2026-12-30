@@ -213,7 +213,8 @@ def test_the_project_file_gates_use_the_shared_definition():
     assert gates == [], (
         "a hand-rolled VAF_Projects ownership gate is back in the web server; the rule is the "
         "file jail's (jail_allows), the one the account's tools obey")
-    decision = src[src.index("def _allowed_file_path("):]
+    assert "if not _may_have_file(target, request, mode):" in src, "the decision asks its rule"
+    decision = src[src.index("def _may_have_file("):]
     decision = decision[:re.search(r"\n(?=\S)", decision[1:]).start() + 1]
     assert "caller_is_admin(request)" in decision, (
         "the file decision decides 'is admin' on its own instead of using the shared definition")

@@ -144,7 +144,8 @@ def test_the_download_lane_lets_a_member_fetch_what_it_put_there():
     # The file routes ask the tools' own rule (vaf.jail_allows), which carries the room
     # exception; behaviour pinned in test_file_read_routes_ownership and
     # test_file_routes_account_jail.
-    block = src.split("def _allowed_file_path(", 1)[1].split("\ndef ", 1)[0]
+    assert "if not _may_have_file(target, request, mode):" in src
+    block = src.split("def _may_have_file(", 1)[1].split("\ndef ", 1)[0]
     assert "jail_allows(" in block, (
         "the download lane no longer asks the tools' rule, the one that knows the rooms")
     assert "_shared_room_roots" not in src, (

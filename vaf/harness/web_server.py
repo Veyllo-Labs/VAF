@@ -21,7 +21,7 @@ import queue
 import functools
 import re
 import importlib
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from collections import deque
 from datetime import date as _date, datetime as _datetime
@@ -3282,9 +3282,10 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
     It never creates the chat. The request names no account (the poster is a loopback
     sub-agent, see `receive_workflow_update`), so an owner written here would be a guess, and
     the chat it names is the spawning turn's, which exists unless it was deleted meanwhile; a
-    chat built here would bring a deleted one back as the machine owner's. A missing chat
-    gets the live broadcast only, nothing is stored. A chat that cannot be read is left as it
-    is: the failure ends here in the outer handler, before anything is written."""
+    chat built here would bring a deleted one back as the machine owner's. The chat is also what
+    says whose report this is: without one that loads, before the report is read and again after
+    the preview, then with the same owner, nothing is read, shown or stored, and the outer
+    handler logs why. A chat that loads and records no owner is the local admin's."""
     try:
         from pathlib import Path as _Path
         import base64 as _b64, mimetypes as _mt
@@ -3292,17 +3293,25 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
         if not p.exists():
             return
         name = title or p.name
-        data_b64 = _b64.b64encode(p.read_bytes()).decode("ascii")
         mime = _mt.guess_type(p.name)[0] or "application/octet-stream"
         # The session's recorded owner, read BEFORE the conversion: the preview waits in
         # the queue under that person's scope, not in the local admin's bucket. The
         # session is loaded again after the conversion for the merge, so a change made
         # while the preview waited is not overwritten.
-        try:
-            _owner = session_mgr.load(session_id)
-        except Exception:
-            _owner = None
-        user_scope_id = (getattr(_owner, "metadata", None) or {}).get("user_scope_id") or None
+        def _owner(chat):
+            return (getattr(chat, "metadata", None) or {}).get("user_scope_id") or None
+        user_scope_id = _owner(session_mgr.load(session_id))
+
+        def _report() -> str:
+            # Judged for that person and read as the file that was judged. A chat records no
+            # role, so a second administrator is held to their own project tree here, where a
+            # chat's report is saved.
+            from vaf import user_jail
+            from vaf.tools.filesystem import open_stored
+            with user_jail(user_scope_id, None, mode="read"), open_stored(p) as fh:
+                return _b64.b64encode(fh.read()).decode("ascii")
+
+        data_b64 = await asyncio.to_thread(_report)
         # The preview's place goes to this session's viewers only (broadcast_to_session
         # stamps the sessionId), never through the room reroute of _push_session_update.
         # Without a session id broadcast_to_session would widen to every connection, so
@@ -3313,30 +3322,22 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
                     if session_id else None))
         if not contents:
             return
-        try:
-            loaded = session_mgr.load(session_id)
-        except FileNotFoundError:
-            loaded = None
-            log("WebServer", f"report viewer: chat {session_id} has no file; the report is shown, not stored")
-        existing = []
-        if loaded is not None:
-            if not getattr(loaded, "runtime_state", None):
-                loaded.runtime_state = {}
-            existing = [d for d in (loaded.runtime_state.get("sidebar_documents") or []) if d.get("name") != name]
-            # Persist a SLIM copy (drop the big base64 'data') to keep the session JSON small, but BROADCAST the
-            # full contents WITH 'data' (the Gotenberg-rendered PDF). Without 'data' the viewer falls back to the
-            # raw extracted text; with it, the docx renders natively as A4 pages -- exactly like a manual attach.
-            slim_new = [{k: v for k, v in c.items() if k != "data"} for c in contents]
-            loaded.runtime_state["sidebar_documents"] = existing + slim_new
-            session_mgr.save(loaded, sync_state=False)
-        if loaded is not None and bool(Config.get("attachment_rag_enabled", False)):
+        loaded = session_mgr.load(session_id)
+        if _owner(loaded) != user_scope_id:
+            raise PermissionError("the chat belongs to another account now")
+        if not getattr(loaded, "runtime_state", None):
+            loaded.runtime_state = {}
+        existing = [d for d in (loaded.runtime_state.get("sidebar_documents") or []) if d.get("name") != name]
+        # Persist a SLIM copy (drop the big base64 'data') to keep the session JSON small, but BROADCAST the
+        # full contents WITH 'data' (the Gotenberg-rendered PDF). Without 'data' the viewer falls back to the
+        # raw extracted text; with it, the docx renders natively as A4 pages -- exactly like a manual attach.
+        slim_new = [{k: v for k, v in c.items() if k != "data"} for c in contents]
+        loaded.runtime_state["sidebar_documents"] = existing + slim_new
+        session_mgr.save(loaded, sync_state=False)
+        if bool(Config.get("attachment_rag_enabled", False)):
             try:
                 await _notify_attachment_index(manager, session_id, "attachment_indexing", count=len(contents))
-                # The owner as the session records it now, after the wait; the first
-                # read only when this load has none (a session created meanwhile).
-                index_scope = ((getattr(loaded, "metadata", None) or {}).get("user_scope_id")
-                               or user_scope_id)
-                _spawn_attachment_index(manager, session_id, index_scope, contents)
+                _spawn_attachment_index(manager, session_id, user_scope_id, contents)
             except Exception as e:
                 log("WebServer", f"report viewer RAG index failed: {e}")
         await manager.broadcast_to_session(session_id, {
@@ -4748,6 +4749,49 @@ async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Reques
     return {"ok": True, "sessionId": sid}
 
 
+class _OpenFile:
+    """An open file where `FileResponse` takes a path. Starlette opens that path in three
+    places, and Python's ``open`` takes an integer file descriptor there as well: each of them
+    gets a descriptor of its own on this file, at the first byte, and closes it. A thread may
+    still ask for one while a cancelled answer closes the file, and the number of a closed file
+    is given to the next one opened: one lock keeps the two apart, and a closed file is an
+    error."""
+
+    def __init__(self, fh):
+        self._fh = fh
+        self._lock = threading.Lock()
+
+    def __index__(self) -> int:
+        with self._lock:
+            fd = os.dup(self._fh.fileno())      # ValueError when it is closed
+            os.lseek(fd, 0, os.SEEK_SET)
+            return fd
+
+    def close(self) -> None:
+        with self._lock:
+            self._fh.close()
+
+
+class _OpenFileResponse(FileResponse):
+    """`FileResponse` for a file that is already open: its ranges, its headers and its
+    streaming, with the size and the date asked of the open file. Closes the file however the
+    answer ends.
+
+    NAMED BOUNDARY, the facade: not there. It is one web framework's answer and has one user;
+    an application judges and opens with ``vaf.walk_allowed`` and streams that file itself."""
+
+    def __init__(self, fh, *, media_type: str, **kwargs):
+        super().__init__(_OpenFile(fh), stat_result=os.fstat(fh.fileno()), media_type=media_type,
+                         **kwargs)
+
+    async def __call__(self, scope, receive, send) -> None:
+        # A server that offers to send a file by its path would open it by name.
+        extensions = {name: value for name, value in (scope.get("extensions") or {}).items()
+                      if name != "http.response.pathsend"}
+        with closing(self.path):
+            await super().__call__({**scope, "extensions": extensions}, receive, send)
+
+
 @router.get("/api/file")
 async def get_file(request: Request, path: str = Query(..., description="Absolute path to local file")):
     """Serve a local file by path: for an admin under the four served roots (documents,
@@ -4757,19 +4801,20 @@ async def get_file(request: Request, path: str = Query(..., description="Absolut
     FOUR roots, not three - the output dir is easy to miss. The list matters beyond this
     endpoint: `document_editor` carries no access check of its own precisely because the
     decision lives here, so anything added to it becomes reachable by a tool that never looks
-    at a path. The decision itself is `_allowed_file_path`, shared with every file route.
+    at a path. The decision itself is `_allowed_file_path`, shared with every file route, and
+    what is sent is the file `_open_allowed_file` opened, its revision header included.
     Pinned in tests/test_api_file_allowed_roots.py. Used by Web UI."""
     import mimetypes
     target = _allowed_file_path(path, request)
     mime_type, _ = mimetypes.guess_type(str(target))
+
+    def _answer():
+        fh = _open_allowed_file(target, request)
+        return _OpenFileResponse(fh, media_type=mime_type or "application/octet-stream",
+                                 filename=target.name, headers=_editor_headers(fh))
+
     # The revision is a hash of up to 20 MB: in a worker thread, not on the event loop.
-    headers = await asyncio.to_thread(_editor_headers, target)
-    return FileResponse(
-        path=str(target),
-        media_type=mime_type or "application/octet-stream",
-        filename=target.name,
-        headers=headers,
-    )
+    return await asyncio.to_thread(_answer)
 
 
 @router.post("/api/image/describe")
@@ -4778,7 +4823,8 @@ async def describe_image(request: Request):
 
     Cached per (session, path) in runtime_state so it is generated once; reuses a
     chat-uploaded image's existing base_description when present. Same per-account decision
-    as /api/file (`_allowed_file_path`), limited to files under VAF_Projects.
+    as /api/file (`_allowed_file_path`), limited to files under VAF_Projects; the picture is
+    read for the caller's account (`vision_infer.load_image`, up to 25 MB).
     """
     from pathlib import Path as _Path
     from vaf.core.platform import Platform
@@ -4845,7 +4891,9 @@ async def describe_image(request: Request):
         try:
             import asyncio as _asyncio
             import mimetypes as _mt
+            from vaf.api.config_routes import get_current_user_or_local_admin
             from vaf.core.vision_infer import describe_image_cached
+            _who = get_current_user_or_local_admin(request)
             _mime = _mt.guess_type(str(target))[0] or "image/png"
             # Offload the blocking vision call so the async event loop stays responsive.
             # describe_image_cached shares a process-wide cache with the chat-upload base
@@ -4854,6 +4902,7 @@ async def describe_image(request: Request):
             desc = (await _asyncio.to_thread(
                 describe_image_cached,
                 {"path": str(target), "mime_type": _mime, "name": target.name},
+                user_scope_id=_who["user_scope_id"], user_role=_who["role"],
             )) or ""
             if desc and sess is not None:
                 if not getattr(sess, "runtime_state", None):
@@ -4865,11 +4914,49 @@ async def describe_image(request: Request):
     return {"name": target.name, "description": desc}
 
 
+def _may_have_file(target: Path, request: Request, mode: str,
+                   inside=Path.is_relative_to) -> bool:
+    """Rules 1 and 2 of `_allowed_file_path` for a real path. ``inside`` is how it is compared
+    with the served roots."""
+    from vaf import jail_allows
+    from vaf.api.user_routes import caller_is_admin
+    from vaf.core.platform import Platform
+    if not any(inside(target, root) for root in Platform.served_file_roots()):
+        return False
+    if caller_is_admin(request):
+        return True
+    user = getattr(request.state, "user", None) or {}
+    scope = str(user.get("user_scope_id") or "")
+    return bool(scope) and jail_allows(target, user_scope_id=scope, user_role=user.get("role"),
+                                       mode=mode)
+
+
+def _open_allowed_file(target: Path, request: Request, *, mode: str = "read"):
+    """The file at ``target``, as `_allowed_file_path` answered it, judged by the same rule and
+    opened as the file that was judged (`JudgedWalk`), binary. A route gives this file to its
+    reader or to the browser and takes nothing but the name from ``target``. The caller closes
+    it. 404 when there is no such file, or not the judged one; any other ``OSError`` as it is.
+    Blocking.
+
+    The served roots are compared by the folders themselves (`path_in_folder`), because the
+    judge is asked about the path as the kernel spells it."""
+    from vaf.core.session import path_in_folder
+    try:
+        entry = JudgedWalk(target, lambda path: "" if _may_have_file(
+            Path(path), request, mode, path_in_folder) else "Access denied").start()
+        if entry.is_file:
+            return entry.open()
+    except (PathEscape, FileNotFoundError):
+        pass
+    raise HTTPException(status_code=404, detail="File not found")
+
+
 def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
                        must_exist: bool = True):
     """The one decision for a local file a route reads or writes for the caller: the four read
     routes (``/api/file``, ``/as-html``, ``/docx-model``, ``/xlsx-model``), the image description
-    and the four save routes. Returns the resolved Path or raises HTTPException.
+    and the four save routes. Returns the resolved Path or raises HTTPException. A route opens
+    the file with `_open_allowed_file`, never by this path.
 
     1. Under one of the served roots (``Platform.served_file_roots``), for everyone.
     2. An admin stops there. Any other account is held to its own file jail, the rule its agent
@@ -4891,10 +4978,8 @@ def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
        is refused with 400 (``is_overlong_path``): resolving it and comparing it with the roots
        cost time that grows with the square of its length, on the event loop of an inline
        route, and an admin never reaches ``jail_allows``, which asks the same question."""
-    from vaf.api.user_routes import caller_is_admin
     from vaf import is_overlong_path, is_remote_path
     from vaf.core.platform import Platform
-    from vaf import jail_allows
     if is_overlong_path(path_str):
         raise HTTPException(status_code=400, detail="Invalid path")
     if is_remote_path(path_str):
@@ -4903,14 +4988,8 @@ def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
         target = Platform.normalize_path(path_str)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid path")
-    if not any(target.is_relative_to(root) for root in Platform.served_file_roots()):
+    if not _may_have_file(target, request, mode):
         raise HTTPException(status_code=403, detail="Access denied")
-    if not caller_is_admin(request):
-        user = getattr(request.state, "user", None) or {}
-        scope = str(user.get("user_scope_id") or "")
-        if not scope or not jail_allows(target, user_scope_id=scope, user_role=user.get("role"),
-                                        mode=mode):
-            raise HTTPException(status_code=403, detail="Access denied")
     if must_exist:
         # A path the OS cannot even look at (a name over 255 characters, no permission on a
         # folder above it) is not a file to serve; its OSError quotes the absolute path.
@@ -5175,22 +5254,26 @@ EDIT_COPY_HEADER = "X-VAF-Edit-Copy"
 _REVISION_MAX_BYTES = 20 * 1024 * 1024
 
 
-def _editor_headers(target) -> dict:
-    """Revision first, content after: if the file changes in between, the editor holds newer
-    content than its revision, and its save is refused rather than overwriting anything."""
-    from vaf.core.file_revision import revision_of
-    headers: dict = {}
+def _revision_of_open(fh) -> str:
+    """`file_revision.revision_of` for an open file."""
+    from vaf.core.file_revision import digest_of_handle
+    fh.seek(0)
+    return digest_of_handle(fh)[0]
+
+
+def _editor_headers(fh) -> dict:
+    """The revision of the open file its content is then read from. Revision first, content
+    after: if the file is written to in between, the editor holds newer content than its
+    revision, and its save is refused rather than overwriting anything."""
     try:
-        if target.stat().st_size <= _REVISION_MAX_BYTES:
-            rev = revision_of(target)
-            if rev:
-                headers[REVISION_HEADER] = rev
+        if os.fstat(fh.fileno()).st_size <= _REVISION_MAX_BYTES:
+            return {REVISION_HEADER: _revision_of_open(fh)}
     except OSError:
         pass
-    return headers
+    return {}
 
 
-def _load_document(target, want: str, queue_key) -> tuple:
+def _load_document(target, request: Request, want: str) -> tuple:
     """What the document editors open: the headers (`_editor_headers`, and what a save would
     lose with the copy a lossy file already has) and the converted bytes, from one request to
     the reader. Blocking."""
@@ -5198,9 +5281,11 @@ def _load_document(target, want: str, queue_key) -> tuple:
 
     from vaf.core.file_revision import edit_copy_path
     from vaf.core.office_convert import convert
-    headers = _editor_headers(target)
-    document = convert(target, _DOCUMENT_KINDS[target.suffix.lower()], want=want, losses=True,
-                       title=target.stem, model_path=str(target), queue_key=queue_key)
+    with _open_allowed_file(target, request) as fh:
+        headers = _editor_headers(fh)
+        document = convert(fh, _DOCUMENT_KINDS[target.suffix.lower()], want=want, losses=True,
+                           title=target.stem, model_path=str(target),
+                           queue_key=_request_scope(request))
     if document.losses:
         headers[LOSS_HEADER] = json.dumps(list(document.losses))
         copy = edit_copy_path(target)
@@ -5222,12 +5307,13 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
     try:
         # In a worker thread: the wait for the reader and the conversion are seconds for a
         # large file, in which every other request keeps being answered.
-        headers, body = await asyncio.to_thread(_load_document, target, "html",
-                                                _request_scope(request))
+        headers, body = await asyncio.to_thread(_load_document, target, request, "html")
         html = (b"<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>" + body
                 + b"</body></html>")
         from fastapi.responses import HTMLResponse
         return HTMLResponse(html, headers=headers)
+    except HTTPException:
+        raise
     except _reader_unavailable() as e:
         # Nothing about the file: the reader is busy or cannot start.
         raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e)["message"])
@@ -5246,11 +5332,12 @@ async def get_file_as_docx_model(request: Request, path: str = Query(..., descri
     try:
         from fastapi.responses import Response
 
-        headers, model = await asyncio.to_thread(_load_document, target, "model",
-                                                 _request_scope(request))
+        headers, model = await asyncio.to_thread(_load_document, target, request, "model")
         # The JSON the reader wrote, sent as it is: parsed here, a document's pictures would
         # be in this process's memory a second time.
         return Response(model, media_type="application/json", headers=headers)
+    except HTTPException:
+        raise
     except _reader_unavailable() as e:
         raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e)["message"])
     except ImportError as e:
@@ -5312,18 +5399,21 @@ async def get_file_xlsx_model(
     from vaf import read_workbook
 
     def _load():
-        # Revision first, content after (`_editor_headers`): the grid editor's save names it,
-        # and a file changed in between is refused rather than overwritten.
-        headers = _editor_headers(target)
-        # The revision stays the file's own while the cells may be calculated: the editor's
-        # save names the file it was opened from, never the calculated bytes.
-        return headers, read_workbook(target, sheet=sheet, first_row=first_row,
-                                      max_rows=XLSX_VIEW_ROWS, max_cols=XLSX_VIEW_COLS,
-                                      locale=locale, queue_key=key,
-                                      calculate=calculate).to_dict()
+        with _open_allowed_file(target, request) as fh:
+            # Revision first, content after (`_editor_headers`): the grid editor's save names
+            # it, and a file changed in between is refused rather than overwritten.
+            headers = _editor_headers(fh)
+            # The revision stays the file's own while the cells may be calculated: the editor's
+            # save names the file it was opened from, never the calculated bytes.
+            return headers, read_workbook(fh, sheet=sheet, first_row=first_row,
+                                          max_rows=XLSX_VIEW_ROWS, max_cols=XLSX_VIEW_COLS,
+                                          locale=locale, queue_key=key,
+                                          calculate=calculate).to_dict()
 
     try:
         revision, model = await asyncio.to_thread(_load)
+    except HTTPException:
+        raise
     except _reader_unavailable() as e:
         # Nothing about the file: the workbook reader is busy or cannot start.
         raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
@@ -5678,15 +5768,16 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
                 "current_revision": revision_of(dest),
                 "message": "An edited copy of this file already exists; open it instead."})
     # The edits were made against `base`: no worker runs for a file changed since, an
-    # attachment included (its copy would carry cells typed against another version).
-    if not body.as_copy and base != revision_of(target):
-        raise HTTPException(status_code=409,
-                            detail={**conflict, "current_revision": revision_of(target)})
-    edit = edit_workbook(target, body.operations, readback_chars=0, queue_key=scope)
-    if not body.as_copy and edit.source_revision != base:
-        # Changed between the check above and the worker's read.
-        raise HTTPException(status_code=409,
-                            detail={**conflict, "current_revision": revision_of(target)})
+    # attachment included (its copy would carry cells typed against another version). The file
+    # is closed again before anything is written: Windows replaces none that is open.
+    with _open_allowed_file(target, request, mode="write") as fh:
+        if not body.as_copy and base != (current := _revision_of_open(fh)):
+            raise HTTPException(status_code=409, detail={**conflict, "current_revision": current})
+        edit = edit_workbook(fh, body.operations, readback_chars=0, queue_key=scope)
+        if not body.as_copy and edit.source_revision != base:
+            # Written to between the check above and the worker's read.
+            raise HTTPException(status_code=409, detail={
+                **conflict, "current_revision": _revision_of_open(fh)})
     if dest is not None:
         # The attachment itself is never written, whatever the save would lose.
         result = _save_editor_file(dest, edit.data, None, request, office=False, lossy=False)

@@ -68,6 +68,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   format before 2007 now say so, and what helps. An Office file attached to a chat that cannot be
   opened shows the reason instead of a preview.
 - An image in a chat is checked against what the account may read each time it is read.
+- Files opened, downloaded or edited in the web UI, the picture the image viewer describes and
+  a research report opened in the Document Viewer are held to the account's own data. A report
+  whose chat was deleted while it was written is not shown. The image viewer describes pictures
+  up to 25 MB. A file in a folder that you may enter but not list is not found there; give the
+  folder read permission to open it.
 - A document is checked against what the account may read each time the learning run reads it.
 
 ## [0.1.0a40] - 2026-12-30

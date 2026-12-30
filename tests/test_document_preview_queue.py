@@ -504,8 +504,7 @@ def test_the_report_viewer_sends_to_its_session_only(monkeypatch, tmp_path):
     monkeypatch.setattr(ws.manager, "broadcast_to_session", to_session)
     monkeypatch.setattr(ws.manager, "broadcast", broadcast)
     monkeypatch.setattr(ws.manager, "_push_session_update", rerouted)
-    report = tmp_path / "report.docx"
-    report.write_bytes(_docx_bytes())
+    report = _own_report(monkeypatch, tmp_path)
     with _held(key="someone-else"):
         asyncio.run(ws._open_report_in_viewer(SID, str(report), "report.docx"))
     assert keys == ["someone-else", OTHER], keys
@@ -515,11 +514,11 @@ def test_the_report_viewer_sends_to_its_session_only(monkeypatch, tmp_path):
     assert all(sid == SID for sid, _ in sent)
 
 
-def test_the_report_index_takes_the_owner_recorded_after_the_wait(monkeypatch, tmp_path):
-    """The attachment index is keyed on the owner the session records after the wait: a
-    session that only appears while the preview waits (the first read finds nothing)
-    still indexes under its owner, never in the scope-less bucket.
-    MUTATION: index under the first read's scope - red."""
+@pytest.mark.parametrize("before, index", [(OTHER, [OTHER]), (None, [])])
+def test_the_report_index_takes_the_owner_of_the_chat(monkeypatch, tmp_path, before, index):
+    """The attachment index is keyed on the owner of the chat the report was read for. A chat
+    that has another owner after the wait than before it gets neither the report nor an index.
+    MUTATION: index without the owner - red; do not compare the owners - red."""
     import vaf.core.session as session_mod
     from vaf.harness import web_server as ws
 
@@ -529,10 +528,8 @@ def test_the_report_index_takes_the_owner_recorded_after_the_wait(monkeypatch, t
 
         def load(self, session_id):
             self.reads += 1
-            if self.reads == 1:
-                raise FileNotFoundError(session_id)
             s = session_mod.Session(id=session_id, name="Report chat")
-            s.metadata = {"user_scope_id": OTHER}
+            s.metadata = {"user_scope_id": before if self.reads == 1 else OTHER}
             return s
 
         def save(self, session, sync_state=False):
@@ -560,10 +557,10 @@ def test_the_report_index_takes_the_owner_recorded_after_the_wait(monkeypatch, t
     monkeypatch.setattr(ws, "_spawn_attachment_index",
                         lambda manager, session_id, scope, contents: indexed.append(scope))
     monkeypatch.setattr(ws.manager, "broadcast_to_session", quiet)
-    report = tmp_path / "report.md"
+    report = _own_report(monkeypatch, tmp_path).with_name("report.md")
     report.write_bytes(b"# Report")
     asyncio.run(ws._open_report_in_viewer(SID, str(report), "report.md"))
-    assert indexed == [OTHER], indexed
+    assert indexed == index, indexed
 
 
 # ── the page ──────────────────────────────────────────────────────────────────
@@ -818,6 +815,16 @@ def test_a_package_that_starts_like_a_pdf_is_checked_as_a_package(upload, monkey
     assert converter.calls == 0 and "data" not in entry
 
 
+def _own_report(monkeypatch, tmp_path):
+    """Where a report of `OTHER`'s chat lies: in that account's own project tree."""
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: tmp_path / "Documents"))
+    report = tmp_path / "Documents" / "VAF_Projects" / OTHER[:8] / SID / "report.docx"
+    report.parent.mkdir(parents=True)
+    report.write_bytes(_docx_bytes())
+    return report
+
+
 def _over_the_parts(make) -> bytes:
     out = io.BytesIO(make())
     with zipfile.ZipFile(out, "a") as zf:
@@ -836,8 +843,7 @@ def test_a_second_attachment_leaves_the_first_as_it_was(monkeypatch, tmp_path, o
         if opened_by == "person":
             ws.send_text(_upload_frame())
         else:
-            report = tmp_path / "report.docx"
-            report.write_bytes(_docx_bytes())
+            report = _own_report(monkeypatch, tmp_path)
             asyncio.run(server._open_report_in_viewer(SID, str(report), "report.docx"))
         first = _until(ws, "sidebar_documents_set")[-1]["contents"][0]
         ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": SID, "documents": [

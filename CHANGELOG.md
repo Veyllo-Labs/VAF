@@ -11,6 +11,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+## [0.1.0a40] - 2026-12-30
+
 ### Added
 
 - For applications built on VAF: the workbook functions and `vaf.extract_pdf_markdown` also take a

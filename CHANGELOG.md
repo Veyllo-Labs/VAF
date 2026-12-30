@@ -148,7 +148,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - The check of commands that delete folders compares the folder a path names. It now also protects
   whole drives and, on a Mac, `/Library`, `/Applications` and the drives under `/Volumes`. Single
-  apps and folders inside a project can be deleted as before. Restart a running VAF.
+  apps and folders inside a project can be deleted as before when the path is written out; a
+  variable right after one of these folders is refused. For a folder of your own named like
+  `~name`, write `./~name`. Restart a running VAF.
 - Attachments to Telegram, Discord, WhatsApp, the Veyllo App and e-mail, the files an automation
   delivers and files saved to cloud storage are held to the account's own data.
 - Word, PowerPoint and OpenDocument files now have limits on what is inside them, as Excel

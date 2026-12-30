@@ -402,7 +402,7 @@ import warnings
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional
 
-from vaf.core.data_stores import mac_root_parts
+from vaf.core.data_stores import mac_root_parts, without_device_prefix
 from vaf.core.path_jail import is_remote_path
 
 _log = logging.getLogger(__name__)
@@ -550,9 +550,10 @@ _PROTECTED_ROOTS = ("/*", "/bin", "/boot", "/dev", "/etc", "/home", "/lib",
                     "/users", "/system", "/library", "/volumes")
 # Protected as a whole only: removing a single app is ordinary work.
 _PROTECTED_ALONE = ("/applications", "/applications/*")
-_DRIVE_RE = re.compile(r"^[A-Za-z]:(?=[/\\]|$)")
+_DRIVE_RE = re.compile(r"^[A-Za-z]:(?=/|$)")
 _HOME_WORD_RE = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
-_NAMED_HOME_RE = re.compile(r"^~(?=[A-Za-z_])")
+# `~name` with a name useradd accepts; anything else after the tilde is a folder's name.
+_NAMED_HOME_RE = re.compile(r"^~([A-Za-z_][A-Za-z0-9_-]*)(?=/|$)")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _DEVICE_TARGET_RE = re.compile(r"of=/dev/(sd|nvme|hd|vd|mmcblk|disk)", re.IGNORECASE)
@@ -2224,15 +2225,16 @@ def _python_command_categories(args: List[str], *,
 def _removal_place(target: str) -> str:
     """The folder a removal target names, as the one text it is compared by: case-folded,
     `/`-separated, on macOS its usual name (read on every platform: the command may run on
-    another machine). A home becomes a folder below /home, `~` for the person's own; a drive
-    keeps its letter (`c:/windows`). "" for a relative path, ValueError for a path that names
-    no folder."""
-    drive = _DRIVE_RE.match(target)
+    another machine). A home becomes a folder below /home, `~` for the person's own, and root's
+    is /root; a drive keeps its letter (`c:/windows`). "" for a relative path, ValueError for a
+    path that names no folder."""
+    on_drive = without_device_prefix(target.replace("\\", "/"))
+    drive = _DRIVE_RE.match(on_drive)
     if drive:
-        rest = target[drive.end():].replace("\\", "/")
-        return (drive.group() + _normal_path(rest)).casefold()
+        return (drive.group() + _normal_path(on_drive[drive.end():])).casefold()
     path = _HOME_WORD_RE.sub("/home/~", target)
-    path = _NAMED_HOME_RE.sub("/home/", path)
+    path = _NAMED_HOME_RE.sub(
+        lambda m: "/root" if m.group(1) == "root" else "/home/" + m.group(1), path)
     if not path.startswith("/"):
         return ""
     parts = tuple(p for p in _normal_path(path).casefold().split("/") if p)
@@ -2244,7 +2246,8 @@ def _is_protected_target(arg: str) -> bool:
 
     NAMED BOUNDARY: only the written path is resolved (_removal_place). What the shell or the
     machine decides is judged by its text: a pattern (except a last `*`), a path relative to
-    the current folder, a link, a mount point outside the lists.
+    the current folder, a link (the start volume's below /Volumes is one), a mount point
+    outside the lists, a drive Git Bash shows as a folder at the root.
 
     A target built by a substitution is judged by its literal part in front of it:
     `/$(...)` and `"$HOME/$(...)"` start at a protected root whatever the substitution prints,
@@ -2274,8 +2277,14 @@ def _is_protected_target(arg: str) -> bool:
     if not place:
         return False
     root, *below = [part for part in place.split("/") if part] or [""]
-    if not place.startswith("/"):   # a drive: its root, and on the system drive two levels
-        return below in ([], ["*"]) or root == "c:" and len(below) <= 2
+    if not place.startswith("/"):
+        # A drive: its root, and on the system drive two levels and everything in one home.
+        return below in ([], ["*"]) or root == "c:" and (
+            len(below) <= 2 or len(below) == 3 and below[0] == "users" and below[2] == "*")
+    # A path that leaves the home is judged from root's home as well, which lies at the root.
+    if _HOME_WORD_RE.match(a) and [root, *below[:1]] != ["home", "~"] \
+            and _is_protected_target(_HOME_WORD_RE.sub("/root", a)):
+        return True
     if place == "/" or place in _PROTECTED_ALONE:
         return True
     # /usr and /usr/* are protected, /usr-local-backup is not.
@@ -2984,6 +2993,8 @@ def _refusal(category: str, opaque_shape: str, text: str, *, share_piece: str = 
     sentence += _WAY_OUT.get(category, "")
     if category == "destructive_removal" and _root_then_variable(text):
         sentence += _ROOT_THEN_VARIABLE
+    if category == "destructive_removal" and _removes_named_home(text):
+        sentence += _NAMED_HOME
     if quote_cure and opaque_shape == "shell_text":
         sentence += _QUOTE_THE_DELIMITER
     if heredoc and (category in _HEREDOC_LINE_CATEGORIES or (
@@ -2999,7 +3010,7 @@ def _refusal(category: str, opaque_shape: str, text: str, *, share_piece: str = 
 _ROOT_THEN_VARIABLE_RE = re.compile(r"^[\"']?(?:~|/|\$HOME\b|\$\{HOME\})[^$]*\$[A-Za-z_{]")
 # An `rm` and the words of its simple command, where such a target is looked for (only an
 # `rm` target gets the sentence, not a path elsewhere in the command).
-_RM_WORDS_RE = re.compile(r"(?:^|[\s;&|(`])rm\s[^;&|\n]*")
+_RM_WORDS_RE = re.compile(r"(?:^|[\s;&|(`'\"])rm\s[^;&|\n]*")
 
 
 def _root_then_variable(text: str) -> bool:
@@ -3008,6 +3019,15 @@ def _root_then_variable(text: str) -> bool:
                for m in _RM_WORDS_RE.finditer(text) for word in m.group().split()[1:])
 _ROOT_THEN_VARIABLE = ("; a variable after a folder may be empty, and then the folder itself "
                        "is deleted, so write the path out (`rm -rf ~/.cache/myapp`)")
+
+
+def _removes_named_home(text: str) -> bool:
+    """Whether an `rm` in `text` has a target refused as a person's home (`~name`)."""
+    return any(_NAMED_HOME_RE.match(word) and _is_protected_target(word)
+               for m in _RM_WORDS_RE.finditer(text)
+               for word in (w.strip("'\"") for w in m.group().split()[1:]))
+_NAMED_HOME = ("; `~name` is the home of the account `name`, so for a folder of that name in the "
+               "current folder write `./~name`")
 # cmd.exe's `for [/x [value]]... %i in (...)`, which a bash reading takes for a subshell
 # running a glob. `_cmd_for` finds the `%i in (` first and reads the words before it backwards,
 # so each word is read once: one pattern over the whole (an option's value may be the word

@@ -362,6 +362,11 @@ def one_name(path: Any) -> str:
     return "/" + "/".join(name_parts(text)) if Platform.is_macos() else text
 
 
+def without_device_prefix(norm: str) -> str:
+    """A `/`-separated path without the Windows device prefix (``//?/`` or ``//./``)."""
+    return norm[4:] if norm.startswith(("//?/", "//./")) else norm
+
+
 def name_parts(spelled: str) -> Tuple[str, ...]:
     """A path as comparable components, the same way on every host: separators unified,
     every component case-folded, an NTFS stream suffix (``name:stream``, ``name::$DATA``)
@@ -375,11 +380,10 @@ def name_parts(spelled: str) -> Tuple[str, ...]:
     them."""
     from vaf.core.platform import Platform
     mac = Platform.is_macos()
-    norm = spelled.replace("\\", "/")
-    if norm.startswith(("//?/", "//./")):
-        norm = norm[4:]
-        if norm[:4].casefold() == "unc/":
-            norm = "//" + norm[4:]
+    unified = spelled.replace("\\", "/")
+    norm = without_device_prefix(unified)
+    if norm != unified and norm[:4].casefold() == "unc/":
+        norm = "//" + norm[4:]
     parts = []
     for i, part in enumerate(norm.split("/")):
         drive = i == 0 and len(part) == 2 and part[1] == ":" and part[0].isalpha()

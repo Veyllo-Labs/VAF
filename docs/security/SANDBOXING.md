@@ -1091,9 +1091,12 @@ verdict carries its categories, which the confirmation dialog shows. In detail:
   is not (`rm -rf "$BUILD_DIR"` passes). A removal target is compared as the folder it names,
   so one folder has one answer. Protected are the system folders and what lies directly in
   them, home folders, the root of a drive and, on a Mac, `/Library`, `/Applications` and the
-  drives under `/Volumes`; a single app and folders inside a project are not. A target that
-  only the shell or the machine can resolve (a pattern, a relative path, a link) is judged by
-  its text.
+  drives under `/Volumes`; a single app and folders inside a project are not. A variable right
+  after such a folder is refused as well, since it may be empty (`/Volumes/$X`,
+  `/Applications/$X`, `/Library/$X`): write the path out. `~name` is the home of that account;
+  for a folder with such a name in the current folder write `./~name`, as the refusal says. A
+  target that only the shell or the machine can resolve (a pattern, a relative path, a link) is
+  judged by its text.
 - **A program it cannot see is refused (`opaque_command`), with the way out in the
   refusal.** A substitution in the program word, wherever that word stands: after a
   wrapper, a `VAR=` prefix or a runner (`env $(echo rm) -rf /`), inside quotes or in part

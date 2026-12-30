@@ -1388,6 +1388,7 @@ def test_empty_parentheses_spend_no_readings(monkeypatch):
     "/Library", "/Library/Fonts", "/Library/*", "/System/Volumes/Data/Library",
     "/Applications", "/Applications/*", "/System/Volumes/Data/Applications",
     "/Volumes", "/Volumes/Disk", "/Volumes/Disk/", "/Volumes/Disk/*", "/Users/alice/*",
+    "/Volumes/$X", "/Applications/$X", '"/Applications/$APP.app"', "/Library/$X",
 ])
 def test_a_protected_folder_of_a_mac_is_protected_from_removal(target, profile):
     """The homes, the system folders and the drives of a Mac, under each of their names, like
@@ -1455,22 +1456,26 @@ def test_a_carried_removal_has_the_same_answer(carrier, path):
 
 @pytest.mark.parametrize("target", [
     "~/x", "~//x", "~/*", "~/project/..", "~/..", "~alice", "~alice/", "~alice/*", "$HOME/.", "$HOME/*",
-    "${HOME}/*", '"$HOME"/*', "/home/alice/*", "/u\u017fr", "/U\u017fers/alice",
+    "${HOME}/*", '"$HOME"/*', "~root", "~root/.ssh", "~root/../etc/ssh", "~/../etc/ssh",
+    "$HOME/../usr/local", "~/x/../../etc/ssh", "/home/alice/*", "/u\u017fr", "/U\u017fers/alice",
 ])
 def test_a_home_is_protected_from_removal(target):
     """A home and everything in it. MUTATIONS, in _removal_place: drop the stand-in for `~` and
     $HOME, or `~name`, or lower() for casefold(); in _is_protected_target: drop the `*` rule or
-    the one-part rule for `~/` - red."""
+    the one-part rule for `~/`; read `~root` as a folder below /home; judge a path that leaves
+    the home from /home only - red."""
     assert _removal_refused(f"rm -rf {target}")
 
 
 @pytest.mark.parametrize("target", [
     "C:", "C:/", "C:/*", "C:/Windows", "C:/Windows/System32", "'C:\\'", "'C:\\Windows'",
     "'C:\\Users\\alice'", "c:/build/../Windows", "D:/", "'D:\\'", "D:/*", "'d:\\*'", "D:/build/..",
+    "C:/Users/alice/*", "'C:\\Users\\alice\\*'", "'\\\\?\\C:\\Windows'", "//./C:/Windows", "//?/d:/",
 ])
 def test_a_drive_is_protected_from_removal(target):
-    """The root of any drive, and two levels of the system drive. MUTATIONS: accept only `c:`;
-    drop the backslash replacement in _removal_place - red."""
+    """The root of any drive, and on the system drive two levels and everything in a home.
+    MUTATIONS: accept only `c:`; drop the backslash replacement or without_device_prefix in
+    _removal_place, or the `*` rule for a home on a drive - red."""
     assert _removal_refused(f"rm -rf {target}")
 
 
@@ -1479,7 +1484,10 @@ def test_a_drive_is_protected_from_removal(target):
     "node_modules/*", "dist/./x", "/tmp", "/tmp/*", "/tmp//x", "/tmp/a/../b",
     "/home/user/project", "/home/user//project/build", "/home/user/project/*",
     "/home/user/project/../old", "~/project/build", "~/project/*", "~/a/../b/c", "~alice/project",
-    "~+/build", "~-/build", "./~alice", "$HOME/.cache", "${HOME}/build", '"$HOME"/project/*',
+    "~+", "~-", "~+/build", "~-/build", "./~alice", "~tmp.123", "'~tmp.123'", "~root/project/build",
+    "~/../bob/project", "C:/Users/alice/project/*", "C:/build/x/*",
+    "//?/C:/Users/alice/project",
+    "$HOME/.cache", "${HOME}/build", '"$HOME"/project/*',
     "/var/tmp/*", "/var/lib/apt/lists/*", "/usr/local/*", "/usr/local/lib/x", "/opt/app/cache",
     "/workspace", "/workspace/*", "/mnt/data/build", "/usr-local-backup", "/etcetera",
     "D:/build", "D:/build/*", "'D:\\build'", "'C:\\Users\\alice\\project'",
@@ -1487,8 +1495,23 @@ def test_a_drive_is_protected_from_removal(target):
 ])
 def test_an_ordinary_removal_passes(target):
     """A refusal cannot be confirmed away, so ordinary work must not meet one. MUTATIONS: allow
-    the `*` rule below every root; judge `$HOME/x` like `~/x` - red."""
+    the `*` rule below every root or below every folder of a drive; judge `$HOME/x` like `~/x`;
+    let _NAMED_HOME_RE take any character - red."""
     assert classify_command(f"rm -rf {target}", profile="host").categories == []
+
+
+@pytest.mark.parametrize("cmd, named", [
+    ("rm -rf ~backup", True), ("rm -rf '~backup/'", True), ("bash -c 'rm -rf ~backup'", True),
+    ("find ~backup -delete", False),
+    ("rm -rf /etc", False), ("rm -rf ~", False), ("echo ~backup; rm -rf /etc", False),
+    ("rm -rf ~backup/a/b /etc", False),
+])
+def test_the_refusal_of_a_named_home_says_how_to_name_a_folder(cmd, named):
+    """This refusal cannot be confirmed away, and the way out it names passes. MUTATION: drop
+    the sentence, or add it to every removal - red."""
+    v = classify_command(cmd, profile="host")
+    assert v.blocked and ("`./~name`" in v.reason) is named, v.reason
+    assert not classify_command("rm -rf ./~backup", profile="host").blocked
 
 
 def test_a_respelled_target_gets_the_answer_of_its_folder():
@@ -1513,8 +1536,7 @@ def test_a_respelled_target_gets_the_answer_of_its_folder():
 
 def test_no_target_the_frozen_reading_protects_is_lost():
     """Seeded; measured outside the suite on 1 000 000 draws. The one exemption is a drive path
-    that mixes both separators and lies deeper than two levels: the frozen reading counts its
-    slashes only, and still refuses it in the verdict.
+    that mixes both separators and lies deeper than two levels, which the verdict still refuses.
     MUTATION: drop the one-part rule for `~/` in _is_protected_target - red."""
     import random
 

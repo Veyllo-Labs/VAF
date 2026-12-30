@@ -1058,7 +1058,7 @@ An offline classifier (`vaf/core/command_policy.py`, shared with `bash` but run 
 strict `host` profile, or `host_unattended` where nobody confirmed the call) refuses the
 catastrophic set even after confirmation: code fetched
 from the network and piped into a shell, writes to a block device, a fork bomb, a recursive
-delete of a system or home root, and a command whose program or shell text the approved
+delete of a system, home or drive root, and a command whose program or shell text the approved
 text does not show. It tokenizes quote-aware and reads commands rather than matching
 substrings, so `rm -rf /tmp/scratch` is ordinary work while `rm  -rf  /` is not. The
 verdict carries its categories, which the confirmation dialog shows. In detail:
@@ -1088,7 +1088,12 @@ verdict carries its categories, which the confirmation dialog shows. In detail:
   (`... | bash 3<&0 <&3`) is the named boundary of an input moved to another descriptor and
   back, below. A recursive delete whose target puts a variable after a protected
   root is judged by that root (`rm -rf /$X`, `"$HOME/$X"`); one that starts with the variable
-  is not (`rm -rf "$BUILD_DIR"` passes).
+  is not (`rm -rf "$BUILD_DIR"` passes). A removal target is compared as the folder it names,
+  so one folder has one answer. Protected are the system folders and what lies directly in
+  them, home folders, the root of a drive and, on a Mac, `/Library`, `/Applications` and the
+  drives under `/Volumes`; a single app and folders inside a project are not. A target that
+  only the shell or the machine can resolve (a pattern, a relative path, a link) is judged by
+  its text.
 - **A program it cannot see is refused (`opaque_command`), with the way out in the
   refusal.** A substitution in the program word, wherever that word stands: after a
   wrapper, a `VAR=` prefix or a runner (`env $(echo rm) -rf /`), inside quotes or in part

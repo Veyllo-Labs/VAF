@@ -541,10 +541,18 @@ _CREDENTIAL_PATHS = ("/etc/shadow", "id_rsa", "id_ed25519", ".aws/credentials",
                      ".ssh/", ".netrc", "credentials.json")
 
 # Paths whose recursive removal is never ordinary work.
-_PROTECTED_ROOTS = ("/", "/*", "/bin", "/boot", "/dev", "/etc", "/home", "/lib",
+# Each with what lies directly in it; "/", the homes and the drives are judged in
+# _is_protected_target.
+_PROTECTED_ROOTS = ("/*", "/bin", "/boot", "/dev", "/etc", "/home", "/lib",
                     "/lib64", "/opt", "/proc", "/root", "/sbin", "/srv", "/sys",
-                    "/usr", "/var", "~", "~/", "$HOME", "${HOME}", "c:\\", "c:/",
-                    "/users", "/system")       # macOS: the homes and the system
+                    "/usr", "/var",
+                    # macOS: the homes, the system and the drives
+                    "/users", "/system", "/library", "/volumes")
+# Protected as a whole only: removing a single app is ordinary work.
+_PROTECTED_ALONE = ("/applications", "/applications/*")
+_DRIVE_RE = re.compile(r"^[A-Za-z]:(?=[/\\]|$)")
+_HOME_WORD_RE = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
+_NAMED_HOME_RE = re.compile(r"^~(?=[A-Za-z_])")
 
 _WHITESPACE_RE = re.compile(r"\s+")
 _DEVICE_TARGET_RE = re.compile(r"of=/dev/(sd|nvme|hd|vd|mmcblk|disk)", re.IGNORECASE)
@@ -667,7 +675,7 @@ CATEGORY_REASONS = {
     "pipe_to_shell": "downloads code from the network and pipes it into a shell",
     "device_write": "writes directly to a block device or formats a filesystem",
     "fork_bomb": "is a fork bomb",
-    "destructive_removal": "recursively deletes a protected system or home path",
+    "destructive_removal": "recursively deletes a protected system, home or drive path",
     "network_fetch": "fetches data from the network",
     "credential_read": "reads credential material",
     "history_rewrite": "discards uncommitted work or rewrites history",
@@ -2213,8 +2221,30 @@ def _python_command_categories(args: List[str], *,
     return []
 
 
+def _removal_place(target: str) -> str:
+    """The folder a removal target names, as the one text it is compared by: case-folded,
+    `/`-separated, on macOS its usual name (read on every platform: the command may run on
+    another machine). A home becomes a folder below /home, `~` for the person's own; a drive
+    keeps its letter (`c:/windows`). "" for a relative path, ValueError for a path that names
+    no folder."""
+    drive = _DRIVE_RE.match(target)
+    if drive:
+        rest = target[drive.end():].replace("\\", "/")
+        return (drive.group() + _normal_path(rest)).casefold()
+    path = _HOME_WORD_RE.sub("/home/~", target)
+    path = _NAMED_HOME_RE.sub("/home/", path)
+    if not path.startswith("/"):
+        return ""
+    parts = tuple(p for p in _normal_path(path).casefold().split("/") if p)
+    return "/" + "/".join(mac_root_parts(parts))
+
+
 def _is_protected_target(arg: str) -> bool:
-    """True when a recursive delete would hit a system or home root.
+    """True when a recursive delete would hit a system, home or drive root.
+
+    NAMED BOUNDARY: only the written path is resolved (_removal_place). What the shell or the
+    machine decides is judged by its text: a pattern (except a last `*`), a path relative to
+    the current folder, a link, a mount point outside the lists.
 
     A target built by a substitution is judged by its literal part in front of it:
     `/$(...)` and `"$HOME/$(...)"` start at a protected root whatever the substitution prints,
@@ -2236,34 +2266,27 @@ def _is_protected_target(arg: str) -> bool:
             arg = arg[:dollar]
             break
         dollar = arg.find("$", dollar + 1)
-    a = arg.strip().strip("'\"").rstrip("/") or "/"
-    a_low = a.lower()
-    if a in ("/", "/*", "~", "$HOME", "${HOME}") or a_low in ("c:", "c:\\"):
+    a = arg.strip().strip("'\"") or "/"
+    try:
+        place = _removal_place(a)
+    except ValueError:              # no folder's name: nothing says what would be removed
         return True
-    # A folder's other name on macOS counts like its usual one. Read on every platform: the
-    # command may run on another machine.
-    forms = [a_low]
-    if a_low.startswith("/"):
-        parts = tuple(p for p in a_low.split("/") if p)
-        try:
-            named = mac_root_parts(parts)
-        except ValueError:          # no folder's name: nothing says what would be removed
-            return True
-        if named != parts:
-            if named in ((), ("*",)):
-                return True
-            forms.append("/" + "/".join(named))
-    for root in _PROTECTED_ROOTS:
-        r = root.rstrip("/")
-        if not r or r in ("~", "$HOME", "${HOME}"):
-            continue
-        # /usr and /usr/* are protected, /usr-local-backup is not.
-        if any(form == r.lower() or form.startswith(r.lower() + "/") and form.count("/") <= 2
-               for form in forms):
-            return True
-    if a.startswith("~/") and a.count("/") <= 1:
+    if not place:
+        return False
+    root, *below = [part for part in place.split("/") if part] or [""]
+    if not place.startswith("/"):   # a drive: its root, and on the system drive two levels
+        return below in ([], ["*"]) or root == "c:" and len(below) <= 2
+    if place == "/" or place in _PROTECTED_ALONE:
         return True
-    return False
+    # /usr and /usr/* are protected, /usr-local-backup is not.
+    if "/" + root in _PROTECTED_ROOTS and len(below) <= 1:
+        return True
+    if len(below) != 2:
+        return False
+    # Everything in one home or on one drive is that home or drive.
+    if below[1] == "*" and root in ("home", "users", "volumes"):
+        return True
+    return a.startswith("~/") and [root, below[0]] == ["home", "~"]
 
 
 def classify_command(command: str, *, profile: str = "host", _depth: int = 0,

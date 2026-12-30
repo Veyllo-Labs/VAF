@@ -1385,11 +1385,15 @@ def test_empty_parentheses_spend_no_readings(monkeypatch):
     "/Private/Etc", "/private", "/private/*", "/System/Volumes/Data", "/System/Volumes",
     "/System/Volumes/Data/Users/alice", "/System/Volumes/Data/private/etc", "/private//etc",
     "/System/Volumes/Data/usr/local", "'/Users/alice'", "/Users/$X", "/.vol/1/2/a/b/c",
+    "/Library", "/Library/Fonts", "/Library/*", "/System/Volumes/Data/Library",
+    "/Applications", "/Applications/*", "/System/Volumes/Data/Applications",
+    "/Volumes", "/Volumes/Disk", "/Volumes/Disk/", "/Volumes/Disk/*", "/Users/alice/*",
 ])
 def test_a_protected_folder_of_a_mac_is_protected_from_removal(target, profile):
-    """The homes and the system folders of a Mac, under each of their names, like /home and
-    /etc. MUTATIONS: take "/users" or "/system" out of _PROTECTED_ROOTS; compare the text alone
-    in _is_protected_target, or read a path without a folder's name as ordinary - red."""
+    """The homes, the system folders and the drives of a Mac, under each of their names, like
+    /home and /etc. MUTATIONS: take "/users", "/system", "/library" or "/volumes" out of
+    _PROTECTED_ROOTS, or an entry out of _PROTECTED_ALONE; compare without mac_root_parts in
+    _removal_place, or read a path without a folder's name as ordinary - red."""
     v = classify_command(f"rm -rf {target}", profile=profile)
     assert v.blocked and "destructive_removal" in v.categories, v.categories
 
@@ -1398,10 +1402,153 @@ def test_a_protected_folder_of_a_mac_is_protected_from_removal(target, profile):
     "/Users/alice/project/build", "/private/tmp/site", "/private/tmp/*",
     "/private/var/folders/ab/T/x", "/System/Volumes/Data/Users/alice/project/build",
     "/Volumes/Disk/build", "/Applications/Old.app", "./private/etc", "Users/alice", "/privateer",
+    "/Volumes/Disk/build/*", "/Library/Caches/myapp", "/Applications/Old.app/", "Library/x",
+    "/Applications/Old.app/*", "/Librarys", "/Users/alice/project/*",
 ])
 def test_an_ordinary_removal_on_a_mac_is_none_of_them(target):
+    """MUTATION: move "/applications" into _PROTECTED_ROOTS - red."""
     assert classify_command(f"rm -rf {target}", profile="host").categories == \
         classify_command("rm -rf /home/user/project/build", profile="host").categories
+
+
+# -- one folder, one answer: a removal target is judged by the folder it names ---------------
+
+_REMOVAL_ROOTS = ["/", "/*", "/etc", "/etc/ssh", "/usr/local", "/home/alice", "/var/*",
+                  "/Library/Fonts", "/Volumes/Disk", "~", "~/*", "$HOME", "C:/Windows", "D:/"]
+_SLASHES = ("//", "/./", "/q/../")
+
+
+def _spellings(path):
+    """`path` with each of its slashes written another way, and with an ending that names the
+    same folder."""
+    forms = {path} | {path.replace("/", other) for other in _SLASHES}
+    if not path.endswith("*"):
+        forms |= {form.rstrip("/") + end for form in set(forms) for end in ("/", "//", "/.", "/q/..")}
+    return sorted(forms)
+
+
+def _removal_refused(command, profile="host"):
+    v = classify_command(command, profile=profile)
+    return v.blocked and "destructive_removal" in v.categories
+
+
+@pytest.mark.parametrize("profile", ["host", "jailed", "remote"])
+@pytest.mark.parametrize("path", _REMOVAL_ROOTS)
+def test_a_protected_folder_has_one_answer(path, profile):
+    """However the path is written, the folder decides. MUTATIONS: take _normal_path out of
+    _removal_place, or compare without casefold - red."""
+    passed = [f for f in _spellings(path) for spelled in (f, f'"{f}"')
+              if not _removal_refused(f"rm -rf {spelled}", profile)]
+    if not path.startswith("$"):
+        passed += [f for f in _spellings(path) if not _removal_refused(f"rm -rf {f.upper()}", profile)]
+    assert not passed
+
+
+@pytest.mark.parametrize("carrier", [
+    "find {} -delete", "find {} -exec rm -rf {{}} +", "sudo rm -rf {}", "bash -c 'rm -rf {}'",
+])
+@pytest.mark.parametrize("path", ["/etc", "/usr/local", "/home/alice"])
+def test_a_carried_removal_has_the_same_answer(carrier, path):
+    """MUTATION: take _normal_path out of _removal_place - red."""
+    assert not [f for f in _spellings(path) if not _removal_refused(carrier.format(f))]
+
+
+@pytest.mark.parametrize("target", [
+    "~/x", "~//x", "~/*", "~/project/..", "~/..", "~alice", "~alice/", "~alice/*", "$HOME/.", "$HOME/*",
+    "${HOME}/*", '"$HOME"/*', "/home/alice/*", "/u\u017fr", "/U\u017fers/alice",
+])
+def test_a_home_is_protected_from_removal(target):
+    """A home and everything in it. MUTATIONS, in _removal_place: drop the stand-in for `~` and
+    $HOME, or `~name`, or lower() for casefold(); in _is_protected_target: drop the `*` rule or
+    the one-part rule for `~/` - red."""
+    assert _removal_refused(f"rm -rf {target}")
+
+
+@pytest.mark.parametrize("target", [
+    "C:", "C:/", "C:/*", "C:/Windows", "C:/Windows/System32", "'C:\\'", "'C:\\Windows'",
+    "'C:\\Users\\alice'", "c:/build/../Windows", "D:/", "'D:\\'", "D:/*", "'d:\\*'", "D:/build/..",
+])
+def test_a_drive_is_protected_from_removal(target):
+    """The root of any drive, and two levels of the system drive. MUTATIONS: accept only `c:`;
+    drop the backslash replacement in _removal_place - red."""
+    assert _removal_refused(f"rm -rf {target}")
+
+
+@pytest.mark.parametrize("target", [
+    "build", "build/", "build//", "./build", "../build", ".", "*", "./usr/../etc", "etc", "etc/ssh",
+    "node_modules/*", "dist/./x", "/tmp", "/tmp/*", "/tmp//x", "/tmp/a/../b",
+    "/home/user/project", "/home/user//project/build", "/home/user/project/*",
+    "/home/user/project/../old", "~/project/build", "~/project/*", "~/a/../b/c", "~alice/project",
+    "~+/build", "~-/build", "./~alice", "$HOME/.cache", "${HOME}/build", '"$HOME"/project/*',
+    "/var/tmp/*", "/var/lib/apt/lists/*", "/usr/local/*", "/usr/local/lib/x", "/opt/app/cache",
+    "/workspace", "/workspace/*", "/mnt/data/build", "/usr-local-backup", "/etcetera",
+    "D:/build", "D:/build/*", "'D:\\build'", "'C:\\Users\\alice\\project'",
+    "C:/Users/alice/project/build", '"$BUILD_DIR"', "a:b", "c:build",
+])
+def test_an_ordinary_removal_passes(target):
+    """A refusal cannot be confirmed away, so ordinary work must not meet one. MUTATIONS: allow
+    the `*` rule below every root; judge `$HOME/x` like `~/x` - red."""
+    assert classify_command(f"rm -rf {target}", profile="host").categories == []
+
+
+def test_a_respelled_target_gets_the_answer_of_its_folder():
+    """Seeded; measured outside the suite on 200 000 draws: no exception.
+    MUTATION: take _normal_path out of _removal_place - red."""
+    import random
+
+    from vaf.core.command_policy import _is_protected_target
+    rng = random.Random(879)
+    names = ["etc", "usr", "home", "users", "library", "volumes", "applications", "private",
+             "system", "volumes", "data", "tmp", "alice", "x", "build", "*", "~"]
+    seen = {True: 0, False: 0}
+    for _ in range(20_000):
+        head = rng.choice(["", "", "", "~", "~alice", "$HOME", "C:", "D:", "."])
+        base = head + "".join("/" + rng.choice(names) for _ in range(rng.randint(1, 5)))
+        spelled = "".join(rng.choice(("/",) + _SLASHES) if ch == "/" else ch for ch in base)
+        want = _is_protected_target(base)
+        seen[want] += 1
+        assert _is_protected_target(spelled) == want, (base, spelled)
+    assert min(seen.values()) > 1000
+
+
+def test_no_target_the_frozen_reading_protects_is_lost():
+    """Seeded; measured outside the suite on 1 000 000 draws. The one exemption is a drive path
+    that mixes both separators and lies deeper than two levels: the frozen reading counts its
+    slashes only, and still refuses it in the verdict.
+    MUTATION: drop the one-part rule for `~/` in _is_protected_target - red."""
+    import random
+
+    from vaf.core import command_policy, command_reading_frozen
+    rng = random.Random(916)
+    pieces = ["/", "/", "/", "\\", ".", "..", "*", "~", "$HOME", "${HOME}", "c:", "C:", "d:", "etc",
+              "USR", "home", "root", "var", "tmp", "x", "alice", "'", '"', " ", "$X", "-", "private"]
+    checked = 0
+    for _ in range(20_000):
+        target = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8)))
+        if not command_reading_frozen._is_protected_target(target):
+            continue
+        checked += 1
+        mixed_drive = target.strip(" '\"").lower().startswith("c:/") and "\\" in target
+        assert command_policy._is_protected_target(target) or mixed_drive, target
+    assert checked > 1000
+
+
+@pytest.mark.parametrize("piece", ["/", "/.", "/..", "/a/..", "/a"])
+def test_a_long_removal_target_is_read_in_linear_time(piece):
+    """128 KB, the longest command read, costs at most a small multiple of an eighth of it
+    (under 0.02 s when measured). MUTATION: drop doubled slashes one at a time in
+    _removal_place - red."""
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    from vaf.core.command_policy import _is_protected_target
+
+    def read(size):
+        text = piece * (size // len(piece))
+        return lambda: _is_protected_target(text)
+
+    short = max(best_cpu_time(read(16_384)), 4 * cpu_clock_step())
+    long = best_cpu_time(read(131_072), bound=24 * short)
+    assert long <= 24 * short, f"{short:.4f} s became {long:.4f} s"
 
 
 # -- the frozen reading: no refusal of it can be lost ---------------------------------------
